@@ -182,11 +182,21 @@ case "$GOVERNOR" in
     exit 2 ;;
 esac
 
+# Reattach /dev/tty for interactive prompts when invoked via `curl ... | bash`,
+# while keeping agents (no terminal, CLAUDECODE, or --non-interactive) fail-closed.
+exec_installer() {
+  if [ ! -t 0 ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
+    { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
+    exec "$@" </dev/tty
+  fi
+  exec "$@"
+}
+
 if [ "$UNINSTALL_MODE" = "1" ]; then
   if [ -x "${STATE_DIR}/current" ]; then
     UNINSTALL_ARGS=(install --uninstall --state "$STATE_DIR")
     [ "$PURGE_MODE" = "1" ] && UNINSTALL_ARGS+=(--purge)
-    exec "${STATE_DIR}/current" "${UNINSTALL_ARGS[@]}"
+    exec_installer "${STATE_DIR}/current" "${UNINSTALL_ARGS[@]}"
   fi
   echo "No installed Worker binary found at ${STATE_DIR}/current." >&2
   exit 1
@@ -194,9 +204,9 @@ fi
 
 if [ "$DEMO_MODE" = "1" ] && [ -z "$PAYLOAD_DIR" ] && [ -z "$PAYLOAD_URL" ] && [ -z "$LOCAL_BINARY" ]; then
   if [ -x "${STATE_DIR}/current" ]; then
-    exec "${STATE_DIR}/current" install --demo
+    exec_installer "${STATE_DIR}/current" install --demo
   elif command -v vorteo-worker >/dev/null 2>&1; then
-    exec vorteo-worker install --demo
+    exec_installer vorteo-worker install --demo
   fi
 fi
 
@@ -357,19 +367,20 @@ elif [ -n "$LOCAL_BINARY" ]; then
   SOURCE_BIN="$LOCAL_BINARY"
 else
   if [ -z "$TAG" ]; then
+    RELEASES_JSON="${TMP_DIR}/releases.json"
     for PAGE in 1 2 3 4 5; do
       API_URL="https://api.github.com/repos/${REPO}/releases?per_page=100&page=${PAGE}"
-      BODY="$(curl -fsSL "$API_URL")"
-      TAG="$(printf '%s\n' "$BODY" | awk -v ch="$CHANNEL" '
+      curl -fsSL "$API_URL" -o "$RELEASES_JSON"
+      TAG="$(awk -v ch="$CHANNEL" '
         /"tag_name":/ {
           gsub(/[",]/, "", $2);
           if ($2 ~ /^node-/) {
             if (ch == "beta" && $2 ~ /-beta\./) { print $2; exit }
             if (ch == "stable" && $2 !~ /-beta\./) { print $2; exit }
           }
-        }')"
+        }' "$RELEASES_JSON")"
       [ -n "$TAG" ] && break
-      printf '%s\n' "$BODY" | grep -q '"tag_name"' || break
+      grep -q '"tag_name"' "$RELEASES_JSON" || break
     done
     if [ -z "$TAG" ]; then
       echo "No vorteo-worker release found for channel '${CHANNEL}' in ${REPO}." >&2
@@ -391,13 +402,13 @@ fi
 
 if [ "$DEMO_MODE" = "1" ]; then
   chmod +x "$SOURCE_BIN" 2>/dev/null || true
-  exec "$SOURCE_BIN" install --demo
+  exec_installer "$SOURCE_BIN" install --demo
 fi
 
 # Validate existing Worker state BEFORE swapping `current` so an incompatible
 # legacy state directory (e.g. multi-tenant-system) never leaves a crash-looping service.
 if [ -f "${STATE_DIR}/config.json" ]; then
-  EXISTING_PROFILE="$(sed -n 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${STATE_DIR}/config.json" | head -n 1)"
+  EXISTING_PROFILE="$(sed -n -e 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e '/"profile"[[:space:]]*:/q' "${STATE_DIR}/config.json")"
   if [ "$EXISTING_PROFILE" = "multi-tenant-system" ]; then
     echo "Refusing to upgrade legacy 'multi-tenant-system' Worker at ${STATE_DIR}: zero-root vorteo-worker runs one unprivileged full-user Worker per OS user account. Existing state and service were left untouched." >&2
     exit 1
@@ -438,4 +449,4 @@ INSTALL_ARGS=(install --state "$STATE_DIR" --channel "$CHANNEL" --governor "$GOV
 [ "$REPAIR_MODE" = "1" ] && INSTALL_ARGS+=(--repair)
 [ "$REGISTER_SERVICE" = "0" ] && INSTALL_ARGS+=(--no-service)
 
-exec "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"
+exec_installer "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"

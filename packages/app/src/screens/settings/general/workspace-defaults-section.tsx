@@ -24,11 +24,16 @@ export function WorkspaceDefaultsSection() {
   const defaults = settings.workspaceDefaults;
   const hosts = useHosts();
   const installation = readExecutionInstallation();
+  const hostEnvironments = installation
+    ? installation.environments.filter((environment) => environment.kind === "host")
+    : [];
   const environments = installation
-    ? installation.environments.map((environment) => ({
-        value: environment.serverId,
-        label: environment.kind === "host" ? "Host" : "Dev container",
-      }))
+    ? (hostEnvironments.length > 0 ? hostEnvironments : installation.environments).map(
+        (environment) => ({
+          value: environment.serverId,
+          label: environment.kind === "host" ? "Host" : "Dev container",
+        }),
+      )
     : hosts.map((host) => ({ value: host.serverId, label: host.label }));
   const [pending, setPending] = useState(false);
   // A refused save shows in the section header, next to the choices, rather than a toast.

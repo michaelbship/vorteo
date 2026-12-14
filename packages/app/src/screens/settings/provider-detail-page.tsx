@@ -1052,8 +1052,7 @@ function ApiKeysSheet({
   return (
     <AdaptiveModalSheet testID="provider-keys-sheet" visible onClose={onClose} header={header}>
       <Text style={settingsStyles.rowHint}>
-        Save a key once. Vorteo stores it on Host and delivers it to every environment within a few
-        seconds. Saved values are never shown again.
+        Save a key once. Vorteo stores it on Host. Saved values are never shown again.
       </Text>
 
       {status?.conflicts.map((conflict) => (
@@ -1106,7 +1105,12 @@ function ApiKeysSheet({
         {saving.isPending ? "Saving..." : "Save key"}
       </Button>
       {status?.environments.length ? (
-        <KeyDelivery environments={status.environments} labelFor={labelFor} />
+        <KeyDelivery
+          environments={status.environments.filter((entry) =>
+            environments.some((env) => env.serverId === entry.serverId),
+          )}
+          labelFor={labelFor}
+        />
       ) : null}
     </AdaptiveModalSheet>
   );

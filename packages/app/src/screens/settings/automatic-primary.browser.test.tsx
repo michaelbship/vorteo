@@ -161,7 +161,7 @@ afterEach(() => {
   root = undefined;
 });
 
-test("switching an account off for Automatic moves the Host's pick and leaves Dev's alone", async () => {
+test("switching an account off for Automatic moves the Host's pick and omits deprecated Dev container", async () => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -176,7 +176,7 @@ test("switching an account off for Automatic moves the Host's pick and leaves De
     document.querySelector<HTMLElement>(`[data-testid="shared-providers-automatic-${serverId}"]`)
       ?.textContent;
   expect(pick("host")).toContain("Codex 3");
-  expect(pick("dev")).toContain("Claude 1");
+  expect(pick("dev")).toBeUndefined();
   const toggle = document.querySelector<HTMLElement>(
     '[data-testid="provider-automatic-eligible-codex-3"]',
   )!;
@@ -185,7 +185,7 @@ test("switching an account off for Automatic moves the Host's pick and leaves De
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(pick("host")).toContain("Claude 1");
   expect(pick("host")).not.toContain("Codex 3");
-  expect(pick("dev")).toContain("Claude 1");
+  expect(pick("dev")).toBeUndefined();
   // Switching it back on returns the Host to it.
   await act(async () => toggle.click());
   expect(pick("host")).toContain("Codex 3");

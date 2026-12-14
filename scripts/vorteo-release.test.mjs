@@ -380,12 +380,19 @@ test("ruleset validation keeps merge commits, no bypass and release-* tags", () 
     "squash",
   ];
   assert.throws(() => validateRuleset(squash, "main.json"), /merge commits only/);
+  // main.json has no merge queue, so it must require up-to-date branches.
+  assert.equal(
+    main.rules.some((rule) => rule.type === "merge_queue"),
+    false,
+  );
+  const stale = structuredClone(main);
+  stale.rules.find(
+    (rule) => rule.type === "required_status_checks",
+  ).parameters.strict_required_status_checks_policy = false;
+  assert.throws(() => validateRuleset(stale, "main.json"), /up-to-date branches/);
   const squashQueue = structuredClone(main);
-  squashQueue.rules.find((rule) => rule.type === "merge_queue").parameters.merge_method = "SQUASH";
+  squashQueue.rules.push({ type: "merge_queue", parameters: { merge_method: "SQUASH" } });
   assert.throws(() => validateRuleset(squashQueue, "main.json"), /merge queue must merge/);
-  const noQueue = structuredClone(main);
-  noQueue.rules = noQueue.rules.filter((rule) => rule.type !== "merge_queue");
-  assert.throws(() => validateRuleset(noQueue, "main.json"), /up-to-date branches/);
   assert.throws(
     () => validateRuleset({ ...main, bypass_actors: [{ actor_id: 1 }] }, "main.json"),
     /no bypass/,
@@ -557,6 +564,39 @@ test("public release notes require an executive summary instead of concatenated 
     "- An ungrouped log",
   ])
     assert.throws(() => curatedReleaseNotes(notes), /release|Release/);
+});
+
+test("new releases upload both install.sh and install-worker.sh from the tagged commit", () => {
+  const { clone } = fixture();
+  writeFileSync(path.join(clone, "install.sh"), "#!/usr/bin/env bash\necho host\n");
+  mkdirSync(path.join(clone, "scripts", "vorteo-node"), { recursive: true });
+  writeFileSync(
+    path.join(clone, "scripts", "vorteo-node", "install-worker.sh"),
+    "#!/usr/bin/env bash\necho worker\n",
+  );
+  run(clone, "add", "install.sh", "scripts/vorteo-node/install-worker.sh");
+  run(clone, "commit", "-m", "Add installer scripts");
+  const commit = run(clone, "rev-parse", "HEAD");
+
+  const calls = [];
+  createRelease(
+    { root: clone, commit, channel: "stable", version: "26.12.1500", name: "release-26.12.1500" },
+    {
+      repository: "example/project",
+      notes: "Ready.\n\n### Features\n\n- Installers included.",
+      gh: (args, options) => {
+        calls.push({ args, options });
+        return args[0] === "api" ? "[]" : "";
+      },
+    },
+  );
+  assert.equal(calls.length, 2);
+  const createArgs = calls[1].args;
+  assert.deepEqual(createArgs.slice(0, 3), ["release", "create", "release-26.12.1500"]);
+  const uploadedNames = createArgs
+    .filter((arg) => arg.endsWith("/install.sh") || arg.endsWith("/install-worker.sh"))
+    .map((arg) => path.basename(arg));
+  assert.deepEqual(uploadedNames, ["install.sh", "install-worker.sh"]);
 });
 
 test("stable promotion reuses the beta page and preserves its assets and immutable tags", () => {

@@ -354,19 +354,21 @@ function SharedPluginCard({
             </Button>
           </View>
         </SettingsRow>
-        {installation.environments.map((environment) => (
-          <PluginEnvironment
-            key={environment.serverId}
-            serverId={environment.serverId}
-            label={environment.kind === "host" ? "Host" : "Dev container"}
-            pluginId={plugin.id}
-            excluded={
-              snapshot.settings?.resourceExclusions[environment.serverId]?.pluginIds?.includes(
-                plugin.id,
-              ) ?? false
-            }
-          />
-        ))}
+        {installation.environments
+          .filter((environment) => environment.kind === "host")
+          .map((environment) => (
+            <PluginEnvironment
+              key={environment.serverId}
+              serverId={environment.serverId}
+              label="Host"
+              pluginId={plugin.id}
+              excluded={
+                snapshot.settings?.resourceExclusions[environment.serverId]?.pluginIds?.includes(
+                  plugin.id,
+                ) ?? false
+              }
+            />
+          ))}
       </SettingsCard>
     </SettingsSection>
   );

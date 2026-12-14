@@ -66,6 +66,8 @@ export function PrimaryConnectionRow({
   const chosen = primary
     ? definitions.find((definition) => definition.id === primary.providerId)
     : undefined;
+  const hostEnvironments = environments.filter((environment) => environment.kind === "host");
+  const visibleEnvironments = hostEnvironments.length > 0 ? hostEnvironments : environments;
   return (
     <View style={styles.row} testID="shared-providers-primary">
       <View style={styles.content}>
@@ -73,7 +75,7 @@ export function PrimaryConnectionRow({
         {chosen ? <Text style={settingsStyles.rowHint}>{connectionName(chosen)}</Text> : null}
         {primary
           ? null
-          : environments.map((environment) => (
+          : visibleEnvironments.map((environment) => (
               <AutomaticPick key={environment.serverId} environment={environment} />
             ))}
       </View>
