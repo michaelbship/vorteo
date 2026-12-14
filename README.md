@@ -24,8 +24,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 ## Native Execution & Isolation
 
 - **Native macOS and Linux execution:** Fresh installations run directly on your Host, and linked **Workers** enforce locally locked, unprivileged execution profiles (`full-user` for full compute, or `scoped-user` with Go `os.OpenRoot` kernel directory jails for bounded file access).
-- **Optional isolated Dev container:** Opt in to a local container sandbox (`--dev-container=yes`) behind a fail-closed network gate whenever you want container-scoped filesystem boundaries for mounted projects. Keep backups of mounted projects; see [security boundaries](docs/container-tailscale.md) and [Dev network gate](docs/execution-installation.md#dev-network-gate).
-- **Guided legacy Dev migration:** Existing installations with a legacy Dev container include a 4-step wizard in **Settings > System > Workers** that verifies and transfers conversation history to Home, then lets you retire the container or convert it into a supervised Worker. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
+- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Workers** that verifies and transfers conversation history to Home, then lets you retire the container or convert it into a supervised Worker. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
 
 <img width="400" alt="Vorteo host versus dev container permissions authorization." src="https://github.com/user-attachments/assets/2429afbe-65fb-41d5-9899-b7c7aea20d04" />
 
@@ -57,7 +56,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 <img width="400" alt="Queued daemon upgrades" src="https://github.com/user-attachments/assets/3a1c344d-42ac-4da7-8fb0-b5059b3c280f" />
 
-- **Stay current on your channel.** Pick **Stable** or **Beta** and manual or automatic installation per host. Follow every upgrade step live in **Settings > System**, defer an offline Dev container during a safe pause, and roll back from Installation controls whenever needed. See [release updates](docs/execution-installation.md#release-updates).
+- **Stay current on your channel.** Pick **Stable** or **Beta** and manual or automatic installation per host. Follow every upgrade step live in **Settings > System**, pause safely behind active work, and roll back from Installation controls whenever needed. See [release updates](docs/execution-installation.md#release-updates).
 
 - **Standing workspaces and schedules.** Workspaces with active schedules or archive protection appear in **Standing** and stay pinned until you clear protection or end the schedule.
 
@@ -101,23 +100,23 @@ Preview the animated setup first with `--demo`:
 curl -fsSL https://github.com/terran-labs/vorteo/releases/latest/download/install.sh | bash -s -- --demo
 ```
 
-Installation takes about 5 to 20 minutes, creates `~/vorteo` (owner password in `~/vorteo/host/owner-password`) and `~/dev` (default Projects folder), prints your private connection address and QR code, and upgrades in place on reruns while preserving identity, agents, and data. Every setting, provider account, Worker link, and update afterward lives in the interface. Use `vorteo` for CLI commands (`vorteo status`, `vorteo worker ls`, `vorteo factory project list`, `vorteo help`). Windows and full WSL support are tracked in [#35](https://github.com/terran-labs/vorteo/issues/35). See [host and container execution](docs/execution-installation.md) for advanced flags, optional Dev containers, and Linux folder sharing.
+Installation takes about 5 to 20 minutes, creates `~/vorteo` (owner password in `~/vorteo/host/owner-password`) and `~/dev` (default Projects folder), prints your private connection address and QR code, and upgrades in place on reruns while preserving identity, agents, and data. Every setting, provider account, Worker link, and update afterward lives in the interface. Use `vorteo` for CLI commands (`vorteo status`, `vorteo worker ls`, `vorteo factory project list`, `vorteo help`). Windows and full WSL support are tracked in [#35](https://github.com/terran-labs/vorteo/issues/35). See [host execution and installation](docs/execution-installation.md) for advanced flags and Linux folder sharing.
 
 ### Install a Worker
 
 Run this on any extra Mac or Linux machine you want to connect to your Home Host as a remote Worker:
 
 ```sh
-curl -fsSL https://github.com/terran-labs/vorteo/releases/latest/download/install-worker.sh | bash
+curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.14-beta.9/install-worker.sh | bash
 ```
 
 Preview the animated setup first with `--demo`:
 
 ```sh
-curl -fsSL https://github.com/terran-labs/vorteo/releases/latest/download/install-worker.sh | bash -s -- --demo
+curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.14-beta.9/install-worker.sh | bash -s -- --demo
 ```
 
-The installer downloads a SHA-256-verified `vorteo-worker` binary, registers the background service (LaunchAgent or systemd), and detects Steward automatically when present. Pair the Worker from **Settings > System > Workers > Link worker** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Workers operations](docs/workers.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
+The installer automatically resolves and SHA-256-verifies the latest `vorteo-worker` binary, registers the background service (LaunchAgent or systemd), and detects Steward when present. Once the next stable Vorteo release is promoted, `releases/latest/download/install-worker.sh` works with no version tag. Pair the Worker from **Settings > System > Workers > Link worker** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Workers operations](docs/workers.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
 
 ### Instructions for installation agents
 
@@ -144,7 +143,7 @@ flowchart LR
 - [Documentation index](docs/README.md): complete map of every architecture, protocol, UI, testing, and operations guide
 - [Workers architecture, Wire v1 API specification, and QoS scheduler](docs/workers.md)
 - [System architecture](docs/architecture.md)
-- [Host and container execution](docs/execution-installation.md)
+- [Host execution and installation](docs/execution-installation.md)
 - [Vorteo customizations](docs/vorteo-customizations.md)
 - [Accounts and presets](docs/agent-presets.md)
 - [Per-project Factory](docs/factory.md)
