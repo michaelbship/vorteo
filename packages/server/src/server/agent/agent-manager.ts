@@ -222,6 +222,12 @@ import {
 } from "./profile-switch/history.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
 import {
+  needsVendorJudgement,
+  resolveHistoryLookupAccess,
+  turnOffHistoryLookups,
+} from "./history/access.js";
+import { pageThreadHistory, type HistoryPage, type HistoryQuery } from "./history/page.js";
+import {
   buildHandoff,
   handoffBudgetChars,
   readCarriedInstructions,
@@ -259,6 +265,9 @@ import {
   type ProviderSubagentDescriptor,
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
+import { MOVED_AT_LABEL, MOVED_BY_LABEL, MOVED_FROM_WORKSPACE_LABEL } from "./move/history.js";
+import { AgentMoveRefusal } from "./move/refusal.js";
+import { areEquivalentPaths } from "../../utils/path.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import { extractAttention } from "../persistence-hooks.js";
 
@@ -400,6 +409,12 @@ export interface AgentProfileSwitchInput {
   expectedSwitchId?: string;
   /** Cached catalog from switch admission. The launch model is resolved during preparation. */
   targetModels?: readonly AgentModelDefinition[];
+  /**
+   * The owner's answer, in the app's switch confirmation, to whether the new session may look up
+   * the thread's earlier history from another vendor. Set only from the owner's own connection;
+   * absent when an agent, a tool or the daemon makes the move, which counts as not allowed.
+   */
+  ownerHistoryLookups?: boolean;
   /** Captured without resuming the unavailable source account. Rechecked under the lifecycle lock. */
   storedSource?: { record: StoredAgentRecord; rows: AgentTimelineRow[] };
 }
@@ -685,6 +700,17 @@ export type AgentManagerEvent =
       timestamp?: string;
     };
 
+/**
+ * A thread changed workspace. `stored` is its record when it is not loaded, since no state
+ * event describes it then; both workspaces' lists and counts are stale until refreshed.
+ */
+export interface AgentMovedEvent {
+  agentId: string;
+  fromWorkspaceId: string | undefined;
+  toWorkspaceId: string;
+  stored: StoredAgentRecord | null;
+}
+
 export type AgentSubscriber = (event: AgentManagerEvent) => void;
 
 export interface SubscribeOptions {
@@ -706,6 +732,11 @@ export type ImportablePersistedAgentQueryOptions = ListImportableSessionsOptions
    * built-in importable allowlist + enabled + non-derived rules.
    */
   providerFilter?: Set<string>;
+  /**
+   * Asks each provider for up to this many sessions and keeps all of them, instead of
+   * cutting the merged list at `limit`. A batch import lists every account in full.
+   */
+  limitPerProvider?: number;
 };
 
 export interface ManagedImportableProviderSession extends ImportableProviderSession {
@@ -1086,6 +1117,55 @@ type ActiveManagedAgent =
 
 type LiveManagedAgent = ActiveManagedAgent;
 type AgentLabelPatch = Record<string, string | null>;
+
+function moveResult(
+  source: Pick<StoredAgentRecord, "id" | "workspaceId" | "cwd">,
+  move: AgentMove,
+): AgentMoveResult {
+  return {
+    agentId: source.id,
+    from: { workspaceId: source.workspaceId, cwd: source.cwd },
+    to: move.to,
+  };
+}
+
+function movedEvent(moved: AgentMoveResult, stored: StoredAgentRecord | null): AgentMovedEvent {
+  return {
+    agentId: moved.agentId,
+    fromWorkspaceId: moved.from.workspaceId,
+    toWorkspaceId: moved.to.workspaceId,
+    stored,
+  };
+}
+
+function moveHistory(move: AgentMove): AgentLabelPatch {
+  return {
+    [MOVED_FROM_WORKSPACE_LABEL]: move.from ?? null,
+    [MOVED_AT_LABEL]: move.at,
+    [MOVED_BY_LABEL]: move.by,
+  };
+}
+
+export interface AgentPlacement {
+  workspaceId: string;
+  cwd: string;
+}
+
+export interface AgentMove {
+  /** The workspace the caller found the thread in. A thread no longer there is not moved. */
+  from: string | undefined;
+  to: AgentPlacement;
+  /** The ISO instant recorded as the time of the move. */
+  at: string;
+  /** The thread that asked for the move, or null when the owner did. */
+  by: string | null;
+}
+
+export interface AgentMoveResult {
+  agentId: string;
+  from: { workspaceId: string | undefined; cwd: string };
+  to: AgentPlacement;
+}
 
 function attachManagedTurnIdentity(
   agent: ActiveManagedAgent,
@@ -4682,7 +4762,7 @@ export class AgentManager {
         try {
           const sessions = await withTimeout(
             client.listImportableSessions!({
-              limit: options?.limit,
+              limit: options?.limitPerProvider ?? options?.limit,
               query: options?.query,
               scanLimit: options?.scanLimit,
               cwd: options?.cwd,
@@ -4714,7 +4794,8 @@ export class AgentManager {
     );
     const sessions = providerResults.flatMap((result) => result.sessions);
 
-    const limit = options?.limit ?? 20;
+    const limit =
+      options?.limitPerProvider !== undefined ? sessions.length : (options?.limit ?? 20);
     return {
       sessions: sessions
         .sort((a, b) => b.lastActivityAt.getTime() - a.lastActivityAt.getTime())
@@ -5758,6 +5839,109 @@ export class AgentManager {
     );
   }
 
+  /**
+   * Moves a thread to another workspace on the folder it already works in. It stays the same
+   * thread, so everything kept under its id stays attached, and its provider session is not
+   * touched: a thread can move while its turn runs.
+   */
+  withAgentMove<T>(
+    agentId: string,
+    operation: (moveAgent: (move: AgentMove) => Promise<AgentMoveResult>) => Promise<T>,
+  ): Promise<T> {
+    return this.runLifecycleMutation(agentId, () =>
+      operation((move) => this.moveAgentUnlocked(agentId, move)),
+    );
+  }
+
+  private async moveAgentUnlocked(agentId: string, move: AgentMove): Promise<AgentMoveResult> {
+    const registry = this.requireRegistry();
+    const live = this.agents.get(agentId);
+    const record = await registry.get(agentId);
+    const source = live ?? record;
+    if (!source || source.internal)
+      throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
+    this.assertMovable(source, record, move);
+    const moved = moveResult(source, move);
+    if (live) {
+      await this.assertControllerSettled(live);
+      const previousWorkspaceId = live.workspaceId;
+      const previousLabels = live.labels;
+      const previousUpdatedAt = live.updatedAt;
+      live.workspaceId = move.to.workspaceId;
+      live.labels = applyLabelPatch(previousLabels, moveHistory(move));
+      const moveUpdatedAt = this.touchUpdatedAt(live);
+      try {
+        await this.persistSnapshot(live);
+      } catch (error) {
+        live.workspaceId = previousWorkspaceId;
+        live.labels = previousLabels;
+        if (live.updatedAt === moveUpdatedAt) live.updatedAt = previousUpdatedAt;
+        throw error;
+      }
+      this.emitState(live, { persist: false });
+      this.announceMove(movedEvent(moved, null));
+      return moved;
+    }
+    if (!record) throw new AgentMoveRefusal("not-found", "This thread no longer exists.");
+    const stored: StoredAgentRecord = {
+      ...record,
+      workspaceId: move.to.workspaceId,
+      labels: applyLabelPatch(record.labels, moveHistory(move)),
+      updatedAt: this.nextStoredUpdatedAt(record),
+    };
+    await registry.upsert(stored);
+    this.announceMove(movedEvent(moved, stored));
+    return moved;
+  }
+
+  private readonly moveListeners = new Set<(event: AgentMovedEvent) => void>();
+
+  /** Hears every thread move, loaded or not. Returns the function that stops listening. */
+  onAgentMoved(listener: (event: AgentMovedEvent) => void): () => void {
+    this.moveListeners.add(listener);
+    return () => {
+      this.moveListeners.delete(listener);
+    };
+  }
+
+  private announceMove(event: AgentMovedEvent): void {
+    for (const listener of this.moveListeners) listener(event);
+  }
+
+  private assertMovable(
+    source: Pick<StoredAgentRecord, "id" | "workspaceId" | "cwd" | "owner">,
+    record: StoredAgentRecord | null,
+    move: AgentMove,
+  ): void {
+    if (record?.archivedAt)
+      throw new AgentMoveRefusal("archived", "Restore this thread before moving it.");
+    if (this.factoryProjects.has(source.id) || record?.factoryRunnerProjectId !== undefined)
+      throw new AgentMoveRefusal("managed", "Factory manages this thread, so it cannot be moved.");
+    // Stopping an execution archives the workspace its thread lives in at that moment.
+    const runByAnExecution =
+      source.owner !== undefined ||
+      record?.owner !== undefined ||
+      record?.config?.controllerExecutionId !== undefined ||
+      this.agents.get(source.id)?.config.controllerExecutionId !== undefined;
+    if (runByAnExecution)
+      throw new AgentMoveRefusal(
+        "managed",
+        "An execution manages this thread and its workspace, so it cannot be moved.",
+      );
+    if (source.workspaceId !== move.from)
+      throw new AgentMoveRefusal(
+        "changed",
+        "This thread was moved by another request. Nothing was changed.",
+      );
+    if (move.from === move.to.workspaceId)
+      throw new AgentMoveRefusal("same-workspace", "This thread already lives in that workspace.");
+    if (!areEquivalentPaths(source.cwd, move.to.cwd))
+      throw new AgentMoveRefusal(
+        "different-folder",
+        "That workspace uses another folder. A thread can move only between workspaces on the folder it works in.",
+      );
+  }
+
   private async assertFactoryReloadHasHandle(agent: ActiveManagedAgent): Promise<void> {
     if (
       !agent.persistence &&
@@ -6210,9 +6394,24 @@ export class AgentManager {
       },
     );
     const switchedAt = new Date().toISOString();
+    const sameService = await this.sharesServiceVendor({
+      source: {
+        provider: source.config.provider,
+        model: source.runtimeInfo?.model ?? source.config.model,
+      },
+      target: client,
+      targetModel: storedConfig.model,
+      // Each side as the native carry judges it: the source with its thread's launch environment,
+      // the target with the one the new session launches with.
+      sourceLaunchEnv: existing?.launchEnv,
+      targetLaunchEnv: launchContext.env,
+    });
+    const earlierSwitches = await this.judgeEarlierSwitchVendors(source.profileSwitches);
     // A carried native session keeps its own history, so it needs no recorded context; it keeps
     // the context an earlier switch recorded, which its native history does not hold.
     const planSwitch = (nativeSession: boolean): ProfileSwitchPlan => {
+      // Carrying the native session needs both accounts on one service.
+      const sameVendor = nativeSession || sameService;
       // Projection merges each tool call's states, so a call is handed over once.
       const handoff =
         nativeSession || !input.carryContext
@@ -6264,6 +6463,13 @@ export class AgentManager {
             ...(handoff ? { handoff: handoff.report } : {}),
           },
           ...(nativeSession && unconfirmedCarry ? { unconfirmedCarry } : {}),
+          historyLookup: {
+            sameVendor,
+            // The owner's answer matters only for a move to another vendor.
+            ...(!sameVendor && input.ownerHistoryLookups !== undefined
+              ? { ownerAllowed: input.ownerHistoryLookups }
+              : {}),
+          },
         },
       };
     };
@@ -6298,9 +6504,141 @@ export class AgentManager {
       launchContext,
       paseoToolPolicy,
       includeStoredRows: Boolean(input.storedSource),
+      earlierSwitches,
     });
-    await this.finalizeProfileSwitch(agentId, record, source.profileSwitches);
+    await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
     return this.requireAgent(agentId);
+  }
+
+  /**
+   * Whether two accounts reach the same vendor's service, so the target may see what the source
+   * produced without exposing anything new. Accounts of one provider family do only when both
+   * clients name their service and the names match: a derived account can point the same program
+   * at another company's service. On one account, a program that names its service reaches one
+   * vendor; one that does not, such as OpenCode or Copilot, may serve several companies' models,
+   * so only the same model counts.
+   */
+  private async sharesServiceVendor(input: {
+    source: { provider: AgentProvider; model: string | null | undefined };
+    target: AgentClient;
+    targetModel: string | null | undefined;
+    sourceLaunchEnv: Record<string, string> | undefined;
+    targetLaunchEnv: Record<string, string> | undefined;
+  }): Promise<boolean> {
+    const { target } = input;
+    const sourceProvider = input.source.provider;
+    if (sourceProvider === target.provider) {
+      return Boolean(target.describeServiceBackend) || input.source.model === input.targetModel;
+    }
+    const family = this.resolveProviderFamily(sourceProvider);
+    if (!family || family !== this.resolveProviderFamily(target.provider)) return false;
+    const source = this.clients.get(sourceProvider);
+    try {
+      const [from, to] = await Promise.all([
+        source?.describeServiceBackend?.(input.sourceLaunchEnv),
+        target.describeServiceBackend?.(input.targetLaunchEnv),
+      ]);
+      return Boolean(from && to && !from.unsure && !to.unsure && from.backend === to.backend);
+    } catch (error) {
+      this.logger.warn({ err: error }, "Could not compare the services of two accounts");
+      return false;
+    }
+  }
+
+  /**
+   * Switch records from before lookups existed, judged as a new switch is: from the accounts and
+   * models each names. An account no longer configured counts as another vendor.
+   */
+  private async judgeEarlierSwitchVendors(
+    switches: ProfileSwitchRecord[] | undefined,
+  ): Promise<ProfileSwitchRecord[] | undefined> {
+    if (!switches?.some(needsVendorJudgement)) return switches;
+    const judged: ProfileSwitchRecord[] = [];
+    for (const record of switches) {
+      if (!needsVendorJudgement(record)) {
+        judged.push(record);
+        continue;
+      }
+      const { from, to } = record.marker;
+      const target = this.clients.get(to.provider);
+      const sameVendor = target
+        ? await this.sharesServiceVendor({
+            source: { provider: from.provider, model: from.model },
+            target,
+            targetModel: to.model,
+            sourceLaunchEnv: undefined,
+            targetLaunchEnv: undefined,
+          })
+        : false;
+      judged.push({ ...record, historyLookup: { sameVendor, inferred: true } });
+    }
+    return judged;
+  }
+
+  /**
+   * Judges a loaded thread's switch records from before lookups existed, keeping any decision
+   * recorded meanwhile, so its marker and its history tool agree.
+   */
+  private async judgeLoadedSwitchVendors(agentId: string): Promise<void> {
+    const before = this.agents.get(agentId)?.profileSwitches;
+    if (!before?.some(needsVendorJudgement)) return;
+    const judged = await this.judgeEarlierSwitchVendors(before);
+    const agent = this.agents.get(agentId);
+    if (!agent?.profileSwitches || !judged) return;
+    const decisions = new Map(
+      judged.map((record) => [record.marker.switchId, record.historyLookup]),
+    );
+    agent.profileSwitches = agent.profileSwitches.map((record) => {
+      const decision = decisions.get(record.marker.switchId);
+      return record.historyLookup || !decision ? record : { ...record, historyLookup: decision };
+    });
+    this.enqueueBackgroundPersist(agent);
+    this.emitState(agent, { persist: false });
+  }
+
+  /**
+   * A page of the thread's recorded history for its own session, within the access the daemon
+   * recorded at its switches. Only the thread itself calls this, through its agent tools.
+   */
+  async readThreadHistory(agentId: string, query: HistoryQuery): Promise<HistoryPage> {
+    const agent = this.requireAgent(agentId);
+    await this.hydrateTimelineFromLegacyProviderHistory(agent);
+    await this.judgeLoadedSwitchVendors(agentId);
+    // Re-read after awaiting so a concurrent disable or cross-vendor switch always takes effect.
+    const current = this.requireAgent(agentId);
+    return pageThreadHistory({
+      rows: this.timelineStore.getRows(agentId),
+      epoch: this.timelineStore.getEpoch(agentId),
+      access: resolveHistoryLookupAccess(current.profileSwitches),
+      query,
+    });
+  }
+
+  /**
+   * Turns off history lookups for a thread, for good: no request turns them back on. Recorded on
+   * the latest switch, whose marker offers it.
+   */
+  async disableHistoryLookups(
+    agentId: string,
+  ): Promise<{ live: true } | { live: false; record: StoredAgentRecord }> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const at = new Date().toISOString();
+      const live = this.agents.get(agentId);
+      if (live) {
+        const previousSwitches = live.profileSwitches;
+        live.profileSwitches = turnOffHistoryLookups(live.profileSwitches ?? [], at);
+        try {
+          await this.persistSnapshot(live);
+        } catch (error) {
+          live.profileSwitches = previousSwitches;
+          throw error;
+        }
+        this.emitState(live, { persist: false });
+        return { live: true as const };
+      }
+      const record = await this.requireRegistry().turnOffHistoryLookups(agentId, at);
+      return { live: false as const, record };
+    });
   }
 
   /**
@@ -6399,6 +6737,8 @@ export class AgentManager {
     launchContext: AgentLaunchContext;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
     includeStoredRows: boolean;
+    /** The source's switch records, with those from before lookups existed judged. */
+    earlierSwitches: ProfileSwitchRecord[] | undefined;
   }): Promise<ProfileSwitchPlan> {
     const {
       agentId,
@@ -6463,7 +6803,7 @@ export class AgentManager {
         ...(includeStoredRows ? { timelineRows: sourceRows } : {}),
         attention: source.attention,
         restoring: true,
-        profileSwitches: [...(source.profileSwitches ?? []).map(withoutUnconfirmedCarry), record],
+        profileSwitches: [...(params.earlierSwitches ?? []).map(withoutUnconfirmedCarry), record],
       });
       return plan;
     } catch (error) {
@@ -10493,6 +10833,14 @@ export class AgentManager {
     }
     managed.goalSubmissions = record?.goalSubmissions;
     managed.profileSwitches = registration?.profileSwitches ?? record?.profileSwitches;
+    if (managed.profileSwitches?.some(needsVendorJudgement)) {
+      // After registration finishes: the judgement asks the account clients, and emits the result.
+      void this.runLifecycleMutation(managed.id, () =>
+        this.judgeLoadedSwitchVendors(managed.id),
+      ).catch((error: unknown) =>
+        this.logger.warn({ err: error, agentId: managed.id }, "Could not judge earlier switches"),
+      );
+    }
     managed.blockedGoalReviewNeeded = record?.blockedGoalReviewNeeded;
     managed.queueGoalHold = record?.queueGoalHold;
   }

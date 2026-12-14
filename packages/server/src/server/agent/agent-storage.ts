@@ -1,3 +1,4 @@
+import { turnOffHistoryLookups } from "./history/access.js";
 import {
   blockedReviewDue,
   blockedReviewsUsed,
@@ -494,6 +495,23 @@ export class AgentStorage {
       return { ...current, persistence, updatedAt: new Date().toISOString() };
     });
     return replaced;
+  }
+
+  /** Turns history lookups off for a stored thread, applied to the record current at write time. */
+  async turnOffHistoryLookups(agentId: string, at: string): Promise<StoredAgentRecord> {
+    await this.load();
+    let committed: StoredAgentRecord | null = null;
+    await this.queueRecordMutation(agentId, (current) => {
+      if (!current) return null;
+      committed = {
+        ...current,
+        profileSwitches: turnOffHistoryLookups(current.profileSwitches ?? [], at),
+        updatedAt: new Date().toISOString(),
+      };
+      return committed;
+    });
+    if (!committed) throw new Error(`Agent not found: ${agentId}`);
+    return structuredClone(committed);
   }
 
   async updateQueueGoalHold(
@@ -1733,6 +1751,7 @@ function preserveLaunchProvenance({ record, existing, options }: OwnedRecordFiel
 function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFields): void {
   if (!options.checklistWrite) preserveManagedChecklist(record, existing);
   preserveLaunchProvenance({ record, existing, options });
+  preserveHistoryLookupsOff(record, existing);
   if (!options.checklistWakeWrite)
     record.checklistWakeGenerations = existing?.checklistWakeGenerations;
   if (!existing) return;
@@ -1768,6 +1787,22 @@ function preserveCopiedNativeSession(
   } else if (record.persistence.sessionId === forkedFrom) {
     record.persistence = copy;
   }
+}
+
+/**
+ * Turning history lookups off is permanent, so a writer holding a copy from before it, such as a
+ * rename of an unloaded thread, cannot undo it. A copy without switches is left as it is.
+ */
+function preserveHistoryLookupsOff(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  const off = existing?.profileSwitches?.find((entry) => entry.historyLookup?.turnedOffAt)
+    ?.historyLookup?.turnedOffAt;
+  const switches = record.profileSwitches;
+  if (!off || !switches?.length) return;
+  if (switches.some((entry) => entry.historyLookup?.turnedOffAt !== undefined)) return;
+  record.profileSwitches = turnOffHistoryLookups(switches, off);
 }
 
 /** Tool access is fixed at creation. No later snapshot or update can widen it. */

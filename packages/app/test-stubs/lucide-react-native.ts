@@ -211,6 +211,7 @@ export const FilePlus = StubIcon;
 export const FileWarning = StubIcon;
 export const Focus = StubIcon;
 export const FolderCheck = StubIcon;
+export const FolderClock = StubIcon;
 export const FolderGit2 = StubIcon;
 export const FolderInput = StubIcon;
 export const FolderMinus = StubIcon;

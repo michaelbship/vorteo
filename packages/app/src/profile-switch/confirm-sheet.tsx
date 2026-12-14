@@ -11,6 +11,7 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { Bullet, BulletList } from "@/components/ui/bullet-list";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { toErrorMessage } from "@/utils/error-messages";
 
 /** Progress the owner reports while a switch that first stops the turn is underway. */
@@ -28,6 +29,8 @@ export interface ProfileSwitchRequest {
   /** Cancel the running turn, and decline its permission requests, before switching. */
   stopTurn: boolean;
   onStage: (stage: ProfileSwitchStage) => void;
+  /** The owner's answer to the history-lookup question; absent when it was not asked. */
+  historyLookups?: boolean;
 }
 
 interface ProfileSwitchSheetProps {
@@ -44,6 +47,12 @@ interface ProfileSwitchSheetProps {
    * recent messages. Older hosts copy recent messages only.
    */
   fullerRecord?: boolean;
+  /**
+   * Whether to ask if the new session may look up the thread's earlier tool results, which the
+   * target may be another vendor's, and the answer to start at: on, unless the owner declined on
+   * an earlier switch of the thread.
+   */
+  historyQuestion?: { asks: boolean; startsOn: boolean };
   /** Resolves once the daemon accepts the switch; the owner then closes the sheet. */
   onSwitch: (request: ProfileSwitchRequest) => Promise<void>;
   onNewTask?: () => void;
@@ -172,12 +181,16 @@ export function ProfileSwitchSheet({
   busy,
   carries,
   fullerRecord = false,
+  historyQuestion,
   onSwitch,
   onNewTask,
   onClose,
 }: ProfileSwitchSheetProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<SwitchState>({ status: "idle" });
+  const asksHistoryLookups = historyQuestion?.asks === true;
+  const startsOn = historyQuestion?.startsOn !== false;
+  const [historyLookups, setHistoryLookups] = useState(startsOn);
   const pending = state.status === "pending";
   const header = useMemo(
     () => ({ title: t("message.profileSwitch.confirm.title", { name: profileName }) }),
@@ -196,12 +209,13 @@ export function ProfileSwitchSheet({
     setState({ status: "pending", stage: stopTurn ? "stopping" : "switching" });
     onSwitch({
       stopTurn,
+      ...(asksHistoryLookups ? { historyLookups } : {}),
       onStage: (stage) =>
         setState((current) =>
           current.status === "pending" ? { status: "pending", stage } : current,
         ),
     }).catch((error: unknown) => setState({ status: "failed", error: toErrorMessage(error) }));
-  }, [pending, busy, onSwitch]);
+  }, [pending, busy, onSwitch, asksHistoryLookups, historyLookups]);
   let submitLabel = t("message.profileSwitch.confirm.switch");
   if (state.status === "pending") {
     submitLabel =
@@ -249,6 +263,21 @@ export function ProfileSwitchSheet({
     >
       <View style={styles.body}>
         <CarrySummary profileName={profileName} carries={carries} fullerRecord={fullerRecord} />
+        {asksHistoryLookups ? (
+          <View style={styles.option}>
+            <Text style={styles.optionText}>
+              {t("message.profileSwitch.confirm.historyLookups")}
+              {startsOn ? "" : ` ${t("message.profileSwitch.confirm.historyLookupsDeclined")}`}
+            </Text>
+            <Switch
+              value={historyLookups}
+              onValueChange={setHistoryLookups}
+              disabled={pending}
+              accessibilityLabel={t("message.profileSwitch.confirm.historyLookups")}
+              testID="profile-switch-history-lookups"
+            />
+          </View>
+        ) : null}
         {busy && !pending ? <BusyNotice /> : null}
         {state.status === "failed" ? (
           <Alert variant="error" description={state.error} testID="profile-switch-error" />
@@ -263,6 +292,8 @@ const styles = StyleSheet.create((theme) => ({
   lead: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   busySteps: { gap: theme.spacing[1.5] },
   busyLead: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  option: { flexDirection: "row", alignItems: "center", gap: theme.spacing[3] },
+  optionText: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   actions: {
     flexDirection: "row",
     flexWrap: "wrap",

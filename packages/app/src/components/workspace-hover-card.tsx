@@ -68,6 +68,8 @@ interface WorkspaceHoverCardProps {
   disabled?: boolean;
   /** Whether the sidebar row shows a pin marker in its trailing cluster. */
   showPinMarker?: boolean;
+  /** Whether the sidebar row has the thread count that folds its threads out. */
+  showThreadFold?: boolean;
 }
 
 export function WorkspaceHoverCard({
@@ -78,6 +80,7 @@ export function WorkspaceHoverCard({
   isDragging,
   disabled = false,
   showPinMarker = false,
+  showThreadFold = false,
   children,
 }: PropsWithChildren<WorkspaceHoverCardProps>): ReactNode {
   const { t } = useTranslation();
@@ -110,6 +113,7 @@ export function WorkspaceHoverCard({
           showProjectIcon={showProjectIcon}
           prHint={prHint}
           showPinMarker={showPinMarker}
+          showThreadFold={showThreadFold}
         />
       </HoverCardContent>
     </HoverCard>
@@ -122,12 +126,14 @@ export function WorkspaceHoverCardContent({
   showProjectIcon,
   prHint,
   showPinMarker = false,
+  showThreadFold = false,
 }: {
   workspace: SidebarWorkspaceEntry;
   loading?: boolean;
   showProjectIcon?: boolean;
   prHint: PrHint | null;
   showPinMarker?: boolean;
+  showThreadFold?: boolean;
 }): ReactElement {
   const { t } = useTranslation();
   const factoryState = useProjectFactory(
@@ -157,6 +163,7 @@ export function WorkspaceHoverCardContent({
         loading={loading}
         showProjectIcon={showProjectIcon}
         showPinMarker={showPinMarker}
+        showThreadFold={showThreadFold}
         hasFactoryReview={hasFactoryReview}
       />
       {prHint ? <PrBadge hint={prHint} style={styles.cardInfoRow} /> : null}

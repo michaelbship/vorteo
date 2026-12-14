@@ -2914,6 +2914,8 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         guardedWorkerArchive: true,
         finishedWorkerArchive: true,
+        // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
+        agentMove: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
@@ -3068,6 +3070,12 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitchRecordedContext: true,
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12.
         agentProfileSwitchFullerRecord: true,
+        // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06.
+        agentHistoryLookup: true,
+        // COMPAT(conversationImport): added 2026-12-07; retain gate through 2027-06-07.
+        conversationImport: true,
+        // COMPAT(conversationImportCancel): added 2026-12-07; retain gate through 2027-06-07.
+        conversationImportCancel: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
