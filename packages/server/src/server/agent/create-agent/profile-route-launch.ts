@@ -546,7 +546,12 @@ const REASONS: Record<string, readonly [string, string]> = {
     "is out of its plan and would use extra usage",
     "are out of their plans and would use extra usage",
   ],
+  credits: [
+    "is out of its plan and would use credits",
+    "are out of their plans and would use credits",
+  ],
   low: ["is nearly out", "are nearly out"],
+  "past-plan": ["would go past its plan", "would go past their plans"],
   "metered-unknown": [
     "has no usage reading and may use extra usage",
     "have no usage reading and may use extra usage",
@@ -560,6 +565,7 @@ const REASONS: Record<string, readonly [string, string]> = {
 /** How the owner can spend money on purpose, for the first account skipped only for cost. */
 const PICK_TO_PAY: Record<string, (name: string) => string> = {
   "extra-usage": (name) => `Pick ${name} yourself to use its extra usage.`,
+  credits: (name) => `Pick ${name} yourself to use its credits.`,
   "pay-per-use": (name) => `Pick ${name} yourself to pay for it per use.`,
 };
 

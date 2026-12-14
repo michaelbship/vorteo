@@ -1884,6 +1884,50 @@ test("the account order setting reaches daemons that know it, and an older clien
   expect(applied.sources.container.error).not.toBe("verification_failed");
 });
 
+test("the paid-usage setting reaches daemons that know it, keyed by each daemon's own account", async () => {
+  const { service, host, container } = fixture();
+  // Dev predates the setting and reports no key; it must stay synchronized without one.
+  host.config.paidUsage = { mode: "per-account", accounts: {} };
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "codex-work": { extends: "codex", label: "Work", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const id = (label: string) => definitions.find((entry) => entry.policy.label === label)!.id;
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      paidUsage: { mode: "per-account", accounts: { [id("Home")]: "use", [id("Work")]: "pick" } },
+    },
+  });
+  expect(saved.settings?.paidUsage?.accounts).toEqual({
+    [id("Home")]: "use",
+    [id("Work")]: "pick",
+  });
+
+  // An older app's save sends no paidUsage; the setting stays.
+  const older = await service.update({
+    expectedRevision: saved.revision,
+    settings: { appendSystemPrompt: "From an older app" },
+  });
+  expect(older.settings?.paidUsage?.mode).toBe("per-account");
+
+  const applied = await service.reconcile();
+  expect(host.config.paidUsage).toEqual({
+    mode: "per-account",
+    accounts: { "claude-home": "use", "codex-work": "pick" },
+  });
+  expect(container.config.paidUsage).toBeUndefined();
+  expect(applied.sources.host.error).toBeNull();
+  expect(applied.sources.container.error).not.toBe("verification_failed");
+
+  // A daemon restarted after a re-upgrade is projected the same choices again.
+  host.config.paidUsage = { mode: "per-account", accounts: {} };
+  await service.reconcile();
+  expect(host.config.paidUsage.accounts).toEqual({ "claude-home": "use", "codex-work": "pick" });
+});
+
 test("a model gateway in the Claude family gets no place in the account order", () => {
   const account = (id: string) => ({
     id,

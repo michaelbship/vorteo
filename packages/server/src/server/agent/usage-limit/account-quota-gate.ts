@@ -26,6 +26,18 @@ export interface AccountQuotaGateOptions {
   resolveProviderType: (provider: string) => string;
   onQueueWake?: (agentId: string) => void;
   onProviderRecovered?: (provider: string) => void;
+  /**
+   * Paid usage past the plan (Settings › Accounts, "When a plan runs out"): may this account,
+   * whose plan windows are used up, keep going on its credits or extra usage? `ownerPicked` is the
+   * owner's own pick of the account for the thread. Only the plan windows are relaxed: a live
+   * stop or a held thread (the provider itself refused) still blocks. Absent: never.
+   */
+  mayGoPastPlan?: (input: {
+    provider: string;
+    providerType: string;
+    usage: ProviderUsage;
+    ownerPicked: boolean;
+  }) => boolean;
   now?: () => number;
   graceMs?: number;
   forceRefreshCooldownMs?: number;
@@ -44,6 +56,13 @@ interface WaitingAgentEntry {
   resetsAt?: string;
   /** Held by the owner's account order rather than by quota; woken only when it admits. */
   accountOrder?: boolean;
+  ownerPicked?: boolean;
+}
+
+export interface AccountQuotaCheckOptions {
+  forceRefresh?: boolean;
+  /** The owner picked this account for the thread himself (see `mayGoPastPlan`). */
+  ownerPicked?: boolean;
 }
 
 /**
@@ -164,13 +183,14 @@ export class AccountQuotaGate {
     provider: string,
     model?: string | null,
     resetsAt?: string,
-    options?: { accountOrder?: boolean },
+    options?: { accountOrder?: boolean; ownerPicked?: boolean },
   ): void {
     this.waitingAgents.set(agentId, {
       provider,
       model,
       resetsAt,
       ...(options?.accountOrder ? { accountOrder: true } : {}),
+      ...(options?.ownerPicked ? { ownerPicked: true } : {}),
     });
   }
 
@@ -224,7 +244,10 @@ export class AccountQuotaGate {
         continue;
       }
       const forceRefresh = this.shouldForceRefresh(entry, now, refreshedProviders);
-      const verdict = await this.check(entry.provider, entry.model, { forceRefresh });
+      const verdict = await this.check(entry.provider, entry.model, {
+        forceRefresh,
+        ownerPicked: entry.ownerPicked === true,
+      });
       if (!verdict.allowed && !(await this.movesAlongAccountOrder(agentId))) continue;
       if (this.waitingAgents.get(agentId) !== entry) continue;
 
@@ -258,7 +281,7 @@ export class AccountQuotaGate {
   async check(
     provider: string,
     model?: string | null,
-    options?: { forceRefresh?: boolean },
+    options?: AccountQuotaCheckOptions,
   ): Promise<AccountQuotaCheck> {
     const now = this.now();
     const providerType = this.options.resolveProviderType(provider);
@@ -270,7 +293,7 @@ export class AccountQuotaGate {
     const holdBlocked = await this.checkHeldThreads(provider, providerType, targetBucket, now);
     if (holdBlocked) return holdBlocked;
 
-    return this.checkCachedTelemetry(provider, providerType, model, now, options?.forceRefresh);
+    return this.checkCachedTelemetry(provider, providerType, model, now, options);
   }
 
   private invalidateCompletionMarkers(provider: string, bucket: QuotaBucketKey): void {
@@ -371,11 +394,11 @@ export class AccountQuotaGate {
     providerType: string,
     model: string | null | undefined,
     now: number,
-    forceRefresh?: boolean,
+    options?: AccountQuotaCheckOptions,
   ): Promise<AccountQuotaCheck> {
     let usageResult: ProviderUsageListResult;
     try {
-      usageResult = await this.options.readCachedUsage({ forceRefresh });
+      usageResult = await this.options.readCachedUsage({ forceRefresh: options?.forceRefresh });
     } catch {
       return { allowed: true };
     }
@@ -387,6 +410,9 @@ export class AccountQuotaGate {
       isWindowExhausted(window, now, this.graceMs),
     );
     if (exhausted.length === 0) return { allowed: true };
+    const ownerPicked = options?.ownerPicked === true;
+    if (this.options.mayGoPastPlan?.({ provider, providerType, usage, ownerPicked }))
+      return { allowed: true };
 
     const resetsAt = latestFutureReset(exhausted, now, this.graceMs);
     return {

@@ -2,10 +2,18 @@ import {
   assertAccountOrderMovesProjection,
   changesAccountOrderMoves,
 } from "./execution-installation/settings/account-order-moves-admission.js";
+import {
+  assertPaidUsageProjection,
+  changesPaidUsage,
+} from "./execution-installation/settings/paid-usage-admission.js";
 import { assertClientGatewayEdits } from "./gateway/gateway-entry.js";
 import { type SpeechSecretSite } from "@getpaseo/protocol/provider-secrets";
 import { writeAccountOrderMovesFile } from "./agent/account-order/moves-file.js";
-import { UNSET_ACCOUNT_ORDER_MOVES } from "@getpaseo/protocol/installation-settings";
+import { writePaidUsageFile } from "./agent/account-order/paid-usage-file.js";
+import {
+  UNSET_ACCOUNT_ORDER_MOVES,
+  UNSET_PAID_USAGE,
+} from "@getpaseo/protocol/installation-settings";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
   changesInstallationProviders,
@@ -115,6 +123,8 @@ interface SupportedMutableConfigPatch {
   timeZone?: MutableDaemonConfig["timeZone"];
   /** Kept in memory and in its own file; never merged into config.json. */
   accountOrderMoves?: MutableDaemonConfig["accountOrderMoves"];
+  /** Kept in memory and in its own file (paid-usage-file.ts); never merged into config.json. */
+  paidUsage?: MutableDaemonConfig["paidUsage"];
   agentProfiles?: MutableDaemonConfig["agentProfiles"];
   sharedProviderPreferences?: MutableDaemonConfig["sharedProviderPreferences"];
   skills?: MutableDaemonConfig["skills"];
@@ -454,7 +464,8 @@ function changesInstallationCopies(
     changesProjectPolicies(current, patch) ||
     changesPrimaryConnectionCopy(current, patch) ||
     changesTimeZone(current, patch) ||
-    changesAccountOrderMoves(current, patch)
+    changesAccountOrderMoves(current, patch) ||
+    changesPaidUsage(current, patch)
   );
 }
 
@@ -466,6 +477,16 @@ function pickAccountOrderMovesPatch(patch: {
   return moves === undefined
     ? {}
     : { accountOrderMoves: { enabled: moves.enabled, afterLast: moves.afterLast } };
+}
+
+/** The mode and the per-account choices, replaced whole. */
+function pickPaidUsagePatch(patch: {
+  paidUsage?: MutableDaemonConfig["paidUsage"];
+}): SupportedMutableConfigPatch {
+  const paid = patch.paidUsage;
+  return paid === undefined
+    ? {}
+    : { paidUsage: { mode: paid.mode, accounts: { ...paid.accounts } } };
 }
 
 function pickProjectPolicies(patch: MutableDaemonConfigPatch): SupportedMutableConfigPatch {
@@ -556,6 +577,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...pickPrimaryConnection(patch),
     ...pickTimeZonePatch(patch),
     ...pickAccountOrderMovesPatch(patch),
+    ...pickPaidUsagePatch(patch),
     ...(patch.agentProfiles !== undefined ? { agentProfiles: patch.agentProfiles } : {}),
     ...(patch.sharedProviderPreferences !== undefined
       ? { sharedProviderPreferences: patch.sharedProviderPreferences }
@@ -688,6 +710,8 @@ export class DaemonConfigStore {
       // Always present, so the coordinator sees this daemon follows the setting. Startup reads
       // the daemon's own file into `initial`; see moves-file.ts.
       accountOrderMoves: initial.accountOrderMoves ?? { ...UNSET_ACCOUNT_ORDER_MOVES },
+      // Same: always present, read at startup from paid-usage.json (paid-usage-file.ts).
+      paidUsage: initial.paidUsage ?? structuredClone(UNSET_PAID_USAGE),
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });
@@ -1079,6 +1103,7 @@ export class DaemonConfigStore {
     assertPrimaryConnectionProjection({ current: this.current, patch: parsed, admission });
     assertTimeZoneProjection({ current: this.current, patch: parsed, admission });
     assertAccountOrderMovesProjection({ current: this.current, patch: parsed, admission });
+    assertPaidUsageProjection({ current: this.current, patch: parsed, admission });
     const marker = reconciledSupportMarker(this.current, parsed, admission);
     if (marker !== undefined) parsed.installationPrimaryConnectionSupported = marker;
     const automatic = reconciledAutomaticMarker(this.current, parsed, admission);
@@ -1266,6 +1291,7 @@ export class DaemonConfigStore {
     Object.assign(merged, pickPrimaryConnection(parsedPatch));
     Object.assign(merged, pickTimeZonePatch(parsedPatch));
     Object.assign(merged, pickAccountOrderMovesPatch(parsedPatch));
+    Object.assign(merged, pickPaidUsagePatch(parsedPatch));
     Object.assign(merged, replacementProviderPreferences(parsedPatch));
     replaceAccountQuotaPolicy(merged, parsedPatch);
     const next = MutableDaemonConfigSchema.parse(
@@ -1298,9 +1324,21 @@ export class DaemonConfigStore {
         const movesChanged =
           next.accountOrderMoves !== undefined &&
           !isEqualValue(next.accountOrderMoves, previousMoves);
+        const previousPaidUsage = this.current.paidUsage;
+        const paidUsageChanged =
+          next.paidUsage !== undefined && !isEqualValue(next.paidUsage, previousPaidUsage);
+        let movesWritten = false;
+        let paidUsageWritten = false;
         try {
           // Inside the rollback: a failed setting write restores config.json too.
-          if (movesChanged) writeAccountOrderMovesFile(this.paseoHome, next.accountOrderMoves!);
+          if (movesChanged) {
+            movesWritten = true;
+            writeAccountOrderMovesFile(this.paseoHome, next.accountOrderMoves!);
+          }
+          if (paidUsageChanged) {
+            paidUsageWritten = true;
+            writePaidUsageFile(this.paseoHome, next.paidUsage!);
+          }
           this.applyReplacement(
             next,
             { removedProviders },
@@ -1310,8 +1348,10 @@ export class DaemonConfigStore {
         } catch (error) {
           try {
             writer.save(persistedBeforePatch);
-            if (previousMoves && movesChanged)
+            if (previousMoves && movesWritten)
               writeAccountOrderMovesFile(this.paseoHome, previousMoves);
+            if (previousPaidUsage && paidUsageWritten)
+              writePaidUsageFile(this.paseoHome, previousPaidUsage);
           } catch (rollbackError) {
             throw new ConfigWriterError("uncertain", true, {
               cause: new AggregateError([error, rollbackError], "Configuration rollback failed"),
@@ -1372,6 +1412,7 @@ export class DaemonConfigStore {
           providers: { ...this.registeredProviderDefaults, ...resolved.mutable.providers },
           plugins: this.current.plugins,
           accountOrderMoves: this.current.accountOrderMoves,
+          paidUsage: this.current.paidUsage,
           ...(this.current.sharedProviderPreferences?.installation
             ? {
                 agentProfiles: this.current.agentProfiles,

@@ -58,6 +58,7 @@ import { useInstallationSettings } from "@/execution-installation/settings";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
+import { PaidUsageSettings } from "./paid-usage-settings";
 import { environmentLabel } from "./provider-connection-status";
 import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
@@ -712,6 +713,13 @@ function ProviderCatalog({
       </View>
       <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <PrimaryConnectionRow definitions={definitions} environments={environments} />
+      <PaidUsageSettings
+        snapshot={data}
+        definitions={definitions}
+        environments={environments}
+        busy={change.isPending}
+        save={change.mutate}
+      />
       {[true, false].map((enabled) => (
         <DraggableList
           key={String(enabled)}

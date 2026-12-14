@@ -1,5 +1,8 @@
 import { homedir } from "node:os";
-import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
+import {
+  installationProviderReference,
+  paidUsageAllowedByDefault,
+} from "@getpaseo/protocol/installation-settings";
 import type { ProviderOverrides } from "@getpaseo/protocol/provider-config";
 import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
 import { safeProviderType } from "../../system-project/launch-selection.js";
@@ -7,6 +10,7 @@ import { usageForLaunchModel } from "../account-pool/model-windows.js";
 import type { ProviderSnapshotEntry } from "../agent-sdk-types.js";
 import { destinationStop, offersModel, type AccountOrderTurnOptions } from "./owner-send.js";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import { hasCreditsBalance, isGatewayAccount, paidModeReadable } from "./paid-usage.js";
 import type {
   AccountPayer,
   NotReadyCause,
@@ -33,11 +37,16 @@ export type OtherPayerPolicy =
   | "pinned-only";
 
 // KNOWN-LIMITATION(profile-codex-payer): "quota-gate" (same as today's direct Codex launch) is
-// the owner's choice of 11 December (option 1, "Use the Codex plan"): a profile may start a Codex
-// account without the owner picking it, under the plan's quota gate, never on credits; accepted
-// because it is the owner's decision and keeps today's behaviour; to close: a later Settings
-// switch (feat/paid-usage) adds credits use, chosen by the owner; "no-credits" and "pinned-only"
-// remain one-value changes, which the test table in profile-facts.test.ts covers for all three.
+// the owner's choice of 11 December (option 1, "Use the Codex plan"). It never reads
+// the credits balance: a Codex account is a plan payer, judged by its plan windows alone, so a
+// profile may start it while its plan has room or its usage is unknown, credits or not. Going on
+// past a used-up plan is decided separately by the owner's "When a plan runs out" setting
+// (Settings › Accounts; pastPlanReadable and pastPlanByItself on these facts), which looks at the
+// credits balance; accepted because Vorteo cannot tell gifted credits from bought ones or see
+// auto top-up, and whether the Codex CLI itself spends credits once the plan is out is not
+// verified (paid-usage-codex-cli-unverified); to close: read a credits source or auto-top-up flag
+// if OpenAI ever exposes one. "no-credits" and "pinned-only" remain one-value changes, covered by
+// the test table in profile-facts.test.ts.
 export const PROFILE_OTHER_PAYER_POLICY: OtherPayerPolicy = "quota-gate";
 
 export interface PayerInput {
@@ -102,12 +111,6 @@ export function claudeMeasuredSubscription(reading: ProviderUsage | undefined): 
   );
 }
 
-function hasCreditsBalance(reading: ProviderUsage | undefined): boolean {
-  return (reading?.balances ?? []).some(
-    ({ id, remaining }) => id === "credits" && (remaining ?? 0) > 0,
-  );
-}
-
 const ACCOUNT_REFERENCE_PREFIX = "installation-account/";
 
 /**
@@ -127,11 +130,7 @@ export function localConfiguredProvider(
   return matches.length === 1 ? matches[0][0] : null;
 }
 
-/** A model gateway account: every turn is paid per use. */
-export function isGatewayAccount(providerId: string, settings: MutableDaemonConfig): boolean {
-  const override = settings.providers?.[providerId] as { gateway?: unknown } | undefined;
-  return override?.gateway !== undefined || providerId.startsWith("gateway-account-");
-}
+export { isGatewayAccount };
 
 export interface ProfileFactsInput {
   readonly options: AccountOrderTurnOptions;
@@ -474,5 +473,13 @@ async function accountFacts(input: {
     payer: payer.payer,
     models,
     pinnedByProfile: payer.pinnedByProfile,
+    // "When a plan runs out" (Settings › Accounts). A gateway never takes part.
+    pastPlanReadable: !gateway && paidModeReadable(reading, providerType),
+    pastPlanByItself: paidUsageAllowedByDefault({
+      paidUsage: settings.paidUsage,
+      account: providerId,
+      providerType,
+      gateway,
+    }),
   };
 }

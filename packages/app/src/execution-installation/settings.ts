@@ -68,6 +68,8 @@ export async function requestInstallationSettings(
       "X-Vorteo-Primary-Connection": "1",
       "X-Vorteo-Time-Zone": "1",
       "X-Vorteo-Account-Order-Moves": "1",
+      // COMPAT(paidUsage): "When a plan runs out" (Settings › Accounts).
+      "X-Vorteo-Paid-Usage": "1",
       "X-Vorteo-Automatic-Primary": "1",
       ...GATEWAY_SETTINGS_READER_HEADERS,
     },

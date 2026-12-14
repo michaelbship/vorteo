@@ -10,6 +10,20 @@ import {
   splitAccountOrderMoves,
   withoutAccountOrderMoves,
 } from "./account-order-moves-file.js";
+import {
+  PAID_USAGE_SETTINGS_FILE,
+  type HeldPaidUsage,
+  NO_HELD_PAID_USAGE,
+  committedPaidUsage,
+  holdsPaidUsage,
+  LATCHED_PAID_USAGE,
+  mergePaidUsage,
+  onlyLatchedPaidUsage,
+  paidUsageStateDigest,
+  parseHeldPaidUsage,
+  splitPaidUsage,
+  withoutPaidUsage,
+} from "./paid-usage-file.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { InstallationSkillPackages } from "./skill-packages.js";
 import {
@@ -153,6 +167,59 @@ export function createSettingsJournal(
   syncFileAndDirectory(directory);
   const file = path.join(directory, "state.json");
   const movesFile = path.join(directory, ACCOUNT_ORDER_MOVES_SETTINGS_FILE);
+  const paidUsageFile = path.join(directory, PAID_USAGE_SETTINGS_FILE);
+  // An unreadable paid-usage.json latches Wait for this coordinator's life: it is never read as
+  // the default (which lets OpenAI accounts spend credits), and never rewritten until the owner
+  // saves a choice, when it is first moved aside and kept.
+  // KNOWN-LIMITATION(paid-usage-unreadable-latch): while the file is unreadable the app shows Wait,
+  // not the owner's lost choice, and an owner who saves Wait itself leaves the damaged file in
+  // place (it still reads as Wait after a restart); accepted because Wait spends nothing and the
+  // file is kept for recovery; to close: show the owner that the stored choice could not be read.
+  let paidUsageLatched = false;
+  const readPaidFile = (): HeldPaidUsage | "unreadable" => {
+    let text: string;
+    try {
+      text = readFileSync(paidUsageFile, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return NO_HELD_PAID_USAGE;
+      return "unreadable";
+    }
+    return parseHeldPaidUsage(text);
+  };
+  const readPaid = (stateText: string): HeldPaidUsage => {
+    if (paidUsageLatched) return LATCHED_PAID_USAGE;
+    const paid = readPaidFile();
+    if (paid !== "unreadable") return committedPaidUsage(paid, stateText);
+    paidUsageLatched = true;
+    warn(
+      `${paidUsageFile} could not be read. "When a plan runs out" is treated as Wait, so no account goes past its plan by itself, and the file is left as it is until the owner chooses again in Settings › Accounts.`,
+    );
+    return LATCHED_PAID_USAGE;
+  };
+  /**
+   * Preserves a damaged `paid-usage.json` under a collision-safe `.unreadable-<time>` copy while
+   * leaving `paid-usage.json` itself in place until the atomic replacement succeeds.
+   */
+  const preserveUnreadablePaidUsage = () => {
+    let bytes: Buffer;
+    try {
+      bytes = readFileSync(paidUsageFile);
+    } catch {
+      return;
+    }
+    const base = `${paidUsageFile}.unreadable-${Date.now()}`;
+    for (let suffix = 0; ; suffix += 1) {
+      const target = suffix === 0 ? base : `${base}-${suffix}`;
+      try {
+        writeFileSync(target, bytes, { mode: 0o600, flag: "wx" });
+        sync(target);
+        return;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === "EEXIST") continue;
+        throw error;
+      }
+    }
+  };
   const readHeld = () =>
     parseHeldAccountOrderMoves(existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null);
   const readCommittedMoves = (stateText: string) =>
@@ -194,25 +261,42 @@ export function createSettingsJournal(
       warn("The account order setting was saved but its file could not be marked; retrying later.");
     }
   };
+  const markPaidUsageCommitted = (held: HeldPaidUsage) => {
+    try {
+      writeFile(paidUsageFile, JSON.stringify({ ...held, committed: true }, null, 2));
+      sync(paidUsageFile);
+    } catch {
+      warn("The paid-usage setting was saved but its file could not be marked; retrying later.");
+    }
+  };
   /**
    * Whether the visible state.json is safe to build on: no unmarked setting belongs to it, or it
    * is now on disk. A missing mark is finished once the flush succeeds.
    */
   const settledOnDisk = (stateText: string): boolean => {
     const held = readHeld();
-    if (
-      held.committed !== false ||
-      held.stateDigest === undefined ||
-      held.stateDigest !== accountOrderStateDigest(stateText)
-    )
-      return true;
+    const movesPending =
+      held.committed === false &&
+      held.stateDigest !== undefined &&
+      held.stateDigest === accountOrderStateDigest(stateText);
+    const paid = paidUsageLatched ? null : readPaidFile();
+    const pendingPaidToMark =
+      paid !== null &&
+      paid !== "unreadable" &&
+      paid.committed === false &&
+      paid.stateDigest !== undefined &&
+      paid.stateDigest === paidUsageStateDigest(stateText)
+        ? paid
+        : null;
+    if (!movesPending && !pendingPaidToMark) return true;
     try {
       sync(file);
     } catch {
-      warn("The settings file could not be flushed to disk; its account order mark waits.");
+      warn("The settings file could not be flushed to disk; its sidecar mark waits.");
       return false;
     }
-    markCommitted(held);
+    if (movesPending) markCommitted(held);
+    if (pendingPaidToMark) markPaidUsageCommitted(pendingPaidToMark);
     return true;
   };
   const gateways = gatewayDefinitionsStore(directory, warn);
@@ -226,17 +310,19 @@ export function createSettingsJournal(
       const text = readFileSync(file, "utf8");
       const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
       settledOnDisk(text);
-      return mergeGatewayDefinitions(
-        mergeAccountOrderMoves(stored, readCommittedMoves(text)),
-        gateways.entryFor(text, stored.revision, visibleStateOnDiskOrRefuse(file, sync)),
+      return mergePaidUsage(
+        mergeGatewayDefinitions(
+          mergeAccountOrderMoves(stored, readCommittedMoves(text)),
+          gateways.entryFor(text, stored.revision, visibleStateOnDiskOrRefuse(file, sync)),
+        ),
+        readPaid(text),
       );
     },
     gatewaysUnavailable: () => gateways.unavailable(),
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
-      // The account order setting and the gateway definitions each live in a file of their own,
-      // so an older coordinator can always read state.json. Both records are paired by checksum
-      // with the same final state.json text.
+      // The account order setting, paid-usage setting, and gateway definitions each live in a file
+      // of their own, so an older coordinator can always read state.json.
       const currentText = existsSync(file) ? readFileSync(file, "utf8") : null;
       // The record of an earlier save is replaced only once the state.json it describes is on
       // disk; otherwise a crash could pair this save's record with an older state.json.
@@ -244,7 +330,10 @@ export function createSettingsJournal(
         throw new Error("The last settings save has not reached the disk yet. Try again.");
       const committed =
         currentText !== null ? readCommittedMoves(currentText) : parseHeldAccountOrderMoves(null);
-      const { state: withoutGateways, entry } = splitGatewayDefinitions(validated);
+      let committedPaid: HeldPaidUsage = paidUsageLatched ? LATCHED_PAID_USAGE : NO_HELD_PAID_USAGE;
+      if (currentText !== null) committedPaid = readPaid(currentText);
+      const { state: withoutPaid, held: paid } = splitPaidUsage(validated, committedPaid);
+      const { state: withoutGateways, entry } = splitGatewayDefinitions(withoutPaid);
       const { state, held } = splitAccountOrderMoves(withoutGateways, committed);
       const text = JSON.stringify(state, null, 2);
       // The gateway entry is recorded before state.json, never based on an unflushed one.
@@ -265,8 +354,31 @@ export function createSettingsJournal(
         writeFile(movesFile, JSON.stringify(pending, null, 2));
         sync(movesFile);
       }
+      // "When a plan runs out" follows the same digest-committed protocol. While an unreadable
+      // file is latched, any save that carries no new explicit choice (including settings: null /
+      // conflict states or the latched Wait itself) leaves the damaged file byte-identical. A new
+      // owner choice first preserves a backup copy, writes the pending record paired with the new
+      // state.json digest (with previous = Wait), and unlatches + marks committed only after
+      // state.json is flushed to disk.
+      const keepPaid = paidUsageLatched
+        ? holdsPaidUsage(paid) && !onlyLatchedPaidUsage(paid)
+        : holdsPaidUsage(paid) || existsSync(paidUsageFile);
+      const pendingPaid = {
+        ...paid,
+        stateDigest: paidUsageStateDigest(text),
+        committed: false,
+      };
+      if (keepPaid) {
+        if (paidUsageLatched) preserveUnreadablePaidUsage();
+        writeFile(paidUsageFile, JSON.stringify(pendingPaid, null, 2));
+        sync(paidUsageFile);
+      }
       commitState(text);
       if (keep) markCommitted(pending);
+      if (keepPaid) {
+        paidUsageLatched = false;
+        markPaidUsageCommitted(pendingPaid);
+      }
       markGatewayEntrySaved(commit, warn);
     },
     backup(backup) {
@@ -274,7 +386,11 @@ export function createSettingsJournal(
       // so an older coordinator can always read them; accepted because the live value is kept in
       // its own file and the backups exist to recover policy differences; to close: keep a copy
       // beside each backup.
-      const validated = SettingsBackupSchema.parse(withoutAccountOrderMoves(backup));
+      // KNOWN-LIMITATION(paid-usage-backups): the same for "When a plan runs out"; accepted for
+      // the same reason; to close: keep a copy beside each backup.
+      const validated = SettingsBackupSchema.parse(
+        withoutPaidUsage(withoutAccountOrderMoves(backup)),
+      );
       const backups = path.join(directory, "backups");
       ensurePrivateDirectory(backups);
       const receipt = path.join(backups, `${randomUUID()}.json`);

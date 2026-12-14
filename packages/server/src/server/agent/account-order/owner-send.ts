@@ -434,6 +434,15 @@ async function judgeMove(
 ): Promise<Judgement | null> {
   const reading = await options.store.read();
   const settings = options.getSettings();
+  // KNOWN-LIMITATION(paid-usage-mover-plan-only): automatic moves judge plan windows only and
+  // ignore "When a plan runs out" (Settings › Accounts): a thread still moves off an account at 1%
+  // left even when that account may go past its plan, and a destination counts as having room
+  // only on its plan; accepted because the mover is Claude-only and moves between direct Claude
+  // sign-ins, where the default leaves extra usage to the owner's pick, and moving early never
+  // spends money; to close: pass the per-account paid-usage verdict (mayGoPastPlan) into the
+  // walk, keep a thread on an account allowed past its plan instead of moving it, rank a
+  // destination allowed past its plan after every one with plan room, and give the mover Codex
+  // rows (a Codex thread is "unsupported" today).
   const governed = orderGoverns(view, settings, reading);
   if (!governed) return null;
   const { model, providerType, source } = governed;

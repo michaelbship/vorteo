@@ -1236,7 +1236,8 @@ export class InstallationSettingsService {
               patch.installationPrimaryConnectionSupported &&
             automaticMarkerSettled(verifiedConfig, patch))) &&
         timeZoneSettled(verifiedConfig, patch) &&
-        accountOrderMovesSettled(verifiedConfig, patch)
+        accountOrderMovesSettled(verifiedConfig, patch) &&
+        paidUsageSettled(verifiedConfig, patch)
         ? null
         : "verification_failed",
     );
@@ -1305,7 +1306,22 @@ function environmentCopiesSettled(
           patch.installationPrimaryConnectionSupported &&
         automaticMarkerSettled(local, patch))) &&
     timeZoneSettled(local, patch) &&
-    accountOrderMovesSettled(local, patch)
+    accountOrderMovesSettled(local, patch) &&
+    paidUsageSettled(local, patch)
+  );
+}
+
+/** The daemon's "When a plan runs out" matches, or this daemon predates the setting. */
+function paidUsageSettled(
+  local: MutableDaemonConfig,
+  patch: ReturnType<typeof projectInstallationSettings>,
+): boolean {
+  return (
+    patch.paidUsage === undefined ||
+    isDeepStrictEqual(
+      local.paidUsage && { mode: local.paidUsage.mode, accounts: local.paidUsage.accounts },
+      patch.paidUsage,
+    )
   );
 }
 

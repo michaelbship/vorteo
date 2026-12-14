@@ -3118,6 +3118,72 @@ describe("account order under an installation coordinator", () => {
     await store.patchFromClient({ accountOrderMoves: { enabled: true, afterLast: "wait" } });
     expect(store.get().accountOrderMoves?.enabled).toBe(true);
   });
+
+  test("an installation daemon refuses paidUsage changes that do not match coordinator admission", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-paid-usage-admission-"));
+    tempDirs.push(home);
+    let admission!: InstallationSettingsAdmission;
+    const { initial, store } = managedStore(home, () => admission);
+    const definitions = [
+      ...readInstallationProviders("host", initial.providers),
+      {
+        id: "def-claude",
+        providerType: "claude",
+        bindings: { host: "claude" },
+        policy: { label: "Claude", enabled: true },
+      },
+    ];
+    const claudeDef = definitions.find((entry) => entry.bindings.host === "claude")!;
+    admission = {
+      ...binding,
+      installationInstructions: "",
+      settings: {
+        ...readInstallationSettings(initial),
+        providerDefinitions: definitions,
+        paidUsage: { mode: "wait", accounts: {} },
+      },
+    };
+    // Direct client attempt to flip to keep-going while coordinator holds Wait is refused.
+    await expect(
+      store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } }),
+    ).rejects.toThrow("When a plan runs out");
+    expect(store.get().paidUsage).toEqual({ mode: "per-account", accounts: {} });
+
+    // Coordinator-admitted Wait succeeds.
+    await store.patchFromClient({ paidUsage: { mode: "wait", accounts: {} } });
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
+    // Per-account mismatch (wrong choice for the local binding) is refused.
+    admission.settings.paidUsage = {
+      mode: "per-account",
+      accounts: { [claudeDef.id]: "pick" },
+    };
+    await expect(
+      store.patchFromClient({
+        paidUsage: { mode: "per-account", accounts: { claude: "use" } },
+      }),
+    ).rejects.toThrow("When a plan runs out");
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
+    // Exact coordinator-admitted per-account projection (mapped from definition id to local id) succeeds.
+    await store.patchFromClient({
+      paidUsage: { mode: "per-account", accounts: { claude: "pick" } },
+    });
+    expect(store.get().paidUsage).toEqual({
+      mode: "per-account",
+      accounts: { claude: "pick" },
+    });
+
+    // Older coordinator omitting paidUsage fails closed on any change.
+    delete admission.settings.paidUsage;
+    await expect(
+      store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } }),
+    ).rejects.toThrow("When a plan runs out");
+    expect(store.get().paidUsage).toEqual({
+      mode: "per-account",
+      accounts: { claude: "pick" },
+    });
+  });
 });
 
 import { readInstallationProviders } from "./execution-installation/settings/providers.js";
