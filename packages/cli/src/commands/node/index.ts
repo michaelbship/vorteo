@@ -53,12 +53,12 @@ interface NodeCliOptions extends CommandOptions {
 }
 
 export function createNodeCommand(): Command {
-  const node = new Command("node").description(
-    "Manage remote Execution Nodes (vorteo-node daemons) linked to this Vorteo Host",
-  );
+  const node = new Command("worker")
+    .alias("node")
+    .description("Manage remote Workers (vorteo-worker daemons) connected to this Vorteo Host");
 
   addJsonAndDaemonHostOptions(
-    node.command("ls").description("List linked Execution Nodes and their health"),
+    node.command("ls").description("List connected Workers and their health"),
   ).action(
     withOutput(
       async (options: NodeCliOptions, _command: Command): Promise<CommandResult<NodeSummary>> => {

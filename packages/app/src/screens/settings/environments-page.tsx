@@ -1,22 +1,26 @@
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { SettingsRevealContext } from "@/components/settings/reveal-context";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard } from "@/components/settings";
-import { SettingsDialogRow } from "@/components/settings/list-summary";
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
-import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
-import { InstallationSettingsStatus } from "@/execution-installation/settings-status";
+import { SettingsDialogRow } from "@/components/settings/list-summary";
+import { SettingsRevealContext } from "@/components/settings/reveal-context";
+import { Button } from "@/components/ui/button";
+import { readExecutionInstallation } from "@/execution-installation/policy";
 import { EnvironmentResourceExclusions } from "@/execution-installation/resource-exclusions";
 import { useInstallationSettings } from "@/execution-installation/settings";
+import { InstallationSettingsStatus } from "@/execution-installation/settings-status";
 import { selectSettingsHost, useSettingsHostSelection } from "@/navigation/settings-presentation";
+import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
+import { settingsStyles } from "@/styles/settings";
 import type { HostProfile } from "@/types/host-connection";
 import { formatConnectionStatus } from "@/utils/daemons";
-import { settingsStyles } from "@/styles/settings";
-import { HostSettingsPage } from "./host-page";
+import { DevMigrationWizard } from "./dev-migration-wizard";
 import { ExecutionNodesSection } from "./execution-nodes-section";
+import { HostSettingsPage } from "./host-page";
 import { useSettingsFocus } from "./settings-focus";
 
-/** How many shared resources an environment has turned off. */
+/** How many shared resources a node has turned off. */
 function useExclusionCount(serverId: string): number {
   const { data } = useInstallationSettings();
   const exclusions = data?.settings?.resourceExclusions[serverId];
@@ -27,13 +31,15 @@ function useExclusionCount(serverId: string): number {
   }, 0);
 }
 
-function EnvironmentRow({
+function ExecutionHostRow({
   host,
+  isLegacyDev,
   open,
   onOpenChange,
   onHostRemoved,
 }: {
   host: HostProfile;
+  isLegacyDev: boolean;
   open: boolean;
   onOpenChange: (serverId: string, open: boolean) => void;
   onHostRemoved: () => void;
@@ -41,10 +47,12 @@ function EnvironmentRow({
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const exclusions = useExclusionCount(host.serverId);
   const status = formatConnectionStatus(snapshot?.connectionStatus ?? "connecting");
+  const roleNote = isLegacyDev ? "Legacy Dev container" : "Home · Conversations live here";
+  const baseHint = `${status} · ${roleNote}`;
   const hint =
     exclusions > 0
-      ? `${status}. ${exclusions} ${exclusions === 1 ? "exception" : "exceptions"}`
-      : status;
+      ? `${baseHint} · ${exclusions} ${exclusions === 1 ? "exception" : "exceptions"}`
+      : baseHint;
   const change = useCallback(
     (next: boolean) => onOpenChange(host.serverId, next),
     [host.serverId, onOpenChange],
@@ -55,7 +63,7 @@ function EnvironmentRow({
   }, [change, onHostRemoved]);
   return (
     <SettingsDialogRow
-      label={host.label}
+      label={isLegacyDev ? `${host.label} (Legacy)` : host.label}
       hint={hint}
       open={open}
       onOpenChange={change}
@@ -63,9 +71,8 @@ function EnvironmentRow({
     >
       <View testID={`settings-environment-${host.serverId}`}>
         <HostSettingsPage serverId={host.serverId} onHostRemoved={removed} />
-        {/* Exceptions are rare, so the long resource list stays closed until asked for. */}
         <SettingsAdvancedGroup
-          title="Environment exceptions"
+          title="Worker exceptions"
           testID={`settings-environment-exceptions-${host.serverId}`}
         >
           <InstallationSettingsStatus showStatus>
@@ -77,28 +84,45 @@ function EnvironmentRow({
   );
 }
 
-const SUMMARY_STACK_STYLE = { gap: 16 } as const;
-
 /**
- * Every environment on one line with its connection status. Edit opens that environment's full
- * settings in a dialog, so nobody scrolls through each environment's details to reach the next
- * section. Self-contained, so a page can mount it as one group. A host overview address
- * (`/settings/hosts/<id>/host`) opens that environment's dialog.
+ * Unified Execution Nodes surface replacing the rigid legacy Environments section.
+ * Shows the Primary Host at the top, linked remote Execution Nodes directly underneath,
+ * and—only when an unmigrated legacy Dev container is present—a deprecation card that
+ * launches the step-by-step Dev container migration wizard.
  */
 export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => void }) {
   const hosts = useHosts();
   const focus = useSettingsFocus();
   const focusedId = focus?.kind === "environment" ? focus.serverId : null;
   const [openId, setOpenId] = useState<string | null>(null);
+  const [migrationOpen, setMigrationOpen] = useState(false);
+
+  const installation = readExecutionInstallation();
+  const containerIds = useMemo(
+    () =>
+      new Set(
+        (installation?.environments ?? [])
+          .filter((env) => env.kind === "container")
+          .map((env) => env.serverId),
+      ),
+    [installation],
+  );
+
+  const primaryHosts = useMemo(
+    () => hosts.filter((host) => !containerIds.has(host.serverId)),
+    [hosts, containerIds],
+  );
+  const legacyDevHosts = useMemo(
+    () => hosts.filter((host) => containerIds.has(host.serverId)),
+    [hosts, containerIds],
+  );
+
   useEffect(() => {
     if (!focusedId) return;
     selectSettingsHost(focusedId);
     setOpenId(focusedId);
   }, [focusedId]);
-  // Every setting this pane indexes (name, color, badge, restart, update, remove, exceptions)
-  // lives in an environment's dialog. A jump or search result that lands on one opens the
-  // selected environment's dialog; Advanced groups inside open from the same reveal. Only a
-  // jump made after mount counts, so reopening the page never opens a dialog by itself.
+
   const reveal = useContext(SettingsRevealContext);
   const selectedId = useSettingsHostSelection();
   const seenNonce = useRef(reveal.nonce);
@@ -109,6 +133,7 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
     const target = hosts.find((host) => host.serverId === selectedId) ?? hosts[0];
     if (target) setOpenId(target.serverId);
   }, [reveal.nonce, reveal.targetSettingId, reveal.targetPane, reveal.pane, hosts, selectedId]);
+
   const change = useCallback((serverId: string, open: boolean) => {
     if (open) selectSettingsHost(serverId);
     setOpenId((current) => {
@@ -116,29 +141,100 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
       return current === serverId ? null : current;
     });
   }, []);
+
+  const openMigration = useCallback(() => setMigrationOpen(true), []);
+  const closeMigration = useCallback(() => setMigrationOpen(false), []);
+
   if (!hosts.length) {
-    return <Text style={settingsStyles.rowHint}>Connect an environment to manage settings.</Text>;
+    return <Text style={settingsStyles.rowHint}>Connect your Home Host to manage workers.</Text>;
   }
-  const activeHostId = selectedId ?? hosts[0]?.serverId ?? null;
+
+  const primaryHostId =
+    primaryHosts.find((host) => host.serverId === selectedId)?.serverId ??
+    primaryHosts[0]?.serverId ??
+    selectedId ??
+    hosts[0]?.serverId ??
+    null;
+
   return (
-    <View style={SUMMARY_STACK_STYLE}>
+    <View style={styles.stack}>
       <SettingsCard testID="settings-environment-scroll">
-        {hosts.map((host) => (
-          <EnvironmentRow
+        {primaryHosts.map((host) => (
+          <ExecutionHostRow
             key={host.serverId}
             host={host}
+            isLegacyDev={false}
             open={openId === host.serverId}
             onOpenChange={change}
             onHostRemoved={onHostRemoved}
           />
         ))}
       </SettingsCard>
-      <ExecutionNodesSection serverId={activeHostId} />
+
+      <ExecutionNodesSection serverId={primaryHostId} embedded />
+
+      {legacyDevHosts.length > 0 ? (
+        <SettingsCard testID="settings-legacy-dev-migration-card">
+          <View style={styles.migrationBanner}>
+            <Text style={styles.migrationTitle}>Legacy Dev container</Text>
+            <Text style={settingsStyles.rowHint}>
+              Legacy Dev environments have been replaced by Workers. Move your Dev conversations and
+              data to Home, then either delete the container or keep it running as a lightweight
+              Worker.
+            </Text>
+            <View style={styles.migrationActions}>
+              <Button
+                variant="default"
+                size="sm"
+                onPress={openMigration}
+                testID="settings-migrate-dev-btn"
+              >
+                Migrate &amp; retire…
+              </Button>
+            </View>
+          </View>
+          {legacyDevHosts.map((host) => (
+            <ExecutionHostRow
+              key={host.serverId}
+              host={host}
+              isLegacyDev
+              open={openId === host.serverId}
+              onOpenChange={change}
+              onHostRemoved={onHostRemoved}
+            />
+          ))}
+        </SettingsCard>
+      ) : null}
+
+      <DevMigrationWizard visible={migrationOpen} onClose={closeMigration} />
     </View>
   );
 }
 
-/** The Environments pane body. Kept for the current catalog entry. */
+/** The unified Execution nodes pane body (exported under legacy name for catalog compatibility). */
 export function EnvironmentsPane({ onHostRemoved }: { onHostRemoved: () => void }) {
   return <EnvironmentsSummary onHostRemoved={onHostRemoved} />;
 }
+
+export { EnvironmentsPane as ExecutionNodesPane };
+
+const styles = StyleSheet.create((theme) => ({
+  stack: {
+    gap: theme.spacing[4],
+  },
+  migrationBanner: {
+    padding: theme.spacing[3],
+    gap: theme.spacing[2],
+  },
+  migrationTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  migrationActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+    marginTop: theme.spacing[1],
+  },
+}));

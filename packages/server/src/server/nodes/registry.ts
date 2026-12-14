@@ -210,7 +210,8 @@ export class ExecutionNodeRegistry {
     if (record.endpoint) {
       await this.refreshOne(nodeId);
     }
-    return buildNodeSummary(this.records.get(nodeId)!, this.witness.getCachedHead(nodeId));
+    const updated = this.records.get(nodeId)!;
+    return buildNodeSummary(updated, this.witness.getCachedHead(nodeId, updated.fingerprint));
   }
 
   async removeNode(nodeId: string): Promise<void> {
@@ -225,14 +226,16 @@ export class ExecutionNodeRegistry {
   async listNodes(): Promise<NodeSummary[]> {
     await this.ensureReady();
     return Array.from(this.records.values()).map((r) =>
-      buildNodeSummary(r, this.witness.getCachedHead(r.nodeId)),
+      buildNodeSummary(r, this.witness.getCachedHead(r.nodeId, r.fingerprint)),
     );
   }
 
   async getNode(nodeId: string): Promise<NodeSummary | null> {
     await this.ensureReady();
     const rec = this.records.get(nodeId);
-    return rec ? buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId)) : null;
+    return rec
+      ? buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId, rec.fingerprint))
+      : null;
   }
 
   async refreshNodes(nodeId?: string): Promise<NodeSummary[]> {
@@ -240,7 +243,9 @@ export class ExecutionNodeRegistry {
     if (nodeId) {
       await this.refreshOne(nodeId);
       const rec = this.records.get(nodeId);
-      return rec ? [buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId))] : [];
+      return rec
+        ? [buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId, rec.fingerprint))]
+        : [];
     }
     await Promise.all(Array.from(this.records.keys()).map((id) => this.refreshOne(id)));
     return this.listNodes();
@@ -253,7 +258,7 @@ export class ExecutionNodeRegistry {
     return uniqueIds
       .map((id) => this.records.get(id))
       .filter((rec): rec is StoredNodeRecord => rec !== undefined)
-      .map((rec) => buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId)));
+      .map((rec) => buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId, rec.fingerprint)));
   }
 
   async setDrain(nodeId: string, draining: boolean): Promise<NodeSummary> {
@@ -262,7 +267,7 @@ export class ExecutionNodeRegistry {
     await this.client.setDrain(this.targetFor(rec), draining);
     await this.refreshOne(nodeId);
     const updated = this.requireRecord(nodeId);
-    return buildNodeSummary(updated, this.witness.getCachedHead(nodeId));
+    return buildNodeSummary(updated, this.witness.getCachedHead(nodeId, updated.fingerprint));
   }
 
   async syncAndListAudit(
@@ -284,7 +289,7 @@ export class ExecutionNodeRegistry {
         // Still return locally witnessed log even if node is offline.
       }
     }
-    return this.witness.verifyAndList(nodeId, rec.nodeCertPem, limit);
+    return this.witness.verifyAndList(nodeId, rec.nodeCertPem, limit, rec.fingerprint);
   }
 
   async execStart(nodeId: string, payload: Record<string, unknown>): Promise<unknown> {
@@ -410,7 +415,7 @@ export class ExecutionNodeRegistry {
 
   private async syncAuditFromNode(rec: StoredNodeRecord): Promise<void> {
     for (let pageIndex = 0; pageIndex < MAX_AUDIT_SYNC_PAGES; pageIndex++) {
-      const head = await this.witness.getHead(rec.nodeId);
+      const head = await this.witness.getHead(rec.nodeId, rec.fingerprint);
       const page = await this.client.fetchAuditEvents(
         this.targetFor(rec),
         head.seq,

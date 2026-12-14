@@ -1317,4 +1317,61 @@ describe("Execution Node security hardening", () => {
       await paged.close();
     }
   });
+
+  it("scopes witness audit logs by certificate fingerprint so re-linking a fresh worker under a reused ID preserves history and verifies cleanly", async () => {
+    const firstKey = generateSelfSignedEcdsaCert("reused-worker-v1");
+    const secondKey = generateSelfSignedEcdsaCert("reused-worker-v2");
+    const rc1 = makeSignedReceipt(firstKey, 1, "", "1797226600000000001");
+    const rc2 = makeSignedReceipt(secondKey, 1, "", "1797226600000000002");
+    const srv1 = await startPagedAuditServer(
+      firstKey,
+      [rc1],
+      computeAuditReceiptId(canonicalReceiptJson(rc1)),
+    );
+    const srv2 = await startPagedAuditServer(
+      secondKey,
+      [rc2],
+      computeAuditReceiptId(canonicalReceiptJson(rc2)),
+    );
+
+    try {
+      const home = await makeTempDir("vorteo-witness-relink-");
+      const registry = new ExecutionNodeRegistry(home, {
+        serverId: "srv_home",
+        label: "Home",
+      });
+
+      await registry.registerNode({
+        nodeId: "mac-studio",
+        label: "Mac Studio",
+        endpoint: `127.0.0.1:${srv1.port}`,
+        nodeCertPem: firstKey.certPem,
+      });
+      const firstAudit = await registry.syncAndListAudit("mac-studio", 20);
+      expect(firstAudit.verified).toBe(true);
+      expect(firstAudit.headSeq).toBe(1);
+
+      // Remove and re-register a freshly initialized worker under the same ID
+      await registry.removeNode("mac-studio");
+      await registry.registerNode({
+        nodeId: "mac-studio",
+        label: "Mac Studio",
+        endpoint: `127.0.0.1:${srv2.port}`,
+        nodeCertPem: secondKey.certPem,
+      });
+      const secondAudit = await registry.syncAndListAudit("mac-studio", 20);
+      expect(secondAudit.verified).toBe(true);
+      expect(secondAudit.error).toBeNull();
+      expect(secondAudit.headSeq).toBe(1);
+
+      // Both historical and current witness logs remain intact on disk
+      const auditFiles = (await readdir(path.join(home, "node-audit"))).filter((f) =>
+        f.endsWith(".jsonl"),
+      );
+      expect(auditFiles.length).toBe(2);
+    } finally {
+      await srv1.close();
+      await srv2.close();
+    }
+  });
 });

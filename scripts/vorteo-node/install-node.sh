@@ -95,9 +95,13 @@ fi
 
 mkdir -p "$STATE_DIR" "$RELEASE_DIR" "$(dirname "$BIN_LINK")"
 chmod 700 "$STATE_DIR"
-install -m 755 "${TMP_DIR}/${ASSET}" "${RELEASE_DIR}/vorteo-node"
-atomic_symlink "${RELEASE_DIR}/vorteo-node" "${STATE_DIR}/current"
+install -m 755 "${TMP_DIR}/${ASSET}" "${RELEASE_DIR}/vorteo-worker"
+atomic_symlink "${RELEASE_DIR}/vorteo-worker" "${STATE_DIR}/current"
 atomic_symlink "${STATE_DIR}/current" "$BIN_LINK"
+WORKER_LINK="$(dirname "$BIN_LINK")/vorteo-worker"
+if [ "$WORKER_LINK" != "$BIN_LINK" ]; then
+  atomic_symlink "${STATE_DIR}/current" "$WORKER_LINK"
+fi
 
 if [ ! -f "${STATE_DIR}/config.json" ]; then
   "${STATE_DIR}/current" init --state "$STATE_DIR" --profile "$PROFILE" --channel "$CHANNEL" >/dev/null

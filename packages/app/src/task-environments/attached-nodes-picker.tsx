@@ -86,7 +86,7 @@ export function AttachedNodesPicker({ serverId }: { serverId: string | null }) {
 
   return (
     <View style={styles.container} testID="preset-attached-nodes">
-      <Text style={styles.heading}>Attached execution nodes</Text>
+      <Text style={styles.heading}>Workers</Text>
       {nodes.map((node) => (
         <AttachedNodeRow
           key={node.nodeId}

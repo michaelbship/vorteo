@@ -222,7 +222,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
           inline={props.inline}
           navigation={navigation.section}
           onSection={showSection}
-          environmentLabel={environment?.label ?? "Current environment"}
+          environmentLabel={environment?.label ?? "Workers"}
           accountLabel={account?.label ?? ""}
           profileLabel={profileLabel}
           environmentIcon={environmentIcon}
@@ -240,7 +240,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             ]}
             testID="preset-environment-card"
           >
-            <ColumnHeading section="environment" label="Environment" />
+            <ColumnHeading section="environment" label="Workers" />
             <ScrollView>{environments}</ScrollView>
           </View>
           <View

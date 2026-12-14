@@ -21,6 +21,13 @@ import {
   writeDevEnvironmentRecord,
   type DevEnvironmentRecord,
 } from "./dev-environment-state.js";
+import {
+  convertLegacyDevToNode,
+  inspectLegacyDevData,
+  migrateLegacyDevData,
+  resolveDevMigrationSource,
+  resolveHostPaseoHome,
+} from "./dev-migration.js";
 export { DevEnvironmentConflict } from "./dev-environment-state.js";
 
 interface LifecycleOptions {
@@ -39,6 +46,8 @@ interface LifecycleOptions {
   ) => Promise<void>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
+  /** Optional override for host OS home in migration tests. */
+  hostOsHome?: string;
 }
 
 function snapshot(options: LifecycleOptions) {
@@ -66,6 +75,7 @@ function snapshot(options: LifecycleOptions) {
     containerName: record?.target?.containerId.slice(0, 12),
     detail: record?.detail,
     recoveryImageId: record?.recoveryImageId,
+    ...(record?.migration ? { migration: record.migration } : {}),
   };
   return { config, record, status };
 }
@@ -188,12 +198,88 @@ class Transition {
       );
     await this.save({ state: "removed", detail: undefined });
   }
+  async inspectMigration() {
+    const source = await resolveDevMigrationSource(this.input.config);
+    const hostPaseoHome = resolveHostPaseoHome(this.input.config);
+    const inventory = await inspectLegacyDevData({ source, hostPaseoHome });
+    const prevStage = this.record.migration?.stage;
+    const stage =
+      prevStage === "migrated" || prevStage === "converted" ? prevStage : ("inspected" as const);
+    await this.save({
+      migration: {
+        ...this.record.migration,
+        stage,
+        inspectedAt: new Date().toISOString(),
+        inventory,
+      },
+    });
+  }
+  async migrateData(request: DevEnvironmentChange) {
+    const source = await resolveDevMigrationSource(this.input.config);
+    const hostPaseoHome = resolveHostPaseoHome(this.input.config);
+    const backupBaseDir = this.input.config.deployment
+      ? path.join(this.input.config.deployment.installRoot, "state", "dev-migrations")
+      : path.join(this.input.config.stateDir, "dev-migrations");
+    const migrated = await migrateLegacyDevData({
+      source,
+      hostPaseoHome,
+      hostOsHome: this.options.hostOsHome,
+      stateDir: this.input.config.stateDir,
+      backupBaseDir,
+      hostProjectsRoot: request.hostProjectsRoot,
+    });
+    await this.save({
+      migration: {
+        ...this.record.migration,
+        stage: "migrated",
+        migratedAt: new Date().toISOString(),
+        backupDir: migrated.backupDir,
+        receiptPath: migrated.receiptPath,
+        result: migrated.result,
+      },
+    });
+  }
+  async convertToNode(request: DevEnvironmentChange) {
+    if (request.confirmConvert !== true)
+      throw new DevEnvironmentConflict(
+        "Confirm conversion before replacing the Dev environment with an Execution Node.",
+      );
+    if (this.record.state !== "active" && this.record.state !== "ignored")
+      throw new DevEnvironmentConflict("Dev environment is already removed or converted.");
+    const target = await this.identify().catch(() => null);
+    const nodeProfile = request.nodeProfile ?? "scoped-user";
+    const converted = await convertLegacyDevToNode({
+      target,
+      profile: nodeProfile,
+      run: this.run,
+    });
+    await this.save({
+      state: "converted",
+      ...(target ? { target } : {}),
+      ...(converted.recoveryImageId ? { recoveryImageId: converted.recoveryImageId } : {}),
+      detail: undefined,
+      migration: {
+        ...this.record.migration,
+        stage: "converted",
+        convertedAt: new Date().toISOString(),
+        nodeProfile,
+        nodeBootstrapCommand: converted.nodeBootstrapCommand,
+        nodeInstalledInContainer: converted.nodeInstalledInContainer,
+      },
+    });
+  }
   async apply(request: DevEnvironmentChange) {
     switch (request.action) {
       case "ignore":
         return this.ignore();
       case "resume":
         return this.resume();
+      case "inspect-migration":
+        return this.inspectMigration();
+      case "migrate-data":
+        return this.migrateData(request);
+      case "convert-to-node":
+        return this.convertToNode(request);
       case "remove":
         if (request.confirmRemoval !== true)
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
@@ -232,7 +318,10 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
           );
         const enableDev =
           request.action === "resume" ||
-          (request.action === "retry" && input.status.state === "active");
+          ((request.action === "retry" ||
+            request.action === "inspect-migration" ||
+            request.action === "migrate-data") &&
+            input.status.state === "active");
         await options.assertIdle(enableDev);
         await new Transition(options, input).apply(request);
       } finally {

@@ -27,7 +27,13 @@ const PROFILES: readonly NodeExecutionProfile[] = [
   "multi-tenant-system",
 ];
 
-const ENDPOINT_EXAMPLE_HINT = "e.g. mac-studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
+const PROFILE_LABELS: Record<NodeExecutionProfile, string> = {
+  "full-user": "Full access",
+  "scoped-user": "Workspace only",
+  "multi-tenant-system": "Shared machine",
+};
+
+const ENDPOINT_EXAMPLE_HINT = "e.g. studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
 
 function isWildcardBindAddress(raw: string): boolean {
   const trimmed = raw.trim();
@@ -47,7 +53,7 @@ function isWildcardBindAddress(raw: string): boolean {
 function formatTelemetry(node: NodeSummary): string {
   const parts: string[] = [
     node.status.toUpperCase(),
-    node.profile,
+    PROFILE_LABELS[node.profile] ?? node.profile,
     `${node.os}/${node.arch}`,
     `v${node.version}`,
   ];
@@ -141,7 +147,7 @@ function ProfileChoiceButton({
   const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
   return (
     <Button size="sm" variant={selected ? "default" : "outline"} onPress={handlePress}>
-      {value}
+      {PROFILE_LABELS[value]}
     </Button>
   );
 }
@@ -186,11 +192,11 @@ function RegisterNodePanel({
         {pairingOffer.hostFingerprint.slice(0, 12)}
       </Text>
 
-      <Text style={styles.pairTitle}>2. Pin &amp; register the linked node</Text>
+      <Text style={styles.pairTitle}>2. Pin &amp; register this worker</Text>
       <EditingTextInput
         key={`label-${formResetKey}`}
         style={styles.input}
-        placeholder="Label (e.g. Mac Studio or M5 Max)"
+        placeholder="Worker name (e.g. Studio or Build Box)"
         initialValue={label}
         onChangeText={onChangeLabel}
         testID="settings-nodes-label-input"
@@ -205,13 +211,13 @@ function RegisterNodePanel({
         testID="settings-nodes-endpoint-input"
       />
       <Text style={styles.pairHint}>
-        Enter this node&apos;s reachable Tailscale address ({ENDPOINT_EXAMPLE_HINT}). Wildcard bind
-        addresses like 0.0.0.0:9443 in link JSON are ignored.
+        Enter this worker&apos;s reachable Tailscale address ({ENDPOINT_EXAMPLE_HINT}). Wildcard
+        bind addresses like 0.0.0.0:9443 in link JSON are ignored.
       </Text>
       <EditingTextInput
         key={`cert-${formResetKey}`}
         style={styles.multilineInput}
-        placeholder="Paste output JSON from `vorteo-node link` or node.crt PEM"
+        placeholder="Paste output JSON from `vorteo-worker link` (or `vorteo-node link`) or node.crt PEM"
         initialValue={certOrJson}
         onChangeText={onChangeCertOrJson}
         multiline
@@ -236,7 +242,7 @@ function RegisterNodePanel({
           disabled={submitting}
           testID="settings-nodes-save-btn"
         >
-          {submitting ? "Pinning..." : "Register node"}
+          {submitting ? "Connecting..." : "Connect worker"}
         </Button>
         <Button variant="ghost" size="sm" onPress={onCancel}>
           Cancel
@@ -354,7 +360,13 @@ function NodeListItem({
   );
 }
 
-export function ExecutionNodesSection({ serverId }: { serverId: string | null }) {
+export function ExecutionNodesSection({
+  serverId,
+  embedded = false,
+}: {
+  serverId: string | null;
+  embedded?: boolean;
+}) {
   const client = useHostRuntimeClient(serverId ?? "");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -585,80 +597,81 @@ export function ExecutionNodesSection({ serverId }: { serverId: string | null })
 
   if (!serverId || !supported) return null;
 
-  return (
-    <SettingsGroup title="Execution nodes">
-      <SettingsCard testID="settings-execution-nodes-card">
-        <View style={styles.headerActions}>
-          <Button
-            variant="default"
-            size="sm"
-            onPress={handleCreateOffer}
-            testID="settings-nodes-link-btn"
-          >
-            Link node
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            onPress={handleRefresh}
-            disabled={loading}
-            testID="settings-nodes-refresh-btn"
-          >
-            {loading ? "Refreshing..." : "Refresh"}
-          </Button>
-        </View>
+  const card = (
+    <SettingsCard testID="settings-execution-nodes-card">
+      <View style={styles.headerActions}>
+        <Button
+          variant="default"
+          size="sm"
+          onPress={handleCreateOffer}
+          testID="settings-nodes-link-btn"
+        >
+          Add worker
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={handleRefresh}
+          disabled={loading}
+          testID="settings-nodes-refresh-btn"
+        >
+          {loading ? "Refreshing..." : "Refresh"}
+        </Button>
+      </View>
 
-        {error ? (
-          <Text style={styles.errorText} accessibilityRole="alert">
-            {error}
+      {error ? (
+        <Text style={styles.errorText} accessibilityRole="alert">
+          {error}
+        </Text>
+      ) : null}
+
+      {pairingOffer && showRegister ? (
+        <RegisterNodePanel
+          pairingOffer={pairingOffer}
+          formResetKey={formResetKey}
+          label={label}
+          endpoint={endpoint}
+          certOrJson={certOrJson}
+          profile={profile}
+          submitting={submitting}
+          onChangeLabel={setLabel}
+          onChangeEndpoint={setEndpoint}
+          onChangeCertOrJson={setCertOrJson}
+          onSelectProfile={setProfile}
+          onRegister={handleRegister}
+          onCancel={handleCancelRegister}
+        />
+      ) : null}
+
+      {nodes.length === 0 ? (
+        <View style={styles.emptyRow}>
+          <Text style={settingsStyles.rowHint}>
+            No remote workers connected yet. Click “Add worker” to attach another Mac, Linux
+            workstation, or shared compute server.
           </Text>
-        ) : null}
-
-        {pairingOffer && showRegister ? (
-          <RegisterNodePanel
-            pairingOffer={pairingOffer}
-            formResetKey={formResetKey}
-            label={label}
-            endpoint={endpoint}
-            certOrJson={certOrJson}
-            profile={profile}
-            submitting={submitting}
-            onChangeLabel={setLabel}
-            onChangeEndpoint={setEndpoint}
-            onChangeCertOrJson={setCertOrJson}
-            onSelectProfile={setProfile}
-            onRegister={handleRegister}
-            onCancel={handleCancelRegister}
+        </View>
+      ) : (
+        nodes.map((node) => (
+          <NodeListItem
+            key={node.nodeId}
+            node={node}
+            hostId={serverId}
+            auditOpen={auditNodeId === node.nodeId}
+            auditState={auditState}
+            confirmingRemove={confirmRemoveNodeId === node.nodeId}
+            onToggleAudit={handleViewAudit}
+            onToggleDrain={handleToggleDrain}
+            onRequestRemove={handleRequestRemove}
+            onConfirmRemove={handleConfirmRemove}
+            onCancelRemove={handleCancelRemove}
           />
-        ) : null}
-
-        {nodes.length === 0 ? (
-          <View style={styles.emptyRow}>
-            <Text style={settingsStyles.rowHint}>
-              No remote execution nodes linked yet. Click “Link node” to attach your M5, Mac Studio,
-              or a Linux workstation.
-            </Text>
-          </View>
-        ) : (
-          nodes.map((node) => (
-            <NodeListItem
-              key={node.nodeId}
-              node={node}
-              hostId={serverId}
-              auditOpen={auditNodeId === node.nodeId}
-              auditState={auditState}
-              confirmingRemove={confirmRemoveNodeId === node.nodeId}
-              onToggleAudit={handleViewAudit}
-              onToggleDrain={handleToggleDrain}
-              onRequestRemove={handleRequestRemove}
-              onConfirmRemove={handleConfirmRemove}
-              onCancelRemove={handleCancelRemove}
-            />
-          ))
-        )}
-      </SettingsCard>
-    </SettingsGroup>
+        ))
+      )}
+    </SettingsCard>
   );
+
+  if (embedded) return card;
+  return <SettingsGroup title="Workers">{card}</SettingsGroup>;
 }
 
 const styles = StyleSheet.create((theme) => ({

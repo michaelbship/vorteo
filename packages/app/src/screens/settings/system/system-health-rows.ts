@@ -241,6 +241,18 @@ export function useSystemHealthRows({
   const primaryItem = usePrimaryConnectionItem();
   const items: AttentionItem[] = primaryItem ? [primaryItem] : [];
   items.push(...installationHealthRows(installationItems));
+  const installation = readExecutionInstallation();
+  const hasLegacyDev = Boolean(
+    installation?.environments.some((environment) => environment.kind === "container"),
+  );
+  if (hasLegacyDev) {
+    items.push({
+      id: "legacy-dev-migration",
+      label: "Legacy Dev container",
+      hint: "Move conversations to Home and retire Dev or replace it with a Worker.",
+      pane: "environments.environments",
+    });
+  }
   const status = update.data?.status;
   if (status === "available" || status === "diverged") {
     items.push({

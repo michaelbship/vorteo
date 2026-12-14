@@ -2,7 +2,7 @@ import { createHash, createPublicKey, createVerify } from "node:crypto";
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { NodeAuditEntry } from "@getpaseo/protocol/nodes";
-import { atomicWritePrivateFile } from "./identity.js";
+import { atomicWritePrivateFile, fingerprintCertPem } from "./identity.js";
 
 export interface WireAuditEvent {
   action: string;
@@ -149,40 +149,49 @@ export class NodeAuditWitness {
     this.dir = path.join(paseoHome, "node-audit");
   }
 
-  private enqueueIngest<T>(nodeId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.ingestQueues.get(nodeId) ?? Promise.resolve();
+  private witnessKey(nodeId: string, nodeFingerprint?: string): string {
+    const base = sanitizeId(nodeId);
+    if (!nodeFingerprint) return base;
+    return `${base}_${sanitizeId(nodeFingerprint.slice(0, 16))}`;
+  }
+
+  private enqueueIngest<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.ingestQueues.get(key) ?? Promise.resolve();
     const run = prev.then(fn, fn);
     const settled = run.then(
       () => undefined,
       () => undefined,
     );
-    this.ingestQueues.set(nodeId, settled);
+    this.ingestQueues.set(key, settled);
     void settled.finally(() => {
-      if (this.ingestQueues.get(nodeId) === settled) {
-        this.ingestQueues.delete(nodeId);
+      if (this.ingestQueues.get(key) === settled) {
+        this.ingestQueues.delete(key);
       }
     });
     return run;
   }
 
-  private logPath(nodeId: string): string {
-    return path.join(this.dir, `${sanitizeId(nodeId)}.jsonl`);
+  private logPath(nodeId: string, nodeFingerprint?: string): string {
+    return path.join(this.dir, `${this.witnessKey(nodeId, nodeFingerprint)}.jsonl`);
   }
 
-  private headPath(nodeId: string): string {
-    return path.join(this.dir, `${sanitizeId(nodeId)}.head.json`);
+  private headPath(nodeId: string, nodeFingerprint?: string): string {
+    return path.join(this.dir, `${this.witnessKey(nodeId, nodeFingerprint)}.head.json`);
   }
 
-  getCachedHead(nodeId: string): WitnessHead {
-    return this.headCache.get(nodeId) ?? { seq: 0, id: "" };
+  getCachedHead(nodeId: string, nodeFingerprint?: string): WitnessHead {
+    return this.headCache.get(this.witnessKey(nodeId, nodeFingerprint)) ?? { seq: 0, id: "" };
   }
 
-  async getHead(nodeId: string): Promise<WitnessHead> {
-    const cached = this.headCache.get(nodeId);
+  async getHead(nodeId: string, nodeFingerprint?: string): Promise<WitnessHead> {
+    const key = this.witnessKey(nodeId, nodeFingerprint);
+    const cached = this.headCache.get(key);
     if (cached) return cached;
     try {
-      const parsed = JSON.parse(await readFile(this.headPath(nodeId), "utf8")) as WitnessHead;
-      this.headCache.set(nodeId, parsed);
+      const parsed = JSON.parse(
+        await readFile(this.headPath(nodeId, nodeFingerprint), "utf8"),
+      ) as WitnessHead;
+      this.headCache.set(key, parsed);
       return parsed;
     } catch {
       return { seq: 0, id: "" };
@@ -195,7 +204,8 @@ export class NodeAuditWitness {
     nodeFingerprint: string,
     receipts: WireAuditReceipt[],
   ): Promise<{ appended: number; head: WitnessHead }> {
-    return this.enqueueIngest(nodeId, () =>
+    const key = this.witnessKey(nodeId, nodeFingerprint);
+    return this.enqueueIngest(key, () =>
       this.ingestReceiptsLocked(nodeId, nodeCertPem, nodeFingerprint, receipts),
     );
   }
@@ -207,7 +217,8 @@ export class NodeAuditWitness {
     receipts: WireAuditReceipt[],
   ): Promise<{ appended: number; head: WitnessHead }> {
     await mkdir(this.dir, { recursive: true, mode: 0o700 });
-    let head = await this.getHead(nodeId);
+    const key = this.witnessKey(nodeId, nodeFingerprint);
+    let head = await this.getHead(nodeId, nodeFingerprint);
     let appended = 0;
 
     for (const rc of receipts) {
@@ -228,10 +239,13 @@ export class NodeAuditWitness {
       }
       const nextId = computeAuditReceiptId(canonicalReceiptJson(rc));
       const persisted = JSON.stringify(rc);
-      await appendFile(this.logPath(nodeId), `${persisted}\n`, { mode: 0o600 });
+      await appendFile(this.logPath(nodeId, nodeFingerprint), `${persisted}\n`, { mode: 0o600 });
       head = { seq: rc.record.seq, id: nextId };
-      this.headCache.set(nodeId, head);
-      await atomicWritePrivateFile(this.headPath(nodeId), `${JSON.stringify(head, null, 2)}\n`);
+      this.headCache.set(key, head);
+      await atomicWritePrivateFile(
+        this.headPath(nodeId, nodeFingerprint),
+        `${JSON.stringify(head, null, 2)}\n`,
+      );
       appended++;
     }
     return { appended, head };
@@ -241,6 +255,7 @@ export class NodeAuditWitness {
     nodeId: string,
     nodeCertPem: string,
     limit = 100,
+    nodeFingerprint?: string,
   ): Promise<{
     verified: boolean;
     headSeq: number;
@@ -248,9 +263,10 @@ export class NodeAuditWitness {
     entries: NodeAuditEntry[];
     error: string | null;
   }> {
+    const fp = nodeFingerprint ?? fingerprintCertPem(nodeCertPem);
     let raw: string;
     try {
-      raw = await readFile(this.logPath(nodeId), "utf8");
+      raw = await readFile(this.logPath(nodeId, fp), "utf8");
     } catch {
       return { verified: true, headSeq: 0, headId: null, entries: [], error: null };
     }
@@ -285,7 +301,7 @@ export class NodeAuditWitness {
       all.push(toNodeAuditEntry(rc));
     }
 
-    const savedHead = await this.getHead(nodeId);
+    const savedHead = await this.getHead(nodeId, fp);
     if (savedHead.seq !== prevSeq || (prevSeq > 0 && savedHead.id !== prevId)) {
       return fail("Witness log head does not match saved checkpoint (possible truncation)");
     }
