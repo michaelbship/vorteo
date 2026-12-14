@@ -3015,6 +3015,25 @@ export const AgentDetachResponseMessageSchema = z.object({
   payload: AgentActionResponsePayloadSchema,
 });
 
+// Moves a thread to another workspace on the same daemon. Sent only to daemons that
+// advertise `features.agentMove`.
+export const AgentMoveRequestMessageSchema = z.object({
+  type: z.literal("agent.move.request"),
+  agentId: z.string(),
+  workspaceId: z.string(),
+  /** The thread on whose behalf a client asks; its project limit then applies. */
+  callerAgentId: z.string().optional(),
+  requestId: z.string(),
+});
+
+export const AgentMoveResponseMessageSchema = z.object({
+  type: z.literal("agent.move.response"),
+  payload: AgentActionResponsePayloadSchema.extend({
+    /** Why a refused move was refused; an open string so newer daemons can add reasons. */
+    refusal: z.string().optional(),
+  }),
+});
+
 export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
 
 export const AgentRewindRequestMessageSchema = z.object({
@@ -4431,6 +4450,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchRequestMessageSchema,
   AgentDetachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
+  AgentMoveRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   CheckoutStatusRequestSchema,
@@ -4957,6 +4977,8 @@ export const ServerInfoStatusPayloadSchema = z
         // judges workers by the shared finish rule (`worker-finish.ts`), released (`closed`) ones
         // included. Without it, clients group workers as main does and use main's plain archive.
         finishedWorkerArchive: z.boolean().optional(),
+        // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
+        agentMove: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
         // COMPAT(agentContextBreakdown): added 2026-10-21; gate the on-demand context breakdown request.
         agentContextBreakdown: z.boolean().optional(),
@@ -8903,6 +8925,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentProfileSwitchResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
+  AgentMoveResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -9146,6 +9169,7 @@ export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessa
 export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
 >;
+export type AgentMoveResponseMessage = z.infer<typeof AgentMoveResponseMessageSchema>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
@@ -9345,6 +9369,7 @@ export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessage
 export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyRequestMessageSchema
 >;
+export type AgentMoveRequestMessage = z.infer<typeof AgentMoveRequestMessageSchema>;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;
 export type CheckoutStatusResponse = z.infer<typeof CheckoutStatusResponseSchema>;

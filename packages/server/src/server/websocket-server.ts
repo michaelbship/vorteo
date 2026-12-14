@@ -2888,6 +2888,8 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         guardedWorkerArchive: true,
         finishedWorkerArchive: true,
+        // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
+        agentMove: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
