@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
 import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
@@ -83,7 +84,7 @@ describe("Claude SDK env", () => {
 
   // Synthetic stand-ins: a key configured on the built-in provider and credentials exported to
   // the daemon. A managed account's binding below has lost the blanks account creation stores.
-  const managedId = "claude-account-00000000-0000-4000-8000-000000000301";
+  const managedId = `claude-account-${randomUUID()}`;
   const managedHome = `/vorteo-home/claude-accounts/${managedId}`;
   const builtIn = { env: { ANTHROPIC_API_KEY: "synthetic-builtin-key" } };
   const inherited = { apiKey: "synthetic-builtin-key", authToken: "synthetic-daemon-token" };
