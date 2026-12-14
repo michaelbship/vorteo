@@ -497,3 +497,81 @@ test("install-worker.sh runs unified Matrix installer UX (--help, --demo, --yes,
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("install-worker.sh resolves latest node-* release from large (>200 KiB) GitHub API JSON without SIGPIPE", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "vorteo-install-worker-sigpipe-"));
+  try {
+    const WORKER_SCRIPT = path.join(REPO_ROOT, "scripts/vorteo-node/install-worker.sh");
+    const osName = process.platform === "darwin" ? "darwin" : "linux";
+    const archName = process.arch === "arm64" ? "arm64" : "amd64";
+    const workerAsset = `vorteo-worker-${osName}-${archName}`;
+    const pinnedVersion = "26.12.14-beta.99";
+
+    const fixtures = path.join(tmp, "fixtures");
+    const shimDir = path.join(tmp, "shim-bin");
+    mkdirSync(fixtures, { recursive: true });
+    mkdirSync(shimDir, { recursive: true });
+
+    const stubBin = path.join(fixtures, workerAsset);
+    writeFileSync(stubBin, '#!/bin/sh\necho "STUB_WORKER_DEMO $*"\n', { mode: 0o755 });
+    const digest = sha256File(stubBin);
+    writeFileSync(path.join(fixtures, "SHA256SUMS.txt"), `${digest}  ${workerAsset}\n`);
+
+    // Build a >250 KiB GitHub Releases JSON payload where the matching beta tag appears early.
+    // Under set -o pipefail, piping this into `awk ... exit` triggers SIGPIPE (exit 141).
+    const padding = "x".repeat(4096);
+    const entries = [
+      { tag_name: `node-${pinnedVersion}`, body: "first matching worker release" },
+      ...Array.from({ length: 70 }, (_, idx) => ({
+        tag_name: `release-26.12.${1000 + idx}`,
+        body: padding,
+      })),
+    ];
+    writeFileSync(path.join(fixtures, "releases.json"), JSON.stringify(entries, null, 2));
+
+    const curlShim = path.join(shimDir, "curl");
+    writeFileSync(
+      curlShim,
+      `#!/bin/sh
+set -eu
+out=""
+url=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  *"/releases?per_page="*) src="${fixtures}/releases.json" ;;
+  *"/node-${pinnedVersion}/SHA256SUMS.txt") src="${fixtures}/SHA256SUMS.txt" ;;
+  *"/node-${pinnedVersion}/${workerAsset}") src="${fixtures}/${workerAsset}" ;;
+  *) echo "unexpected url: $url" >&2; exit 22 ;;
+esac
+if [ -n "$out" ]; then
+  cp "$src" "$out"
+else
+  cat "$src"
+fi
+`,
+      { mode: 0o755 },
+    );
+
+    const out = execFileSync(
+      "bash",
+      [WORKER_SCRIPT, "--demo", "--state", path.join(tmp, "empty-state")],
+      {
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+        },
+        stdio: "pipe",
+      },
+    );
+    assert.match(out, /STUB_WORKER_DEMO install --demo/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
