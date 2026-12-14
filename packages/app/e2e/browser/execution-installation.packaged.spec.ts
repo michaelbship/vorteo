@@ -5551,19 +5551,30 @@ test("native helper recovery remains visible through refresh and locked controls
     await card.screenshot({ path: info.outputPath("helper-needs-recovery.png") });
     helperVerificationFailures.delete(id);
     expect(helperVerificationFailures.has(id)).toBe(false);
+    const openHistory = async () => {
+      const pane = await openSystemPane(page);
+      const hostButton = pane.getByRole("button", { name: "Host", exact: true });
+      await expect(hostButton).toBeVisible();
+      if ((await hostButton.getAttribute("aria-expanded")) === "false") {
+        await hostButton.click();
+      }
+      await expect(hostDetails).toBeVisible();
+      const historyToggle = hostDetails.getByTestId("restart-history-toggle");
+      await expect(historyToggle).toBeEnabled();
+      if ((await historyToggle.getAttribute("aria-expanded")) === "false") {
+        await historyToggle.click();
+      }
+      await expect(hostDetails.getByTestId("restart-history-content")).toBeVisible();
+    };
     await card.getByTestId(`helper-${id}-verify-installed`).click();
+    // Once verified, the recovered helper moves from active review into History.
+    await openHistory();
     await expect(card).toContainText(
       "The installed helper is verified. The earlier failure remains in history.",
     );
     expect(helperInstallations.filter((value) => value === id)).toHaveLength(1);
     await page.reload();
-    // Once verified, the recovered helper moves from active review into History on a fresh load.
-    const historyToggle = hostDetails.getByTestId("restart-history-toggle");
-    await expect(historyToggle).toBeEnabled();
-    if ((await historyToggle.getAttribute("aria-expanded")) === "false") {
-      await historyToggle.click();
-    }
-    await expect(hostDetails.getByTestId("restart-history-content")).toBeVisible();
+    await openHistory();
     await expect(card).toContainText(
       "The installed helper is verified. The earlier failure remains in history.",
     );
