@@ -38,7 +38,7 @@ export const CONTRACT = {
   passwordFile: path.join(os.homedir(), "vorteo", "host", "owner-password"),
   vorteoCommand: path.join(os.homedir(), ".local", "bin", "vorteo"),
   projectsFolder: path.join(os.homedir(), "dev"),
-  // `--yes` takes every default: Dev container on, name Vorteo, Projects ~/dev.
+  // The tagged installers default to Dev and support explicit opt-in. Exercise their original calls.
   installArgs: {
     full: ["--yes", "--remote=local"],
     "host-only": ["--yes", "--no-dev-container", "--remote=local"],
@@ -132,8 +132,19 @@ function serviceNames() {
 
 // Install -------------------------------------------------------------------
 
+export function publishedInstallArgs(scenario) {
+  return CONTRACT.installArgs[scenario] ?? fail(`Unknown scenario ${scenario}`);
+}
+
+export function currentInstallArgs(scenario) {
+  // Leave wrap implicit so the installer must discover the legacy deployment.
+  return scenario === "full"
+    ? ["--yes", "--dev-container=yes", "--remote=local"]
+    : publishedInstallArgs(scenario);
+}
+
 function install(scenario) {
-  const args = CONTRACT.installArgs[scenario] ?? fail(`Unknown scenario ${scenario}`);
+  const args = currentInstallArgs(scenario);
   mkdirSync(CONTRACT.projectsFolder, { recursive: true });
   const before = serviceNames();
   const env = {
@@ -170,7 +181,7 @@ const INSTALL_ASSET = (tag) =>
 
 /** Installs `tag` exactly as a user did at the time: its own install.sh, pinned to itself. */
 function installRelease(tag, scenario) {
-  const args = CONTRACT.installArgs[scenario] ?? fail(`Unknown scenario ${scenario}`);
+  const args = publishedInstallArgs(scenario);
   mkdirSync(CONTRACT.projectsFolder, { recursive: true });
   // A checkout of the tag installs through that release's own install.sh and engine without
   // GitHub's API, whose unauthenticated limit shared CI runners exhaust.
@@ -281,7 +292,7 @@ function readStatus() {
   }
 }
 
-function readiness(scenario, status) {
+export function readiness(scenario, status) {
   const expected = EXPECTED_KINDS[scenario] ?? fail(`Unknown scenario ${scenario}`);
   const environments = CONTRACT.environments(status);
   const kinds = environments.map((environment) => environment.kind).sort();
