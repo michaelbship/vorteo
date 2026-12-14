@@ -238,6 +238,7 @@ import {
   startSystemProjectSeeding,
 } from "./system-project/ensure-system-project.js";
 import type { SystemEnvironment } from "./system-project/manifest.js";
+import { startBuildsAgent } from "./system-project/builds-agent.js";
 import { startOptimizerAgent } from "./system-project/optimizer-agent.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 import {
@@ -2517,25 +2518,33 @@ export async function createPaseoDaemon(
     onWorkspacesChanged: (workspaceIds) => void emitWorkspaceUpdatesExternal(workspaceIds),
     logger,
   });
-  let optimizerAgent: { stop: () => void } | null = null;
-  const startOptimizerSeeding = (environment: SystemEnvironment) =>
-    startOptimizerAgent({
+  let systemAgents: { stop: () => void } | null = null;
+  const startSystemAgents = (environment: SystemEnvironment) => {
+    const shared = {
       paseoHome: config.paseoHome,
       environment,
       workspaceRegistry,
       agentStorage,
       providers: providerSnapshotManager,
-      readUsage: (options) => providerUsageService.listUsage(options),
+      readUsage: (options: { forceRefresh: boolean }) => providerUsageService.listUsage(options),
       getSettings: () => daemonConfigStore.get(),
       refreshSupport: () => daemonConfigStore.refreshPrimaryConnectionSupport(),
       // Any settings change, such as a newly connected account or a new default profile.
-      onSettingsChange: (handler) => daemonConfigStore.onChange(() => handler()),
+      onSettingsChange: (handler: () => void) => daemonConfigStore.onChange(() => handler()),
       createAgent,
-      schedules: scheduleService,
       logger,
-    });
-  const activateOptimizerAgent = (environment: SystemEnvironment): void => {
-    if (optimizerAgent === null) optimizerAgent = startOptimizerSeeding(environment);
+    };
+    const optimizer = startOptimizerAgent({ ...shared, schedules: scheduleService });
+    const builds = startBuildsAgent(shared);
+    return {
+      stop: () => {
+        optimizer.stop();
+        builds.stop();
+      },
+    };
+  };
+  const activateSystemAgents = (environment: SystemEnvironment): void => {
+    if (systemAgents === null) systemAgents = startSystemAgents(environment);
   };
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   const measureInterval = createDashboardIntervalUsage();
@@ -3127,8 +3136,8 @@ export async function createPaseoDaemon(
       if (!dashboardStopRequested) dashboard.start();
       blockedTaskReviews.start();
       usageLimitResumes.start();
-      // After listening, so the first Optimizer agent never delays startup.
-      void systemSeeded.then(activateOptimizerAgent);
+      // After listening, so the first system agents never delay startup.
+      void systemSeeded.then(activateSystemAgents);
     } catch (error) {
       await dashboard.stop();
       checklistMonitoring = false;
@@ -3188,10 +3197,10 @@ export async function createPaseoDaemon(
     dashboardStopRequested = true;
     const dashboardStopped = dashboard.stop();
     const step = options.onStep ?? (() => {});
-    optimizerAgent?.stop();
+    systemAgents?.stop();
     projectFactoryService?.stop();
-    // A stopped daemon never starts it later, even if seeding settles now.
-    optimizerAgent = { stop: () => {} };
+    // A stopped daemon never starts them later, even if seeding settles now.
+    systemAgents = { stop: () => {} };
     checklistMonitoring = false;
     checklistWakes.stop();
     blockedTaskReviews.stop();

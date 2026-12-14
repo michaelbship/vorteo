@@ -119,7 +119,9 @@ export function reconcileWorkspacePlacement(input: {
   checkout: ProjectCheckoutLitePayload | null;
   updatedAt: string;
 }): WorkspacePlacementUpdate | null {
-  if (!input.checkout) return null;
+  // System-managed workspaces stay pinned to their daemon-owned directory placement even
+  // when their cwd points at a git checkout (such as Vorteo :: Builds at source.checkout).
+  if (!input.checkout || input.workspace.systemMembership) return null;
   const observed = initialWorkspacePlacement({
     source: "checkout",
     cwd: input.workspace.cwd,

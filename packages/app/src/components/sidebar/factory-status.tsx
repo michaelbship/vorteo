@@ -4,6 +4,7 @@ import { Text } from "react-native";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useProjectFactory } from "./factory-instructions";
+import { isSystemFactoryRole } from "@/workspace/lifecycle/system-workspace";
 import type { ProjectFactoryState } from "./project-factory";
 import { freshFactoryStatus } from "./project-factory-model";
 
@@ -32,10 +33,10 @@ export function FactoryStatusLine({
   ) : null;
 }
 
-/** Workspaces whose rows can carry a status line: Factory roles and the optimization runner. */
+/** Workspaces whose rows can carry a status line: Factory roles and adopted system roles. */
 export function workspaceHasStatusLine(workspace: SidebarWorkspaceEntry): boolean {
   return Boolean(
-    workspace.factoryMembership || workspace.systemMembership?.role === "optimization-runner",
+    workspace.factoryMembership || isSystemFactoryRole(workspace.systemMembership?.role),
   );
 }
 

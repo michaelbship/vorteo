@@ -14,6 +14,8 @@ import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type pino from "pino";
 import { afterAll, beforeAll, afterEach, describe, expect, test } from "vitest";
 import {
+  FileBackedProjectRegistry,
+  FileBackedWorkspaceRegistry,
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
 } from "./workspace-registry.js";
@@ -1045,6 +1047,100 @@ describe("WorkspaceReconciliationService", () => {
     expect(result.changesApplied.map((change) => change.workspaceId)).toEqual(["ordinary"]);
     expect(workspaces.get("protected")?.archivedAt).toBeNull();
     expect(workspaces.get("system")?.archivedAt).toBeNull();
+  });
+
+  test("reconciles a project containing a builds-runner system workspace at a git checkout without throwing SystemManagedError", async () => {
+    const tempRoot = realpathSync(mkdtempSync(path.join(tmpdir(), "reconcile-builds-role-")));
+    tempDirs.push(tempRoot);
+    const repo = path.join(tempRoot, "vorteo");
+    const sibling = path.join(tempRoot, "sibling");
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(sibling, { recursive: true });
+
+    const git = new TestCheckouts();
+    git.set(
+      repo,
+      createCheckout(repo, {
+        isGit: true,
+        currentBranch: "main",
+        worktreeRoot: repo,
+      }),
+    );
+    git.set(
+      sibling,
+      createCheckout(sibling, {
+        isGit: true,
+        currentBranch: "feature-x",
+        worktreeRoot: sibling,
+      }),
+    );
+
+    const logger = createTestLogger();
+    const projectRegistry = new FileBackedProjectRegistry(
+      path.join(tempRoot, "projects.json"),
+      logger,
+    );
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(tempRoot, "workspaces.json"),
+      logger,
+    );
+    await projectRegistry.writeSystemProject({
+      ...createPersistedProjectRecord({
+        projectId: "prj_system",
+        rootPath: repo,
+        kind: "git",
+        displayName: "vorteo",
+        customName: "Vorteo System",
+        projectKey: "system:srv_test",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+      systemProject: { kind: "vorteo-system" },
+    });
+    await workspaceRegistry.writeSystemWorkspace({
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_builds",
+        projectId: "prj_system",
+        cwd: repo,
+        kind: "directory",
+        displayName: "builds-runner",
+        title: "Vorteo :: Builds",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_sibling",
+        projectId: "prj_system",
+        cwd: sibling,
+        kind: "local_checkout",
+        displayName: "sibling",
+        branch: "old-branch",
+        worktreeRoot: sibling,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+      }),
+    );
+
+    const service = new WorkspaceReconciliationService({
+      projectRegistry,
+      workspaceRegistry,
+      logger,
+      workspaceGitService: git,
+    });
+    await expect(service.runOnce()).resolves.toBeDefined();
+    expect(await workspaceRegistry.get("wks_builds")).toMatchObject({
+      kind: "directory",
+      systemMembership: { role: "builds-runner" },
+    });
+    expect(await workspaceRegistry.get("wks_sibling")).toMatchObject({
+      kind: "local_checkout",
+      branch: "feature-x",
+    });
   });
 
   test("keeps workspaces whose project root is missing with them", async () => {

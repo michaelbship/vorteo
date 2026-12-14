@@ -397,7 +397,10 @@ export function createWorkspaceProvisioningService(deps: {
     // Path-based discovery selects public work; explicit-ID recovery bypasses this selector.
     const workspaces = (await workspaceRegistry.list())
       .filter(
-        (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
+        (workspace) =>
+          !workspace.background &&
+          !workspace.systemMembership &&
+          areEquivalentPaths(workspace.cwd, normalizedCwd),
       )
       .sort(
         (left, right) =>

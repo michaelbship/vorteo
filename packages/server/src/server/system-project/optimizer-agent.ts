@@ -1,10 +1,7 @@
-import { promises as fs } from "node:fs";
 import type { Logger } from "pino";
-import { z } from "zod";
 import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
 import type { ScheduleCadence } from "@getpaseo/protocol/schedule/types";
 
-import { writeJsonFileAtomic } from "../atomic-file.js";
 import type { AgentStorage } from "../agent/agent-storage.js";
 import type { BoundCreateAgentCommand } from "../agent/create-agent/create.js";
 import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
@@ -23,32 +20,21 @@ import {
 } from "./optimizer-charter.js";
 import {
   OPTIMIZER_ROLE,
+  SYSTEM_AGENT_LABEL,
   rolesForEnvironment,
   systemPaths,
   type SystemEnvironment,
 } from "./manifest.js";
+import { readSystemState, updateSystemState, type SystemState } from "./state.js";
 
 /** Marks the agent the daemon created, so a lost state file never leads to a second one. */
-export const OPTIMIZER_AGENT_LABEL = "vorteo.system-agent";
+export const OPTIMIZER_AGENT_LABEL = SYSTEM_AGENT_LABEL;
 export const OPTIMIZER_AGENT_TITLE = "Mechanic";
 export const OPTIMIZER_SCHEDULE_NAME = "Optimizer review";
 /** Daily at 09:00 in the daemon's time zone. */
 export const OPTIMIZER_REVIEW_CRON = "0 9 * * *";
 // Provider snapshots change in bursts while catalogs load; evaluate once they settle.
 const EVALUATE_DEBOUNCE_MS = 2_000;
-
-const OptimizerStateSchema = z
-  .object({
-    optimizer: z
-      .object({
-        agentId: z.string().min(1),
-        createdAt: z.string(),
-        scheduleId: z.string().min(1).optional(),
-      })
-      .optional(),
-  })
-  .passthrough();
-type OptimizerState = z.infer<typeof OptimizerStateSchema>;
 
 export interface OptimizerAgentInput {
   paseoHome: string;
@@ -145,7 +131,7 @@ async function ensureOptimizerAgent(
   options: { wait: boolean; refreshUsage: (readyKey: string) => boolean },
 ): Promise<boolean> {
   const statePath = systemPaths(input.paseoHome).state;
-  const state = await readState(statePath, logger);
+  const state = await readSystemState(statePath, logger, "the Optimizer agent");
   if (state === null) return true;
   if (state.optimizer) return ensureSchedule(input, statePath, state, logger);
 
@@ -158,8 +144,10 @@ async function ensureOptimizerAgent(
     (record) => record.labels?.[OPTIMIZER_AGENT_LABEL] === OPTIMIZER_ROLE,
   );
   if (labelled) {
-    const next = { ...state, optimizer: { agentId: labelled.id, createdAt: labelled.createdAt } };
-    await writeJsonFileAtomic(statePath, next);
+    const next = await updateSystemState(statePath, logger, "the Optimizer agent", (current) => ({
+      ...current,
+      optimizer: { agentId: labelled.id, createdAt: labelled.createdAt },
+    }));
     return ensureSchedule(input, statePath, next, logger);
   }
 
@@ -170,10 +158,14 @@ async function ensureOptimizerAgent(
     workspace,
     launch,
     statePath,
-    state,
   });
   if (!agentId) return false;
-  return ensureSchedule(input, statePath, await readState(statePath, logger), logger);
+  return ensureSchedule(
+    input,
+    statePath,
+    await readSystemState(statePath, logger, "the Optimizer agent"),
+    logger,
+  );
 }
 
 async function createOptimizerAgent(
@@ -183,7 +175,6 @@ async function createOptimizerAgent(
     workspace: { workspaceId: string; cwd: string };
     launch: Launch;
     statePath: string;
-    state: OptimizerState;
   },
 ): Promise<string | null> {
   for (const launch of launchAttempts(target.launch)) {
@@ -207,10 +198,10 @@ async function createOptimizerAgent(
         // Recorded before the first prompt runs, so no later failure can lead to a second agent.
         onCreated: async ({ agentId }) => {
           created.id = agentId;
-          await writeJsonFileAtomic(target.statePath, {
-            ...target.state,
+          await updateSystemState(target.statePath, logger, "the Optimizer agent", (current) => ({
+            ...current,
             optimizer: { agentId, createdAt: new Date().toISOString() },
-          });
+          }));
         },
       });
     } catch (error) {
@@ -236,7 +227,7 @@ async function createOptimizerAgent(
 async function ensureSchedule(
   input: OptimizerAgentInput,
   statePath: string,
-  state: OptimizerState | null,
+  state: SystemState | null,
   logger: Logger,
 ): Promise<boolean> {
   const optimizer = state?.optimizer;
@@ -250,10 +241,10 @@ async function ensureSchedule(
     cadence: reviewCadence(input.timeZone),
     target: { type: "agent", agentId: optimizer.agentId },
   });
-  await writeJsonFileAtomic(statePath, {
-    ...state,
-    optimizer: { ...optimizer, scheduleId: schedule.id },
-  });
+  await updateSystemState(statePath, logger, "the Optimizer agent", (current) => ({
+    ...current,
+    optimizer: { ...(current.optimizer ?? optimizer), scheduleId: schedule.id },
+  }));
   logger.info(
     { agentId: optimizer.agentId, scheduleId: schedule.id, cron: OPTIMIZER_REVIEW_CRON },
     "Scheduled the Optimizer review",
@@ -268,25 +259,4 @@ function reviewCadence(timeZone: string | undefined): ScheduleCadence {
     expression: OPTIMIZER_REVIEW_CRON,
     ...(zone ? { timezone: zone } : {}),
   };
-}
-
-/** The recorded state, `{}` when there is none, or null when the file is damaged. */
-async function readState(filePath: string, logger: Logger): Promise<OptimizerState | null> {
-  let raw: string;
-  try {
-    raw = await fs.readFile(filePath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw error;
-  }
-  let parsed: ReturnType<typeof OptimizerStateSchema.safeParse>;
-  try {
-    parsed = OptimizerStateSchema.safeParse(JSON.parse(raw));
-  } catch {
-    parsed = OptimizerStateSchema.safeParse(null);
-  }
-  if (parsed.success) return parsed.data;
-  // Overwriting it could forget an agent the daemon already created, so stop instead.
-  logger.warn({ filePath }, "Vorteo System state is damaged; the Optimizer agent is not created");
-  return null;
 }
