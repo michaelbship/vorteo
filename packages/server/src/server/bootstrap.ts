@@ -1,4 +1,5 @@
 import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
+import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import {
   createDashboardCollector,
@@ -1945,6 +1946,33 @@ export async function createPaseoDaemon(
     readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
     switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
   };
+  // New threads the owner starts from the app on a profile start where the profile's model order
+  // and the owner's account order say; the facts are read separately from the mover's own rows.
+  // Having the reader routes nothing by itself: only a create input with `routeProfile` is routed.
+  createAgentCommandDependencies.readProfileRouteFacts = async ({
+    choices,
+    cwd,
+    explicitAccount,
+    excludedAccounts,
+    routableAccounts,
+  }) => ({
+    ...(await readProfileRouteFacts({
+      options: accountOrderTurns,
+      choices,
+      cwd,
+      explicitAccount,
+      excludedAccounts,
+      routableAccounts,
+      // A fresh read when the cache is empty or stale; concurrent launches share the service's
+      // in-flight request. The facts reader bounds it and the catalog wait by one deadline.
+      readFreshUsage: () => providerUsageService.listUsage(),
+      // Waits for the catalogs of only the accounts this profile can use; the mover's own
+      // readProviders (accountOrderTurns) stays a no-wait read.
+      readCatalog: ({ cwd: catalogCwd, providers }) =>
+        providerSnapshotManager.listProviders({ cwd: catalogCwd, providers, wait: true }),
+    })),
+    timeZone: effectiveTimeZoneName(daemonConfigStore.get().timeZone) ?? undefined,
+  });
   // Threads at the end of the order wait and say until when; nothing asks the owner.
   const endOfOrderWaits = new EndOfOrderWaits({
     journal: (agentId, text) => agentManager.appendDaemonJournal(agentId, text),
@@ -3069,6 +3097,8 @@ export async function createPaseoDaemon(
                 startPaused: true,
                 readAccountOrderStatus: (model?: string) =>
                   readAccountOrderStatus(accountOrderTurns, model),
+                // The owner's app launches route through the session's own create path.
+                readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

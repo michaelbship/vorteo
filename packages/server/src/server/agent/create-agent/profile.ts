@@ -148,13 +148,17 @@ function resolveProfileSelectionWithLibrary(
   settings?: AdmittedProfileConfig,
 ) {
   // KNOWN-LIMITATION(library-after-legacy): the list is consulted only when the per-provider
-  // lookup reports "not found", so launches still follow the per-provider data first; the Lean
+  // lookup reports "not found", so a launch takes its settings from the per-provider data first,
+  // and that data holds only one model: for a profile with several models, only the profile
+  // route (routeNewThreadProfile, for a new thread the owner starts from the app) reads the
+  // list's later models and sets the account, model, mode, thinking and features from the entry
+  // it chooses; Factory, MCP, schedules and re-creates run the per-provider model; the Lean
   // Factory account policy and system-thread launch selection call profileLaunchModel with the
   // daemon's stored settings, which never hold the list, so an id only the list knows counts as
   // unresolved there (no quota exemption) while the launch itself resolves it; accepted because
-  // both hold the same model for every id older readers know and the gap only withholds an
-  // exemption; to close: the profile resolver resolves through the list first and those callers
-  // pass the admitted settings.
+  // those launches name their account and keep today's behaviour, and the gap only withholds an
+  // exemption; to close: resolve every launch through the list first, keep the per-provider data
+  // for older readers only, and pass the admitted settings to those callers.
   try {
     return resolveProfileSelection(config, profiles, settings);
   } catch (error) {

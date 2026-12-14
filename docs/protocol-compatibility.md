@@ -276,6 +276,10 @@ Clients require `server_info.features.installationProviderRemoval === true` from
 
 Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`. Responses to older clients omit it because their provider schema rejects unknown fields. While a removed provider exists, older clients cannot replace the provider catalog; they receive a revision conflict and must refresh to the current client. Other shared settings remain editable. Upgraded clients restore a definition explicitly with `removed: false`.
 
+## Account chosen by the owner
+
+`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default. Only owner app create requests without a calling agent are routed; CLI and agent requests keep the account they name.
+
 ## Installation profile list
 
 `COMPAT(profileLibrary)`, added 2026-12-09: the coordinator keeps one installation-wide profile list (version 2: ordered models per profile, an overall default, earlier ids) beside the per-provider groups that older builds read and write. Each piece is opt-in, so an older build on either side sees exactly what it saw before:

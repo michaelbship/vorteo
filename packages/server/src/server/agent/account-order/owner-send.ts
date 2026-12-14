@@ -115,7 +115,7 @@ export async function hasAccountOrderCandidate(
   return evaluated !== null;
 }
 
-function accountLabel(settings: MutableDaemonConfig, provider: string): string {
+export function accountLabel(settings: MutableDaemonConfig, provider: string): string {
   const label = settings.providers?.[provider]?.label;
   return typeof label === "string" && label ? label : provider;
 }
@@ -695,7 +695,7 @@ export async function readOrderRows(
   );
 }
 
-function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
+export function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
   return filterSelectableAgentModels(provider.models).some(({ id }) => id === model);
 }
 
@@ -786,7 +786,7 @@ function sourceStop(thread: ThreadView, nowMs: number): RowFacts["stop"] {
   return end > nowMs ? { resetsAt: hold.resetsAt ?? null } : null;
 }
 
-async function destinationStop(
+export async function destinationStop(
   manager: ProfileSwitchDependencies["agentManager"],
   provider: string,
   model: string,

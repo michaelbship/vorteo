@@ -7,6 +7,8 @@ import {
 } from "@getpaseo/protocol/agent-profile";
 import type { ProviderPreferences, SharedProviderPreferences } from "@getpaseo/protocol/messages";
 import { resolveProfileLaunch } from "../../agent/create-agent/profile.js";
+import { routeNewThreadProfile } from "../../agent/create-agent/profile-route-launch.js";
+import { profileModelsForRoute } from "../../agent/account-order/profile-route.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
 import { ProfileLibraryInvalid, ProfileListNotSaved, ProfileSaveUnfinished } from "./library.js";
 import { ProfileSharingConflict } from "./merge.js";
@@ -818,7 +820,7 @@ test("a profile with no model of its own stays inherit in the list while its gro
   expect(launch.model).toBe("claude-sonnet-5-5");
 });
 
-test("the daemon's list delivers a no-model profile as inherit", async () => {
+test("the daemon's list delivers a no-model profile as inherit, so the profile route does not route it", async () => {
   const journal = new Journal();
   journal.state.providers.claude.defaults = { modeId: "default", model: "claude-sonnet-5-5" };
   const service = restart(journal);
@@ -847,6 +849,20 @@ test("the daemon's list delivers a no-model profile as inherit", async () => {
   );
   expect(delivered && profileModels(delivered)[0]).not.toHaveProperty("model");
   expect(delivered && profileModelSelection(delivered)).toBe("inherit");
+  // The route reads no account facts for it and returns the launch unchanged.
+  const reads: unknown[] = [];
+  const built = { provider: "claude", model: "claude-sonnet-5-5", cwd: "/work" };
+  const routed = await routeNewThreadProfile({
+    config: { profileId: "shared-profile/claude/gate-plain", provider: "claude" },
+    built: built as never,
+    settings: settings as never,
+    readFacts: async (input) => {
+      reads.push(input);
+      throw new Error("a no-model profile is not routed");
+    },
+  });
+  expect(reads).toEqual([]);
+  expect(routed).toMatchObject(built);
 });
 
 describe("G1: a model the owner pins that equals the group's default model stays pinned", () => {
@@ -874,10 +890,10 @@ describe("G1: a model the owner pins that equals the group's default model stays
   }
   const models = (list: ProfileLibrary | null | undefined, id: string) => {
     const profile = list?.profiles.find((candidate) => candidate.id === id);
-    return profile ? profileModels(profile).map((entry) => entry.model) : null;
+    return profile ? profileModelsForRoute(profile)?.models.map((entry) => entry.model) : null;
   };
 
-  test("a new profile [default, other] keeps its first model first", async () => {
+  test("a new profile [default, other] keeps its first model, and the route tries it first", async () => {
     const id = "shared-profile/claude/ordered";
     const { journal, lists } = await saved((library) => {
       library.profiles.push(
