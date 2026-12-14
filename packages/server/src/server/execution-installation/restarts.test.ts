@@ -1904,6 +1904,85 @@ test("the daemon adapter probes continuation support and releases older targets'
   }
 });
 
+test.each(["ready", "stuck build", "unknown identity", "wrong commit"])(
+  "immediate Host upgrade separates build and readiness deadlines: %s",
+  async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const f = automaticFixture();
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
+      const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const installUpdate = vi.fn(async () => {
+        await wait(60);
+        return "Installed";
+      });
+      const verifyLateHostUpdate = vi.fn(async () => {
+        if (outcome !== "ready") throw new Error(outcome);
+      });
+      const release = vi.fn(async () => true);
+      const progressState = memoryState();
+      const executor = {
+        ...f.executor,
+        captureRestartContinuation: async () => {},
+        releaseRestartContinuation: release,
+        prepareInstallation: () => wait(outcome === "stuck build" ? 300 : 100),
+        installUpdate,
+        verifyLateHostUpdate,
+      };
+      const queue = new InstallationRestarts(
+        f.journal,
+        executor,
+        Date.now,
+        {},
+        { fenced: false, dispatchDeadlineMs: 50, hostBuildDeadlineMs: 200, progressState },
+      );
+      const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+      queue.decide(job.id, job.revision, "approve", update.sha256);
+      const draining = queue.drain();
+      await vi.advanceTimersByTimeAsync(75);
+      expect(queue.list()[0]?.updatePreparation).toBe("preparing");
+      expect(installUpdate).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(80);
+      if (outcome !== "stuck build") {
+        expect(release).toHaveBeenCalledOnce();
+        expect(release).toHaveBeenCalledWith("host", job.id, "cancelled");
+        const journal = new MemoryJournal();
+        journal.write(f.journal.read());
+        expect(journal.jobs[0].status).toBe("running");
+        const recovered = new InstallationRestarts(
+          journal,
+          executor,
+          Date.now,
+          {},
+          {
+            fenced: false,
+            dispatchDeadlineMs: 50,
+            progressState: memoryState(progressState.read()),
+          },
+        );
+        await recovered.drain();
+        expect(recovered.list()[0].status).toBe("running");
+        await vi.advanceTimersByTimeAsync(50);
+        await recovered.drain();
+        expect(recovered.list()[0].status).toBe(outcome === "ready" ? "succeeded" : "failed");
+      }
+      await vi.advanceTimersByTimeAsync(220);
+      await draining;
+      await queue.drain();
+      expect(queue.list()[0]?.status).toBe(outcome === "ready" ? "succeeded" : "failed");
+      expect(installUpdate).toHaveBeenCalledTimes(outcome === "stuck build" ? 0 : 1);
+      expect(verifyLateHostUpdate).toHaveBeenCalledTimes(outcome === "stuck build" ? 0 : 2);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 test("a restart that never verifies readiness fails at its deadline, releases its hold and ignores a late result", async () => {
   const journal = new MemoryJournal();
   const progress: string[] = [];
@@ -2756,6 +2835,8 @@ test("interruption outcome requires the exact installed candidate and published 
       sha256: hashes["index.html"],
     });
     await json(path.join(work, "prepared.json"), { release, exported });
+    await mkdir(path.join(release, "packages/server"), { recursive: true, mode: 0o700 });
+    await json(path.join(release, "packages/server/package.json"), { version: "1.0.0" });
     const artifactSha256 = await digestBootstrapArtifact(release);
     await json(path.join(work, "admission.json"), {
       previous: path.join(root, "previous"),
@@ -2788,6 +2869,17 @@ test("interruption outcome requires the exact installed candidate and published 
     const receiptBefore = await readFile(activationFile);
     const assertCurrent = await updates.verifyInstalledInterruption(input);
     assertCurrent();
+    const running = { release, version: "1.0.0", sourceCommit: job.update!.sourceCommit };
+    await updates.verifyLateHostUpdate(job, [], async () => running);
+    for (const observed of [
+      { ...running, version: null },
+      { ...running, sourceCommit: job.update!.baseCommit },
+      { ...running, release: work },
+    ]) {
+      await expect(updates.verifyLateHostUpdate(job, [], async () => observed)).rejects.toThrow(
+        "running Host release",
+      );
+    }
     expect(await readFile(activationFile)).toEqual(receiptBefore);
     await writeFile(path.join(web, "app.js"), "changed", { mode: 0o600 });
     expect(assertCurrent).toThrow("Published interface changed");

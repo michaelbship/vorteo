@@ -529,13 +529,45 @@ export class InstallationSourceUpdates {
 
   /** Observation only. Never retries installation or publication after a lost reply. */
   async verifyInstalledInterruption({ job, expected, writableMountRoots }: InstalledInterruption) {
+    return this.verifyInstalledHostUpdate(job, writableMountRoots, expected);
+  }
+
+  async verifyLateHostUpdate(
+    job: RestartJob,
+    writableMountRoots: readonly string[],
+    observe: () => Promise<{ release: string; sourceCommit: string; version: string | null }>,
+  ): Promise<void> {
+    const verifyCurrent = await this.verifyInstalledHostUpdate(job, writableMountRoots);
+    const release = realpathSync(this.hostSettings().currentReleaseLink);
+    const expected = releaseServerVersion(release);
+    const running = await observe();
+    if (
+      !expected ||
+      running.version !== expected ||
+      running.release !== release ||
+      running.sourceCommit !== job.update?.sourceCommit
+    )
+      throw new Error(
+        "The running Host release could not be verified after the readiness deadline.",
+      );
+    verifyCurrent();
+  }
+
+  private async verifyInstalledHostUpdate(
+    job: RestartJob,
+    writableMountRoots: readonly string[],
+    expected?: InstalledInterruption["expected"],
+  ) {
     if (this.target !== "host" || job.target !== "host" || !job.update)
       throw new Error("Installed interruption source verification is unavailable for this target");
     const verified = await this.verifiedHostPreparation(job);
     if (
-      expected.release !== verified.prepared.release ||
-      expected.sourceCommit !== job.update.sourceCommit ||
-      expected.artifactSha256 !== verified.admission.candidateArtifactSha256
+      !verified.admission.candidateArtifactSha256 ||
+      !verified.admission.exportedArtifactSha256 ||
+      (expected &&
+        (expected.release !== verified.prepared.release ||
+          expected.sourceCommit !== job.update.sourceCommit ||
+          expected.artifactSha256 !== verified.admission.candidateArtifactSha256))
     )
       throw new Error("Installed candidate differs from the retained interruption");
     const settings = this.hostSettings();
@@ -548,22 +580,22 @@ export class InstallationSourceUpdates {
       .object({ candidate: z.string(), update: SourceUpdateSchema, status: z.literal("succeeded") })
       .parse(JSON.parse((await readProtectedDocument(activationFile)).toString("utf8")));
     if (
-      activation.candidate !== expected.release ||
+      activation.candidate !== verified.prepared.release ||
       !isDeepStrictEqual(activation.update, job.update) ||
-      realpathSync(settings.currentReleaseLink) !== expected.release
+      realpathSync(settings.currentReleaseLink) !== verified.prepared.release
     )
       throw new Error("Retained activation or selected source differs from the reviewed candidate");
     const assertPublication = await verifyPublishedInterruption({
       exported: verified.prepared.exported,
       destination: settings.webDirectory,
-      sourceCommit: expected.sourceCommit,
+      sourceCommit: job.update.sourceCommit,
       writableMountRoots,
     });
     const files = [...verified.files, activationFile];
     const selectedReceipts = receiptDigest(files.map((file) => readFileSync(file)));
     return () => {
       if (
-        realpathSync(settings.currentReleaseLink) !== expected.release ||
+        realpathSync(settings.currentReleaseLink) !== verified.prepared.release ||
         receiptDigest(files.map((file) => readFileSync(file))) !== selectedReceipts
       )
         throw new Error("Installed interruption receipts changed during observation");

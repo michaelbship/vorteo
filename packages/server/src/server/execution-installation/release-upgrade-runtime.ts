@@ -373,6 +373,7 @@ export function createReleaseUpgradeRuntime(input: {
   configFile: string;
   restarts: InstallationRestarts;
   hostUpdates: InstallationSourceUpdates | null;
+  verifyRunningHost?: UpgradePorts["verifyRunningHost"];
   logger: Logger;
   run?: CommandRunner;
   entrypoint?: string;
@@ -896,7 +897,11 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   const ports: UpgradePorts = {
-    effectiveCommit: (id) => upgradeJob(id)?.update?.sourceCommit ?? null,
+    verifyRunningHost: input.verifyRunningHost,
+    effectiveCommit: (id) => {
+      const job = upgradeJob(id);
+      return job?.status === "succeeded" ? (job.update?.sourceCommit ?? null) : null;
+    },
     now: () => new Date(),
     conflict: () => {
       // `coordinatorFollow` and `sourceUpgrades` are created below from these ports; they exist
@@ -1052,19 +1057,37 @@ export function createReleaseUpgradeRuntime(input: {
         ? { status: "succeeded", detail: String(result.detail) }
         : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
     },
-    hostUpdate(jobId) {
+    hostUpdate(jobId, approvedCommit) {
       if (jobId.startsWith(DIRECT_JOB_PREFIX)) {
         const outcome = directOutcome(jobId.slice(DIRECT_JOB_PREFIX.length));
         if (!existsSync(outcome))
           return { status: "running", detail: "Building the Host release." };
         const result = JSON.parse(readFileSync(outcome, "utf8"));
+        if (
+          result.status === "succeeded" &&
+          (currentCommit() !== approvedCommit ||
+            !config.deployment?.hostReleaseLink ||
+            result.release !== realpathSync(config.deployment.hostReleaseLink))
+        )
+          return {
+            status: "failed",
+            detail:
+              "The installer receipt and selected Host release do not identify the approved commit.",
+          };
         return result.status === "succeeded"
           ? { status: "succeeded", detail: String(result.detail) }
           : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
       }
       const job = restarts.list().find((item) => item.id === jobId);
       if (!job) return { status: "failed", detail: "The Host update request disappeared." };
-      if (job.status === "succeeded") return { status: "succeeded", detail: job.detail };
+      if (job.status === "succeeded") {
+        if (!job.update || currentCommit() !== job.update.sourceCommit)
+          return {
+            status: "failed",
+            detail: "The selected Host commit differs from the approved update.",
+          };
+        return { status: "succeeded", detail: job.detail };
+      }
       if (job.status === "failed" || job.status === "rejected")
         return { status: "failed", detail: job.detail };
       return { status: "running", detail: job.detail };

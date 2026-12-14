@@ -1018,13 +1018,15 @@ test.each(["direct", "tracked"])(
           refusal!,
         );
         running = installed;
-        await ports.requestHostUpdate(job);
+        const hostJobId = await ports.requestHostUpdate(job);
+        expect(ports.hostUpdate(hostJobId, reviewed).status).toBe("failed");
         expect(staged).toHaveBeenCalledOnce();
         const bundle = path.join(root, "received.bundle");
         writeFileSync(bundle, staged.mock.calls[0][1]);
         git(["-C", updates, "fetch", bundle, config.sourceUpdates!.integrationRef]);
         running = git(["-C", updates, "rev-parse", "FETCH_HEAD"]);
         expect(running).toBe(jobs[0].update!.sourceCommit);
+        expect(ports.hostUpdate(hostJobId, reviewed).status).toBe("succeeded");
         expect(git(["-C", updates, "rev-parse", running + "^{tree}"])).toBe(
           git(["-C", source, "rev-parse", reviewed + "^{tree}"]),
         );

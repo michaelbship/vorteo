@@ -7,7 +7,13 @@ import { DevEnvironmentConflict } from "./dev-environment-lifecycle.js";
 import { ClaudeOAuthRecoveryRequestSchema } from "./accounts/claude-oauth-recovery.js";
 import { forwardLeanOwnerAction, leanOwnerSocketPath } from "../factory/lean/owner-ingress.js";
 import { InstallationManagement } from "./management.js";
-import { inspectBootstrapWritableMountRoots } from "./coordinator-bootstrap-host.js";
+import {
+  BootstrapAdmissionSetupSchema,
+  inspectBootstrapWritableMountRoots,
+  readPrivateBootstrapConfiguration,
+} from "./coordinator-bootstrap-host.js";
+import { createNativeBootstrapServiceReader } from "./coordinator-bootstrap-service.js";
+import { isDeepStrictEqual } from "node:util";
 import {
   assertBootstrapPathsProtected,
   readBootstrapPreparedFile,
@@ -616,6 +622,83 @@ export function createInstallationServer(
     return updater;
   };
   const standingRuntime = createDaemonStandingRuntime(config, updates);
+  async function verifyRunningHost(commit: string, job?: RestartJob): Promise<void> {
+    const uid = process.getuid?.();
+    const host = config.public.environments.find((item) => item.kind === "host");
+    const link = config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
+    if (!files || !host || !link || uid === undefined || process.platform !== "darwin")
+      throw new RestartRequestError("Native Host identity verification is unavailable.");
+    const anchor = path.join(path.dirname(files.configFile), "coordinator-bootstrap-runner.json");
+    const runner = z
+      .object({
+        daemonId: z.literal(host.serverId),
+        admissionSetupFile: z.string().startsWith("/"),
+      })
+      .parse(readPrivateBootstrapConfiguration(anchor, uid));
+    const setup = BootstrapAdmissionSetupSchema.parse(
+      readPrivateBootstrapConfiguration(runner.admissionSetupFile, uid),
+    );
+    if (setup.configurationFile !== files.configFile)
+      throw new RestartRequestError("Host inspection belongs to another installation.");
+    const roots = await inspectBootstrapWritableMountRoots(setup);
+    await assertBootstrapPathsProtected(
+      [anchor, runner.admissionSetupFile, files.configFile],
+      roots,
+    );
+    const reader = await createNativeBootstrapServiceReader({
+      ...setup,
+      writableMountRoots: roots,
+    });
+    const release = realpathSync(link);
+    const workerEntry = path.join(release, "packages/server/dist/server/server/daemon-worker.js");
+    const marker = path.join(
+      release,
+      job ? ".installation-source.json" : ".installer-release.json",
+    );
+    await assertBootstrapPathsProtected([release, workerEntry, marker], roots);
+    const observe = async () => {
+      const client = await connectInstallationDaemon(config, "host");
+      try {
+        const status = await client.getDaemonStatus({ timeout: 15_000 });
+        const worker = await reader.inspectRunningProcess(status.pid);
+        const argv = createHash("sha256")
+          .update(JSON.stringify([status.nodePath, workerEntry]))
+          .digest("hex");
+        const receipt = JSON.parse((await readProtectedDocument(marker)).toString("utf8"));
+        const sourceCommit = job ? receipt.sourceCommit : receipt.revision;
+        const current = await client.getDaemonStatus({ timeout: 15_000 });
+        if (
+          status.serverId !== host.serverId ||
+          !status.version ||
+          current.serverId !== status.serverId ||
+          current.pid !== status.pid ||
+          current.version !== status.version ||
+          !isDeepStrictEqual(worker, await reader.inspectRunningProcess(status.pid)) ||
+          worker.uid !== uid ||
+          worker.pid !== status.pid ||
+          worker.executable !== status.nodePath ||
+          worker.argumentsSha256 !== argv ||
+          sourceCommit !== commit ||
+          realpathSync(link) !== release
+        )
+          throw new RestartRequestError(
+            "The running Host worker differs from the approved release.",
+          );
+        return { release, sourceCommit: commit, version: status.version };
+      } finally {
+        await client.close();
+      }
+    };
+    if (job) await forTarget("host").verifyLateHostUpdate(job, roots, observe);
+    else await observe();
+    if (
+      !isDeepStrictEqual(roots, await inspectBootstrapWritableMountRoots(setup)) ||
+      realpathSync(link) !== release
+    )
+      throw new RestartRequestError(
+        "Host selection or writable mounts changed during observation.",
+      );
+  }
   function assertUpdateReadiness(target: RestartJob["target"]): void {
     standingRuntime.assertRegistrationReadiness(target);
     if (target === "container-daemon" && config.container?.persistentRegistration)
@@ -676,6 +759,7 @@ export function createInstallationServer(
       standingRuntime.observeCooperativePreparation(job, executor),
     observeInterruption: (job) => standingRuntime.observeInterruption(job),
     verifyDispatch: (job) => standingRuntime.verifySelection(job, executor),
+    verifyLateHostUpdate: (job) => verifyRunningHost(job.update!.sourceCommit, job),
     installUpdate: (job, options) =>
       forTarget(job.target).install(
         job,
@@ -791,6 +875,7 @@ export function createInstallationServer(
     config,
     restarts,
     hostUpdates: updates.host,
+    verifyRunningHost,
     logger,
     // The jobs these checks read are created below; they exist before any upgrade runs.
     conflict: () => restartBlocker("upgrade"),
