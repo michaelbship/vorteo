@@ -55,7 +55,6 @@ import { useInstallationSettings } from "@/execution-installation/settings";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
-import { environmentLabel } from "./provider-connection-status";
 import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
 
@@ -455,7 +454,11 @@ type ProviderCatalogSnapshot = InstallationSettingsSnapshot & {
 
 export function SharedProvidersPage() {
   const { data, installation, save } = useInstallationSettings();
-  const environments = useMemo(() => installation?.environments ?? [], [installation]);
+  const environments = useMemo(() => {
+    const all = installation?.environments ?? [];
+    const hosts = all.filter((environment) => environment.kind === "host");
+    return hosts.length > 0 ? hosts : all;
+  }, [installation]);
   const snapshot = useMemo(
     () =>
       data?.settings?.providerDefinitions
@@ -502,7 +505,6 @@ function ProviderCatalog({
   save: ReturnType<typeof useInstallationSettings>["save"];
 }) {
   const [adding, setAdding] = useState(false);
-  const [useDev, setUseDev] = useState(false);
   const reportActionError = useReportActionError();
   const change = useMutation({ mutationFn: save, onError: reportActionError });
   const { primary, automatic } = usePrimaryConnection();
@@ -531,12 +533,9 @@ function ProviderCatalog({
       ),
     [data.settings.providerDefinitions, change.isPending, change.variables],
   );
-  // Installs and sign-ins run on Host; the Dev container is the rare exception.
+  // Installs and sign-ins run on Host.
   const host = environments.find((environment) => environment.kind === "host");
-  const dev = environments.find((environment) => environment.kind === "container");
-  const target = (useDev ? dev : host) ?? host ?? dev;
-  const other = target === host ? dev : host;
-  const switchTarget = useCallback(() => setUseDev((value) => !value), []);
+  const target = host ?? environments[0];
   const detection = useProviderDetection(environments);
   const removedFamilies = useMemo(
     () => groupInstallationProviders(definitions, "removed"),
@@ -686,7 +685,7 @@ function ProviderCatalog({
       <View style={styles.toolbar}>
         <SettingsInfoTip
           title="Providers"
-          info="Providers and their connections work in every environment. Expand a provider to manage its connections, profiles and model defaults. Drag installed providers, or use Move up and Move down inside a provider, to set their order in the picker."
+          info="Providers and their connections live on this Host. Expand a provider to manage its connections, profiles and model defaults. Drag installed providers, or use Move up and Move down inside a provider, to set their order in the picker."
           testID="shared-providers-info"
         />
         <CardHeaderStatus text={change.isPending ? "Saving provider settings..." : null} />
@@ -717,7 +716,8 @@ function ProviderCatalog({
         header={addHeader}
       >
         <Text style={settingsStyles.rowHint}>
-          Install or sign in once. Vorteo shares providers with every environment.
+          Install or sign in once on this Host. Connected Workers execute jobs without needing local
+          provider credentials.
         </Text>
         {availableFamilies.map((family) => (
           <ProviderFamilyCard
@@ -740,11 +740,6 @@ function ProviderCatalog({
           />
         ))}
         {target ? <ProvidersSection serverId={target.serverId} runtimeOnly /> : null}
-        {other ? (
-          <Button variant="outline" size="sm" onPress={switchTarget}>
-            {`Install in ${environmentLabel(other)} instead`}
-          </Button>
-        ) : null}
       </AdaptiveModalSheet>
     </View>
   );

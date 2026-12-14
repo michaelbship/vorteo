@@ -1,6 +1,6 @@
 import type { DevEnvironmentStatus } from "@getpaseo/protocol/dev-environment";
 import { useCallback, useEffect, useState } from "react";
-import { SettingsRow } from "@/components/settings";
+import { SettingsCard, SettingsRow } from "@/components/settings";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
@@ -115,7 +115,7 @@ function useDevEnvironment() {
   return { status, error, busy, change, refresh, unlocked: Boolean(client) };
 }
 
-export function DevEnvironmentRow() {
+export function DevEnvironmentRow({ standaloneCard = false }: { standaloneCard?: boolean } = {}) {
   const { status, error, busy, change, refresh, unlocked } = useDevEnvironment();
   const [migrationOpen, setMigrationOpen] = useState(false);
   const openMigration = useCallback(() => setMigrationOpen(true), []);
@@ -126,36 +126,43 @@ export function DevEnvironmentRow() {
   if (!unlocked || (!status && !error) || status?.state === "not-installed") return null;
   const label = status ? LABELS[status.state] : "Unavailable";
   const canMigrate = status?.state === "active" || status?.state === "ignored";
+  const row = (
+    <SettingsRow
+      label="Legacy Dev container"
+      hint={devEnvironmentHint(status)}
+      error={error}
+      testID="settings-dev-environment"
+    >
+      <DropdownMenu>
+        <DropdownTrigger
+          accessibilityRole="button"
+          accessibilityLabel={`Dev container: ${label}`}
+          disabled={busy}
+          testID="settings-dev-environment-trigger"
+        >
+          {label}
+        </DropdownTrigger>
+        <DropdownMenuContent side="bottom" align="end">
+          {canMigrate ? (
+            <DropdownMenuItem onSelect={openMigration} testID="settings-dev-environment-migrate">
+              Migrate to Workers…
+            </DropdownMenuItem>
+          ) : null}
+          {availableActions(status).map((action) => (
+            <DevAction key={action} action={action} change={change} />
+          ))}
+          <DropdownMenuItem onSelect={refresh}>Refresh status</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </SettingsRow>
+  );
   return (
     <>
-      <SettingsRow
-        label="Dev container"
-        hint={devEnvironmentHint(status)}
-        error={error}
-        testID="settings-dev-environment"
-      >
-        <DropdownMenu>
-          <DropdownTrigger
-            accessibilityRole="button"
-            accessibilityLabel={`Dev container: ${label}`}
-            disabled={busy}
-            testID="settings-dev-environment-trigger"
-          >
-            {label}
-          </DropdownTrigger>
-          <DropdownMenuContent side="bottom" align="end">
-            {canMigrate ? (
-              <DropdownMenuItem onSelect={openMigration} testID="settings-dev-environment-migrate">
-                Migrate to Workers…
-              </DropdownMenuItem>
-            ) : null}
-            {availableActions(status).map((action) => (
-              <DevAction key={action} action={action} change={change} />
-            ))}
-            <DropdownMenuItem onSelect={refresh}>Refresh status</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </SettingsRow>
+      {standaloneCard ? (
+        <SettingsCard testID="settings-legacy-dev-migration-card">{row}</SettingsCard>
+      ) : (
+        row
+      )}
       <DevMigrationWizard visible={migrationOpen} onClose={closeMigration} />
     </>
   );
