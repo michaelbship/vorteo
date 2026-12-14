@@ -11,7 +11,8 @@ export type AddProjectMethodId =
   | "directory-search"
   | "browse"
   | "github"
-  | "new-directory";
+  | "new-directory"
+  | "import-conversations";
 
 export interface AddProjectMethodOption {
   id: AddProjectMethodId;
@@ -78,6 +79,7 @@ export function buildAddProjectMethods(host: AddProjectHost): AddProjectMethodOp
     description: githubMethodDescription(host),
     disabled: !host.canCloneGithubRepositories,
   });
+  options.push(importConversationsMethod(host));
   return options;
 }
 
@@ -95,7 +97,17 @@ function projectsFolderMethods(host: AddProjectHost, root: string): AddProjectMe
       description: githubMethodDescription(host),
       disabled: !host.canCloneGithubRepositories,
     },
+    importConversationsMethod(host),
   ];
+}
+
+// Not a new folder at all: a conversation started outside Vorteo brings its own project with it.
+function importConversationsMethod(host: AddProjectHost): AddProjectMethodOption {
+  return {
+    id: "import-conversations",
+    label: "Bring in conversations",
+    description: `Open ones you started in Claude Code or Codex on ${host.label}`,
+  };
 }
 
 export function addProjectMethodEmptyText(host: AddProjectHost | null): string {

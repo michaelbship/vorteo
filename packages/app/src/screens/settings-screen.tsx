@@ -13,6 +13,7 @@ import { selectSettingsHost } from "@/navigation/settings-presentation";
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { useAddHost } from "@/hosts/add-host";
 import { FilesSection } from "@/screens/settings/files-section";
+import { ImportConversationsSection } from "@/screens/settings/import-conversations-section";
 import { SidebarBottomFooter } from "@/components/sidebar/sidebar-bottom-footer";
 import { SidebarHeightContext } from "@/components/sidebar/global-card-shell";
 import { useScrollOverflow } from "@/components/sidebar/list-reach";
@@ -1071,6 +1072,7 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   "workspaces.projects": (context) => (
     <SettingsSection title="Projects">{installationPane("projects")(context)}</SettingsSection>
   ),
+  "workspaces.importConversations": () => <ImportConversationsSection />,
   "workspaces.workspaces": installationPane("workspaces"),
   // Unified Workers group inside System (replaces rigid Environments).
   "environments.environments": (context) => (

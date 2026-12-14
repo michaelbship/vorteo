@@ -174,6 +174,11 @@ describe("Add Project options", () => {
         description: "Update this host to clone GitHub repositories",
         disabled: true,
       },
+      {
+        id: "import-conversations",
+        label: expect.any(String),
+        description: expect.any(String),
+      },
     ]);
   });
 
@@ -182,7 +187,7 @@ describe("Add Project options", () => {
       buildAddProjectMethods({ ...HOST, canBrowse: false, canBrowseFolders: true }).map(
         (method) => method.id,
       ),
-    ).toEqual(["open-folder", "new-directory", "github"]);
+    ).toEqual(["open-folder", "new-directory", "github", "import-conversations"]);
   });
 
   it("offers manual URL and protocol-specific owner/repo clone choices", () => {
@@ -288,7 +293,7 @@ describe("Projects folder flow", () => {
     });
   });
 
-  it("offers only choosing a folder and cloning", () => {
+  it("offers choosing a folder, cloning and bringing in conversations", () => {
     expect(buildAddProjectMethods(PROJECTS_HOST)).toEqual([
       {
         id: "open-folder",
@@ -300,6 +305,11 @@ describe("Projects folder flow", () => {
         label: "Clone from GitHub",
         description: expect.any(String),
         disabled: false,
+      },
+      {
+        id: "import-conversations",
+        label: expect.any(String),
+        description: expect.any(String),
       },
     ]);
   });
@@ -379,9 +389,16 @@ describe("Projects folder flow", () => {
       "Choose in Finder",
       "New project folder",
       "Clone from GitHub",
+      expect.any(String),
     ]);
     expect(
       buildAddProjectMethods({ ...HOST, canBrowseFolders: true }).map((method) => method.label),
-    ).toEqual(["Open a folder", "Choose in Finder", "New project folder", "Clone from GitHub"]);
+    ).toEqual([
+      "Open a folder",
+      "Choose in Finder",
+      "New project folder",
+      "Clone from GitHub",
+      expect.any(String),
+    ]);
   });
 });

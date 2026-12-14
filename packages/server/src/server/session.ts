@@ -285,6 +285,15 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import {
+  CONVERSATION_IMPORT_KEEPALIVE_MS,
+  type ConversationImportDeps,
+  findImportableConversations,
+  importConversations,
+  stopConversationImportRun,
+  toConversationPayload,
+  trackConversationImportRun,
+} from "./agent/import-conversations.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import {
   checkoutLiteFromGitSnapshot,
@@ -3168,8 +3177,22 @@ export class Session {
     return (
       this.dispatchAgentRewindMessage(msg, source) ??
       this.dispatchAgentRelationshipMessage(msg, source) ??
-      this.dispatchAgentTimelineMessage(msg, source)
+      this.dispatchAgentTimelineMessage(msg, source) ??
+      this.dispatchConversationImportMessage(msg)
     );
+  }
+
+  private dispatchConversationImportMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "agent.import.find_conversations.request":
+        return this.handleFindImportConversationsRequest(msg);
+      case "agent.import.import_conversations.request":
+        return this.handleImportConversationsRequest(msg);
+      case "agent.import.cancel_conversations.request":
+        return this.handleCancelImportConversationsRequest(msg);
+      default:
+        return undefined;
+    }
   }
 
   private dispatchHostServiceMessage(
@@ -6968,6 +6991,121 @@ export class Session {
         },
       });
     }
+  }
+
+  private conversationImportDeps(): ConversationImportDeps {
+    return {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      workspaceProvisioning: this.workspaceProvisioning,
+      workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
+      providerLabel: (provider) => this.providerSnapshotManager.getProviderLabel(provider),
+      isDirectory: (path) => this.filesystem.isDirectory(path),
+      logger: this.sessionLogger,
+    };
+  }
+
+  private async handleFindImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.find_conversations.request" }>,
+  ): Promise<void> {
+    const deps = this.conversationImportDeps();
+    try {
+      const found = await findImportableConversations(deps);
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: found.conversations.map((conversation) =>
+            toConversationPayload(deps, conversation),
+          ),
+          limitedProviders: found.limitedProviders,
+          providerErrors: found.providerErrors,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to find conversations to import");
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: [],
+          limitedProviders: [],
+          providerErrors: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.import_conversations.request" }>,
+  ): Promise<void> {
+    // A real run can be stopped, from this connection or one that replaced it.
+    const run = msg.dryRun ? null : trackConversationImportRun(msg.requestId);
+    // A long conversation, or a run waiting behind another batch, sends no results for a while;
+    // a client that understands keep-alives hears every minute that the run is still going.
+    const progress = { completed: 0, total: 0 };
+    const keepAlive =
+      run && this.clientCapabilities.has(CLIENT_CAPS.conversationImportKeepAlive)
+        ? setInterval(
+            () =>
+              this.emit({
+                type: "agent.import.import_conversations.update",
+                payload: { requestId: msg.requestId, ...progress },
+              }),
+            CONVERSATION_IMPORT_KEEPALIVE_MS,
+          )
+        : null;
+    try {
+      const result = await importConversations(this.conversationImportDeps(), msg, {
+        onItem: (item, completed, total) => {
+          progress.completed = completed;
+          progress.total = total;
+          this.emit({
+            type: "agent.import.import_conversations.update",
+            payload: { requestId: msg.requestId, item, completed, total },
+          });
+        },
+        onWorkspaceCreated: (workspace) => this.registerWorkspaceForImportedAgent(workspace),
+        ...(run ? { shouldStop: run.shouldStop } : {}),
+      });
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: { requestId: msg.requestId, ...result, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to import conversations");
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          dryRun: msg.dryRun === true,
+          items: [],
+          projects: [],
+          otherProjectCount: 0,
+          sources: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    } finally {
+      if (keepAlive) clearInterval(keepAlive);
+      run?.release();
+    }
+  }
+
+  private async handleCancelImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.cancel_conversations.request" }>,
+  ): Promise<void> {
+    this.emit({
+      type: "agent.import.cancel_conversations.response",
+      payload: {
+        requestId: msg.requestId,
+        stopping: stopConversationImportRun(msg.importRequestId),
+        error: null,
+      },
+    });
   }
 
   private async handleRefreshAgentRequest(
