@@ -40,3 +40,15 @@ export function orderCardRows<T>(rows: readonly T[], orderOf: (row: T) => CardRo
     })
     .map((entry) => entry.row);
 }
+
+/** How many ended rows a list shows before it folds them behind one line. */
+export const ENDED_FOLD_THRESHOLD = 3;
+
+/**
+ * Whether a list folds its ended rows behind one line that names the newest: only while a row
+ * above them still asks for the owner or is working, and only once there are more of them than
+ * the threshold. A list with nothing live shows everything, because the ended rows are all it has.
+ */
+export function foldsEndedRows(live: number, ended: number): boolean {
+  return live > 0 && ended > ENDED_FOLD_THRESHOLD;
+}

@@ -1364,7 +1364,8 @@ test.describe("Background work", () => {
         await expect(card).toBeVisible({ timeout: 30_000 });
         await card.scrollIntoViewIfNeeded();
 
-        // Running work leads in the order it started; what ended follows, most recent first.
+        // What did not finish leads, then running work, then what ended, newest first in each:
+        // a failure by when it ended, running work by when it started.
         const rows = card.locator('[data-testid^="background-work-row-"]');
         await expect(rows).toHaveCount(6);
         expect(
@@ -1375,11 +1376,11 @@ test.describe("Background work", () => {
           }),
         ).toEqual(
           [
-            "mock-dev",
-            "mock-ci",
             "mock-lost",
-            "mock-old-watch",
             "mock-tests",
+            "mock-ci",
+            "mock-dev",
+            "mock-old-watch",
             "mock-typecheck",
           ].map((id) => `background-work-row-${id}`),
         );

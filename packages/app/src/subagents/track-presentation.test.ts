@@ -223,7 +223,8 @@ describe("groupSubagentRows", () => {
     ]);
 
     expect(ids(groups.needsYou)).toEqual(["asking", "failed", "native-failed"]);
-    expect(ids(groups.working)).toEqual(["working", "starting", "open"]);
+    // Running rows ("working", "open") rank ahead of initializing rows ("starting") under card order.
+    expect(ids(groups.working)).toEqual(["working", "open", "starting"]);
     // The heading's count and the fold's label both read this list, so a failed row, which has
     // stopped but still asks for the reader, is never called finished. A canceled one is.
     expect(ids(groups.finished)).toEqual(["d1", "d2", "d3", "native-canceled"]);

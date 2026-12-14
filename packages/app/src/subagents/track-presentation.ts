@@ -5,7 +5,7 @@ import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { agentStateWord, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
-import { orderCardRows } from "@/card-list/order";
+import { ENDED_FOLD_THRESHOLD, foldsEndedRows, orderCardRows } from "@/card-list/order";
 import { subagentRowBucket, subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
 export { subagentRowGroup, type SubagentRowGroup } from "./row-group";
@@ -181,14 +181,11 @@ export function subagentRowKey(row: SubagentRow): string {
 }
 
 /**
- * Finished rows fold behind one line once there are more than this many and something is still
- * live. A few finished rows cost no more room than the line that would hide them.
+ * Finished rows fold behind one line by the rule every card list shares: once there are more
+ * than a few and something is still live. A few cost no more room than the line that hides them.
  */
-export const FINISHED_FOLD_THRESHOLD = 3;
-
 export function foldsFinishedSubagents(groups: GroupedSubagentRows): boolean {
-  const live = groups.needsYou.length + groups.working.length;
-  return live > 0 && groups.finished.length > FINISHED_FOLD_THRESHOLD;
+  return foldsEndedRows(groups.needsYou.length + groups.working.length, groups.finished.length);
 }
 
 export function pageSubagentRows(
@@ -201,7 +198,7 @@ export function pageSubagentRows(
   const showFold = folds && live.length <= visibleCount;
   const finishedRows = folds && !finishedOpen ? [] : groups.finished;
   // Opening the fold must reveal finished workers even when live rows fill the page.
-  const minimumFinishedCount = showFold && finishedOpen ? FINISHED_FOLD_THRESHOLD + 1 : 0;
+  const minimumFinishedCount = showFold && finishedOpen ? ENDED_FOLD_THRESHOLD + 1 : 0;
   const finished = finishedRows.slice(
     0,
     Math.max(minimumFinishedCount, visibleCount - live.length),
