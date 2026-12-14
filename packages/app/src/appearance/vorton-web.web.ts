@@ -1,8 +1,19 @@
+import { SIDEBAR_WORKSPACE_HOVER_GROUP } from "../components/sidebar/row-tone";
 import { observeWebViewport } from "../diagnostics/web-viewport.web";
 import { isAppleHandheldPlatform } from "../utils/terminal-keys";
 const CSS = `
 @supports (height: 100dvh) {
   html, html body { height: calc(100dvh / var(--interface-scale, 1)); }
+}
+/* Standalone Android windows change size when folding and when the gesture bar moves.
+   Anchor to the window edges, including at non-default interface zoom. */
+@media (display-mode: standalone) {
+  html[data-vorton-android="true"]:not([data-vorton-keyboard="true"]) #root {
+    position: fixed;
+    inset: 0;
+    height: auto;
+    width: auto;
+  }
 }
 /* Safari can pan its visual viewport to the focused editor. Keep the complete shell
    inside that visible rectangle rather than scrolling its workspace header away. */
@@ -52,6 +63,29 @@ html :is(button, a, [role="button"], [role="link"], [role="tab"], [role="menuite
   outline: 2px solid var(--colors-foreground, currentColor);
   outline-offset: 2px;
 }
+/* The menu's focus ring shares the slot's opacity. When the trigger has keyboard focus,
+   leave the slot fully opaque. */
+[data-workspace-menu-resting]:where(:not(:has(:focus-visible))) { opacity: 0.5; }
+@media (hover: hover) {
+  .vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}:hover [data-workspace-menu-resting] { opacity: 1; }
+}
+/* The narrow menu sits over the title so revealing it cannot move Schedules. */
+[data-workspace-menu-overlay] { opacity: 0; pointer-events: none; }
+.vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}:has(:focus-visible) [data-workspace-menu-overlay] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .vorteo-hover-${SIDEBAR_WORKSPACE_HOVER_GROUP}:hover [data-workspace-menu-overlay] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+/* Labels and counts can give up space without adding to the fixed marks' intrinsic minimum. */
+[data-workspace-flexible-marks] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
 /* Theme bubbles animate size and shadow; respect a reduced-motion preference. */
 @media (prefers-reduced-motion: reduce) {
   [data-ptheme] * { transition: none !important; }
@@ -78,6 +112,7 @@ html[data-vorton-touch="true"] [data-vorton-inline-pill]::after {
 export function applyVortonWeb(touch: boolean): () => void {
   const root = document.documentElement;
   root.dataset.vortonTouch = String(touch);
+  root.dataset.vortonAndroid = String(/Android/i.test(navigator.userAgent));
   root.dataset.vortonIosStandalone = String(
     "standalone" in navigator &&
       navigator.standalone === true &&
@@ -135,6 +170,7 @@ export function applyVortonWeb(touch: boolean): () => void {
     if (statusBar && originalStatusBar) statusBar.content = originalStatusBar;
     style.remove();
     delete root.dataset.vortonTouch;
+    delete root.dataset.vortonAndroid;
     delete root.dataset.vortonIosStandalone;
   };
 }

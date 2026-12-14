@@ -2,9 +2,28 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { expect, it } from "vitest";
-import { MessageQueueStore } from "./store.js";
-import { QueueDeliveryWorker, type QueueDeliveryPort } from "./delivery.js";
+import { expect, it, vi } from "vitest";
+import pino from "pino";
+import type { AgentManager } from "../agent/agent-manager.js";
+import type { AgentStorage, StoredAgentRecord } from "../agent/agent-storage.js";
+import type { ProviderSnapshotManager } from "../agent/provider-snapshot-manager.js";
+import { QUEUE_EDIT_HOLD_EXPIRED_CODE } from "@getpaseo/protocol/message-queue";
+import { SessionHostFrameTooLargeError } from "../session-host/client.js";
+import { createAgentQueueDelivery } from "./agent-delivery.js";
+import type { QueueAttachmentStore } from "./attachments.js";
+import {
+  EDIT_HELD_MESSAGE,
+  EDIT_HOLD_EXPIRED_MESSAGE,
+  EDIT_HOLD_MAX_MS,
+  EDIT_HOLD_MS,
+  MessageQueueStore,
+  UNCONFIRMED_DELIVERY_REASON,
+} from "./store.js";
+import {
+  QueueDeliveryWorker,
+  UNCONFIRMED_DELIVERY_BOUND_MS,
+  type QueueDeliveryPort,
+} from "./delivery.js";
 
 it("holds a restarted claim until provider identity confirms acceptance, then advances without replay", async () => {
   const root = await mkdtemp(join(tmpdir(), "paseo-delivery-restart-"));
@@ -217,7 +236,156 @@ it("delivers in order without clients and retains accepted content for timeline 
   }
 });
 
-it("does not retry provider ambiguity or advance to a dependent message", async () => {
+it.each([
+  { ending: "the hold expires", delivered: ["held", "next"] },
+  { ending: "the holder saves its edit", delivered: ["held, edited", "next"] },
+  { ending: "renewals reach the 30 minute cap", delivered: ["held", "next"] },
+  { ending: "a long-lapsed hold is held again and expires", delivered: ["held", "next"] },
+])(
+  "holds a message open for editing, and the messages behind it, until $ending",
+  async ({ ending, delivered }) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const root = await mkdtemp(join(tmpdir(), "paseo-delivery-edit-hold-"));
+    let now = Date.parse("2026-11-27T18:24:17Z");
+    const clock = () => now;
+    try {
+      const store = new MessageQueueStore(root, clock);
+      for (const id of ["held", "next"])
+        await store.mutate("agent", {
+          kind: "enqueue",
+          operationId: id,
+          messageId: id,
+          text: id,
+          attachments: [],
+        });
+      const { revision } = await store.read("agent");
+      await store.mutate("agent", {
+        kind: "hold_edit",
+        operationId: "hold",
+        messageId: "held",
+        expectedRevision: 0,
+        holderId: "editor",
+      });
+      // A hold leaves the queue revision alone, so another client's reorder still applies.
+      await store.mutate("agent", {
+        kind: "reorder",
+        operationId: "reorder",
+        messageIds: ["held", "next"],
+        expectedRevision: revision,
+      });
+      const received: string[] = [];
+      const worker = new QueueDeliveryWorker(
+        store,
+        {
+          load: async (item) => item.text,
+          prepare: async () => true,
+          start: (_agentId, item) =>
+            (async function* () {
+              received.push(item.text);
+              yield { type: "turn_started", provider: "codex", turnId: item.id };
+            })(),
+          changed: () => {},
+          failed: (error) => {
+            throw error;
+          },
+        },
+        clock,
+      );
+      await worker.wake("agent");
+      expect(received).toEqual([]);
+      // The hold survives a daemon restart. Another window can neither take it nor send the text now.
+      const restarted = new MessageQueueStore(root, clock);
+      const refused = { code: "delivery_conflict", message: EDIT_HELD_MESSAGE };
+      await expect(
+        restarted.mutate("agent", {
+          kind: "hold_edit",
+          operationId: "other-hold",
+          messageId: "held",
+          expectedRevision: 0,
+          holderId: "other",
+        }),
+      ).rejects.toMatchObject(refused);
+      await expect(
+        restarted.mutate("agent", {
+          kind: "send_now",
+          operationId: "other-send",
+          messageId: "held",
+          expectedRevision: 0,
+          expectedTurnId: null,
+        }),
+      ).rejects.toMatchObject(refused);
+      if (ending === "the holder saves its edit") {
+        // The edit clears the hold in the same commit, so the edited text is what sends.
+        await restarted.mutate("agent", {
+          kind: "edit",
+          operationId: "edit",
+          messageId: "held",
+          expectedRevision: 0,
+          text: "held, edited",
+          attachments: [],
+        });
+        await worker.wake("agent");
+      } else {
+        if (ending === "renewals reach the 30 minute cap") {
+          const renew = (operationId: string) =>
+            restarted.mutate("agent", {
+              kind: "hold_edit",
+              operationId,
+              messageId: "held",
+              expectedRevision: 0,
+              holderId: "editor",
+            });
+          for (let minute = 1; minute < 30; minute += 1) {
+            now += 60_000;
+            await renew(`renew-${minute}`);
+          }
+          now += 60_000;
+          await expect(renew("renew-30")).rejects.toMatchObject({
+            code: QUEUE_EDIT_HOLD_EXPIRED_CODE,
+            message: EDIT_HOLD_EXPIRED_MESSAGE,
+          });
+          expect(received).toEqual([]);
+        }
+        if (ending === "a long-lapsed hold is held again and expires") {
+          // Lapsed past a hold period the message was free to send, so the cap starts again.
+          now += EDIT_HOLD_MAX_MS;
+          const snapshot = await restarted.mutate("agent", {
+            kind: "hold_edit",
+            operationId: "hold-again",
+            messageId: "held",
+            expectedRevision: 0,
+            holderId: "editor",
+          });
+          expect(snapshot.items[0]?.editHold?.heldSince).toBe(new Date(now).toISOString());
+        }
+        now += EDIT_HOLD_MS;
+        await vi.advanceTimersByTimeAsync(EDIT_HOLD_MS + 10);
+      }
+      await vi.waitFor(() => expect(received).toEqual(delivered));
+      // The hold's expiry timer started this delivery; let it finish before the folder is removed.
+      await worker.wake("agent");
+      worker.close();
+    } finally {
+      vi.useRealTimers();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+const oversized = new SessionHostFrameTooLargeError(37 * 1024 * 1024, 32 * 1024 * 1024);
+
+it.each([
+  {
+    outcome: "provider ambiguity",
+    error: new Error("Provider connection lost before acknowledgement"),
+    delivery: { status: "uncertain", reason: "Provider connection lost before acknowledgement" },
+  },
+  {
+    outcome: "a prompt refused for size before sending",
+    error: oversized,
+    delivery: { status: "failed", reason: oversized.message },
+  },
+])("does not retry $outcome or advance to a dependent message", async ({ error, delivery }) => {
   const root = await mkdtemp(join(tmpdir(), "paseo-delivery-uncertain-"));
   try {
     const store = new MessageQueueStore(root);
@@ -236,20 +404,19 @@ it("does not retry provider ambiguity or advance to a dependent message", async 
       start: () =>
         (async function* () {
           starts += 1;
-          yield await Promise.reject<AgentStreamEvent>(
-            new Error("Provider connection lost before acknowledgement"),
-          );
+          yield await Promise.reject<AgentStreamEvent>(error);
         })(),
       changed: () => {},
-      failed: (error) => {
-        throw error;
+      failed: (failure) => {
+        throw failure;
       },
     });
     await worker.wake("agent");
     await worker.wake("agent");
     expect(starts).toBe(1);
     const snapshot = await store.read("agent");
-    expect(snapshot.items.map((item) => item.delivery.status)).toEqual(["uncertain", "queued"]);
+    expect(snapshot.items[0]?.delivery).toMatchObject(delivery);
+    expect(snapshot.items[1]?.delivery.status).toBe("queued");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -457,6 +624,302 @@ it("retains dependent messages after an authentication failure and recovers with
       "first",
       "second",
     ]);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("marks an uncertain message unconfirmed after the bound, only from a complete history read", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-unconfirmed-"));
+  try {
+    const original = new MessageQueueStore(root);
+    await original.mutate("agent", {
+      kind: "enqueue",
+      operationId: "lost",
+      messageId: "lost",
+      text: "Canceled before its turn started",
+      attachments: [],
+    });
+    await original.claim("agent");
+    const store = new MessageQueueStore(root);
+    await store.recover("agent");
+    const [item] = (await store.read("agent")).items;
+    if (item?.delivery.status !== "uncertain") throw new Error("Expected an uncertain item");
+    let now = Date.parse(item.delivery.startedAt) + UNCONFIRMED_DELIVERY_BOUND_MS + 1;
+    let reads = 0;
+    let available = false;
+    const worker = new QueueDeliveryWorker(
+      store,
+      {
+        history: async () => {
+          reads += 1;
+          return available ? [] : null;
+        },
+        prepare: async () => true,
+        load: async (entry) => entry.text,
+        start: () => {
+          throw new Error("An unconfirmed message must not be sent");
+        },
+        changed: () => {},
+        failed: (error) => {
+          throw error;
+        },
+      },
+      () => now,
+    );
+    // No complete history: the item stays uncertain however old it is.
+    await worker.wake("agent");
+    expect((await store.read("agent")).items[0]?.delivery.status).toBe("uncertain");
+    available = true;
+    now = Date.parse(item.delivery.startedAt) + 60_000;
+    await worker.wake("agent");
+    expect((await store.read("agent")).items[0]?.delivery.status).toBe("uncertain");
+    now += UNCONFIRMED_DELIVERY_BOUND_MS;
+    await worker.wake("agent");
+    expect((await store.read("agent")).items[0]?.delivery).toEqual({
+      status: "failed",
+      attemptId: item.delivery.attemptId,
+      reason: UNCONFIRMED_DELIVERY_REASON,
+    });
+    // Neither delivered nor dropped, and no further history reads.
+    const settledReads = reads;
+    await worker.wake("agent");
+    expect(reads).toBe(settledReads);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reads a closed thread's saved history for an uncertain message without loading it", async () => {
+  const record = {
+    id: "agent",
+    provider: "claude",
+    cwd: "/work",
+    archivedAt: null,
+    persistence: { provider: "claude", sessionId: "native" },
+  } as unknown as StoredAgentRecord;
+  const saved: AgentStreamEvent = {
+    type: "timeline",
+    provider: "claude",
+    item: { type: "assistant_message", text: "Saved answer" },
+  };
+  const agentManager = new Proxy(
+    { getAgent: () => null },
+    {
+      get(target, property) {
+        if (property in target) return target[property as keyof typeof target];
+        throw new Error(`Settling must not touch the agent manager's ${String(property)}`);
+      },
+    },
+  ) as unknown as AgentManager;
+  const delivery = createAgentQueueDelivery({
+    attachments: {} as QueueAttachmentStore,
+    agentManager,
+    agentStorage: { get: async () => record } as unknown as AgentStorage,
+    logger: pino({ level: "silent" }),
+    providerSnapshotManager: {
+      getAgentManagerProviderState: () =>
+        ({ providerDefinitions: {} }) as ReturnType<
+          ProviderSnapshotManager["getAgentManagerProviderState"]
+        >,
+      readSessionHistory: async function* () {
+        yield saved;
+      },
+    },
+  });
+  expect(await delivery.history?.("agent")).toEqual([saved]);
+});
+
+it("requeues unproductive quota_exhausted rejections without deliveryError and delivers productive retries cleanly", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-quota-requeue-"));
+  try {
+    const store = new MessageQueueStore(root);
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "q1",
+      messageId: "msg-1",
+      text: "Do work",
+      attachments: [],
+    });
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "q2",
+      messageId: "msg-2",
+      text: "Follow up",
+      attachments: [],
+    });
+    let quotaBlocked = false;
+    const seenClientIds: Array<string | undefined> = [];
+    const worker = new QueueDeliveryWorker(store, {
+      prepare: async () => !quotaBlocked,
+      load: async (entry) => entry.text,
+      start: (_agentId, item, _prompt, _canStart, clientMessageId) =>
+        (async function* () {
+          seenClientIds.push(clientMessageId);
+          yield {
+            type: "turn_started",
+            provider: "antigravity",
+            turnId: `t-${seenClientIds.length}`,
+          };
+          if (item.id === "msg-1" && seenClientIds.length === 1) {
+            quotaBlocked = true;
+            yield {
+              type: "turn_failed",
+              provider: "antigravity",
+              code: "quota_exhausted",
+              error: "Individual quota reached.",
+              usageLimit: { unproductive: true },
+            };
+            return;
+          }
+          yield {
+            type: "turn_completed",
+            provider: "antigravity",
+            turnId: `t-${seenClientIds.length}`,
+          };
+        })(),
+      changed: () => {},
+      failed: (error) => {
+        throw error;
+      },
+    });
+
+    await worker.wake("agent");
+    const held = await store.read("agent");
+    expect(held.items.map((entry) => entry.id)).toEqual(["msg-1", "msg-2"]);
+    expect(held.deliveryError).toBeUndefined();
+    expect(held.paused).toBe(false);
+    expect(await store.acceptedHistory("agent")).toEqual([]);
+    expect(seenClientIds).toEqual(["msg-1"]);
+
+    quotaBlocked = false;
+    await worker.wake("agent");
+    const drained = await store.read("agent");
+    expect(drained.items).toEqual([]);
+    expect(seenClientIds).toEqual(["msg-1", "msg-1:retry:1", "msg-2"]);
+    expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual([
+      "msg-1",
+      "msg-2",
+    ]);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps a message accepted without deliveryError when quota_exhausted happens after a tool call", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-quota-productive-"));
+  try {
+    const store = new MessageQueueStore(root);
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "p1",
+      messageId: "msg-1",
+      text: "Run command",
+      attachments: [],
+    });
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "p2",
+      messageId: "msg-2",
+      text: "Next step",
+      attachments: [],
+    });
+    let quotaBlocked = false;
+    const worker = new QueueDeliveryWorker(store, {
+      prepare: async () => !quotaBlocked,
+      load: async (entry) => entry.text,
+      start: (_agentId, item) =>
+        (async function* () {
+          yield { type: "turn_started", provider: "claude", turnId: item.id };
+          if (item.id === "msg-1") {
+            yield {
+              type: "timeline",
+              provider: "claude",
+              item: {
+                type: "tool_call",
+                id: "tc-1",
+                name: "Bash",
+                status: "completed",
+                error: null,
+              },
+            };
+            quotaBlocked = true;
+            yield {
+              type: "turn_failed",
+              provider: "claude",
+              code: "quota_exhausted",
+              error: "Rate limit hit",
+              usageLimit: { unproductive: true },
+            };
+          }
+        })(),
+      changed: () => {},
+      failed: (error) => {
+        throw error;
+      },
+    });
+
+    await worker.wake("agent");
+    const snapshot = await store.read("agent");
+    expect(snapshot.items.map((entry) => entry.id)).toEqual(["msg-2"]);
+    expect(snapshot.deliveryError).toBeUndefined();
+    expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual(["msg-1"]);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reports failure when requeueQuotaRejected refuses at the 100-item capacity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-requeue-overflow-"));
+  try {
+    const store = new MessageQueueStore(root);
+    for (let i = 0; i < 100; i += 1) {
+      await store.mutate("agent", {
+        kind: "enqueue",
+        operationId: `init-${i}`,
+        messageId: `item-${i}`,
+        text: `Item ${i}`,
+        attachments: [],
+      });
+    }
+    const failures: string[] = [];
+    const worker = new QueueDeliveryWorker(store, {
+      prepare: async () => true,
+      load: async (entry) => entry.text,
+      start: (_agentId, item) =>
+        (async function* () {
+          yield { type: "turn_started", provider: "antigravity", turnId: item.id };
+          // Fill the freed 100th queue slot while item-0 is accepted.
+          await store.mutate("agent", {
+            kind: "enqueue",
+            operationId: "fill-100",
+            messageId: "item-100",
+            text: "Item 100",
+            attachments: [],
+          });
+          yield {
+            type: "turn_failed",
+            provider: "antigravity",
+            code: "quota_exhausted",
+            error: "Individual quota reached",
+            usageLimit: { unproductive: true },
+          };
+        })(),
+      changed: () => {},
+      failed: (error) => {
+        failures.push(error instanceof Error ? error.message : String(error));
+      },
+    });
+
+    await worker.wake("agent");
+    expect(failures).toEqual(["Individual quota reached"]);
+    const snapshot = await store.read("agent");
+    expect(snapshot.items).toHaveLength(100);
+    expect(snapshot.deliveryError).toBe("Individual quota reached");
     worker.close();
   } finally {
     await rm(root, { recursive: true, force: true });

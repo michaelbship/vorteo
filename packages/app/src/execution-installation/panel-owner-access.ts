@@ -10,6 +10,8 @@ export interface OwnerPanelSource extends Pick<
   InstallationPanelModel,
   "subscribe" | "setPassword" | "clearPasswordDraft" | "unlock" | "lock"
 > {
+  /** Optional so older sources still fit; the installation panel model provides it. */
+  expireSession?(): void;
   getState(): OwnerPanelState;
 }
 const noSubscription = () => () => {};
@@ -50,6 +52,8 @@ export function usePanelOwnerAccess({
     const result = model.getState();
     if (result.unlocked && result.error) throw new Error(result.error);
   }, [model]);
+  const canExpire = typeof model?.expireSession === "function";
+  const expire = useCallback(() => model?.expireSession?.(), [model]);
   let status: OwnerAccess["status"] = installationPresent ? "checking" : "none";
   if (installationPresent && state?.initialized) status = state.unlocked ? "unlocked" : "locked";
   return {
@@ -59,5 +63,7 @@ export function usePanelOwnerAccess({
     passwordFile: state?.passwordFile,
     unlock,
     lock,
+    // Only a source that can expire locally offers it; callers then fall back to lock().
+    ...(canExpire ? { expire } : {}),
   };
 }

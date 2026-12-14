@@ -1,3 +1,4 @@
+import { sidebarIndentStyle } from "./indent";
 import { SidebarDisclosureBody } from "./disclosure-body";
 import { useScrollReporter } from "../use-scroll-divider";
 import { AllFactoriesSection } from "./factory-all-section";
@@ -40,14 +41,8 @@ import { useVortonTouch } from "@/vorton-touch";
 
 import { density, densityIconBox, densityIconProps } from "@/styles/density";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  CircleCheck,
-  CircleDot,
-  CircleX,
-} from "lucide-react-native";
+import { ChevronDown, ChevronRight } from "lucide-react-native";
+import { StatusMark } from "@/components/status-mark";
 import { useToast } from "@/contexts/toast-context";
 import { WorkspaceRenameModal } from "@/components/workspace-rename-modal";
 import { useWorkspaceClipboardActions } from "@/hooks/use-workspace-clipboard-actions";
@@ -63,17 +58,14 @@ import {
   SidebarWorkspaceRowFrame,
   SidebarWorkspaceRowContent,
   resolveTrailingActionVisibility,
-  sidebarMenuBackdrop,
   type SidebarWorkspaceTrailingPresentation,
   SidebarWorkspaceTrailingActionBase,
   SidebarWorkspaceMenuReveal,
   SidebarWorkspaceTrailingActionSlot,
   SidebarWorkspaceTrailingDetails,
-  sidebarWorkspaceRowStyles,
 } from "@/components/sidebar/sidebar-workspace-row-content";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
-import { getStatusDotColor } from "@/utils/status-dot-color";
 import { selectWorkspaceServiceSummary } from "@/components/sidebar/workspace-meta-row";
 import {
   SidebarWorkspaceTrailingContent,
@@ -97,27 +89,9 @@ import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press
 const mutedGroupIconProps = densityIconProps("sm", (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
-// One mapping per bucket, resolved through the status-dot producer so a group header and
-// the rows under it cannot disagree about what "failed" looks like.
-const needsInputGroupIconProps = densityIconProps("sm", (theme) => ({
-  color: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
-}));
-const failedGroupIconProps = densityIconProps("sm", (theme) => ({
-  color: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined,
-}));
-const attentionGroupIconProps = densityIconProps("sm", (theme) => ({
-  color: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-}));
-const runningGroupIconProps = densityIconProps("sm", (theme) => ({
-  color: getStatusDotColor({ theme, bucket: "running" }) ?? undefined,
-}));
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
-const ThemedCircleAlert = withUnistyles(CircleAlert);
-const ThemedCircleCheck = withUnistyles(CircleCheck);
-const ThemedCircleDot = withUnistyles(CircleDot);
-const ThemedCircleX = withUnistyles(CircleX);
 const EMPTY_SHORTCUT_INDEX = new Map<string, number>();
 
 function statusWorkspaceKeyExtractor(workspace: SidebarWorkspaceEntry): string {
@@ -545,19 +519,9 @@ function StatusGroupLeadingVisual({
   );
 }
 
+/** A status group's heading carries the same mark as the rows under it. */
 function StatusGroupIcon({ bucket }: { bucket: StatusBucket }) {
-  switch (bucket) {
-    case "needs_input":
-      return <ThemedCircleAlert uniProps={needsInputGroupIconProps} />;
-    case "failed":
-      return <ThemedCircleX uniProps={failedGroupIconProps} />;
-    case "attention":
-      return <ThemedCircleCheck uniProps={attentionGroupIconProps} />;
-    case "running":
-      return <ThemedCircleDot uniProps={runningGroupIconProps} />;
-    case "done":
-      return <ThemedCircleCheck uniProps={mutedGroupIconProps} />;
-  }
+  return <StatusMark state={bucket} surface="surfaceSidebar" />;
 }
 
 const StatusWorkspaceRow = memo(function StatusWorkspaceRow({
@@ -897,13 +861,23 @@ function StatusWorkspaceRowInnerContent({
     endDragPress?.();
   }, [endDragPress]);
 
+  const showPinMarker = Boolean(isPinned) && inStatusGroup;
+
   return (
-    <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
-      {({ contextMenuOpen, onContextMenuOpenChange }) => {
+    <SidebarWorkspaceRowFrame
+      workspace={workspace}
+      loading={isArchiving}
+      showProjectIcon={Boolean(projectName)}
+      isDragging={isDragging}
+      showPinMarker={showPinMarker}
+      indentLevel={1}
+    >
+      {({ contextMenuOpen, onContextMenuOpenChange, indentLevel, rowInset }) => {
         const showShortcut = showShortcutBadge && shortcutNumber !== null;
         const {
           trailingPresentation,
           showKebab: showKebabInSlot,
+          reserveMenuSpace,
           renderSlot,
         } = resolveTrailingActionVisibility({
           workspace,
@@ -950,7 +924,7 @@ function StatusWorkspaceRowInnerContent({
               disabled={isArchiving}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
-              style={workspaceRowStyle}
+              style={[workspaceRowStyle, sidebarIndentStyle(indentLevel, rowInset)]}
               highlightStyle={styles.workspaceRowPressed}
               onPressIn={handlePressIn}
               onTouchMove={moveDragPress}
@@ -978,6 +952,7 @@ function StatusWorkspaceRowInnerContent({
                     trailing={trailing}
                     trailingPresentation={trailingPresentation}
                     showKebab={showKebabInSlot}
+                    reserveMenuSpace={reserveMenuSpace}
                     showPinMarker={Boolean(isPinned) && inStatusGroup}
                     isPinned={isPinned}
                     onTogglePin={onTogglePin}
@@ -1008,6 +983,7 @@ function StatusWorkspaceActionSlot({
   trailing,
   trailingPresentation,
   showKebab,
+  reserveMenuSpace,
   showPinMarker,
   isPinned,
   onTogglePin,
@@ -1027,6 +1003,7 @@ function StatusWorkspaceActionSlot({
   trailing: SidebarWorkspaceTrailing;
   trailingPresentation: SidebarWorkspaceTrailingPresentation;
   showKebab: boolean;
+  reserveMenuSpace: boolean;
   showPinMarker: boolean;
   isPinned?: boolean;
   onTogglePin?: () => void;
@@ -1043,7 +1020,6 @@ function StatusWorkspaceActionSlot({
 }) {
   const sessionMenu = useWorkspaceSessionMenu(workspace.serverId, workspace.workspaceId);
   const kebab = useOpenKebabMenuVisibility(showKebab);
-  const menuBackdrop = sidebarMenuBackdrop(backdrop, kebab.menuProps.open);
   return (
     <SidebarWorkspaceTrailingActionSlot>
       {sessionMenu.sheet}
@@ -1053,14 +1029,15 @@ function StatusWorkspaceActionSlot({
       <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
       <SidebarWorkspaceMenuReveal
         visible={kebab.showKebab}
+        reserved={reserveMenuSpace}
         pinned={kebab.menuProps.open}
-        backdrop={menuBackdrop}
+        backdrop={backdrop}
       >
         {kebab.showKebab && onArchive ? (
           <SidebarWorkspaceMenu
             {...sessionMenu}
             {...kebab.menuProps}
-            backdrop={menuBackdrop}
+            backdrop={backdrop}
             workspaceKey={workspace.workspaceKey}
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
@@ -1099,8 +1076,6 @@ function getStatusWorkspaceRowStyle({
   // leaving the hover fill out.
   return [
     styles.workspaceRow,
-    // Status groups and the Pinned section both indent their rows from their heading.
-    sidebarWorkspaceRowStyles.rowIndented,
     hoverable && !selected && !isDragging && !isPressed && styles.workspaceRowHoverable,
     selected && styles.sidebarRowSelected,
     isDragging && styles.workspaceRowDragging,

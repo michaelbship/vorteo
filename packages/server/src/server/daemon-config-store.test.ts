@@ -1,5 +1,5 @@
 import { editPersistedConfig, readPersistedConfig } from "./persisted-config.js";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 
@@ -21,7 +21,9 @@ import { loadPersistedConfig, PersistedConfig } from "./persisted-config.js";
 
 import { readSpeechSettings } from "./speech/speech-settings.js";
 
-import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
+import { MutableDaemonConfigSchema, type MutableDaemonConfig } from "@getpaseo/protocol/messages";
+
+const ACCOUNT = "installation-account/11111111-1111-4111-8111-111111111111";
 
 function usageEnabled(persisted: PersistedConfig): boolean {
   return persisted.daemon?.usage?.enabled !== false;
@@ -1598,6 +1600,15 @@ describe("DaemonConfigStore", () => {
     expect(store.get().installationPrimaryConnectionSupported).toBe(true);
     expect(loadPersistedConfig(home).daemon?.installationPrimaryConnectionSupported).toBe(true);
     expect(loadPersistedConfig(home).daemon?.installationPrimaryConnection).toEqual(copy);
+    // Automatic applies only when the coordinator says an unchosen primary means Automatic.
+    await expect(
+      store.patchFromClient({ installationPrimaryConnectionAutomatic: true }),
+    ).rejects.toThrow("installation coordinator");
+    expect(store.get().installationPrimaryConnectionAutomatic).not.toBe(true);
+    admission.primaryConnectionAutomatic = true;
+    await store.patchFromClient({ installationPrimaryConnectionAutomatic: true });
+    expect(store.get().installationPrimaryConnectionAutomatic).toBe(true);
+    expect(loadPersistedConfig(home).daemon?.installationPrimaryConnectionAutomatic).toBe(true);
   });
 
   test("the support marker follows the coordinator on every successful read", async () => {
@@ -1614,6 +1625,7 @@ describe("DaemonConfigStore", () => {
       ...binding,
       installationInstructions: "",
       settings: { ...readInstallationSettings(initial), primaryConnection: null },
+      primaryConnectionAutomatic: true,
     };
     // An older coordinator's admission has no primaryConnection key at all.
     const older: InstallationSettingsAdmission = {
@@ -1647,11 +1659,20 @@ describe("DaemonConfigStore", () => {
     );
     await store.refreshPrimaryConnectionSupport();
     expect(store.get().installationPrimaryConnectionSupported).toBe(true);
+    expect(store.get().installationPrimaryConnectionAutomatic).toBe(true);
 
     // A transport failure keeps the last known answer.
     reader.answer = new Error("connect ECONNREFUSED");
     await store.refreshPrimaryConnectionSupport();
     expect(store.get().installationPrimaryConnectionSupported).toBe(true);
+
+    // A coordinator that owns the primary connection but predates Automatic clears only the
+    // Automatic marker, so an unchosen primary waits as that coordinator expects.
+    reader.answer = { ...supporting, primaryConnectionAutomatic: undefined };
+    await store.refreshPrimaryConnectionSupport();
+    expect(store.get().installationPrimaryConnectionSupported).toBe(true);
+    expect(store.get().installationPrimaryConnectionAutomatic).toBe(false);
+    expect(loadPersistedConfig(home).daemon?.installationPrimaryConnectionAutomatic).toBe(false);
 
     // Reconnecting to an older coordinator clears it, and the daemon persists that.
     reader.answer = older;
@@ -1663,10 +1684,12 @@ describe("DaemonConfigStore", () => {
     reader.answer = supporting;
     await store.refreshPrimaryConnectionSupport();
     expect(store.get().installationPrimaryConnectionSupported).toBe(true);
+    expect(store.get().installationPrimaryConnectionAutomatic).toBe(true);
     store.patch({
       expectedInstallationResourceRevision: installationResourceRevision(store.get()),
     });
     expect(store.get().installationPrimaryConnectionSupported).toBe(false);
+    expect(store.get().installationPrimaryConnectionAutomatic).toBe(false);
   });
 
   test("a standalone daemon stores its own primary connection and replaces it whole", async () => {
@@ -1786,6 +1809,81 @@ describe("DaemonConfigStore", () => {
     store.patch({ terminalProfiles: [{ ...terminal, cwd: "/after" }] });
     expect(store.get().terminalProfiles).toEqual([{ ...terminal, cwd: "/after" }]);
     expect(store.get().appendSystemPrompt).toBe("");
+  });
+
+  test("account quota policy survives patches that omit it and null clears it", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-quota-policy-"));
+    tempDirs.push(home);
+    const store = new DaemonConfigStore(home, reloadableConfig({}));
+    expect(store.get().accountQuotaPolicy).toBeUndefined();
+    const accountQuotaPolicy = {
+      version: 1,
+      ladder: { low: 40, someday: 5 },
+      accounts: { [ACCOUNT]: { pool: false, floors: { normal: 30 } } },
+    };
+    store.patch({ accountQuotaPolicy });
+    store.patch({ appendSystemPrompt: "unrelated edit" });
+    expect(store.get().accountQuotaPolicy).toEqual(accountQuotaPolicy);
+    // A replacement is whole, not merged into the stored ladder.
+    store.patch({ accountQuotaPolicy: { ...accountQuotaPolicy, ladder: { urgent: 0 } } });
+    expect(store.get().accountQuotaPolicy?.ladder).toEqual({ urgent: 0 });
+    expect(loadPersistedConfig(home).daemon?.accountQuotaPolicy?.ladder).toEqual({ urgent: 0 });
+    store.patch({ accountQuotaPolicy: null });
+    expect(store.get().accountQuotaPolicy).toBeUndefined();
+    expect(loadPersistedConfig(home).daemon?.accountQuotaPolicy).toBeUndefined();
+  });
+
+  test("an invalid account quota policy is refused before anything is written", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-quota-policy-refused-"));
+    tempDirs.push(home);
+    const store = new DaemonConfigStore(home, reloadableConfig({}));
+    const stored = { version: 1, ladder: { normal: 25 }, accounts: {} };
+    store.patch({ accountQuotaPolicy: stored });
+    const file = readFileSync(path.join(home, "config.json"), "utf8");
+    let deep: unknown = 1;
+    for (let depth = 0; depth < 2_000; depth += 1) deep = { deep };
+    const tooMany = Object.fromEntries(
+      Array.from({ length: 65 }, (_, index) => [`account-${index}`, { pool: true }]),
+    );
+    for (const refused of [
+      { ...stored, ladder: { normal: deep } },
+      { ...stored, accounts: tooMany },
+      { ...stored, accounts: { "../account": { pool: true } } },
+      { ...stored, ladder: { "Normal\u202e": 10 } },
+      { ...stored, ladder: { normal: 101 } },
+      { ...stored, version: 2 },
+      { ...stored, note: { deep } },
+      { ...stored, accounts: { [ACCOUNT]: { pool: true, weight: 2 } } },
+    ]) {
+      expect(() => store.patch({ accountQuotaPolicy: refused })).toThrow(
+        "Invalid account quota policy",
+      );
+      expect(readFileSync(path.join(home, "config.json"), "utf8")).toBe(file);
+      expect(store.get().accountQuotaPolicy).toEqual(stored);
+    }
+  });
+
+  test("a stored policy of a later version or with a non-number floor still loads", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-quota-policy-future-"));
+    tempDirs.push(home);
+    for (const accountQuotaPolicy of [
+      { version: 2, tiers: [{ name: "normal", keep: "25%" }] },
+      { version: 1, ladder: { normal: "25" }, accounts: {} },
+    ]) {
+      writeFileSync(
+        path.join(home, "config.json"),
+        JSON.stringify({ version: 1, daemon: { accountQuotaPolicy } }),
+      );
+      const persisted = loadPersistedConfig(home);
+      expect(persisted.daemon?.accountQuotaPolicy).toEqual(accountQuotaPolicy);
+      const store = new DaemonConfigStore(home, {
+        ...reloadableConfig(persisted),
+        accountQuotaPolicy: persisted.daemon?.accountQuotaPolicy,
+      });
+      expect(MutableDaemonConfigSchema.parse(store.get()).accountQuotaPolicy).toEqual(
+        accountQuotaPolicy,
+      );
+    }
   });
 
   test("shared policy accepts verified coordinator values, rejects divergence and offline writes, and preserves concurrent local edits", async () => {
@@ -2867,6 +2965,17 @@ import { installationResourceRevision } from "./execution-installation/settings/
 
 import { ConfigWriterError } from "./config-writer.js";
 
+import {
+  effectivePresetFencePolicy,
+  fixEffectivePresetFencePolicy,
+  loadStartupPresetFencePolicy,
+  policyInForce,
+  presetFencePolicyPath,
+  readPresetFencePolicyFile,
+} from "./agent/lead-launch/fence-policy.js";
+import { execFileSync } from "node:child_process";
+import pino from "pino";
+
 function captureConfigFailure(operation: () => unknown): unknown {
   try {
     operation();
@@ -2905,5 +3014,113 @@ test("registered provider defaults remain visible to migration and reload withou
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the preset fence policy is fixed at startup: config edits and reloads never change it (#360)", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "preset-fence-reload-"));
+  try {
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig({}), undefined, {
+      reloadSource: {
+        resolve: (persisted) => ({
+          mutable: reloadableConfig(persisted),
+          overrideControlledPaths: [],
+        }),
+      },
+    });
+    fixEffectivePresetFencePolicy((await readPresetFencePolicyFile(paseoHome)).policy);
+    expect(effectivePresetFencePolicy()).toBeUndefined();
+
+    // The old door: config.json no longer accepts the key, so `paseo daemon config set` cannot.
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({ daemon: { presetFence: { mode: "enforce" } } }),
+    );
+    expect(() => loadPersistedConfig(paseoHome)).toThrow();
+
+    // Its own file is read only at the next start, never on reload.
+    writeFileSync(path.join(paseoHome, "config.json"), JSON.stringify({}));
+    writeFileSync(presetFencePolicyPath(paseoHome), JSON.stringify({ mode: "enforce" }));
+    await store.reload();
+    expect(effectivePresetFencePolicy()).toBeUndefined();
+    expect(await readPresetFencePolicyFile(paseoHome)).toEqual({
+      policy: { mode: "enforce" },
+      source: "file",
+    });
+
+    // A malformed or partial policy is reported, not silently treated as report.
+    writeFileSync(presetFencePolicyPath(paseoHome), JSON.stringify({ mode: "Enforce" }));
+    expect(await readPresetFencePolicyFile(paseoHome)).toMatchObject({
+      policy: undefined,
+      problem: expect.stringContaining("mode"),
+    });
+  } finally {
+    fixEffectivePresetFencePolicy(undefined);
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("this release never enforces, and the policy file is read bounded and validated (#360)", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "preset-fence-startup-"));
+  const file = presetFencePolicyPath(paseoHome);
+  const warnings: string[] = [];
+  const logger = Object.assign(Object.create(pino({ level: "silent" })), {
+    warn: (_fields: unknown, message: string) => warnings.push(message),
+    info: () => {},
+  }) as ReturnType<typeof pino>;
+  try {
+    // A well-formed enforce, written by anyone, is kept on disk but only reports in this release.
+    writeFileSync(file, JSON.stringify({ mode: "enforce" }));
+    await loadStartupPresetFencePolicy(paseoHome, logger);
+    expect(effectivePresetFencePolicy()?.mode).toBe("report");
+    expect(warnings).toContainEqual(expect.stringContaining("not available in this release"));
+    expect((await readPresetFencePolicyFile(paseoHome)).policy).toEqual({ mode: "enforce" });
+    // C3 flips one constant; the enforce path itself is unchanged.
+    expect(policyInForce({ policy: { mode: "enforce" }, source: "file" }, true).policy?.mode).toBe(
+      "enforce",
+    );
+
+    // An unknown path name makes the policy malformed instead of quietly enforcing that path.
+    writeFileSync(file, JSON.stringify({ mode: "enforce", report: ["create-agent"] }));
+    expect((await readPresetFencePolicyFile(paseoHome)).problem).toContain("create-agent");
+
+    // A FIFO is refused without blocking startup. Windows has no FIFOs in the file system.
+    rmSync(file);
+    if (process.platform !== "win32") {
+      execFileSync("mkfifo", [file]);
+      expect((await readPresetFencePolicyFile(paseoHome)).problem).toBe("not a regular file");
+    }
+  } finally {
+    fixEffectivePresetFencePolicy(undefined);
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test("a symbolic link to the policy file is refused on every platform (#360)", async (context) => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "preset-fence-link-"));
+  const file = presetFencePolicyPath(paseoHome);
+  const target = path.join(paseoHome, "elsewhere.json");
+  try {
+    // A well-formed policy behind the link must not be read, and a dangling link must not look
+    // like a missing file. Windows has no O_NOFOLLOW, so this is the case that broke there.
+    writeFileSync(target, JSON.stringify({ mode: "enforce" }));
+    try {
+      symlinkSync(target, file, "file");
+    } catch (error) {
+      // Creating links on Windows can need a privilege the runner lacks. Say so, never pass.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform === "win32" && (code === "EPERM" || code === "EACCES"))
+        context.skip(`this Windows runner cannot create symbolic links (${code})`);
+      throw error;
+    }
+    expect(await readPresetFencePolicyFile(paseoHome)).toEqual({
+      policy: undefined,
+      source: "file",
+      problem: "a symbolic link",
+    });
+    rmSync(target);
+    expect((await readPresetFencePolicyFile(paseoHome)).problem).toBe("a symbolic link");
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
   }
 });

@@ -12,7 +12,6 @@ export const WINDOWS_EXCLUDED_SUITES = [
   // Every session host suite is POSIX-only: it runs only on the macOS Host and Linux Dev.
   "src/server/session-host/**",
   "scripts/build-coordinator-bundle.test.ts",
-  "src/server/agent/providers/claude/packaged-cli.test.ts",
   "src/server/agent/providers/claude/setup-token-query.test.ts",
   "src/server/browser-tools/engine/headless-host-contract-trace.test.ts",
   "src/server/execution-installation/accounts/claude-oauth-host.test.ts",

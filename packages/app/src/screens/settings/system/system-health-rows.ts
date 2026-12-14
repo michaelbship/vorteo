@@ -9,13 +9,17 @@ import { useVortonUpdate } from "@/vorton-updates/use-update";
 import { useInstallationSettings } from "@/execution-installation/settings";
 import {
   primaryConnectionAvailability,
+  useAutomaticPrimary,
   usePrimaryConnection,
+  type AutomaticPrimaryState,
 } from "@/execution-installation/primary-connection";
 import { useDaemonPrimaryConnection } from "@/hooks/use-daemon-primary-connection";
+import { currentHostCredentialError } from "@/provider-usage/connection-action";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { useFactoryServerIds } from "@/screens/factory/overview-sources";
 import { providersNeedingAttention } from "../shared-providers-model";
 import { useProviderDetection } from "../use-provider-detection";
+import type { HealthCard, HealthCardHost } from "@/execution-installation/health-cards";
 import type { SystemHealthItem } from "./health-model";
 
 /**
@@ -33,6 +37,13 @@ export interface AttentionItem {
   pane: string;
   /** Catalog entry whose row Fix lands on, when one row owns the fix. */
   settingId?: string;
+  /** The request card Fix opens, expanding the section that holds it. */
+  card?: HealthCard;
+  cardHost?: HealthCardHost;
+  /** The card needs owner access; Fix asks to unlock first. */
+  needsUnlock?: boolean;
+  /** The card opens as a sheet; Fix reveals it without scrolling the page. */
+  cardInSheet?: boolean;
 }
 
 const NO_ENVIRONMENTS: never[] = [];
@@ -50,24 +61,29 @@ function useProviderAttentionItems(locked: boolean): AttentionItem[] | null {
   const hosts = useHosts();
   const serverId = installationDefaultServerId(readExecutionInstallation()) ?? hosts[0]?.serverId;
   const { entries, isLoading, error: providerError } = useProvidersSnapshot(serverId ?? null);
+  const signedOut = useSignedOut(locked ? null : (serverId ?? null));
   const shared = useInstallationSettings();
   const detection = useProviderDetection(shared.installation?.environments ?? NO_ENVIRONMENTS);
   // Null until the first answer; afterwards a refetch keeps the last answer on screen.
   const previous = useRef<AttentionItem[] | null>(null);
   if (!serverId || locked) return [];
   const waitingForSettings = shared.installation && !shared.data && !shared.error;
-  const waitingForProviders = serverId && !entries && isLoading && !providerError;
+  const waitingForProviders = !entries && isLoading && !providerError;
   if (waitingForSettings || waitingForProviders) return previous.current;
 
   const items = providersNeedingAttention({
     entries: entries ?? [],
-    serverId: serverId ?? "",
+    serverId,
     definitions: shared.data?.settings?.providerDefinitions,
     sources: detection,
   }).map((entry) => ({
     id: `account:${entry.provider}`,
     label: `${entry.label ?? entry.provider} account`,
-    hint: entry.error ?? "Cannot start agents.",
+    hint:
+      entry.hostCredentialUnavailable &&
+      !currentHostCredentialError(entry, signedOut.has(entry.provider))
+        ? "Check this account’s sign-in in Providers."
+        : (entry.error ?? "Cannot start agents."),
     pane: "accounts.providers",
   }));
   previous.current = items;
@@ -85,6 +101,12 @@ const PRIMARY_UNAVAILABLE: AttentionItem = {
   label: "Primary connection for system threads",
   hint: "Unavailable. It is off, signed out, not ready or not connected on the Host or where Factory runs, so system threads there wait.",
 };
+const AUTOMATIC_NONE: AttentionItem = {
+  ...PRIMARY_MISSING,
+  id: "automatic-primary",
+  label: "No account can run system threads",
+  hint: "Sign in to a provider in Providers.",
+};
 
 /** Local provider ids whose usage reading asks for a new sign-in or finds no credentials. */
 function useSignedOut(serverId: string | null): Set<string> {
@@ -99,12 +121,21 @@ function useSignedOut(serverId: string | null): Set<string> {
 
 type Availability = ReturnType<typeof primaryConnectionAvailability>;
 
+/**
+ * With no primary chosen, Automatic runs system threads where it is supported, so the only
+ * problem is that no account can; an older Host or coordinator still asks for a choice. A chosen
+ * primary is never replaced by Automatic, so it must be usable.
+ */
 function primaryAttention(
   primary: { loaded: boolean; primary: object | null | undefined },
+  automatic: AutomaticPrimaryState,
   availability: () => Availability,
 ): AttentionItem | null {
   if (!primary.loaded) return null;
-  if (!primary.primary) return PRIMARY_MISSING;
+  if (!primary.primary) {
+    if (!automatic.supported) return PRIMARY_MISSING;
+    return automatic.current === null ? AUTOMATIC_NONE : null;
+  }
   return availability() === "unavailable" ? PRIMARY_UNAVAILABLE : null;
 }
 
@@ -126,7 +157,7 @@ function useSharedPrimaryItem(): AttentionItem | null {
   const required = environments
     .filter((environment) => environment.kind === "host" || factories.has(environment.serverId))
     .map((environment) => environment.serverId);
-  return primaryAttention(shared, () =>
+  return primaryAttention(shared, shared.automatic, () =>
     primaryConnectionAvailability({
       primary: shared.primary!,
       definitions: settings.data?.settings?.providerDefinitions ?? [],
@@ -148,8 +179,9 @@ function useStandalonePrimaryItem(): AttentionItem | null {
   const standalone = useDaemonPrimaryConnection(serverId);
   const local = useProvidersSnapshot(standalone.supported ? serverId : null);
   const signedOut = useSignedOut(standalone.loaded ? serverId : null);
+  const automatic = useAutomaticPrimary(standalone.supported ? serverId : null);
   const provider = standalone.primary?.provider ?? "";
-  return primaryAttention(standalone, () =>
+  return primaryAttention(standalone, automatic, () =>
     primaryConnectionAvailability({
       primary: { providerId: provider },
       definitions: [
@@ -168,8 +200,9 @@ function useStandalonePrimaryItem(): AttentionItem | null {
 }
 
 /**
- * Asks for a primary connection while none is chosen, or for another one while the chosen one
- * cannot run anywhere. Nothing is ever switched for the owner. Silent until settings load.
+ * Says when no account can run system threads under Automatic, asks for a primary connection
+ * where Automatic is not supported yet, and asks for another one while the chosen one cannot
+ * run anywhere. A chosen primary is never switched for the owner. Silent until settings load.
  */
 function usePrimaryConnectionItem(): AttentionItem | null {
   const shared = useSharedPrimaryItem();
@@ -185,6 +218,10 @@ export function installationHealthRows(items: readonly SystemHealthItem[]): Atte
     hint: item.status,
     pane: item.pane,
     settingId: item.settingId,
+    card: item.card,
+    cardHost: item.cardHost,
+    needsUnlock: item.needsUnlock,
+    cardInSheet: item.cardInSheet,
   }));
 }
 
@@ -204,6 +241,18 @@ export function useSystemHealthRows({
   const primaryItem = usePrimaryConnectionItem();
   const items: AttentionItem[] = primaryItem ? [primaryItem] : [];
   items.push(...installationHealthRows(installationItems));
+  const installation = readExecutionInstallation();
+  const hasLegacyDev = (installation?.environments ?? NO_ENVIRONMENTS).some(
+    (environment) => environment.kind === "container",
+  );
+  if (hasLegacyDev) {
+    items.push({
+      id: "legacy-dev-migration",
+      label: "Legacy Dev container",
+      hint: "Move conversations to Home and retire Dev or replace it with a Worker.",
+      pane: "environments.environments",
+    });
+  }
   const status = update.data?.status;
   if (status === "available" || status === "diverged") {
     items.push({

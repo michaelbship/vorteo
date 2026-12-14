@@ -427,3 +427,265 @@ it.each([
     expect(await store.restartContinuation("agent")).toMatchObject({ phase: outcome });
   },
 );
+
+it("requeues an unproductive quota-rejected message at the head with a fresh retry clientMessageId", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-quota-requeue-"));
+  roots.push(root);
+  const store = new MessageQueueStore(root);
+  await store.mutate("agent", {
+    kind: "enqueue",
+    operationId: "op-1",
+    messageId: "msg-1",
+    text: "First prompt",
+    attachments: [],
+  });
+  await store.mutate("agent", {
+    kind: "enqueue",
+    operationId: "op-2",
+    messageId: "msg-2",
+    text: "Second prompt",
+    attachments: [],
+  });
+  await store.mutate("agent", {
+    kind: "send_now",
+    operationId: "op-now",
+    messageId: "msg-1",
+    expectedRevision: 0,
+    expectedTurnId: null,
+  });
+
+  expect(await store.dispatchClientMessageId("agent", "msg-1")).toBe("msg-1");
+  const claimed = await store.claim("agent");
+  if (!claimed || claimed.delivery.status !== "dispatching") throw new Error("expected claim");
+  const attemptId = claimed.delivery.attemptId;
+  await store.settle({
+    agentId: "agent",
+    messageId: "msg-1",
+    attemptId,
+    outcome: { status: "accepted", turnId: "turn-1" },
+  });
+  await store.recordProviderMessageId({
+    agentId: "agent",
+    messageId: "msg-1",
+    providerMessageId: "native-1",
+  });
+
+  const requeued = await store.requeueQuotaRejected({
+    agentId: "agent",
+    messageId: "msg-1",
+    attemptId,
+  });
+  expect(requeued?.items.map((item) => item.id)).toEqual(["msg-1", "msg-2"]);
+  expect(requeued?.items[0]?.sendNow).toBeUndefined();
+  expect(requeued?.items[0]?.delivery).toEqual({ status: "queued" });
+  expect(await store.acceptedHistory("agent")).toEqual([]);
+  expect(await store.dispatchClientMessageId("agent", "msg-1")).toBe("msg-1:retry:1");
+
+  // Idempotent if called twice for the same attemptId.
+  expect(
+    await store.requeueQuotaRejected({ agentId: "agent", messageId: "msg-1", attemptId }),
+  ).toBeNull();
+
+  // Retry acceptance can record provider identity via the retry clientMessageId and reconciles uncertain retries.
+  const retryClaim = await store.claim("agent");
+  if (!retryClaim || retryClaim.delivery.status !== "dispatching")
+    throw new Error("expected retry claim");
+  await new Promise((resolve) => setTimeout(resolve, 2));
+  const reopened = new MessageQueueStore(root);
+  await reopened.recover("agent");
+  const reconciled = await reopened.reconcileHistory("agent", [
+    {
+      type: "timeline",
+      provider: "codex",
+      turnId: "turn-retry-1",
+      timestamp: new Date().toISOString(),
+      item: {
+        type: "user_message",
+        messageId: "native-retry-1",
+        clientMessageId: "msg-1:retry:1",
+        text: "First prompt",
+      },
+    },
+  ]);
+  expect(reconciled.changed).toBe(true);
+  expect(reconciled.snapshot.items.map((item) => item.id)).toEqual(["msg-2"]);
+  expect(await reopened.acceptedHistory("agent")).toMatchObject([
+    {
+      item: { id: "msg-1" },
+      turnId: "turn-retry-1",
+      providerMessageId: "native-retry-1",
+      clientMessageId: "msg-1:retry:1",
+    },
+  ]);
+
+  // Refuses requeueQuotaRejected without corrupting record if 100 other items are already queued.
+  const fullStore = new MessageQueueStore(root);
+  for (let i = 0; i < 100; i += 1) {
+    await fullStore.mutate("full-agent", {
+      kind: "enqueue",
+      operationId: `op-${i}`,
+      messageId: `item-${i}`,
+      text: `Prompt ${i}`,
+      attachments: [],
+    });
+  }
+  const fullClaim = await fullStore.claim("full-agent");
+  if (!fullClaim || fullClaim.delivery.status !== "dispatching") throw new Error("expected claim");
+  await fullStore.settle({
+    agentId: "full-agent",
+    messageId: fullClaim.id,
+    attemptId: fullClaim.delivery.attemptId,
+    outcome: { status: "accepted", turnId: "turn-full" },
+  });
+  await fullStore.mutate("full-agent", {
+    kind: "enqueue",
+    operationId: "op-fill",
+    messageId: "item-100",
+    text: "Prompt 100",
+    attachments: [],
+  });
+  expect(
+    await fullStore.requeueQuotaRejected({
+      agentId: "full-agent",
+      messageId: fullClaim.id,
+      attemptId: fullClaim.delivery.attemptId,
+    }),
+  ).toBeNull();
+  const persisted = await fullStore.read("full-agent");
+  expect(persisted.items).toHaveLength(100);
+});
+
+it("inserts prioritized question answers ahead of ordinary queued items while preserving head deliveries and answer order", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-front-"));
+  roots.push(root);
+  const store = new MessageQueueStore(root);
+  for (const id of ["regular-1", "regular-2"]) {
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: id,
+      messageId: id,
+      text: id,
+      attachments: [],
+    });
+  }
+
+  // First answered question jumps to the very front ahead of regular queued messages.
+  await store.mutate(
+    "agent",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q1",
+      messageId: "question-answer-q1",
+      text: "Answer 1",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  // Second answered question stays behind the first answered question in FIFO order, still ahead of regular messages.
+  await store.mutate(
+    "agent",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q2",
+      messageId: "question-answer-q2",
+      text: "Answer 2",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store.read("agent")).items.map((item) => item.id)).toEqual([
+    "question-answer-q1",
+    "question-answer-q2",
+    "regular-1",
+    "regular-2",
+  ]);
+
+  // Replaying an answered question is idempotent and preserves order.
+  await store.mutate(
+    "agent",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q1",
+      messageId: "question-answer-q1",
+      text: "Answer 1",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store.read("agent")).items.map((item) => item.id)).toEqual([
+    "question-answer-q1",
+    "question-answer-q2",
+    "regular-1",
+    "regular-2",
+  ]);
+
+  // A dispatching head item stays at index 0 ahead of newly prioritized answers.
+  const store2 = new MessageQueueStore(root);
+  for (const id of ["in-flight", "queued-later"]) {
+    await store2.mutate("agent-2", {
+      kind: "enqueue",
+      operationId: id,
+      messageId: id,
+      text: id,
+      attachments: [],
+    });
+  }
+  const claimed = await store2.claim("agent-2");
+  expect(claimed?.id).toBe("in-flight");
+  await store2.mutate(
+    "agent-2",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q3",
+      messageId: "question-answer-q3",
+      text: "Answer 3",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store2.read("agent-2")).items.map((item) => item.id)).toEqual([
+    "in-flight",
+    "question-answer-q3",
+    "queued-later",
+  ]);
+
+  // An explicit send_now item at index 0 also stays ahead of a newly inserted answer.
+  const store3 = new MessageQueueStore(root);
+  for (const id of ["later-1", "urgent"]) {
+    await store3.mutate("agent-3", {
+      kind: "enqueue",
+      operationId: id,
+      messageId: id,
+      text: id,
+      attachments: [],
+    });
+  }
+  await store3.mutate("agent-3", {
+    kind: "send_now",
+    operationId: "send-urgent",
+    messageId: "urgent",
+    expectedRevision: 0,
+    expectedTurnId: "turn-1",
+  });
+  await store3.mutate(
+    "agent-3",
+    {
+      kind: "enqueue",
+      operationId: "question-answer-q4",
+      messageId: "question-answer-q4",
+      text: "Answer 4",
+      attachments: [],
+    },
+    undefined,
+    { insertAtFront: true },
+  );
+  expect((await store3.read("agent-3")).items.map((item) => item.id)).toEqual([
+    "urgent",
+    "question-answer-q4",
+    "later-1",
+  ]);
+});

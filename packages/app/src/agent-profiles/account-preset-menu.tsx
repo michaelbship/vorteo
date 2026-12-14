@@ -2,6 +2,7 @@ import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { ChooserReveal } from "./chooser-reveal";
 import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
+import { AttachedNodesPicker } from "@/task-environments/attached-nodes-picker";
 import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
 import { useVortonTouch } from "@/vorton-touch";
 import { ProfileAction } from "./profile-action";
@@ -10,6 +11,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
   profileCatalogState,
   profileLaunchSummary,
+  profileModelDiffers,
   sharedChoiceState,
   type LaunchChoices,
 } from "./shared-choices";
@@ -189,6 +191,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             onSelect={selectEnvironment}
           />
         ))}
+        <AttachedNodesPicker serverId={props.serverId} />
       </View>
     ),
     [props.environments, props.serverId, props.inline, selectEnvironment],
@@ -219,7 +222,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
           inline={props.inline}
           navigation={navigation.section}
           onSection={showSection}
-          environmentLabel={environment?.label ?? "Current environment"}
+          environmentLabel={environment?.label ?? "Workers"}
           accountLabel={account?.label ?? ""}
           profileLabel={profileLabel}
           environmentIcon={environmentIcon}
@@ -237,7 +240,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             ]}
             testID="preset-environment-card"
           >
-            <ColumnHeading section="environment" label="Environment" />
+            <ColumnHeading section="environment" label="Workers" />
             <ScrollView>{environments}</ScrollView>
           </View>
           <View
@@ -350,7 +353,13 @@ function CompactSelector({
   const ListScrollView = inline ? ScrollView : BottomSheetScrollView;
   return (
     <View style={[styles.compactBody, inline && styles.inlineCompactBody]}>
-      <View style={[settingsStyles.card, inline && styles.inlineColumn]}>
+      <View
+        style={[
+          settingsStyles.card,
+          inline && styles.inlineColumn,
+          navigation === "environment" && styles.compactExpandedCard,
+        ]}
+      >
         <SectionButton
           section="environment"
           label="Environment"
@@ -364,7 +373,13 @@ function CompactSelector({
         ) : null}
       </View>
 
-      <View style={[settingsStyles.card, inline && styles.inlineColumn]}>
+      <View
+        style={[
+          settingsStyles.card,
+          inline && styles.inlineColumn,
+          navigation === "account" && styles.compactExpandedCard,
+        ]}
+      >
         <SectionButton
           section="account"
           label="Account"
@@ -713,6 +728,28 @@ function presetEnvironmentLabel(environments: PresetEnvironment[], serverId: str
   return environments.find((item) => item.serverId === serverId)?.label;
 }
 
+function profileActionState(
+  props: Omit<AccountChoicesProps, "account" | "inspected" | "rows" | "heading">,
+  provider: string,
+  inspected: AgentProfilePickerRow | undefined,
+  definition: AgentProfile | undefined,
+  entry: ProviderSnapshotEntry | undefined,
+) {
+  const isActive =
+    props.serverId === props.activeServerId &&
+    provider === props.currentProvider &&
+    inspected?.id === props.activeProfileId;
+  const hasSelection = Boolean(inspected && inspected.id === props.inspectedId);
+  const current = {
+    model: props.currentModel ?? undefined,
+    thinkingOptionId: props.currentThinkingOptionId ?? undefined,
+  };
+  const differs = isActive && definition && profileModelDiffers(entry, definition, current);
+  const showAction = !props.inline && hasSelection && (!isActive || Boolean(differs));
+  const actionLabel = props.activeProfileId ? "Switch to Profile" : "Activate Profile";
+  return { hasSelection, differs, showAction, actionLabel, current };
+}
+
 function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: AccountChoicesProps) {
   const { width } = useWindowDimensions();
   const [listWidth, setListWidth] = useState(0);
@@ -735,13 +772,13 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
   const apply = useCallback(() => {
     if (inspected) onApply(inspected.id, { provider: account.provider });
   }, [onApply, inspected, account.provider]);
-  const isActive =
-    props.serverId === props.activeServerId &&
-    account.provider === props.currentProvider &&
-    inspectedId === props.activeProfileId;
-  const hasSelection = Boolean(inspected && inspected.id === props.inspectedId);
-  const showAction = !props.inline && hasSelection && !isActive;
-  const actionLabel = props.activeProfileId ? "Switch to Profile" : "Activate Profile";
+  const { hasSelection, differs, showAction, actionLabel, current } = profileActionState(
+    props,
+    account.provider,
+    inspected,
+    definition,
+    entry,
+  );
   return (
     <View style={styles.detail} testID={`preset-choices-${account.provider}`}>
       <View
@@ -767,6 +804,11 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
               environment={presetEnvironmentLabel(props.environments, props.serverId)}
               embedded
             />
+            {differs ? (
+              <Text style={styles.summary} testID="preset-current-model">
+                {`This conversation uses ${profileLaunchSummary({ entry, profile: current })}. The saved profile uses ${profileLaunchSummary({ entry, profile: definition })}.`}
+              </Text>
+            ) : null}
             {props.compact && inspected ? props.renderRail(inspected) : null}
             <View onLayout={measureList} style={[styles.profileList, grid && styles.profileGrid]}>
               {rows.map((row, index) => (
@@ -801,7 +843,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
         visible={showAction}
         disabled={props.disabled || inspected?.unavailable}
         onPress={apply}
-        label={actionLabel}
+        label={differs ? "Apply saved model and reasoning" : actionLabel}
       />
     </View>
   );
@@ -844,6 +886,9 @@ function WorkflowInstructions({
   definition: AgentProfile | undefined;
   definitions: readonly AgentProfile[];
 }) {
+  const workerIds =
+    definition?.workerProfileIds ??
+    (definition?.workerProfileId ? [definition.workerProfileId] : []);
   return (
     <>
       {definition?.instructions ? (
@@ -852,12 +897,13 @@ function WorkflowInstructions({
           <Text style={[styles.summary, styles.sectionContent]}>{definition.instructions}</Text>
         </>
       ) : null}
-      {definition?.workerProfileId ? (
+      {definition && workerIds.length ? (
         <>
           <Text style={styles.label}>Workers</Text>
           <Text style={[styles.summary, styles.sectionContent]}>
-            {definitions.find((profile) => profile.id === definition.workerProfileId)?.name ??
-              definition.workerProfileId}{" "}
+            {workerIds
+              .map((id) => definitions.find((profile) => profile.id === id)?.name ?? id)
+              .join(", ")}{" "}
             ·{" "}
             {definition.uncappedWorkers === true
               ? "Uncapped"
@@ -981,7 +1027,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   inlineCompactBody: { padding: 0, gap: theme.spacing[2] },
   compactBody: { flex: 1, minHeight: 0, padding: theme.spacing[3], gap: theme.spacing[2] },
-  compactList: { maxHeight: 220 },
+  compactExpandedCard: { flexShrink: 1, minHeight: 0 },
+  compactList: { maxHeight: 220, flexShrink: 1, minHeight: 0 },
   compactProfile: { flex: 1, minHeight: 0 },
   sectionButton: { paddingHorizontal: theme.spacing[2], borderRadius: theme.borderRadius.lg },
   sectionRow: { flex: 1, flexDirection: "row", alignItems: "center" },

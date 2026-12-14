@@ -10,6 +10,12 @@ import {
   type InstallationSystemState,
 } from "./system-adapter-model";
 import { systemHealthItems } from "./health-model";
+import { helperReviewFixture } from "@/execution-installation/helper-review.fixture";
+import {
+  brokerDeploymentReviewFixture,
+  brokerReviewFixture,
+} from "@/execution-installation/preview-broker-review.fixture";
+import { monitorReviewFixture } from "@/execution-installation/preview-monitor-review.fixture";
 const empty = new InstallationPanelModel({} as InstallationClient).getState();
 const job = (id: string, status: RestartJob["status"], createdAt = id): RestartJob => ({
   id,
@@ -158,4 +164,522 @@ it("reports a failed live interface through Host status and the single notice, e
   ).toBe("healthy");
   expect(systemAttentionCount(state)).toBe(1);
   expect(systemAttentionCount({ ...state, unlocked: false })).toBe(0);
+  // A Lab with no address the dev server admits is a fault too, though nothing ever started.
+  const unavailable = {
+    ...liveDev,
+    available: false,
+    reason: "Live dev mode needs the installation's private .ts.net HTTPS address.",
+    server: { state: "stopped" as const, detail: null },
+  };
+  const stranded = { ...state, liveDev: unavailable };
+  expect(systemAttentionCount(stranded)).toBe(1);
+  expect(systemEnvironmentState({ target: "host", snapshot, installation: stranded }).status).toBe(
+    "attention",
+  );
+});
+
+// #639: a failure counts until a later success on the same target or the owner's dismissal.
+// The failure that is the latest state of its target always counts.
+const record = (status: string, createdAt: string, extra: Record<string, unknown> = {}) => ({
+  id: `${status}-${createdAt}`,
+  status,
+  createdAt,
+  ...extra,
+});
+const broker = (status: string, createdAt: string, extra?: Record<string, unknown>) =>
+  record(status, createdAt, { target: "preview-broker", ...extra });
+const host = (status: string, createdAt: string, extra?: Record<string, unknown>) =>
+  record(status, createdAt, { target: "session-host", ...extra });
+/** What the coordinator observed about the session host: installed and answering, or not. */
+const sessionHostStatus = (
+  installed: boolean,
+  plist: "absent" | "matching" | "different",
+  observedAt: string,
+  answeringPid = 4242,
+) => ({
+  supported: true,
+  installed,
+  detail: {
+    label: "fixture.session-host",
+    plist,
+    loaded: installed,
+    pid: installed ? 4242 : null,
+    lastExitStatus: null,
+    runs: null,
+    host: installed ? { pid: answeringPid, sessions: 0 } : null,
+    settingEnabled: true,
+    observedAt,
+  },
+});
+it.each([
+  [
+    "broker failure superseded by a later success",
+    { brokerJobs: [broker("failed", "1"), broker("succeeded", "2")] },
+    [],
+    [],
+  ],
+  [
+    "broker failure after a success",
+    { brokerJobs: [broker("succeeded", "1"), broker("failed", "2")] },
+    [],
+    ["broker"],
+  ],
+  [
+    "success on another target does not supersede",
+    {
+      brokerJobs: [
+        broker("failed", "1"),
+        broker("succeeded", "2", { target: "preview-broker-deployment" }),
+      ],
+    },
+    [],
+    ["broker"],
+  ],
+  [
+    "failed session host install, then a successful restart",
+    {
+      sessionHost: {
+        jobs: [
+          host("failed", "2026-11-14T00:00:00Z", { operation: "session-host-install" }),
+          host("succeeded", "2026-11-14T00:00:00.500Z", { operation: "session-host-restart" }),
+        ],
+        status: null,
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    // As strings, "…00.500Z" sorts before "…00Z"; parsed, it is half a second later.
+    "failed session host install, then a successful install half a second later",
+    {
+      sessionHost: {
+        jobs: [
+          host("failed", "2026-11-14T00:00:00Z", { operation: "session-host-install" }),
+          host("succeeded", "2026-11-14T00:00:00.500Z", { operation: "session-host-install" }),
+        ],
+        status: null,
+      },
+    },
+    [],
+    [],
+  ],
+  // A failure whose cause went away without a new record: the coordinator already holds the
+  // evidence, so it stops counting without a click.
+  [
+    "helper failure the owner verified as recovered",
+    {
+      helperJobs: [
+        record("failed", "1", {
+          target: "native-helper",
+          stage: "recovered",
+          recoveryVerifiedAt: "2026-12-07T00:00:00Z",
+        }),
+      ],
+    },
+    [],
+    [],
+  ],
+  [
+    "helper failure that still needs review",
+    { helperJobs: [record("failed", "1", { target: "native-helper", stage: "prepared" })] },
+    [],
+    ["helper"],
+  ],
+  [
+    "failed session host install, now observed installed and answering",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "failed session host install, observed before job creation",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-06T23:59:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, latest observation is from the request instant",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:00:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, a different process answers",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z", 4343),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host install, still not installed",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-install" })],
+        status: sessionHostStatus(false, "absent", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host removal, job absent but cleanup unverified",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-remove" })],
+        status: sessionHostStatus(false, "absent", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "failed session host restart, which the live status cannot prove",
+    {
+      sessionHost: {
+        jobs: [host("failed", "2026-12-07T00:00:00Z", { operation: "session-host-restart" })],
+        status: sessionHostStatus(true, "matching", "2026-12-07T00:05:00Z"),
+      },
+    },
+    [],
+    ["session-host"],
+  ],
+  [
+    "broker failure the owner dismissed on the coordinator",
+    {
+      brokerJobs: [broker("failed", "1")],
+      healthDismissals: {
+        dismissals: [{ queue: "preview-broker", id: "failed-1", dismissedAt: "2" }],
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "a dismissal recorded for another queue does not hide a broker failure",
+    {
+      brokerJobs: [broker("failed", "1")],
+      healthDismissals: {
+        dismissals: [{ queue: "session-host", id: "failed-1", dismissedAt: "2" }],
+      },
+    },
+    [],
+    ["broker"],
+  ],
+  [
+    "latest failed restart the owner dismissed",
+    {
+      jobs: [job("r1", "failed", "2026-11-14T00:00:00Z")],
+      healthDismissals: { dismissals: [{ queue: "restart", id: "r1", dismissedAt: "2" }] },
+    },
+    [],
+    [],
+    "healthy",
+  ],
+  [
+    "a pending restart another agent is handling",
+    {
+      jobs: [{ ...job("r2", "pending", "2026-11-14T00:00:00Z"), delegatedTo: "Builds" }],
+      pendingJobs: [{ ...job("r2", "pending", "2026-11-14T00:00:00Z"), delegatedTo: "Builds" }],
+    },
+    [],
+    [],
+    "healthy",
+  ],
+  [
+    "latest failed restart",
+    { jobs: [job("r1", "failed", "2026-11-14T00:00:00Z")] },
+    [],
+    ["restarts"],
+    "attention",
+  ],
+  [
+    "dismissed session host failure",
+    { sessionHost: { jobs: [host("failed", "1", { acknowledgedAt: "2" })], status: null } },
+    [],
+    [],
+  ],
+  [
+    "failed upgrade, not automatic, superseded",
+    {},
+    [record("failed", "1"), record("succeeded", "2")],
+    [],
+  ],
+  [
+    "dismissed upgrade failure",
+    {},
+    [record("failed", "1", { automatic: true, acknowledgedAt: "2" })],
+    [],
+  ],
+  [
+    "latest upgrade failed",
+    {},
+    [
+      record("succeeded", "1"),
+      record("failed", "2", {
+        release: "release-26.12.700",
+        steps: [{ name: "snapshot", status: "failed", detail: "" }],
+      }),
+    ],
+    ["upgrades"],
+  ],
+  [
+    "stale instruction request",
+    {
+      instructionRequests: {
+        revision: 2,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 1 })],
+      },
+    },
+    [],
+    [],
+  ],
+  [
+    "current instruction request",
+    {
+      instructionRequests: {
+        revision: 2,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2 })],
+      },
+    },
+    [],
+    ["instructions"],
+  ],
+  [
+    // The coordinator judges staleness by the instructions text; another setting moved the revision.
+    "instruction request the coordinator reports current",
+    {
+      instructionRequests: {
+        revision: 3,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2, stale: false })],
+      },
+    },
+    [],
+    ["instructions"],
+  ],
+  [
+    "instruction request the coordinator reports stale",
+    {
+      instructionRequests: {
+        revision: 2,
+        appendSystemPrompt: "",
+        requests: [record("pending", "1", { baseRevision: 2, stale: true })],
+      },
+    },
+    [],
+    [],
+  ],
+] as [string, object, object[], string[], string?][])(
+  "Health counting: %s",
+  (_name, fields, upgrades, rows, hostStatus) => {
+    const state = { ...empty, unlocked: true, ...fields } as unknown as InstallationSystemState;
+    expect(
+      systemHealthItems(state, upgrades as unknown as Parameters<typeof systemHealthItems>[1]).map(
+        (item) => item.id,
+      ),
+    ).toEqual(rows);
+    // The Host card reads the same restarts, so it agrees with the Health list and its badge.
+    if (hostStatus)
+      expect(systemEnvironmentState({ target: "host", snapshot, installation: state }).status).toBe(
+        hostStatus,
+      );
+  },
+);
+
+it("counts only unresolved service failures after a reviewed recovery", () => {
+  const recoveryId = "00000000-0000-4000-8000-000000000001";
+  const recovery = record("failed", "3", { id: recoveryId, target: "maintenance-controller" });
+  const jobs = [
+    record("failed", "1", {
+      target: "maintenance-controller",
+      resolvedBy: { requestId: recoveryId },
+    }),
+    record("failed", "2", {
+      target: "maintenance-controller",
+      resolvedBy: { requestId: recoveryId },
+    }),
+    recovery,
+  ];
+  const counts = (serviceJobs: typeof jobs) => {
+    const state = {
+      ...empty,
+      unlocked: true,
+      serviceQueue: { jobs: serviceJobs },
+    } as unknown as InstallationSystemState;
+    return systemHealthItems(state).map(({ id, count }) => ({ id, count }));
+  };
+  expect(counts(jobs)).toEqual([{ id: "services", count: 1 }]);
+  const unrelated = record("failed", "4", { target: "recovery-launcher" });
+  expect(counts([...jobs, unrelated])).toEqual([{ id: "services", count: 2 }]);
+});
+
+const recovery = { status: "failed", stage: "recovery_required" } as const;
+const helperRecovery = {
+  ...helperReviewFixture,
+  ...recovery,
+  plan: {
+    ...helperReviewFixture.plan,
+    previous: {
+      ...helperReviewFixture.plan.candidate,
+      sourceCommit: "c".repeat(40),
+      artifactSha256: "d".repeat(64),
+    },
+  },
+};
+const rollback = {
+  ...helperReviewFixture,
+  id: "00000000-0000-4000-8000-000000000005",
+  operation: "native-helper-rollback",
+  plan: {
+    ...helperReviewFixture.plan,
+    operation: "native-helper-rollback",
+    candidate: helperRecovery.plan.previous,
+    recoveryOf: {
+      id: helperRecovery.id,
+      revision: helperRecovery.revision,
+      planSha256: helperRecovery.planSha256,
+    },
+  },
+} satisfies InstallationSystemState["helperJobs"][number];
+const brokerRecovery = {
+  ...brokerReviewFixture,
+  ...recovery,
+  approvedAt: brokerReviewFixture.createdAt,
+};
+const heldRebind = {
+  ...brokerRecovery,
+  observation: {
+    kind: "precommit-held",
+    id: brokerRecovery.id,
+    planSha256: brokerRecovery.planSha256,
+    workerPlanSha256: brokerRecovery.planSha256,
+    reason: "commit-absent",
+    configSelections: ["original", "candidate"],
+    inventorySha256: [brokerRecovery.planSha256],
+  },
+} satisfies InstallationSystemState["brokerJobs"][number];
+const unresolvedDeployment = {
+  ...brokerDeploymentReviewFixture,
+  ...recovery,
+  approvedAt: brokerDeploymentReviewFixture.createdAt,
+  observation: {
+    kind: "unresolved",
+    id: brokerDeploymentReviewFixture.id,
+    planSha256: brokerDeploymentReviewFixture.planSha256,
+    reason: "evidence-unconfirmed",
+  },
+} satisfies InstallationSystemState["brokerJobs"][number];
+
+type RecoveryCase = [
+  string,
+  Partial<InstallationSystemState>,
+  string,
+  NonNullable<ReturnType<typeof systemHealthItems>[number]["jobCounts"]>?,
+];
+
+it.each<RecoveryCase>([
+  ["verify the helper", { helperJobs: [helperRecovery] }, "verify"],
+  ["review a prepared rollback", { helperJobs: [helperRecovery, rollback] }, "rollback-waiting"],
+  [
+    "verify while rollback artifacts are still being checked",
+    { helperJobs: [helperRecovery, { ...rollback, stage: "preparing" }] },
+    "verify",
+    { recovery: 1, preparing: 1, waiting: 0, failed: 0 },
+  ],
+  [
+    "wait for an approved rollback",
+    { helperJobs: [helperRecovery, { ...rollback, status: "approved" }] },
+    "rollback-approved",
+  ],
+  [
+    "wait for a running rollback",
+    { helperJobs: [helperRecovery, { ...rollback, status: "running", stage: "installing" }] },
+    "rollback-approved",
+  ],
+  [
+    "verify the latest failed rollback",
+    { helperJobs: [helperRecovery, { ...rollback, ...recovery }] },
+    "verify",
+  ],
+  [
+    "verify the latest failure when a sibling rollback is prepared for the older record",
+    {
+      helperJobs: [
+        helperRecovery,
+        rollback,
+        { ...rollback, ...recovery, id: "00000000-0000-4000-8000-000000000007" },
+      ],
+    },
+    "verify",
+  ],
+  ["wait for a broker observation", { brokerJobs: [brokerRecovery] }, "checking"],
+  [
+    "ask a Host agent when a broker recovery receipt cannot be observed",
+    { brokerJobs: [{ ...brokerRecovery, approvedAt: undefined }] },
+    "host-agent",
+  ],
+  ["ask a Host agent about a held rebind", { brokerJobs: [heldRebind] }, "host-agent"],
+  [
+    "ask a Host agent about an unresolved deployment",
+    { brokerJobs: [unresolvedDeployment] },
+    "host-agent",
+  ],
+  [
+    "ask a Host agent about a monitor",
+    { monitorJobs: [{ ...monitorReviewFixture, ...recovery }] },
+    "host-agent",
+  ],
+  [
+    "prioritize an observed broker failure over a check still in progress",
+    { brokerJobs: [brokerRecovery, unresolvedDeployment] },
+    "host-agent",
+  ],
+  [
+    "prioritize a prepared rollback over another record to verify",
+    {
+      helperJobs: [
+        { ...helperRecovery, id: "00000000-0000-4000-8000-000000000006" },
+        helperRecovery,
+        rollback,
+      ],
+    },
+    "rollback-waiting",
+  ],
+  [
+    "prioritize verification over another rollback in progress",
+    {
+      helperJobs: [
+        helperRecovery,
+        { ...rollback, status: "running", stage: "installing" },
+        { ...helperRecovery, id: "00000000-0000-4000-8000-000000000006" },
+      ],
+    },
+    "verify",
+  ],
+])("gives recovery guidance to %s", (_description, override, step, jobCounts) => {
+  const rows = systemHealthItems({ ...empty, unlocked: true, ...override });
+  expect(rows).toEqual([expect.objectContaining({ recoveryStep: step })]);
+  if (jobCounts) expect(rows[0].jobCounts).toEqual(jobCounts);
 });

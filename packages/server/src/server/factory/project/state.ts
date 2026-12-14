@@ -2,6 +2,7 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
+  ProjectFactoryAssignmentDiagnosticSchema,
   ProjectFactoryIssueAgentsSchema,
   ProjectFactoryRoleIdSchema,
 } from "@getpaseo/server/factory-project";
@@ -87,14 +88,18 @@ const AssignmentStateSchema = z.object({
   triage: z.string().nullable(),
   releases: z.string().nullable(),
   detail: z.string().nullable(),
+  diagnostics: ProjectFactoryAssignmentDiagnosticSchema.optional(),
   readAt: z.string(),
 });
 export type AssignmentState = z.infer<typeof AssignmentStateSchema>;
 
 const ProjectStateSchema = z.object({
+  mode: z.enum(["lean", "crew"]).optional(),
   repository: z.string(),
   enabled: z.boolean(),
   paused: z.boolean(),
+  cleanupPending: z.boolean().optional(),
+  leanPauseId: z.string().uuid().optional(),
   workers: z.object({
     plannerProfileId: nullableId.default(null),
     planning: z.boolean().default(true),
@@ -202,23 +207,46 @@ export class ProjectFactoryStateDamagedError extends Error {
   }
 }
 
+const projectStateLocks = new Map<string, Promise<unknown>>();
+
 /**
  * Daemon-owned record of every project's Factory: role agents and workspaces, repository,
  * enablement, instructions and tick memory. Writes are atomic and serialized; a damaged
  * file is never overwritten, because that could forget agents the daemon already created.
  */
 export class ProjectFactoryStateStore {
-  private pending: Promise<unknown> = Promise.resolve();
+  private readonly lockKey: string;
 
-  constructor(private readonly filePath: string) {}
+  constructor(private readonly filePath: string) {
+    this.lockKey = path.resolve(filePath);
+  }
+
+  /** Serializes lifecycle mutations and pause-cleanup commits sharing the same state file. */
+  withLock<T>(operation: () => Promise<T>): Promise<T> {
+    const previous = projectStateLocks.get(this.lockKey) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    projectStateLocks.set(this.lockKey, tail);
+    return result.finally(() => {
+      if (projectStateLocks.get(this.lockKey) === tail) {
+        projectStateLocks.delete(this.lockKey);
+      }
+    });
+  }
 
   async read(): Promise<ProjectFactoryStateFile> {
+    return (await this.readExisting()) ?? { schemaVersion: 1, projects: {} };
+  }
+
+  async readExisting(): Promise<ProjectFactoryStateFile | null> {
     let raw: string;
     try {
       raw = await fs.readFile(this.filePath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT")
-        return { schemaVersion: 1, projects: {} };
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     }
     let parsed: unknown;
@@ -234,14 +262,11 @@ export class ProjectFactoryStateStore {
 
   /** Runs one read-modify-write at a time. The mutator may return a value. */
   mutate<T>(mutator: (state: ProjectFactoryStateFile) => T | Promise<T>): Promise<T> {
-    const run = async () => {
+    return this.withLock(async () => {
       const state = await this.read();
       const result = await mutator(state);
       await writeJsonFileAtomic(this.filePath, StateFileSchema.parse(state));
       return result;
-    };
-    const result = this.pending.then(run, run);
-    this.pending = result.catch(() => undefined);
-    return result;
+    });
   }
 }

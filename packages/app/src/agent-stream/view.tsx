@@ -1,4 +1,5 @@
 import { CardDisclosureLayoutContext } from "./use-card-disclosure";
+import { useQueueReviewRequests } from "@/message-queue/queue-review";
 import { CardGrid } from "./card-grid";
 import { PortalHost } from "@gorhom/portal";
 import { StreamColumns, useStreamColumns } from "./columns/layout";
@@ -14,7 +15,8 @@ import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { TaskCard, TaskCardHeader, TaskCardTitle } from "./task-card";
 import { CompactionMarker } from "@/compaction/marker";
 import { ProfileSwitchMarker } from "@/profile-switch/marker";
-import { QuotaNotice } from "@/profile-switch/quota-notice";
+import { QuotaNotice, useLegacyQuotaRecovery } from "@/profile-switch/quota-notice";
+import { updateUsageLimitExpansion } from "@/usage-limit/model";
 import { QueueDragScrollContext, useQueueDragScroll } from "@/message-queue/drag-scroll";
 import { AgentTaskCards, AgentQueueCards } from "./task-cards";
 import { JumpToLatest } from "./jump-to-latest";
@@ -73,11 +75,20 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
+import {
+  conversationLanding,
+  threadPermissions,
+  useConversationTarget,
+  useConversationTargetStore,
+} from "@/open-questions/conversation-target";
+import { InlineTimelineQuestion } from "@/open-questions/inline-question";
+import { useJumpToPosition, type JumpOutcome } from "./use-jump-to-position";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
+import { useApprovalJump } from "./use-approval-jump";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
@@ -92,6 +103,8 @@ import { createStreamPresentation } from "./presentation";
 import { OverviewToolCallGroupView } from "@/tool-calls/detail-level/overview/view";
 import { IndentRail } from "@/components/indent-rail";
 import { TurnSummaryLine } from "./turn-collapse/summary-line";
+import type { MachineGroup } from "./machine-turns/model";
+import { MachineTurnLine } from "./machine-turns/row";
 import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
@@ -107,7 +120,8 @@ import {
   type InFlightTurnForkHandler,
   type TurnContentStrategy,
 } from "./turn-footer";
-import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
+import { resolveLatestTurnActivity } from "./running-command-summary";
+import { resolveBottomOverlayTailInset, shouldReserveColumnFade } from "./bottom-overlay-inset";
 import { layoutStream, type StreamLayoutItem } from "./layout";
 import {
   type BottomAnchorLocalRequest,
@@ -126,13 +140,33 @@ import {
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
-import { isWeb } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
+
+const UPDATE_QUESTIONS_NAME_PATTERN = /(?:^|[_.:/])update_questions$/i;
+
+function extractAskedQuestionId(toolName: string, rawInput: unknown): string | null {
+  if (!UPDATE_QUESTIONS_NAME_PATTERN.test(toolName.trim())) return null;
+  let parsed: unknown = rawInput;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return null;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const mutation = (parsed as Record<string, unknown>).mutation;
+  if (!mutation || typeof mutation !== "object" || Array.isArray(mutation)) return null;
+  const record = mutation as Record<string, unknown>;
+  if (record.operation !== "ask" || typeof record.id !== "string" || !record.id.trim()) return null;
+  return record.id;
+}
 
 function StreamJumpButton({
   serverId,
@@ -213,8 +247,9 @@ function renderLiveAuxiliaryNode(input: {
       {input.turnFooter}
       <BottomCardStack testID={input.taskCards ? "agent-history-task-cards" : undefined}>
         <CardGrid>{input.taskCards}</CardGrid>
-        {input.pendingPermissions}
         {input.queueCards}
+        {/* A jump to the live end must reach the approval actions even with a full queue. */}
+        {input.pendingPermissions}
       </BottomCardStack>
       {input.bottomOverlayInset > 0 ? (
         <BottomOverlayInset height={input.bottomOverlayInset} />
@@ -245,6 +280,7 @@ function BottomOverlayInset({ height }: { height: number }) {
 function renderPendingPermissionsNode(input: {
   pendingPermissions: PendingPermission[];
   client: DaemonClient | null;
+  serverId: string;
 }): ReactNode {
   if (input.pendingPermissions.length === 0) {
     return null;
@@ -252,7 +288,12 @@ function renderPendingPermissionsNode(input: {
   return (
     <>
       {input.pendingPermissions.map((permission) => (
-        <PermissionRequestCard key={permission.key} permission={permission} client={input.client} />
+        <PermissionRequestCard
+          key={permission.key}
+          permission={permission}
+          client={input.client}
+          serverId={input.serverId}
+        />
       ))}
     </>
   );
@@ -270,6 +311,7 @@ function renderStreamItemWithTurnFooter(input: {
   turnIndent: TurnIndent;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  showReplyModel: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }): ReactNode {
   if (!input.content) {
@@ -284,6 +326,7 @@ function renderStreamItemWithTurnFooter(input: {
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
       supportsTimelineCursor={input.supportsTimelineCursor}
+      showReplyModel={input.showReplyModel}
       onForkAssistantTurn={input.onForkAssistantTurn}
     />
   ) : null;
@@ -413,6 +456,8 @@ const AGENT_CAPABILITY_FLAG_KEYS: (keyof AgentCapabilityFlags)[] = [
   "supportsRewindBoth",
 ];
 
+/** Enough for any reading session; bounds a set that otherwise only grows. */
+const MAX_EXPANDED_MACHINE_ROWS = 200;
 const EMPTY_STREAM_HEAD: StreamItem[] = [];
 
 function useRetainedValue<T>(value: T, active: boolean): T {
@@ -486,10 +531,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const toolCallExpansion = useAgentToolCallExpansion(agentId);
     const expandedToolCallGroups = useExpandedToolCallGroups(toolCallExpansion);
     const [expandedTurnHostIds, setExpandedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
+    const [expandedMachineRowIds, setExpandedMachineRowIds] = useState<ReadonlySet<string>>(
+      new Set(),
+    );
+    const [expandedUsageLimitHostIds, setExpandedUsageLimitHostIds] = useState<ReadonlySet<string>>(
+      new Set(),
+    );
 
     // Get serverId (fallback to agent's serverId if not provided)
     const resolvedServerId = serverId ?? context.serverId ?? "";
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
+    const recoverLegacyQuota = useLegacyQuotaRecovery(resolvedServerId, agentId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
     const sessionStreamHead = useSessionStore((state) =>
@@ -504,6 +556,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const supportsAgentForkContextCursor = useSessionStore(
       (state) =>
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentForkContextCursor === true,
+    );
+    // COMPAT(agentReplyModel): added in Vorteo 2026-12, remove gate after 2027-06-05 once the
+    // daemon floor includes it.
+    const showReplyModel = useSessionStore(
+      (state) => state.sessions[resolvedServerId]?.serverInfo?.features?.agentReplyModel === true,
     );
     const supportsChatOutline = useSessionStore(
       (state) =>
@@ -560,6 +617,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       setIsNearBottom(true);
       setExpandedInlineToolCallIds(new Set());
       setExpandedTurnHostIds(new Set());
+      setExpandedUsageLimitHostIds(new Set());
     }, [agentId]);
 
     const isActive = useRetainedPanelActive();
@@ -657,6 +715,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           display: chatDisplay,
           autoExpandReasoning,
           expandedTurnHostIds,
+          expandedMachineRowIds,
+          expandedUsageLimitHostIds,
+          isTimelineStartLoaded: !remoteHasOlder,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
         }),
@@ -668,6 +729,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         chatDisplay,
         autoExpandReasoning,
         expandedTurnHostIds,
+        expandedMachineRowIds,
+        expandedUsageLimitHostIds,
+        remoteHasOlder,
         isTurnActive,
         effectiveTurnPresentation.turnId,
       ],
@@ -740,6 +804,51 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           mountedHistoryMessageIds.has(messageId) || liveHeadMessageIds.has(messageId),
       };
     }, [baseRenderModel.segments.liveHead, mountedHistoryMessageIds]);
+    const setMachineExpanded = useCallback((group: MachineGroup, expanded: boolean) => {
+      // The rows open below their line; keep that line under the reader's pointer.
+      viewportRef.current?.holdReadingPosition();
+      setExpandedMachineRowIds((previous) => {
+        // Any listed row keeps its line open, so closing a line forgets all of its rows.
+        const next = new Set(previous);
+        for (const row of group.rows) next.delete(row.id);
+        if (expanded) next.add(group.hostId);
+        // Rows that left the timeline are never looked up again; drop the oldest instead.
+        for (const id of next) {
+          if (next.size <= MAX_EXPANDED_MACHINE_ROWS) break;
+          next.delete(id);
+        }
+        return next;
+      });
+    }, []);
+    const setUsageLimitExpanded = useStableEvent((hostId: string, expanded: boolean) => {
+      const run = presentation.usageLimitStops.runsByHostId.get(hostId);
+      if (!run || Boolean(run.expanded) === expanded) return;
+      viewportRef.current?.holdReadingPosition();
+      setExpandedUsageLimitHostIds((previous) =>
+        updateUsageLimitExpansion(previous, { hostId, run, expanded }),
+      );
+    });
+    // Find and the outline reach a message behind a closed machine line by opening the line.
+    const revealMachineRow = useStableEvent((messageId: string): boolean => {
+      const hostId = presentation.machineTurns.hostIdByFoldedMessageId.get(messageId);
+      const group = hostId ? presentation.machineTurns.groupsByHostId.get(hostId) : undefined;
+      if (!group || group.expanded) return false;
+      setMachineExpanded(group, true);
+      return true;
+    });
+    // The same for a resume message folded into a usage-limit line.
+    const revealUsageLimitRow = useStableEvent((messageId: string): boolean => {
+      const hostId = presentation.usageLimitStops.hostIdByFoldedMessageId.get(messageId);
+      if (!hostId || presentation.usageLimitStops.runsByHostId.get(hostId)?.expanded) return false;
+      setUsageLimitExpanded(hostId, true);
+      return true;
+    });
+    const revealOutlineMessage = useStableEvent(
+      (messageId: string): boolean =>
+        revealMachineRow(messageId) ||
+        revealUsageLimitRow(messageId) ||
+        revealLoadedHistory(messageId),
+    );
     const chatOutline = useChatOutline({
       agentId,
       serverId: resolvedServerId,
@@ -751,8 +860,102 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       viewportRef,
       onJumpError: handleTimelineHistoryLoadError,
       mountedHistoryMessageIds,
-      revealLoadedMessage: revealLoadedHistory,
+      revealLoadedMessage: revealOutlineMessage,
     });
+
+    // "Open" outside the thread lands where the question or approval was asked (#660).
+    const conversationTarget = useConversationTarget(resolvedServerId, agentId);
+    const conversationTargetRef = useRef(conversationTarget);
+    conversationTargetRef.current = conversationTarget;
+    const handledConversationTargetRef = useRef<number | null>(null);
+    const showConversationTargetMissing = useCallback(
+      (kind: "question" | "permission") => {
+        toast?.show(
+          t(
+            kind === "permission"
+              ? "agentStream.permission.approvalNotFound"
+              : "agentStream.permission.questionNotFound",
+          ),
+          { testID: "conversation-target-not-found" },
+        );
+      },
+      [t, toast],
+    );
+    // Each jump ends once: the target is consumed, so a remount does not jump again.
+    const handleJumpOutcome = useCallback(
+      (outcome: JumpOutcome) => {
+        const target = conversationTargetRef.current;
+        if (!target || handledConversationTargetRef.current !== target.requestId) return;
+        if (outcome === "missing") showConversationTargetMissing(target.kind);
+        useConversationTargetStore.getState().clear(target.requestId);
+      },
+      [showConversationTargetMissing],
+    );
+    const { jump: jumpToPosition, cancel: cancelJump } = useJumpToPosition({
+      agentId,
+      serverId: resolvedServerId,
+      timelineEpoch,
+      tail: effectiveStreamItems,
+      head: effectiveStreamHead,
+      viewportRef,
+      mountedHistoryMessageIds,
+      revealLoadedMessage: revealOutlineMessage,
+      onOutcome: handleJumpOutcome,
+      onError: handleTimelineHistoryLoadError,
+    });
+    // Keep the chosen card in place when the one-shot target is consumed. Moving buttons
+    // back under the pointer could answer a different approval.
+    const [lastApprovalId, setLastApprovalId] = useState<string | null>(null);
+    const pendingPermissionItems = useMemo(() => {
+      const selectedId =
+        conversationTarget?.kind === "permission" ? conversationTarget.id : lastApprovalId;
+      return threadPermissions(pendingPermissions.values(), agentId, selectedId);
+    }, [pendingPermissions, agentId, conversationTarget, lastApprovalId]);
+    const cancelApprovalJump = useApprovalJump({
+      target: conversationTarget,
+      active: isActive,
+      detached: isTimelineDetached,
+      lastPermission: pendingPermissionItems.at(-1),
+      viewportRef,
+      onLanded: setLastApprovalId,
+      onError: handleTimelineHistoryLoadError,
+    });
+    useEffect(() => {
+      if (!conversationTarget || conversationTarget.kind === "permission") {
+        cancelJump();
+        return;
+      }
+      if (!isActive || timelineEpoch === null) return;
+      if (handledConversationTargetRef.current === conversationTarget.requestId) return;
+      handledConversationTargetRef.current = conversationTarget.requestId;
+      const landing = conversationLanding(conversationTarget);
+      if (landing.kind === "missing") handleJumpOutcome("missing");
+      else if (landing.kind === "position")
+        jumpToPosition({ epoch: landing.epoch, seq: landing.seq });
+    }, [
+      conversationTarget,
+      cancelJump,
+      handleJumpOutcome,
+      jumpToPosition,
+      timelineEpoch,
+      isActive,
+    ]);
+    // A target still unconsumed when it expires, for example because the timeline never loaded,
+    // is reported rather than dropped silently.
+    useEffect(() => {
+      if (!conversationTarget) return;
+      const { requestId, kind } = conversationTarget;
+      const timer = setTimeout(
+        () => {
+          const current = useConversationTargetStore.getState().target;
+          if (current?.requestId !== requestId) return;
+          showConversationTargetMissing(kind);
+          useConversationTargetStore.getState().clear(requestId);
+        },
+        Math.max(0, conversationTarget.expiresAt - Date.now()),
+      );
+      return () => clearTimeout(timer);
+    }, [conversationTarget, showConversationTargetMissing]);
 
     useImperativeHandle(
       ref,
@@ -816,6 +1019,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, []);
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
+      if (revealMachineRow(messageId) || revealUsageLimitRow(messageId)) return true;
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
       if (hostId && !expandedTurnHostIds.has(hostId)) {
         setTurnExpanded(hostId, true);
@@ -837,12 +1041,36 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       return getCollapsedTurn(layoutItem.item.id)?.expanded ? "openedHost" : "none";
     });
 
+    const getMachineGroup = useStableEvent((hostId: string) =>
+      presentation.machineTurns.groupsByHostId.get(hostId),
+    );
+    // A machine row keeps its own component; a closed line stands in for it, an open line sits
+    // above it. The rest of an opened run follows as ordinary rows.
+    const renderBehindMachineLine = useCallback(
+      (itemId: string, content: ReactNode): ReactNode => {
+        const group = getMachineGroup(itemId);
+        if (!group) return content;
+        return (
+          <>
+            <MachineTurnLine
+              group={group}
+              serverId={resolvedServerId}
+              onExpandedChange={setMachineExpanded}
+            />
+            {group.expanded ? content : null}
+          </>
+        );
+      },
+      [getMachineGroup, resolvedServerId, setMachineExpanded],
+    );
+
     const setToolCallGroupExpanded = toolCallExpansion.setGroupExpanded;
 
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
         const collapsedTurn = getCollapsedTurn(item.id);
-        const message = (
+        const message = renderBehindMachineLine(
+          item.id,
           <UserMessage
             serverId={resolvedServerId}
             agentId={agentId}
@@ -863,7 +1091,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               item.clientMessageId !== undefined &&
               pendingClientMessageIds.has(item.clientMessageId)
             }
-          />
+          />,
         );
         if (!collapsedTurn) {
           return message;
@@ -881,15 +1109,29 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         client,
         getCollapsedTurn,
         pendingClientMessageIds,
+        renderBehindMachineLine,
         resolvedServerId,
         setTurnExpanded,
       ],
     );
 
+    // A run's line is revised as a new row when the run grows, so reading it here stays current.
+    const getUsageLimitRun = useStableEvent((hostId: string) =>
+      presentation.usageLimitStops.runsByHostId.get(hostId),
+    );
+
     const renderAssistantMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "assistant_message" }>) => {
         if (isQuotaExhaustionMessage(item.text)) {
-          return <QuotaNotice serverId={resolvedServerId} agentId={agentId} />;
+          return (
+            <QuotaNotice
+              hostId={item.id}
+              run={getUsageLimitRun(item.id)}
+              at={item.timestamp}
+              onExpandedChange={setUsageLimitExpanded}
+              onSwitchAccount={recoverLegacyQuota}
+            />
+          );
         }
         return (
           <AssistantFileLinkResolverProvider
@@ -920,7 +1162,17 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           </AssistantFileLinkResolverProvider>
         );
       },
-      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspaceRoot],
+      [
+        agentId,
+        client,
+        getUsageLimitRun,
+        handleInlinePathPress,
+        recoverLegacyQuota,
+        resolvedServerId,
+        setUsageLimitExpanded,
+        toast,
+        workspaceRoot,
+      ],
     );
 
     const renderThoughtItem = useCallback(
@@ -961,7 +1213,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
           }
 
-          return (
+          const askedQuestionId = extractAskedQuestionId(
+            data.name,
+            data.detail.type === "unknown" ? data.detail.input : null,
+          );
+          const slot = (
             <ToolCallSlot
               itemId={item.id}
               onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
@@ -979,10 +1235,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
               maxDetailHeight={options.maxDetailHeight}
             />
           );
+          if (askedQuestionId && resolvedServerId) {
+            return (
+              <InlineTimelineQuestion
+                serverId={resolvedServerId}
+                agentId={agentId}
+                questionId={askedQuestionId}
+              >
+                {slot}
+              </InlineTimelineQuestion>
+            );
+          }
+
+          return slot;
         }
 
         const data = payload.data;
-        return (
+        const legacyAskedQuestionId = extractAskedQuestionId(data.toolName, data.arguments);
+        const legacySlot = (
           <ToolCallSlot
             itemId={item.id}
             onInlineDetailsExpandedChangeByItemId={setInlineDetailsExpanded}
@@ -996,8 +1266,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             maxDetailHeight={options.maxDetailHeight}
           />
         );
+        if (legacyAskedQuestionId && resolvedServerId) {
+          return (
+            <InlineTimelineQuestion
+              serverId={resolvedServerId}
+              agentId={agentId}
+              questionId={legacyAskedQuestionId}
+            >
+              {legacySlot}
+            </InlineTimelineQuestion>
+          );
+        }
+        return legacySlot;
       },
-      [context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity
@@ -1077,7 +1359,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           case "tool_call":
             return (
               <>
-                {renderToolCallItem(layoutItem, item)}
+                {renderBehindMachineLine(item.id, renderToolCallItem(layoutItem, item))}
                 {getCollapsedTurn(item.id) ? (
                   <TurnSummaryLine
                     turn={getCollapsedTurn(item.id)!}
@@ -1088,7 +1370,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             );
 
           case "notification":
-            return <Notification level={item.level} message={item.message} />;
+            return (
+              <Notification level={item.level} message={item.message} details={item.details} />
+            );
 
           case "todo_list":
             return <TodoListCard items={item.items} activity={item.activity} />;
@@ -1097,7 +1381,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             return <CompactionMarker item={item} />;
 
           case "profile_switch":
-            return <ProfileSwitchMarker item={item} serverId={resolvedServerId} />;
+            return (
+              <ProfileSwitchMarker item={item} serverId={resolvedServerId} agentId={agentId} />
+            );
 
           case "plugin":
             return (
@@ -1113,6 +1399,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderUserMessageItem,
         renderAssistantMessageItem,
         renderToolCallItem,
+        renderBehindMachineLine,
         getCollapsedTurn,
         setTurnExpanded,
         resolvedServerId,
@@ -1130,6 +1417,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           turnIndent: getTurnIndent(layoutItem),
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
+          showReplyModel,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
         });
       },
@@ -1138,14 +1426,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         handleForkAssistantTurn,
         readOnly,
         renderStreamItemContent,
+        showReplyModel,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
-    );
-
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
     );
 
     const pendingPermissionsNode = useMemo(
@@ -1153,28 +1437,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderPendingPermissionsNode({
           pendingPermissions: pendingPermissionItems,
           client,
+          serverId: resolvedServerId,
         }),
-      [client, pendingPermissionItems],
+      [client, pendingPermissionItems, resolvedServerId],
     );
-    const pendingQuestionsNode = useMemo(
+    const latestTurnActivity = useMemo(
       () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind === "question",
-          ),
-          client,
-        }),
-      [client, pendingPermissionItems],
-    );
-    const pendingActionPermissionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind !== "question",
-          ),
-          client,
-        }),
-      [client, pendingPermissionItems],
+        isTurnActive
+          ? resolveLatestTurnActivity(effectiveStreamItems, effectiveStreamHead, context.cwd)
+          : null,
+      [isTurnActive, effectiveStreamItems, effectiveStreamHead, context.cwd],
     );
     const turnFooterNode = useMemo(
       () =>
@@ -1182,9 +1454,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <TurnFooter
             isRunning={isTurnActive}
             inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
+            latestActivity={latestTurnActivity}
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
+            showReplyModel={showReplyModel}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
             onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
           />
@@ -1195,7 +1469,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         readOnly,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
+        latestTurnActivity,
         bottomTurnFooterHost,
+        showReplyModel,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
@@ -1288,6 +1564,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const [queueReviewRequest, setQueueReviewRequest] = useState(0);
     const reviewMessages = useCallback(() => setQueueReviewRequest((value) => value + 1), []);
+    // The composer asks for the Queue card when it queues a message (#720).
+    useQueueReviewRequests(serverId, agentId, reviewMessages);
     const inlineCardsHost = useInlineCardsHost(agentId);
     const cardsPortalHost = resolveCardsHost(inlineCardsHost, workspaceCardHost);
     const inlineCards = useMemo(
@@ -1326,13 +1604,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
         auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
-      const reserveColumnFade = splitColumns && !inlineCardsHost;
+      const reserveColumnFade = shouldReserveColumnFade({
+        split: columns.split,
+        isNative,
+        inlineCardsHost: Boolean(inlineCardsHost),
+      });
       const bottomOverlayInset = resolveBottomOverlayTailInset({
         requiredTailClearance: reserveColumnFade ? COLUMN_FADE_HEIGHT : bottomOverlayTailClearance,
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
-        pendingPermissions: splitColumns ? pendingQuestionsNode : auxiliary.pendingPermissions,
+        // An approval stops the thread, so it stays with the conversation in every layout.
+        pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         taskCards: splitColumns ? inlineCards : taskCards,
         queueCards:
@@ -1351,8 +1634,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
-      pendingQuestionsNode,
       bottomOverlayTailClearance,
+      columns.split,
       splitColumns,
       inlineCardsHost,
       inlineCards,
@@ -1435,7 +1718,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <ToolCallSheetProvider>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
-            {pendingActionPermissionsNode}
           </WorkspaceCardsPortal>
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
@@ -1455,6 +1737,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       routeBottomAnchorRequest,
                       isAuthoritativeHistoryReady,
                       onNearBottomChange: setIsNearBottom,
+                      onUserScrollBegin: cancelApprovalJump,
                       onReadingPositionChange: handleReadingPositionChange,
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
@@ -1483,10 +1766,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            <>
-              {taskCards}
-              {pendingActionPermissionsNode}
-            </>
+            {taskCards}
           </StreamColumns>
         </ToolCallSheetProvider>
       </ChatFind>
@@ -1749,11 +2029,22 @@ function PermissionActionButton({
 function PermissionRequestCard({
   permission,
   client,
+  serverId,
 }: {
   permission: PendingPermission;
   client: DaemonClient | null;
+  serverId: string;
 }) {
   const { t } = useTranslation();
+  // The thread's permission mode, beside the reason: a prompt in Bypass mode is the exception.
+  const modeLabel = useSessionStore((state) => {
+    const agent = state.sessions[serverId]?.agents.get(permission.agentId);
+    if (!agent?.currentModeId) return null;
+    return (
+      agent.availableModes.find((mode) => mode.id === agent.currentModeId)?.label ??
+      agent.currentModeId
+    );
+  });
   const isMobile = useIsCompactFormFactor();
 
   const { request } = permission;
@@ -1946,13 +2237,18 @@ function PermissionRequestCard({
   }
 
   return (
-    <TaskCard testID="permission-request-card">
+    <TaskCard testID="permission-request-card" fixedFooter={footer}>
       <TaskCardHeader>
         <TaskCardIcon kind="permission" />
         <TaskCardTitle>{title}</TaskCardTitle>
       </TaskCardHeader>
 
       {description ? <Text style={permissionStyles.description}>{description}</Text> : null}
+      {request.kind === "tool" && modeLabel ? (
+        <Text style={permissionStyles.description} testID="permission-request-mode">
+          {t("agentStream.permission.mode", { mode: modeLabel })}
+        </Text>
+      ) : null}
 
       {planMarkdown ? (
         <PlanCard
@@ -1966,8 +2262,6 @@ function PermissionRequestCard({
       {!isPlanRequest ? (
         <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
       ) : null}
-
-      {footer}
     </TaskCard>
   );
 }

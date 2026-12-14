@@ -2,7 +2,7 @@ import type { Logger } from "pino";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 import { ensureUnarchivedAgentLoaded } from "../agent-loading.js";
-import type { AgentUsage } from "../agent-sdk-types.js";
+import type { AgentStreamEvent, AgentUsage } from "../agent-sdk-types.js";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import {
   type ChecklistWakeAvailability,
@@ -113,12 +113,18 @@ export class BlockedTaskReviewService {
           this.attempts.set(record.id, now);
           continue;
         }
-        if (!limited.has(record.provider))
+        const limitKey = `${record.provider}::${record.config?.model ?? ""}`;
+        if (!limited.has(limitKey))
           limited.set(
-            record.provider,
-            (await this.options.agentManager.usageLimitedUntil(record.provider)) !== null,
+            limitKey,
+            !(
+              await this.options.agentManager.isAccountQuotaAllowed(
+                record.provider,
+                record.config?.model,
+              )
+            ).allowed,
           );
-        if (limited.get(record.provider)) continue;
+        if (limited.get(limitKey)) continue;
         this.attempts.set(record.id, now);
         // Counted when scheduled, so reviews started together cannot exceed a cap.
         this.started.set(record.id, [...(this.started.get(record.id) ?? []), now]);
@@ -139,7 +145,10 @@ export class BlockedTaskReviewService {
     const attempted = this.attempts.get(record.id);
     const recentlyAttempted =
       attempted !== undefined && now - attempted < BLOCKED_REVIEW_DELAYS_MS[0]!;
-    return recentlyAttempted || !blockedReviewDue(record, now, this.options.monitorAvailable);
+    return (
+      (recentlyAttempted && !record.providerLimitReviewAt) ||
+      !blockedReviewDue(record, now, this.options.monitorAvailable)
+    );
   }
 
   /** Null when the read failed: every Factory role thread is then skipped for this scan. */
@@ -216,43 +225,72 @@ export class BlockedTaskReviewService {
       }
       reachedProvider = true;
       const startedAt = this.now();
-      const usage: AgentUsage = {};
-      for await (const event of stream) {
-        // AgentManager owns timeline delivery, usage accounting and lifecycle updates.
-        if (event.type === "turn_completed" || event.type === "usage_updated")
-          Object.assign(usage, event.usage);
+      const { usage, quotaStopped, unavailable } = await this.consumeReviewStream(stream);
+      if (quotaStopped) {
+        this.release(agentId, scheduledAt);
+        return;
       }
-      const after = await this.options.agentStorage.get(agentId);
-      // A watcher this review started is progress: the thread can now wake itself. One that was
-      // already running is not, and neither is an answer the provider could not give.
-      const startedWatcher =
-        workBefore !== "live" &&
-        (await this.options.agentManager.backgroundWork(agentId)) === "live";
-      const unchanged =
-        (!after || reviewFingerprint(after) === reviewFingerprint(before)) && !startedWatcher;
-      if (unchanged) await this.options.agentStorage.spendBlockedReviewLadder(agentId);
-      // One line per review makes its cost and yield measurable from the daemon log alone.
-      // Tokens are the measure: the stored session cost does not move during a review.
-      this.options.logger.info(
-        {
-          agentId,
-          provider: before.provider,
-          model: before.config?.model,
-          review: blockedReviewsUsed(before) + 1,
-          changed: !unchanged,
-          durationMs: this.now() - startedAt,
-          inputTokens: usage.inputTokens,
-          cachedInputTokens: usage.cachedInputTokens,
-          outputTokens: usage.outputTokens,
-          contextTokens: usage.contextWindowUsedTokens,
-        },
-        "Blocked-work review finished",
-      );
+      // Retain the rate-cap charge, but a capacity refusal could not review the checklist.
+      if (unavailable) return;
+      await this.recordReviewOutcome(agentId, before, workBefore, startedAt, usage);
     } catch (error) {
       // Failed preparation or inference must not retry every scheduler tick. A review that
       // failed before its prompt was sent spent nothing, so it does not count toward the caps.
       if (!reachedProvider) this.release(agentId, scheduledAt);
       this.options.logger.warn({ err: error, agentId }, "Blocked-work review could not complete");
     }
+  }
+
+  private async consumeReviewStream(
+    stream: AsyncGenerator<AgentStreamEvent>,
+  ): Promise<{ usage: AgentUsage; quotaStopped: boolean; unavailable: boolean }> {
+    const usage: AgentUsage = {};
+    let quotaStopped = false;
+    let unavailable = false;
+    for await (const event of stream) {
+      // AgentManager owns timeline delivery, usage accounting and lifecycle updates.
+      if (event.type === "turn_completed" || event.type === "usage_updated") {
+        Object.assign(usage, event.usage);
+      }
+      if (event.type === "turn_failed" && event.code === "provider_unavailable") unavailable = true;
+      if (event.type === "turn_failed" && event.code === "quota_exhausted") {
+        quotaStopped = true;
+      }
+    }
+    return { usage, quotaStopped, unavailable };
+  }
+
+  private async recordReviewOutcome(
+    agentId: string,
+    before: StoredAgentRecord,
+    workBefore: "none" | "unknown" | "live",
+    startedAt: number,
+    usage: AgentUsage,
+  ): Promise<void> {
+    const after = await this.options.agentStorage.get(agentId);
+    // A watcher this review started is progress: the thread can now wake itself. One that was
+    // already running is not, and neither is an answer the provider could not give.
+    const startedWatcher =
+      workBefore !== "live" && (await this.options.agentManager.backgroundWork(agentId)) === "live";
+    const unchanged =
+      (!after || reviewFingerprint(after) === reviewFingerprint(before)) && !startedWatcher;
+    if (unchanged) await this.options.agentStorage.spendBlockedReviewLadder(agentId);
+    // One line per review makes its cost and yield measurable from the daemon log alone.
+    // Tokens are the measure: the stored session cost does not move during a review.
+    this.options.logger.info(
+      {
+        agentId,
+        provider: before.provider,
+        model: before.config?.model,
+        review: blockedReviewsUsed(before) + 1,
+        changed: !unchanged,
+        durationMs: this.now() - startedAt,
+        inputTokens: usage.inputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        outputTokens: usage.outputTokens,
+        contextTokens: usage.contextWindowUsedTokens,
+      },
+      "Blocked-work review finished",
+    );
   }
 }

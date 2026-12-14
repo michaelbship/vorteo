@@ -1,4 +1,8 @@
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { ComposerSendError } from "@/execution-installation/maintenance-status";
+import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
+import { NativeSessionBusyNotice } from "./native-session-busy-notice";
+import { ComposerQueuedNotice, requestQueueReview } from "@/message-queue/queue-review";
 import { COLUMN_COMPOSER_INSET } from "@/agent-stream/columns/geometry";
 import { StreamColumnWidthContext } from "@/agent-stream/columns/layout";
 
@@ -8,6 +12,7 @@ import { LegacyQueueImport } from "@/message-queue/legacy-import";
 
 import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import { useMobileComposerLayout, MOBILE_COMPOSER_MARGIN } from "./mobile-layout";
+import { useVortonTouch } from "@/vorton-touch";
 import { GoalBar } from "@/goals/goal-bar";
 import { GoalDetails } from "@/goals/goal-details";
 import { useAgentGoal } from "@/goals/use-agent-goal";
@@ -105,6 +110,7 @@ import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { useReportActionError, useResetOnReconnect } from "@/hooks/use-action-error";
 import { toErrorMessage } from "@/utils/error-messages";
+import { isRequestOutcomeUnknown } from "@getpaseo/client/internal/daemon-client";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
@@ -177,6 +183,13 @@ import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
+import { decideOwnerCommand, ownerCommandSubmission } from "./owner-command";
+import { useOwnerCommandConfirmation } from "./owner-command-confirm";
+import {
+  ComposerOwnerCommandNotice,
+  useOwnerCommandIntent,
+  useOwnerCommandTarget,
+} from "./owner-command-notice";
 import {
   appendWorkspaceFileAttachment,
   getWorkspaceFileAttachmentKey,
@@ -205,8 +218,8 @@ const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 function noop() {}
 const noopCallback = () => {};
 
-function resolveComposerButtonIconSize(): number {
-  return isWeb ? ICON_SIZE.md : ICON_SIZE.lg;
+function resolveComposerButtonIconSize(touch: boolean): number {
+  return touch || !isWeb ? ICON_SIZE.lg : ICON_SIZE.md;
 }
 
 function resolveIsComposerLocked(
@@ -270,22 +283,34 @@ function resolveCheckoutRemoteUrl(
   return checkoutStatus?.remoteUrl ?? null;
 }
 
-function buildCancelButtonStyle(isConnected: boolean, isCancellingAgent: boolean): object[] {
+function buildCancelButtonStyle(
+  isConnected: boolean,
+  isCancellingAgent: boolean,
+  touch: boolean,
+): object[] {
   const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, disabled].filter((value): value is object => Boolean(value));
+  return [styles.cancelButton, touch ? styles.touchActionButton : undefined, disabled].filter(
+    (value): value is object => Boolean(value),
+  );
 }
 
 function buildRealtimeVoiceButtonStyle(
   voiceButtonDisabled: boolean,
   reserveLeadingSpace: boolean,
+  touch: boolean,
 ): object[] {
   // Browser-owned hover; a disabled button keeps its rest look.
   const hoveredStyle = voiceButtonDisabled ? styles.iconButtonRest : styles.iconButtonHoverable;
   const disabledStyle = voiceButtonDisabled ? styles.buttonDisabled : undefined;
-  const reserveStyle = reserveLeadingSpace ? styles.realtimeVoiceButtonCompactReserve : undefined;
-  return [styles.realtimeVoiceButton, reserveStyle, hoveredStyle, disabledStyle].filter(
-    (value): value is object => Boolean(value),
-  );
+  const reserveStyle =
+    !touch && reserveLeadingSpace ? styles.realtimeVoiceButtonCompactReserve : undefined;
+  return [
+    styles.realtimeVoiceButton,
+    touch ? styles.touchActionButton : undefined,
+    reserveStyle,
+    hoveredStyle,
+    disabledStyle,
+  ].filter((value): value is object => Boolean(value));
 }
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
@@ -865,8 +890,10 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
-  onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
-  onSubmitGoal?: (payload: MessagePayload) => Promise<void>;
+  onSubmitMessage?: (payload: MessagePayload) => Promise<void | "deferred">;
+  /** External destinations must use the same editor text, attachment selection and upload gate. */
+  draftSubmissionRef?: React.Ref<() => MessagePayload | null>;
+  onSubmitGoal?: (payload: MessagePayload) => Promise<void | "deferred">;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
   hasExternalContent?: boolean;
@@ -1183,6 +1210,7 @@ function ComposerContentImpl({
   serverId,
   workspaceId,
   onSubmitMessage,
+  draftSubmissionRef,
   onSubmitGoal,
   onClientSlashCommand,
   hasExternalContent = false,
@@ -1225,7 +1253,8 @@ function ComposerContentImpl({
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
-  const buttonIconSize = resolveComposerButtonIconSize();
+  const touch = useVortonTouch();
+  const buttonIconSize = resolveComposerButtonIconSize(touch);
   const client = useHostRuntimeClient(serverId);
   const [goalDetailsOpen, setGoalDetailsOpen] = useState(false);
   const openGoalDetails = useCallback(() => setGoalDetailsOpen(true), []);
@@ -1283,6 +1312,9 @@ function ComposerContentImpl({
   const supportsMessageQueue = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.durableMessageQueue === true,
   );
+  const supportsOwnerCommand = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.ownerCommand === true,
+  );
   const forgeAutoAttachRef = useRef<ReturnType<typeof useComposerForgeAutoAttach>>(null);
   const [isForgeResolving, setIsForgeResolving] = useState(false);
   const forgeConfiguration = useMemo(
@@ -1326,16 +1358,36 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const [sendError, setSendError] = useState<string | null>(null);
-  const clearSendError = useCallback(() => setSendError(null), []);
+  const [sendFailure, setSendFailure] = useState<{
+    message: string;
+    refusal?: NativeSessionRefusal;
+  } | null>(null);
+  const sendError = sendFailure?.message ?? null;
+  const setSendError = useCallback(
+    (message: string | null, refusal?: NativeSessionRefusal) =>
+      setSendFailure(message === null ? null : { message, refusal }),
+    [],
+  );
+  const [uncertainCommand, setUncertainCommand] = useState<{ serverId: string; agentId: string }>();
+  const commandOutcomeUnknown =
+    uncertainCommand?.serverId === serverId && uncertainCommand.agentId === agentId;
+  // When this composer last queued a message; cleared by every new submit and by any send
+  // error, so the queued confirmation only ever describes the send that produced it (#720).
+  const [queuedAt, setQueuedAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (sendError) setQueuedAt(null);
+  }, [sendError]);
+  const clearSendError = useCallback(() => setSendError(null), [setSendError]);
   useResetOnReconnect(serverId, clearSendError);
   // A host rejection stays visible until the owner edits the draft it describes.
+  const ownerCommandIntent = useOwnerCommandIntent(textSource, agentId);
+  const ownerCommandTarget = useOwnerCommandTarget(serverId);
   const editUserInput = useCallback(
     (text: string) => {
       setSendError(null);
       onChangeText(text);
     },
-    [onChangeText],
+    [onChangeText, setSendError],
   );
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
@@ -1412,6 +1464,56 @@ function ComposerContentImpl({
       resetSuppression,
       setSelectedAttachments,
       replaceUserInput,
+      setSendError,
+    ],
+  );
+
+  const runOwnerCommand = useCallback(
+    (command: string, submittedText: string): boolean => {
+      if (!client || !agentId) return false;
+      if (blurOnSubmit) messageInputRef.current?.blur();
+      clearDraft("sent");
+      replaceUserInput("");
+      resetSuppression();
+      setSendError(null);
+      setIsProcessing(true);
+      setUncertainCommand(undefined);
+      const submissionKey =
+        client.getLastServerInfoMessage()?.features?.ownerCommandSubmissionKey === true
+          ? crypto.randomUUID()
+          : undefined;
+      // A refused command returns to the input, so the owner can send it another way.
+      const refuse = (message: string) => {
+        if (textSource.getSnapshot() === "") replaceUserInput(submittedText);
+        setSendError(message);
+      };
+      const run = async () => {
+        try {
+          const result = await client.runOwnerCommand(agentId, command, undefined, submissionKey);
+          if (!result.accepted) refuse(result.error ?? "The command could not be run.");
+        } catch (error) {
+          if (isRequestOutcomeUnknown(error)) {
+            setUncertainCommand({ serverId, agentId });
+            return;
+          }
+          refuse(error instanceof Error ? toErrorMessage(error) : "The command could not be run.");
+        } finally {
+          setIsProcessing(false);
+        }
+      };
+      void run();
+      return true;
+    },
+    [
+      agentId,
+      blurOnSubmit,
+      clearDraft,
+      client,
+      replaceUserInput,
+      resetSuppression,
+      serverId,
+      setSendError,
+      textSource,
     ],
   );
 
@@ -1440,6 +1542,7 @@ function ComposerContentImpl({
       reportActionError,
       resetSuppression,
       setSelectedAttachments,
+      setSendError,
     ],
   );
 
@@ -1510,8 +1613,7 @@ function ComposerContentImpl({
     async (text: string, submitAttachments: ComposerAttachment[]) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
-        return;
+        return onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
       }
       if (!sendAgentMessageRef.current) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1605,14 +1707,15 @@ function ComposerContentImpl({
 
   const sendMessageWithContent = useCallback(
     async (
-      outgoingMessage: string,
+      { text, rawText, forceSend }: Pick<MessagePayload, "text" | "rawText" | "forceSend">,
       outgoingAttachments: ComposerAttachment[],
-      forceSend?: boolean,
     ) => {
       // A parent-managed submit reports its own failures; the composer only restores the draft.
       const isParentManagedSubmit = Boolean(onSubmitMessageRef.current);
+      setQueuedAt(null);
       const result = await submitAgentInput({
-        message: outgoingMessage,
+        message: text,
+        draftText: rawText,
         attachments: outgoingAttachments,
         hasExternalContent,
         allowEmptySubmit,
@@ -1627,18 +1730,31 @@ function ComposerContentImpl({
         queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
           return queueMessage(queuedText, queuedAttachments);
         },
+        queueHeldMessage:
+          supportsMessageQueue && !isParentManagedSubmit
+            ? async ({ message, attachments: heldAttachments }) => {
+                await commitComposerQueue({
+                  serverId,
+                  agentId,
+                  cwd,
+                  text: message,
+                  attachments: heldAttachments,
+                });
+                clearSentAttachments(heldAttachments);
+              }
+            : undefined,
         submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments);
+          return submitMessage(submitText, submitAttachments);
         },
         clearDraft,
         setUserInput: replaceUserInput,
         setAttachments: (nextAttachments) => {
           setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
         },
-        getUserInput: () => textSource.getSnapshot(),
+        getUserInput: () => messageInputRef.current?.getText() ?? textSource.getSnapshot(),
         getAttachments: () => attachmentsRef.current,
         setSendError: isParentManagedSubmit ? ignoreSubmitFailure : setSendError,
         reportConnectionError: isParentManagedSubmit ? ignoreSubmitFailure : reportActionError,
@@ -1652,20 +1768,31 @@ function ComposerContentImpl({
         result,
         outgoingAttachments,
       });
+      // A queued send says so and unfolds the Queue card, so it is not pressed again (#720).
+      if (result === "queued") {
+        setQueuedAt(Date.now());
+        requestQueueReview(serverId, agentId);
+      }
     },
     [
+      agentId,
       allowEmptySubmit,
       configurationRequired,
       beginSubmit,
       clearDraft,
       completeSubmit,
+      clearSentAttachments,
+      cwd,
+      supportsMessageQueue,
       hasExternalContent,
       isAgentRunning,
       queueMessage,
       reportActionError,
       setSelectedAttachments,
+      setSendError,
       replaceUserInput,
       submitBehavior,
+      serverId,
       submitMessage,
       t,
       textSource,
@@ -1703,6 +1830,8 @@ function ComposerContentImpl({
   });
   const clearGoalDraft = useCallback(
     (submittedDraft: string) => {
+      // A new workspace owns cleanup and can still be awaiting a destination choice.
+      if (submitBehavior === "preserve-and-lock") return;
       if (textSource.getSnapshot() === submittedDraft) replaceUserInput("");
       const sent = goalSubmissionAttachments.current;
       setSelectedAttachments((current) =>
@@ -1711,7 +1840,45 @@ function ComposerContentImpl({
       clearSentAttachments(sent);
       goalSubmissionAttachments.current = [];
     },
-    [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments],
+    [replaceUserInput, textSource, setSelectedAttachments, clearSentAttachments, submitBehavior],
+  );
+
+  /** True when the text was a command and is handled: run, or waiting on the owner's answer. */
+  const runConfirmedOwnerCommand = useCallback(
+    (command: string, text: string) => {
+      if (!runOwnerCommand(command, text)) setSendError("The command could not be run.");
+    },
+    [runOwnerCommand, setSendError],
+  );
+  // The queue gesture clears the box before the question is answered.
+  const restoreDeclinedOwnerCommand = useCallback(
+    (text: string) => {
+      if (textSource.getSnapshot() === "") replaceUserInput(text);
+    },
+    [replaceUserInput, textSource],
+  );
+  const { ask: askBeforeOwnerCommand, sheet: ownerCommandSheet } = useOwnerCommandConfirmation({
+    target: ownerCommandTarget,
+    thread: hasAgent ? agentId : undefined,
+    run: runConfirmedOwnerCommand,
+    declined: restoreDeclinedOwnerCommand,
+  });
+  const submitOwnerCommand = useCallback(
+    (payload: MessagePayload, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
+      const { text, typed } = ownerCommandSubmission(payload, ownerCommandIntent.typedAsCommand);
+      const decision = decideOwnerCommand({
+        text,
+        hasAttachments,
+        supported: supportsOwnerCommand && hasAgent,
+        typed,
+        gesture,
+      });
+      if (decision.action === "message") return false;
+      if (decision.action === "run") return runOwnerCommand(decision.command, text);
+      askBeforeOwnerCommand(decision.command, text);
+      return true;
+    },
+    [askBeforeOwnerCommand, hasAgent, ownerCommandIntent, runOwnerCommand, supportsOwnerCommand],
   );
 
   const handleSubmit = useCallback(
@@ -1730,11 +1897,12 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      if (submitOwnerCommand(payload, outgoingAttachments.length > 0, "send")) return;
 
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
       }
-      void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend);
+      void sendMessageWithContent(payload, outgoingAttachments);
     },
     [
       attachments,
@@ -1744,6 +1912,7 @@ function ComposerContentImpl({
       pluginClientSlashCommands,
       runPluginClientSlashCommand,
       sendMessageWithContent,
+      submitOwnerCommand,
     ],
   );
 
@@ -1950,6 +2119,8 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      // A command cannot wait in the queue. It runs now, and only once the owner confirms it.
+      if (submitOwnerCommand(payload, outgoingAttachments.length > 0, "queue")) return;
       setSendError(null);
       setIsProcessing(true);
       try {
@@ -1969,6 +2140,8 @@ function ComposerContentImpl({
       queueMessage,
       runClientSlashCommand,
       runPluginClientSlashCommand,
+      setSendError,
+      submitOwnerCommand,
     ],
   );
 
@@ -1990,15 +2163,15 @@ function ComposerContentImpl({
   );
 
   const cancelButtonStyle = useMemo(
-    () => buildCancelButtonStyle(isConnected, isCancellingAgent),
-    [isConnected, isCancellingAgent],
+    () => buildCancelButtonStyle(isConnected, isCancellingAgent, touch),
+    [isConnected, isCancellingAgent, touch],
   );
 
   const isVoiceSwitching = voice?.isVoiceSwitching ?? false;
   const voiceButtonDisabled = !isConnected || isVoiceSwitching;
   const realtimeVoiceButtonStyle = useCallback(
-    () => buildRealtimeVoiceButtonStyle(voiceButtonDisabled, isCompactLayout),
-    [isCompactLayout, voiceButtonDisabled],
+    () => buildRealtimeVoiceButtonStyle(voiceButtonDisabled, isCompactLayout, touch),
+    [isCompactLayout, voiceButtonDisabled, touch],
   );
 
   const activeActionContent = useMemo(
@@ -2370,6 +2543,19 @@ function ComposerContentImpl({
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
+  useImperativeHandle(
+    draftSubmissionRef,
+    () => () =>
+      isSubmitDisabled
+        ? null
+        : {
+            text: messageInputRef.current?.getText() ?? textSource.getSnapshot(),
+            attachments: selectedAttachments,
+            cwd,
+          },
+    [cwd, isSubmitDisabled, selectedAttachments, textSource],
+  );
+
   // Disable drops while submitting/uploading: the submit path clears and restores attachments,
   // so a drop in that window would be lost or land on a locked draft. `disabled` hides the
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
@@ -2385,15 +2571,82 @@ function ComposerContentImpl({
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const sendErrorNode = useMemo(
-    () =>
-      sendError ? (
-        <Text accessibilityRole="alert" style={styles.sendErrorText}>
-          {sendError}
-        </Text>
-      ) : null,
-    [sendError],
-  );
+  const retryDisabled = isSubmitDisabled || readOnly;
+  const sendDraftAgain = useCallback(() => {
+    if (retryDisabled) return;
+    if (blurOnSubmit) messageInputRef.current?.blur();
+    // Retry the refused agent message without classifying the draft as a command again.
+    const text = messageInputRef.current?.getText() ?? textSource.getSnapshot();
+    void sendMessageWithContent({ text, rawText: text }, buildOutgoingAttachments(attachments));
+  }, [
+    attachments,
+    blurOnSubmit,
+    buildOutgoingAttachments,
+    retryDisabled,
+    sendMessageWithContent,
+    textSource,
+  ]);
+  const clearCopiedRefusal = useCallback((copied: NativeSessionRefusal) => {
+    setSendFailure((failure) => (failure?.refusal === copied ? null : failure));
+  }, []);
+  const busyRefusal =
+    sendFailure?.refusal?.kind === "native_session_busy" ? sendFailure.refusal : null;
+  const sendErrorNode = useMemo(() => {
+    let notice;
+    if (busyRefusal && agentId) {
+      notice = (
+        <NativeSessionBusyNotice
+          serverId={serverId}
+          agentId={agentId}
+          refusal={busyRefusal}
+          onSend={sendDraftAgain}
+          onCopied={clearCopiedRefusal}
+          sending={isProcessing}
+          retryDisabled={retryDisabled}
+        />
+      );
+    } else if (sendError) {
+      notice = (
+        <ComposerSendError serverId={serverId} message={sendError} style={styles.sendErrorText} />
+      );
+    } else {
+      notice = <ComposerQueuedNotice queuedAt={queuedAt} />;
+    }
+    return (
+      <>
+        {notice}
+        {commandOutcomeUnknown ? (
+          <ComposerSendError
+            serverId={serverId}
+            message="The command may have run. Check this thread before sending it again."
+            style={styles.sendErrorText}
+          />
+        ) : null}
+        <ComposerOwnerCommandNotice
+          serverId={serverId}
+          agentId={hasAgent ? agentId : undefined}
+          textSource={textSource}
+          hasAttachments={selectedAttachments.length > 0}
+          intent={ownerCommandIntent}
+        />
+      </>
+    );
+  }, [
+    agentId,
+    busyRefusal,
+    clearCopiedRefusal,
+    commandOutcomeUnknown,
+    hasAgent,
+    isProcessing,
+    ownerCommandIntent,
+    queuedAt,
+    retryDisabled,
+    selectedAttachments.length,
+    sendDraftAgain,
+    sendError,
+    serverId,
+    textSource,
+  ]);
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");
@@ -2469,15 +2722,21 @@ function ComposerContentImpl({
                 ref={forgeAutoAttachRef}
                 onResolvingChange={setIsForgeResolving}
               />
+              {ownerCommandSheet}
 
               {/* MessageInput handles everything: text, dictation, attachments, all buttons */}
               <RenderProfile id="MessageInput">
                 <StableMessageInput
+                  // One input per thread or draft: a switch remounts it, so dictation state
+                  // (unsent audio, Save audio, notices) never crosses threads. The draft text
+                  // lives in the parent and survives.
+                  key={agentId}
                   ref={messageInputRef}
                   editingSession={editingSession}
                   submissionError={sendErrorNode}
                   value={textSource.getSnapshot()}
                   onChangeText={editUserInput}
+                  onUserEdit={ownerCommandIntent.noteTyped}
                   onSubmit={handleSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}
@@ -2556,6 +2815,7 @@ const animatedStaticStyles = RNStyleSheet.create({
     flexDirection: "column",
     // Propagate the viewport's height constraint down to the scrolling input.
     flexShrink: 1,
+    minHeight: 0,
     position: "relative",
   },
   fullscreenContainer: {
@@ -2621,6 +2881,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   inputAreaContent: {
     flexShrink: 1,
+    minHeight: 0,
     width: "100%",
     maxWidth: theme.contentMaxWidth,
     gap: theme.spacing[3],
@@ -2641,12 +2902,18 @@ const styles = StyleSheet.create((theme: Theme) => ({
     backgroundColor: theme.colors.palette.red[600],
     alignItems: "center",
     justifyContent: "center",
-    marginLeft: theme.spacing[1],
+  },
+  touchActionButton: {
+    width: 44,
+    height: 44,
+    minWidth: 44,
+    minHeight: 44,
+    marginLeft: 0,
   },
   rightControls: {
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[1],
+    gap: theme.spacing[1.5],
   },
   contextWindowMeterSlot: {
     width: 28,

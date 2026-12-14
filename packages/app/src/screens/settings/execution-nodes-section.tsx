@@ -1,0 +1,793 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import type {
+  NodeAuditEntry,
+  NodeExecutionProfile,
+  NodePairingOffer,
+  NodeSummary,
+} from "@getpaseo/protocol/nodes";
+import { SettingsCard, SettingsGroup } from "@/components/settings";
+import { Button } from "@/components/ui/button";
+import { EditingTextInput } from "@/components/ui/text-input";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { settingsStyles } from "@/styles/settings";
+import { pruneAttachedNodes, removeAttachedNode } from "@/task-environments/attached-nodes-store";
+
+interface AuditPanelState {
+  verified: boolean;
+  headSeq: number;
+  entries: NodeAuditEntry[];
+  error: string | null;
+}
+
+const PROFILES: readonly NodeExecutionProfile[] = [
+  "full-user",
+  "scoped-user",
+  "multi-tenant-system",
+];
+
+const PROFILE_LABELS: Record<NodeExecutionProfile, string> = {
+  "full-user": "Full access",
+  "scoped-user": "Workspace only",
+  "multi-tenant-system": "Shared machine",
+};
+
+const ENDPOINT_EXAMPLE_HINT = "e.g. studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
+
+function isWildcardBindAddress(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  const withoutScheme = trimmed.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "");
+  const hostPort = withoutScheme.split("/")[0]?.trim() ?? "";
+  if (!hostPort || hostPort.startsWith(":")) return true;
+  if (hostPort.startsWith("[")) {
+    const closeIdx = hostPort.indexOf("]");
+    const host = closeIdx >= 0 ? hostPort.slice(1, closeIdx) : hostPort;
+    return host === "::" || host === "0:0:0:0:0:0:0:0" || host === "0.0.0.0" || host === "*";
+  }
+  const host = hostPort.split(":")[0] ?? "";
+  return host === "0.0.0.0" || host === "*" || host === "";
+}
+
+function formatTelemetry(node: NodeSummary): string {
+  const parts: string[] = [
+    node.status.toUpperCase(),
+    PROFILE_LABELS[node.profile] ?? node.profile,
+    `${node.os}/${node.arch}`,
+    `v${node.version}`,
+  ];
+  if (node.telemetry) {
+    const freeGiB = Math.round(node.telemetry.availableMemoryMiB / 1024);
+    const totalGiB = Math.round(node.telemetry.totalMemoryMiB / 1024);
+    parts.push(`${node.telemetry.cpuCores}c load ${node.telemetry.load1.toFixed(1)}`);
+    parts.push(`${freeGiB}/${totalGiB} GiB RAM`);
+    if (node.telemetry.activeJobs > 0 || node.telemetry.queuedJobs > 0) {
+      parts.push(`${node.telemetry.activeJobs} active / ${node.telemetry.queuedJobs} queued`);
+    }
+  }
+  if (node.draining) parts.push("DRAINING");
+  return parts.join(" · ");
+}
+
+function parseLinkPayload(raw: string): {
+  nodeId?: string;
+  nodeCertPem?: string;
+  profile?: NodeExecutionProfile;
+  endpoint?: string;
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return null;
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (typeof parsed.nodeCertPem !== "string") return null;
+    const prof = parsed.profile;
+    const validProfile =
+      prof === "full-user" || prof === "scoped-user" || prof === "multi-tenant-system"
+        ? prof
+        : undefined;
+    const rawListenAddr = typeof parsed.listenAddr === "string" ? parsed.listenAddr.trim() : "";
+    const usableEndpoint =
+      rawListenAddr && !isWildcardBindAddress(rawListenAddr) ? rawListenAddr : undefined;
+    return {
+      nodeId: typeof parsed.nodeId === "string" ? parsed.nodeId : undefined,
+      nodeCertPem: parsed.nodeCertPem,
+      profile: validProfile,
+      endpoint: usableEndpoint,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function resolveRegistrationInput(input: {
+  label: string;
+  endpoint: string;
+  certOrJson: string;
+  profile: NodeExecutionProfile;
+}): {
+  nodeId?: string;
+  label: string;
+  endpoint: string;
+  nodeCertPem: string;
+  profile: NodeExecutionProfile;
+} {
+  const parsed = parseLinkPayload(input.certOrJson);
+  const nodeCertPem = parsed?.nodeCertPem ?? input.certOrJson.trim();
+  const targetEndpoint = input.endpoint.trim() || parsed?.endpoint || "";
+  const trimmedLabel = input.label.trim();
+  if (!trimmedLabel || !targetEndpoint || !nodeCertPem) {
+    throw new Error(
+      `Provide a label, reachable Tailscale host:port endpoint (${ENDPOINT_EXAMPLE_HINT}), and node certificate or link JSON.`,
+    );
+  }
+  if (isWildcardBindAddress(targetEndpoint)) {
+    throw new Error(
+      `Endpoint cannot be a wildcard bind address; enter the node's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}).`,
+    );
+  }
+  return {
+    nodeId: parsed?.nodeId,
+    label: trimmedLabel,
+    endpoint: targetEndpoint,
+    nodeCertPem,
+    profile: parsed?.profile ?? input.profile,
+  };
+}
+
+function ProfileChoiceButton({
+  value,
+  selected,
+  onSelect,
+}: {
+  value: NodeExecutionProfile;
+  selected: boolean;
+  onSelect: (profile: NodeExecutionProfile) => void;
+}) {
+  const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
+  return (
+    <Button size="sm" variant={selected ? "default" : "outline"} onPress={handlePress}>
+      {PROFILE_LABELS[value]}
+    </Button>
+  );
+}
+
+function RegisterNodePanel({
+  pairingOffer,
+  formResetKey,
+  label,
+  endpoint,
+  certOrJson,
+  profile,
+  submitting,
+  onChangeLabel,
+  onChangeEndpoint,
+  onChangeCertOrJson,
+  onSelectProfile,
+  onRegister,
+  onCancel,
+}: {
+  pairingOffer: NodePairingOffer;
+  formResetKey: number;
+  label: string;
+  endpoint: string;
+  certOrJson: string;
+  profile: NodeExecutionProfile;
+  submitting: boolean;
+  onChangeLabel: (value: string) => void;
+  onChangeEndpoint: (value: string) => void;
+  onChangeCertOrJson: (value: string) => void;
+  onSelectProfile: (profile: NodeExecutionProfile) => void;
+  onRegister: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <View style={styles.pairBox} testID="settings-nodes-pair-box">
+      <Text style={styles.pairTitle}>1. Run on the target machine</Text>
+      <Text selectable style={styles.monoBox}>
+        {pairingOffer.command}
+      </Text>
+      <Text style={styles.pairHint}>
+        Expires {new Date(pairingOffer.expiresAt).toLocaleTimeString()} · Host FP{" "}
+        {pairingOffer.hostFingerprint.slice(0, 12)}
+      </Text>
+
+      <Text style={styles.pairTitle}>2. Pin &amp; register this worker</Text>
+      <EditingTextInput
+        key={`label-${formResetKey}`}
+        style={styles.input}
+        placeholder="Worker name (e.g. Studio or Build Box)"
+        initialValue={label}
+        onChangeText={onChangeLabel}
+        testID="settings-nodes-label-input"
+      />
+      <EditingTextInput
+        key={`endpoint-${formResetKey}`}
+        style={styles.input}
+        placeholder={`Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT})`}
+        initialValue={endpoint}
+        onChangeText={onChangeEndpoint}
+        autoCapitalize="none"
+        testID="settings-nodes-endpoint-input"
+      />
+      <Text style={styles.pairHint}>
+        Enter this worker&apos;s reachable Tailscale address ({ENDPOINT_EXAMPLE_HINT}). Wildcard
+        bind addresses like 0.0.0.0:9443 in link JSON are ignored.
+      </Text>
+      <EditingTextInput
+        key={`cert-${formResetKey}`}
+        style={styles.multilineInput}
+        placeholder="Paste output JSON from `vorteo-worker link` (or `vorteo-node link`) or node.crt PEM"
+        initialValue={certOrJson}
+        onChangeText={onChangeCertOrJson}
+        multiline
+        autoCapitalize="none"
+        testID="settings-nodes-cert-input"
+      />
+      <View style={styles.profileRow}>
+        {PROFILES.map((p) => (
+          <ProfileChoiceButton
+            key={p}
+            value={p}
+            selected={profile === p}
+            onSelect={onSelectProfile}
+          />
+        ))}
+      </View>
+      <View style={styles.headerActions}>
+        <Button
+          variant="default"
+          size="sm"
+          onPress={onRegister}
+          disabled={submitting}
+          testID="settings-nodes-save-btn"
+        >
+          {submitting ? "Connecting..." : "Connect worker"}
+        </Button>
+        <Button variant="ghost" size="sm" onPress={onCancel}>
+          Cancel
+        </Button>
+      </View>
+    </View>
+  );
+}
+
+function NodeListItem({
+  node,
+  hostId,
+  auditOpen,
+  auditState,
+  confirmingRemove,
+  onToggleAudit,
+  onToggleDrain,
+  onRequestRemove,
+  onConfirmRemove,
+  onCancelRemove,
+}: {
+  node: NodeSummary;
+  hostId: string;
+  auditOpen: boolean;
+  auditState: AuditPanelState | null;
+  confirmingRemove: boolean;
+  onToggleAudit: (nodeId: string) => void;
+  onToggleDrain: (node: NodeSummary) => void;
+  onRequestRemove: (nodeId: string) => void;
+  onConfirmRemove: (nodeId: string) => void;
+  onCancelRemove: () => void;
+}) {
+  const handleAudit = useCallback(() => onToggleAudit(node.nodeId), [onToggleAudit, node.nodeId]);
+  const handleDrain = useCallback(() => onToggleDrain(node), [onToggleDrain, node]);
+  const handleRequestRemove = useCallback(
+    () => onRequestRemove(node.nodeId),
+    [onRequestRemove, node.nodeId],
+  );
+  const handleConfirmRemove = useCallback(
+    () => onConfirmRemove(node.nodeId),
+    [onConfirmRemove, node.nodeId],
+  );
+
+  return (
+    <View style={styles.nodeRow} testID={`settings-node-row-${node.nodeId}`}>
+      <View style={styles.nodeMeta}>
+        <Text style={styles.nodeTitle}>{node.label}</Text>
+        <Text style={settingsStyles.rowHint}>{formatTelemetry(node)}</Text>
+        <Text style={styles.subHint}>
+          {node.endpoint} · Audit seq #{node.auditHeadSeq} · FP {node.fingerprint.slice(0, 12)}
+        </Text>
+        {node.tailscaleWarning ? (
+          <Text style={styles.warnText}>{node.tailscaleWarning}</Text>
+        ) : null}
+        {node.error ? <Text style={styles.errorText}>{node.error}</Text> : null}
+      </View>
+      <View style={styles.rowActions}>
+        <Button size="sm" variant="ghost" onPress={handleAudit}>
+          {auditOpen ? "Hide audit" : "Audit"}
+        </Button>
+        <Button size="sm" variant="ghost" onPress={handleDrain}>
+          {node.draining ? "Resume" : "Drain"}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          onPress={handleRequestRemove}
+          disabled={confirmingRemove}
+          testID={`settings-node-remove-btn-${node.nodeId}`}
+        >
+          Remove
+        </Button>
+      </View>
+      {confirmingRemove ? (
+        <View style={styles.confirmBox} testID={`settings-node-confirm-remove-box-${node.nodeId}`}>
+          <Text style={styles.confirmText}>
+            {`Remove from Host? To also revoke this Host's certificate on the remote machine, run \`vorteo-node unlink ${hostId || "<hostId>"}\` there.`}
+          </Text>
+          <View style={styles.rowActions}>
+            <Button
+              size="sm"
+              variant="destructive"
+              onPress={handleConfirmRemove}
+              testID={`settings-node-confirm-remove-${node.nodeId}`}
+            >
+              Remove
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              onPress={onCancelRemove}
+              testID={`settings-node-cancel-remove-${node.nodeId}`}
+            >
+              Cancel
+            </Button>
+          </View>
+        </View>
+      ) : null}
+      {auditOpen && auditState ? (
+        <View style={styles.auditBox} testID={`settings-node-audit-${node.nodeId}`}>
+          <Text style={styles.auditHeader}>
+            {auditState.verified
+              ? `Verified hash chain (${auditState.headSeq} signed records)`
+              : `Audit chain warning: ${auditState.error ?? "unverified"}`}
+          </Text>
+          {auditState.entries.slice(0, 10).map((entry) => (
+            <Text key={entry.seq} style={styles.auditLine}>
+              #{entry.seq} [{entry.decision}] {entry.action} —{" "}
+              {entry.commandSummary ?? entry.path ?? "-"}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+export function ExecutionNodesSection({
+  serverId,
+  embedded = false,
+}: {
+  serverId: string | null;
+  embedded?: boolean;
+}) {
+  const client = useHostRuntimeClient(serverId ?? "");
+  const [nodes, setNodes] = useState<NodeSummary[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [supported, setSupported] = useState(true);
+
+  const [pairingOffer, setPairingOffer] = useState<NodePairingOffer | null>(null);
+  const [showRegister, setShowRegister] = useState(false);
+  const [label, setLabel] = useState("");
+  const [endpoint, setEndpoint] = useState("");
+  const [certOrJson, setCertOrJson] = useState("");
+  const [profile, setProfile] = useState<NodeExecutionProfile>("full-user");
+  const [submitting, setSubmitting] = useState(false);
+  const [formResetKey, setFormResetKey] = useState(0);
+
+  const [auditNodeId, setAuditNodeId] = useState<string | null>(null);
+  const [auditState, setAuditState] = useState<AuditPanelState | null>(null);
+  const [confirmRemoveNodeId, setConfirmRemoveNodeId] = useState<string | null>(null);
+
+  const serverEpochRef = useRef(0);
+  const loadRequestIdRef = useRef(0);
+  const auditRequestIdRef = useRef(0);
+
+  const resetRegisterForm = useCallback(() => {
+    setLabel("");
+    setEndpoint("");
+    setCertOrJson("");
+    setProfile("full-user");
+    setFormResetKey((prev) => prev + 1);
+  }, []);
+
+  useEffect(() => {
+    serverEpochRef.current += 1;
+    loadRequestIdRef.current += 1;
+    auditRequestIdRef.current += 1;
+
+    setNodes([]);
+    setLoading(false);
+    setError(null);
+    setSupported(true);
+    setPairingOffer(null);
+    setShowRegister(false);
+    setSubmitting(false);
+    setAuditNodeId(null);
+    setAuditState(null);
+    setConfirmRemoveNodeId(null);
+    resetRegisterForm();
+
+    return () => {
+      serverEpochRef.current += 1;
+      loadRequestIdRef.current += 1;
+      auditRequestIdRef.current += 1;
+    };
+  }, [serverId, resetRegisterForm]);
+
+  const loadNodes = useCallback(
+    async (refresh = false) => {
+      if (!client || !serverId) return;
+      const epoch = serverEpochRef.current;
+      const requestId = ++loadRequestIdRef.current;
+      setLoading(true);
+      setError(null);
+      try {
+        const list = refresh ? await client.refreshNodes() : await client.listNodes();
+        if (serverEpochRef.current !== epoch || loadRequestIdRef.current !== requestId) return;
+        setSupported(true);
+        setNodes(list);
+        pruneAttachedNodes(
+          serverId,
+          list.map((n) => n.nodeId),
+        );
+      } catch (err) {
+        if (serverEpochRef.current !== epoch || loadRequestIdRef.current !== requestId) return;
+        const code = (err as { code?: string })?.code;
+        if (code === "unsupported_capability") {
+          setSupported(false);
+        } else {
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (serverEpochRef.current === epoch && loadRequestIdRef.current === requestId) {
+          setLoading(false);
+        }
+      }
+    },
+    [client, serverId],
+  );
+
+  useEffect(() => {
+    void loadNodes(false);
+  }, [loadNodes]);
+
+  const handleRefresh = useCallback(() => {
+    void loadNodes(true);
+  }, [loadNodes]);
+
+  const handleCreateOffer = useCallback(() => {
+    if (!client) return;
+    const epoch = serverEpochRef.current;
+    setError(null);
+    void (async () => {
+      try {
+        const offer = await client.createNodePairingOffer({ direction: "inbound" });
+        if (serverEpochRef.current !== epoch) return;
+        setPairingOffer(offer);
+        setShowRegister(true);
+      } catch (err) {
+        if (serverEpochRef.current !== epoch) return;
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  }, [client]);
+
+  const handleCancelRegister = useCallback(() => {
+    resetRegisterForm();
+    setShowRegister(false);
+    setPairingOffer(null);
+    setError(null);
+  }, [resetRegisterForm]);
+
+  const handleRegister = useCallback(() => {
+    if (!client) return;
+    const epoch = serverEpochRef.current;
+    setSubmitting(true);
+    setError(null);
+    void (async () => {
+      try {
+        const registration = resolveRegistrationInput({ label, endpoint, certOrJson, profile });
+        await client.registerNode({ ...registration, direction: "inbound" });
+        if (serverEpochRef.current !== epoch) return;
+        resetRegisterForm();
+        setShowRegister(false);
+        setPairingOffer(null);
+        await loadNodes(true);
+      } catch (err) {
+        if (serverEpochRef.current !== epoch) return;
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        if (serverEpochRef.current === epoch) setSubmitting(false);
+      }
+    })();
+  }, [client, certOrJson, endpoint, label, profile, loadNodes, resetRegisterForm]);
+
+  const handleToggleDrain = useCallback(
+    (node: NodeSummary) => {
+      if (!client) return;
+      const epoch = serverEpochRef.current;
+      setError(null);
+      void (async () => {
+        try {
+          await client.setNodeDrain(node.nodeId, !node.draining);
+          if (serverEpochRef.current !== epoch) return;
+          await loadNodes(false);
+        } catch (err) {
+          if (serverEpochRef.current !== epoch) return;
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })();
+    },
+    [client, loadNodes],
+  );
+
+  const handleRequestRemove = useCallback((nodeId: string) => {
+    setConfirmRemoveNodeId(nodeId);
+  }, []);
+
+  const handleCancelRemove = useCallback(() => {
+    setConfirmRemoveNodeId(null);
+  }, []);
+
+  const handleConfirmRemove = useCallback(
+    (nodeId: string) => {
+      if (!client || !serverId) return;
+      const epoch = serverEpochRef.current;
+      setError(null);
+      void (async () => {
+        try {
+          await client.removeNode(nodeId);
+          if (serverEpochRef.current !== epoch) return;
+          removeAttachedNode(serverId, nodeId);
+          setConfirmRemoveNodeId(null);
+          if (auditNodeId === nodeId) {
+            auditRequestIdRef.current += 1;
+            setAuditNodeId(null);
+            setAuditState(null);
+          }
+          await loadNodes(false);
+        } catch (err) {
+          if (serverEpochRef.current !== epoch) return;
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })();
+    },
+    [client, serverId, auditNodeId, loadNodes],
+  );
+
+  const handleViewAudit = useCallback(
+    (nodeId: string) => {
+      if (!client) return;
+      if (auditNodeId === nodeId) {
+        auditRequestIdRef.current += 1;
+        setAuditNodeId(null);
+        setAuditState(null);
+        return;
+      }
+      const epoch = serverEpochRef.current;
+      const requestId = ++auditRequestIdRef.current;
+      setError(null);
+      void (async () => {
+        try {
+          const res = await client.listNodeAudit(nodeId, 30);
+          if (serverEpochRef.current !== epoch || auditRequestIdRef.current !== requestId) return;
+          setAuditNodeId(nodeId);
+          setAuditState({
+            verified: res.verified,
+            headSeq: res.headSeq,
+            entries: res.entries,
+            error: res.error,
+          });
+        } catch (err) {
+          if (serverEpochRef.current !== epoch || auditRequestIdRef.current !== requestId) return;
+          setError(err instanceof Error ? err.message : String(err));
+        }
+      })();
+    },
+    [client, auditNodeId],
+  );
+
+  if (!serverId || !supported) return null;
+
+  const card = (
+    <SettingsCard testID="settings-execution-nodes-card">
+      <View style={styles.headerActions}>
+        <Button
+          variant="default"
+          size="sm"
+          onPress={handleCreateOffer}
+          testID="settings-nodes-link-btn"
+        >
+          Add worker
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          onPress={handleRefresh}
+          disabled={loading}
+          testID="settings-nodes-refresh-btn"
+        >
+          {loading ? "Refreshing..." : "Refresh"}
+        </Button>
+      </View>
+
+      {error ? (
+        <Text style={styles.errorText} accessibilityRole="alert">
+          {error}
+        </Text>
+      ) : null}
+
+      {pairingOffer && showRegister ? (
+        <RegisterNodePanel
+          pairingOffer={pairingOffer}
+          formResetKey={formResetKey}
+          label={label}
+          endpoint={endpoint}
+          certOrJson={certOrJson}
+          profile={profile}
+          submitting={submitting}
+          onChangeLabel={setLabel}
+          onChangeEndpoint={setEndpoint}
+          onChangeCertOrJson={setCertOrJson}
+          onSelectProfile={setProfile}
+          onRegister={handleRegister}
+          onCancel={handleCancelRegister}
+        />
+      ) : null}
+
+      {nodes.length === 0 ? (
+        <View style={styles.emptyRow}>
+          <Text style={settingsStyles.rowHint}>
+            No remote workers connected yet. Click “Add worker” to attach another Mac, Linux
+            workstation, or shared compute server.
+          </Text>
+        </View>
+      ) : (
+        nodes.map((node) => (
+          <NodeListItem
+            key={node.nodeId}
+            node={node}
+            hostId={serverId}
+            auditOpen={auditNodeId === node.nodeId}
+            auditState={auditState}
+            confirmingRemove={confirmRemoveNodeId === node.nodeId}
+            onToggleAudit={handleViewAudit}
+            onToggleDrain={handleToggleDrain}
+            onRequestRemove={handleRequestRemove}
+            onConfirmRemove={handleConfirmRemove}
+            onCancelRemove={handleCancelRemove}
+          />
+        ))
+      )}
+    </SettingsCard>
+  );
+
+  if (embedded) return card;
+  return <SettingsGroup title="Workers">{card}</SettingsGroup>;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  headerActions: {
+    flexDirection: "row",
+    gap: theme.spacing[2],
+    padding: theme.spacing[3],
+    flexWrap: "wrap",
+  },
+  emptyRow: {
+    padding: theme.spacing[3],
+  },
+  nodeRow: {
+    padding: theme.spacing[3],
+    gap: theme.spacing[2],
+  },
+  nodeMeta: {
+    gap: 2,
+  },
+  nodeTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  subHint: {
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foregroundMuted,
+  },
+  rowActions: {
+    flexDirection: "row",
+    gap: theme.spacing[2],
+    flexWrap: "wrap",
+  },
+  confirmBox: {
+    padding: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    gap: theme.spacing[2],
+  },
+  confirmText: {
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foreground,
+  },
+  pairBox: {
+    padding: theme.spacing[3],
+    gap: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+  },
+  pairTitle: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  pairHint: {
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foregroundMuted,
+  },
+  monoBox: {
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.code,
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface0,
+    padding: theme.spacing[2],
+    borderRadius: theme.borderRadius.sm,
+  },
+  input: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.sm,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface0,
+  },
+  multilineInput: {
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    borderRadius: theme.borderRadius.sm,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+    backgroundColor: theme.colors.surface0,
+    minHeight: 72,
+    textAlignVertical: "top",
+  },
+  profileRow: {
+    flexDirection: "row",
+    gap: theme.spacing[2],
+    flexWrap: "wrap",
+  },
+  auditBox: {
+    padding: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.sm,
+    gap: 4,
+  },
+  auditHeader: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.foreground,
+  },
+  auditLine: {
+    fontFamily: theme.fontFamily.mono,
+    fontSize: 11,
+    color: theme.colors.foregroundMuted,
+  },
+  errorText: {
+    paddingHorizontal: theme.spacing[3],
+    paddingBottom: theme.spacing[2],
+    fontSize: theme.fontSize.code,
+    color: theme.colors.destructive,
+  },
+  warnText: {
+    fontSize: theme.fontSize.code,
+    color: theme.colors.statusWarning,
+  },
+}));

@@ -5,10 +5,18 @@ import {
   connectionsNeedingSignIn,
   groupInstallationProviders,
   providerFamilyGroup,
+  providerInstallCommand,
   providersNeedingAttention,
   type SignInSource,
   type ProviderDetectionSource,
 } from "./shared-providers-model";
+
+test("returns the Antigravity installer for copying and leaves unknown CLIs without a command", () => {
+  expect(providerInstallCommand("antigravity")).toBe(
+    "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+  );
+  expect(providerInstallCommand("custom")).toBeUndefined();
+});
 
 test("groups duplicate environment runtimes but preserves distinct accounts even with matching names", () => {
   const family = groupInstallationProviders([
@@ -322,4 +330,34 @@ test("reconnect walks expired connections on Host and leaves first connections t
   expect(awaitingFirstConnection(claude, sources)).toMatchObject({ action: "Connect" });
   // Without a snapshot yet, a Claude connection is not called signed out.
   expect(awaitingFirstConnection(claude, [{ ...sources[1]!, entries: undefined }])).toBeNull();
+});
+
+test("signed-in accounts with inaccessible Host credentials need attention but skip reconnect", () => {
+  const ids = ["first", "second"];
+  const definitions = ids.map((id) => ({
+    id,
+    accountId: id,
+    providerType: "claude",
+    bindings: { host: id },
+    policy: { enabled: true, label: id },
+  }));
+  const entries = ids.map((provider) => ({
+    provider,
+    enabled: true,
+    status: "error" as const,
+    hostCredentialUnavailable: true as const,
+    hostGrantExpiresAt: Date.now() + 60_000,
+  }));
+  const families = groupInstallationProviders(definitions);
+  const host: SignInSource = {
+    serverId: "host",
+    kind: "host",
+    providers: { first: { extends: "claude" }, second: { extends: "claude" } },
+    entries,
+    usage: [],
+  };
+  expect(connectionsNeedingSignIn(families, [host])).toEqual([]);
+  expect(
+    providersNeedingAttention({ entries, serverId: "host", definitions, sources: [] }),
+  ).toEqual(entries);
 });

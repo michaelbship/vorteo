@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { QuestionMutationSchema, type AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import {
@@ -6,9 +6,25 @@ import {
   answerQuestion,
   markAnswerDelivered,
   mutateQuestions,
+  QUESTION_GUIDANCE,
   QuestionError,
   snapshotQuestions,
 } from "./model.js";
+
+import { AGENT_LAUNCH_GUIDANCE } from "../system-prompt.js";
+import { createQuestionTools } from "./tools.js";
+
+test("every owner question uses the card when question tools are available", () => {
+  expect(QUESTION_GUIDANCE).toMatch(/use update_questions for every question/i);
+  const fallback = /ask in conversation only when question tools are unavailable/gi;
+  expect(QUESTION_GUIDANCE).toMatch(fallback);
+  expect(AGENT_LAUNCH_GUIDANCE).toContain(QUESTION_GUIDANCE);
+  expect(AGENT_LAUNCH_GUIDANCE.match(fallback)).toHaveLength(1);
+  const tools = createQuestionTools({ readQuestions: vi.fn(), mutateQuestions: vi.fn() });
+  expect(tools.find((tool) => tool.name === "update_questions")?.description).toMatch(
+    /every question.*including non-blocking questions/i,
+  );
+});
 
 const id = "11111111-1111-4111-8111-111111111111";
 const context = { askedBy: "agent", now: "2026-10-18T10:00:00.000Z", taskIds: new Set(["api"]) };
@@ -57,6 +73,13 @@ test("ask records an open question and retries are idempotent", () => {
   );
 });
 
+// #660: the owner's client opens the conversation where a question was asked.
+test("a new question records the thread's timeline position when one is known", () => {
+  const [question] = mutateQuestions([], ask, { ...context, askedSeq: 42, askedEpoch: "e1" });
+  expect(question).toMatchObject({ askedSeq: 42, askedEpoch: "e1" });
+  expect(asked()[0]).not.toHaveProperty("askedSeq");
+});
+
 test("blocked tasks must exist in the thread checklist", () => {
   expect(() => mutateQuestions([], { ...ask, blocks: ["missing"] }, context)).toThrow(
     "Checklist task missing does not exist",
@@ -79,6 +102,14 @@ test("agents update and withdraw open questions but cannot reopen answered ones"
   expect(() =>
     answerQuestion(withdrawn, { questionId: id, answer: "Yes", answeredBy: "owner", now: "x" }),
   ).toThrow("withdrew");
+  // A daemon-built question (a lead launch confirmation) can be withdrawn but never reworded.
+  const daemonAsked: AgentQuestion[] = [{ ...asked()[0]!, askedBy: "daemon:lead-launch" }];
+  expect(() =>
+    mutateQuestions(daemonAsked, { operation: "update", id, why: "Changed" }, context),
+  ).toThrow("cannot be revised");
+  expect(mutateQuestions(daemonAsked, { operation: "withdraw", id }, context)[0]?.status).toBe(
+    "withdrawn",
+  );
 });
 
 test("owner answers once; the same answer is idempotent and a different one conflicts", () => {

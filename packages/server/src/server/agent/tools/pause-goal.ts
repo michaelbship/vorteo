@@ -11,11 +11,9 @@ export function createPauseGoalTool(
     name: "pause_goal",
     title: "Pause your goal",
     description:
-      "Pause automatic continuation of your own goal when the user asks you to stop, pause, or hand off the goal. " +
-      "Call this before acknowledging that you have stopped, including when an automatic continuation arrives after a user stop request. " +
-      "Saying you have stopped does not pause the goal. Use this tool even if the native update_goal tool cannot pause goals. " +
-      "Only use it for a user request to stop goal work, not a request to stop one command or change approach. " +
-      "The current turn remains available to finish a requested handoff. This does not mark the objective complete or resume it.",
+      "Pause automatic continuation of your own goal when the user asks to stop, pause, or hand off goal work (not a single command or approach change). " +
+      "Call before acknowledging stop, including on auto-continuation after a stop request. " +
+      "Saying you stopped does not pause it; the current turn stays available for a handoff.",
     inputSchema: z.object({}).strict(),
     outputSchema: { state: AgentGoalStateSchema },
     handler: async () => {

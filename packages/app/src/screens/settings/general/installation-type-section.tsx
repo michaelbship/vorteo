@@ -1,3 +1,4 @@
+import { labPageDescription } from "@/execution-installation/lab-page-status";
 import type {
   InstallationType,
   InstallationTypeStatus,
@@ -21,9 +22,11 @@ const TYPES: readonly { value: InstallationType; label: string; description: str
     value: "lab",
     label: "Lab",
     description:
-      "Live development: your browser runs the Host's live checkout with hot reload, including uncommitted edits by Host agents, and daemon changes rebuild and swap in here first, then reach main once they are stable.",
+      "Serves the live checkout to signed-in browsers. Host interface edits appear through Fast Refresh.",
   },
 ];
+
+const BLOCKER_REFRESH_MS = 5_000;
 
 /** Stable or Lab, shared by the installation and shown beside its name. */
 export function InstallationTypeRow() {
@@ -51,6 +54,27 @@ export function InstallationTypeRow() {
       current = false;
     };
   }, [client]);
+  // The blocker changes by itself while a Lab starts, so the row follows it until it clears.
+  const waitingRevision = status?.type === "lab" && status.liveBlocker ? status.revision : null;
+  useEffect(() => {
+    if (!client || !waitingRevision || saving) return;
+    let current = true;
+    const refresh = async () => {
+      try {
+        const next = await client.installationType();
+        if (current && next) {
+          setStatus((previous) => (previous?.revision === waitingRevision ? next : previous));
+        }
+      } catch {
+        // The next refresh tries again; a failed load already shows under the row.
+      }
+    };
+    const timer = setInterval(() => void refresh(), BLOCKER_REFRESH_MS);
+    return () => {
+      current = false;
+      clearInterval(timer);
+    };
+  }, [client, waitingRevision, saving]);
   const choose = useCallback(
     async (type: InstallationType) => {
       if (!client || !status || type === status.type) return;
@@ -69,6 +93,11 @@ export function InstallationTypeRow() {
   if (!readExecutionInstallation()) return null;
   const selected = TYPES.find((type) => type.value === status?.type);
   let hint = selected?.description ?? "Stable installs tagged releases; Lab evolves itself.";
+  if (selected?.value === "lab") {
+    hint = status?.liveBlocker
+      ? `Lab is not live yet. ${status.liveBlocker}`
+      : (labPageDescription() ?? hint);
+  }
   if (!client) hint = "Unlock these settings to change the installation type.";
   else if (!supported) hint = "Available after the next System services update.";
   return (

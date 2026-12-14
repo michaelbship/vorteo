@@ -58,15 +58,17 @@ export function updateComposerCapacity(
 export function resolveInlineComposerCapacity(
   capacity: number | undefined,
   compact: boolean,
+  reserveConversationSpace = true,
 ): number | undefined {
   "worklet";
   if (capacity === undefined) return undefined;
-  return compact ? capacity * 0.6 : capacity;
+  return compact && reserveConversationSpace ? capacity * 0.6 : capacity;
 }
 
 export interface ComposerSlotLayout {
   compact: boolean;
   fullscreen: boolean;
+  reserveConversationSpace?: boolean;
 }
 
 /** The bound on the composer slot: inline capacity, or the whole viewport in fullscreen. */
@@ -77,5 +79,9 @@ export function resolveComposerSlotCapacity(
   "worklet";
   if (sizing === undefined) return undefined;
   if (layout.fullscreen) return sizing.viewportHeight;
-  return resolveInlineComposerCapacity(sizing.capacity, layout.compact);
+  return resolveInlineComposerCapacity(
+    sizing.capacity,
+    layout.compact,
+    layout.reserveConversationSpace ?? true,
+  );
 }

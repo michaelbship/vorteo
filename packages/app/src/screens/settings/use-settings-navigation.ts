@@ -79,6 +79,7 @@ function availableTarget<T extends { section: SettingsSectionId; pane: string | 
 
 interface SettingsNavigationInput {
   view: SettingsView;
+  preserveAddress?: boolean;
   installationRequested: boolean;
   restartRequestId?: string | null;
   settingId: string | null;
@@ -95,6 +96,7 @@ interface SettingsNavigationInput {
  */
 export function useSettingsNavigation({
   view,
+  preserveAddress = false,
   installationRequested,
   restartRequestId = null,
   settingId,
@@ -109,7 +111,8 @@ export function useSettingsNavigation({
   const results = useMemo(() => searchSettings(entries, query), [entries, query]);
   const matchedPanes = useMemo(() => matchPanes(sections, query), [sections, query]);
 
-  const routeSection = view.kind === "section" ? view.section : null;
+  const detailSection = view.kind === "project" || view.kind === "plugin" ? "projects" : null;
+  const routeSection = view.kind === "section" ? view.section : detailSection;
   const routeTarget = useMemo(() => {
     if (!routeSection) return null;
     // Existing restart links reveal their review in System; installation links keep owner controls.
@@ -126,7 +129,8 @@ export function useSettingsNavigation({
     [entries, settingId],
   );
   const routeAnchorId = focusAnchorId(view, routeTarget?.pane ?? null);
-  const routeFocus = routeTarget?.pane === "system.health";
+  const routeFocus =
+    routeEntry?.id === "maintenance.updates.status" || routeTarget?.pane === "system.health";
   const [request, setRequest] = useState<SettingsScrollRequest>(() =>
     scrollRequest(
       routeTarget?.section ?? "general",
@@ -163,7 +167,7 @@ export function useSettingsNavigation({
       setActiveSection(section);
       // Keep the address on the section being read, so a reload or a copied
       // link returns here, without adding a history entry per section.
-      if (isWeb && view.kind === "section" && typeof window !== "undefined") {
+      if (!preserveAddress && isWeb && view.kind === "section" && typeof window !== "undefined") {
         const path = window.location.pathname;
         // Only a section address belongs to this page. A compact section page that is opening
         // or being popped can report its top section while the address is still the settings
@@ -176,7 +180,7 @@ export function useSettingsNavigation({
         }
       }
     },
-    [view.kind],
+    [view.kind, preserveAddress],
   );
 
   const handleChangeQuery = useCallback((next: string) => {

@@ -1,5 +1,8 @@
+import { z } from "zod";
+import { requiredDevParticipationModule } from "./effective-installation-config.js";
 import { createHash, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { createDelegationEvidence, type DelegationGrant } from "./delegated-admission.js";
 import {
   closeSync,
@@ -25,6 +28,7 @@ import type { RestartJob, SourceUpdate } from "@getpaseo/protocol/execution-inst
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import type { InstallationConfig } from "./config.js";
 import { connectInstallationDaemon } from "./daemon.js";
+import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
   launchHandoff,
   readCurrentLink,
@@ -56,6 +60,7 @@ import {
   type ReleaseUpdatePorts,
 } from "./release-updates.js";
 import { RestartRequestError, type InstallationRestarts } from "./restarts.js";
+import { createReleaseBookkeeping } from "./release-bookkeeping.js";
 import { managedServices, runCommand, type CommandRunner } from "./service-control.js";
 import {
   createInstallationSnapshots,
@@ -73,6 +78,8 @@ import type { InstallationSourceUpdates } from "./source-updates.js";
 import { readInstallationType } from "./installation-type.js";
 
 const COORDINATOR_READY_TIMEOUT_MS = 120_000;
+const DEV_TOPOLOGY_TIMEOUT_MS = 30_000;
+const execFileAsync = promisify(execFile);
 const UPGRADE_REASON_PREFIX = "Release upgrade";
 const SOURCE_UPGRADE_REASON_PREFIX = "Source upgrade";
 /** Where source upgrades keep the fetched `main` in the source checkout. */
@@ -84,6 +91,59 @@ const SUPERVISOR_ENTRYPOINT = "packages/server/dist/scripts/supervisor-entrypoin
 const COMMIT = /^[a-f0-9]{40}$/;
 /** Where a release holds the coordinator entrypoint. */
 const COORDINATOR_DIRECTORY = "packages/server/dist/server/server/execution-installation";
+
+export function createDevTopologyDeadline(
+  assertCurrent: () => void,
+  timeoutMs = DEV_TOPOLOGY_TIMEOUT_MS,
+) {
+  const deadline = performance.now() + timeoutMs;
+  function beforePublish() {
+    if (performance.now() >= deadline)
+      throw new Error(`Dev mount topology observation exceeded ${timeoutMs / 1000} seconds.`);
+    assertCurrent();
+  }
+  async function observe(
+    binary: string,
+    args: string[],
+    options?: { timeout?: number; env?: NodeJS.ProcessEnv; maxBuffer?: number },
+  ) {
+    beforePublish();
+    const remaining = Math.max(1, Math.floor(deadline - performance.now()));
+    const timeout = Math.min(remaining, options?.timeout ?? remaining);
+    const { stdout } = await execFileAsync(binary, args, {
+      timeout,
+      killSignal: "SIGKILL",
+      maxBuffer: options?.maxBuffer ?? 32 * 1024 * 1024,
+      encoding: "buffer",
+      env: options?.env,
+    }).catch((error: unknown) => {
+      if (error instanceof Error && "killed" in error && error.killed === true)
+        throw new Error("A Dev mount topology command timed out.", { cause: error });
+      throw error;
+    });
+    beforePublish();
+    return stdout;
+  }
+  return { beforePublish, observe };
+}
+
+function devIdFromArchive(archive: Buffer): string {
+  // Docker archives a single regular file under its basename. Refuse links and extra records.
+  const name = archive.toString("ascii", 0, 100).split("\0", 1)[0];
+  const size = archive.toString("ascii", 124, 136).split("\0", 1)[0].trim();
+  const type = archive[156];
+  if (name !== "server-id" || !/^[0-7]+$/u.test(size) || (type !== 0 && type !== 48))
+    throw new Error("The Dev server identity is not a regular file.");
+  const length = Number.parseInt(size, 8);
+  if (
+    length < 1 ||
+    length > 256 ||
+    archive.length < 1536 ||
+    archive.subarray(512 + length).some(Boolean)
+  )
+    throw new Error("The Dev server identity archive is invalid.");
+  return archive.toString("utf8", 512, 512 + length).trim();
+}
 
 export interface ReleaseUpgradeRuntime {
   upgrades: InstallationUpgrades | null;
@@ -234,6 +294,14 @@ function directHostUpgrades(config: InstallationConfig): boolean {
 }
 
 const DIRECT_JOB_PREFIX = "installer-";
+const InstallerOutcome = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("succeeded"),
+    release: z.string().refine(path.isAbsolute),
+    detail: z.string().min(1),
+  }),
+  z.object({ status: z.literal("failed"), detail: z.string().min(1) }),
+]);
 
 /** The revision the installer engine built into a release, from its marker file. */
 function installerRevision(release: string): string | null {
@@ -314,6 +382,7 @@ export function createReleaseUpgradeRuntime(input: {
   configFile: string;
   restarts: InstallationRestarts;
   hostUpdates: InstallationSourceUpdates | null;
+  verifyRunningHost?: UpgradePorts["verifyRunningHost"];
   logger: Logger;
   run?: CommandRunner;
   entrypoint?: string;
@@ -490,6 +559,59 @@ export function createReleaseUpgradeRuntime(input: {
     }
   }
 
+  async function refreshDevMountTopology(assertCurrent: () => void) {
+    const { beforePublish, observe } = createDevTopologyDeadline(() => {
+      assertCurrent();
+      if (upgrades?.dispatching() || sourceUpgrades?.dispatching())
+        throw new Error("Another installation upgrade has started.");
+    });
+    beforePublish();
+    const name = devContainerName(config.deployment?.containerDirectory);
+    const docker = findDocker();
+    const host = config.public.environments.find((entry) => entry.kind === "host");
+    const dev = config.public.environments.find((entry) => entry.kind === "container");
+    const configuredHome = config.deployment?.containerHome;
+    const configuredState = config.containerSourceUpdates?.home;
+    if (!name || !docker || !host || !dev || !configuredHome || !("release" in startedRelease))
+      throw new Error("The installation has no complete managed Dev topology configuration.");
+    const home = realpathSync(configuredHome);
+    await publishInstalledMountTopology(
+      path.dirname(path.join(startedRelease.release, INSTALLER_ENGINE)),
+      {
+        root: realpathSync(path.dirname(configFile)),
+        docker,
+        binding: {
+          installationId: config.public.installationId,
+          hostServerId: host.serverId,
+          devServerId: dev.serverId,
+          containerName: name,
+        },
+        command: async (binary, args, options) =>
+          (await observe(binary, args, options)).toString().trim(),
+        beforePublish,
+        async readDevId(container, socket, mounts) {
+          const homes = mounts.filter(({ type, source }) => type === "bind" && source === home);
+          if (homes.length !== 1) throw new Error("Dev's configured home bind cannot be verified.");
+          const guestHome = homes[0].destination;
+          const guestState = configuredState ?? path.posix.join(guestHome, ".paseo");
+          const relativeState = path.posix.relative(guestHome, guestState);
+          if (path.posix.isAbsolute(relativeState) || relativeState.split("/").includes(".."))
+            throw new Error("Dev's configured state is outside its verified home bind.");
+          const file = path.posix.join(guestState, "server-id");
+          // A read-only archive avoids starting a guest process that could survive an aborted CLI.
+          const archive = await observe(
+            docker,
+            ["--host", `unix://${socket}`, "cp", `${container}:${file}`, "-"],
+            {
+              maxBuffer: 16 * 1024,
+            },
+          );
+          return devIdFromArchive(archive);
+        },
+      },
+    );
+  }
+
   async function devReleaseCommand(
     tool: string,
     command: string,
@@ -595,7 +717,8 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   async function git(args: string[], timeoutMs = 300_000) {
-    return (await run("git", args, { timeoutMs })).trim();
+    // Release checks read whole manifests; package-lock.json alone exceeds 1 MiB.
+    return (await run("git", args, { timeoutMs, maxBuffer: 64 * 1024 * 1024 })).trim();
   }
 
   /** Stage base..release as a bundle with the integration ref, exactly as Host agents upload. */
@@ -613,6 +736,7 @@ export function createReleaseUpgradeRuntime(input: {
     // Fetch by ref, not by object ID: a local upload-pack may refuse unadvertised objects.
     // Tracked updates can leave an installed merge absent from the release history.
     const temporary = `refs/vorteo-upgrade/${upgrade.id}`;
+    await provideInstalledCommit(source, base, settings.sourceRepository, git);
     await git(["-C", source, "update-ref", temporary, upgrade.sourceCommit]);
     await git(["-C", source, "update-ref", `${temporary}-base`, base]);
     try {
@@ -663,6 +787,11 @@ export function createReleaseUpgradeRuntime(input: {
 
   /** Starts the detached helper that swaps the coordinator release; it restarts this process. */
   function launchCoordinatorSwap(directory: string, id: string, next: string, previous: string) {
+    const participationModule = requiredDevParticipationModule(config, next);
+    if (participationModule && !existsSync(participationModule))
+      throw new Error(
+        "The selected release does not support the current Dev participation setting.",
+      );
     const link = config.deployment?.coordinator?.releaseLink;
     if (!link || typeof services === "string")
       throw new Error("Coordinator replacement is unavailable");
@@ -712,6 +841,11 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   /** The fetch step of a source upgrade: the commit must still be on main. */
+  async function verifyPreservation(source: string, installed: string, commit: string) {
+    await provideInstalledCommit(source, installed, config.sourceUpdates?.sourceRepository, git);
+    await releaseContainedTree(source, installed, commit, git);
+  }
+
   async function fetchSource(source: string, upgrade: UpgradeJob): Promise<void> {
     if (!isSourceUpgrade(upgrade)) throw new Error("Not a source upgrade");
     if (upgrade.rollbackOf) {
@@ -725,13 +859,8 @@ export function createReleaseUpgradeRuntime(input: {
       throw new Error(
         `Commit ${upgrade.sourceCommit} is no longer on main. Nothing was restarted. Request the source upgrade again.`,
       );
-    if (
-      upgrade.previousCommit &&
-      !(await contains(source, upgrade.sourceCommit, upgrade.previousCommit))
-    )
-      throw new Error(
-        `Commit ${upgrade.sourceCommit} does not contain the Host commit it was reviewed against.`,
-      );
+    if (upgrade.previousCommit)
+      await verifyPreservation(source, upgrade.previousCommit, upgrade.sourceCommit);
   }
 
   /** Why the Host release built for `commit` cannot be selected again without a build, or null. */
@@ -777,6 +906,15 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   const ports: UpgradePorts = {
+    verifyRunningHost: input.verifyRunningHost,
+    effectiveCommit: (id, hostJobId) => {
+      const job = hostJobId
+        ? restarts.list().find((item) => item.id === hostJobId && item.target === "host")
+        : upgradeJob(id);
+      if (!job) return null;
+      if (job.status === "succeeded") return job.update?.sourceCommit ?? null;
+      return hostJobId === job.id ? restarts.verifiedInstalledCommit(job) : null;
+    },
     now: () => new Date(),
     conflict: () => {
       // `coordinatorFollow` and `sourceUpgrades` are created below from these ports; they exist
@@ -798,6 +936,7 @@ export function createReleaseUpgradeRuntime(input: {
     currentCommit,
     // `updates` is created below from these ports; it exists before any upgrade runs.
     automaticAllowed: () => updates?.policy().mode === "automatic",
+    waitLimit: () => (updates ? updates.waitLimit() : "24h"),
     directHost: directHostUpgrades(config),
     async busy(target) {
       try {
@@ -834,7 +973,21 @@ export function createReleaseUpgradeRuntime(input: {
         );
       return commit;
     },
-    async snapshot(upgrade) {
+    async devOnline() {
+      try {
+        const client = await connectInstallationDaemon(config, "container");
+        await client.close();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    async snapshotBeforeDev(upgrade) {
+      if (!snapshots) throw new Error("Snapshots are unavailable");
+      const snapshot = await snapshots.take({ reason: "upgrade", upgradeId: upgrade.id });
+      snapshots.prune([snapshot.id, ...(upgrade.snapshotId ? [upgrade.snapshotId] : [])]);
+    },
+    async snapshot(upgrade, offlineDev) {
       // Refusals must not consume backup space or evict a valid rollback point. The
       // fetch step repeats validation after backup in case the tag or Host changed.
       await ports.fetchRelease(upgrade);
@@ -842,6 +995,7 @@ export function createReleaseUpgradeRuntime(input: {
       const snapshot = await snapshots.take({
         reason: "upgrade",
         upgradeId: upgrade.id,
+        offlineDev,
         ...(isSourceUpgrade(upgrade) ? {} : { release: upgrade.release }),
       });
       snapshots.prune([snapshot.id]);
@@ -869,7 +1023,15 @@ export function createReleaseUpgradeRuntime(input: {
       // Validate before the safety snapshot, including tracked local merge commits
       // that cannot appear in the release history. This neither stages nor installs.
       const installed = currentCommit();
-      if (installed) await releaseContainedTree(source, installed, commit, git);
+      if (installed) {
+        await provideInstalledCommit(
+          source,
+          installed,
+          config.sourceUpdates?.sourceRepository,
+          git,
+        );
+        await releaseContainedTree(source, installed, commit, git);
+      }
     },
     async requestHostUpdate(upgrade) {
       if (directHostUpgrades(config)) return launchDirectHostRelease(upgrade);
@@ -908,19 +1070,37 @@ export function createReleaseUpgradeRuntime(input: {
         ? { status: "succeeded", detail: String(result.detail) }
         : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
     },
-    hostUpdate(jobId) {
+    hostUpdate(jobId, approvedCommit) {
       if (jobId.startsWith(DIRECT_JOB_PREFIX)) {
         const outcome = directOutcome(jobId.slice(DIRECT_JOB_PREFIX.length));
         if (!existsSync(outcome))
           return { status: "running", detail: "Building the Host release." };
-        const result = JSON.parse(readFileSync(outcome, "utf8"));
-        return result.status === "succeeded"
-          ? { status: "succeeded", detail: String(result.detail) }
-          : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
+        const parsed = InstallerOutcome.safeParse(JSON.parse(readFileSync(outcome, "utf8")));
+        if (!parsed.success) throw new Error("The Host installer outcome is unrecognized.");
+        const result = parsed.data;
+        if (
+          result.status === "succeeded" &&
+          (currentCommit() !== approvedCommit ||
+            !config.deployment?.hostReleaseLink ||
+            result.release !== realpathSync(config.deployment.hostReleaseLink))
+        )
+          return {
+            status: "failed",
+            detail:
+              "The installer receipt and selected Host release do not identify the approved commit.",
+          };
+        return { status: result.status, detail: result.detail };
       }
       const job = restarts.list().find((item) => item.id === jobId);
       if (!job) return { status: "failed", detail: "The Host update request disappeared." };
-      if (job.status === "succeeded") return { status: "succeeded", detail: job.detail };
+      if (job.status === "succeeded") {
+        if (!job.update || currentCommit() !== job.update.sourceCommit)
+          return {
+            status: "failed",
+            detail: "The selected Host commit differs from the approved update.",
+          };
+        return { status: "succeeded", detail: job.detail };
+      }
       if (job.status === "failed" || job.status === "rejected")
         return { status: "failed", detail: job.detail };
       return { status: "running", detail: job.detail };
@@ -1070,6 +1250,8 @@ export function createReleaseUpgradeRuntime(input: {
         }
       }
     },
+    refreshDevTopology: refreshDevMountTopology,
+    logDevTopologyWarning: (detail) => logger.warn(detail),
   };
 
   const upgrades = blocker
@@ -1085,6 +1267,7 @@ export function createReleaseUpgradeRuntime(input: {
       if (coordinatorFollow.dispatching()) return "Wait for the coordinator update to finish.";
       return input.conflict?.() ?? null;
     },
+    installedReviewedCommit: (commit) => installedRelease(commit).reviewedCommit ?? null,
     async inspectSource(commit, installed) {
       const source = config.deployment?.sourceDirectory;
       if (!source) throw new RestartRequestError("The source directory is unknown");
@@ -1096,10 +1279,20 @@ export function createReleaseUpgradeRuntime(input: {
         );
       }
       const onMain = await contains(source, SOURCE_MAIN_REF, commit);
-      const containsInstalled = onMain && (await contains(source, commit, installed));
+      let containsInstalled = false;
+      let preservationRefusal: string | null = null;
+      if (onMain) {
+        try {
+          await verifyPreservation(source, installed, commit);
+          containsInstalled = true;
+        } catch (error) {
+          preservationRefusal = error instanceof Error ? error.message : String(error);
+        }
+      }
       return {
         onMain,
         containsInstalled,
+        preservationRefusal,
         checks:
           onMain && containsInstalled
             ? await requiredChecks(source, commit)
@@ -1205,31 +1398,31 @@ export function createReleaseUpgradeRuntime(input: {
   }
 
   /** The release the installed Host commit came from, or the one a source upgrade is ahead of. */
-  function installedRelease(commit: string): { release: string | null; aheadOf: string | null } {
-    const release = upgrades
-      ?.list()
-      .find(
-        (item) =>
-          item.status === "succeeded" &&
-          (item.sourceCommit === commit || upgradeJob(item.id)?.update?.sourceCommit === commit),
-      )?.release;
-    if (release) return { release, aheadOf: null };
-    const source = sourceUpgrades
-      ?.list()
-      .find((item) => item.status === "succeeded" && item.sourceCommit === commit);
-    return { release: null, aheadOf: source ? source.lastRelease : null };
+  function installedRelease(commit: string): {
+    release: string | null;
+    aheadOf: string | null;
+    reviewedCommit?: string;
+  } {
+    const installedBy = (item: UpgradeJob) =>
+      (item.sourceCommit === commit || item.effectiveCommit === commit) &&
+      (item.status === "succeeded" ||
+        item.steps.some((step) => step.name === "host" && step.status === "succeeded"));
+    const release = upgrades?.list().find(installedBy);
+    if (release)
+      return { release: release.release, reviewedCommit: release.sourceCommit, aheadOf: null };
+    // A rollback reselects a local commit without reviewing its public provenance.
+    const source = sourceUpgrades?.list().find((item) => !item.rollbackOf && installedBy(item));
+    return {
+      release: null,
+      aheadOf: source?.lastRelease ?? null,
+      reviewedCommit: source?.sourceCommit,
+    };
   }
 
   function sourceUpgradeStatus(): SourceUpgradeStatus {
     const commit = currentCommit();
     const installed = commit ? installedRelease(commit) : null;
-    const ahead = Boolean(
-      commit &&
-      !installed?.release &&
-      sourceUpgrades
-        ?.list()
-        .some((item) => item.status === "succeeded" && item.sourceCommit === commit),
-    );
+    const ahead = Boolean(installed?.reviewedCommit && !installed.release);
     return {
       available: sourceUpgrades !== null,
       detail:
@@ -1238,6 +1431,7 @@ export function createReleaseUpgradeRuntime(input: {
       current: commit
         ? {
             sourceCommit: commit,
+            ...(installed?.reviewedCommit ? { reviewedCommit: installed.reviewedCommit } : {}),
             lastRelease: installed?.release ?? installed?.aheadOf ?? null,
             ahead,
           }
@@ -1278,10 +1472,13 @@ export function createReleaseUpgradeRuntime(input: {
       if (!snapshots || !restoreDirectory)
         throw new RestartRequestError("Snapshots are unavailable on this installation");
       if (typeof services === "string") throw new RestartRequestError(services);
-      if (upgrades?.active()?.status === "running" || sourceUpgrades?.dispatching())
-        throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
-      if (readRestoreStatus()?.status === "running")
-        throw new RestartRequestError("A restore is already running");
+      const assertRestoreAvailable = () => {
+        if (upgrades?.dispatching() || sourceUpgrades?.dispatching())
+          throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
+        if (readRestoreStatus()?.status === "running")
+          throw new RestartRequestError("A restore is already running");
+      };
+      assertRestoreAvailable();
       const snapshot = snapshots.read(request.id);
       const confirmed = [
         ...new Set(request.parts.map((part) => SnapshotPartKindSchema.parse(part))),
@@ -1298,6 +1495,7 @@ export function createReleaseUpgradeRuntime(input: {
       snapshots.storedParts(snapshot);
       // The current state stays restorable: take one more snapshot before replacing it.
       const before = await snapshots.take({ reason: "restore" });
+      assertRestoreAvailable();
       snapshots.prune([before.id, snapshot.id]);
       const id = randomUUID();
       const now = new Date().toISOString();
@@ -1335,6 +1533,9 @@ export function createReleaseUpgradeRuntime(input: {
     upgradeStatus() {
       const commit = currentCommit();
       const installed = commit ? installedRelease(commit) : null;
+      // The version the update check compares releases against, so a failure the Host was
+      // installed past by any route, the installer included, resolves in the interface too.
+      const version = commit ? installedVersion() : null;
       return {
         available: upgrades !== null,
         detail: upgradeDetail(),
@@ -1342,16 +1543,106 @@ export function createReleaseUpgradeRuntime(input: {
         current: commit
           ? {
               sourceCommit: commit,
+              ...(installed?.reviewedCommit ? { reviewedCommit: installed.reviewedCommit } : {}),
               release: installed?.release ?? null,
               ...(installed?.aheadOf ? { aheadOf: installed.aheadOf } : {}),
+              ...(version ? { version } : {}),
             }
           : null,
         container: managedDev(config),
         upgrades: upgrades?.list() ?? [],
-        ...(updates ? { policy: updates.policy(), check: updates.lastCheck() } : {}),
+        ...(updates
+          ? {
+              policy: { waitLimit: "24h" as const, ...updates.policy() },
+              check: updates.lastCheck(),
+            }
+          : {}),
+        // Issue #639: `acknowledge` also dismisses a failed upgrade that was not automatic.
+        acknowledgesFailures: true,
       };
     },
   };
+}
+
+/**
+ * Git's own failure report. merge-tree prints conflicts on stdout and exits 1 with empty
+ * stderr, so its last CONFLICT line comes first; then the last stderr line; then the error.
+ */
+function gitFailure(error: unknown): string {
+  const stream = (name: "stdout" | "stderr") =>
+    (typeof error === "object" && error !== null && name in error
+      ? String((error as Record<string, unknown>)[name])
+      : ""
+    )
+      .split("\n")
+      .map((item) => item.trim());
+  const conflict = stream("stdout").findLast((item) => item.startsWith("CONFLICT"));
+  const line = conflict ?? stream("stderr").findLast((item) => item.length > 0);
+  const detail = line ?? (error instanceof Error ? error.message : String(error));
+  return detail.length > 300 ? `${detail.slice(0, 300)}…` : detail;
+}
+
+/** Keeps the installed Host commit reachable in the release source checkout. */
+export const INSTALLED_LINEAGE_REF = "refs/vorteo-installed/current";
+
+/**
+ * Makes the installed Host commit available in the release source checkout. Source updates
+ * build their integration commits in the installation's source-update repository, so the
+ * checkout that fetches release tags may never have seen the installed commit. Fetch it by
+ * ref from that installation-owned repository: its publication pin names the exact commit,
+ * and the approved update ref contains it. One ref keeps it from pruning between the
+ * release check and Host staging. Every attempt's Git error is kept if all fail.
+ */
+export async function provideInstalledCommit(
+  source: string,
+  installed: string,
+  sourceRepository: string | undefined,
+  git: (args: string[]) => Promise<string>,
+): Promise<void> {
+  const at = ["-C", source];
+  const pin = () => git([...at, "update-ref", INSTALLED_LINEAGE_REF, installed]);
+  let present = true;
+  try {
+    await git([...at, "cat-file", "-e", `${installed}^{commit}`]);
+  } catch {
+    present = false;
+  }
+  // A pin failure on a present commit is reported as itself, not as a fetch failure.
+  if (present) {
+    await pin();
+    return;
+  }
+  if (!sourceRepository)
+    throw new Error(
+      `Installed Host commit ${installed} is not in ${source}, and this installation has no source-update repository to fetch it from.`,
+    );
+  // Fetch into a scratch ref so the stable ref only ever names the installed commit.
+  const fetching = "refs/vorteo-installed/fetching";
+  const failures: string[] = [];
+  try {
+    for (const ref of [`refs/vorteo-publications/${installed}`, "refs/vorteo-updates/approved"]) {
+      try {
+        await git([
+          ...at,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          sourceRepository,
+          `+${ref}:${fetching}`,
+        ]);
+        await git([...at, "merge-base", "--is-ancestor", installed, fetching]);
+        await pin();
+        return;
+      } catch (error) {
+        failures.push(`${ref}: ${gitFailure(error)}`);
+      }
+    }
+  } finally {
+    await git([...at, "update-ref", "-d", fetching]).catch(() => undefined);
+  }
+  throw new Error(
+    `Installed Host commit ${installed} is not in ${source} and could not be fetched from ${sourceRepository}: ${failures.join("; ")}`,
+  );
 }
 
 /** Return the release tree only when a synthetic integration commit is needed. */
@@ -1362,25 +1653,79 @@ async function releaseContainedTree(
   git: (args: string[]) => Promise<string>,
 ): Promise<string | null> {
   const args = ["-C", repository];
+  // A missing object is not a conflict: name it, with Git's own report.
+  for (const [label, commit] of [
+    ["installed Host commit", base],
+    ["release commit", release],
+  ] as const) {
+    try {
+      await git([...args, "cat-file", "-e", `${commit}^{commit}`]);
+    } catch (error) {
+      throw new Error(`The ${label} ${commit} is not in ${repository}: ${gitFailure(error)}`, {
+        cause: error,
+      });
+    }
+  }
   try {
     await git([...args, "merge-base", "--is-ancestor", base, release]);
     return null;
   } catch {
-    // Local integration commits need not occur upstream. Only a clean merge whose tree
-    // equals the release proves that installing it preserves all installed changes.
+    // Exit 1 means not an ancestor; both commits exist. Local integration commits need not
+    // occur upstream. Only proof that the release keeps every installed change admits it.
   }
   const tree = await git([...args, "rev-parse", `${release}^{tree}`]);
-  let merged: string;
   try {
-    merged = await git([...args, "merge-tree", "--write-tree", base, release]);
+    if ((await git([...args, "merge-tree", "--write-tree", base, release])) === tree) return tree;
   } catch {
+    // Conflicts are classified below.
+  }
+  // Tracked source batches reach main as rebased pull requests, so the installed side
+  // carries its own changelog entries, note fragments and manifest rewrites. Those
+  // conflict with, or are absent from, the release even when it holds every installed
+  // code change. Resolving each side's way exposes exactly the conflicting paths
+  // (ours differs from theirs) and the installed changes the release lacks (theirs
+  // differs from the release). Only release bookkeeping may appear in either set.
+  let ours: string;
+  let theirs: string;
+  try {
+    ours = await git([...args, "merge-tree", "--write-tree", "-X", "ours", base, release]);
+    theirs = await git([...args, "merge-tree", "--write-tree", "-X", "theirs", base, release]);
+  } catch (error) {
+    // Structural conflicts, such as one side deleting a file the other edits.
     throw new Error(
-      `Release ${release} lacks installed changes from ${base}: the histories conflict.`,
+      `Release ${release} lacks installed changes from ${base}: the histories conflict (${gitFailure(error)}).`,
+      { cause: error },
     );
   }
-  if (merged !== tree)
+  const changed = async (left: string, right: string) =>
+    (await git([...args, "diff-tree", "-r", "-z", "--name-only", "--no-renames", left, right]))
+      .split("\0")
+      .filter(Boolean);
+  const conflicted = await changed(ours, theirs);
+  const missing = await changed(theirs, tree);
+  const read = async (commit: string, file: string) => {
+    try {
+      return await git([...args, "cat-file", "blob", `${commit}:${file}`]);
+    } catch {
+      return undefined;
+    }
+  };
+  const mode = async (commit: string, file: string) =>
+    (await git([...args, "ls-tree", commit, "--", file])).split(/\s/)[0] || undefined;
+  const mergeBases = (await git([...args, "merge-base", "--all", base, release]))
+    .split("\n")
+    .filter(Boolean);
+  const substantive = (files: string[]) =>
+    createReleaseBookkeeping({ files, base, release, mergeBases, read, mode }).unpreserved();
+  const conflicts = await substantive(conflicted);
+  if (conflicts.length > 0)
     throw new Error(
-      `Release ${release} lacks installed changes from ${base}: merging changes the release tree.`,
+      `Release ${release} lacks installed changes from ${base}: the histories conflict in ${conflicts.join(", ")}.`,
+    );
+  const lost = await substantive(missing);
+  if (lost.length > 0)
+    throw new Error(
+      `Release ${release} lacks installed changes from ${base}: merging changes the release tree in ${lost.join(", ")}.`,
     );
   return tree;
 }

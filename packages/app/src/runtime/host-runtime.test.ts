@@ -13,7 +13,10 @@ import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
-import { DaemonAuthenticationError } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonAuthenticationError,
+  DaemonClient as RealDaemonClient,
+} from "@getpaseo/client/internal/daemon-client";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
@@ -24,7 +27,9 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { isAgentArchiving, setAgentArchiving } from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
+import { dashboardHistoryKey } from "@/screens/dashboard/cache";
 import {
+  __private__ as hostRuntimePrivate,
   HostRuntimeController,
   HostRuntimeStore,
   readInitialDaemonConnectionHint,
@@ -36,6 +41,39 @@ import type { ReplicaRow, ReplicaRowStore } from "./replica-cache/row-store";
 import { subscriptionFixture } from "./subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import type { HostConfirmationRequest } from "./host-confirmation";
+
+it("declares the app on ordinary connections and when probing through another host (#360)", async () => {
+  // A probe can become the active connection, and the daemon admits owner-only writes (Factory
+  // roles and presets, the preset fence setting) only from clients that declare the app.
+  const declared: unknown[] = [];
+  const connect = vi
+    .spyOn(RealDaemonClient.prototype, "connect")
+    .mockImplementation(async function (this: RealDaemonClient) {
+      declared.push((this as unknown as { config: { clientType?: string } }).config.clientType);
+    });
+  try {
+    const origin = { isConnected: true } as unknown as RealDaemonClient;
+    const deps = hostRuntimePrivate.createDefaultDeps(() => origin);
+    const probed = await deps.connectToDaemon({
+      host: { serverId: "srv_routed" } as HostProfile,
+      connection: { id: "routed", type: "routed", originServerId: "srv_origin" } as HostConnection,
+      timeoutMs: 1_000,
+    });
+    await probed.client.close();
+    // Every ordinary connection spreads one shared base; pin it through a direct connection.
+    const direct = deps.createClient({
+      host: { serverId: "srv_direct" } as HostProfile,
+      connection: { id: "direct", type: "directTcp", endpoint: "127.0.0.1:6767" } as HostConnection,
+      clientId: "client-direct",
+      runtimeGeneration: 1,
+    });
+    declared.push((direct as unknown as { config: { clientType?: string } }).config.clientType);
+    await direct.close();
+    expect(declared).toEqual(["mobile", "mobile"]);
+  } finally {
+    connect.mockRestore();
+  }
+});
 
 it("requests the managed connection credential through desktop main without a web hint", async () => {
   const requests: string[] = [];
@@ -2399,7 +2437,7 @@ describe("HostRuntimeStore", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 200 },
+      page: { limit: 15 },
     });
 
     const snapshot = store.getSnapshot(host.serverId);
@@ -2415,7 +2453,7 @@ describe("HostRuntimeStore", () => {
     expect(fakeClient.fetchAgentsCalls[2]).toEqual({
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
-      page: { limit: 200 },
+      page: { limit: 15 },
     });
 
     releaseDemand();
@@ -4241,6 +4279,19 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       ]),
     });
     await waitForHostOnline(store, host.serverId);
+    const authorized = store.getSnapshot(host.serverId)!;
+    const historyKey = [
+      ...dashboardHistoryKey(host.serverId),
+      authorized.authorizationGeneration,
+      authorized.connectionEpoch,
+    ];
+    const history = [
+      { at: "2026-11-25T12:00:00.000Z", values: { workspaces: 1 }, unavailable: [] },
+    ];
+    queryClient.setQueryData(historyKey, history);
+    client.setConnectionState({ status: "disconnected", reason: "Network lost" });
+    expect(queryClient.getQueryData(historyKey)).toEqual(history);
+
     client.authFailureReason = "incorrect_password";
     client.setConnectionState({ status: "disconnected", reason: "Incorrect password" });
     await onceHostSnapshotMatches(
@@ -4250,7 +4301,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     );
     expect(store.getSnapshot(host.serverId)?.lastError).toBe("Incorrect password");
     expect(client.reconnectEnabledChanges.at(-1)).toBe(false);
+    expect(queryClient.getQueryData(historyKey)).toBeUndefined();
+    queryClient.setQueryData(historyKey, history);
     store.syncHosts([]);
+    expect(queryClient.getQueryData(historyKey)).toBeUndefined();
   });
 
   it("tries another connection after the active connection rejects its password", async () => {
@@ -4510,5 +4564,96 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     expect(seenProbes).not.toContainEqual(expect.objectContaining({ endpoint: "metro-host:8081" }));
     expect(store.getHosts()).toHaveLength(0);
+  });
+
+  it("reconnectHost bypasses probe backoff and waits for an in-flight probe while activeClient is disconnected", async () => {
+    const primaryClient = makeConnectedProbeClient(5);
+    // Keep the dead primary connection disconnected on ensureConnected so fallback probing runs.
+    primaryClient.ensureConnected = () => undefined;
+    const relayClient = makeConnectedProbeClient(12);
+    let relayAttempts = 0;
+    const firstRelayProbeDone = createDeferred<void>();
+    const relayReconnectStarted = createDeferred<void>();
+    const releaseRelayProbe = createDeferred<void>();
+
+    const host = makeHost({
+      serverId: "srv_reconnect_now",
+      connections: [
+        {
+          id: "direct:lan:6767",
+          type: "directTcp",
+          endpoint: "lan.local:6767",
+        },
+        {
+          id: "relay:fallback",
+          type: "relay",
+          relayEndpoint: "relay.local:443",
+          daemonPublicKeyB64: "pk",
+        },
+      ],
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: ({ connection }) =>
+          (connection.id === "direct:lan:6767"
+            ? primaryClient
+            : relayClient) as unknown as DaemonClient,
+        connectToDaemon: async ({ connection }) => {
+          if (connection.id === "direct:lan:6767") {
+            return {
+              client: primaryClient as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: null,
+            };
+          }
+          relayAttempts += 1;
+          if (relayAttempts === 1) {
+            firstRelayProbeDone.resolve();
+            throw new Error("relay unavailable initially");
+          }
+          relayReconnectStarted.resolve();
+          await releaseRelayProbe.promise;
+          return {
+            client: makeConnectedProbeClient(12) as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_reconnect_test",
+      },
+      storage: createMemoryHostRuntimeStorage(),
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    await firstRelayProbeDone.promise;
+
+    // Primary drops while probe backoff would otherwise skip an immediate re-probe.
+    primaryClient.setConnectionState({ status: "disconnected", reason: "transport closed" });
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("error");
+    });
+
+    const reconnecting = store.reconnectHost(host.serverId, { timeoutMs: 2_000 });
+    await relayReconnectStarted.promise;
+    expect(relayAttempts).toBe(2);
+    // Must still be waiting for the relay probe rather than resolving prematurely while disconnected.
+    let settledEarly = false;
+    void reconnecting.then(() => {
+      settledEarly = true;
+      return undefined;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settledEarly).toBe(false);
+
+    releaseRelayProbe.resolve();
+    await expect(reconnecting).resolves.toBe(true);
+    expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("online");
+    expect(store.getSnapshot(host.serverId)?.activeConnectionId).toBe("relay:fallback");
+
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
   });
 });

@@ -112,3 +112,63 @@ it("does not resurrect rewound prompts but retains metadata if the provider kept
     },
   ]);
 });
+
+it("matches retry clientMessageId instead of overwriting an earlier rejected attempt", () => {
+  const submission: QueueAcceptedMessage & { clientMessageId?: string } = {
+    acceptedAt: "2026-09-17T00:00:05Z",
+    turnId: "turn-retry",
+    clientMessageId: "queued:retry:1",
+    item: {
+      id: "queued",
+      text: "Retried prompt",
+      attachments: [
+        { id: "att-1", fileName: "a.txt", mimeType: "text/plain", size: 5, kind: "file" },
+      ],
+      revision: 2,
+      createdAt: "2026-09-17T00:00:00Z",
+      delivery: {
+        status: "dispatching",
+        attemptId: "attempt-2",
+        startedAt: "2026-09-17T00:00:05Z",
+      },
+    },
+  };
+  const merged = mergeQueueHistory(
+    [
+      {
+        type: "timeline",
+        provider: "antigravity",
+        turnId: "turn-rejected",
+        item: {
+          type: "user_message",
+          text: "Retried prompt",
+          clientMessageId: "queued",
+          messageId: "native-1",
+        },
+      },
+      {
+        type: "timeline",
+        provider: "antigravity",
+        turnId: "turn-retry",
+        item: {
+          type: "user_message",
+          text: "Retried prompt",
+          clientMessageId: "queued:retry:1",
+          messageId: "native-2",
+        },
+      },
+    ],
+    [submission],
+    "antigravity",
+  );
+  expect(merged).toHaveLength(2);
+  expect(merged[0]).toMatchObject({ turnId: "turn-rejected", item: { messageId: "native-1" } });
+  expect(merged[1]).toMatchObject({
+    turnId: "turn-retry",
+    item: {
+      messageId: "native-2",
+      clientMessageId: "queued",
+      queue: { attachments: submission.item.attachments },
+    },
+  });
+});

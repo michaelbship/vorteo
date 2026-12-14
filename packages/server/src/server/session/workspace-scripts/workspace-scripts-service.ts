@@ -23,6 +23,7 @@ import type {
 } from "../../worktree-bootstrap.js";
 import {
   buildWorkspaceScriptPayloads,
+  loadManagedPreviewContext,
   readPaseoConfigForProjection,
 } from "../../script-status-projection.js";
 import { deriveProjectServiceSlug, deriveProjectSlug } from "../../workspace-git-metadata.js";
@@ -127,6 +128,7 @@ export function createWorkspaceScriptsService(deps: {
       serviceProxyPublicBaseUrl,
       gitMetadata: resolveGitMetadata(workspace, project),
       resolveHealth: resolveScriptHealth ?? undefined,
+      managedPreviews: await loadManagedPreviewContext(workspace.workspaceId),
     });
   }
 
@@ -228,7 +230,9 @@ export function createWorkspaceScriptsService(deps: {
       throw new Error(`Terminal for script '${input.scriptName}' is no longer available`);
     }
 
-    // The launcher's terminal exit listener owns route removal and runtime state updates.
+    // Out of the durable record first, so a daemon replaced mid-stop never re-links it. The
+    // launcher's terminal exit listener owns route removal and runtime state updates.
+    available.runtimeStore.markStopRequested(input);
     await available.terminalManager.killTerminalAndWait(runtime.terminalId);
 
     const script = (await buildSnapshot(workspace, project)).find(

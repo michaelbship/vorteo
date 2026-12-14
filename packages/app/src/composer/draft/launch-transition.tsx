@@ -81,7 +81,7 @@ export function LaunchPickerCollapse({
       aria-hidden={collapsed}
       testID="launch-picker-collapse"
     >
-      <Animated.View style={innerStyle} onLayout={measure}>
+      <Animated.View style={[styles.inner, innerStyle]} onLayout={measure}>
         {children}
       </Animated.View>
     </Animated.View>
@@ -107,6 +107,8 @@ export function LaunchMessageEntrance({ children }: { children: ReactNode }) {
 }
 
 const styles = StyleSheet.create({
-  clip: { width: "100%", overflow: "hidden" },
+  // Shrink the inline launch picker ahead of the message input on short mobile viewports.
+  clip: { width: "100%", overflow: "hidden", flexShrink: 10, minHeight: 0 },
+  inner: { width: "100%", flexShrink: 1, minHeight: 0 },
   fill: { flex: 1 },
 });

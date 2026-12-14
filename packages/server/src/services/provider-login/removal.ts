@@ -11,6 +11,7 @@ import {
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import {
   checkProviderLaunchAvailable,
+  createProviderEnv,
   createProviderEnvSpec,
   resolveProviderLaunch,
 } from "../../server/agent/provider-launch-config.js";
@@ -53,6 +54,8 @@ export async function signOutClaudeFullSignIn(
     const launch = await resolveProviderLaunch({
       commandConfig: runtimeSettings.command,
       defaultBinary: "claude",
+      env: createProviderEnv({ runtimeSettings }),
+      includeFallbackDirs: runtimeSettings.env?.PATH === undefined,
     });
     const available = await checkProviderLaunchAvailable(launch);
     if (!available.resolvedPath) return failure;

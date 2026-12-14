@@ -6,7 +6,7 @@ const latestCommit = "b".repeat(40);
 async function openUpdateDetails(page: Page): Promise<void> {
   const details = page
     .getByTestId("system-updates-row")
-    .getByRole("button", { name: "Details", exact: true });
+    .getByRole("button", { name: "Updates", exact: true });
   if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
   await expect(page.getByTestId("vorton-updates-section")).toBeVisible();
 }

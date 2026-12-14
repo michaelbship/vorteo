@@ -1,5 +1,14 @@
 import type { SidebarStateChange } from "@getpaseo/protocol/sidebar-state";
-import type { HeldRestart } from "@getpaseo/protocol/messages";
+import {
+  WORKSPACE_MATCH_DRAFT_MAX_LENGTH,
+  type HeldRestart,
+  type SendAgentMessageResponseMessage,
+  type WorkspaceMatch,
+} from "@getpaseo/protocol/messages";
+import type {
+  DashboardGetScopedRequest,
+  DashboardGetScopedResponse,
+} from "@getpaseo/protocol/messages";
 import type {
   CoordinatorBootstrapPreparation,
   CoordinatorSubmissionProof,
@@ -32,6 +41,13 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  NodeAuditEntry,
+  NodeDirection,
+  NodePairingOffer,
+  NodeRegisterInput,
+  NodeSummary,
+} from "@getpaseo/protocol/nodes";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
@@ -225,6 +241,10 @@ import {
   type WebSocketFactory,
 } from "./daemon-client-transport.js";
 import { DaemonClientRuntimeMetrics } from "./daemon-client-runtime-metrics.js";
+import {
+  parseArchiveWorkerRefusal,
+  type ArchiveWorkerRefusal,
+} from "@getpaseo/protocol/archive-worker-refusal";
 import {
   normalizeListProviderModelsPayload,
   normalizeProviderSnapshotUpdateMessage,
@@ -460,6 +480,14 @@ export type DaemonEvent =
       type: "providers_snapshot_update";
       payload: Extract<SessionOutboundMessage, { type: "providers_snapshot_update" }>["payload"];
     }
+  | {
+      type: "sidebar.state.changed";
+      payload: Extract<SessionOutboundMessage, { type: "sidebar.state.changed" }>["payload"];
+    }
+  | {
+      type: "schedule.changed";
+      payload: Extract<SessionOutboundMessage, { type: "schedule.changed" }>["payload"];
+    }
   | { type: "error"; message: string };
 
 export type DaemonEventHandler = (event: DaemonEvent) => void;
@@ -565,6 +593,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   workspaceId?: string;
   callerAgentId?: string;
   origin?: CreateAgentRequestMessage["origin"];
+  /** Daemon remote create only (#360 C2); the destination admits it only on a host link. */
+  forwardedGovernance?: CreateAgentRequestMessage["forwardedGovernance"];
   initialPrompt?: string;
   initialGoal?: import("@getpaseo/protocol/agent-goals").AgentGoalSetInput;
   idempotencyKey?: string;
@@ -577,6 +607,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktree?: CreateAgentRequestMessage["worktree"];
   autoArchive?: CreateAgentRequestMessage["autoArchive"];
   background?: CreateAgentRequestMessage["background"];
+  attachedNodeIds?: CreateAgentRequestMessage["attachedNodeIds"];
+  primaryNodeId?: CreateAgentRequestMessage["primaryNodeId"];
   /** @deprecated Prefer createWorkspace({ source, agent, idempotencyKey }). */
   worktreeName?: string;
   requestId?: string;
@@ -789,6 +821,8 @@ export interface FetchAgentTimelineOptions {
   limit?: number;
   projection?: FetchAgentTimelineProjection;
   mergeWindow?: boolean;
+  /** When false and supported by the host, omit the full agent snapshot from timeline pages. */
+  includeAgent?: boolean;
   requestId?: string;
   timeout?: number;
 }
@@ -1189,6 +1223,50 @@ export class DaemonConnectionError extends Error {
   }
 }
 
+/**
+ * A dictation failure the daemon reported, or one the client can attribute to a known cause.
+ * `reasonCode` is the daemon's stable reason when it sent one; older daemons send none.
+ */
+export class DictationStreamError extends Error {
+  readonly reasonCode?: string;
+  readonly retryable: boolean;
+  constructor(message: string, options: { reasonCode?: string; retryable?: boolean } = {}) {
+    super(message);
+    this.name = "DictationStreamError";
+    this.reasonCode = options.reasonCode;
+    this.retryable = options.retryable ?? true;
+  }
+}
+
+/** Dictation reason for a daemon that closed the socket announcing its own shutdown. */
+export const DICTATION_HOST_RESTARTING_REASON = "host_restarting";
+
+// A daemon that announced its shutdown, as opposed to a dropped network, is restarting or
+// installing an update. Its close reason reaches pending waiters as the error message.
+function toDictationWaitError(error: unknown): unknown {
+  if (
+    error instanceof DaemonConnectionError &&
+    error.code === "DAEMON_CONNECTION_LOST" &&
+    error.message === SERVER_SHUTDOWN_CLOSE_REASON
+  ) {
+    return new DictationStreamError(error.message, {
+      reasonCode: DICTATION_HOST_RESTARTING_REASON,
+    });
+  }
+  return error;
+}
+
+function toDictationStreamError(payload: {
+  error: string;
+  reasonCode?: string;
+  retryable: boolean;
+}): DictationStreamError {
+  return new DictationStreamError(payload.error, {
+    reasonCode: payload.reasonCode,
+    retryable: payload.retryable,
+  });
+}
+
 /** True when a request was sent but its reply was lost, leaving its daemon-side outcome unknown. */
 export function isRequestOutcomeUnknown(error: unknown): boolean {
   return error instanceof DaemonConnectionError && error.requestMayHaveArrived;
@@ -1279,6 +1357,9 @@ const DEFAULT_SEND_QUEUE_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
+// The daemon bounds a dictation start at 25 seconds and reports why it failed. Waiting a little
+// longer lets that typed error arrive first, while liveness checks still end a dead connection.
+const DICTATION_START_ACK_TIMEOUT_MS = 30_000;
 
 function isWaiterTimeoutError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Timeout waiting for message");
@@ -1505,6 +1586,7 @@ function buildFetchAgentsRequest(
     ...(options?.page ? { page: options.page } : {}),
     ...(options?.subscribe ? { subscribe: options.subscribe } : {}),
     ...(options?.sync ? { sync: options.sync } : {}),
+    ...(options?.projection ? { projection: options.projection } : {}),
     ...(options?.includeBackground !== undefined
       ? { includeBackground: options.includeBackground }
       : {}),
@@ -1540,6 +1622,7 @@ export class DaemonClient {
   });
   private transport: DaemonTransport | null = null;
   private chunkedTransport: ChunkedTransport | null = null;
+  private lastBrokerSupportsRetire: boolean | null = null;
   private helloAuth: HelloAuth;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
@@ -1598,6 +1681,7 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private inboundFrameCount = 0;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private consecutiveLivenessFailures = 0;
@@ -1861,6 +1945,7 @@ export class DaemonClient {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.inboundFrameCount += 1;
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes)
@@ -1922,7 +2007,12 @@ export class DaemonClient {
     this.resetConnectTimeout();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    this.clearWaiters(
+      new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+        serverId: this.lastServerInfoMessage?.serverId,
+      }),
+      true,
+    );
     await this.owned.close();
     this.creations.close();
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
@@ -1966,11 +2056,15 @@ export class DaemonClient {
     const transport = this.transport;
     if (!transport || this.connectionVerification === transport) return;
     this.connectionVerification = transport;
+    const inboundFramesAtSend = this.inboundFrameCount;
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
     void this.ping({ timeoutMs: 3_000 })
       .catch((error: unknown) => {
         if (this.transport !== transport || this.connectionState.status !== "connected") return;
+        // A busy page can process its pong seconds late. Frames that arrived on this transport
+        // since the probe was sent show the socket is alive, so the check is inconclusive.
+        if (isWaiterTimeoutError(error) && this.inboundFrameCount !== inboundFramesAtSend) return;
         this.disposeTransport(1001, "Connection verification failed");
         this.scheduleReconnect({
           reason: error instanceof Error ? error.message : String(error),
@@ -2041,6 +2135,118 @@ export class DaemonClient {
       message: { type: "hosts.remove.request", registrationId },
       responseType: "hosts.remove.response",
     });
+  }
+
+  requireExecutionNodes(): void {
+    if (!this.isConnected)
+      throw Object.assign(new Error("The managing daemon is offline"), {
+        code: "host_offline",
+        serverId: this.destinationServerId,
+      });
+    if (this.lastServerInfoMessage?.features?.executionNodes !== true)
+      throw Object.assign(new Error("Update the managing daemon to use execution nodes"), {
+        code: "unsupported_capability",
+      });
+  }
+
+  async listNodes(): Promise<NodeSummary[]> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.list.request" },
+        responseType: "nodes.list.response",
+      })
+    ).nodes;
+  }
+
+  async createNodePairingOffer(options?: {
+    hostEndpoint?: string;
+    direction?: NodeDirection;
+    ttlMinutes?: number;
+  }): Promise<NodePairingOffer> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "nodes.pair.create.request",
+          ...(options?.hostEndpoint ? { hostEndpoint: options.hostEndpoint } : {}),
+          ...(options?.direction ? { direction: options.direction } : {}),
+          ...(options?.ttlMinutes ? { ttlMinutes: options.ttlMinutes } : {}),
+        },
+        responseType: "nodes.pair.create.response",
+      })
+    ).offer;
+  }
+
+  async registerNode(input: NodeRegisterInput): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.register.request", input },
+        responseType: "nodes.register.response",
+      })
+    ).node;
+  }
+
+  async removeNode(nodeId: string): Promise<void> {
+    this.requireExecutionNodes();
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "nodes.remove.request", nodeId },
+      responseType: "nodes.remove.response",
+    });
+  }
+
+  async refreshNodes(nodeId?: string): Promise<NodeSummary[]> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "nodes.refresh.request",
+          ...(nodeId ? { nodeId } : {}),
+        },
+        responseType: "nodes.refresh.response",
+      })
+    ).nodes;
+  }
+
+  async listNodeAudit(
+    nodeId: string,
+    limit?: number,
+  ): Promise<{
+    nodeId: string;
+    verified: boolean;
+    headSeq: number;
+    headId: string | null;
+    entries: NodeAuditEntry[];
+    error: string | null;
+  }> {
+    this.requireExecutionNodes();
+    const res = await this.sendCorrelatedSessionRequest({
+      message: {
+        type: "nodes.audit.list.request",
+        nodeId,
+        ...(limit ? { limit } : {}),
+      },
+      responseType: "nodes.audit.list.response",
+    });
+    return {
+      nodeId: res.nodeId,
+      verified: res.verified,
+      headSeq: res.headSeq,
+      headId: res.headId,
+      entries: res.entries,
+      error: res.error,
+    };
+  }
+
+  async setNodeDrain(nodeId: string, draining: boolean): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.drain.request", nodeId, draining },
+        responseType: "nodes.drain.response",
+      })
+    ).node;
   }
   async openHostRoute(serverId: string, scopeId: string): Promise<string> {
     this.requireConnectedHosts();
@@ -2835,6 +3041,9 @@ export class DaemonClient {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        if (query.type === "session.events.set_subscription.request") {
+          this.requireEventSubscriptionCapabilities(query.events as SessionEventSubscription[]);
+        }
         const requestId = this.createRequestId(options?.requestId);
         const request = SessionInboundMessageSchema.parse({ ...query, requestId });
         try {
@@ -2906,10 +3115,17 @@ export class DaemonClient {
   ): OwnedSubscription<FetchAgentsPayload> {
     if (options.includeBackground || options.filter?.includeBackground)
       this.requireBackgroundWorkspaces();
-    const { signal, requestId, timeout, ...query } = options;
+    const { signal, requestId, timeout, projection, ...query } = options;
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
     return this.observe(
       "fetch_agents_response",
-      { ...query, type: "fetch_agents_request", subscribe: {} },
+      {
+        ...query,
+        ...(supportsSummary && projection ? { projection } : {}),
+        type: "fetch_agents_request",
+        subscribe: {},
+      },
       { signal, requestId, timeout },
     );
   }
@@ -2943,7 +3159,14 @@ export class DaemonClient {
       return { ...(await subscription.ready), subscription };
     }
     const resolvedRequestId = this.createRequestId(options?.requestId);
-    const message = buildFetchAgentsRequest(options, resolvedRequestId);
+    // COMPAT(agentDirectorySummary): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsSummary = this.lastServerInfoMessage?.features?.agentDirectorySummary === true;
+    const message = buildFetchAgentsRequest(
+      options && !supportsSummary && options.projection
+        ? { ...options, projection: undefined }
+        : options,
+      resolvedRequestId,
+    );
     return this.sendRequest({
       requestId: resolvedRequestId,
       message,
@@ -2969,6 +3192,7 @@ export class DaemonClient {
       requestId: resolvedRequestId,
       ...(options?.filter ? { filter: options.filter } : {}),
       ...(options?.search ? { search: options.search } : {}),
+      ...(options?.searchScope ? { searchScope: options.searchScope } : {}),
       ...(options?.sort ? { sort: options.sort } : {}),
       ...(options?.page ? { page: options.page } : {}),
     });
@@ -3285,6 +3509,19 @@ export class DaemonClient {
     });
   }
 
+  async listWorkspaceSharedFiles(
+    workspaceId: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "workspace.shared_files.list.response" }>["payload"]
+  > {
+    const payload = await this.sendCorrelatedSessionRequest({
+      message: { type: "workspace.shared_files.list.request", workspaceId },
+      responseType: "workspace.shared_files.list.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
   async startWorkspaceScriptWithStatus(
     workspaceId: string,
     scriptName: string,
@@ -3310,6 +3547,101 @@ export class DaemonClient {
       requestId,
       message: { type: "workspace.script.stop.request", workspaceId, scriptName },
       responseType: "workspace.script.stop.response",
+    });
+  }
+
+  /**
+   * Starts or restarts a managed HTTPS preview through the preview broker. Requires
+   * `server_info.features.previewRestart`. The response says only whether the daemon
+   * accepted the request; the result arrives as `preview.restart` on the script.
+   */
+  async restartWorkspaceScriptPreview(
+    workspaceId: string,
+    scriptName: string,
+    mode: "start" | "restart" | "stop" | "retire" = "start",
+    requestId?: string,
+  ): Promise<
+    Extract<
+      SessionOutboundMessage,
+      { type: "workspace.script.restart_preview.response" }
+    >["payload"]
+  > {
+    if (mode === "retire") {
+      const supported =
+        this.lastBrokerSupportsRetire === true ||
+        (this.lastBrokerSupportsRetire === null &&
+          this.lastServerInfoMessage?.features?.previewRetire === true);
+      if (!supported) {
+        return {
+          requestId: requestId ?? "",
+          workspaceId,
+          scriptName,
+          accepted: false,
+          refusalCode: "broker_unavailable",
+          error: "The installed preview broker does not support retiring reservations.",
+        };
+      }
+    }
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "workspace.script.restart_preview.request", workspaceId, scriptName, mode },
+      responseType: "workspace.script.restart_preview.response",
+      ...(mode === "retire" ? { timeout: 120_000 } : {}),
+    });
+  }
+
+  /**
+   * Runs a shell command the owner typed in a thread's composer. Requires
+   * `server_info.features.ownerCommand` and a password-admitted connection. The response says
+   * only whether the command started; its output and result arrive as timeline items.
+   */
+  async runOwnerCommand(
+    agentId: string,
+    command: string,
+    requestId?: string,
+    submissionKey?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "agent.owner_command.run.response" }>["payload"]
+  > {
+    // COMPAT(ownerCommandSubmissionKey): an older daemon would silently drop the key.
+    if (submissionKey && this.lastServerInfoMessage?.features?.ownerCommandSubmissionKey !== true) {
+      throw new Error("Update the server before retrying a command by submission key.");
+    }
+    try {
+      return await this.sendCorrelatedSessionRequest({
+        requestId,
+        message: {
+          type: "agent.owner_command.run.request",
+          agentId,
+          command,
+          ...(submissionKey ? { submissionKey } : {}),
+        },
+        responseType: "agent.owner_command.run.response",
+      });
+    } catch (error) {
+      if (isWaiterTimeoutError(error)) {
+        throw new DaemonConnectionError(
+          "The server did not confirm the command.",
+          "DAEMON_REQUEST_TIMEOUT",
+          { outcome: "unknown" },
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Stops a running owner command. The agent is not prompted with a stopped command. */
+  async cancelOwnerCommand(
+    agentId: string,
+    commandId: string,
+    requestId?: string,
+  ): Promise<
+    Extract<SessionOutboundMessage, { type: "agent.owner_command.cancel.response" }>["payload"]
+  > {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "agent.owner_command.cancel.request", agentId, commandId },
+      responseType: "agent.owner_command.cancel.response",
     });
   }
 
@@ -3547,11 +3879,41 @@ export class DaemonClient {
   }
 
   async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+    return this.requestAgentArchive(agentId);
+  }
+
+  /**
+   * Clear finished's archive. Resolves with the archive time, or with the daemon's reason for
+   * leaving the worker alone. Other failures (a lost connection, a workspace rule) reject.
+   */
+  async archiveFinishedWorker(
+    agentId: string,
+    parent: { serverId: string; agentId: string },
+  ): Promise<{ archivedAt: string } | { refused: ArchiveWorkerRefusal; message: string }> {
+    if (this.lastServerInfoMessage?.features?.guardedWorkerArchive !== true) {
+      throw new Error("The connected server does not support guarded worker archive.");
+    }
+    try {
+      return await this.requestAgentArchive(agentId, parent);
+    } catch (error) {
+      const refused =
+        error instanceof DaemonRpcError ? parseArchiveWorkerRefusal(error.code) : null;
+      if (refused)
+        return { refused, message: error instanceof DaemonRpcError ? error.userMessage : "" };
+      throw error;
+    }
+  }
+
+  private async requestAgentArchive(
+    agentId: string,
+    ifFinishedWorkerOf?: { serverId: string; agentId: string },
+  ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "archive_agent_request",
       agentId,
       requestId,
+      ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
     });
     const result = await this.sendRequest({
       requestId,
@@ -3568,6 +3930,29 @@ export class DaemonClient {
       },
     });
     return { archivedAt: result.archivedAt };
+  }
+
+  /**
+   * Continues a thread whose native session another program writes in a copy of that session.
+   * `expectedSessionId` is the session the send refusal named. Requires the host capability.
+   */
+  async continueAgentInNativeCopy(agentId: string, expectedSessionId: string): Promise<void> {
+    if (this.lastServerInfoMessage?.features?.agentNativeSessionCopy !== true) {
+      throw new Error("Update the host to continue a thread in a copy.");
+    }
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.native_session.continue_in_copy.response">(
+        {
+          message: {
+            type: "agent.native_session.continue_in_copy.request",
+            agentId,
+            expectedSessionId,
+          },
+        },
+      );
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "continueAgentInNativeCopy rejected");
+    }
   }
 
   async detachAgent(agentId: string): Promise<void> {
@@ -3672,6 +4057,31 @@ export class DaemonClient {
     });
     if (payload.error) throw new Error(payload.error);
     return payload.titles;
+  }
+
+  /**
+   * Existing workspaces already working on the draft's subject, best first, so a new chat can
+   * continue there. Advisory: an empty list is the normal answer and never an error. Requires the
+   * host's `workspaceMatchSuggestions` feature.
+   */
+  async suggestWorkspaceMatches(input: {
+    draft: string;
+    projectId?: string | undefined;
+    requestId?: string;
+  }): Promise<WorkspaceMatch[]> {
+    const payload = await this.sendCorrelatedSessionRequest({
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      message: {
+        type: "workspace.match.suggest.request",
+        // The daemon bounds the draft it accepts, and a hint must never fail on length.
+        draft: input.draft.slice(0, WORKSPACE_MATCH_DRAFT_MAX_LENGTH),
+        ...(input.projectId ? { projectId: input.projectId } : {}),
+      },
+      responseType: "workspace.match.suggest.response",
+      timeout: 120_000,
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload.matches;
   }
 
   async setWorkspaceTitle(
@@ -3948,6 +4358,9 @@ export class DaemonClient {
     // COMPAT(agentTimelineHistoryRetry): added November 2026. Revisit after 2027-05-11.
     const supportsHistoryRetry =
       this.lastServerInfoMessage?.features?.agentTimelineHistoryRetry === true;
+    // COMPAT(timelineOmitAgent): added 2026-11-30, remove gate after 2027-05-30.
+    const supportsTimelineOmitAgent =
+      this.lastServerInfoMessage?.features?.timelineOmitAgent === true;
     const resolvedRequestId = this.createRequestId(options.requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "fetch_agent_timeline_request",
@@ -3962,6 +4375,9 @@ export class DaemonClient {
       ...(typeof options.limit === "number" ? { limit: options.limit } : {}),
       ...(options.projection ? { projection: options.projection } : {}),
       ...(options.mergeWindow === true ? { mergeWindow: true } : {}),
+      ...(supportsTimelineOmitAgent && options.includeAgent !== undefined
+        ? { includeAgent: options.includeAgent }
+        : {}),
     });
 
     const payload = await this.sendRequest({
@@ -4214,9 +4630,7 @@ export class DaemonClient {
         return msg.payload;
       },
     });
-    if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
-    }
+    if (!payload.accepted) throw sendRejection(payload);
     return payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {};
   }
 
@@ -4430,31 +4844,75 @@ export class DaemonClient {
     return result.tasks;
   }
 
-  /** Previews published in the workspace of this thread, with ratings, picks and comments. */
+  /** Artifacts published in the workspace of this thread, with ratings and comments. */
   async listPreviews(
     agentId: string,
   ): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
     if (this.lastServerInfoMessage?.features?.previews !== true)
-      throw new Error("Update the daemon to use Previews.");
+      throw new Error("Update the daemon to use Artifacts.");
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
       message: { type: "previews.list.request", agentId },
     });
-    if (result.error || !result.gallery) throw new Error(result.error ?? "Previews unavailable");
+    if (result.error || !result.gallery) throw new Error(result.error ?? "Artifacts unavailable");
     return result.gallery;
   }
 
-  /** Rate, approve, pick, remove, or mint a one-time browser pairing ticket. */
-  async previewsAction(
-    action: import("@getpaseo/protocol/previews").PreviewsAction,
-    agentId: string,
-  ): Promise<{ gallery: import("@getpaseo/protocol/previews").PreviewGallery; ticket?: string }> {
-    if (this.lastServerInfoMessage?.features?.previews !== true)
-      throw new Error("Update the daemon to use Previews.");
-    const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.action.response">({
-      message: { type: "previews.action.request", action, agentId },
+  /** Live preview URL metadata (plus optional broker slot capacity & orphans) across every workspace on this host. */
+  async listGlobalLivePreviews(): Promise<
+    import("@getpaseo/protocol/previews").PreviewGallery & {
+      brokerSupportsRetire?: boolean;
+      brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
+      orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
+    }
+  > {
+    if (this.lastServerInfoMessage?.features?.artifactsV2 !== true)
+      return { revision: 0, versions: [], variantSets: [] };
+    const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
+      message: { type: "previews.list.request", scope: "globalLiveUrls" },
     });
     if (result.error || !result.gallery)
-      throw new Error(result.error ?? "Preview change unconfirmed");
+      throw new Error(result.error ?? "Live previews unavailable");
+    if (typeof result.brokerSupportsRetire === "boolean") {
+      this.lastBrokerSupportsRetire = result.brokerSupportsRetire;
+    }
+    return {
+      ...result.gallery,
+      ...(typeof result.brokerSupportsRetire === "boolean"
+        ? { brokerSupportsRetire: result.brokerSupportsRetire }
+        : {}),
+      ...(result.brokerCapacity ? { brokerCapacity: result.brokerCapacity } : {}),
+      ...(result.orphanedReservations ? { orphanedReservations: result.orphanedReservations } : {}),
+    };
+  }
+
+  /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
+  async previewsAction(
+    action: import("@getpaseo/protocol/previews").PreviewsAction,
+    agentId?: string,
+    options?: { scope?: "workspace" | "global" },
+  ): Promise<{ gallery: import("@getpaseo/protocol/previews").PreviewGallery; ticket?: string }> {
+    const features = this.lastServerInfoMessage?.features;
+    if (features?.previews !== true) throw new Error("Update the daemon to use Artifacts.");
+    if (
+      (action.kind === "removeLineage" || action.kind === "clear") &&
+      features.artifactsV2 !== true
+    )
+      throw new Error("Update the daemon to clear artifacts.");
+    const useGlobal = options?.scope === "global" && features.previewsGlobalDelete === true;
+    const wireAction =
+      !useGlobal && action.kind === "removeLineage"
+        ? { kind: "removeLineage" as const, lineage: action.lineage }
+        : action;
+    const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.action.response">({
+      message: {
+        type: "previews.action.request",
+        action: wireAction,
+        ...(agentId ? { agentId } : {}),
+        ...(useGlobal ? { scope: "global" as const } : {}),
+      },
+    });
+    if (result.error || !result.gallery)
+      throw new Error(result.error ?? "Artifact change unconfirmed");
     return { gallery: result.gallery, ...(result.ticket ? { ticket: result.ticket } : {}) };
   }
 
@@ -4486,6 +4944,26 @@ export class DaemonClient {
         },
       });
     if (result.error || !result.questions) throw new Error(result.error ?? "Answer unconfirmed");
+    return result.questions;
+  }
+
+  async dismissAgentQuestion(
+    agentId: string,
+    questionId: string,
+  ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
+    const features = this.lastServerInfoMessage?.features;
+    // COMPAT(agentQuestionDismiss): added December 2026; older daemons do not accept withdraw RPC.
+    if (features?.agentQuestionDismiss !== true)
+      throw new Error("Update the daemon before deleting open questions.");
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.questions.withdraw.response">({
+        message: {
+          type: "agent.questions.withdraw.request",
+          agentId,
+          questionId,
+        },
+      });
+    if (result.error || !result.questions) throw new Error(result.error ?? "Delete unconfirmed");
     return result.questions;
   }
 
@@ -5065,6 +5543,13 @@ export class DaemonClient {
     ) {
       throw new Error("Update the host to preview or audit profile switches.");
     }
+    if (
+      target.recordedContext &&
+      this.lastServerInfoMessage?.features?.agentProfileSwitchRecordedContext !== true
+    ) {
+      // An older host would ignore the field and carry the session again.
+      throw new Error("Update the host to continue a carried thread with recorded context.");
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.profile.switch.request",
@@ -5267,7 +5752,7 @@ export class DaemonClient {
         }
         return msg.payload;
       },
-      30000,
+      DICTATION_START_ACK_TIMEOUT_MS,
       { skipQueue: true },
     );
     const ackPromise = ack.promise.then(() => undefined);
@@ -5282,11 +5767,12 @@ export class DaemonClient {
         }
         return msg.payload;
       },
-      30000,
+      // The acknowledgement timer bounds the start; this waiter only needs to outlive it.
+      0,
       { skipQueue: true },
     );
     const errorPromise = streamError.promise.then((payload) => {
-      throw new Error(payload.error);
+      throw toDictationStreamError(payload);
     });
 
     const cleanupError = new Error("Cancelled dictation start waiter");
@@ -5298,6 +5784,8 @@ export class DaemonClient {
       });
       const response = Promise.race([ackPromise, errorPromise]);
       await Promise.race([response, sent.then(() => response)]);
+    } catch (error) {
+      throw toDictationWaitError(error);
     } finally {
       ack.cancel(cleanupError);
       streamError.cancel(cleanupError);
@@ -5364,7 +5852,7 @@ export class DaemonClient {
 
     const finalPromise = final.promise;
     const errorPromise = streamError.promise.then((payload) => {
-      throw new Error(payload.error);
+      throw toDictationStreamError(payload);
     });
     const finishAcceptedPromise = finishAccepted.promise;
 
@@ -5395,39 +5883,66 @@ export class DaemonClient {
       },
     );
 
+    // The daemon may repeat `dictation_stream_finish_accepted` while a long transcription keeps
+    // progressing; each repeat replaces the deadline. Older daemons send one, as before.
+    const acceptedPredicate = (msg: SessionOutboundMessage) =>
+      msg.type === "dictation_stream_finish_accepted" && msg.payload.dictationId === dictationId
+        ? msg.payload
+        : null;
     const waitForFinalResult = async (
-      timeoutMs: number,
+      initialTimeoutMs: number,
     ): Promise<{ dictationId: string; text: string }> => {
-      if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-        const outcome = await Promise.race([finalOutcomePromise, errorOutcomePromise]);
+      let timeoutMs = initialTimeoutMs;
+      for (;;) {
+        if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+          const outcome = await Promise.race([finalOutcomePromise, errorOutcomePromise]);
+          if (outcome.kind === "error") {
+            throw outcome.error;
+          }
+          return outcome.payload;
+        }
+
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+        const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
+          timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
+        });
+        const extension = this.waitForWithCancel<DictationFinishAcceptedPayload>(
+          acceptedPredicate,
+          0,
+          { skipQueue: true },
+        );
+        const extensionPromise = extension.promise.then(
+          (payload) => ({ kind: "extended" as const, payload }),
+          () => ({ kind: "extension_cancelled" as const }),
+        );
+
+        const outcome = await Promise.race([
+          finalOutcomePromise,
+          errorOutcomePromise,
+          timeoutPromise,
+          extensionPromise,
+        ]);
+
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+        }
+        extension.cancel(cleanupError);
+
+        if (outcome.kind === "extended") {
+          timeoutMs = outcome.payload.timeoutMs + DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS;
+          continue;
+        }
+        if (outcome.kind === "extension_cancelled") {
+          continue;
+        }
+        if (outcome.kind === "timeout") {
+          throw new Error(`Timeout waiting for dictation finalization (${timeoutMs}ms)`);
+        }
         if (outcome.kind === "error") {
           throw outcome.error;
         }
         return outcome.payload;
       }
-
-      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-      const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
-        timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
-      });
-
-      const outcome = await Promise.race([
-        finalOutcomePromise,
-        errorOutcomePromise,
-        timeoutPromise,
-      ]);
-
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
-      }
-
-      if (outcome.kind === "timeout") {
-        throw new Error(`Timeout waiting for dictation finalization (${timeoutMs}ms)`);
-      }
-      if (outcome.kind === "error") {
-        throw outcome.error;
-      }
-      return outcome.payload;
     };
 
     const cleanupError = new Error("Cancelled dictation finish waiter");
@@ -5458,6 +5973,8 @@ export class DaemonClient {
       }
 
       return await waitForFinalResult(DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS);
+    } catch (error) {
+      throw toDictationWaitError(error);
     } finally {
       final.cancel(cleanupError);
       streamError.cancel(cleanupError);
@@ -6572,6 +7089,32 @@ export class DaemonClient {
     });
   }
 
+  async getDashboardMetrics(): Promise<{
+    samples: import("@getpaseo/protocol/messages").DashboardSample[];
+    error: string | null;
+    requestId: string;
+  }> {
+    if (!this.lastServerInfoMessage?.features?.dashboardMetrics) {
+      throw new Error("The host does not support dashboard metrics yet.");
+    }
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "dashboard.get_metrics.request" },
+      responseType: "dashboard.get_metrics.response",
+    });
+  }
+
+  async getDashboardScopedMetrics(
+    options: Omit<DashboardGetScopedRequest, "type" | "requestId">,
+  ): Promise<DashboardGetScopedResponse["payload"]> {
+    if (this.lastServerInfoMessage?.features?.dashboardScopedMetrics !== true) {
+      throw new Error("The host does not support scoped dashboard metrics yet.");
+    }
+    return this.sendCorrelatedSessionRequest({
+      message: { type: "dashboard.get_scoped_metrics.request", ...options },
+      responseType: "dashboard.get_scoped_metrics.response",
+    });
+  }
+
   async getDaemonStatus(options?: DaemonStatusOptions): Promise<DaemonStatusPayload> {
     if (!this.lastServerInfoMessage) throw new DaemonConnectionError("Transport not connected");
     if (this.lastServerInfoMessage?.features?.daemonStatusRpc !== true) {
@@ -6835,12 +7378,41 @@ export class DaemonClient {
       throw new Error("Update this environment before saving profile skill policies.");
   }
 
-  async readSidebarState() {
+  async readSidebarState(options?: { ifNoneMatchRevision?: number }) {
     this.requireSidebarState();
+    // COMPAT(sidebarStateConditionalRead): added 2026-11-30, remove gate after 2027-05-30;
+    // omit ifNoneMatchRevision for older daemons that do not advertise sidebarStateConditionalRead.
+    const ifNoneMatchRevision =
+      options?.ifNoneMatchRevision !== undefined &&
+      this.lastServerInfoMessage?.features?.sidebarStateConditionalRead === true
+        ? options.ifNoneMatchRevision
+        : undefined;
     return this.sendCorrelatedSessionRequest({
-      message: { type: "sidebar.state.read.request" },
+      message: {
+        type: "sidebar.state.read.request",
+        ...(ifNoneMatchRevision !== undefined ? { ifNoneMatchRevision } : {}),
+      },
       responseType: "sidebar.state.read.response",
     });
+  }
+
+  private requireEventSubscriptionCapabilities(events: readonly SessionEventSubscription[]): void {
+    // COMPAT(sidebarStateEvents): added 2026-11-30, remove gate after 2027-05-30 once the
+    // supported daemon floor advertises sidebarStateEvents.
+    if (
+      events.includes("sidebar.state.changed") &&
+      this.lastServerInfoMessage?.features?.sidebarStateEvents !== true
+    ) {
+      throw new Error("Update the host to observe sidebar state changes.");
+    }
+    // COMPAT(scheduleEvents): added 2026-11-30, remove gate after 2027-05-30 once the
+    // supported daemon floor advertises scheduleEvents.
+    if (
+      events.includes("schedule.changed") &&
+      this.lastServerInfoMessage?.features?.scheduleEvents !== true
+    ) {
+      throw new Error("Update the host to observe schedule changes.");
+    }
   }
 
   async changeSidebarState(change: SidebarStateChange) {
@@ -7048,6 +7620,17 @@ export class DaemonClient {
     return this.sendNamespacedCorrelatedSessionRequest<"provider.quota.get_observation.response">({
       message: { type: "provider.quota.get_observation.request", providerId },
       timeout: 100_000,
+    });
+  }
+
+  /** What this environment's heavy-job queue is doing, for the Build queue card. */
+  async getHeavyJobStatus() {
+    // COMPAT(heavyJobStatus): added 2026-12-07, remove gate after 2027-06-07.
+    if (this.lastServerInfoMessage?.features?.heavyJobStatus !== true) {
+      throw new Error("Update the host to show its build queue.");
+    }
+    return this.sendNamespacedCorrelatedSessionRequest<"heavy_jobs.get_status.response">({
+      message: { type: "heavy_jobs.get_status.request" },
     });
   }
 
@@ -7627,6 +8210,21 @@ export class DaemonClient {
    * must not contain a `Uint8Array`.
    */
   async invokePluginRpc(pluginId: string, method: string, input: unknown): Promise<unknown> {
+    const leanMethod = method.startsWith("factory.lean.");
+    const modeChange =
+      (method === "factory.project.enable" || method === "factory.project.configure") &&
+      typeof input === "object" &&
+      input !== null &&
+      "mode" in input &&
+      input.mode !== undefined;
+    // COMPAT(factoryLeanClient): staged on 26.11.2700. Remove the old-daemon guard after
+    // 2027-05-28 once the daemon floor supports mode negotiation; retain availability checks.
+    if (
+      pluginId === "factory" &&
+      (leanMethod || modeChange) &&
+      this.getLastServerInfoMessage()?.features?.factoryLean !== true
+    )
+      throw new Error("Lean Factory is unavailable on this daemon.");
     assertPluginWireValue(input, "input");
     const requestId = this.createRequestId();
     if (!(input instanceof Uint8Array)) {
@@ -9042,6 +9640,16 @@ export class DaemonClient {
           type: "providers_snapshot_update",
           payload: msg.payload,
         };
+      case "sidebar.state.changed":
+        return {
+          type: "sidebar.state.changed",
+          payload: msg.payload,
+        };
+      case "schedule.changed":
+        return {
+          type: "schedule.changed",
+          payload: msg.payload,
+        };
       default:
         return null;
     }
@@ -9125,6 +9733,13 @@ export class DaemonClient {
   }
 }
 
+function extractNodeAttachmentFields(options: CreateAgentRequestOptions) {
+  return {
+    ...(options.attachedNodeIds?.length ? { attachedNodeIds: options.attachedNodeIds } : {}),
+    ...(options.primaryNodeId ? { primaryNodeId: options.primaryNodeId } : {}),
+  };
+}
+
 function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId: string) {
   const config = resolveAgentConfig(options);
 
@@ -9149,6 +9764,7 @@ function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId:
     ...(options.worktree ? { worktree: options.worktree } : {}),
     ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
     ...(options.background !== undefined ? { background: options.background } : {}),
+    ...extractNodeAttachmentFields(options),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
   });
@@ -9165,11 +9781,14 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     clientMessageId: _clientMessageId,
     callerAgentId: _callerAgentId,
     origin: _origin,
+    forwardedGovernance: _forwardedGovernance,
     outputSchema: _outputSchema,
     attachments: _attachments,
     worktree: _worktree,
     autoArchive: _autoArchive,
     background: _background,
+    attachedNodeIds: _attachedNodeIds,
+    primaryNodeId: _primaryNodeId,
     env: _env,
     workspaceId: _workspaceId,
     initialPrompt: _initialPrompt,
@@ -9199,4 +9818,11 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     provider: merged.provider,
     cwd: merged.cwd,
   };
+}
+
+/** A refused send as an error, carrying the host's code and refusal when it gave them. */
+function sendRejection(payload: SendAgentMessageResponseMessage["payload"]): Error {
+  const error = new Error(payload.error ?? "sendAgentMessage rejected");
+  if (payload.refusal) Object.assign(error, { refusal: payload.refusal });
+  return payload.errorCode ? Object.assign(error, { code: payload.errorCode }) : error;
 }

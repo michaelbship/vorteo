@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight } from "lucide-react-native";
+import { DisclosureCaret } from "@/components/settings/disclosure";
+
 import { useCallback, useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { StyleSheet } from "react-native-unistyles";
 import { taskCardStyles, TASK_CARD_BODY_INSET } from "@/agent-stream/task-card-styles";
 import {
   sectionDividerBleedStyle,
@@ -12,7 +13,7 @@ import { isWeb } from "@/constants/platform";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
-import type { Theme } from "@/styles/theme";
+
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
@@ -21,14 +22,18 @@ import { LIMIT_OBSERVATION_DETAIL_ID } from "./quota-reading";
 import { ProviderReconnectControl } from "./reconnect-control";
 import { ProviderResetControl } from "./reset-control";
 import { formatCountdown, formatResetMoment, formatUtcMoment } from "./reset-time";
-import { dayTicks, runwayDescription, runwayLabel, runwaySummary } from "./runway";
-import { DayAxis, RunwayLane } from "./runway-lane";
+import {
+  dayTicks,
+  runwayDescription,
+  runwayLabels,
+  runwaySummary,
+  runwayValue,
+  type DayTick,
+} from "./runway";
+import { DayAxis, LaneLabels, RunwayLane } from "./runway-lane";
 import { deriveTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
-const iconColor = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
-const Down = withUnistyles(ChevronDown, iconColor);
-const Right = withUnistyles(ChevronRight, iconColor);
 const OBSERVED_NOTE = "From last limit message";
 
 type Tone = "ok" | "warning" | "danger" | "stale";
@@ -74,6 +79,7 @@ export function QuotaAccountList({
           serverId={serverId}
           view={view}
           now={now}
+          ticks={ticks}
         />
       ))}
     </View>
@@ -127,6 +133,7 @@ function AccountRow({
   serverId,
   view,
   now,
+  ticks,
 }: {
   row: RankedAccount;
   first: boolean;
@@ -134,6 +141,7 @@ function AccountRow({
   serverId: string | null;
   view: ProviderUsageView;
   now: number;
+  ticks: readonly DayTick[];
 }) {
   const { account, runway } = row;
   const choice = usePanelStore((state) => state.quotaAccountExpanded[account.providerId]);
@@ -150,8 +158,9 @@ function AccountRow({
   );
   const { action, usage } = useConnection(account, serverId, view);
   const bleed = useSectionDividerBleed();
-  const Chevron = expanded ? Down : Right;
-  const label = runwayLabel(account, runway);
+
+  const value = runwayValue(account, runway);
+  const labels = useMemo(() => runwayLabels(account, runway, now), [account, runway, now]);
   const summary = runwaySummary(account, runway, now);
   const description = `${account.name}, next 7 days: ${runwayDescription(runway, now)}`;
   return (
@@ -173,16 +182,25 @@ function AccountRow({
           accessibilityLabel={`${account.name}, ${summary}`}
           testID={`global-quota-toggle-${account.providerId}`}
         >
-          <Chevron size={12} />
           <Text style={styles.name} numberOfLines={1}>
             {account.name}
           </Text>
-          {label ? (
+          <DisclosureCaret expanded={expanded} />
+          {value ? (
             <Text
-              style={[styles.label, label.tone === "danger" && styles.danger]}
-              testID={`global-quota-label-${account.providerId}`}
+              style={[
+                styles.value,
+                value.tone === "warning" && styles.warning,
+                value.tone === "danger" && styles.danger,
+              ]}
+              numberOfLines={1}
+              testID={`global-quota-value-${account.providerId}`}
             >
-              {label.text}
+              {value.before}
+              <Text style={[styles.valueStrong, value.tone === "default" && styles.valueReading]}>
+                {value.strong}
+              </Text>
+              {value.after}
             </Text>
           ) : null}
           {account.running > 0 ? (
@@ -206,16 +224,11 @@ function AccountRow({
       <Pressable onPress={toggle} focusable={false} style={styles.indent}>
         <RunwayLane
           runway={runway}
+          ticks={ticks}
           label={description}
           testID={`global-quota-lane-${account.providerId}`}
         />
-        <Text
-          style={styles.summary}
-          numberOfLines={1}
-          testID={`global-quota-summary-${account.providerId}`}
-        >
-          {summary}
-        </Text>
+        <LaneLabels labels={labels} testID={`global-quota-summary-${account.providerId}`} />
       </Pressable>
       {expanded ? (
         <AccountDetail account={account} now={now} serverId={serverId} canReset={!action} />
@@ -310,8 +323,7 @@ function Meter({ remaining, tone, label }: { remaining: number; tone: Tone; labe
   const fill = useMemo(
     () => [
       styles.fill,
-      tone === "warning" && styles.warningFill,
-      tone === "danger" && styles.dangerFill,
+      (tone === "warning" || tone === "danger") && styles.warningFill,
       tone === "stale" && styles.staleFill,
       { width: `${remaining}%` as `${number}%` },
     ],
@@ -548,11 +560,14 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
-  label: {
+  value: {
     flexShrink: 0,
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm - 1,
+    fontVariant: ["tabular-nums"],
   },
+  valueStrong: { fontWeight: theme.fontWeight.semibold },
+  valueReading: { color: theme.colors.foreground },
   running: {
     flexShrink: 0,
     marginLeft: theme.spacing[1],
@@ -561,11 +576,6 @@ const styles = StyleSheet.create((theme) => ({
     fontVariant: ["tabular-nums"],
   },
   indent: { marginLeft: INDENT },
-  summary: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm - 1,
-    fontVariant: ["tabular-nums"],
-  },
   detail: { gap: theme.spacing[3], paddingTop: theme.spacing[2] },
   status: { color: theme.colors.statusWarning, fontSize: theme.fontSize.sm - 1 },
   windowTop: { flexDirection: "row", alignItems: "baseline", gap: theme.spacing[1] },
@@ -598,8 +608,7 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.foregroundMuted,
     opacity: 0.55,
   },
-  warningFill: { backgroundColor: theme.colors.statusWarning, opacity: 1 },
-  dangerFill: { backgroundColor: theme.colors.destructive, opacity: 1 },
+  warningFill: { backgroundColor: theme.colors.statusDotWarning, opacity: 1 },
   staleFill: { backgroundColor: theme.colors.foregroundExtraMuted },
   momentRow: { alignSelf: "flex-start", maxWidth: "100%" },
   moment: {

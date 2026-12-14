@@ -64,14 +64,19 @@ const ClaudeUsageWindowSchema = z.object({
 // scopedLimitsFromResponse) so a single malformed or newly-shaped entry cannot take down
 // the windows that already parsed from the top-level keys.
 const ClaudeScopeLabelSchema = z
-  .object({ id: z.string().nullish(), display_name: z.string().nullish() })
+  .strictObject({ id: z.string().nullish(), display_name: z.string().nullish() })
   .nullish();
+
+const ClaudeScopeSchema = z.strictObject({
+  model: ClaudeScopeLabelSchema,
+  surface: ClaudeScopeLabelSchema,
+});
 
 const ClaudeLimitSchema = z.object({
   kind: z.string(),
   percent: ApiNumberSchema.nullish(),
   resets_at: z.string().nullish(),
-  scope: z.object({ model: ClaudeScopeLabelSchema, surface: ClaudeScopeLabelSchema }).nullish(),
+  scope: z.unknown(),
 });
 
 const ClaudeUsageResponseSchema = z.object({
@@ -139,8 +144,23 @@ function buildClaudePlan(
  * this one representation so the two shapes are reconciled exactly once, in
  * `reconcileScopedLimits`, rather than at each place a window is built.
  */
+function modelFamily(name: string | null | undefined): ProviderUsageWindow["claudeModelFamily"] {
+  const family = name?.toLowerCase();
+  switch (family) {
+    case "opus":
+    case "sonnet":
+    case "haiku":
+    case "fable":
+    case "mythos":
+      return family;
+    default:
+      return undefined;
+  }
+}
+
 interface ScopedLimit {
-  dimension: "model" | "surface";
+  family?: ProviderUsageWindow["claudeModelFamily"];
+  dimension: "model" | "surface" | "unclassified";
   /** The API's own identifier. Null on every response observed so far. */
   id: string | null;
   /** Display name, or the id when the API sends no display name. */
@@ -195,7 +215,8 @@ function normalizeName(name: string): string {
  *   a legacy key (never has an id) and its `limits[]` counterpart.
  */
 function isSameLimit(a: ScopedLimit, b: ScopedLimit): boolean {
-  if (a.dimension !== b.dimension) return false;
+  if (a.dimension === "unclassified" || a.dimension !== b.dimension || a.family !== b.family)
+    return false;
   if (a.id && b.id) return a.id === b.id;
   return normalizeName(a.name) === normalizeName(b.name);
 }
@@ -222,6 +243,7 @@ function reconcileScopedLimits(
     const twin = reconciled[index];
     reconciled[index] = {
       ...limit,
+      family: twin?.family === limit.family ? limit.family : undefined,
       usedPct: limit.usedPct ?? twin?.usedPct ?? null,
       resetsAt: limit.resetsAt ?? twin?.resetsAt ?? null,
     };
@@ -237,6 +259,7 @@ function scopedLimitFromLegacy(
     dimension: "model",
     id: null,
     name: spec.name,
+    family: modelFamily(spec.name),
     usedPct: window.utilization,
     resetsAt: window.resets_at ?? null,
   };
@@ -244,8 +267,20 @@ function scopedLimitFromLegacy(
 
 /** The scope of a `limits[]` entry, or null when it names nothing renderable. */
 function scopedLimitFromEntry(limit: ClaudeLimit): ScopedLimit | null {
+  if (!limit.scope) return null;
+  const reading = { usedPct: limit.percent ?? null, resetsAt: limit.resets_at ?? null };
+  const scope = ClaudeScopeSchema.safeParse(limit.scope);
+  if (!scope.success || (scope.data.model && scope.data.surface)) {
+    // An incomplete identity cannot be reconciled with any other row. Keep its own quota.
+    return {
+      dimension: "unclassified",
+      id: null,
+      name: "Scoped limit",
+      ...reading,
+    };
+  }
   for (const dimension of ["model", "surface"] as const) {
-    const entry = limit.scope?.[dimension];
+    const entry = scope.data[dimension];
     const id = entry?.id?.trim() || null;
     const name = entry?.display_name?.trim() || id;
     if (name) {
@@ -253,8 +288,11 @@ function scopedLimitFromEntry(limit: ClaudeLimit): ScopedLimit | null {
         dimension,
         id,
         name,
-        usedPct: limit.percent ?? null,
-        resetsAt: limit.resets_at ?? null,
+        family:
+          dimension === "model" && (!id || modelFamily(id) === modelFamily(name))
+            ? modelFamily(name)
+            : undefined,
+        ...reading,
       };
     }
   }
@@ -316,7 +354,7 @@ function scopedWindows(limits: ScopedLimit[]): ProviderUsageWindow[] {
     taken.add(id);
     // Emitted even at 0% and inactive: a zero bar answers "how much of this model have I
     // used", and the bar must not come and go between refreshes.
-    return windowFromUsedPct({
+    const window = windowFromUsedPct({
       id,
       label: `Weekly \u00b7 ${limit.name}`,
       utilizationPct: limit.usedPct,
@@ -324,6 +362,7 @@ function scopedWindows(limits: ScopedLimit[]): ProviderUsageWindow[] {
       windowMs: WEEK_MS,
       tone: toneFromUsedPct(limit.usedPct),
     });
+    return limit.family ? { ...window, claudeModelFamily: limit.family } : window;
   });
 }
 
@@ -559,7 +598,8 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
           {
             id: "claude-sign-in",
             label: "Subscription",
-            value: "Sign in with Claude for this account to show its usage.",
+            value:
+              "The daemon could not read this account’s saved Claude sign-in. Check its connection in Providers settings.",
           },
         ],
       };
@@ -684,6 +724,7 @@ export class ClaudeQuotaProvider implements ProviderUsageFetcher {
       providerId: this.providerId,
       displayName: this.displayName,
       status: "available",
+      fetchedAt: new Date(this.now()).toISOString(),
       planLabel: plan,
       windows,
       balances: [],

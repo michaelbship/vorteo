@@ -5,17 +5,18 @@ import type { AgentStreamEvent, AgentProvider } from "../agent/agent-sdk-types.j
  * captured prompt to its echo; repeated prompt text is never an identity. */
 export function mergeQueueHistory(
   history: AgentStreamEvent[],
-  accepted: (QueueAcceptedMessage & { restoreMissing?: boolean })[],
+  accepted: (QueueAcceptedMessage & { restoreMissing?: boolean; clientMessageId?: string })[],
   provider: AgentProvider,
 ): AgentStreamEvent[] {
   const events = [...history];
   for (const submission of accepted) {
+    const expectedClientId = submission.clientMessageId ?? submission.item.id;
     let index = events.findIndex(
       (event) =>
         event.type === "timeline" &&
         event.item.type === "user_message" &&
-        (event.item.clientMessageId === submission.item.id ||
-          event.item.messageId === submission.item.id ||
+        (event.item.clientMessageId === expectedClientId ||
+          event.item.messageId === expectedClientId ||
           (!!submission.providerMessageId &&
             event.item.messageId === submission.providerMessageId)),
     );

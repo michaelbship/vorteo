@@ -1,3 +1,4 @@
+import { useSidebarWorkspaceBudget } from "./workspace-row-budget";
 import { openFactoryInstructions, useProjectFactory } from "./factory-instructions";
 import { factoryOverviewRoute } from "./project-factory-model";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
@@ -5,7 +6,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 import { useWorkspaceArchiveBlockReason } from "@/workspace/lifecycle/archive";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
-import { hoverStyle } from "@/styles/hover";
+import { followRowSurface, hoverStyle } from "@/styles/hover";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
 import {
   useCallback,
@@ -14,7 +15,11 @@ import {
   type PropsWithChildren,
   type ReactNode,
 } from "react";
+import { useWorkspaceChecklistProgress } from "@/task-checklist/workspace-progress";
+import { formatChecklistProgressDetail } from "@/task-checklist/progress-flower";
+import { SIDEBAR_OPTIONAL_MARKS_WIDTH, useSidebarWidth } from "./sidebar-width";
 import { useSidebarActionSize } from "./use-sidebar-action-size";
+import { SidebarWorkspaceMenuTrigger } from "./workspace-menu-reveal";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import {
@@ -33,6 +38,8 @@ import {
   PinOff,
   Tag,
 } from "lucide-react-native";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { StyleSheet as NativeStyleSheet } from "react-native";
 import { isWeb } from "@/constants/platform";
 import { router } from "expo-router";
 import { useInstalledPlugins } from "@/plugins/registry";
@@ -59,7 +66,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
   ContextMenu,
@@ -72,6 +78,7 @@ import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/componen
 import { OpenInFileManagerMenuItem } from "@/workspace/open-in-file-manager/menu-item";
 import { resolveSidebarWorkspaceAccessibilityLabel } from "@/components/sidebar/sidebar-workspace-title";
 import {
+  selectWorkspaceServiceSummary,
   workspaceServiceLabelKey,
   type WorkspaceServiceSummary,
 } from "@/components/sidebar/workspace-meta-row";
@@ -574,7 +581,7 @@ export function SidebarWorkspaceMenu({
   workspaceKey,
   projectViewKey,
   workspaceTitle,
-  backdrop = "surfaceSidebarHover",
+  backdrop = "surfaceSidebar",
   serverId,
   workspaceId,
   workspaceLabels,
@@ -616,15 +623,14 @@ export function SidebarWorkspaceMenu({
     <DropdownMenu compactMode="sheet" open={open} onOpenChange={onOpenChange}>
       <Tooltip enabledOnDesktop={!open} enabledOnMobile={false}>
         <TooltipTrigger asChild>
-          <DropdownMenuTrigger
+          <SidebarWorkspaceMenuTrigger
             hitSlop={actionSize ? 0 : 8}
             style={actionStyle}
-            accessibilityRole={isWeb ? undefined : "button"}
             accessibilityLabel={t("sidebar.workspace.actions.menu")}
             testID={`sidebar-workspace-kebab-${workspaceKey}`}
           >
             {triggerIcon}
-          </DropdownMenuTrigger>
+          </SidebarWorkspaceMenuTrigger>
         </TooltipTrigger>
         <TooltipContent>
           <TooltipText label={t("sidebar.workspace.actions.menu")} />
@@ -716,26 +722,43 @@ export function SidebarWorkspaceContextMenu({
     onRename,
   });
   const {
-    settings: { workspaceTitleSource },
+    settings: { workspaceTitleSource, sidebarRowItems },
   } = useAppSettings();
   const { t } = useTranslation();
+  const width = useSidebarWidth();
+  const rowBudget = useSidebarWorkspaceBudget();
+  const hiddenHost = rowBudget?.layout.hidden.includes("host");
+  const checklistInRowName =
+    width < SIDEBAR_OPTIONAL_MARKS_WIDTH || !sidebarRowItems.activityBadges;
+  const fallbackChecklistProgress = useWorkspaceChecklistProgress(
+    workspace.serverId,
+    workspace.workspaceId,
+    checklistInRowName && !rowBudget,
+  );
+  const checklistProgress = rowBudget ? rowBudget.checklistProgress : fallbackChecklistProgress;
   const pullRequestLabel = workspace.prHint
     ? t("workspace.git.pr.accessibility.pullRequest", {
         number: workspace.prHint.number,
         context: getForgePresentation(normalizeForge(workspace.prHint.forge)).changeRequestContext,
       })
     : null;
+  const accessibleService = serviceSummary ?? selectWorkspaceServiceSummary(workspace.scripts);
   const rowAccessibilityLabel = resolveSidebarWorkspaceAccessibilityLabel({
     workspace,
     workspaceTitleSource,
     leadingProjectName,
-    hostBadgeLabel,
+    hostBadgeLabel: hostBadgeLabel ?? (hiddenHost ? t("sidebar.display.show.host") : null),
     pullRequestLabel,
-    serviceLabel: serviceSummary
-      ? t(workspaceServiceLabelKey(serviceSummary), {
-          name: serviceSummary.name,
+    serviceLabel: accessibleService
+      ? t(workspaceServiceLabelKey(accessibleService), {
+          name: accessibleService.name,
         })
       : null,
+    checklistLabel:
+      checklistInRowName && checklistProgress && checklistProgress.total > 0
+        ? formatChecklistProgressDetail(checklistProgress, t)
+        : null,
+    hiddenMarkLabels: rowBudget?.hiddenLabels,
     t,
   });
   const workspaceTarget = useMemo<WorkspaceLabelTarget>(
@@ -756,9 +779,30 @@ export function SidebarWorkspaceContextMenu({
           {...triggerProps}
           triggerRef={renameTriggerRef}
           enabledOnMobile={false}
-          accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
+          accessibilityLabel={isWeb ? undefined : (accessibilityLabel ?? rowAccessibilityLabel)}
+          {...(isWeb && {
+            accessibilityRole: undefined,
+            accessibilityState: undefined,
+            tabIndex: -1,
+            "aria-selected": undefined,
+          })}
           highlightStyle={highlightStyle}
         >
+          {/* Keep the keyboard target beside the row content, which has its own controls. */}
+          {isWeb ? (
+            <PressHighlight
+              accessibilityRole="button"
+              accessibilityLabel={accessibilityLabel ?? rowAccessibilityLabel}
+              accessibilityState={triggerProps.accessibilityState}
+              disabled={triggerProps.disabled}
+              onPressIn={triggerProps.onPressIn}
+              onPressOut={triggerProps.onPressOut}
+              onTouchMove={triggerProps.onTouchMove}
+              onPress={triggerProps.onPress}
+              style={NativeStyleSheet.absoluteFill}
+              testID="sidebar-workspace-navigation"
+            />
+          ) : null}
           {children}
         </ContextMenuTrigger>
         <ContextMenuContent
@@ -797,9 +841,7 @@ export function SidebarWorkspaceContextMenu({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  backdrop: (backdrop: SidebarSurfaceBackdrop) => ({
-    backgroundColor: theme.colors[backdrop],
-  }),
+  backdrop: (backdrop: SidebarSurfaceBackdrop) => followRowSurface(theme.colors[backdrop]),
   alignedTrigger: {
     marginLeft: 0,
     marginRight: 0,

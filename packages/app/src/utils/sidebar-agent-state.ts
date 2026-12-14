@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import {
   deriveAgentStateBucket,
   type AgentAttentionReason,
@@ -40,6 +41,118 @@ export const STATUS_BUCKET_ORDER: readonly SidebarStateBucket[] = [
   "running",
   "done",
 ] as const;
+
+/**
+ * A state anything you can talk to again can be in: a thread, a workspace, a sub-agent or a
+ * Factory role. The five a status mark draws, plus waiting on something that is not you.
+ */
+export type SidebarStatusKeyState = SidebarStateBucket | "waiting";
+
+/**
+ * Every state, in the order the hover key lists them. Waiting (an idle thread held up by someone
+ * else's review) sits with the states that ask nothing of the owner.
+ */
+export const STATUS_KEY_ORDER: readonly SidebarStatusKeyState[] = [
+  "needs_input",
+  "failed",
+  "attention",
+  "running",
+  "waiting",
+  "done",
+] as const;
+
+export const AGENT_STATE_WORD_KEYS = {
+  needs_input: "sidebar.statusBucket.needsInput",
+  failed: "sidebar.statusBucket.failed",
+  attention: "sidebar.statusBucket.readyToReview",
+  running: "sidebar.statusBucket.working",
+  waiting: "sidebar.statusBucket.waiting",
+  done: "sidebar.statusBucket.done",
+} as const satisfies Record<SidebarStatusKeyState, string>;
+
+/**
+ * The one name each state has. Every surface that describes a thread, a workspace, a sub-agent or
+ * a Factory role in words takes the word from here, so the same state never reads two ways.
+ */
+export function agentStateWord(state: SidebarStatusKeyState, t: TFunction): string {
+  return t(AGENT_STATE_WORD_KEYS[state]);
+}
+
+/**
+ * The state a lifecycle status is described as. Starting counts as working: the agent has been
+ * told to go and nothing is asked of you. Returns null for a status that is not an agent's
+ * lifecycle, such as a Factory role that was stopped or cancelled, which keeps its own word.
+ */
+export function agentStateFromStatus(status: string): SidebarStateBucket | null {
+  switch (status) {
+    case "initializing":
+    case "running":
+      return "running";
+    case "error":
+    case "failed":
+      return "failed";
+    case "idle":
+    case "closed":
+      return "done";
+    default:
+      return null;
+  }
+}
+
+/** What a status mark looks like, without the colours a theme gives it. */
+export type StatusMarkShape = "alert" | "cross" | "dot" | "ring" | "hourglass";
+
+/**
+ * What a mark's colour says. Colour reports an outcome or a request: amber needs the owner, red
+ * failed, green went well. Everything that asks nothing of the owner is grey, and the accent is
+ * never a status.
+ */
+export type StatusMarkTone = "needs_you" | "failed" | "went_well" | "quiet" | "faint";
+
+export interface StatusMark {
+  shape: StatusMarkShape;
+  tone: StatusMarkTone;
+  /**
+   * A turning ring: live work right now. Only Working has it; the Waiting hourglass drains and
+   * flips on its own slower loop, and every other mark stands still.
+   */
+  live: boolean;
+}
+
+const STATUS_MARKS = {
+  needs_input: { shape: "alert", tone: "needs_you", live: false },
+  // Its own shape, so it never differs from Ready to review by colour alone.
+  failed: { shape: "cross", tone: "failed", live: false },
+  attention: { shape: "dot", tone: "went_well", live: false },
+  running: { shape: "ring", tone: "quiet", live: true },
+  waiting: { shape: "hourglass", tone: "quiet", live: false },
+  done: { shape: "dot", tone: "faint", live: false },
+} as const satisfies Record<SidebarStatusKeyState, StatusMark>;
+
+/**
+ * The one mark each state has, beside its one word. Every surface that draws how a thread, a
+ * workspace, a sub-agent or a Factory role is doing takes the mark from here, through
+ * `StatusMark`, so the same state never looks two ways.
+ */
+export function agentStateMark(state: SidebarStatusKeyState): StatusMark {
+  return STATUS_MARKS[state];
+}
+
+/**
+ * The mark on an icon's corner: a tab, a palette entry, a sub-agent row, a project. Idle leaves
+ * the icon unmarked, because the icon already holds the place the idle dot would keep.
+ */
+export function cornerStateMark(state: SidebarStatusKeyState | null): StatusMark | null {
+  if (!state || state === "done") return null;
+  return agentStateMark(state);
+}
+
+/** The hover key's entries: every state once, with the one being pointed at marked current. */
+export function statusKeyEntries(
+  current: SidebarStatusKeyState,
+): { state: SidebarStatusKeyState; current: boolean }[] {
+  return STATUS_KEY_ORDER.map((state) => ({ state, current: state === current }));
+}
 
 /**
  * Collapses many workspace status buckets into the single most urgent one, so a

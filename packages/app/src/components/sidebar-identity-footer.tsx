@@ -1,4 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
+import { MarkHint } from "@/components/ui/mark-hint";
+import { CHECK_FOR_UPDATES_EXPLANATION } from "@/components/sidebar/explanations";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
@@ -14,7 +16,6 @@ import { formatLiveVersionSuffix } from "@/utils/live-revision";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 import { useVortonUpdate } from "@/vorton-updates/use-update";
 import { SidebarFooterQuota } from "@/provider-usage/footer-quota";
-import { FLOATING_PANEL_CONTROL_HEIGHT, FLOATING_PANEL_RADIUS } from "@/styles/floating-panel";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useVortonTouch } from "@/vorton-touch";
 
@@ -81,21 +82,23 @@ export function SidebarIdentityFooter({
     <>
       {rule ? <SidebarSectionRule /> : null}
       <View style={footerStyle} onLayout={measureRow} testID="sidebar-identity-footer">
-        <PressHighlight
-          onPress={openUpdates}
-          accessibilityRole="button"
-          accessibilityLabel={`${name}, ${versionText}. Check for updates`}
-          style={identityStyle}
-          onLayout={measureIdentity}
-          testID={versionTestID}
-        >
-          <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
-            {name}
-          </Text>
-          <Text style={styles.version} numberOfLines={1}>
-            {versionText}
-          </Text>
-        </PressHighlight>
+        <MarkHint {...CHECK_FOR_UPDATES_EXPLANATION}>
+          <PressHighlight
+            onPress={openUpdates}
+            accessibilityRole="button"
+            accessibilityLabel={`${name}, ${versionText}. Check for updates`}
+            style={identityStyle}
+            onLayout={measureIdentity}
+            testID={versionTestID}
+          >
+            <Text style={styles.name} numberOfLines={1} testID="sidebar-installation-name">
+              {name}
+            </Text>
+            <Text style={styles.version} numberOfLines={1}>
+              {versionText}
+            </Text>
+          </PressHighlight>
+        </MarkHint>
         <SidebarFooterQuota rowWidth={rowWidth} identityWidth={identityWidth} />
       </View>
     </>
@@ -122,9 +125,9 @@ const styles = StyleSheet.create((theme) => ({
   identity: {
     flexShrink: 0,
     maxWidth: "45%",
-    minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
+    minHeight: theme.shape.sidebarControlHeight,
     justifyContent: "center",
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.controlRadius,
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[1],
   },

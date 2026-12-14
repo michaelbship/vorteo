@@ -1,3 +1,9 @@
+import { boundBackgroundWork, loseRunningBackgroundWork } from "./background-work.js";
+import { createLocalRunnerRuntime } from "../factory/lean/runner-adapters.js";
+import { initializeRunnerProvenance } from "../factory/lean/runner-provenance.js";
+import { createLeanStateStore, emptyLedger } from "../factory/lean/state.js";
+import { ProjectFactoryStateStore } from "../factory/project/state.js";
+import { SessionHostFrameTooLargeError } from "../session-host/client.js";
 import { PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { PROJECT_FACTORY_ROLE_LABEL } from "../factory/project/roles.js";
 import {
@@ -5,19 +11,34 @@ import {
   type ChecklistGithubObservationPort,
 } from "./task-checklist/wake-service.js";
 import type { AgentGoals } from "./agent-sdk-types.js";
+import { OwnerCommandLedger } from "../owner-command/owner-command-ledger.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 
 import {
   prepareAgentMessage,
   formatAgentMessage,
+  formatOwnerCommandBody,
   formatSystemNotificationPrompt,
+  OwnerCommandDelivery,
 } from "./agent-messages/index.js";
 
 import { expect, test, vi, onTestFinished } from "vitest";
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
+import { buildProviderRegistry } from "./provider-registry.js";
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  realpathSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 
 import { join } from "node:path";
 
@@ -41,6 +62,8 @@ import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
 import { QuotaReservePolling } from "./quota-reserve/polling.js";
+import { usageLimitStopRowText } from "./quota-error.js";
+import { AccountQuotaGate } from "./usage-limit/account-quota-gate.js";
 
 import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
 
@@ -48,7 +71,14 @@ import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 
-import { toAgentPayload } from "./agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  projectAgentSnapshotSummary,
+  toAgentPayload,
+} from "./agent-projections.js";
+import { importSessionFromPersistence } from "./provider-session-import.js";
+import { importProviderSession } from "./import-sessions.js";
+import { createPersistedWorkspaceRecord } from "../workspace-registry.js";
 
 import { projectTimelineRows } from "./timeline-projection.js";
 
@@ -57,6 +87,7 @@ import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/
 import { startAgentRun, setupFinishNotification } from "./agent-prompt.js";
 
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
+import { findNativeSessionBusyError, NativeSessionBusyError } from "./native-session-busy.js";
 
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 
@@ -72,6 +103,7 @@ import type {
   AgentCreateSessionOptions,
   AgentFeature,
   AgentLaunchContext,
+  AgentPermissionRequest,
   AgentPromptInput,
   AgentProvider,
   AgentPersistenceHandle,
@@ -86,6 +118,8 @@ import type {
   ImportProviderSessionInput,
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
+  ConversationSettingsReading,
+  FetchCatalogOptions,
 } from "./agent-sdk-types.js";
 
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -708,6 +742,28 @@ async function startAndSteerThroughManager(
   return { manager, agentId: agent.id, workdir };
 }
 
+// #659: approvals route on the recorded creator. Only create_agent's authenticated caller sets
+// it; a create without one (websocket or CLI) records none, whatever its labels say.
+test("a caller-less create with a parent label records no creator", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-creator-"));
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger });
+  try {
+    const labelled = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { "paseo.parent-agent-id": "some-lead" },
+    });
+    expect(labelled.createdByAgentId).toBeUndefined();
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      createdByAgentId: "lead",
+    });
+    expect(created.createdByAgentId).toBe("lead");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("saved timeline can be read without loading or starting a provider", async () => {
   const store = new RecordingTimelineStore();
   await store.appendCommitted("saved-outbox", {
@@ -715,6 +771,10 @@ test("saved timeline can be read without loading or starting a provider", async 
     text: "Permanent run history",
   });
   const manager = new AgentManager({ clients: {}, durableTimelineStore: store, logger });
+  const unpaged = await manager.readUnpagedHistory("saved-outbox", async () => {
+    throw new Error("A saved timeline must not require native replay.");
+  });
+  expect(unpaged).toBeNull();
   const result = await manager.fetchSavedTimeline("saved-outbox", { limit: 0 });
   expect(result.rows).toContainEqual(
     expect.objectContaining({
@@ -3266,6 +3326,16 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       Date.parse(resetsAt) > Date.now() ? resetsAt : null,
     );
 
+    // A Claude transcript replay uses this same row text.
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: usageLimitStopRowText("You've hit your session limit"),
+        }),
+      ),
+    );
+
     // A reset credit ends the wait; Don't resume and Resume now are the owner's controls.
     const creditAt = new Date().toISOString();
     await manager.recoverQuotaAfterReset("claude", creditAt);
@@ -3347,6 +3417,246 @@ test("resuming a held worker team releases the team pause before queueing the co
     expect(manager.getAgent(root.id)?.config.quotaPausedAt).toBeUndefined();
     expect(manager.getAgent(worker.id)?.config.quotaPausedAt).toBeUndefined();
     expect(() => manager.assertQuotaNotPaused(root.id)).not.toThrow();
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("resumeAfterUsageLimit releases the hold and resets error lifecycle before waking existing queued items", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-order-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: SteeringTestSession[] = [];
+  class OrderClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SteeringTestSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new OrderClient() },
+    registry: storage,
+    logger,
+  });
+  let observedAtQueueWake: { lifecycle?: string; releasedAt?: string } | null = null;
+  let pausedDuringQueue = false;
+  manager.setMessageQueueControl({
+    queueRestartContinuation: async () => {},
+    wake() {},
+    pause: async () => {},
+    acceptedHistory: async () => [],
+    reconcileHistory: async () => {},
+    recordProviderMessageId: async () => {},
+    suppressHistoryRestoration: async () => {},
+    read: async () => ({ paused: false, items: [] }) as never,
+    queueUsageLimitContinuation: async (agentId) => {
+      const live = manager.getAgent(agentId);
+      observedAtQueueWake = {
+        lifecycle: live?.lifecycle,
+        releasedAt: live?.config.usageLimitHold?.releasedAt,
+      };
+      return pausedDuringQueue ? ("paused" as const) : ("existing" as const);
+    },
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      code: "quota_exhausted",
+      error: "Quota reached",
+      usageLimit: { resetsAt: "2026-10-22T18:00:00.000Z" },
+    });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("error"));
+
+    pausedDuringQueue = true;
+    expect(
+      await manager.resumeAfterUsageLimit(agent.id, { manual: false, text: "Continue." }),
+    ).toBe(false);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("error");
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.releasedAt).toBeUndefined();
+
+    pausedDuringQueue = false;
+    const released = await manager.resumeAfterUsageLimit(agent.id, {
+      manual: false,
+      text: "Continue.",
+    });
+    expect(observedAtQueueWake).toEqual({
+      lifecycle: "idle",
+      releasedAt: expect.any(String),
+    });
+    expect(released).toMatchObject({ attempts: 1, releasedAt: observedAtQueueWake?.releasedAt });
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("admitQueuedMessageQuota blocks automatic queue dispatch during 0% telemetry and allows explicit sendNow override", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-quota-gate-override-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: SteeringTestSession[] = [];
+  class GateClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SteeringTestSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { antigravity: new GateClient() },
+    registry: storage,
+    logger,
+  });
+  const woken: string[] = [];
+  manager.setMessageQueueControl({
+    queueRestartContinuation: async () => {},
+    wake(id) {
+      woken.push(id);
+    },
+    pause: async () => {},
+    acceptedHistory: async () => [],
+    reconcileHistory: async () => {},
+    recordProviderMessageId: async () => {},
+    suppressHistoryRestoration: async () => {},
+  });
+  let remainingPct = 0;
+  const gate = new AccountQuotaGate({
+    readCachedUsage: async () => ({
+      fetchedAt: new Date().toISOString(),
+      providers: [
+        {
+          providerId: "antigravity",
+          providerLabel: "Antigravity",
+          status: "available",
+          windows: [
+            {
+              id: "third-party",
+              label: "Claude / GPT",
+              remainingPct,
+              usedPct: 100 - remainingPct,
+              resetsAt: new Date(Date.now() + 60 * 60_000).toISOString(),
+              antigravityModelGroup: "third_party",
+            },
+          ],
+          fetchedAt: new Date().toISOString(),
+        } as never,
+      ],
+    }),
+    readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+    resolveProviderType: (provider) => manager.resolveProviderType(provider),
+    onQueueWake: (id) => manager.wakeMessageQueue(id),
+  });
+  manager.setAccountQuotaGate(gate);
+  try {
+    const agent = await manager.createAgent(
+      { provider: "antigravity", model: "claude-opus-4-6", cwd: workdir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(false);
+
+    // Send now recovers from an error lifecycle and runs without touching admitQueuedMessageQuota.
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "antigravity",
+      code: "quota_exhausted",
+      error: "Individual quota reached",
+      usageLimit: { unproductive: true },
+    });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("error"));
+    const sendNowStream = await manager.startQueuedMessageNow(
+      agent.id,
+      "Override now",
+      {
+        id: "m-now",
+        revision: 0,
+        text: "Override now",
+        attachments: [],
+        createdAt: new Date().toISOString(),
+        delivery: {
+          status: "dispatching",
+          attemptId: "att-1",
+          startedAt: new Date().toISOString(),
+        },
+        sendNow: { expectedTurnId: null },
+      },
+      () => true,
+    );
+    expect(sendNowStream).not.toBeNull();
+    const drain = (async () => {
+      for await (const event of sendNowStream!) void event;
+    })();
+    await vi.waitFor(() => expect(sessions[0].startPrompts).toContain("Override now"));
+    sessions[0].pushEvent({
+      type: "turn_completed",
+      provider: "antigravity",
+      turnId: "active-turn-1",
+    });
+    await drain;
+
+    // Telemetry recovery rechecks the registered waiting agent and wakes its queue.
+    expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(false);
+    remainingPct = 100;
+    await gate.recheckWaitingAgents();
+    expect(woken).toContain(agent.id);
+    expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(true);
+
+    // An auto-resumable usageLimitHold holds queued messages until released, even when telemetry clears.
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "antigravity",
+      code: "quota_exhausted",
+      error: "Individual quota reached",
+      usageLimit: { unproductive: true },
+    });
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("error"));
+    expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(false);
+
+    // Turning off auto-resume / opting out recovers the quota-caused error lifecycle once quota recovers.
+    await manager.updateUsageLimitHold(agent.id, (hold) =>
+      hold ? { ...hold, optOut: true } : undefined,
+    );
+    gate.clearLiveStop("antigravity", "claude-opus-4-6", { recordCompletion: true });
+    expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(true);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold?.releasedAt).toBeDefined();
+
+    // Non-history turn_completed wakes peer waiting agents immediately.
+    woken.length = 0;
+    gate.registerWaitingAgent("peer-agent", "antigravity", "claude-sonnet-4-5");
+    const directStream = await manager.streamAgent(agent.id, "Direct check");
+    const drainDirect = (async () => {
+      for await (const event of directStream) void event;
+    })();
+    await vi.waitFor(() => expect(sessions[0].startPrompts).toContain("Direct check"));
+    sessions[0].pushEvent({
+      type: "turn_completed",
+      provider: "antigravity",
+      turnId: "active-turn-2",
+    });
+    await drainDirect;
+    await vi.waitFor(() => expect(woken).toContain("peer-agent"));
+
+    // Stale persisted usageLimitHold must not override a cleared live agent hold while persist catches up.
+    await manager.flush();
+    const storedRecord = await storage.get(agent.id);
+    expect(storedRecord).toBeDefined();
+    await storage.upsert({
+      ...storedRecord!,
+      config: {
+        ...storedRecord!.config,
+        usageLimitHold: { stoppedAt: new Date().toISOString(), attempts: 0 },
+      },
+    });
+    expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(true);
+    expect(
+      await manager.resumeAfterUsageLimit(agent.id, { manual: false, text: "Continue." }),
+    ).toBeNull();
   } finally {
     await manager.flush();
     rmSync(workdir, { recursive: true, force: true });
@@ -4094,6 +4404,67 @@ test("listDraftCommands uses explicit model config without default model fetchin
   ]);
 });
 
+test("listDraftCommands gets OpenCode commands from the registry client without creating a session", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-opencode-draft-"));
+  const requests: string[] = [];
+  const responses = new Map<string, unknown>([
+    ["/api/info", { version: "2.0.10", pid: 1, urls: [], paths: { tmp: workdir } }],
+    ["/api/plugin", { data: [{ id: "fixture", state: { status: "active" } }] }],
+    ["/api/command", { data: [{ name: "review", description: "Review changes" }] }],
+    ["/api/skill", { data: [] }],
+  ]);
+  const server = createHttpServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+    requests.push(`${request.method} ${path}`);
+    const payload = request.method === "GET" ? responses.get(path) : undefined;
+    response.writeHead(payload === undefined ? 404 : 200, { "Content-Type": "application/json" });
+    response.end(JSON.stringify(payload ?? {}));
+  });
+  onTestFinished(async () => {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("Missing OpenCode fixture port");
+  const client = buildProviderRegistry(logger, {
+    runtimeSettings: {
+      opencode: {
+        env: {
+          PASEO_OPENCODE_SERVER_URL: `http://127.0.0.1:${address.port}`,
+          PASEO_OPENCODE_SERVER_PASSWORD: "",
+        },
+      },
+    },
+  }).opencode.createClient(logger);
+  onTestFinished(() => client.shutdown?.());
+  const manager = new AgentManager({
+    clients: { opencode: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+
+  const commands = await manager
+    .listDraftCommands({ provider: "opencode", cwd: workdir, model: "fixture/model" })
+    .catch((error: unknown) => error);
+  expect(requests.toSorted()).toEqual([
+    "GET /api/command",
+    "GET /api/info",
+    "GET /api/plugin",
+    "GET /api/skill",
+  ]);
+  expect(commands).toContainEqual({
+    name: "review",
+    description: "Review changes",
+    argumentHint: "",
+    kind: "command",
+  });
+});
+
 test("listDraftSkillCatalog reads skills and built-in skills from one draft session", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-skills-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -4503,6 +4874,212 @@ test("setAgentMode persists the selected mode across session reload", async () =
   const reloaded = await manager.reloadAgentSession(snapshot.id);
   expect(reloaded.config.modeId).toBe("full-access");
   expect(reloaded.currentModeId).toBe("full-access");
+});
+
+test("a thread another program writes continues in a native copy, forked once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-native-copy-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  let beforeClose: (() => Promise<void>) | undefined;
+  let editDuringFork: (() => Promise<void>) | undefined;
+  class HeldElsewhereClient extends TestAgentClient {
+    readonly forked: string[] = [];
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new TestAgentSession(config);
+      session.describePersistence = () => ({ provider: "codex", sessionId: "held-thread" });
+      const close = session.close.bind(session);
+      session.close = async () => {
+        await beforeClose?.();
+        await close();
+      };
+      return session;
+    }
+    override async resumeSession(
+      handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      if (handle.sessionId === "held-thread") {
+        throw new NativeSessionBusyError({
+          provider: "codex",
+          sessionId: handle.sessionId,
+          holder: { kind: "chatgpt_desktop" },
+          canContinueInCopy: true,
+        });
+      }
+      const session = new TestAgentSession({ provider: "codex", cwd: config?.cwd ?? workdir });
+      session.describePersistence = () => ({ provider: "codex", sessionId: handle.sessionId });
+      return session;
+    }
+    readonly forkEnvs: Array<Record<string, string> | undefined> = [];
+    async forkNativeSession(
+      handle: AgentPersistenceHandle,
+      options: { cwd: string; env?: Record<string, string> },
+    ): Promise<AgentPersistenceHandle> {
+      this.forked.push(handle.sessionId);
+      this.forkEnvs.push(options.env);
+      // A fork takes seconds; the owner may rename the thread meanwhile.
+      await editDuringFork?.();
+      return { provider: "codex", sessionId: "copy-thread", nativeHandle: "copy-thread" };
+    }
+  }
+  const client = new HeldElsewhereClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    // The account's configured home outranks a thread's saved launch environment, as on resume.
+    providerDefinitions: {
+      codex: { enabled: true, configuredEnv: { CODEX_HOME: "/selected-account" } },
+    },
+    registry: storage,
+    logger,
+  });
+  const deps = { agentManager: manager, agentStorage: storage, logger };
+  try {
+    // A loaded, idle thread whose Codex process lost the thread (it restarted while another
+    // program opened it): its runtime is closed under the same lock, then it is copied.
+    const loadedIdle = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const closeEntered = deferred<void>();
+    const releaseClose = deferred<void>();
+    beforeClose = () => {
+      closeEntered.resolve();
+      return releaseClose.promise;
+    };
+    const copyWhileIdle = manager.continueInNativeCopy(loadedIdle.id, {
+      expectedSessionId: "held-thread",
+    });
+    await closeEntered.promise;
+    try {
+      expect(() => manager.streamAgent(loadedIdle.id, "send during close")).toThrow(
+        "closing its idle session",
+      );
+    } finally {
+      releaseClose.resolve();
+      beforeClose = undefined;
+      await copyWhileIdle;
+    }
+    expect(manager.getAgent(loadedIdle.id)).toBeNull();
+    expect((await storage.get(loadedIdle.id))?.persistence?.sessionId).toBe("copy-thread");
+    expect(client.forked).toEqual(["held-thread"]);
+    client.forked.length = 0;
+    client.forkEnvs.length = 0;
+
+    const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(created.id);
+    await storage.flush();
+
+    // A Factory thread stays on its governed native thread: refused, nothing copied.
+    const factory = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.closeAgent(factory.id);
+    await storage.flush();
+    const factoryRecord = (await storage.get(factory.id))!;
+    await storage.upsert({
+      ...factoryRecord,
+      config: { ...factoryRecord.config, factoryCodexBoundary: "no-tool-effects" },
+    });
+    await expect(
+      manager.continueInNativeCopy(factory.id, { expectedSessionId: "held-thread" }),
+    ).rejects.toThrow();
+    expect(client.forked).toEqual([]);
+
+    const createdRecord = (await storage.get(created.id))!;
+    await storage.upsert({ ...createdRecord, launchEnv: { CODEX_HOME: "/stale-home" } });
+    await expect(ensureAgentLoaded(created.id, deps)).rejects.toBeInstanceOf(
+      NativeSessionBusyError,
+    );
+    editDuringFork = async () => {
+      const current = (await storage.get(created.id))!;
+      await storage.upsert({ ...current, title: "Renamed during the copy" });
+    };
+    await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    editDuringFork = undefined;
+    // A second press for the same refusal finds the thread already moved and forks nothing.
+    await manager.continueInNativeCopy(created.id, { expectedSessionId: "held-thread" });
+    expect(client.forked).toEqual(["held-thread"]);
+    // The copy is made in the Codex home the resume will read.
+    expect(client.forkEnvs[0]?.CODEX_HOME).toBe("/selected-account");
+    // Only the saved session changed; the rename made during the fork is kept, and the copy
+    // remembers the conversation it came from.
+    expect(await storage.get(created.id)).toMatchObject({
+      title: "Renamed during the copy",
+      persistence: { sessionId: "copy-thread", metadata: { forkedFrom: "held-thread" } },
+    });
+
+    await expect(
+      manager.continueInNativeCopy(created.id, { expectedSessionId: "another-thread" }),
+    ).rejects.toThrow("This thread now uses another conversation");
+    expect(client.forked).toEqual(["held-thread"]);
+
+    // A send that read the old pointer before the copy resumes the copy, not the original.
+    const loaded = await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "held-thread", nativeHandle: "held-thread" },
+      { cwd: workdir },
+      created.id,
+    );
+    expect(loaded.id).toBe(created.id);
+    expect(loaded.persistence?.sessionId).toBe("copy-thread");
+    await manager.runAgent(created.id, "sent on the copy");
+    await storage.flush();
+    // A provider refresh during a completed turn does not return the daemon's copy lineage.
+    await storage.upsert({ ...createdRecord, title: "Renamed during the copy" });
+    await storage.flush();
+    const reopened = new AgentStorage(join(workdir, "agents"), logger);
+    expect(await reopened.get(created.id)).toMatchObject({
+      title: "Renamed during the copy",
+      persistence: {
+        provider: "codex",
+        sessionId: "copy-thread",
+        metadata: { forkedFrom: "held-thread" },
+      },
+    });
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a busy refusal raised as a loaded thread starts its turn keeps its type", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-busy-start-"));
+  class HeldAtStartSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      // A loaded thread whose Codex process restarted finds the thread held on reconnect, after
+      // the time a reconnect takes; the caller is already waiting for the turn to start.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: null,
+        canContinueInCopy: true,
+      });
+    }
+  }
+  class HeldAtStartClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new HeldAtStartSession(config);
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new HeldAtStartClient() }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    // As the send handler does: wait for the turn once the run has been dispatched.
+    await expect(startAgentRun(manager, agent.id, "continue", logger)).resolves.toEqual({
+      disposition: "turn_started",
+    });
+    const startError = await manager.waitForAgentRunStart(agent.id).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(findNativeSessionBusyError(startError)).not.toBeNull();
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("reload releases the original writer before resuming the same session", async () => {
@@ -5332,6 +5909,776 @@ test("a tool-less agent launches without tools, only on Claude, and stays tool-l
   await reloaded.flush();
   expect((await reloadedStorage.get(agent.id))?.config?.toolAccess).toBe("none");
 });
+
+test("only reserved local runners require Factory state during recovery and ordinary turns", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "factory-provenance-")));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const pool = join(home, "factory", "lean");
+  mkdirSync(pool, { recursive: true });
+  const workspaceId = randomUUID();
+  const projectId = randomUUID();
+  const cwd = join(pool, "runner-workspaces", "a".repeat(64), "foreman-op-1-" + "a".repeat(40));
+  mkdirSync(cwd, { recursive: true });
+  const privateWorkspace = randomUUID();
+  const rows = [{ workspaceId, cwd: home, projectId }];
+  const workspace = {
+    list: async () => rows,
+    get: async (id: string) => rows.find((row) => row.workspaceId === id) ?? null,
+  };
+  const ledger = createLeanStateStore(home);
+  const ledgerReads = vi.spyOn(ledger, "read");
+  const configReads = vi.spyOn(ProjectFactoryStateStore.prototype, "read");
+  onTestFinished(() => configReads.mockRestore());
+  writeFileSync(join(home, "factory", "projects.json"), "broken");
+  const file = join(pool, projectId + ".json");
+  writeFileSync(file, "broken");
+  const path = join(home, "agents");
+  const storage = new AgentStorage(path, logger);
+  const ordinary = randomUUID();
+  const privateId = randomUUID();
+  const instant = new Date().toISOString();
+  const base: StoredAgentRecord = {
+    id: ordinary,
+    cwd: home,
+    workspaceId,
+    provider: "claude",
+    createdAt: instant,
+    updatedAt: instant,
+    lastStatus: "idle",
+    labels: {},
+    config: { toolAccess: "none" },
+  };
+  await storage.upsert({ ...base, factoryRunnerProjectId: projectId });
+  expect((await storage.get(ordinary))?.factoryRunnerProjectId).toBeUndefined();
+  const callTool = vi.fn(async () => ({ content: [] }));
+  function restart() {
+    const registry = new AgentStorage(path, logger);
+    const host = new AgentManager({
+      registry,
+      logger,
+      clients: {
+        claude: new (class extends TestAgentClient {
+          override async createSession(config: AgentSessionConfig) {
+            const session = await super.createSession(config);
+            return Object.assign(session, {
+              describePersistence: () => ({ provider: "claude", sessionId: session.id }),
+            });
+          }
+        })("claude"),
+      },
+      pluginAgentTools: { callTool, detachTools() {}, isToolPluginAvailable: () => true },
+      providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    });
+    return { registry, host };
+  }
+  const first = restart();
+  await initializeRunnerProvenance(home, first.registry, first.host, workspace, logger, ledger);
+  expect(ledgerReads).not.toHaveBeenCalled();
+  rows.push({ workspaceId: privateWorkspace, cwd, projectId });
+  await storage.upsert({ ...base, id: privateId, workspaceId: privateWorkspace, cwd });
+  const damaged = restart();
+  await initializeRunnerProvenance(home, damaged.registry, damaged.host, workspace, logger, ledger);
+  expect(ledgerReads).toHaveBeenCalledTimes(1);
+  await expect(
+    damaged.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId,
+    }),
+  ).rejects.toThrow("verified project reservation");
+  ledgerReads.mockClear();
+  const agent = await damaged.host.createAgent({ provider: "claude", cwd: home }, ordinary, {
+    workspaceId,
+  });
+  await expect(damaged.host.getToolAccess(agent.id)).resolves.toBe("none");
+  const normal = await damaged.host.createAgent({ provider: "claude", cwd: home }, undefined, {
+    workspaceId,
+  });
+  await expect(damaged.host.getToolAccess(normal.id)).resolves.toBe("default");
+  const tool = {
+    name: "inspect",
+    description: "Inspect the fixture",
+    inputSchema: {},
+    pluginId: "test",
+    pluginInstanceId: "test",
+  };
+  await damaged.host.executePluginTool(tool, normal.id, {});
+  await damaged.host.executePluginTool(tool, agent.id, {});
+  await expect(damaged.host.hasFactoryOperationalRole(agent.id)).resolves.toBe(false);
+  damaged.host.trackFactoryHostRunner(agent.id, null);
+  await expect(damaged.host.hasFactoryOperationalRole(agent.id)).resolves.toBe(false);
+  await expect(damaged.host.executePluginTool(tool, agent.id, {})).rejects.toThrow("unavailable");
+  expect(callTool).toHaveBeenCalledTimes(2);
+  await damaged.host.setAgentMode(normal.id, "default");
+  const result = await damaged.host.runAgent(normal.id, "hello");
+  expect(result).toBeDefined();
+  expect(ledgerReads).not.toHaveBeenCalled();
+  expect(configReads).not.toHaveBeenCalled();
+  await damaged.host.closeAgent(normal.id);
+  await damaged.host.closeAgent(agent.id);
+  await damaged.host.flush();
+
+  // A crash after sealing the reservation left an unmarked Claude acceptance record.
+  const reservedId = randomUUID();
+  const runner = {
+    agentId: privateId,
+    role: "foreman-op" as const,
+    account: "claude",
+    providerType: "claude",
+    accountDefinition: null,
+    attempt: 1,
+    openedAt: instant,
+    serverId: null,
+  };
+  writeFileSync(
+    file,
+    JSON.stringify({
+      ...emptyLedger(),
+      pendingRunnerLaunches: {
+        [privateId]: { workspaceId: privateWorkspace, runner },
+        [reservedId]: { workspaceId: privateWorkspace, runner: { ...runner, agentId: reservedId } },
+      },
+    }),
+  );
+  const restored = restart();
+  await initializeRunnerProvenance(
+    home,
+    restored.registry,
+    restored.host,
+    workspace,
+    logger,
+    ledger,
+  );
+  await expect(restored.host.getToolAccess(reservedId)).resolves.toBe("none");
+  const enrolled = await restored.registry.get(privateId);
+  expect(enrolled?.factoryRunnerProjectId).toBe(projectId);
+  await restored.registry.upsert({ ...enrolled!, factoryRunnerProjectId: "another" });
+  expect((await restored.registry.get(privateId))?.factoryRunnerProjectId).toBe(projectId);
+  const settings = {
+    enabled: true,
+    paused: false,
+    mode: "lean",
+    repository: "example/project",
+    roles: {},
+    workers: { workerProfileId: null, reviewerProfileId: null },
+  };
+  function settingsFile(overrides: Partial<typeof settings>) {
+    writeFileSync(
+      join(home, "factory", "projects.json"),
+      JSON.stringify({
+        schemaVersion: 1,
+        projects: { [projectId]: { ...settings, ...overrides } },
+      }),
+    );
+  }
+  const reopen = () =>
+    restored.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId: privateWorkspace,
+    });
+  for (const inactive of [{ paused: true }, { enabled: false }, { mode: "crew" }]) {
+    settingsFile(inactive);
+    await expect(reopen()).rejects.toThrow("reservation is unavailable");
+  }
+  settingsFile({});
+  const saved = {
+    ...runner,
+    workspaceId: privateWorkspace,
+    closedAt: null,
+    closeReason: null,
+    issue: null,
+  };
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: saved } }));
+  await expect(
+    restored.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId,
+    }),
+  ).rejects.toThrow("reservation is unavailable");
+  const privateRow = rows.find((row) => row.workspaceId === privateWorkspace)!;
+  privateRow.projectId = randomUUID();
+  await expect(reopen()).rejects.toThrow("reservation is unavailable");
+  privateRow.projectId = projectId;
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: runner } }));
+  await expect(reopen()).rejects.toThrow("reservation is unavailable");
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: saved } }));
+  const acceptance = await reopen();
+  await restored.host.reloadAgentSession(acceptance.id);
+  const unused = () => {
+    throw new Error("Unexpected runner launch during recovery");
+  };
+  const { runners } = createLocalRunnerRuntime({
+    projectId,
+    installation: "test",
+    repository: "example/project",
+    logger,
+    agentManager: restored.host,
+    agentStorage: restored.registry,
+    state: ledger,
+    now: () => new Date(),
+    workspaces: {
+      get: async (id) => {
+        const row = await workspace.get(id);
+        return (
+          row && {
+            ...row,
+            kind: "worktree",
+            displayName: "runner",
+            title: null,
+            branch: null,
+            baseBranch: null,
+            worktreeRoot: cwd,
+            mainRepoRoot: null,
+            isPaseoOwnedWorktree: true,
+            createdAt: instant,
+            updatedAt: instant,
+            archivedAt: null,
+            autoArchivedChangeRequestUrl: null,
+            pinnedAt: null,
+          }
+        );
+      },
+    },
+    github: { rest: unused },
+    createAgent: unused,
+    resolveWorkspace: unused,
+    roleAccounts: unused,
+    accountDefinitions: unused,
+    accounts: {
+      readyProviders: unused,
+      providerType: unused,
+      profileAccount: unused,
+      readUsage: unused,
+      defaultProvider: unused,
+      destinationAccounts: unused,
+    },
+  });
+  const reattach = () => runners.reattach([runner]);
+  expect((await reattach()).attached).toHaveLength(1);
+  privateRow.projectId = randomUUID();
+  await expect(reattach()).rejects.toThrow("active workspace");
+  privateRow.projectId = projectId;
+  const historical = { ...saved, workspaceId: undefined };
+  const historicalLedger = JSON.stringify({
+    ...emptyLedger(),
+    runners: { [privateId]: historical },
+  });
+  writeFileSync(file, historicalLedger);
+  await expect(reattach()).rejects.toThrow("original sealed workspace");
+  expect(readFileSync(file, "utf8")).toBe(historicalLedger);
+  writeFileSync(file, JSON.stringify({ ...emptyLedger(), runners: { [privateId]: saved } }));
+  runners.dispose();
+
+  await expect(restored.host.getToolAccess(acceptance.id)).resolves.toBe("none");
+  await expect(restored.host.setAgentMode(acceptance.id, "plan")).rejects.toThrow("tool boundary");
+  await expect(
+    restored.host.respondToPermission(acceptance.id, "fixture", { behavior: "allow" }),
+  ).rejects.toThrow("cannot receive tool approval overrides");
+  await restored.host.closeAgent(acceptance.id);
+  await restored.host.flush();
+  writeFileSync(join(home, "factory", "projects.json"), "broken");
+  writeFileSync(file, "broken");
+  ledgerReads.mockClear();
+  const again = restart();
+  await initializeRunnerProvenance(home, again.registry, again.host, workspace, logger, ledger);
+  expect(ledgerReads).toHaveBeenCalledTimes(1);
+  await expect(again.host.getToolAccess(privateId)).resolves.toBe("none");
+  await expect(
+    again.host.createAgent({ provider: "claude", cwd, toolAccess: "none" }, privateId, {
+      workspaceId: privateWorkspace,
+    }),
+  ).rejects.toThrow("damaged");
+});
+
+test("Factory runner recovery keeps both daemon home paths and parks a reserved workspace orphan", async () => {
+  const home = realpathSync.native(mkdtempSync(join(tmpdir(), "factory-home-")));
+  onTestFinished(() => rmSync(home, { recursive: true, force: true }));
+  const alias = join(home, "alias");
+  symlinkSync(home, alias, "junction");
+  const projectId = randomUUID();
+  const logical = join(
+    alias,
+    "factory",
+    "lean",
+    "runner-workspaces",
+    "b".repeat(64),
+    "foreman-op-1",
+  );
+  const canonical = join(
+    home,
+    "factory",
+    "lean",
+    "runner-workspaces",
+    "b".repeat(64),
+    "foreman-op-2",
+  );
+  mkdirSync(logical, { recursive: true });
+  mkdirSync(canonical, { recursive: true });
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const makeHost = () =>
+    new AgentManager({
+      registry: storage,
+      logger,
+      clients: { claude: new TestAgentClient("claude") },
+      providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    });
+  const host = makeHost();
+  const ledger = createLeanStateStore(alias);
+  const reads = vi.spyOn(ledger, "read");
+  const reserved = vi.spyOn(host, "reserveFactoryWorkspace");
+  const tracked = vi.spyOn(host, "trackFactoryHostRunner");
+  const rows = [logical, canonical].map((cwd) => ({ workspaceId: randomUUID(), cwd, projectId }));
+  const acceptanceName = `acceptance-private-2-${"a".repeat(40)}`;
+  const acceptance = {
+    workspaceId: randomUUID(),
+    projectId,
+    cwd: join(home, "factory", "lean", "runner-workspaces", "b".repeat(64), acceptanceName),
+  };
+  const delivery = {
+    workspaceId: `wks_delivery_${randomUUID().replaceAll("-", "")}`,
+    projectId,
+    cwd: "",
+  };
+  delivery.cwd = join(home, "factory", "lean", "delivery-runners", delivery.workspaceId);
+  mkdirSync(delivery.cwd, { recursive: true });
+  const ordinary = { workspaceId: randomUUID(), cwd: home, projectId };
+  const mixedAcceptance = (root: string) =>
+    join(
+      root,
+      "FACTORY",
+      "LEAN",
+      "RUNNER-WORKSPACES",
+      "B".repeat(64),
+      acceptanceName.toUpperCase(),
+    );
+  const mixedCase = [home, alias]
+    .flatMap((root) => [
+      join(root, "FACTORY", "LEAN", "RUNNER-WORKSPACES", "B".repeat(64), "FOREMAN-OP-2"),
+      join(root, "FACTORY", "LEAN", "DELIVERY-RUNNERS", delivery.workspaceId.toUpperCase()),
+      mixedAcceptance(root),
+    ])
+    .map((cwd) => ({ workspaceId: randomUUID(), cwd, projectId }));
+  const wrongShape = [
+    join(delivery.cwd, "nested"),
+    join(home, "factory", "lean", "delivery-runners", "wks_delivery_invalid"),
+    join(logical, "nested"),
+    join(acceptance.cwd, "nested"),
+    join(home, "factory", "lean", "runner-workspaces", "b".repeat(63), "foreman-op-2"),
+  ].map((cwd) => ({
+    workspaceId: randomUUID(),
+    cwd,
+    projectId,
+  }));
+  const workspaceRows = [...rows, delivery, acceptance, ordinary, ...mixedCase, ...wrongShape];
+  const now = new Date().toISOString();
+  const acceptanceRecord = {
+    id: randomUUID(),
+    cwd: process.platform === "win32" ? mixedAcceptance(alias) : acceptance.cwd,
+  };
+  const records: Array<Pick<StoredAgentRecord, "id" | "cwd" | "workspaceId">> = [
+    { id: randomUUID(), cwd: logical },
+    { id: randomUUID(), cwd: canonical },
+    { id: randomUUID(), cwd: home, workspaceId: rows[0]!.workspaceId },
+    acceptanceRecord,
+  ];
+  for (const record of records) {
+    await storage.upsert({
+      ...record,
+      provider: "claude",
+      createdAt: now,
+      updatedAt: now,
+      lastStatus: "idle",
+      labels: {},
+      config: { toolAccess: "none" },
+    });
+  }
+  await initializeRunnerProvenance(
+    alias,
+    storage,
+    host,
+    {
+      list: async () => workspaceRows,
+      get: async (id) => workspaceRows.find((row) => row.workspaceId === id) ?? null,
+    },
+    logger,
+    ledger,
+  );
+  const expected = [...rows, delivery, acceptance];
+  if (process.platform === "win32") expected.push(...mixedCase);
+  expect(reserved.mock.calls).toEqual(expected.map((row) => [row.workspaceId]));
+  expect(tracked).toHaveBeenCalledWith(acceptanceRecord.id, null, true);
+  const loadLegacy = vi.fn(async () => []);
+  await expect(host.fetchSavedTimeline(acceptanceRecord.id, {}, loadLegacy)).rejects.toThrow(
+    "private Factory Acceptance transcript",
+  );
+  expect(loadLegacy).not.toHaveBeenCalled();
+  await expect(
+    host.createAgent({ provider: "claude", cwd: delivery.cwd }, randomUUID(), {
+      workspaceId: delivery.workspaceId,
+    }),
+  ).rejects.toThrow("verified project reservation");
+  const normal = await host.createAgent({ provider: "claude", cwd: ordinary.cwd }, randomUUID(), {
+    workspaceId: ordinary.workspaceId,
+  });
+  await host.closeAgent(normal.id);
+  await host.flush();
+  expect(reads).toHaveBeenCalledExactlyOnceWith(projectId);
+  for (const record of records) {
+    expect((await storage.get(record.id))?.factoryRunnerProjectId).toBeUndefined();
+    await expect(
+      host.createAgent({ provider: "claude", cwd: home, toolAccess: "none" }, record.id, {
+        workspaceId: randomUUID(),
+      }),
+    ).rejects.toThrow("verified project reservation");
+  }
+  const damaged = makeHost();
+  await expect(
+    initializeRunnerProvenance(
+      alias,
+      storage,
+      damaged,
+      {
+        list: async () => {
+          throw new Error("Workspace registry is unreadable");
+        },
+        get: async () => null,
+      },
+      logger,
+      ledger,
+    ),
+  ).rejects.toThrow("Workspace registry is unreadable");
+  await expect(
+    damaged.createAgent({ provider: "claude", cwd: home, toolAccess: "none" }, records[1]!.id, {}),
+  ).rejects.toThrow("verified project reservation");
+});
+
+test("sealed Factory Acceptance keeps streamed findings off shared live and saved paths", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "factory-private-acceptance-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const dir = join(cwd, "agents");
+  const id = randomUUID();
+  const workspaceId = randomUUID();
+  const finding = "private proof deliberately split across provider events";
+  const diagnostic = "private stale-resume diagnostic sentinel";
+  let initialStartFails = true;
+  const reply = JSON.stringify({ method: "accept", input: {}, privateFollowUp: finding });
+  const launch = vi.fn();
+  class AcceptanceClient extends TestAgentClient {
+    override async createSession(
+      config: AgentSessionConfig,
+      context?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      launch(context?.requirePrivateAcceptance);
+      const session = new TestAgentSession(config);
+      const provider = "claude";
+      return Object.assign(session, {
+        describePersistence: () => ({ provider, sessionId: session.id }),
+        getCurrentMode: async () => "default",
+        async startTurn() {
+          if (initialStartFails) {
+            initialStartFails = false;
+            throw new Error(diagnostic);
+          }
+          const turnId = "acceptance-turn";
+          for (const text of [reply.slice(0, 31), reply.slice(31)]) {
+            session.pushEvent({
+              type: "timeline",
+              provider,
+              turnId,
+              item: { type: "assistant_message", text },
+            });
+          }
+          session.pushEvent({ type: "turn_completed", provider, turnId });
+          return { turnId };
+        },
+      });
+    }
+  }
+  function makeHost(registry: AgentStorage, verified = true) {
+    const client = new AcceptanceClient("claude");
+    if (verified) Object.assign(client, { supportsHostedPrivateAcceptance: true });
+    const manager = new AgentManager({
+      clients: { claude: client },
+      providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+      registry,
+      logger,
+    });
+    manager.trackFactoryHostRunner(id, "project", true);
+    manager.setFactoryHostRunnerLookup(async (agent, workspace) =>
+      agent === id && workspace === workspaceId
+        ? { role: "foreman-op", account: "claude", privateAcceptance: true }
+        : null,
+    );
+    return manager;
+  }
+  const storage = new AgentStorage(dir, logger);
+  const config = { provider: "claude", cwd, toolAccess: "none", modeId: "default" } as const;
+  const unverified = makeHost(storage, false);
+  await expect(unverified.createAgent(config, id, { workspaceId })).rejects.toThrow(
+    "Private Factory Acceptance requires a compatible Session Host.",
+  );
+  expect(launch).not.toHaveBeenCalled();
+  const host = makeHost(storage);
+  try {
+    await host.createAgent(config, id, { workspaceId });
+    expect(launch).toHaveBeenCalledExactlyOnceWith(true);
+    const receive = vi.fn();
+    const stop = host.subscribe(receive, { agentId: id, replayState: false });
+    try {
+      await expect(host.runAgent(id, "Review this commit.")).rejects.toThrow(
+        "Private Acceptance could not start.",
+      );
+      expect(JSON.stringify(receive.mock.calls)).not.toContain(diagnostic);
+      expect(host.getAgent(id)?.lastError).not.toContain(diagnostic);
+      const run = await host.runAgent(id, "Review this commit.", { clientMessageId: randomUUID() });
+      expect(run.timeline).toEqual([]);
+      expect((await storage.get(id))?.factoryPrivateAcceptance).toBe(true);
+      expect(receive.mock.calls.flat().map((event) => event.type)).toContain("agent_stream");
+      expect(JSON.stringify(receive.mock.calls)).not.toContain("private proof");
+      expect(JSON.stringify(receive.mock.calls)).not.toContain("provider events");
+      expect(host.getTimeline(id)).toEqual([]);
+      await expect(host.getTimelineRows(id)).resolves.toEqual([]);
+      await expect(host.waitForAgentEvent(id)).resolves.toMatchObject({ lastMessage: null });
+      await expect(host.readJournal(id)).resolves.toEqual([]);
+      await expect(host.readFactoryAcceptanceReply(id)).resolves.toBe(reply);
+      expect(() => host.fetchTimeline(id)).toThrow(/private Factory Acceptance/);
+    } finally {
+      stop();
+    }
+    await host.closeAgent(id);
+    await host.flush();
+    const restarted = makeHost(new AgentStorage(dir, logger));
+    await expect(
+      restarted.fetchSavedTimeline(id, {}, async () => {
+        throw new Error("Native history must not be reopened");
+      }),
+    ).rejects.toThrow(/private Factory Acceptance/);
+    await expect(restarted.getLastAssistantMessage(id)).resolves.toBeNull();
+    await expect(restarted.readFactoryAcceptanceReply(id)).resolves.toBe(reply);
+    await expect(
+      restarted.importProviderSession({
+        provider: "claude",
+        providerHandleId: (await storage.get(id))!.persistence!.sessionId,
+        cwd,
+        workspaceId,
+      }),
+    ).rejects.toThrow(/cannot be imported/);
+  } finally {
+    await host.closeAgent(id).catch(() => undefined);
+    await host.flush();
+  }
+});
+
+test("Factory Reviewer authority pins its session across creation, mode changes, and reload", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "factory-review-manager-"));
+  onTestFinished(() => rmSync(cwd, { recursive: true, force: true }));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  function reviewerSession(config: AgentSessionConfig): AgentSession {
+    const session = new TestAgentSession(config);
+    return Object.assign(session, {
+      describePersistence: () => ({ provider: "claude", sessionId: session.id }),
+    });
+  }
+  class ReviewerClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.createdConfigs.push(config);
+      return reviewerSession(config);
+    }
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      this.resumeOverrides.push(config);
+      return reviewerSession({ provider: "claude", cwd, ...config });
+    }
+  }
+  const client = new ReviewerClient("claude");
+  const host = new AgentManager({
+    clients: { claude: client },
+    providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+  });
+  const head = "a".repeat(40);
+  const id = randomUUID();
+  const workspaceId = randomUUID();
+  const config: AgentSessionConfig = {
+    provider: "claude",
+    cwd,
+    factoryReviewHead: head,
+    mcpServers: { injected: { type: "stdio", command: "/usr/bin/false" } },
+  };
+  await expect(host.createAgent(config, id, { workspaceId })).rejects.toThrow(
+    "no authenticated runner record",
+  );
+  host.trackFactoryHostRunner(id, "project");
+  host.setFactoryHostRunnerLookup(async (agent, workspace) =>
+    agent === id && workspace === workspaceId
+      ? { role: "reviewer", account: "claude", head }
+      : null,
+  );
+  try {
+    await host.createAgent(config, id, { workspaceId });
+    expect(client.createdConfigs.at(-1)).toMatchObject({ factoryReviewHead: head, modeId: "plan" });
+    expect(client.createdConfigs.at(-1)?.mcpServers).toBeUndefined();
+    await expect(host.getToolAccess(id)).resolves.toBe("none");
+    await expect(host.setAgentMode(id, "bypassPermissions")).rejects.toThrow(
+      "verified tool boundary",
+    );
+    await host.flush();
+    expect((await storage.get(id))?.config?.factoryReviewHead).toBe(head);
+    await host.reloadAgentSession(id);
+    expect(client.resumeOverrides.at(-1)).toMatchObject({
+      factoryReviewHead: head,
+      modeId: "plan",
+    });
+    await expect(
+      host.reloadAgentSession(id, { factoryReviewHead: "b".repeat(40) }),
+    ).rejects.toThrow("commit cannot change");
+  } finally {
+    if (host.getAgent(id)) await host.closeAgent(id);
+    await host.flush();
+  }
+});
+
+test.each(["live", "restart before the first turn"] as const)(
+  "Factory Delivery keeps its tool boundary and accepts only its assigned turn (%s)",
+  async (stage) => {
+    const cwd = mkdtempSync(join(tmpdir(), "factory-delivery-session-"));
+    const storage = new AgentStorage(join(cwd, "agents"), logger);
+    const launches: string[] = [];
+    let deliveryClosing = false;
+    const prompts: string[] = [];
+    function deliverySession(config: AgentSessionConfig): AgentSession {
+      const session = new TestAgentSession(config);
+      const nativeId = session.id;
+      if (stage !== "live") {
+        Object.defineProperty(session, "id", { get: () => (prompts.length ? nativeId : null) });
+      }
+      const start = session.startTurn.bind(session);
+      return Object.assign(session, {
+        getCurrentMode: async () => "default",
+        describePersistence: () =>
+          stage === "live" || prompts.length ? { provider: "claude", sessionId: session.id } : null,
+        async startTurn(prompt: AgentPromptInput) {
+          prompts.push(String(prompt));
+          return start(prompt);
+        },
+      });
+    }
+    class DeliveryClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        launches.push("create");
+        return deliverySession(config);
+      }
+      override async resumeSession(
+        _handle: AgentPersistenceHandle,
+        config?: Partial<AgentSessionConfig>,
+      ): Promise<AgentSession> {
+        launches.push("resume");
+        return deliverySession({ provider: "claude", cwd, ...config });
+      }
+    }
+    const id = randomUUID();
+    const workspaceId = randomUUID();
+    function makeHost() {
+      const manager = new AgentManager({
+        clients: { claude: new DeliveryClient("claude") },
+        providerDefinitions: { claude: { enabled: true, derivedFromProviderId: null } },
+        registry: storage,
+        logger,
+      });
+      manager.reserveFactoryWorkspace(workspaceId);
+      manager.trackFactoryHostRunner(id, "project");
+      manager.setFactoryHostRunnerLookup(async (agent, workspace, project) =>
+        agent === id && workspace === workspaceId && project === "project"
+          ? { role: "delivery", account: "claude", deliveryClosing }
+          : null,
+      );
+      return manager;
+    }
+    let host = makeHost();
+    try {
+      const create = () =>
+        host.createAgent({ provider: "claude", cwd, toolAccess: "none", modeId: "default" }, id, {
+          workspaceId,
+        });
+      await expect(create()).rejects.toThrow("Delivery creation requires its current run fence");
+      await expect(host.withFactoryDeliveryCreate(id, async () => false, create)).rejects.toThrow(
+        "provider call lost its run fence",
+      );
+      expect(launches).toEqual([]);
+      expect(await storage.get(id)).toBeNull();
+      const authorizeCreate = vi.fn(async () => true);
+      await host.withFactoryDeliveryCreate(id, authorizeCreate, create);
+      expect(authorizeCreate).toHaveBeenCalledOnce();
+      await expect(host.getToolAccess(id)).resolves.toBe("none");
+      await expect(host.hasFactoryOperationalRole(id)).resolves.toBe(false);
+      expect(host.getPaseoToolPolicy(id)).toEqual({ enabled: false });
+      if (stage === "live") {
+        await expect(
+          host.runAgent(id, "unbound", { origin: "agent", clientMessageId: randomUUID() }),
+        ).rejects.toThrow("Only Factory can start the assigned Delivery turn");
+        await expect(host.setAgentMode(id, "bypassPermissions")).rejects.toThrow(
+          "verified tool boundary",
+        );
+        await expect(
+          host.runAgent(id, "write the notes", { origin: "agent", clientMessageId: id }),
+        ).rejects.toThrow("Only Factory can start the assigned Delivery turn");
+        await host.flush();
+        await host.reloadAgentSession(id);
+      } else {
+        expect((await storage.get(id))?.persistence).toBeFalsy();
+        await host.closeAgent(id);
+        await host.flush();
+        host = makeHost();
+        await expect(
+          host.startFactoryDeliveryPrompt(
+            id,
+            "write the notes",
+            async () => false,
+            async () => true,
+          ),
+        ).resolves.toBe(false);
+        expect(launches).toEqual(["create"]);
+      }
+      expect((await storage.get(id))?.factoryRunnerProjectId).toBe("project");
+      const authorizeTurn = vi.fn(async () => true);
+      await expect(
+        host.startFactoryDeliveryPrompt(id, "write the notes", async () => true, authorizeTurn),
+      ).resolves.toBe(true);
+      expect(authorizeTurn).toHaveBeenCalledOnce();
+      expect(prompts).toEqual(["write the notes"]);
+      expect(launches).toEqual(stage === "live" ? ["create", "resume"] : ["create", "create"]);
+      await expect(host.getToolAccess(id)).resolves.toBe("none");
+      if (stage === "live") {
+        await vi.waitFor(() => expect(host.hasInFlightRun(id)).toBe(false));
+        deliveryClosing = true;
+        const handle = (await storage.get(id))?.persistence;
+        if (!handle) throw new Error("The fixture needs a saved native session.");
+        await expect(host.reloadAgentSession(id)).rejects.toThrow("verified close retirement");
+        await host.closeAgent(id);
+        await expect(
+          host.resumeAgentFromPersistence(handle, { cwd, toolAccess: "none" }, id, { workspaceId }),
+        ).rejects.toThrow("verified close retirement");
+        const history = await host.fetchSavedTimeline(id, { limit: 20 }, undefined, {
+          useRetainedTimeline: true,
+        });
+        expect(history.rows).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ item: expect.objectContaining({ text: "write the notes" }) }),
+          ]),
+        );
+        expect(launches).toEqual(["create", "resume"]);
+        const ordinary = await host.createAgent({ provider: "claude", cwd }, randomUUID(), {});
+        expect(ordinary.id).not.toBe(id);
+        await host.closeAgent(ordinary.id);
+        expect(launches).toEqual(["create", "resume", "create"]);
+      }
+    } finally {
+      if (host.getAgent(id)) await host.closeAgent(id);
+      await host.flush();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+);
 
 test("createAgent closes and rejects a provider session that cannot honor MCP servers", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
@@ -6234,6 +7581,80 @@ test("retires loaded agents when their plugin provider is replaced", async () =>
   }
 });
 
+test("an owner command delivery retried after a stale session is still the daemon's own", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-owner-command-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const provider = "plugin-provider";
+
+  class StaleSession extends CloseRecordingTestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      throw new StaleProviderSessionError("stale-bridge");
+    }
+  }
+  class StaleClient extends TestAgentClient {
+    constructor() {
+      super(provider);
+    }
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new StaleSession(config);
+      session.describePersistence = () => ({ provider, sessionId: "plugin-session" });
+      return session;
+    }
+  }
+
+  const replacement = new ResumeTrackingTestAgentClient(provider);
+  const manager = new AgentManager({
+    clients: { [provider]: new StaleClient() },
+    providerDefinitions: { [provider]: { enabled: true } },
+    registry: storage,
+    logger,
+  });
+  const created = await manager.createAgent({ provider, cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const record = formatAgentMessage({
+    id: "command-1",
+    source: { kind: "owner-command", command: "ls", outcome: "exited", exitCode: 0 },
+    text: formatOwnerCommandBody("notes.txt"),
+  });
+  // The daemon's record: the text counts only with the delivery's permit, once.
+  manager.setOwnerCommandRecords({
+    isIssuedRecord: (_agentId, _id, text) => text === record,
+    takeDelivery: (permit, agentId, id, text) =>
+      permit instanceof OwnerCommandDelivery && text === record && permit.take(agentId, id),
+  });
+
+  const accepted = vi.fn();
+  try {
+    manager.updateProviderRegistry({
+      providerDefinitions: { [provider]: { enabled: true } },
+      clients: { [provider]: replacement },
+    });
+    await startAgentRun(manager, created.id, record, logger, {
+      onDispatch: () => expect(accepted).not.toHaveBeenCalled(),
+      runOptions: {
+        clientMessageId: "command-1",
+        ownerCommandDelivery: new OwnerCommandDelivery(created.id, ["command-1"], accepted),
+      },
+    });
+    await replacement.waitForRetryStart();
+    await manager.waitForAgentEvent(created.id);
+    expect(accepted).toHaveBeenCalledExactlyOnceWith("command-1", "accepted");
+    // The first session threw before taking the prompt, so the second still gets the record
+    // as the daemon's own: the thread shows the command, not the record's text as a message.
+    const timeline = manager.getTimeline(created.id);
+    expect(timeline.filter((item) => item.type === "user_message")).toEqual([]);
+    expect(timeline).toContainEqual(
+      expect.objectContaining({ type: "tool_call", name: "owner_command" }),
+    );
+  } finally {
+    await manager.closeAgent(created.id).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("a prompt after provider replacement reopens the stale session", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stale-prompt-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -6531,6 +7952,311 @@ test("resumeAgentFromPersistence keeps metadata config, applies overrides, and p
       PASEO_AGENT_CWD: workdir,
     },
   });
+});
+
+test("importProviderSession continues on the conversation's advertised model and level, else marks the default", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-settings-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const readings: Record<string, ConversationSettingsReading | null> = {
+    "thread-known": { modelIds: ["gpt-5.2-codex"], thinkingOptionId: "high" },
+    "thread-dated": { modelIds: ["gpt-5.2-codex-20251201"], thinkingOptionId: "medium" },
+    "thread-retired": { modelIds: ["gpt-4-retired"], thinkingOptionId: "medium" },
+    "thread-unknown": null,
+  };
+  const levels = (ids: string[]) => ids.map((id) => ({ id, label: id }));
+  let catalogReads = 0;
+
+  class SettingsClient extends TestAgentClient {
+    override async fetchCatalog(options?: FetchCatalogOptions) {
+      const firstRead = ++catalogReads === 1 || options?.force === true;
+      return {
+        models: [
+          {
+            provider: this.provider,
+            id: "gpt-5.4",
+            label: "GPT-5.4",
+            isDefault: firstRead,
+            thinkingOptions: levels(["low", "medium", "high"]),
+          },
+          {
+            provider: this.provider,
+            id: "gpt-5.2-codex",
+            label: "GPT-5.2 Codex",
+            isDefault: !firstRead,
+            thinkingOptions: levels(["low", "high"]),
+          },
+        ],
+        modes: [],
+      };
+    }
+
+    async readConversationSettings(input: { providerHandleId: string }) {
+      return readings[input.providerHandleId] ?? null;
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: this.resumeSession.bind(this),
+        readSettings: () => this.readConversationSettings(input),
+        persistence: {
+          provider: "codex",
+          sessionId: input.providerHandleId,
+          metadata: { systemPrompt: "Synthetic imported system prompt" },
+        },
+      });
+    }
+  }
+
+  const client = new SettingsClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: storage,
+    logger,
+  });
+  const cases = [
+    {
+      handle: "thread-known",
+      model: "gpt-5.2-codex",
+      thinkingOptionId: "high",
+      defaultModelId: undefined,
+    },
+    {
+      handle: "thread-dated",
+      model: "gpt-5.2-codex",
+      thinkingOptionId: null,
+      defaultModelId: undefined,
+    },
+    {
+      handle: "thread-retired",
+      model: "gpt-5.4",
+      thinkingOptionId: "medium",
+      defaultModelId: "gpt-5.4",
+    },
+    {
+      handle: "thread-unknown",
+      model: "gpt-5.4",
+      thinkingOptionId: null,
+      defaultModelId: "gpt-5.4",
+    },
+  ];
+
+  for (const { handle, ...settings } of cases) {
+    catalogReads = 0;
+    const agent = await manager.importProviderSession({
+      provider: "codex",
+      providerHandleId: handle,
+      cwd: workdir,
+      workspaceId: "ws-imported-settings",
+    });
+    const live = toAgentPayload(agent);
+    expect(live).toMatchObject({
+      model: settings.model,
+      thinkingOptionId: settings.thinkingOptionId,
+    });
+    expect(live.defaultModelId).toBe(settings.defaultModelId);
+    expect(catalogReads).toBe(handle === "thread-retired" ? 2 : 1);
+    const launch = client.resumeOverrides.at(-1);
+    expect(launch?.model).toBe(settings.model);
+    expect(launch?.thinkingOptionId).toBe(settings.thinkingOptionId ?? undefined);
+
+    const record = await storage.get(agent.id);
+    if (!record) throw new Error("Imported settings were not saved");
+    const saved = buildStoredAgentPayload(record, ["codex"]);
+    const reloaded = await manager.reloadAgentSession(agent.id);
+    const reloadedSnapshot = toAgentPayload(reloaded);
+    expect(client.resumeOverrides.at(-1)).toMatchObject({ model: settings.model });
+    for (const snapshot of [live, saved, reloadedSnapshot]) {
+      expect(snapshot.model).toBe(settings.model);
+      expect(snapshot.thinkingOptionId).toBe(settings.thinkingOptionId);
+      expect(snapshot.defaultModelId).toBe(settings.defaultModelId);
+      expect(snapshot.persistence?.metadata?.systemPrompt).toBeUndefined();
+      const summary = projectAgentSnapshotSummary({
+        ...snapshot,
+        persistence: {
+          provider: "codex",
+          sessionId: handle,
+          metadata: { systemPrompt: "Synthetic imported system prompt" },
+        },
+      });
+      expect(summary.model).toBe(settings.model);
+      expect(summary.thinkingOptionId).toBe(settings.thinkingOptionId);
+      expect(summary.defaultModelId).toBe(settings.defaultModelId);
+      expect(summary.persistence?.metadata?.systemPrompt).toBeUndefined();
+    }
+  }
+});
+
+async function createImportCacheFixture() {
+  const cwd = mkdtempSync(join(tmpdir(), "import-cache-fixture-"));
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  class ImportClient extends TestAgentClient {
+    firstCatalog: "current" | "incomplete" | "unavailable" = "current";
+    recordedModel: string | null = "fixture-unavailable";
+    readonly reads: boolean[] = [];
+    settingsReads = 0;
+
+    override async fetchCatalog(options?: FetchCatalogOptions) {
+      const force = options?.force === true;
+      this.reads.push(force);
+      const catalog = await super.fetchCatalog();
+      if (!force && this.firstCatalog === "unavailable") throw new Error("Catalog unavailable");
+      if (!force && this.firstCatalog === "incomplete") {
+        return { ...catalog, models: catalog.models.slice(0, 1) };
+      }
+      return catalog;
+    }
+
+    async readConversationSettings() {
+      this.settingsReads += 1;
+      return this.recordedModel ? { modelIds: [this.recordedModel] } : { thinkingOptionId: "high" };
+    }
+
+    async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+      return importSessionFromPersistence({
+        provider: "codex",
+        request: input,
+        context,
+        resumeSession: this.resumeSession.bind(this),
+        readSettings: () => this.readConversationSettings(),
+      });
+    }
+  }
+  const client = new ImportClient();
+  const manager = new AgentManager({
+    clients: { codex: client, claude: new TestAgentClient("claude") },
+    registry: storage,
+    logger,
+  });
+  const importThread = (providerHandleId = "thread-import-cache") =>
+    manager.importProviderSession({
+      provider: "codex",
+      providerHandleId,
+      cwd,
+      workspaceId: "import",
+    });
+  return { cwd, storage, client, manager, importThread };
+}
+
+test.each(["incomplete", "unavailable"] as const)(
+  "import cache refreshes once when the first catalog is %s",
+  async (firstCatalog) => {
+    const { client, importThread } = await createImportCacheFixture();
+    client.firstCatalog = firstCatalog;
+    client.recordedModel = "gpt-5.2-codex";
+    const agent = await importThread();
+    expect(agent.config.model).toBe("gpt-5.2-codex");
+    expect(agent.config.defaultModelId).toBeUndefined();
+    expect(client.reads).toEqual([false, true]);
+  },
+);
+
+test("import cache accepts a reasoning-only native reading", async () => {
+  const { client, importThread } = await createImportCacheFixture();
+  client.recordedModel = null;
+  const agent = await importThread();
+  expect(agent.config.model).toBe("gpt-5.4");
+  expect(agent.config.defaultModelId).toBe("gpt-5.4");
+  expect(client.reads).toEqual([false]);
+});
+
+test("import cache forgets the fallback after an explicit model change", async () => {
+  const { storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  expect(toAgentPayload(agent).defaultModelId).toBe("gpt-5.4");
+  await manager.setAgentModel(agent.id, "gpt-5.2-codex");
+  await manager.setAgentModel(agent.id, "gpt-5.4");
+  await manager.flush();
+  expect(toAgentPayload(agent).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache forgets the fallback when a profile switch changes providers", async () => {
+  const { cwd, storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  const switched = await manager.switchAgentProfile(agent.id, {
+    config: { ...agent.config, provider: "claude", cwd },
+    reason: "quota",
+    carriedContextChars: 0,
+  });
+  expect(switched.provider).toBe("claude");
+  expect(toAgentPayload(switched).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache forgets the fallback after an explicit reasoning change", async () => {
+  const { storage, manager, importThread } = await createImportCacheFixture();
+  const agent = await importThread();
+  await manager.setAgentThinkingOption(agent.id, "high");
+  await manager.flush();
+  expect((await storage.get(agent.id))?.config?.thinkingOptionId).toBe("high");
+  expect(toAgentPayload(agent).defaultModelId).toBeUndefined();
+  expect((await storage.get(agent.id))?.config?.defaultModelId).toBeUndefined();
+});
+
+test("import cache refreshes only a fallback when reopening an archived import", async () => {
+  const { cwd, storage, client, manager, importThread } = await createImportCacheFixture();
+  const fallback = await importThread("thread-fallback");
+  const chosen = await importThread("thread-chosen");
+  const sameModel = await importThread("thread-same-model");
+  const noModel = await importThread("thread-no-model");
+  await manager.setAgentThinkingOption(chosen.id, "high");
+  await manager.flush();
+  for (const agent of [fallback, chosen, sameModel, noModel]) {
+    await manager.archiveSnapshot(agent.id, new Date().toISOString());
+  }
+  const readsBefore = client.settingsReads;
+  client.recordedModel = "gpt-5.2-codex";
+  const reopen = async (agent: ManagedAgent) => {
+    const persistence = (await storage.get(agent.id))?.persistence;
+    if (!persistence) throw new Error("Archived import has no native session");
+    const result = await importProviderSession({
+      request: {
+        provider: "codex",
+        providerHandleId: persistence.sessionId,
+        cwd,
+        requestId: "import",
+      },
+      workspaceProvisioning: {
+        async runInImportWorkspace(input, operation) {
+          const workspace = createPersistedWorkspaceRecord({
+            workspaceId: "import",
+            projectId: "fixture-project",
+            cwd: input.cwd,
+            kind: "directory",
+            displayName: "Import fixture",
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          });
+          return { value: await operation(workspace), createdWorkspace: null };
+        },
+      },
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    return result.snapshot;
+  };
+  const restoredFallback = await reopen(fallback);
+  const restoredChosen = await reopen(chosen);
+  client.recordedModel = "gpt-5.4";
+  const restoredSame = await reopen(sameModel);
+  client.recordedModel = null;
+  const restoredNoModel = await reopen(noModel);
+  expect(restoredFallback.id).toBe(fallback.id);
+  expect(restoredChosen.id).toBe(chosen.id);
+  expect(restoredFallback.config.model).toBe("gpt-5.2-codex");
+  expect(restoredFallback.config.defaultModelId).toBeUndefined();
+  expect(restoredChosen.config.model).toBe("gpt-5.4");
+  expect(restoredChosen.config.thinkingOptionId).toBe("high");
+  for (const restored of [restoredSame, restoredNoModel]) {
+    expect(restored.config.model).toBe("gpt-5.4");
+    expect(restored.config.defaultModelId).toBe("gpt-5.4");
+    expect(restored.config.thinkingOptionId).toBeUndefined();
+  }
+  expect(client.settingsReads - readsBefore).toBe(3);
 });
 
 test("importProviderSession imports the selected session without listing and publishes ready state", async () => {
@@ -9204,6 +10930,165 @@ test("replaceAgentRun stays running when a stale old terminal arrives before the
   unsubscribe();
 });
 
+test("prioritizes running background work and limits outcomes even on closure", () => {
+  const running = Array.from({ length: 41 }, (_, index) => ({
+    id: String(index),
+    kind: "command",
+    status: "running",
+    title: null,
+    startedAt: "2026-12-05T08:00:00.000Z",
+  }));
+  const finished = Array.from({ length: 10 }, (_, index) => ({
+    ...running[index],
+    id: `ended-${index}`,
+    status: "completed",
+    endedAt: new Date(Date.parse(running[index].startedAt) + (10 - index) * 1000).toISOString(),
+  }));
+  const extraRunning = finished.map((item) => ({ ...item, status: "running", endedAt: null }));
+  expect(boundBackgroundWork([...running, ...extraRunning]).map((item) => item.id)).toEqual(
+    [...running, ...extraRunning].slice(-50).map((item) => item.id),
+  );
+  const bounded = boundBackgroundWork([...running, ...finished]);
+  expect(bounded).toHaveLength(50);
+  expect(bounded.filter((item) => item.status === "running")).toEqual(running);
+  expect(bounded).not.toContainEqual(finished[9]);
+  const closed = loseRunningBackgroundWork(bounded, new Date("2026-12-05T09:00:00.000Z"));
+  expect(closed).toHaveLength(10);
+  expect(closed.every((item) => item.status === "lost")).toBe(true);
+});
+
+test("carries a provider's background work on the agent snapshot and marks it lost on closure", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-background-work-"));
+  let capturedSession: TestAgentSession | null = null;
+  class BackgroundWorkClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      capturedSession = new TestAgentSession(config);
+      return capturedSession;
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new BackgroundWorkClient() }, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const snapshots: ReturnType<typeof toAgentPayload>[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") snapshots.push(toAgentPayload(event.agent));
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  const running = {
+    id: "task-1",
+    kind: "command",
+    status: "running",
+    title: "Dev server",
+    detail: "npm run dev",
+    summary: null,
+    startedAt: "2026-12-05T08:00:00.000Z",
+    endedAt: null,
+    toolCallId: null,
+    ownerSubagentId: null,
+  };
+  const finished = { ...running, id: "task-0", status: "completed" };
+
+  try {
+    // The list rides on every snapshot, so whatever a provider reports is bounded before it is kept.
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [{ ...running, detail: "x".repeat(50_000) }],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork?.[0]?.detail?.length).toBeLessThan(2_100);
+    });
+
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [finished, running],
+    });
+    await vi.waitFor(() => {
+      expect(snapshots.at(-1)?.backgroundWork).toEqual([finished, running]);
+    });
+    expect(snapshots.at(-1)!.updatedAt > snapshots.at(-2)!.updatedAt).toBe(true);
+    const beforeClear = snapshots.at(-1)!.updatedAt;
+    capturedSession!.pushEvent({ type: "background_work", provider: "codex", items: [] });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([]));
+    expect(snapshots.at(-1)!.updatedAt > beforeClear).toBe(true);
+    capturedSession!.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [finished, running],
+    });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([finished, running]));
+  } finally {
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+
+  // Closing releases the provider runtime, and what it was still running with it.
+  expect(snapshots.at(-1)).toMatchObject({ status: "closed" });
+  expect(snapshots.at(-1)?.backgroundWork).toEqual([
+    finished,
+    { ...running, status: "lost", endedAt: expect.any(String) },
+  ]);
+});
+
+test("reload clears retired background work with a newer snapshot revision", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-background-"));
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    title: "Watch the build",
+    status: "running",
+    startedAt: "2026-12-05T08:00:00.000Z",
+  };
+  const lost = { ...running, status: "lost", endedAt: "2026-12-05T08:01:00.000Z" };
+  class ClosingSession extends TestAgentSession {
+    override async close(): Promise<void> {
+      this.pushEvent({ type: "background_work", provider: "codex", items: [lost] });
+    }
+  }
+  class ReloadClient extends TestAgentClient {
+    session: ClosingSession | undefined;
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      this.session = new ClosingSession(config);
+      return this.session;
+    }
+  }
+  const client = new ReloadClient();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const snapshots: ReturnType<typeof toAgentPayload>[] = [];
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state") snapshots.push(toAgentPayload(event.agent));
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  try {
+    client.session?.pushEvent({ type: "background_work", provider: "codex", items: [running] });
+    await vi.waitFor(() => expect(snapshots.at(-1)?.backgroundWork).toEqual([running]));
+
+    const replacement = toAgentPayload(await manager.reloadAgentSession(agent.id));
+    // A full response captured while the old provider shut down can arrive after the clear.
+    const retired = snapshots.find((snapshot) => snapshot.backgroundWork?.[0]?.status === "lost");
+    expect(retired?.backgroundWork).toEqual([lost]);
+    expect(replacement.backgroundWork).toBeUndefined();
+    expect(replacement.updatedAt > retired!.updatedAt).toBe(true);
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("applies live autonomous events and preserves usage omitted from completion", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-live-events-"));
   const storagePath = join(workdir, "agents");
@@ -10677,6 +12562,289 @@ test("onAgentAttention is not called for delegated child agents", async () => {
   expect(attentionCalls).toEqual([]);
 });
 
+test("bulk archive rechecks a managed worker that failed after the client saw it idle", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-guarded-worker-archive-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  class FailingWorkerSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "failed-worker-turn";
+      setImmediate(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "turn_failed",
+          provider: this.provider,
+          turnId,
+          error: "Worker could not finish",
+        });
+      });
+      return { turnId };
+    }
+  }
+  class FailingWorkerClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new FailingWorkerSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new FailingWorkerClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+
+  onTestFinished(async () => {
+    if (manager.getAgent(worker.id)) await manager.closeAgent(worker.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  expect(worker.lifecycle).toBe("idle");
+  await expect(manager.runAgent(worker.id, "Recheck the export")).rejects.toThrow(
+    "Worker could not finish",
+  );
+  await expect.poll(() => manager.getAgent(worker.id)?.lifecycle).toBe("error");
+
+  // The client confirmed the previously idle worker before it received the failure update.
+  await expect(
+    manager.archiveAgent(worker.id, { parent, workerServerId: parent.serverId }),
+  ).resolves.toEqual({ refused: "failed" });
+  expect(manager.getAgent(worker.id)?.lifecycle).toBe("error");
+  const stored = await storage.get(worker.id);
+  expect(stored?.id).toBe(worker.id);
+  expect(stored?.archivedAt ?? null).toBeNull();
+  await expect(manager.archiveAgent(worker.id)).resolves.toEqual({
+    archivedAt: expect.any(String),
+  });
+});
+
+test("Clear finished's archive takes a worker released for sitting idle, not one that failed first", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-released-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  // Every turn fails, so the worker given a prompt ends in error before it is released.
+  class FailingSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "failing-turn";
+      setImmediate(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({ type: "turn_failed", provider: this.provider, turnId, error: "Broke" });
+      });
+      return { turnId };
+    }
+  }
+  class FailingClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new FailingSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new FailingClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const guarded = { parent, workerServerId: parent.serverId };
+  const createWorker = () =>
+    manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+      workspaceId: undefined,
+    });
+  const released = await createWorker();
+  const failed = await createWorker();
+  onTestFinished(async () => {
+    for (const agent of [released, failed])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  // The idle release closes the session and saves the worker as `closed`. It is still finished.
+  await manager.closeAgent(released.id);
+  expect((await storage.get(released.id))?.lastStatus).toBe("closed");
+  const archived = await manager.archiveAgent(released.id, guarded);
+  expect(archived).toEqual({ archivedAt: expect.any(String) });
+  // Asked again (a second client, or a retry), an archived worker is reported as archived.
+  await expect(manager.archiveAgent(released.id, guarded)).resolves.toEqual(archived);
+
+  // A worker that failed and was then released keeps its error, so Clear leaves it.
+  await expect(manager.runAgent(failed.id, "Try")).rejects.toThrow("Broke");
+  await manager.closeAgent(failed.id);
+  expect(await storage.get(failed.id)).toMatchObject({ lastStatus: "closed", lastError: "Broke" });
+  await expect(manager.archiveAgent(failed.id, guarded)).resolves.toEqual({ refused: "failed" });
+  expect((await storage.get(failed.id))?.archivedAt ?? null).toBeNull();
+});
+
+test("Clear finished's archive keeps a released builder while its reviewer is still running", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-below-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  // Turns start and never end, so a reviewer given a prompt keeps running.
+  class OpenTurnSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "review-turn";
+      setImmediate(() => this.pushEvent({ type: "turn_started", provider: this.provider, turnId }));
+      return { turnId };
+    }
+  }
+  class OpenTurnClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new OpenTurnSession(config);
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new OpenTurnClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const guarded = { parent, workerServerId: parent.serverId };
+  const builder = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const reviewer = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: builder.id },
+    workspaceId: undefined,
+  });
+  onTestFinished(async () => {
+    for (const agent of [builder, reviewer])
+      if (manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  void manager.runAgent(reviewer.id, "Review the change").catch(() => undefined);
+  await expect.poll(() => manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
+  // The builder ended its turn to wait for its reviewer, and the idle release closed it.
+  await manager.closeAgent(builder.id);
+
+  await expect(manager.archiveAgent(builder.id, guarded)).resolves.toEqual({
+    refused: "subagents",
+  });
+  expect(manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
+  expect((await storage.get(builder.id))?.archivedAt ?? null).toBeNull();
+
+  // Opened in its own tab, the reviewer would be detached rather than archived: the builder
+  // clears and the reviewer keeps running.
+  await manager.setLabels(reviewer.id, { [getOpenAgentTabLabel("tab-1")]: "true" });
+  await expect(manager.archiveAgent(builder.id, guarded)).resolves.toEqual({
+    archivedAt: expect.any(String),
+  });
+  expect(manager.getAgent(reviewer.id)?.lifecycle).toBe("running");
+  expect((await storage.get(reviewer.id))?.archivedAt ?? null).toBeNull();
+});
+
+// One row per clause of the shared rule (protocol `workerHold`), which the app's count uses too.
+// Each worker was released for sitting idle (`closed`) after its hold was recorded.
+test.each<{
+  clause: string;
+  /** Commit 2's reason for the refusal, as the result line reports it. */
+  refused: "needs_you" | "waiting" | "subagents";
+  below?: boolean;
+  /** Recorded on the saved worker after its release, as a restart restores it. */
+  afterRelease?: boolean;
+  hold: (manager: AgentManager, storage: AgentStorage, agentId: string) => Promise<void>;
+}>([
+  {
+    clause: "no async question waiting for an answer",
+    refused: "needs_you",
+    afterRelease: true,
+    hold: async (_manager, storage, agentId) => {
+      const record = (await storage.get(agentId))!;
+      const asyncQuestions = [
+        {
+          item: {
+            type: "agentMessage",
+            id: "question-1",
+            delivery: "async",
+            questions: [{ title: "Which branch?" }],
+          },
+        },
+      ];
+      await storage.upsert({
+        ...record,
+        persistence: {
+          provider: "codex",
+          sessionId: "fixture-session",
+          metadata: { provider: "codex", asyncQuestions },
+        },
+      });
+    },
+  },
+  {
+    clause: "no open question in the question box",
+    refused: "needs_you",
+    hold: async (manager, _storage, agentId) => {
+      await manager.mutateQuestions(agentId, {
+        operation: "ask",
+        id: randomUUID(),
+        question: "Ship it?",
+        why: "The change is ready.",
+        recommendedDefault: "Yes",
+      });
+    },
+  },
+  {
+    clause: "nothing on record that will wake it",
+    refused: "waiting",
+    hold: async (manager, _storage, agentId) => {
+      await manager.mutateChecklist(agentId, {
+        operation: "create",
+        id: "ci",
+        text: "Wait for CI",
+      });
+      await manager.mutateChecklist(agentId, { operation: "update", id: "ci", status: "blocked" });
+    },
+  },
+  {
+    clause: "every worker below finished",
+    refused: "subagents",
+    below: true,
+    hold: async (manager, _storage, agentId) => {
+      await manager.mutateQuestions(agentId, {
+        operation: "ask",
+        id: randomUUID(),
+        question: "Merge the fix?",
+        why: "The review passed.",
+        recommendedDefault: "Yes",
+      });
+    },
+  },
+])("Clear finished's archive refuses a released worker: $clause", async (row) => {
+  const { below, afterRelease, hold, refused } = row;
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-clear-rule-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "fixture-server", agentId: randomUUID() };
+  const worker = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const reviewer = below
+    ? await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        labels: { [PARENT_AGENT_ID_LABEL]: worker.id },
+        workspaceId: undefined,
+      })
+    : null;
+  onTestFinished(async () => {
+    for (const agent of [worker, reviewer])
+      if (agent && manager.getAgent(agent.id)) await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  const held = reviewer ?? worker;
+  if (!afterRelease) await hold(manager, storage, held.id);
+  for (const agent of [reviewer, worker]) if (agent) await manager.closeAgent(agent.id);
+  if (afterRelease) await hold(manager, storage, held.id);
+
+  await expect(
+    manager.archiveAgent(worker.id, { parent, workerServerId: parent.serverId }),
+  ).resolves.toEqual({ refused });
+  expect((await storage.get(worker.id))?.archivedAt ?? null).toBeNull();
+  expect((await storage.get(held.id))?.archivedAt ?? null).toBeNull();
+});
+
 test("clearAgentAttention on errored agent stays cleared until a new error transition", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-error-"));
   const storagePath = join(workdir, "agents");
@@ -10903,85 +13071,102 @@ test.each([
   },
 );
 
-test("streamAgent clears pending run when startTurn fails before a turn id exists", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-start-turn-failure-"));
-  const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
+const oversizedPrompt = new SessionHostFrameTooLargeError(37 * 1024 * 1024, 32 * 1024 * 1024);
 
-  class FailsOnceBeforeTurnSession extends TestAgentSession {
-    private attempt = 0;
+test.each([
+  {
+    failure: "a provider rejection records the attempt and a system error",
+    error: new Error("Invalid request: missing field `text`"),
+    timeline: [
+      {
+        type: "user_message",
+        text: "fail before turn id",
+        clientMessageId: "rejected-prompt",
+        messageId: "rejected-prompt",
+      },
+      { type: "assistant_message", text: "[System Error] Invalid request: missing field `text`" },
+    ],
+  },
+  {
+    // The composer or queue that submitted it keeps the attempt and shows the reason once.
+    failure: "a prompt refused for size before sending records nothing",
+    error: oversizedPrompt,
+    timeline: [],
+  },
+])(
+  "streamAgent clears pending run when startTurn fails before a turn id exists: $failure",
+  async ({ error, timeline }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-start-turn-failure-"));
+    const storagePath = join(workdir, "agents");
+    const storage = new AgentStorage(storagePath, logger);
 
-    override async startTurn(): Promise<{ turnId: string }> {
-      this.attempt += 1;
-      if (this.attempt === 1) {
-        throw new Error("Invalid request: missing field `text`");
+    class FailsOnceBeforeTurnSession extends TestAgentSession {
+      private attempt = 0;
+
+      override async startTurn(): Promise<{ turnId: string }> {
+        this.attempt += 1;
+        if (this.attempt === 1) {
+          throw error;
+        }
+        return super.startTurn();
       }
-      return super.startTurn();
     }
-  }
 
-  class FailsOnceClient implements AgentClient {
-    readonly provider = "codex" as const;
-    readonly capabilities = TEST_CAPABILITIES;
-    readonly session = new FailsOnceBeforeTurnSession({
-      provider: "codex",
-      cwd: workdir,
+    class FailsOnceClient implements AgentClient {
+      readonly provider = "codex" as const;
+      readonly capabilities = TEST_CAPABILITIES;
+      readonly session = new FailsOnceBeforeTurnSession({
+        provider: "codex",
+        cwd: workdir,
+      });
+
+      async isAvailable(): Promise<boolean> {
+        return true;
+      }
+
+      async createSession(): Promise<AgentSession> {
+        return this.session;
+      }
+
+      async resumeSession(): Promise<AgentSession> {
+        return this.session;
+      }
+    }
+
+    const manager = new AgentManager({
+      clients: {
+        codex: new FailsOnceClient(),
+      },
+      registry: storage,
+      logger,
+      idFactory: () => "00000000-0000-4000-8000-000000000131",
     });
 
-    async isAvailable(): Promise<boolean> {
-      return true;
-    }
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        title: "Start turn failure cleanup",
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
 
-    async createSession(): Promise<AgentSession> {
-      return this.session;
-    }
+    await expect(
+      manager.runAgent(agent.id, "fail before turn id", {
+        clientMessageId: "rejected-prompt",
+      }),
+    ).rejects.toThrow(error.message);
+    expect(manager.getTimeline(agent.id)).toEqual(timeline);
 
-    async resumeSession(): Promise<AgentSession> {
-      return this.session;
-    }
-  }
-
-  const manager = new AgentManager({
-    clients: {
-      codex: new FailsOnceClient(),
-    },
-    registry: storage,
-    logger,
-    idFactory: () => "00000000-0000-4000-8000-000000000131",
-  });
-
-  const agent = await manager.createAgent(
-    {
-      provider: "codex",
-      cwd: workdir,
-      title: "Start turn failure cleanup",
-    },
-    undefined,
-    { workspaceId: undefined },
-  );
-
-  await expect(
-    manager.runAgent(agent.id, "fail before turn id", {
-      clientMessageId: "rejected-prompt",
-    }),
-  ).rejects.toThrow("Invalid request: missing field `text`");
-  expect(manager.getTimeline(agent.id)).toEqual([
-    {
-      type: "user_message",
-      text: "fail before turn id",
-      clientMessageId: "rejected-prompt",
-      messageId: "rejected-prompt",
-    },
-    { type: "assistant_message", text: "[System Error] Invalid request: missing field `text`" },
-  ]);
-
-  await expect(manager.runAgent(agent.id, "second turn")).resolves.toEqual(
-    expect.objectContaining({
-      sessionId: expect.any(String),
-      canceled: false,
-    }),
-  );
-});
+    await expect(manager.runAgent(agent.id, "second turn")).resolves.toEqual(
+      expect.objectContaining({
+        sessionId: expect.any(String),
+        canceled: false,
+      }),
+    );
+  },
+);
 
 test("acknowledged cancellation settles a pending run before it has a turn id", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cancel-pending-start-"));
@@ -12293,6 +14478,7 @@ test("permission request notifies once without forcing unread attention state", 
     },
     registry: storage,
     logger,
+    permissionOwnerEscalationMs: 20,
     idFactory: () => "00000000-0000-4000-8000-000000000131",
     onAgentAttention: ({ reason }) => {
       attentionReasons.push(reason);
@@ -12306,7 +14492,11 @@ test("permission request notifies once without forcing unread attention state", 
       title: "Permission transition test",
     },
     undefined,
-    { workspaceId: undefined },
+    { workspaceId: undefined, createdByAgentId: "lead" },
+  );
+  let leadWatching = true;
+  manager.setCreatorWatchProbe(
+    (creator, child) => leadWatching && creator === "lead" && child === agent.id,
   );
 
   const stream = manager.streamAgent(agent.id, "permission flow");
@@ -12316,6 +14506,19 @@ test("permission request notifies once without forcing unread attention state", 
   const withPermissionPending = manager.getAgent(agent.id);
   expect(withPermissionPending?.pendingPermissions.size).toBe(1);
   expect(withPermissionPending?.attention).toEqual({ requiresAttention: false });
+  // #659: the daemon records when it was asked and whether the creator is watching, and flags an
+  // approval still unanswered after the bound for the owner.
+  const asked = withPermissionPending?.pendingPermissions.get("perm-1");
+  expect(asked?.metadata?.askedAt).toEqual(expect.any(String));
+  expect(asked?.metadata?.ownerEscalated).toBeUndefined();
+  expect(withPermissionPending?.permissionWatchedByCreator).toBe(true);
+  leadWatching = false;
+  manager.refreshCreatorWatch(agent.id);
+  expect(manager.getAgent(agent.id)?.permissionWatchedByCreator).toBe(false);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(
+    manager.getAgent(agent.id)?.pendingPermissions.get("perm-1")?.metadata?.ownerEscalated,
+  ).toBe(true);
 
   // Release permission resolution and drain the rest of the stream
   releasePermissionResolution.resolve();
@@ -12324,6 +14527,194 @@ test("permission request notifies once without forcing unread attention state", 
   }
 
   expect(attentionReasons).toContain("permission");
+});
+
+// #659 second review: answering one approval refreshes the session's pending list. The other
+// approval must keep the time it was asked and still reach the owner after the bound.
+test("answering one approval keeps the other's escalation", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-escalation-"));
+  const pending = new Map<string, AgentPermissionRequest>();
+  class TwoPermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-two";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        for (const id of ["perm-a", "perm-b"]) {
+          const request = { id, provider: this.provider, kind: "tool" as const, name: "Bash" };
+          pending.set(id, request);
+          this.pushEvent({
+            type: "permission_requested",
+            provider: this.provider,
+            request,
+            turnId,
+          });
+        }
+      }, 0);
+      return { turnId };
+    }
+    override getPendingPermissions() {
+      // The session's own objects, without anything the daemon recorded.
+      return [...pending.values()].map((request) => structuredClone(request));
+    }
+    override async respondToPermission(requestId: string): Promise<void> {
+      pending.delete(requestId);
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new TwoPermissionSession(config);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    permissionOwnerEscalationMs: 60,
+  });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const stream = manager.streamAgent(agent.id, "two at once");
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(2));
+    const askedAt = manager.getAgent(agent.id)?.pendingPermissions.get("perm-b")?.metadata?.askedAt;
+    expect(askedAt).toEqual(expect.any(String));
+    await manager.respondToPermission(agent.id, "perm-a", { behavior: "allow" });
+    const remaining = manager.getAgent(agent.id)?.pendingPermissions;
+    expect([...(remaining?.keys() ?? [])]).toEqual(["perm-b"]);
+    expect(remaining?.get("perm-b")?.metadata?.askedAt).toBe(askedAt);
+    await vi.waitFor(() =>
+      expect(
+        manager.getAgent(agent.id)?.pendingPermissions.get("perm-b")?.metadata?.ownerEscalated,
+      ).toBe(true),
+    );
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// #646: the escalation timer runs on the monotonic clock, while the bound is checked against the
+// wall clock. A wall clock a few milliseconds behind, as on a loaded or slewed CI runner, made the
+// timer fire "early"; the approval was skipped and, with no timer left, never reached the owner.
+test("an approval escalates even when the wall clock lags its timer", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-escalation-lag-"));
+  class OnePermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-lag";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "permission_requested",
+          provider: this.provider,
+          request: { id: "perm-lag", provider: this.provider, kind: "tool", name: "Bash" },
+          turnId,
+        });
+      }, 0);
+      return { turnId };
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new OnePermissionSession(config);
+    }
+  })();
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger,
+    permissionOwnerEscalationMs: 200,
+  });
+  const realNow = Date.now.bind(Date);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const stream = manager.streamAgent(agent.id, "lagging clock");
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(1), {
+      interval: 5,
+    });
+    // Well before the bound, the wall clock starts reading 5 ms behind the timers.
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() - 5);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(
+      manager.getAgent(agent.id)?.pendingPermissions.get("perm-lag")?.metadata?.ownerEscalated,
+    ).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+// #660: "Open thread" needs the position. Claude stamps the time on its own requests, and the
+// daemon took that to mean the whole context was recorded, so those approvals had no position.
+test("an approval the provider already timed still records where it was asked", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-approval-position-"));
+  const providerAskedAt = "2026-12-05T05:26:51.681Z";
+  class StampedPermissionSession extends TestAgentSession {
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-stamped";
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "timeline",
+          provider: this.provider,
+          item: { type: "assistant_message", text: "About to run a command." },
+          turnId,
+        });
+        this.pushEvent({
+          type: "permission_requested",
+          provider: this.provider,
+          request: {
+            id: "perm-stamped",
+            provider: this.provider,
+            kind: "tool",
+            name: "Bash",
+            metadata: { askedAt: providerAskedAt },
+          },
+          turnId,
+        });
+      }, 0);
+      return { turnId };
+    }
+  }
+  const client = new (class extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new StampedPermissionSession(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const stream = manager.streamAgent(agent.id, "stamped approval");
+    void (async () => {
+      for await (const _event of stream) {
+      }
+    })();
+    await vi.waitFor(() => expect(manager.getAgent(agent.id)?.pendingPermissions.size).toBe(1), {
+      interval: 5,
+    });
+    const metadata = manager.getAgent(agent.id)?.pendingPermissions.get("perm-stamped")?.metadata;
+    // The provider's time is kept, never restarted.
+    expect(metadata?.askedAt).toBe(providerAskedAt);
+    const row = (await manager.getTimelineRows(agent.id)).find(
+      (entry) => entry.item.type === "assistant_message",
+    );
+    expect(row).toBeDefined();
+    expect(metadata?.askedSeq).toBe(row?.seq);
+    expect(metadata?.askedEpoch).toBe(manager.fetchTimeline(agent.id).epoch);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("respondToPermission updates currentModeId after plan approval", async () => {
@@ -13485,10 +15876,16 @@ test("hydrateTimeline keeps provider user_message items when no canonical user h
   expect(assistantMessages).toHaveLength(2);
 });
 
-test("hydrateTimeline preserves provider replay timestamps and marks missing ones untrusted", async () => {
+test("history rebuild inserts recovered owner commands at their recorded times", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-history-timestamps-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
+  const command = "printf sample";
+  const deliveredRecord = formatAgentMessage({
+    id: "delivered",
+    source: { kind: "owner-command", command, cwd: workdir, outcome: "exited", exitCode: 0 },
+    text: formatOwnerCommandBody("sample"),
+  });
 
   class TimestampedHistorySession extends TestAgentSession {
     async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
@@ -13502,6 +15899,18 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
         type: "timeline",
         provider: this.provider,
         item: { type: "assistant_message", text: "no original timestamp" },
+      };
+      yield {
+        type: "timeline",
+        provider: this.provider,
+        timestamp: "2026-05-01T10:03:00.000Z",
+        item: { type: "user_message", text: "later", messageId: "msg_history_2" },
+      };
+      yield {
+        type: "timeline",
+        provider: this.provider,
+        timestamp: "2026-05-01T10:04:00.000Z",
+        item: { type: "user_message", text: deliveredRecord },
       };
     }
   }
@@ -13519,7 +15928,7 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
     }
 
     async resumeSession(): Promise<AgentSession> {
-      throw new Error("Not used in this test");
+      return new TimestampedHistorySession({ provider: "codex", cwd: workdir });
     }
   }
 
@@ -13541,15 +15950,87 @@ test("hydrateTimeline preserves provider replay timestamps and marks missing one
     { workspaceId: undefined },
   );
 
-  await manager.hydrateTimelineFromProvider(snapshot.id, { force: true });
-  const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
-
-  expect(timeline).toHaveLength(2);
-  expect(timeline[0]).toMatchObject({
-    timestamp: "2026-05-01T10:00:00.000Z",
-    item: { type: "user_message", text: "hello", messageId: "msg_history_1" },
+  const beforeRestart = new OwnerCommandLedger(workdir, () => new Date("2026-05-01T10:02:00.000Z"));
+  await beforeRestart.begin({
+    agentId: snapshot.id,
+    id: "interrupted",
+    command,
+    cwd: workdir,
   });
-  expect(timeline[1]?.timestamp).toEqual(expect.any(String));
+  await beforeRestart.begin({ agentId: snapshot.id, id: "delivered", command, cwd: workdir });
+  await beforeRestart.finish(snapshot.id, "delivered", {
+    command,
+    cwd: workdir,
+    outcome: "exited",
+    exitCode: 0,
+    output: "sample",
+  });
+  await beforeRestart.settleDelivery(snapshot.id, "delivered", "delivered");
+  let now = "2026-05-01T10:06:00.000Z";
+  const recovered = new OwnerCommandLedger(workdir, () => new Date(now));
+  await recovered.load();
+  now = "2026-05-01T10:07:00.000Z";
+  await recovered.begin({ agentId: snapshot.id, id: "stopped", command, cwd: workdir });
+  await recovered.finish(snapshot.id, "stopped", {
+    command,
+    cwd: workdir,
+    outcome: "canceled",
+    output: "",
+  });
+  now = "2026-05-01T10:08:00.000Z";
+  await recovered.begin({ agentId: snapshot.id, id: "undelivered", command, cwd: workdir });
+  await recovered.finish(snapshot.id, "undelivered", {
+    command,
+    cwd: workdir,
+    outcome: "exited",
+    output: "",
+  });
+  await recovered.settleDelivery(snapshot.id, "undelivered", "delivery-failed");
+  manager.setOwnerCommandRecords(recovered);
+  const readRecovery = vi.spyOn(recovered, "recoveryTimeline");
+  const expected = [
+    { type: "user_message", text: "hello" },
+    { type: "assistant_message", text: "no original timestamp" },
+    { type: "tool_call", callId: "paseo-owner-command:interrupted" },
+    { type: "user_message", text: "later" },
+    { type: "tool_call", callId: "paseo-owner-command:delivered", status: "completed" },
+    { type: "tool_call", callId: "paseo-owner-command:stopped", status: "canceled" },
+    { type: "tool_call", callId: "paseo-owner-command:undelivered" },
+    { type: "notification", id: "paseo-owner-command:undelivered:delivery" },
+  ];
+  try {
+    for (const force of [true, false]) {
+      if (!force) {
+        await manager.reloadAgentSession(snapshot.id, undefined, { rehydrateFromDisk: true });
+      }
+      await manager.hydrateTimelineFromProvider(snapshot.id, { force });
+      const readsAfterRebuild = readRecovery.mock.calls.length;
+      const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 0 }).rows;
+      expect(timeline.map(({ item }) => item)).toMatchObject(expected);
+      expect(timeline[0]?.timestamp).toBe("2026-05-01T10:00:00.000Z");
+      expect(timeline[1]?.timestamp).toEqual(expect.any(String));
+      expect(timeline[2]?.timestamp).toBe("2026-05-01T10:02:00.000Z");
+      expect(manager.getTimeline(snapshot.id)).toMatchObject(expected);
+      expect(readRecovery.mock.calls.length).toBe(readsAfterRebuild);
+    }
+
+    const record = await storage.get(snapshot.id);
+    expect(record).toBeTruthy();
+    const readSaved = () =>
+      manager.readStoredSwitchHistory(
+        record!,
+        new TimestampedHistorySession({ provider: "codex", cwd: workdir }).streamHistory(),
+      );
+    const saved = await manager.fetchSavedTimeline(snapshot.id, { limit: 0 }, readSaved);
+    expect(saved.rows.map(({ item }) => item)).toMatchObject(expected);
+    const next = await manager.fetchSavedTimeline(snapshot.id, { limit: 0 }, readSaved);
+    expect(next.epoch).toBe(saved.epoch);
+  } finally {
+    await manager.closeAgent(snapshot.id);
+    await manager.flush();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("provider user_message is recorded from the live stream", async () => {
@@ -14599,18 +17080,24 @@ test("provider deletion stays blocked during registration and for internal sessi
   const agentId = randomUUID();
   try {
     expect(manager.isProviderInUse("codex")).toBe(false);
+    expect(manager.providerSessionActivity("codex")).toBe("none");
     const creating = manager.createAgent(
       { provider: "codex", cwd: workdir, internal: true },
       agentId,
       { workspaceId: undefined },
     );
     expect(manager.isProviderInUse("codex")).toBe(true);
+    // A start in flight refuses a coordinator refresh lease.
+    expect(manager.providerSessionActivity("codex")).toBe("busy");
     const agent = await creating;
     expect(manager.listAgents()).toHaveLength(0);
     expect(manager.isProviderInUse("codex")).toBe(true);
     expect(manager.isProviderInUse("claude")).toBe(false);
+    // A loaded idle session does not.
+    expect(manager.providerSessionActivity("codex")).toBe("loaded");
     await manager.archiveAgent(agent.id);
     expect(manager.isProviderInUse("codex")).toBe(false);
+    expect(manager.providerSessionActivity("codex")).toBe("none");
   } finally {
     if (manager.getAgent(agentId)) await manager.closeAgent(agentId);
     await manager.flushForShutdown();
@@ -15601,6 +18088,165 @@ test("maintenance interruption preserves restart goal continuation and waits for
     expect(fixture.manager.getAgent(fixture.agentId)?.queueGoalHold).toEqual(hold);
     expect(goal.status).toBe("blocked");
     expect(fixture.manager.getRestartImpact().restartDrainId).toBe(id);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("beginRestartDrain records a timeline warning when steerActiveTurn returns unavailable", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-unavailable-steer",
+    agentId: randomUUID(),
+    turnId: "turn-unavailable-steer",
+    interrupt: async () => {},
+  });
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => ({ status: "unavailable" as const }),
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    const items = fixture.manager.getTimeline(fixture.agentId);
+    expect(items).toContainEqual(
+      expect.objectContaining({
+        type: "notification",
+        level: "warning",
+        message:
+          "The provider could not receive the restart warning. Its current turn will finish normally before restart.",
+      }),
+    );
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("beginRestartDrain retries steering once a busy provider becomes steerable", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-retry-steer",
+    agentId: randomUUID(),
+    turnId: "turn-retry-steer",
+    interrupt: async () => {},
+  });
+  let acceptSteer = false;
+  let steerAttempts = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steerAttempts += 1;
+      return acceptSteer ? { status: "accepted" as const } : { status: "unavailable" as const };
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(steerAttempts).toBe(1);
+
+    // Provider transitions into a steerable state (e.g. Antigravity entering deferred wait).
+    acceptSteer = true;
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => steerAttempts).toBe(2);
+    await expect
+      .poll(() =>
+        fixture.manager
+          .getTimeline(fixture.agentId)
+          .some(
+            (item) =>
+              item.type === "notification" &&
+              item.message ===
+                "Restart warning delivered to the provider. Waiting for its current turn to wrap up.",
+          ),
+      )
+      .toBe(true);
+
+    // Further polls do not re-steer once delivered.
+    fixture.manager.beginRestartDrain(id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(steerAttempts).toBe(2);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("in-flight restart steer retry from a cancelled drain cannot clear a newer drain's pending steer or replay after thrown failure", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-retry-race",
+    agentId: randomUUID(),
+    turnId: "turn-retry-race",
+    interrupt: async () => {},
+  });
+  let call = 0;
+  const seenIds: string[] = [];
+  const holdDrainARetry = deferred<{ status: "accepted" }>();
+  let drainBReady = false;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async (_prompt: unknown, options: { clientMessageId?: string }) => {
+      call += 1;
+      if (options.clientMessageId) seenIds.push(options.clientMessageId);
+      if (call === 1) return { status: "unavailable" as const };
+      if (call === 2) return holdDrainARetry.promise;
+      if (call === 3) return { status: "unavailable" as const };
+      return drainBReady ? { status: "accepted" as const } : { status: "unavailable" as const };
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const drainA = randomUUID();
+    fixture.manager.beginRestartDrain(drainA);
+    await expect.poll(() => call).toBe(1);
+
+    // Start drain A's retry (stays unresolved in flight).
+    fixture.manager.beginRestartDrain(drainA);
+    await expect.poll(() => call).toBe(2);
+    // Same delivery ID preserved for drain A across initial and retry attempts.
+    expect(seenIds[0]).toBe(seenIds[1]);
+
+    // Cancel drain A and start drain B while drain A's retry is still in flight.
+    expect(fixture.manager.cancelRestartDrain(drainA)).toBe(true);
+    const drainB = randomUUID();
+    fixture.manager.beginRestartDrain(drainB);
+
+    // Resolve drain A's stale retry -> must NOT clear or block drain B's pending steer!
+    holdDrainARetry.resolve({ status: "accepted" });
+    await expect.poll(() => call).toBe(3);
+
+    // Drain B becomes steerable and receives its retry cleanly with one stable delivery ID.
+    drainBReady = true;
+    fixture.manager.beginRestartDrain(drainB);
+    await expect.poll(() => call).toBe(4);
+    expect(seenIds[2]).toBe(seenIds[3]);
+    expect(seenIds[0]).not.toBe(seenIds[2]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("beginRestartDrain does not retry after an ambiguous thrown steer failure", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-drain-thrown-steer",
+    agentId: randomUUID(),
+    turnId: "turn-thrown-steer",
+    interrupt: async () => {},
+  });
+  let steerAttempts = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steerAttempts += 1;
+      throw new Error("local recording failed after provider acceptance");
+    },
+  });
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(steerAttempts).toBe(1);
+
+    fixture.manager.beginRestartDrain(id);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(steerAttempts).toBe(1);
   } finally {
     await fixture.cleanup();
   }
@@ -16941,6 +19587,150 @@ test("periodic review scan honors the hourly cooldown and stops without creating
   }
 });
 
+test.each([
+  { code: "rate_limit_exceeded", error: "Request refused", delay: 60_000 },
+  { code: undefined, error: "HTTP 429 Too Many Requests. Retry-After: 120", delay: 120_000 },
+])(
+  "periodic review and condition wakes skip 0% telemetry and recover from $error on the first eligible tick",
+  async ({ code, error, delay }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "blocked-review-quota-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const client = new SessionRecordingAgentClient();
+    let now = Date.now();
+    const manager = new AgentManager({
+      clients: { codex: client },
+      registry: storage,
+      logger,
+      now: () => now,
+    });
+    const queue = new MessageQueueService(
+      new MessageQueueStore(workdir),
+      new QueueAttachmentStore(workdir),
+    );
+    manager.setMessageQueueControl(queue);
+    let remainingPct = 0;
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          {
+            providerId: "codex",
+            providerLabel: "Codex",
+            status: "available",
+            windows: [{ id: "5h", label: "5h", remainingPct, usedPct: 100 - remainingPct }],
+            fetchedAt: new Date(now).toISOString(),
+          } as never,
+        ],
+      }),
+      readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+      now: () => now,
+    });
+    manager.setAccountQuotaGate(gate);
+    let agentId: string | undefined;
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      agentId = agent.id;
+      manager.setChecklistWakeConditionsReadiness(() => true);
+      await manager.mutateChecklist(agent.id, {
+        operation: "create",
+        id: "blocked",
+        text: "Check prerequisite",
+      });
+      await manager.mutateChecklist(agent.id, {
+        operation: "update",
+        id: "blocked",
+        status: "blocked",
+        wakeCondition: { kind: "deadline", at: new Date(now - 1_000).toISOString() },
+      });
+      await manager.flush();
+      const record = storage.getLoadedRecord(agent.id)!;
+      now =
+        Math.max(
+          Date.parse(record.createdAt),
+          Date.parse(record.lastActivityAt ?? record.createdAt),
+        ) + 300_001;
+
+      // 0% telemetry skips condition wake and periodic review without starting a session or spending ladder.
+      expect(
+        await manager.canPrepareChecklistConditionWake(
+          agent.id,
+          record.checklistWakeGenerations ?? [],
+          () => true,
+        ),
+      ).toBe(false);
+
+      let turns = 0;
+      client.sessions[0]!.startTurn = async () => {
+        turns += 1;
+        const turnId = `quota-turn-${turns}`;
+        setTimeout(() => {
+          client.sessions[0]!.pushEvent({ type: "turn_started", provider: "codex", turnId });
+          client.sessions[0]!.pushEvent({
+            type: "turn_failed",
+            provider: "codex",
+            turnId,
+            code: turns === 1 ? code : "quota_exhausted",
+            error: turns === 1 ? error : "Quota exhausted",
+          });
+        }, 0);
+        return { turnId };
+      };
+
+      const reviews = new BlockedTaskReviewService({
+        agentManager: manager,
+        agentStorage: storage,
+        logger,
+        enabled: () => true,
+        now: () => now,
+      });
+      await reviews.tick();
+      expect(turns).toBe(0);
+      expect((await storage.get(agent.id))?.blockedReviewCount).toBeUndefined();
+      expect((await storage.get(agent.id))?.lastBlockedReviewAt).toBeUndefined();
+
+      // A capacity refusal leaves the thread idle and the next review slot available.
+      remainingPct = 100;
+      await manager.mutateChecklist(agent.id, {
+        operation: "update",
+        id: "blocked",
+        wakeCondition: null,
+      });
+      await manager.flush();
+      const refreshed = storage.getLoadedRecord(agent.id)!;
+      now = Math.max(
+        now,
+        Math.max(
+          Date.parse(refreshed.createdAt),
+          Date.parse(refreshed.lastActivityAt ?? refreshed.createdAt),
+        ) + 300_001,
+      );
+      expect(blockedReviewDue(refreshed, now)).toBe(true);
+      await reviews.tick();
+      expect((await storage.get(agent.id))?.blockedReviewCount).toBe(1);
+      expect(turns).toBe(1);
+      expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle");
+      if (delay > 60_000) {
+        now += 60_000;
+        await reviews.tick();
+        expect(turns).toBe(1);
+      }
+      now += 60_000;
+      await reviews.tick();
+      expect(turns).toBe(2);
+      expect((await storage.get(agent.id))?.blockedReviewCount).toBe(2);
+      reviews.stop();
+    } finally {
+      queue.close();
+      if (agentId) await manager.closeAgent(agentId);
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("periodic review yields to a goal pause received during durable preparation", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "blocked-review-manager-"));
   const entered = Promise.withResolvers<void>();
@@ -18017,12 +20807,26 @@ async function idleReleaseFixture() {
   return { manager, storage, queue, agent, session, close, cleanup };
 }
 
-test("releasing an idle agent closes its provider session and the agent reopens on demand", async () => {
+test("releasing an idle agent with finished work preserves its activity and reopens on demand", async () => {
   const fixture = await idleReleaseFixture();
+  const completed = {
+    id: "build",
+    kind: "command",
+    status: "completed",
+    title: "Build the project",
+    startedAt: "2026-12-12T08:00:00.000Z",
+    endedAt: "2026-12-12T08:01:00.000Z",
+  };
   try {
+    fixture.session.pushEvent({ type: "background_work", provider: "codex", items: [completed] });
+    const current = () => fixture.manager.getAgent(fixture.agent.id);
+    await expect.poll(() => current()?.backgroundWork).toEqual([completed]);
+    const beforeRelease = current()!.updatedAt.toISOString();
     expect(await fixture.manager.releaseIdleSession(fixture.agent.id)).toBe(true);
     expect(fixture.close).toHaveBeenCalledTimes(1);
-    expect(fixture.manager.getAgent(fixture.agent.id)).toBeNull();
+    expect(current()).toBeNull();
+    const closed = await fixture.storage.get(fixture.agent.id);
+    expect(closed).toMatchObject({ updatedAt: beforeRelease, lastActivityAt: beforeRelease });
     const reopened = await ensureAgentLoaded(fixture.agent.id, {
       agentManager: fixture.manager,
       agentStorage: fixture.storage,
@@ -18448,8 +21252,10 @@ test.each(["collectingRuntimes", "automaticCloses"] as const)(
   "automatic recovery refuses a runtime held by %s without entering its loader",
   async (barrier) => {
     const f = await restartRecoveryFixture();
-    const holds = Reflect.get(f.manager, barrier);
-    holds.add(f.agent.id);
+    // The collector's holds are a set; automatic closes are a map from thread to close kind.
+    const holds: Set<string> | Map<string, string> = Reflect.get(f.manager, barrier);
+    if (holds instanceof Map) holds.set(f.agent.id, "release");
+    else holds.add(f.agent.id);
     try {
       expect(await f.manager.startRestartRecovery(f.agent.id, "Continue")).toBeNull();
       expect(f.resumes()).toBe(0);

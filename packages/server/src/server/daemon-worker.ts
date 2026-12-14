@@ -1,4 +1,3 @@
-import { initializePackagedClaudeCli } from "./agent/providers/claude/packaged-cli.js";
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -29,7 +28,6 @@ const SUPERVISOR_LOSS_GRACE_MS = 15_000;
 // Changing the title overwrites that evidence on macOS.
 const managedWorker = process.env.PASEO_MANAGED_WORKER === "1";
 delete process.env.PASEO_MANAGED_WORKER;
-initializePackagedClaudeCli(managedWorker);
 if (
   !managedWorker &&
   !process.env.VORTEO_INSTALLATION_CLIENT_CONFIG &&

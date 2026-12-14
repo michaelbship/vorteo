@@ -39,7 +39,8 @@ async function exportBrowserWebApp() {
   console.log("Exporting browser web app...");
   // The same export heap as Host installs: the Docker image build runs this through the
   // server's prepack, where Metro's workers hit V8's default ~4 GB limit.
-  await run("npm", ["run", "build:web", "--workspace=@getpaseo/app"], {
+  const appScript = process.argv.includes("--app-deps-built") ? "build:web:export" : "build:web";
+  await run("npm", ["run", appScript, "--workspace=@getpaseo/app"], {
     cwd: REPO_ROOT,
     env: { ...process.env, ...webExportEnvironment() },
   });

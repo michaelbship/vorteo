@@ -12,27 +12,27 @@ import {
   sealArtifact,
 } from "./instance-web-artifact.mjs";
 import { installDependencies } from "./lib/dependency-cache.mjs";
-import { webExportEnvironment } from "./lib/web-export.mjs";
+import { withApprovedWebExport } from "./lib/web-export.mjs";
 import { preloadWebEntry } from "./preload-web-entry.mjs";
 
 const input = JSON.parse(await fs.readFile(process.argv[2], "utf8"));
 const { update, work, sourceRepository, integrationRef } = input;
 const log = await fs.open(path.join(work, "build.log"), "wx", 0o600);
+const buildEnvironment = {
+  ...process.env,
+  LEFTHOOK: "0",
+  APP_VARIANT: "production",
+  PASEO_BUILD_COMMIT: update.sourceCommit,
+  GIT_CONFIG_COUNT: "1",
+  GIT_CONFIG_KEY_0: "core.hooksPath",
+  GIT_CONFIG_VALUE_0: "/dev/null",
+};
 function run(command, args, cwd, environment = {}) {
   return execFileSync(command, args, {
     cwd,
     timeout: 45 * 60_000,
     maxBuffer: 8192,
-    env: {
-      ...process.env,
-      LEFTHOOK: "0",
-      APP_VARIANT: "production",
-      PASEO_BUILD_COMMIT: update.sourceCommit,
-      GIT_CONFIG_COUNT: "1",
-      GIT_CONFIG_KEY_0: "core.hooksPath",
-      GIT_CONFIG_VALUE_0: "/dev/null",
-      ...environment,
-    },
+    env: { ...buildEnvironment, ...environment },
     stdio: ["ignore", log.fd, log.fd],
   });
 }
@@ -90,13 +90,32 @@ try {
   run("npm", ["rebuild", "--foreground-scripts"], root);
   run("npm", ["run", "postinstall"], root);
   run("npm", ["run", "build:server"], root);
-  run("npm", ["run", "build:app-deps"], root);
+  // Select from the approved snapshot because it may be older than this preparer.
+  const manifest = JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8"));
+  const afterServer = "build:app-deps:after-server";
+  const reuseScript = manifest.scripts?.[afterServer];
+  const canReuseServerBuild = typeof reuseScript === "string" && reuseScript.trim().length > 0;
+  const appDependencies = canReuseServerBuild ? afterServer : "build:app-deps";
+  run("npm", ["run", appDependencies], root);
   const exported = path.join(root, "web-export");
-  run(
-    "npx",
-    ["expo", "export", "--platform", "web", "--output-dir", exported],
-    path.join(root, "packages/app"),
-    webExportEnvironment(),
+  await withApprovedWebExport(
+    {
+      work,
+      releaseRoot: input.releaseRoot,
+      sourceRepository,
+      sourceHash,
+      output: exported,
+      commit: fetched,
+      env: buildEnvironment,
+      npmVersion: execFileSync("npm", ["--version"], { cwd: root, encoding: "utf8" }).trim(),
+    },
+    (env, attemptOutput) =>
+      run(
+        "npx",
+        ["expo", "export", "--platform", "web", "--output-dir", attemptOutput],
+        path.join(root, "packages/app"),
+        env,
+      ),
   );
   // The same entry preloads and build metadata as the guarded web build, so a Host
   // install never republishes the interface without them.
@@ -105,7 +124,7 @@ try {
     indexPath,
     preloadWebEntry(await fs.readFile(indexPath, "utf8"), {
       sourceCommit: fetched,
-      version: JSON.parse(await fs.readFile(path.join(root, "package.json"), "utf8")).version,
+      version: manifest.version,
     }),
   );
   await sealArtifact(exported, {

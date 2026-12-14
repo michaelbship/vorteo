@@ -307,6 +307,16 @@
                 "readFileSync",
                 "unlinkSync"
               ],
+              // TODO: adopted legacy homes reuse the synchronous sign-in file helpers; migrate with codex-signin-auth-file.ts.
+              "server/execution-installation/accounts/codex-signin-legacy-home.ts": [
+                "closeSync",
+                "fstatSync",
+                "lstatSync",
+                "openSync",
+                "readFileSync",
+                "realpathSync",
+                "unlinkSync"
+              ],
               // TODO: host sign-in reads the reviewed auth descriptor; retain identity checks during asynchronous migration.
               "server/execution-installation/accounts/codex-signin-host.ts": [
                 "closeSync",
@@ -382,7 +392,6 @@
               // TODO: shared bootstrap authority: exclusive journal ownership, process evidence and durable writes share a synchronous custody boundary.
               "server/execution-installation/coordinator-bootstrap-journal.ts": [
                 "closeSync",
-                "execFileSync",
                 "fstatSync",
                 "fsyncSync",
                 "linkSync",
@@ -461,8 +470,7 @@
               // TODO: shared bootstrap authority: native service inventory and canonical artifact checks establish reviewed service identity.
               "server/execution-installation/coordinator-bootstrap-maintenance-service-inspection.ts": [
                 "execFileSync",
-                "lstatSync",
-                "realpathSync"
+                "lstatSync"
               ],
               // TODO: shared bootstrap authority: exclusive producer record is written through its owned descriptor before dispatch.
               "server/execution-installation/coordinator-bootstrap-maintenance-service-producer.ts": [
@@ -632,6 +640,13 @@
               "server/execution-installation/host-release-retention.ts": ["writeFileSync"],
               // TODO: synchronous installation-name store reads retained identity settings; migrate constructor readiness and reload callers together.
               "server/execution-installation/installation-name.ts": ["existsSync", "readFileSync"],
+              // TODO: the journal's kernel lock (a helper off macOS) belongs to the journal's synchronous custody boundary.
+              "server/execution-installation/journal-lock.ts": [
+                "closeSync",
+                "execFileSync",
+                "fstatSync",
+                "openSync"
+              ],
               // TODO: lifecycle receipts flush the owned journal descriptor before acknowledging transitions; migrate commit semantics together.
               "server/execution-installation/lifecycle-journal.ts": [
                 "closeSync",
@@ -963,8 +978,6 @@
               "server/system-project/ensure-system-project.ts": ["existsSync"],
               // TODO: system-project source provisioning checks its Git marker synchronously; migrate setup readiness and ownership together.
               "server/system-project/setup-source.ts": ["existsSync"],
-              // TODO: broker reservation lookup is a synchronous shared capability; migrate its callers with origin validation and current-request identity.
-              "server/workspace-preview-origin.ts": ["readFileSync"],
               // TODO: reviewed account deletion rechecks managed-home identity immediately before removal; migrate planning and destructive custody together.
               "services/provider-login/removal.ts": [
                 "existsSync",
@@ -1276,6 +1289,25 @@
         "paseo/no-raw-pressable": "error",
         "paseo/no-raw-scroller": "error"
       }
+    },
+    // Code the app's Metro bundler loads; e2e/ runs in Node and keeps its .js specifiers.
+    {
+      "files": [
+        "packages/app/index.ts",
+        "packages/app/src/**/*.{ts,tsx}",
+        "packages/app/modules/**/*.{ts,tsx}"
+      ],
+      "rules": { "paseo/no-relative-js-extension": "error" }
+    },
+    // A Vitest global setup: Node loads it to import a repository script by its .mjs name.
+    {
+      "files": ["packages/app/src/runtime/websocket-test-global-setup.ts"],
+      "rules": { "paseo/no-relative-js-extension": "off" }
+    },
+    // Loaded by Metro and by the daemon's Node runtime alike, so no relative import works for both.
+    {
+      "files": ["plugins/*/shared/**/*.ts"],
+      "rules": { "paseo/no-relative-shared-import": "error" }
     },
     // Press feedback is owned by the primitives in components/ui. Raw pressable burn-down:
     // 117 retained files. Future work should remove entries as contracts migrate to shared primitives.

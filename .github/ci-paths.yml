@@ -90,3 +90,8 @@ relay:
 
 cli:
   - "packages/cli/**"
+
+installer:
+  - "scripts/installer/**"
+  - "scripts/install-execution-host*.mjs"
+  - "scripts/installation-agent.mjs"

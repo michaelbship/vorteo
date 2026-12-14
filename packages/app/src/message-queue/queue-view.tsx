@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { isQueueGoalError } from "./goal-error";
 import { useReportActionError } from "@/hooks/use-action-error";
+import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useCallback, useState, useRef, useContext, useEffect, useMemo } from "react";
 import { Text, View } from "react-native";
@@ -45,7 +46,10 @@ const QueueEditEditor = lazy(() =>
   })),
 );
 import { type MessageQueueControl } from "./use-message-queue";
-import { canKeepRejectedChange, type OutboxRecord } from "./outbox-record";
+import { canKeepRejectedChange, isSupersededEdit, type OutboxRecord } from "./outbox-record";
+import { useSessionStore } from "@/stores/session-store";
+import { isUsageLimitHeld } from "@/usage-limit/model";
+import { formatMessageTimestamp } from "@/utils/time";
 
 function describePendingChange(record: OutboxRecord): string {
   const operation = record.operation;
@@ -107,6 +111,17 @@ function QueueViewContent({
   }, [reviewRequest, setExpanded]);
   const toggleExpanded = useCallback(() => setExpanded((value) => !value), [setExpanded]);
   const edits = useQueueEditDrafts();
+  const quotaHeld = useSessionStore((state) => {
+    const session = state.sessions?.[serverId];
+    const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
+    return isUsageLimitHeld(agent?.usageLimitHold);
+  });
+  // Queued messages start a new turn, so they wait while the agent works.
+  const agentWorking = useSessionStore((state) => {
+    const session = state.sessions?.[serverId];
+    const agent = session?.agentDetails?.get?.(agentId) ?? session?.agents?.get?.(agentId);
+    return agent?.status === "running";
+  });
   const snapshot = control.snapshot;
   if (
     !control.visible ||
@@ -121,7 +136,13 @@ function QueueViewContent({
   return (
     <TaskCard flushBody testID="shared-message-queue" bodyVisible={expanded}>
       <TaskCardHeader testID="message-queue-header">
-        <QueueHeader control={control} expanded={expanded} toggleExpanded={toggleExpanded} />
+        <QueueHeader
+          control={control}
+          expanded={expanded}
+          toggleExpanded={toggleExpanded}
+          quotaHeld={quotaHeld}
+          agentWorking={agentWorking}
+        />
       </TaskCardHeader>
 
       <CollapsibleCardBody expanded={expanded} testID="message-queue-body">
@@ -160,20 +181,58 @@ function QueueViewContent({
   );
 }
 
+const QUEUE_HEADER_STATUS_LABELS = {
+  offline: "Offline",
+  paused: "Paused",
+  held: "Held",
+  waitingForTurn: "Sends when this turn ends",
+};
+
+interface QueueHeaderStatusInput {
+  connected: boolean;
+  paused: boolean;
+  quotaHeld: boolean;
+  waitingForTurn: boolean;
+}
+
+export function queueHeaderStatus({
+  connected,
+  paused,
+  quotaHeld,
+  waitingForTurn,
+}: QueueHeaderStatusInput): keyof typeof QUEUE_HEADER_STATUS_LABELS | null {
+  if (!connected) return "offline";
+  if (paused) return "paused";
+  if (quotaHeld) return "held";
+  if (waitingForTurn) return "waitingForTurn";
+  return null;
+}
+
 function QueueHeader({
   control,
   expanded,
   toggleExpanded,
+  quotaHeld,
+  agentWorking,
 }: {
   control: MessageQueueControl;
   expanded: boolean;
   toggleExpanded: () => void;
+  quotaHeld: boolean;
+  agentWorking: boolean;
 }) {
   const countBadge = useMemo(() => <QueueCountBadge control={control} />, [control]);
   const snapshot = control.snapshot;
-  let status: string | null = null;
-  if (snapshot?.paused) status = "Paused";
-  if (!control.connected) status = "Offline";
+  const waitingForTurn = Boolean(
+    agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"),
+  );
+  const status = queueHeaderStatus({
+    connected: control.connected,
+    paused: snapshot?.paused === true,
+    quotaHeld,
+    waitingForTurn,
+  });
+  const statusLabel = status ? QUEUE_HEADER_STATUS_LABELS[status] : null;
   const toggle = useCallback(() => {
     if (snapshot)
       void control
@@ -185,8 +244,8 @@ function QueueHeader({
         .catch(() => {});
   }, [control, snapshot]);
   const headerStatus = useMemo(
-    () => <CardHeaderStatus text={status} testID="message-queue-header-status" />,
-    [status],
+    () => <CardHeaderStatus text={statusLabel} testID="message-queue-header-status" />,
+    [statusLabel],
   );
   return (
     <>
@@ -412,6 +471,7 @@ function PendingRecovery({
   const retry = useCallback(() => {
     void control.retry(record).catch(reportError);
   }, [record, control, reportError]);
+  if (isSupersededEdit(record)) return <SupersededEditRecovery record={record} control={control} />;
   return (
     <View>
       {record.error && !record.dismissed ? (
@@ -459,6 +519,102 @@ function PendingRecovery({
   );
 }
 
+/** Says what happened to the message an edit targeted, and lets the owner keep the edit. */
+function SupersededEditRecovery({
+  record,
+  control,
+}: {
+  record: OutboxRecord;
+  control: MessageQueueControl;
+}) {
+  const reportError = useReportActionError();
+  const [busy, setBusy] = useState(false);
+  const operation = record.operation;
+  const current =
+    operation.kind === "edit"
+      ? control.snapshot?.items.find((item) => item.id === operation.messageId)
+      : undefined;
+  const deliveredAt = useDeliveredAt(record);
+  const sendAsNew = useCallback(() => {
+    setBusy(true);
+    void control
+      .sendEditAsNewMessage(record)
+      .catch(reportError)
+      .finally(() => setBusy(false));
+  }, [control, record, reportError]);
+  const discard = useCallback(() => {
+    void control.removeLocalCopy(record).catch(reportError);
+  }, [control, record, reportError]);
+  const code = record.error?.code;
+  return (
+    <View>
+      <Text style={[styles.secondary, taskCardStyles.proseInset]} accessibilityRole="alert">
+        {describeSupersededEdit(code, current, deliveredAt)}
+      </Text>
+      {code === "revision_conflict" && current?.delivery.status === "queued" ? (
+        <ReviewRejectedEdit record={record} control={control} />
+      ) : null}
+      <Button
+        variant="ghost"
+        size="sm"
+        style={styles.inlineAction}
+        disabled={busy}
+        onPress={sendAsNew}
+      >
+        Send my edit as a new message
+      </Button>
+      <Button
+        variant="ghost"
+        size="sm"
+        style={styles.inlineAction}
+        disabled={busy}
+        onPress={discard}
+      >
+        Discard my edit
+      </Button>
+    </View>
+  );
+}
+
+function describeSupersededEdit(
+  code: string | undefined,
+  current: QueueItem | undefined,
+  deliveredAt: number | null,
+): string {
+  if (code === "revision_conflict")
+    return "This message was changed in another window before your edit arrived. Your edit was not sent.";
+  if (code === "delivery_conflict" && current) {
+    if ("startedAt" in current.delivery)
+      return `This message started sending at ${formatMessageTimestamp(new Date(current.delivery.startedAt))}, before your edit. Your edit was not sent.`;
+  } else if (deliveredAt !== null) {
+    return `This message was already sent at ${formatMessageTimestamp(new Date(deliveredAt))}, before your edit. Your edit was not sent.`;
+  }
+  return "This message left the queue before your edit arrived: it was sent, or removed in another window. Your edit was not sent.";
+}
+
+/**
+ * When the edited message reached the thread: the latest loaded user message with
+ * its original text, sent no earlier than it was queued. Null when it is not loaded.
+ */
+function useDeliveredAt(record: OutboxRecord): number | null {
+  const original = record.original;
+  return useSessionStore((state) => {
+    const session = state.sessions[record.serverId];
+    if (!original || !session) return null;
+    const queuedAt = Date.parse(original.createdAt);
+    let latest: number | null = null;
+    for (const item of [
+      ...(session.agentStreamTail.get(record.agentId) ?? []),
+      ...(session.agentStreamHead.get(record.agentId) ?? []),
+    ]) {
+      if (item.kind !== "user_message" || item.text !== original.text) continue;
+      const at = item.timestamp.getTime();
+      if (at >= queuedAt && (latest === null || at > latest)) latest = at;
+    }
+    return latest;
+  });
+}
+
 function ReviewRejectedEdit({
   record,
   control,
@@ -495,6 +651,11 @@ function pendingAttachments(record: OutboxRecord) {
   const operation = record.operation;
   if (operation.kind !== "enqueue" && operation.kind !== "edit") return [];
   return [...operation.attachments, ...record.localAttachments];
+}
+
+/** For the "Being edited" label only; the daemon's own clock decides what is held. */
+function isBeingEdited(item: QueueItem): boolean {
+  return !!item.editHold && Date.parse(item.editHold.expiresAt) > Date.now();
 }
 
 function describeQueuedMessage(item: QueueItem): string {
@@ -537,10 +698,19 @@ function QueueRow({
   const edits = useQueueEditDrafts();
   const editing = edits.drafts.filter((draft) => draft.original.id === row.id);
   const reportError = useReportActionError();
+  const toast = useToast();
+  const editHold = control.editHold;
   const edit = useCallback(() => {
     if (!item) return;
+    // COMPAT(messageQueueEditHold): added 2026-11-27, remove after 2027-05-27 once the daemon
+    // floor holds edits. Older daemons cannot hold the message while it is edited.
+    if (!editHold)
+      toast.show("This message may be sent as it is while you edit it.", {
+        variant: "warning",
+        durationMs: 6000,
+      });
     void edits.open(item).catch(reportError);
-  }, [edits, item, reportError]);
+  }, [edits, item, reportError, editHold, toast]);
   const [details, setDetails] = useState(false);
   const toggleDetails = useCallback(() => setDetails((value) => !value), []);
   return (
@@ -587,6 +757,9 @@ function QueueRow({
         </TaskCardRow>
       ) : null}
       {record ? <PendingRecovery record={record} control={control} /> : null}
+      {item && !editing.length && isBeingEdited(item) ? (
+        <Text style={[styles.secondary, taskCardStyles.proseInset]}>Being edited</Text>
+      ) : null}
       {item && details && !editing.length ? (
         <SharedQueueAttachments
           serverId={serverId}
@@ -632,6 +805,7 @@ function QueueActions({
   const rowActionStyle = useTaskCardRowActionStyle();
   const queued = item.delivery.status === "queued";
   const sendNow = useCallback(() => {
+    // The daemon decides whether a held message may be sent now; this client's clock may differ.
     void control
       .mutate({
         kind: "send_now",

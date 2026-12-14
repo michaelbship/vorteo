@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { QueueOperationSchema, type QueueSnapshot } from "@getpaseo/protocol/message-queue";
+import { QueueChangeOperationSchema, type QueueSnapshot } from "@getpaseo/protocol/message-queue";
 
 export const LocalQueueAttachmentSchema = z.object({
   kind: z.enum(["image", "file"]),
@@ -22,11 +22,13 @@ export const OutboxRecordSchema = z.object({
   revision: z.number().int().nonnegative(),
   createdAt: z.number(),
   order: z.number().int().nonnegative().optional(),
-  operation: QueueOperationSchema,
+  operation: QueueChangeOperationSchema,
   localAttachments: z.array(LocalQueueAttachmentSchema).max(32),
-  prepared: QueueOperationSchema.nullable(),
+  prepared: QueueChangeOperationSchema.nullable(),
   error: z.object({ code: z.string(), message: z.string() }).nullable(),
   dismissed: z.boolean().optional(),
+  // An edit keeps the message it replaced, so a rejection can say what happened to it.
+  original: z.object({ text: z.string(), createdAt: z.string() }).optional(),
 });
 
 export type LocalQueueAttachment = z.infer<typeof LocalQueueAttachmentSchema>;
@@ -57,6 +59,20 @@ export function canKeepRejectedChange(record: OutboxRecord): boolean {
     record.error.code,
   );
 }
+
+/** An edit refused because its message was delivered, removed or changed elsewhere first. */
+export function isSupersededEdit(record: OutboxRecord): boolean {
+  return (
+    record.operation.kind === "edit" &&
+    ["missing", "delivery_conflict", "revision_conflict"].includes(record.error?.code ?? "")
+  );
+}
+
+// Deterministic, so an interrupted or concurrent resend queues the message once.
+export function resendOperationId(operationId: string): string {
+  return `${operationId}~resend`;
+}
+
 export type OutboxKey = Pick<OutboxRecord, "serverId" | "agentId"> & { operationId: string };
 
 export function outboxKey(record: OutboxRecord): OutboxKey {

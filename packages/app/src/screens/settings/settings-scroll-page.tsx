@@ -22,10 +22,10 @@ import { StyleSheet } from "react-native-unistyles";
 import { hoverStyle } from "@/styles/hover";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { HighlightedText } from "@/components/ui/highlighted-text";
-import { FLOATING_PANEL_RADIUS, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
 import { SearchField } from "@/components/ui/search-field";
 import { isWeb } from "@/constants/platform";
 import {
+  NativeSettingsRowContext,
   SettingsRevealContext,
   type SettingsRevealState,
 } from "@/components/settings/reveal-context";
@@ -121,6 +121,15 @@ const MAX_RESULTS_SHOWN = 8;
 /** Height of the desktop sidebar's Back button and search field, pointer layouts only. */
 export const SIDEBAR_CONTROL_HEIGHT = 32;
 const ROW_WAIT_MS = 3000;
+/**
+ * After a jump lands, rows above the target can still arrive and move it, during the animated
+ * scroll or after it, and Safari has no scroll anchoring to compensate. The page keeps
+ * re-measuring the target and corrects the scroll until layout has been quiet this long, a
+ * reader gesture takes over, or the cap passes.
+ */
+const LANDING_QUIET_MS = 600;
+const LANDING_HOLD_MS = 4000;
+const LANDING_TICK_MS = 100;
 
 export interface SettingsSearchControls {
   query: string;
@@ -212,6 +221,16 @@ function renderedPane(element: HTMLElement | null): HTMLElement | null {
   return candidate;
 }
 
+/**
+ * Room kept above a jump's landing. A section's own top padding is its inset; panes get a little
+ * room. A row gets more, for context above it, except a region that starts with its own heading,
+ * such as System health, which puts that heading at the top.
+ */
+function jumpInset(target: SettingsScrollRequest, pageRow: HTMLElement | null): number {
+  if (!pageRow) return target.pane ? JUMP_INSET : 0;
+  return pageRow.dataset?.settingsJump === "top" ? JUMP_INSET : JUMP_INSET * 4;
+}
+
 function sectionTitleDomId(section: SettingsSectionId): string {
   return `settings-section-title-${section}`;
 }
@@ -221,6 +240,23 @@ const PRIMARY_CONTROL =
   'input, select, textarea, [role="switch"], [role="radio"], [role="combobox"], [role="checkbox"]';
 const FOCUSABLE =
   'button, input, select, textarea, a[href], [role="switch"], [role="button"], [role="radio"], [tabindex="0"]';
+
+// A failed record's Dismiss is the action a Health Fix is for, so it wins over Details.
+const PREFERRED_CONTROL =
+  '[data-testid^="health-dismiss-"], [data-testid="installation-upgrade-acknowledge"]';
+
+function firstEnabled(root: HTMLElement, selector: string): HTMLElement | null {
+  for (const control of root.querySelectorAll<HTMLElement>(selector)) {
+    if (control.getAttribute("aria-disabled") === "true" || control.hasAttribute("disabled"))
+      continue;
+    return control;
+  }
+  return null;
+}
+
+function firstEnabledControl(root: HTMLElement): HTMLElement | null {
+  return firstEnabled(root, PREFERRED_CONTROL) ?? firstEnabled(root, FOCUSABLE);
+}
 
 /**
  * Where keyboard focus lands after a jump: a row's first control, a pane's first heading, or a
@@ -232,7 +268,10 @@ function focusElementFor(
   node: HTMLElement,
 ): HTMLElement | null {
   if (offset.row) {
-    // An anchor names a whole region, such as the health list; land on the region itself.
+    // A request card hands focus to its first enabled control, such as Approve or Dismiss.
+    if (target.anchorId && offset.row.dataset?.settingsJump === "card")
+      return firstEnabledControl(offset.row) ?? offset.row;
+    // Any other anchor names a whole region, such as the health list; land on the region itself.
     if (target.anchorId) return offset.row;
     return (
       offset.row.querySelector<HTMLElement>(PRIMARY_CONTROL) ??
@@ -310,6 +349,8 @@ export function SettingsScrollPage({
   searchHostPanes,
 }: SettingsScrollPageProps) {
   const scrollRef = useRef<NativeScrollView>(null);
+  const innerViewRef = useRef<View>(null!);
+  const nativeRows = useRef(new Map<string, View>());
   const scrollY = useRef(0);
   const viewportHeight = useRef(0);
   const contentHeight = useRef(0);
@@ -431,11 +472,9 @@ export function SettingsScrollPage({
         // Loading-only panes are not useful destinations yet.
         if (!row && target.pane && element.querySelector('[data-settings-loading="true"]'))
           return null;
-        // A section's own top padding is its inset; panes and rows get room above them.
-        let inset = target.pane ? JUMP_INSET : 0;
         // A row in a dialog scrolls within the dialog; the page stays on its pane.
         const pageRow = row && inPage(node, row) ? row : null;
-        if (pageRow) inset = JUMP_INSET * 4;
+        const inset = jumpInset(target, pageRow);
         return { y: rowOffsetWithin(pageRow ?? element, node) - inset, row, element };
       }
       const sectionBox = sectionBoxes.current.get(target.section);
@@ -447,12 +486,107 @@ export function SettingsScrollPage({
     [],
   );
 
+  const landing = useRef<(() => void) | null>(null);
+  const releaseLanding = useCallback(() => {
+    landing.current?.();
+    landing.current = null;
+  }, []);
+
+  /**
+   * Keeps a landed jump on its target while the page settles. Each tick re-measures the target;
+   * once an animated scroll has stopped moving, any drift is corrected without animation. The
+   * hold ends after quiet layout, a reader gesture or the cap.
+   */
+  const holdLanding = useCallback(
+    (target: SettingsScrollRequest) => {
+      releaseLanding();
+      const node = scrollNodeOf(scrollRef.current);
+      if (!node) return;
+      const started = Date.now();
+      let lastTop = node.scrollTop;
+      let lastHeight = node.scrollHeight;
+      let quietSince = started;
+      // Null while the jump's own animated scroll runs. Afterwards, the last position this hold
+      // set: any other move, such as a scrollbar drag or momentum after a gesture, is the reader's.
+      let ownTop: number | null = null;
+      const tick = () => {
+        if (Date.now() - started >= LANDING_HOLD_MS) {
+          releaseLanding();
+          return;
+        }
+        const offset = targetOffset(target);
+        const moving = node.scrollTop !== lastTop;
+        const layoutChanged = node.scrollHeight !== lastHeight;
+        lastTop = node.scrollTop;
+        lastHeight = node.scrollHeight;
+        if (layoutChanged) quietSince = Date.now();
+        if (ownTop === null) {
+          if (moving) return;
+          ownTop = node.scrollTop;
+        } else if (Math.abs(node.scrollTop - ownTop) > 1 && !layoutChanged) {
+          // Browser scroll anchoring moves the position only with a layout change.
+          releaseLanding();
+          return;
+        }
+        if (offset) {
+          const wanted = Math.max(0, Math.min(offset.y, node.scrollHeight - node.clientHeight));
+          if (Math.abs(node.scrollTop - wanted) > 2) {
+            scrollTo(wanted, false);
+            quietSince = Date.now();
+          }
+        }
+        ownTop = node.scrollTop;
+        lastTop = node.scrollTop;
+        if (Date.now() - quietSince >= LANDING_QUIET_MS) releaseLanding();
+      };
+      const timer = setInterval(tick, LANDING_TICK_MS);
+      // The reader takes over with any gesture, key or focus change of their own; the jump's
+      // own focus has already moved by the time this starts listening.
+      const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+      events.forEach((name) => node.addEventListener(name, releaseLanding, { passive: true }));
+      document.addEventListener("keydown", releaseLanding, true);
+      document.addEventListener("focusin", releaseLanding, true);
+      landing.current = () => {
+        clearInterval(timer);
+        events.forEach((name) => node.removeEventListener(name, releaseLanding));
+        document.removeEventListener("keydown", releaseLanding, true);
+        document.removeEventListener("focusin", releaseLanding, true);
+      };
+    },
+    [releaseLanding, scrollTo, targetOffset],
+  );
+  useEffect(() => releaseLanding, [releaseLanding]);
+
+  const landOnNativeRow = useCallback(
+    (next: SettingsScrollRequest) => {
+      if (
+        !isWeb &&
+        next.entry?.id === "maintenance.updates.status" &&
+        Date.now() < rowDeadline.current
+      ) {
+        const row = nativeRows.current.get(next.entry.id);
+        if (row && innerViewRef.current) {
+          row.measureLayout(innerViewRef.current, (_x, y) => {
+            if (pending.current !== next) return;
+            pending.current = null;
+            reportActive(next.section);
+            scrollTo(y - JUMP_INSET, next.animated);
+          });
+        }
+        return true;
+      }
+      return false;
+    },
+    [reportActive, scrollTo],
+  );
+
   /** Brings the pending request into view once its target has rendered. */
   const resolvePending = useCallback(() => {
     const next = pending.current;
     if (!next || searching || waitingForLayout.current) return;
     if (!sectionBoxes.current.has(next.section)) return;
     if (next.pane && !paneBoxes.current.has(next.pane)) return;
+    if (landOnNativeRow(next)) return;
     const offset = targetOffset(next);
     if (!offset) return;
     const awaitingRow = isWeb && Boolean(next.anchorId || next.entry) && !offset.row;
@@ -465,7 +599,18 @@ export function SettingsScrollPage({
     scrollTo(offset.y, next.animated);
     // Focus once the jump is final, not on the pane before its row arrives.
     markLanding(next, offset, scrollNodeOf(scrollRef.current), pending.current === null);
-  }, [reportActive, scrollTo, targetOffset, searching]);
+    // Only a jump the reader chose (one that moves focus) is held; opening a page is not.
+    if (isWeb && next.focus && pending.current === null) holdLanding(next);
+  }, [holdLanding, landOnNativeRow, reportActive, scrollTo, targetOffset, searching]);
+
+  const registerNativeRow = useCallback(
+    (id: string, row: View | null) => {
+      if (row) nativeRows.current.set(id, row);
+      else nativeRows.current.delete(id);
+      resolvePending();
+    },
+    [resolvePending],
+  );
 
   useEffect(() => {
     resolvePending();
@@ -630,71 +775,74 @@ export function SettingsScrollPage({
   const anyVisible = sections.some((section) => section.panes.some(paneVisible));
 
   return (
-    <ScrollView
-      ref={scrollRef}
-      style={styles.scroll}
-      contentContainerStyle={contentStyle}
-      onScroll={handleScroll}
-      onScrollBeginDrag={cancelPending}
-      scrollEventThrottle={16}
-      onLayout={handleViewportLayout}
-      onContentSizeChange={handleContentSizeChange}
-      keyboardShouldPersistTaps="handled"
-      maintainVisibleContentPosition={isWeb ? undefined : nativeVisiblePosition}
-      automaticallyAdjustKeyboardInsets
-      testID="settings-scroll-page"
-    >
-      {search ? (
-        <View style={[styles.column, styles.compactSearch]}>
-          <SettingsSearchBox search={search} />
-        </View>
-      ) : null}
-      {/* Mounted before the first search so its first message is announced. */}
-      <Text accessibilityLiveRegion="polite" style={styles.visuallyHidden}>
-        {searching ? resultsSummary(results.length, anyVisible, query) : ""}
-      </Text>
-      {searching ? (
-        <View style={styles.column} testID="settings-search-results">
-          <Text style={styles.resultsTitle}>
-            {resultsSummary(results.length, anyVisible, query)}
-          </Text>
-          {shownResults.length ? (
-            <View {...resultsListProps} style={styles.resultsCard}>
-              {shownResults.map((result, index) => (
-                <SearchResultRow
-                  key={result.entry.id}
-                  result={result}
-                  selected={index === selectedResult}
-                  bordered={index > 0}
-                  onSelect={onSelectResult}
-                />
-              ))}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-      {sections.slice(0, visibleMounted).map((section, index) => {
-        const panes = section.panes.filter(paneVisible);
-        const hidden = searching && panes.length === 0;
-        const group = getSection(section.id).group;
-        const startsGroup = index === 0 || getSection(sections[index - 1].id).group !== group;
-        return (
-          <SectionBlock
-            key={section.id}
-            layoutEpoch={searching}
-            section={section}
-            groupHeading={startsGroup ? groupLabel(group) : null}
-            hidden={hidden}
-            panes={section.panes}
-            paneVisible={paneVisible}
-            revealFor={revealFor}
-            renderPane={renderPane}
-            onSectionLayout={handleSectionLayout}
-            onPaneLayout={handlePaneLayout}
-          />
-        );
-      })}
-    </ScrollView>
+    <NativeSettingsRowContext.Provider value={isWeb ? null : registerNativeRow}>
+      <ScrollView
+        innerViewRef={isWeb ? undefined : innerViewRef}
+        ref={scrollRef}
+        style={styles.scroll}
+        contentContainerStyle={contentStyle}
+        onScroll={handleScroll}
+        onScrollBeginDrag={cancelPending}
+        scrollEventThrottle={16}
+        onLayout={handleViewportLayout}
+        onContentSizeChange={handleContentSizeChange}
+        keyboardShouldPersistTaps="handled"
+        maintainVisibleContentPosition={isWeb ? undefined : nativeVisiblePosition}
+        automaticallyAdjustKeyboardInsets
+        testID="settings-scroll-page"
+      >
+        {search ? (
+          <View style={[styles.column, styles.compactSearch]}>
+            <SettingsSearchBox search={search} />
+          </View>
+        ) : null}
+        {/* Mounted before the first search so its first message is announced. */}
+        <Text accessibilityLiveRegion="polite" style={styles.visuallyHidden}>
+          {searching ? resultsSummary(results.length, anyVisible, query) : ""}
+        </Text>
+        {searching ? (
+          <View style={styles.column} testID="settings-search-results">
+            <Text style={styles.resultsTitle}>
+              {resultsSummary(results.length, anyVisible, query)}
+            </Text>
+            {shownResults.length ? (
+              <View {...resultsListProps} style={styles.resultsCard}>
+                {shownResults.map((result, index) => (
+                  <SearchResultRow
+                    key={result.entry.id}
+                    result={result}
+                    selected={index === selectedResult}
+                    bordered={index > 0}
+                    onSelect={onSelectResult}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
+        {sections.slice(0, visibleMounted).map((section, index) => {
+          const panes = section.panes.filter(paneVisible);
+          const hidden = searching && panes.length === 0;
+          const group = getSection(section.id).group;
+          const startsGroup = index === 0 || getSection(sections[index - 1].id).group !== group;
+          return (
+            <SectionBlock
+              key={section.id}
+              layoutEpoch={searching}
+              section={section}
+              groupHeading={startsGroup ? groupLabel(group) : null}
+              hidden={hidden}
+              panes={section.panes}
+              paneVisible={paneVisible}
+              revealFor={revealFor}
+              renderPane={renderPane}
+              onSectionLayout={handleSectionLayout}
+              onPaneLayout={handlePaneLayout}
+            />
+          );
+        })}
+      </ScrollView>
+    </NativeSettingsRowContext.Provider>
   );
 }
 
@@ -900,7 +1048,10 @@ function SearchResultRow({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  searchField: { height: FLOATING_PANEL_CONTROL_HEIGHT, borderRadius: FLOATING_PANEL_RADIUS },
+  searchField: {
+    height: theme.shape.sidebarControlHeight,
+    borderRadius: theme.shape.controlRadius,
+  },
   compactSearchField: {
     flex: 1,
     height: SIDEBAR_CONTROL_HEIGHT,

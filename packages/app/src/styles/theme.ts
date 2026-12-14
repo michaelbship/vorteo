@@ -3,7 +3,7 @@ import {
   type AppearanceId,
   type AppearanceDefinition,
 } from "./appearance-catalog";
-import { hexColorWithAlpha } from "@/utils/color";
+import { hexColorWithAlpha, opaqueHexColor } from "@/utils/color";
 import { Platform } from "react-native";
 import { resolveAppearanceFont } from "./appearance-font";
 import { darkHighlightColors, lightHighlightColors } from "@getpaseo/highlight";
@@ -192,9 +192,9 @@ const darkStatusColors = {
 // Dark surfaces swallow more of the tint, so the dark band runs a little stronger.
 function statusTints(colors: typeof lightStatusColors, alphaHex: string) {
   return {
-    statusSuccessTint: `${colors.statusSuccess}${alphaHex}`,
-    statusDangerTint: `${colors.statusDanger}${alphaHex}`,
-    statusWarningTint: `${colors.statusWarning}${alphaHex}`,
+    statusSuccessTint: `${opaqueHexColor(colors.statusSuccess)}${alphaHex}`,
+    statusDangerTint: `${opaqueHexColor(colors.statusDanger)}${alphaHex}`,
+    statusWarningTint: `${opaqueHexColor(colors.statusWarning)}${alphaHex}`,
   };
 }
 
@@ -226,9 +226,8 @@ const darkStatusTints = statusTints(darkStatusColors, "29"); // 16%
 // blue manages 0.116 — so the set stops reading as one family and green wins. Red running out
 // of chroma as lightness climbs is what caps the dark band at L=0.72; higher turns the failed
 // dot pink, and the light band pastels out the same way just above its own cap. Running is blue
-// at hue 250, clear of
-// identity-colors' blue at 256.6 so a blue host badge and a working dot on the same row do not
-// read as related.
+// at hue 250, clear of identity-colors' blue at 256.6. It is no longer a status: Working marks are
+// grey (see statusMarkColor), and the hue survives as a chart and meter accent.
 const lightStatusDotColors = {
   // L=0.62, chroma 90% of gamut max
   statusDotSuccess: "#299f51",
@@ -245,6 +244,38 @@ const darkStatusDotColors = {
   statusDotRunning: "#5caaf6",
 };
 
+// Signal tokens — the small status marks beside a title: a diff stat, a CI or service footnote,
+// a merged pull-request glyph, the context meter. The built-in appearances keep them in the text
+// tones, so a row's marks read as one quiet line; a plugin theme may map them to its status family
+// through `coloredSignalColors`. `artworkFilter` is the CSS filter over a project's own icon artwork.
+function quietSignalColors(muted: string, extraMuted: string) {
+  return {
+    footnoteSuccess: extraMuted,
+    footnoteDanger: extraMuted,
+    footnoteWarning: extraMuted,
+    glyphSuccess: muted,
+    glyphDanger: muted,
+    glyphWarning: muted,
+    glyphMerged: muted,
+    artworkFilter: "grayscale(1)",
+  };
+}
+
+/** The signal tokens in a status family, for a plugin theme whose marks should carry status. */
+export function coloredSignalColors(
+  colors: typeof lightStatusColors,
+): Omit<ReturnType<typeof quietSignalColors>, "artworkFilter"> {
+  return {
+    footnoteSuccess: colors.statusSuccess,
+    footnoteDanger: colors.statusDanger,
+    footnoteWarning: colors.statusWarning,
+    glyphSuccess: colors.statusSuccess,
+    glyphDanger: colors.statusDanger,
+    glyphWarning: colors.statusWarning,
+    glyphMerged: colors.statusMerged,
+  };
+}
+
 export interface LightThemeConfig {
   surface0: string;
   surface1: string;
@@ -260,6 +291,8 @@ export interface LightThemeConfig {
   borderAccent: string;
   accent: string;
   accentBright: string;
+  // The primary button's hover fill; defaults to the brighter accent.
+  accentHover?: string;
   // Accent-coloured text; defaults to the accent in light themes and its brighter variant in dark.
   accentText?: string;
   accentForeground?: string;
@@ -299,12 +332,17 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surface3,
     surfaceSidebarSelected: tint.surface4,
+    // The active workspace tab and the cards' surface. Each defaults to what those used before;
+    // a theme may tint selection or lift the cards without touching anything else.
+    surfaceSelectedTab: tint.surface2,
+    surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface0,
     interactionHighlight: "rgba(0, 0, 0, 0.06)",
 
     foreground: tint.foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    ...quietSignalColors(tint.foregroundMuted, tint.foregroundExtraMuted),
 
     border: tint.border,
     divider: internalDividerColor(tint.border),
@@ -314,6 +352,7 @@ export function buildLightSemanticColors(tint: LightThemeConfig) {
     accentSubtle: hexColorWithAlpha(tint.accent, 0.13),
     accentSubtleHovered: hexColorWithAlpha(tint.accent, 0.2),
     accentBright: tint.accentBright,
+    accentHover: tint.accentHover ?? tint.accentBright,
     accentText: tint.accentText ?? tint.accent,
     accentForeground: tint.accentForeground ?? tint.surface0,
 
@@ -372,6 +411,8 @@ export interface DarkThemeConfig {
   borderAccent: string;
   accent: string;
   accentBright: string;
+  // The primary button's hover fill; defaults to the brighter accent.
+  accentHover?: string;
   // Accent-coloured text; defaults to the accent in light themes and its brighter variant in dark.
   accentText?: string;
   accentForeground?: string;
@@ -412,12 +453,17 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     surfaceSidebar: tint.surfaceSidebar,
     surfaceSidebarHover: tint.surface1,
     surfaceSidebarSelected: tint.surface2,
+    // The active workspace tab and the cards' surface. Each defaults to what those used before;
+    // a theme may tint selection or lift the cards without touching anything else.
+    surfaceSelectedTab: tint.surface2,
+    surfacePanel: tint.surfaceSidebar,
     surfaceWorkspace: tint.surface1,
     interactionHighlight: "rgba(255, 255, 255, 0.08)",
 
     foreground,
     foregroundMuted: tint.foregroundMuted,
     foregroundExtraMuted: tint.foregroundExtraMuted,
+    ...quietSignalColors(tint.foregroundMuted, tint.foregroundExtraMuted),
 
     border: tint.border,
     divider: internalDividerColor(tint.border),
@@ -427,6 +473,7 @@ export function buildDarkSemanticColors(tint: DarkThemeConfig) {
     accentSubtle: hexColorWithAlpha(tint.accent, 0.13),
     accentSubtleHovered: hexColorWithAlpha(tint.accent, 0.2),
     accentBright: tint.accentBright,
+    accentHover: tint.accentHover ?? tint.accentBright,
     accentText: tint.accentText ?? tint.accentBright,
     accentForeground: tint.accentForeground ?? "#ffffff",
 
@@ -557,10 +604,75 @@ export const DEFAULT_MONO_FONT_STACK: string = Platform.select({
   web: "SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace",
 });
 
+// Shape tokens — the sizes and corners of the chrome around content. Each field names exactly what
+// it moves; controls not listed keep their own sizes. Every built-in appearance uses `VORTON_SHAPE`.
+export interface ThemeShape {
+  /** Corner radius of the floating panels (sidebar, card column) and the conversation task cards. */
+  panelRadius: number;
+  /** Corner radius of icon buttons, toolbar and sidebar footer buttons, split buttons and the settings search field. */
+  controlRadius: number;
+  /** Height of the sidebar toolbar and footer buttons and the settings search field. */
+  sidebarControlHeight: number;
+  /**
+   * Height of the top toolbar: the workspace tab row, the settings sidebar header, the card column
+   * header and the header row of full-screen pages on desktop.
+   */
+  headerHeight: number;
+  /** Height of the split buttons in the top toolbar (commit, open in editor) and the workspace menu target. */
+  splitButtonHeight: number;
+  /** Height of a workspace tab. */
+  tabHeight: number;
+  /** Corner radius of a workspace tab. */
+  tabRadius: number;
+  /** Horizontal padding inside a workspace tab. */
+  tabPaddingHorizontal: number;
+  /** Gap between a workspace tab's icon and its label. The gap between tabs is fixed. */
+  tabContentGap: number;
+}
+
+export const VORTON_SHAPE: ThemeShape = {
+  panelRadius: 16,
+  controlRadius: 16,
+  sidebarControlHeight: 44,
+  headerHeight: 48,
+  splitButtonHeight: 40,
+  tabHeight: 44,
+  tabRadius: BORDER_RADIUS.full,
+  tabPaddingHorizontal: 12,
+  tabContentGap: 10,
+};
+
+/**
+ * The shape a theme renders with. Touch and compact layouts keep `VORTON_SHAPE`, whatever the theme
+ * authors, so primary targets stay 44px. On pointer layouts a compact shape's heights grow with the
+ * interface text size, never past the default, so enlarged labels still fit.
+ */
+export function resolveThemeShape({
+  shape,
+  touch,
+  uiBaseFontSize,
+}: {
+  shape: ThemeShape;
+  touch: boolean;
+  uiBaseFontSize: number;
+}): ThemeShape {
+  if (touch) return VORTON_SHAPE;
+  const scale = uiBaseFontSize / FONT_SIZE.base;
+  if (scale <= 1) return shape;
+  const grow = (value: number, max: number) => Math.min(max, Math.round(value * scale));
+  return {
+    ...shape,
+    sidebarControlHeight: grow(shape.sidebarControlHeight, VORTON_SHAPE.sidebarControlHeight),
+    headerHeight: grow(shape.headerHeight, VORTON_SHAPE.headerHeight),
+    splitButtonHeight: grow(shape.splitButtonHeight, VORTON_SHAPE.splitButtonHeight),
+    tabHeight: grow(shape.tabHeight, VORTON_SHAPE.tabHeight),
+  };
+}
+
 // Chat and markdown content column; the appearance updater patches the user's width in.
 export const DEFAULT_CONTENT_MAX_WIDTH = 820;
 
-// `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
+// `fontSize`, `fontFamily`, `lineHeight`, `shape`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their
 // literal types.
@@ -569,6 +681,7 @@ interface CommonTheme {
   fontSize: Record<keyof typeof FONT_SIZE, number>;
   fontFamily: { ui: string; mono: string; display: string };
   appearance: AppearanceDefinition | null;
+  shape: ThemeShape;
   lineHeight: Record<keyof typeof LINE_HEIGHT, number>;
   contentMaxWidth: number;
   iconSize: typeof ICON_SIZE;
@@ -587,6 +700,7 @@ const commonTheme: CommonTheme = {
     display: DEFAULT_UI_FONT_STACK,
   },
   appearance: null,
+  shape: VORTON_SHAPE,
   lineHeight: LINE_HEIGHT,
   contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
   iconSize: ICON_SIZE,
@@ -850,6 +964,11 @@ export function appearanceStatusColors(light: boolean) {
         statusWarning: "#d5b997",
         statusMerged: "#c5b5e3",
       };
+  return statusFamilyColors(status, light);
+}
+
+/** A status family with its badge tints; dark surfaces swallow more tint, so theirs is stronger. */
+export function statusFamilyColors(status: typeof lightStatusColors, light: boolean) {
   return {
     ...status,
     ...statusTints(status, light ? "1f" : "29"),

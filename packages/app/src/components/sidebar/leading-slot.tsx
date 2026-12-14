@@ -1,9 +1,17 @@
 import type { ReactNode } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { ChevronDown, ChevronRight, Factory, Folder, Pin } from "lucide-react-native";
+import {
+  ChevronDown,
+  ChevronRight,
+  Factory,
+  Folder,
+  LayoutDashboard,
+  Pin,
+} from "lucide-react-native";
 import { CAN_HOVER, groupHoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
+import { MarkHint, type MarkExplanation } from "@/components/ui/mark-hint";
 
 export type SidebarDisclosure = "expand" | "collapse" | null;
 
@@ -14,6 +22,7 @@ const LEADING_SLOT_HEIGHT = 20;
 const ThemedFolder = withUnistyles(Folder);
 const ThemedPin = withUnistyles(Pin);
 const ThemedFactory = withUnistyles(Factory);
+const ThemedLayoutDashboard = withUnistyles(LayoutDashboard);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const calmColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
@@ -39,15 +48,18 @@ export function SidebarLeadingSlot({
   cssHover = false,
   children,
   testID,
+  hint,
 }: {
   chevron: SidebarDisclosure;
   cssHover?: boolean;
   children: ReactNode;
   testID?: string;
+  /** Said when the fold arrow is pointed at: what clicking the row does. */
+  hint?: MarkExplanation;
 }) {
   const hasIcon = children !== null && children !== undefined && children !== false;
   if (chevron !== null && hasIcon && cssHover && CAN_HOVER) {
-    return (
+    const slot = (
       <View style={styles.slot} testID={testID}>
         <View style={styles.iconAtRest}>{children}</View>
         <View style={styles.chevronOnHover}>
@@ -55,6 +67,7 @@ export function SidebarLeadingSlot({
         </View>
       </View>
     );
+    return hint ? <MarkHint {...hint}>{slot}</MarkHint> : slot;
   }
   const showChevron = chevron !== null && !hasIcon;
   return (
@@ -121,6 +134,21 @@ export function SidebarFactoryIcon({
     );
   }
   return <ThemedFactory size={14} uniProps={calm ? calmColorMapping : mutedColorMapping} />;
+}
+
+/** The Dashboard row's glyph, sized and colored like the folder glyph beside it. */
+export function SidebarDashboardIcon({
+  calm = false,
+  cssHover = false,
+}: { calm?: boolean; cssHover?: boolean } = {}) {
+  if (cssHover && CAN_HOVER) {
+    return (
+      <View style={calm ? styles.calmGlyph : styles.mutedGlyph}>
+        <LayoutDashboard size={14} color="currentColor" />
+      </View>
+    );
+  }
+  return <ThemedLayoutDashboard size={14} uniProps={calm ? calmColorMapping : mutedColorMapping} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

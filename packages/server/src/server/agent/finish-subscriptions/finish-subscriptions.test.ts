@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { createAgentMessageDelivery, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
@@ -79,6 +80,7 @@ async function scenario(
   removalFailures = 0,
   retryDelayMs = 1,
   waitForRestartHoldRelease?: (signal: AbortSignal) => Promise<void>,
+  lane?: AgentMessageDelivery,
 ) {
   const home = directory ?? (await mkdtemp(join(tmpdir(), "finish-recovery-")));
   if (!directory) homes.push(home);
@@ -99,7 +101,7 @@ async function scenario(
   let held = false;
   const service = createFinishSubscriptions({
     store,
-    messages: () => delivery,
+    messages: () => lane ?? delivery,
     open: observation.open.bind(observation),
     callerIsActive: async () => active,
     callerIsHeld: async () => held,
@@ -164,6 +166,87 @@ test("retains intent until parent dispatch acknowledgment, then restart sends no
   const restarted = await scenario(first.home);
   expect(restarted.observation.waits).toHaveLength(0);
 });
+
+// At shutdown, agent message delivery refuses a notification still waiting for the coordinator's
+// turn as a restart hold. The stored outcome must arrive after restart, not a "not running" notice.
+test("a notification refused at shutdown is delivered once after restart with the child's report", async () => {
+  const first = await scenario(undefined, 0, 1, async () => {});
+  let attempts = 0;
+  first.delivery.enqueue = () => {
+    attempts++;
+    throw new RestartHoldError();
+  };
+  await first.service.register(intent);
+  await until(() => first.observation.waits.length === 1);
+  first.observation.waits[0]!.result.resolve(outcome("idle"));
+  await until(() => attempts >= 2);
+  const writing = deferred<void>();
+  const release = deferred<void>();
+  const put = first.store.put.bind(first.store);
+  first.store.put = async (record) => {
+    writing.resolve();
+    await release.promise;
+    await put(record);
+  };
+  const registering = first.service.register({ ...intent, childAgentId: "another" }, true);
+  await writing.promise;
+  const closing = first.service.close();
+  const atClose = attempts;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(attempts).toBe(atClose);
+  release.resolve();
+  const registration = await registering;
+  await registration.reject();
+  await closing;
+  const restarted = await scenario(first.home);
+  await until(() => restarted.delivery.prompts.length === 1);
+  expect(restarted.delivery.prompts[0]).toContain("finished");
+  expect(restarted.delivery.prompts[0]).toContain("Partial work saved");
+  expect(restarted.observation.waits).toHaveLength(0);
+  restarted.delivery.acknowledgments[0]!.resolve("steered");
+  await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+});
+
+test.each(["steered", "deferred"] as const)(
+  "shutdown settles an in-flight terminal steer returning %s",
+  async (disposition) => {
+    const started = deferred<void>();
+    const dispatched = deferred<"steered" | "deferred">();
+    const lane = createAgentMessageDelivery({
+      dispatch: async () => {
+        started.resolve();
+        return dispatched.promise;
+      },
+      schedule: (_delay, flush) => {
+        queueMicrotask(flush);
+        return () => {};
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+    const first = await scenario(undefined, 0, 1, undefined, lane);
+    await first.service.register(intent);
+    await until(() => first.observation.waits.length === 1);
+    first.observation.waits[0]!.result.resolve(outcome("idle"));
+    await started.promise;
+    lane.refuseReplayable(new RestartHoldError());
+    const closing = first.service.close({ settleTerminalDeliveries: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    dispatched.resolve(disposition);
+    await closing;
+    await lane.close();
+    const restarted = await scenario(first.home);
+    if (disposition === "deferred") {
+      await until(() => restarted.delivery.prompts.length === 1);
+      expect(restarted.delivery.prompts[0]).toContain("Partial work saved");
+      restarted.delivery.acknowledgments[0]!.resolve("steered");
+    }
+    await expect.poll(async () => (await restarted.store.list()).length).toBe(0);
+    expect(restarted.delivery.prompts).toHaveLength(disposition === "deferred" ? 1 : 0);
+    expect(restarted.observation.waits).toHaveLength(0);
+  },
+);
 
 test("restart coalesces predecessor and queued candidate into one settled notification", async () => {
   const first = await scenario();
@@ -251,6 +334,9 @@ test("a quota-latched parent keeps the finish notification until the latch clear
   const state = await scenario();
   await state.service.register(intent);
   await until(() => state.observation.waits.length === 1);
+  // #659: a watching creator counts as told of the child's approvals until the outcome is captured.
+  expect(state.service.isWatchedBy("parent", "child")).toBe(true);
+  expect(state.service.isWatchedBy("someone-else", "child")).toBe(false);
   state.hold(true);
   state.observation.waits[0]!.result.resolve({
     ...outcome(),
@@ -262,6 +348,7 @@ test("a quota-latched parent keeps the finish notification until the latch clear
   // The outcome is captured, so the finished child's runtime may go; the caller stays protected.
   expect(state.service.hasPendingForChild("child")).toBe(false);
   expect(state.service.hasPendingForCaller("parent")).toBe(true);
+  expect(state.service.isWatchedBy("parent", "child")).toBe(false);
   // A restart while the outcome waits delivers that outcome, without observing the child again.
   await expect.poll(async () => (await state.store.list())[0]?.captured?.status).toBe("idle");
   // The stored copy keeps only what the notice formats.
@@ -656,6 +743,52 @@ async function restartedDaemon(
   const abandonAdoption = () => adoptions.delete(child.id);
   return { child, store, delivery, start, finishChildTurn, adoptFinished, abandonAdoption, settle };
 }
+
+test("guarded archive delivers a terminal close to the worker's finish observer", async () => {
+  const home = await mkdtemp(join(tmpdir(), "finish-guarded-archive-"));
+  homes.push(home);
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex") },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "origin", agentId: "parent" };
+  const child = await manager.createAgent({ provider: "codex", cwd: home }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const delivery = new Delivery();
+  const dispatch = deferred<void>();
+  delivery.waitForDispatch = () => dispatch.promise;
+  const observation = await createFinishObservation({
+    agentManager: manager,
+    agentStorage: storage,
+    waitForResume: async () => {},
+    messages: () => delivery,
+    hosts: () => {
+      throw new Error("No remote hosts");
+    },
+    serverId: parent.serverId,
+    logger,
+  }).open(
+    { id: "watch", callerAgentId: parent.agentId, childAgentId: child.id },
+    AbortSignal.timeout(2_000),
+  );
+  try {
+    await expect(
+      manager.archiveAgent(child.id, { parent, workerServerId: parent.serverId }),
+    ).resolves.toEqual({ archivedAt: expect.any(String) });
+    await expect(observation.next()).resolves.toMatchObject({
+      final: { id: child.id, status: "closed" },
+    });
+  } finally {
+    await observation.close();
+    dispatch.resolve();
+    if (manager.getAgent(child.id)) await manager.closeAgent(child.id);
+  }
+});
 
 test("a subscription armed before a restart delivers the adopted child's completion once", async () => {
   const daemon = await restartedDaemon("close", true);

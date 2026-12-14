@@ -1,5 +1,9 @@
-import { expect, it } from "vitest";
-import { providerConnectionAction } from "./connection-action";
+import { expect, it, vi } from "vitest";
+import {
+  accountProviderKind,
+  providerConnectionAction,
+  resolveReconnectRecovery,
+} from "./connection-action";
 import type { ProviderUsage } from "./types";
 
 const providers = { christian: { extends: "codex" }, local: { extends: "pi" } };
@@ -11,6 +15,35 @@ const usage: ProviderUsage = {
   windows: [],
 };
 const input = { providerId: "christian", providers, usage };
+
+it("offers Connect again when the same account's Host grant expires", ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  vi.setSystemTime(100);
+  const account = {
+    providerId: "personal",
+    providers: { personal: { extends: "claude" } },
+    snapshot: {
+      provider: "personal",
+      enabled: true,
+      status: "error",
+      hostCredentialUnavailable: true,
+      hostGrantExpiresAt: 200,
+    },
+  } as const;
+  expect(providerConnectionAction({ ...account, usage: undefined })).toBeNull();
+  vi.setSystemTime(200);
+  expect(providerConnectionAction({ ...account, usage: undefined })).toBe("Connect");
+  vi.setSystemTime(198);
+  expect(
+    providerConnectionAction({
+      ...account,
+      usage: { ...usage, providerId: "personal", credentialsMissing: true },
+    }),
+  ).toBe("Connect");
+});
 
 it("offers initial connection for a Codex alias without inventing an auth failure", () => {
   expect(providerConnectionAction(input)).toBe("Connect");
@@ -105,4 +138,33 @@ it("retains explicit auth recovery even when Claude's cached snapshot is ready",
       snapshot: { provider: "claude", status: "ready", enabled: true },
     }),
   ).toBe("Reconnect");
+});
+
+it("keeps non-account providers like Antigravity on manual recovery instead of Codex device login", () => {
+  expect(accountProviderKind("antigravity", {})).toBeNull();
+  expect(
+    providerConnectionAction({
+      providerId: "antigravity",
+      providers: {},
+      usage: undefined,
+      snapshot: { provider: "antigravity", status: "unavailable", enabled: true },
+    }),
+  ).toBeNull();
+  expect(
+    resolveReconnectRecovery({
+      accountKind: accountProviderKind("antigravity", {}),
+      authRecovery: undefined,
+      fallbackInstructions:
+        "Install the Antigravity CLI (agy) on the Host, then run agy once to sign in.",
+    }),
+  ).toEqual({
+    instructions: "Install the Antigravity CLI (agy) on the Host, then run agy once to sign in.",
+  });
+  expect(
+    resolveReconnectRecovery({
+      accountKind: accountProviderKind("codex", {}),
+      authRecovery: undefined,
+      fallbackInstructions: "unused",
+    }),
+  ).toEqual({ method: "device_code", instructions: "" });
 });

@@ -1,7 +1,13 @@
 import {
+  DevEnvironmentStatusSchema,
+  type DevEnvironmentChange,
+  type DevEnvironmentStatus,
+} from "@getpaseo/protocol/dev-environment";
+import {
   CustomDomainStatusSchema,
   type CustomDomainStatus,
 } from "@getpaseo/protocol/custom-domain";
+import * as installationProtocol from "@getpaseo/protocol/execution-installation";
 import {
   InstallationTypeStatusSchema,
   type InstallationType,
@@ -55,6 +61,11 @@ import {
   InstructionRequestQuerySchema,
   type InstructionRequestQuery,
 } from "@getpaseo/protocol/instruction-requests";
+import {
+  HealthDismissalsSchema,
+  type HealthDismissalQueue,
+  type HealthDismissals,
+} from "@getpaseo/protocol/health-dismissals";
 
 import {
   AgentActionReceiptsSchema,
@@ -219,6 +230,7 @@ export class InstallationClient {
   private password: string | null = null;
   private helperRetryAt = 0;
   private instructionRetryAt = 0;
+  private dismissalRetryAt = 0;
   private daemonAutomationSupported = false;
   private servicePermissionsSupported = false;
   private maintenanceStatusSupported = false;
@@ -255,9 +267,22 @@ export class InstallationClient {
     return true;
   }
 
-  async lock(): Promise<void> {
-    if (this.sessionsSupported) await this.request("lock", {});
-    this.password = null;
+  // Lock and unlock both change the owner session cookie and this client's password. They run one
+  // at a time, so an old lock's cookie deletion and password reset can never settle after a newer
+  // unlock and end that new session.
+  private sessionChange: Promise<unknown> = Promise.resolve();
+
+  private changeSession<T>(run: () => Promise<T>): Promise<T> {
+    const next = this.sessionChange.then(run, run);
+    this.sessionChange = next.catch(() => undefined);
+    return next;
+  }
+
+  lock(): Promise<void> {
+    return this.changeSession(async () => {
+      if (this.sessionsSupported) await this.request("lock", {});
+      this.password = null;
+    });
   }
 
   constructor(
@@ -265,9 +290,11 @@ export class InstallationClient {
     private readonly ports: InstallationClientPorts,
   ) {}
 
-  async unlock(password: string): Promise<void> {
-    await this.installConnections(await this.ports.request("unlock", password, {}));
-    this.password = this.sessionsSupported ? "" : password;
+  unlock(password: string): Promise<void> {
+    return this.changeSession(async () => {
+      await this.installConnections(await this.ports.request("unlock", password, {}));
+      this.password = this.sessionsSupported ? "" : password;
+    });
   }
 
   private async installConnections(payload: unknown): Promise<void> {
@@ -461,6 +488,30 @@ export class InstallationClient {
       }
       throw error;
     }
+  }
+
+  /**
+   * The owner's dismissals of failed maintenance records, or null on a coordinator without the
+   * routes, where the interface offers no Dismiss (issue #639).
+   */
+  async listHealthDismissals(): Promise<HealthDismissals | null> {
+    const now = this.ports.now ?? Date.now;
+    if (now() < this.dismissalRetryAt) return null;
+    try {
+      return HealthDismissalsSchema.parse(await this.request("health-dismissals/query", {}));
+    } catch (error) {
+      // COMPAT(healthDismissals): coordinators before #639 have no dismissal routes. Remove once
+      // every coordinator in use serves them.
+      if (error instanceof InstallationRouteUnavailable) {
+        this.dismissalRetryAt = now() + 60_000;
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async dismissHealthFailure(queue: HealthDismissalQueue, id: string): Promise<HealthDismissals> {
+    return HealthDismissalsSchema.parse(await this.request("health-dismissals", { queue, id }));
   }
 
   async decideInstructionRequest(
@@ -685,6 +736,19 @@ export class InstallationClient {
         return null;
       throw error;
     }
+  }
+
+  async devEnvironment(): Promise<DevEnvironmentStatus | null> {
+    try {
+      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/query", {}));
+    } catch (error) {
+      if (error instanceof InstallationRouteUnavailable) return null;
+      throw error;
+    }
+  }
+
+  async changeDevEnvironment(change: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
+    return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
   }
 
   private installationTypeSupported = false;
@@ -1051,12 +1115,32 @@ export class InstallationClient {
       this.installation.idleRestarts && path.startsWith("restarts")
         ? `${path}?idleRestarts=1${this.installation.gracefulRestarts ? "&gracefulRestarts=1" : ""}`
         : path;
-    const query = path.startsWith("restarts")
+    let query = path.startsWith("restarts")
       ? `${resource}${resource.includes("?") ? "&" : "?"}sourceUpdates=1&sourceBatches=1&containerSourceUpdates=1&supervisorMaintenance=1&hostAutomaticRestarts=1&factoryRuntimeAdoption=1&engineRestart=1&engineRecovery=1&hostLauncherUpdate=1&bootEntrySwitch=1&delegatedRequests=1&restartHoldDeadline=1`
       : resource;
+    if (
+      OPERATION_PROGRESS &&
+      (path.startsWith("restarts") || path === "maintenance-services/query")
+    )
+      query = `${query}${query.includes("?") ? "&" : "?"}operationProgress=1`;
+    if (SERVICE_RECOVERY_LINK && path === "maintenance-services/query")
+      query = `${query}${query.includes("?") ? "&" : "?"}recoveryLink=1`;
     return this.ports.request(query, this.password, body);
   }
 }
+
+// COMPAT(operationProgress): added 2026-11-28 (#720). Asks for step and timing fields only when
+// this app's protocol exports OPERATION_PROGRESS_REPLY, which ships in the same change as the
+// strict schemas that define those fields, so a newer coordinator's fields can never fail an
+// older app's parse; older coordinators read flags by name and ignore this one. Remove the gate
+// once every published app includes the fields.
+export const OPERATION_PROGRESS = "OPERATION_PROGRESS_REPLY" in installationProtocol;
+
+// COMPAT(serviceRecoveryLink): added 2026-12-07. Asks for a failed service attempt's resolving
+// recovery only when this app's protocol exports SERVICE_RECOVERY_LINK_REPLY, which ships with
+// the strict view schema that defines `resolvedBy`; older coordinators ignore the flag. Remove
+// the gate once every published app includes the field.
+export const SERVICE_RECOVERY_LINK = "SERVICE_RECOVERY_LINK_REPLY" in installationProtocol;
 
 export async function requestInstallationOwner(
   path: string,
@@ -1088,6 +1172,7 @@ export async function requestInstallationOwner(
       "coordinator-settings/query",
       "claude/oauth/read",
       "claude/oauth/upgrade/read",
+      "codex/signin/adoptions",
     ].includes(path) &&
     response.ok &&
     !response.headers.get("content-type")?.includes("application/json")

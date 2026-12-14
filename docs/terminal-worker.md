@@ -75,6 +75,41 @@ Desktop app updates and version-mismatch restarts stop the daemon with "keep ter
 
 On Windows every desktop stop closes terminals. In the desktop app the worker runs as `Paseo.exe` with `ELECTRON_RUN_AS_NODE`, and a surviving one would lock the install folder the NSIS update replaces. Restarts, crashes and npm self-updates keep terminals on Windows too.
 
+## Workspace services across a restart
+
+A workspace service (a `paseo.json` script of type `service`, which is how managed previews run) lives in a terminal, so it survives every restart that keeps terminals. Its script state does not: which script a terminal runs, its port and its proxy route live in daemon memory. A new daemon re-links what it can prove before it listens (`workspace-script-relink.ts`).
+
+- **Launch marker.** The launcher creates a service's terminal with a Vorteo marker: workspace, script name, port, the project slug and branch its route hostname was built from, a sha256 of the script's `paseo.json` entry and a random nonce. The worker keeps it with the terminal and lists it when a daemon adopts the worker. Terminal creation from the app and from agents never passes it. The field is optional in both directions, so the protocol version is unchanged: a worker started before this change drops it, and its terminals stay unproven until that worker is replaced.
+- **Record.** `$PASEO_HOME/workspace-script-terminals.json` (owner-only) lists the running services' terminal ids, launch nonces and worker identities. It says which launches should keep running, nothing more. Stop takes a service out of it before killing the terminal, so a daemon replaced mid-stop never brings it back.
+- **Proof.** An entry counts only when its terminal is adopted from the same worker (pid and birth time verified at adoption), the worker holds a marker for it with the entry's nonce, and the terminal's workspace and name match the marker. The port and script identity always come from the marker, never the record. A stale record can therefore only ever match the very launch it names.
+- **Re-link** needs the workspace to be active at the terminal's directory and the script entry unchanged, including a fixed port. It restores the runtime entry, the port reservation (refused if another service holds the port), the proxy route, the health probe and the exit watch. The route keeps the launch's project slug and takes the branch from git as the launcher's snapshot does; if git cannot say within a second it keeps the launch's branch, so the hostname a link points at does not change. A changed public base URL in the daemon config is the only other thing that changes it.
+- **Stop.** A proven service is killed only when the workspace registry loaded its file cleanly, lists workspaces, and reports this one archived or absent, as archiving kills every terminal in it. A registry that failed to read or parse, has no file or lists nothing is unknown, and unknown stops nothing.
+- **Everything else is left running and logged:** an unproven terminal, a changed or removed script, a workspace at another directory, an unknown registry. It shows as stopped and keeps its port, with no Stop button, until someone closes its terminal in the terminal list.
+- **Bounded.** Startup waits at most 3 seconds. Past that, or if a lookup fails, nothing is re-linked or stopped and the daemon starts as before. A service whose route cannot be restored is left unlinked; the others are still re-linked.
+- **Untrusted input.** The record is read like the preview broker's files: `lstat` first, regular file only, at most 256 KiB, schema-checked, ignored whole when anything is wrong. The marker is schema-checked too. In Dev the home is agent-writable, so a forged record can only name a launch the worker itself proves. An agent that reads the worker's secret from its record can already type into every shell, which is outside what the daemon can defend.
+
+These restarts keep terminals:
+
+- crash restarts;
+- worker restarts: `restart_server`, Dev installs, Host installs that wait for idle, held restarts;
+- `daemon stop --keep-terminals`;
+- a Host source update with immediate replacement on a launchd (macOS) Host, once the installation coordinator carries the change. The coordinator sends the shutdown RPC with `keepTerminals`, then starts the service again with `kickstart`. It does this only when both the candidate and the previous release re-link and the running daemon answered before the restart; otherwise it falls back to `kickstart -k` and says so in its receipt ([execution installation](execution-installation.md#reviewed-source-updates)). A systemd Host still closes terminals, because the unit's default `KillMode` stops the detached terminal worker with the unit.
+
+These close them:
+
+- an owner's `daemon stop` without `--keep-terminals`;
+- `--force`;
+- a kill restart;
+- uninstall;
+- a plain Host restart, a recovery restart, the one-command installer and `upgrade.mjs`, all of which send SIGTERM;
+- a reboot.
+
+A service's own Stop always kills its terminal.
+
+**The supervisor must carry the flag.** A worker restart keeps terminals only if the running supervisor forwards `keepTerminals` to the worker's graceful shutdown. A supervisor started before that support sends the shutdown without it. The worker then closes its terminals on every restart until that supervisor is replaced. Check its `Restart requested` log line: current supervisors write `keepTerminals` on it.
+
+**Worker code reaches a long-lived worker only through a protocol bump.** Installs no longer replace the terminal worker, so it can outlive many releases. A change to worker behavior, such as a new launch marker field, reaches a running worker only when it exits on its own (no controller and no terminals), or when `TERMINAL_WORKER_PROTOCOL_VERSION` is bumped. A bumped daemon adopts the old worker to drain, so its terminals keep running, and starts new terminals in a new worker.
+
 ## Known limits
 
 - On macOS `ps` has no session id, so a HUP-ignoring child of a shell that had already exited before cleanup started (re-parented to launchd) is not found. Linux reaches it through the session; a program that `exec`s keeps its entry on every OS.

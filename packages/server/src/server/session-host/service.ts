@@ -135,25 +135,17 @@ async function recordRelease(directory: string, logger: Logger): Promise<void> {
   }
 }
 
-/**
- * Records which Claude Code hosted agents launch. The host outlives worker restarts, so a host
- * that runs PATH `claude` instead of the release's CLI must say so where an operator will look.
- */
+/** Records which Claude Code executable hosted agents resolve from PATH. */
 async function reportClaudeCliSelection(logger: Logger): Promise<void> {
   try {
     const { describeDefaultClaudeCli } = await import("../agent/providers/claude/agent.js");
     const selection = await describeDefaultClaudeCli();
-    if (selection.source === "release")
-      logger.info(selection, "Hosted Claude agents use the release's Claude Code");
-    else if (selection.source === "release-unavailable")
-      logger.error(
-        selection,
-        "The release's Claude Code failed validation; hosted Claude agents cannot start until it is repaired",
-      );
+    if (selection.executable)
+      logger.info(selection, "Hosted Claude agents use Claude Code from PATH");
     else
       logger.warn(
         selection,
-        "Hosted Claude agents use Claude Code from PATH because this host does not run from an installed release",
+        "Claude Code was not found on PATH; hosted Claude agents require claude on PATH",
       );
   } catch (error) {
     logger.warn({ err: error }, "Could not determine which Claude Code hosted agents use");
@@ -169,15 +161,17 @@ export const CODEX_CHILD_MARKER = "app-server";
  */
 async function loadProviderClientFactory(
   children: ProviderChildRegistry,
+  paseoHome: string,
 ): Promise<HostedClientFactory> {
   const [{ ClaudeAgentClient }, { CodexAppServerAgentClient }] = await Promise.all([
     import("../agent/providers/claude/agent.js"),
     import("../agent/providers/codex-app-server-agent.js"),
   ]);
-  return ({ provider, logger, runtimeSettings, customProvider }) => {
+  return ({ provider, logger, runtimeSettings, customProvider, factoryManagedCodex }) => {
     if (provider === "codex")
       return new CodexAppServerAgentClient(logger, runtimeSettings, {
         customProvider,
+        ...(factoryManagedCodex ? { factoryManagedAccount: async () => factoryManagedCodex } : {}),
         workspaceGitService: { resolveRepoRoot },
         onChildSpawned: (child, context) => {
           if (child.pid === undefined) return;
@@ -195,7 +189,7 @@ async function loadProviderClientFactory(
           });
         },
       });
-    return new ClaudeAgentClient({ logger, runtimeSettings });
+    return new ClaudeAgentClient({ logger, runtimeSettings, paseoHome });
   };
 }
 
@@ -340,7 +334,7 @@ export async function startSessionHostService(
     // A broken install fails here, before it can rotate the token of anything.
     const injectedClient = options.createClient ?? (await loadTestClientFactory(process.env));
     if (shuttingDown) return;
-    const createClient = injectedClient ?? (await loadProviderClientFactory(children));
+    const createClient = injectedClient ?? (await loadProviderClientFactory(children, paseoHome));
     if (shuttingDown) return;
     logger = openPrivateLog(logPath);
     if (!injectedClient) void reportClaudeCliSelection(logger);
@@ -399,6 +393,9 @@ export async function startSessionHostService(
       // without invalidating the running host's token.
       token: () => rotateSessionHostToken(paths),
       mcpToken,
+      factoryManagedCodex: true,
+      factoryPrivateAcceptance: injectedClient ? undefined : true,
+      claudeMemoryPool: injectedClient ? undefined : true,
       openSession: createProviderSessionFactory({
         logger: sessionLogger,
         createClient,

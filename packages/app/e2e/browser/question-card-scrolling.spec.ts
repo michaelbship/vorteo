@@ -3,9 +3,6 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { continueToNextQuestion } from "../support/helpers/questions";
 
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
-
 function expandQuestion(raw: string | Buffer) {
   return JSON.stringify(
     JSON.parse(raw.toString(), (_key, value) => {
@@ -40,13 +37,8 @@ for (const width of [390, 1600]) {
     });
     try {
       await openAgentRoute(page, session);
-      const setupNotice = page
-        .getByTestId("installation-update-toasts")
-        .filter({ hasText: "Set up worktree scripts" });
       const card = page.getByTestId("question-form-card");
       await expect(card).toContainText("Consider the navigation");
-      await expect(setupNotice).toBeVisible();
-      await setupNotice.getByRole("button", { name: "Dismiss", exact: true }).click();
       await expect(card.getByTestId("question-form-card-body-scroll")).toHaveCount(0);
       await expect.poll(async () => (await card.boundingBox())!.height).toBeGreaterThan(650);
       const scrollers = await card.evaluate(

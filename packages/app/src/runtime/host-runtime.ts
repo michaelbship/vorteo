@@ -83,6 +83,7 @@ import {
 } from "@/data/push-router";
 import { mountBrowserAutomationDaemonClientHandler } from "@/desktop/browser/automation/handler";
 import { schedulesQueryBaseKey } from "@/schedules/aggregated-schedules";
+import { dashboardHistoryKey } from "@/screens/dashboard/cache";
 
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { ReplicaCache } from "@/runtime/replica-cache";
@@ -98,6 +99,7 @@ import {
 import { projectIconCache } from "@/projects/icon-cache";
 import { createPerformanceTrace } from "@/performance/native-trace";
 import { revokePushNotifications } from "@/push-notifications";
+import { getDeviceDictationRecordingStore } from "@/dictation/device-recording-store";
 import { createAppWebSocketFactory } from "./websocket-factory";
 
 export type HostRuntimeConnectionStatus = "idle" | "connecting" | "online" | "offline" | "error";
@@ -156,6 +158,7 @@ export interface HostRuntimeSnapshot {
   probeByConnectionId: Map<string, ConnectionProbeState>;
   clientGeneration: number;
   connectionEpoch: number;
+  authorizationGeneration: number;
 }
 
 type HostRuntimeSnapshotPatch = Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>;
@@ -680,6 +683,9 @@ function createDefaultDeps(
         const client = new DaemonClient({
           url: "ws://routed-host/ws",
           clientId: crypto.randomUUID(),
+          // A probe can become the active connection, so it declares the app like `base` does;
+          // the daemon admits owner-only writes from app clients only (#360, #589).
+          clientType: "mobile",
           transportFactory: createHostChannelTransport(
             origin,
             host.serverId,
@@ -781,6 +787,7 @@ export class HostRuntimeController {
       hasEverLoadedAgentDirectory: false,
       probeByConnectionId: new Map(),
       clientGeneration: 0,
+      authorizationGeneration: 0,
     };
   }
 
@@ -856,37 +863,121 @@ export class HostRuntimeController {
 
   async updateHost(host: HostProfile): Promise<void> {
     const passwordChanged = this.host.password !== host.password;
-    if (passwordChanged) {
-      this.probeRequestVersion += 1;
-      this.authRejectedConnectionIds.clear();
-      this.updateSnapshot({ authFailureReason: null });
-    }
+    if (passwordChanged) this.authRejectedConnectionIds.clear();
     const activeConnectionId = this.snapshot.activeConnectionId;
     const previousActiveConnection = findConnectionById(this.host, activeConnectionId);
+    const nextActiveConnection = findConnectionById(host, activeConnectionId);
+    const activeConnectionChanged =
+      previousActiveConnection &&
+      (!nextActiveConnection ||
+        connectionNeedsNewClient(
+          previousActiveConnection,
+          nextActiveConnection,
+          this.activeClient,
+        ));
+    if (passwordChanged || activeConnectionChanged) {
+      this.probeRequestVersion += 1;
+      this.updateSnapshot({
+        authFailureReason: null,
+        authorizationGeneration: this.snapshot.authorizationGeneration + 1,
+        client: null,
+      });
+    }
     this.host = host;
     this.trackConnectionFirstSeen();
-    const nextActiveConnection = findConnectionById(this.host, activeConnectionId);
     if (
       activeConnectionId &&
-      previousActiveConnection &&
       nextActiveConnection &&
-      (connectionNeedsNewClient(
-        previousActiveConnection,
-        nextActiveConnection,
-        this.activeClient,
-      ) ||
-        passwordChanged)
+      (activeConnectionChanged || passwordChanged)
     ) {
       this.connectionLastProbedAt.delete(activeConnectionId);
       await this.switchToConnection({ connectionId: activeConnectionId });
     }
     if (passwordChanged) this.connectionLastProbedAt.clear();
-    if (passwordChanged) await this.probeCycleInFlight;
+    if (passwordChanged || activeConnectionChanged) await this.probeCycleInFlight;
     await this.runProbeCycleNow();
   }
 
   ensureConnected(options?: { verify?: boolean }): void {
     this.activeClient?.ensureConnected(options);
+  }
+
+  /**
+   * User-triggered reconnect: bypass probe backoff for this host, nudge any existing
+   * client to reconnect immediately, run a fresh probe cycle, and wait up to `timeoutMs`
+   * for the reconnect attempt to either succeed or settle.
+   */
+  async reconnectNow(options?: { timeoutMs?: number }): Promise<boolean> {
+    if (this.getSnapshot().connectionStatus === "online") return true;
+    const timeoutMs = options?.timeoutMs ?? 10_000;
+    if (this.activeClient) {
+      this.activeClient.ensureConnected({ verify: true });
+    }
+    if (this.probeCycleInFlight) {
+      await this.probeCycleInFlight;
+    }
+    if (this.getSnapshot().connectionStatus === "online") return true;
+    // Clear probe backoff after any in-flight cycle settles so the user's retry always probes now.
+    this.connectionLastProbedAt.clear();
+    // Outer waiter resolves only on online or timeout so an already-disconnected activeClient
+    // cannot short-circuit an in-flight probe cycle on alternate connections.
+    const outer = this.createReconnectWaiter(timeoutMs, { settleOnDisconnect: false });
+    const cancels: Array<() => void> = [outer.cancel];
+    const probeAndWait = async (): Promise<void> => {
+      await this.runProbeCycleNow();
+      if (this.getSnapshot().connectionStatus === "online") return;
+      if (this.activeClient && this.activeClient.getConnectionState().status === "connecting") {
+        const inner = this.createReconnectWaiter(timeoutMs, { settleOnDisconnect: true });
+        cancels.push(inner.cancel);
+        await inner.promise;
+      }
+    };
+    try {
+      await Promise.race([outer.promise, probeAndWait()]);
+    } finally {
+      for (const cancel of cancels) cancel();
+    }
+    return this.getSnapshot().connectionStatus === "online";
+  }
+
+  private createReconnectWaiter(
+    timeoutMs: number,
+    options: { settleOnDisconnect: boolean },
+  ): { promise: Promise<void>; cancel: () => void } {
+    if (this.getSnapshot().connectionStatus === "online") {
+      return { promise: Promise.resolve(), cancel: () => undefined };
+    }
+    let resolveWait: (() => void) | null = null;
+    const promise = new Promise<void>((resolve) => {
+      resolveWait = resolve;
+    });
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let unsubscribe: (() => void) | null = null;
+    const done = () => {
+      const resolve = resolveWait;
+      if (!resolve) return;
+      resolveWait = null;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      unsubscribe?.();
+      unsubscribe = null;
+      resolve();
+    };
+    timer = setTimeout(done, timeoutMs);
+    unsubscribe = this.subscribe(() => {
+      if (this.getSnapshot().connectionStatus === "online") {
+        done();
+        return;
+      }
+      if (!options.settleOnDisconnect) return;
+      const clientStatus = this.activeClient?.getConnectionState().status;
+      if (clientStatus === "disconnected" || clientStatus === "disposed") {
+        done();
+      }
+    });
+    return { promise, cancel: done };
   }
 
   markAgentDirectorySyncLoading(): void {
@@ -1064,6 +1155,7 @@ export class HostRuntimeController {
           this.updateSnapshot({
             ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
             authFailureReason: probeAuthFailure,
+            authorizationGeneration: this.snapshot.authorizationGeneration + 1,
           });
         }
         return;
@@ -1467,6 +1559,9 @@ export class HostRuntimeController {
         ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
         client: null,
         authFailureReason: authFailure,
+        ...(authFailure
+          ? { authorizationGeneration: this.snapshot.authorizationGeneration + 1 }
+          : {}),
       });
       if (authFailure) {
         const probes = new Map(this.snapshot.probeByConnectionId);
@@ -2316,6 +2411,8 @@ export class HostRuntimeStore {
 
   async removeHost(serverId: string): Promise<void> {
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
+    // Unsent dictation audio is private to the host it was recorded for.
+    await getDeviceDictationRecordingStore().deleteForServer(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
     this.setHostsAndSync(remaining);
     await this.persistHosts();
@@ -2487,10 +2584,19 @@ export class HostRuntimeStore {
         }),
       );
       const initialSnapshot = controller.getSnapshot();
+      let { authorizationGeneration, connectionEpoch } = initialSnapshot;
       this.lastConnectionStatusByServer.set(host.serverId, initialSnapshot.connectionStatus);
       this.connectionStatusStartedAtByServer.set(host.serverId, Date.now());
       controller.subscribe(() => {
         const snapshot = controller.getSnapshot();
+        if (
+          snapshot.authorizationGeneration !== authorizationGeneration ||
+          snapshot.connectionEpoch !== connectionEpoch
+        ) {
+          authorizationGeneration = snapshot.authorizationGeneration;
+          connectionEpoch = snapshot.connectionEpoch;
+          queryClient.removeQueries({ queryKey: dashboardHistoryKey(snapshot.serverId) });
+        }
         this.syncSessionReplica(snapshot.serverId, snapshot);
         this.syncDirectoryConnection(snapshot.serverId);
         this.syncHostDiscovery(snapshot.serverId);
@@ -2579,6 +2685,7 @@ export class HostRuntimeStore {
   }
 
   private clearHostReplica(serverId: string): void {
+    queryClient.removeQueries({ queryKey: dashboardHistoryKey(serverId) });
     useSessionStore.getState().clearSession(serverId);
     useWorkspaceSetupStore.getState().clearServer(serverId);
   }
@@ -2752,6 +2859,10 @@ export class HostRuntimeStore {
     ).then(() => undefined);
   }
 
+  reconnectHost(serverId: string, options?: { timeoutMs?: number }): Promise<boolean> {
+    return this.controllers.get(serverId)?.reconnectNow(options) ?? Promise.resolve(false);
+  }
+
   async refreshAgentDirectory(
     input: AgentDirectoryRefreshInput,
   ): Promise<RefreshAgentDirectoryResult> {
@@ -2810,12 +2921,17 @@ export class HostRuntimeStore {
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    shouldApply: () => boolean = () => true,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
     const page = await directory.fetchTimeline(agentId, request);
-    if (owner && useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner) {
+    if (
+      shouldApply() &&
+      owner &&
+      useSessionStore.getState().sessions[serverId]?.viewedTimelineSync === owner
+    ) {
       owner.flushStreamAgent(agentId);
       owner.applyTimelineResponse(page);
     }
@@ -3063,3 +3179,6 @@ export function useHostMutations(): HostMutations {
     [store],
   );
 }
+
+/** Tests only: the real connection factories, to pin what each connection declares. */
+export const __private__ = { createDefaultDeps };

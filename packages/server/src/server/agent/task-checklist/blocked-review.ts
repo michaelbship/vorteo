@@ -162,6 +162,7 @@ export function blockedReviewDue(
   const delay = BLOCKED_REVIEW_DELAYS_MS[blockedReviewsUsed(record)];
   // The ladder is spent for this stretch; only a real prompt starts another.
   if (delay === undefined) return false;
+  if (record.providerLimitReviewAt) return now >= Date.parse(record.providerLimitReviewAt);
   const waited = now - Math.max(...parsed);
   return waited >= delay && waited <= delay + BLOCKED_REVIEW_SLOT_GRACE_MS;
 }

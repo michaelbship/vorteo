@@ -1,4 +1,23 @@
+import {
+  factoryCodexArgs,
+  factoryCodexConfig,
+  factoryCodexThread,
+  factoryCodexTurn,
+  openManagedFactoryCodex,
+  type FactoryManagedCodexAccount,
+  type FactoryBuilderSession,
+  type FactoryCodexOpening,
+  verifyFactoryCodexConfig,
+  verifyFactoryCodexThread,
+  type FactoryCodexBoundary,
+} from "./codex/factory-boundary.js";
 import { getProviderProbeCwd } from "../../../utils/provider-probe-cwd.js";
+import {
+  isPrivateAcceptanceNativeSession,
+  isPrivateAcceptanceWorkspace,
+  privateAcceptanceLogger,
+  protectAcceptanceNativeSession,
+} from "../private-acceptance-workspace.js";
 import {
   verifySkillSnapshot,
   sessionSkillSnapshot,
@@ -57,6 +76,7 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type NativeSessionLocation,
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
@@ -97,6 +117,7 @@ import {
   splitCodexMcpToolResultImages,
 } from "./codex/tool-call-mapper.js";
 import { normalizeCodexFilePath } from "./codex/tool-call-detail-parser.js";
+import type { ExternalProcessEnv } from "../../paseo-env.js";
 import {
   checkProviderLaunchAvailable,
   createProviderEnv,
@@ -135,6 +156,13 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
+import { carryCodexSession, readCodexDeclaredProvider, sameFile } from "./codex/session-carry.js";
+import {
+  type CodexThreadWriterLookup,
+  findCodexThreadWriter,
+  isCodexWriterConflict,
+} from "./codex/writer-lock.js";
+import { NativeSessionBusyError, type NativeSessionHolder } from "../native-session-busy.js";
 import {
   type CodexHistoryRow,
   CodexThreadHistoryTooLargeError,
@@ -161,6 +189,8 @@ import {
   THINKING_APPLIES_NEXT_TURN_NOTICE,
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { findCodexRollout, lastCodexTurnSettings } from "./codex-rollout-settings.js";
+import { readSessionFileSettings } from "./session-file-settings.js";
 import {
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
@@ -356,6 +386,11 @@ interface CodexAppServerClientLike {
 
 interface CodexAppServerAgentDeps {
   environment?: Record<string, string>;
+  /** Resolves fresh installation authority for the already-selected provider on each opening. */
+  factoryManagedAccount?(
+    builder?: FactoryBuilderSession,
+  ): Promise<FactoryManagedCodexAccount | null>;
+  factoryOpening?: FactoryCodexOpening;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   customProvider?: {
     id: string;
@@ -365,6 +400,8 @@ interface CodexAppServerAgentDeps {
   customCodexConfig?: CodexCustomProviderConfig | null;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
+  /** Names the program holding a thread's writer lock; tests replace the process lookup. */
+  findThreadWriter?: CodexThreadWriterLookup;
   /**
    * Observes each app-server child this client spawns outside protected custody. The durable
    * session host records the pid so an app-server orphaned by a host crash can be stopped later;
@@ -666,9 +703,15 @@ export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
   return null;
 }
 
+const MACOS_CHATGPT_CODEX_BINARY =
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+
 export async function findDefaultCodexBinary(): Promise<string | null> {
   const pathBinary = await findExecutable("codex");
   if (pathBinary) return pathBinary;
+  if (process.platform === "darwin" && (await probeExecutable(MACOS_CHATGPT_CODEX_BINARY))) {
+    return MACOS_CHATGPT_CODEX_BINARY;
+  }
   return await findCodexMicrosoftStoreBinary();
 }
 
@@ -1114,10 +1157,7 @@ async function readCodexThreadWindow(
       // seen, so the loop is bounded by the window. A page that brings none
       // would let a Codex-side cursor bug (a stuck cursor, or a cycle) page for
       // ever behind a caller that has already timed out.
-      logger.warn(
-        { cursor: nextCursor },
-        "codex thread/list returned no new threads mid-scan, stopping the session scan",
-      );
+      logger.warn("codex thread/list returned no new threads mid-scan, stopping the session scan");
       break;
     }
     cursor = nextCursor;
@@ -1147,34 +1187,41 @@ function finiteCount(value: unknown): number | undefined {
 }
 
 /** Codex reports no cost, so the session's cumulative tokens are priced for an estimate. */
-function estimateFromTotals(
+function usageFromSessionTotals(
   total: Record<string, unknown> | undefined,
   model: string | null | undefined,
 ) {
-  if (!total) return undefined;
+  if (!total) return {};
   const inputTokens = finiteCount(total.inputTokens ?? total.input_tokens);
   const outputTokens = finiteCount(total.outputTokens ?? total.output_tokens);
-  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  if (inputTokens === undefined || outputTokens === undefined) return {};
   const cachedInputTokens = finiteCount(total.cachedInputTokens ?? total.cached_input_tokens) ?? 0;
-  return estimateSessionCostUsd(model, { inputTokens, cachedInputTokens, outputTokens });
+  const estimatedCostUsd = estimateSessionCostUsd(model, {
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+  });
+  return {
+    sessionTokens: inputTokens + outputTokens,
+    ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+  };
 }
 
 export function toAgentUsage(tokenUsage: unknown, model?: string | null): AgentUsage | undefined {
   const usage = toObjectRecord(tokenUsage);
   if (!usage) return undefined;
   const last = toObjectRecord(usage.last);
-  const estimatedCostUsd = estimateFromTotals(toObjectRecord(usage.total), model);
   const contextWindowMaxTokens = firstPositiveFiniteNumber(
     usage.model_context_window,
     usage.modelContextWindow,
   );
   const contextWindowUsedTokens = firstPositiveFiniteNumber(last?.total_tokens, last?.totalTokens);
   return {
+    ...usageFromSessionTotals(toObjectRecord(usage.total), model),
     inputTokens: typeof last?.inputTokens === "number" ? last.inputTokens : undefined,
     cachedInputTokens:
       typeof last?.cachedInputTokens === "number" ? last.cachedInputTokens : undefined,
     outputTokens: typeof last?.outputTokens === "number" ? last.outputTokens : undefined,
-    ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
     ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
     ...(contextWindowUsedTokens !== undefined ? { contextWindowUsedTokens } : {}),
   };
@@ -3455,7 +3502,7 @@ function toCodexTextInput(text: string): Extract<CodexAppServerUserInput, { type
 export function buildCodexAppServerEnv(
   runtimeSettings?: ProviderRuntimeSettings,
   launchEnv?: Record<string, string>,
-) {
+): ExternalProcessEnv {
   return createProviderEnv({
     runtimeSettings,
     overlays: [launchEnv],
@@ -3658,6 +3705,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
+  private activeTurnHadToolCall = false;
+  private activeTurnHadAssistantMessage = false;
   private readonly userMessageTurnIndexes = new Map<string, number>();
   private readonly userMessageTurnIds: string[] = [];
   private readonly userMessageProviderTurnIds = new Map<string, string>();
@@ -3677,6 +3726,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private closed = false;
   private quotaAdmissionGuard: QuotaAdmissionGuard | null = null;
   private readonly verifiedQuotaThreads = new Set<string>();
+  private readonly verifiedFactoryThreads = new Set<string>();
   private collaborationModes: Array<{
     name: string;
     mode?: string | null;
@@ -3722,11 +3772,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       "account" | "guard" | "permissionProfile" | "processCustody" | "externalChatgptAuth"
     >,
   ) {
-    this.logger = logger.child({
+    this.logger = privateAcceptanceLogger(logger, config.cwd, {
       module: "agent",
       provider: CODEX_PROVIDER,
       agentId: this.agentId,
     });
+    this.assertFactorySessionLaunch(config, ephemeral);
     if (config.modeId !== undefined) {
       validateCodexMode(config.modeId);
     }
@@ -3793,6 +3844,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     });
   }
 
+  private assertFactorySessionLaunch(config: AgentSessionConfig, ephemeral: boolean): void {
+    if (
+      config.factoryCodexBoundary &&
+      (process.platform !== "darwin" || config.modeId !== DEFAULT_CODEX_MODE_ID || ephemeral)
+    )
+      throw new Error(
+        "The Factory Codex policy requires the supported Host and a persistent Default thread.",
+      );
+  }
+
   async connect(): Promise<void> {
     if (this.closed) {
       throw this.createClosedError();
@@ -3807,7 +3868,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
 
     let authGeneration: CodexAuthGeneration | null = null;
-    const connectionPromise = readCodexAuthGeneration(this.codexHome).then((generation) => {
+    const connectionPromise = this.readSessionAuthGeneration().then((generation) => {
       authGeneration = generation;
       if (this.closed) throw this.createClosedError();
       return this.establishConnection();
@@ -3830,6 +3891,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async establishConnection(): Promise<void> {
     this.verifiedQuotaThreads.clear();
+    this.verifiedFactoryThreads.clear();
     this.skillCatalogSignature = null;
     if (this.initialResumePurpose === "history") {
       this.stagedHistory = await this.readArchivedHistory();
@@ -3859,7 +3921,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       const initialized = toObjectRecord(
         await client.request("initialize", buildCodexAppServerInitializeParams()),
       );
-      this.threadRollbackAvailable = codexServerHasThreadRollback(initialized?.userAgent);
+      this.threadRollbackAvailable = this.verifiedThreadRollback(initialized?.userAgent);
       await verifySkillSnapshot(this.config);
       if (
         sessionSkillSnapshot(this.config) &&
@@ -3873,13 +3935,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       client.notify("initialized", {});
 
       if (this.quotaGovernance) await this.verifyGovernedConnection(client);
+      await this.verifyFactoryCodexConnection();
 
       this.speedModels =
         CodexModelListResponseSchema.parse(await client.request("model/list", {})).data ?? [];
       this.reconcileServiceTier();
-      await this.loadResolvedWorkspaceWrite();
-      await this.loadCollaborationModes();
-      await this.loadSkills();
+      await this.loadOpeningDefaults();
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded();
@@ -3906,6 +3967,33 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
       throw error;
     }
+  }
+
+  private verifiedThreadRollback(userAgent: unknown): boolean {
+    if (!this.config.factoryCodexBoundary) return codexServerHasThreadRollback(userAgent);
+    const product = typeof userAgent === "string" ? userAgent.trim().split(/\s+/u)[0] : undefined;
+    const separator = product ? product.indexOf("/") : -1;
+    const version = separator > 0 ? product!.slice(separator + 1) : "";
+    if (version !== "0.162.1" && version !== "0.169.0-alpha.11.1")
+      throw new Error("This Codex build has no verified Factory sandbox contract.");
+    return false;
+  }
+
+  private async loadOpeningDefaults(): Promise<void> {
+    if (this.config.factoryCodexBoundary) return;
+    await this.loadResolvedWorkspaceWrite();
+    await this.loadCollaborationModes();
+    await this.loadSkills();
+  }
+
+  private async verifyFactoryCodexConnection(client = this.client): Promise<void> {
+    const boundary = this.config.factoryCodexBoundary;
+    if (!boundary) return;
+    const cwd = this.config.cwd;
+    if (!client || !cwd || !this.deps.factoryOpening)
+      throw new Error("The Factory Codex checkout connection is missing.");
+    const result = await client.request("config/read", { cwd, includeLayers: false }, 10_000);
+    await verifyFactoryCodexConfig(boundary, cwd, result);
   }
 
   private async loadResolvedWorkspaceWrite(): Promise<void> {
@@ -4024,6 +4112,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private traceContext(): CodexAppServerTraceContext {
     return {
+      privateAcceptance: isPrivateAcceptanceWorkspace(this.config.cwd),
       agentId: this.agentId,
       sessionId: this.currentThreadId ?? undefined,
       turnId: this.activeForegroundTurnId ?? undefined,
@@ -4232,6 +4321,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private applyFeatureValue(featureId: "plan_mode", value: boolean): void {
+    if (value && this.config.factoryCodexBoundary)
+      throw new Error("Factory Codex cannot leave Default collaboration mode.");
     this.config.featureValues = { ...this.config.featureValues, [featureId]: value };
     this.planModeEnabled = value;
     this.refreshResolvedCollaborationMode();
@@ -4241,7 +4332,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // Codex reads MCP servers when it loads a thread, so a change takes effect when the next turn
   // starts a fresh app-server and resumes the same thread with the new configuration.
   private applyChromeFeature(enabled: boolean): void {
-    if (enabled && !this.chromeAllowed()) {
+    if (enabled && (this.config.factoryCodexBoundary || !this.chromeAllowed())) {
       throw new Error("Chrome is not available to quota-managed workers.");
     }
     if (enabled && !isChromeAvailableForCodex()) {
@@ -4333,6 +4424,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private registerRequestHandlers(): void {
     if (!this.client) return;
+    if (this.config.factoryCodexBoundary) return;
 
     if (this.quotaGovernance?.externalChatgptAuth) {
       this.client.setRequestHandler("account/chatgptAuthTokens/refresh", (params) => {
@@ -4404,8 +4496,12 @@ export class CodexAppServerAgentSession implements AgentSession {
     const child = await this.spawnAppServer();
     const client = new CodexAppServerClient(child, this.logger, () => this.traceContext());
     try {
-      await client.request("initialize", buildCodexAppServerInitializeParams());
+      const initialized = toObjectRecord(
+        await client.request("initialize", buildCodexAppServerInitializeParams()),
+      );
+      this.verifiedThreadRollback(initialized?.userAgent);
       client.notify("initialized", {});
+      await this.verifyFactoryCodexConnection(client);
       return await this.readThreadHistory(client);
     } finally {
       await client.dispose();
@@ -4526,6 +4622,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       verifyWorkerRuntimeRoots(toObjectRecord(response)?.runtimeWorkspaceRoots, this.config.cwd);
     }
     const id = resumedThreadId ?? toObjectRecord(toObjectRecord(response)?.thread)?.id;
+    if (this.config.factoryCodexBoundary) {
+      const verified = verifyFactoryCodexThread(
+        this.config.factoryCodexBoundary,
+        this.config.cwd,
+        response,
+        resumedThreadId,
+      );
+      this.verifiedFactoryThreads.add(verified);
+    }
     if (this.quotaGovernance && typeof id === "string") this.verifiedQuotaThreads.add(id);
   }
 
@@ -4552,6 +4657,20 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  private applyFactoryThreadSettings(params: Record<string, unknown>): void {
+    if (this.config.factoryCodexBoundary)
+      Object.assign(params, factoryCodexThread(this.config.factoryCodexBoundary, this.config.cwd));
+  }
+
+  private loadedThreadVerified(threadId: string): boolean {
+    if (this.config.factoryCodexBoundary) return this.verifiedFactoryThreads.has(threadId);
+    return !this.quotaGovernance || this.verifiedQuotaThreads.has(threadId);
+  }
+
+  private mayUnarchive(permit?: QuotaAdmissionPermit): boolean {
+    return !permit && !this.config.factoryCodexBoundary;
+  }
+
   private async ensureThreadLoaded(automaticRecoveryPermit?: QuotaAdmissionPermit): Promise<void> {
     automaticRecoveryPermit?.assertValidForDispatch();
     if (!this.client || !this.currentThreadId) return;
@@ -4576,23 +4695,24 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (codexConfig) {
       params.config = codexConfig;
     }
+    this.applyFactoryThreadSettings(params);
     try {
       const loaded = toObjectRecord(await this.client.request("thread/loaded/list", {}));
       const ids = Array.isArray(loaded?.data) ? loaded.data : [];
-      if (
-        ids.includes(this.currentThreadId) &&
-        (!this.quotaGovernance || this.verifiedQuotaThreads.has(this.currentThreadId))
-      ) {
+      if (ids.includes(this.currentThreadId) && this.loadedThreadVerified(this.currentThreadId)) {
         return;
       }
       if (automaticRecoveryPermit)
         throw new Error("Automatic recovery cannot resume an unloaded native thread.");
+      await this.verifyFactoryCodexConnection();
       const response = await this.client.request("thread/resume", params);
       this.verifyGovernedThreadResponse(response, this.currentThreadId);
       this.rememberResolvedSandboxPolicy(response);
     } catch (error) {
+      // Before the Factory and automatic exits below, so a Factory owner is told too.
+      await this.throwIfHeldElsewhere(error, this.currentThreadId, automaticRecoveryPermit);
       // Never unarchive/resume in the automatic path, even after a native lookup error.
-      if (automaticRecoveryPermit) throw error;
+      if (!this.mayUnarchive(automaticRecoveryPermit)) throw error;
       const threadId = this.currentThreadId;
       const message = error instanceof Error ? error.message : String(error);
       if (isArchivedCodexThreadResumeError(error, threadId)) {
@@ -4612,6 +4732,35 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
       throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
     }
+  }
+
+  /**
+   * A resume refused because another program writes the thread becomes a busy refusal naming
+   * that program. The automatic path keeps the native error: no owner reads it there.
+   */
+  private async throwIfHeldElsewhere(
+    error: unknown,
+    threadId: string,
+    automaticRecoveryPermit: QuotaAdmissionPermit | undefined,
+  ): Promise<void> {
+    if (automaticRecoveryPermit || !isCodexWriterConflict(error)) return;
+    this.logger.warn({ error, threadId }, "Codex thread is held by another program");
+    const findWriter = this.deps.findThreadWriter ?? findCodexThreadWriter;
+    let holder: NativeSessionHolder | null = null;
+    try {
+      holder = await findWriter({ codexHome: this.codexHome, threadId });
+    } catch (lookupError) {
+      // Naming the holder is best effort; the refusal stands without it.
+      this.logger.debug({ err: lookupError, threadId }, "Could not name the Codex thread's holder");
+    }
+    throw new NativeSessionBusyError({
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      holder,
+      // Factory threads stay on their governed thread; a copy would leave that boundary.
+      canContinueInCopy: !this.config.factoryCodexBoundary,
+      cause: error,
+    });
   }
 
   private parseSlashCommandInput(text: string): { commandName: string; args?: string } | null {
@@ -4741,6 +4890,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       params.config = codexConfig;
     }
 
+    if (this.config.factoryCodexBoundary) {
+      delete params.collaborationMode;
+      Object.assign(params, factoryCodexTurn(this.config.factoryCodexBoundary, this.config.cwd));
+    }
     return {
       params,
       thinkingOptionId,
@@ -4912,6 +5065,18 @@ export class CodexAppServerAgentSession implements AgentSession {
     throw error;
   }
 
+  private async prepareOpeningPrompt(prompt: AgentPromptInput): Promise<CodexPromptInput> {
+    const slashCommand = await this.resolveSlashCommandInvocation(prompt);
+    if (this.config.factoryCodexBoundary) {
+      if (slashCommand) throw new Error("Factory Codex cannot run slash commands.");
+      await this.verifyFactoryCodexConnection();
+      return prompt;
+    }
+    return slashCommand
+      ? this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
+      : prompt;
+  }
+
   async startTurn(
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
@@ -4934,7 +5099,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     let authGeneration: CodexAuthGeneration | null = null;
     try {
       // Setup RPCs can refresh credentials too. Keep the generation that began this attempt.
-      authGeneration = await readCodexAuthGeneration(this.codexHome);
+      authGeneration = await this.readSessionAuthGeneration();
       await this.pendingNotifications;
       this.turnAuthGeneration = authGeneration;
       if (options?.automaticRecoveryPermit) {
@@ -4953,10 +5118,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       }
 
       if (sessionSkillSnapshot(this.config)) await this.loadSkills();
-      const slashCommand = await this.resolveSlashCommandInvocation(prompt);
-      const effectivePrompt = slashCommand
-        ? await this.buildCommandPromptInput(slashCommand.commandName, slashCommand.args)
-        : prompt;
+      const effectivePrompt = await this.prepareOpeningPrompt(prompt);
 
       if (this.currentThreadId) {
         await this.ensureThreadLoaded(options?.automaticRecoveryPermit);
@@ -4967,6 +5129,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         await this.ensureThread();
       }
 
+      await this.protectPrivateNativeThread(this.currentThreadId);
       const turnStart = await this.buildTurnStartParams(effectivePrompt, options);
       const quotaPermit = await this.assertQuotaAdmission("start");
       const turnId = this.beginForegroundTurn(options);
@@ -5190,6 +5353,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void | AgentProviderNotice> {
+    if (this.config.factoryCodexBoundary && modeId !== DEFAULT_CODEX_MODE_ID)
+      throw new Error("Factory Codex cannot change its permission mode.");
     validateCodexMode(modeId);
     if (this.quotaAdmissionGuard && modeId === "auto-review") {
       throw new Error("Native automatic review is unavailable for quota-governed sessions.");
@@ -5629,7 +5794,17 @@ export class CodexAppServerAgentSession implements AgentSession {
         systemPrompt: this.config.systemPrompt,
         mcpServers: this.config.mcpServers,
         asyncQuestions: this.asyncQuestions.serialize(),
+        ...this.factoryPersistenceMetadata(),
       },
+    };
+  }
+
+  private factoryPersistenceMetadata(): Record<string, unknown> {
+    const opening = this.deps.factoryOpening;
+    if (!opening) return {};
+    return {
+      factoryAccountIdentity: opening.identity,
+      factoryCodexBoundary: this.config.factoryCodexBoundary,
     };
   }
 
@@ -6192,6 +6367,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     const model = await this.applyDefaultModelAndThinking();
 
     const { params, approvalPolicy, sandbox } = this.buildThreadStartRequest(model);
+    await this.verifyFactoryCodexConnection();
     const rawResponse = await this.client.request("thread/start", params);
     this.verifyGovernedThreadResponse(rawResponse);
     this.rememberResolvedSandboxPolicy(rawResponse);
@@ -6213,8 +6389,15 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.currentMode = "auto-review";
       this.cachedRuntimeInfo = null;
     }
+    await this.protectPrivateNativeThread(threadId);
     this.currentThreadId = threadId;
     if (this.goalsEnabled) await this.refreshGoalState();
+  }
+
+  private async protectPrivateNativeThread(id: string | null): Promise<void> {
+    if (!isPrivateAcceptanceWorkspace(this.config.cwd)) return;
+    if (!id) throw new Error("Codex private turn requires verified native custody.");
+    await protectAcceptanceNativeSession("codex", id);
   }
 
   private buildThreadStartRequest(model: string): {
@@ -6246,6 +6429,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     if (this.quotaGovernance) params.approvalsReviewer = "user";
     this.applyGovernedPermissionProfile(params);
+    this.applyFactoryThreadSettings(params);
     return { params, approvalPolicy, sandbox };
   }
 
@@ -6261,6 +6445,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private buildCodexInnerConfig(): Record<string, unknown> | null {
+    if (this.config.factoryCodexBoundary)
+      return factoryCodexConfig(this.config.factoryCodexBoundary);
     const innerConfig: Record<string, unknown> = {};
     Object.assign(innerConfig, this.providerOptions);
     if (this.deps.customCodexConfig) {
@@ -6330,6 +6516,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     return await codexAppServerTurnInputFromPrompt(prompt, this.logger);
   }
 
+  private async readSessionAuthGeneration(): Promise<CodexAuthGeneration | null> {
+    return this.config.factoryCodexBoundary ? null : readCodexAuthGeneration(this.codexHome);
+  }
+
   private async recordRefreshRejection(
     failure: unknown,
     generation: CodexAuthGeneration | null,
@@ -6345,6 +6535,15 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private emitEvent(event: AgentStreamEvent): void {
+    if (event.type === "turn_started") {
+      this.activeTurnHadToolCall = false;
+      this.activeTurnHadAssistantMessage = false;
+    } else if (event.type === "timeline") {
+      if (event.item.type === "tool_call") this.activeTurnHadToolCall = true;
+      else if (event.item.type === "assistant_message" && event.item.text.trim().length > 0) {
+        this.activeTurnHadAssistantMessage = true;
+      }
+    }
     if (
       event.type === "turn_failed" &&
       (isCodexRefreshRejection(event.error) || isCodexRefreshRejection(event.diagnostic))
@@ -7283,7 +7482,14 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "turn_failed",
         provider: CODEX_PROVIDER,
         error: parsed.errorMessage ?? "Codex turn failed",
-        ...(parsed.errorInfo === "usageLimitExceeded" ? { code: "quota_exhausted" } : {}),
+        ...(parsed.errorInfo === "usageLimitExceeded"
+          ? {
+              code: "quota_exhausted",
+              usageLimit: {
+                unproductive: !this.activeTurnHadToolCall && !this.activeTurnHadAssistantMessage,
+              },
+            }
+          : {}),
       });
     } else if (parsed.status === "interrupted") {
       this.dismissInterruptedAsyncQuestions();
@@ -7313,6 +7519,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private resetTurnTrackingState(): void {
     this.latestPlanResult = null;
+    this.activeTurnHadToolCall = false;
+    this.activeTurnHadAssistantMessage = false;
     this.emittedItemStartedIds.clear();
     this.emittedItemCompletedIds.clear();
     this.emittedProviderSubagentUserMessageKeys.clear();
@@ -8335,6 +8543,37 @@ export class CodexAppServerAgentClient implements AgentClient {
     };
   }
 
+  private async openFactoryCodex(
+    config: AgentSessionConfig,
+    agentId: string | undefined,
+    previous?: { identity: unknown },
+  ): Promise<FactoryCodexOpening | undefined> {
+    if (!config.factoryCodexBoundary) return undefined;
+    const custom = this.deps.customProvider;
+    if (custom && custom.extends !== CODEX_PROVIDER)
+      throw new Error("Factory requires a verified native Codex provider.");
+    const builder =
+      agentId && config.factoryCodexBoundary === "checkout-write"
+        ? { agentId, cwd: config.cwd }
+        : undefined;
+    return openManagedFactoryCodex({
+      account: await this.deps.factoryManagedAccount?.(builder),
+      providerId: custom?.id ?? CODEX_PROVIDER,
+      runtime: this.runtimeSettings,
+      cwd: config.cwd,
+      previous,
+    });
+  }
+
+  private openingSessionDeps(
+    env: Record<string, string> | undefined,
+    environment: Record<string, string>,
+    opening: FactoryCodexOpening | undefined,
+  ): CodexAppServerAgentDeps {
+    if (!opening) return { ...this.sessionDeps(env), environment };
+    return { ...this.deps, environment, factoryOpening: opening, codexHome: opening.home };
+  }
+
   private customProviderConfig(): CodexCustomProviderConfig | null {
     return buildCodexCustomProviderConfig(this.runtimeSettings, this.deps.customProvider);
   }
@@ -8391,6 +8630,18 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  private async nativeStartCommand(boundary?: FactoryCodexBoundary, opening?: FactoryCodexOpening) {
+    if (boundary) {
+      if (!opening) throw new Error("Factory Codex requires a verified native launch.");
+      return {
+        launchPrefix: { command: opening.binary, args: [] },
+        args: ["app-server", ...factoryCodexArgs(boundary)],
+      };
+    }
+    const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
+    return { launchPrefix, args: [...launchPrefix.args, "app-server"] };
+  }
+
   private async spawnAppServer(
     launchEnv?: Record<string, string>,
     options?: {
@@ -8401,10 +8652,14 @@ export class CodexAppServerAgentClient implements AgentClient {
       workerCwd?: string;
       processCwd?: string;
       processCustody?: QuotaGovernedSessionInput["processCustody"];
+      factoryBoundary?: FactoryCodexBoundary;
+      factoryOpening?: FactoryCodexOpening;
     },
   ): Promise<ChildProcessWithoutNullStreams> {
-    const launchPrefix = await resolveCodexLaunchPrefix(this.runtimeSettings);
-    const args = [...launchPrefix.args, "app-server"];
+    const { launchPrefix, args } = await this.nativeStartCommand(
+      options?.factoryBoundary,
+      options?.factoryOpening,
+    );
     if (options?.goalsEnabled) {
       args.push("--enable", "goals");
     }
@@ -8557,9 +8812,13 @@ export class CodexAppServerAgentClient implements AgentClient {
       // utility generations through `codex exec --ephemeral` in a larger change.
     }
     const sessionConfig: AgentSessionConfig = { ...config, provider: CODEX_PROVIDER };
-    const goalsEnabled = await this.resolveGoalsEnabled();
-    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
-    const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
+    const boundary = sessionConfig.factoryCodexBoundary;
+    const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
+    const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
+    const factoryOpening = await this.openFactoryCodex(sessionConfig, launchContext?.agentId);
+    const environment =
+      factoryOpening?.environment ??
+      buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
     const session = new CodexAppServerAgentSession(
       sessionConfig,
       null,
@@ -8569,8 +8828,10 @@ export class CodexAppServerAgentClient implements AgentClient {
           goalsEnabled,
           agentId: launchContext?.agentId,
           environment,
+          factoryBoundary: boundary,
+          factoryOpening,
         }),
-      { ...this.sessionDeps(launchContext?.env), environment },
+      this.openingSessionDeps(launchContext?.env, environment, factoryOpening),
       options?.persistSession === false,
       goalsEnabled,
       autoReviewEnabled,
@@ -8582,7 +8843,7 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   async resumeSession(
-    handle: { sessionId: string; metadata?: Record<string, unknown> },
+    handle: Pick<AgentPersistenceHandle, "sessionId" | "nativeHandle" | "metadata">,
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
@@ -8594,9 +8855,22 @@ export class CodexAppServerAgentClient implements AgentClient {
       provider: CODEX_PROVIDER,
       cwd: overrides?.cwd ?? storedConfig.cwd ?? process.cwd(),
     };
-    const goalsEnabled = await this.resolveGoalsEnabled();
-    const autoReviewEnabled = await this.resolveAutoReviewEnabled();
-    const environment = buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
+    if (!isPrivateAcceptanceWorkspace(merged.cwd)) {
+      for (const id of new Set([handle.sessionId, handle.nativeHandle])) {
+        if (id && (await isPrivateAcceptanceNativeSession("codex", id)))
+          throw new Error("Private Factory Acceptance sessions cannot be imported.");
+      }
+    }
+    this.restoreFactoryBoundary(handle.metadata, merged, overrides);
+    const boundary = merged.factoryCodexBoundary;
+    const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
+    const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
+    const factoryOpening = await this.openFactoryCodex(merged, launchContext?.agentId, {
+      identity: handle.metadata?.factoryAccountIdentity,
+    });
+    const environment =
+      factoryOpening?.environment ??
+      buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
     const session = new CodexAppServerAgentSession(
       merged,
       handle,
@@ -8606,8 +8880,10 @@ export class CodexAppServerAgentClient implements AgentClient {
           goalsEnabled,
           agentId: launchContext?.agentId,
           environment,
+          factoryBoundary: boundary,
+          factoryOpening,
         }),
-      { ...this.sessionDeps(launchContext?.env), environment },
+      this.openingSessionDeps(launchContext?.env, environment, factoryOpening),
       false,
       goalsEnabled,
       autoReviewEnabled,
@@ -8616,6 +8892,22 @@ export class CodexAppServerAgentClient implements AgentClient {
     );
     await session.connect();
     return session;
+  }
+
+  private restoreFactoryBoundary(
+    metadata: Record<string, unknown> | undefined,
+    config: AgentSessionConfig,
+    overrides: Partial<AgentSessionConfig> | undefined,
+  ): void {
+    const stored = metadata?.factoryCodexBoundary;
+    if (stored === "checkout-write" || stored === "no-tool-effects") {
+      if (overrides?.factoryCodexBoundary && overrides.factoryCodexBoundary !== stored)
+        throw new Error("The Factory Codex boundary changed before resume.");
+      config.factoryCodexBoundary = stored;
+      return;
+    }
+    if (metadata?.factoryAccountIdentity !== undefined && !config.factoryCodexBoundary)
+      throw new Error("The saved Factory Codex session is missing its boundary.");
   }
 
   async openAccountLoginSession(): Promise<CodexLoginSession> {
@@ -8683,9 +8975,14 @@ export class CodexAppServerAgentClient implements AgentClient {
     options?: ListImportableSessionsOptions,
   ): Promise<ImportableProviderSession[]> {
     const child = await this.spawnAppServer();
+    const logger = this.logger.child({}, { level: "silent" });
+    const traceContext = (): CodexAppServerTraceContext => ({
+      privateAcceptance: true,
+      sessionListing: true,
+    });
     const client =
-      this.deps._createCodexClient?.(child, this.logger, () => ({})) ??
-      new CodexAppServerClient(child, this.logger);
+      this.deps._createCodexClient?.(child, logger, traceContext) ??
+      new CodexAppServerClient(child, logger, traceContext);
 
     try {
       await client.request("initialize", buildCodexAppServerInitializeParams());
@@ -8713,7 +9010,16 @@ export class CodexAppServerAgentClient implements AgentClient {
         cwd: options?.cwd,
         ...(modelProviders ? { modelProviders } : {}),
       });
-      const threads = filterCodexThreadsByCwd(allThreads, options?.cwd);
+      const candidates = filterCodexThreadsByCwd(allThreads, options?.cwd);
+      const publicThreads = await Promise.all(
+        candidates.map(async (thread) => {
+          if (typeof thread.id !== "string" || !thread.id) return null;
+          if (typeof thread.cwd === "string" && isPrivateAcceptanceWorkspace(thread.cwd))
+            return null;
+          return (await isPrivateAcceptanceNativeSession("codex", thread.id)) ? null : thread;
+        }),
+      );
+      const threads = publicThreads.filter((thread) => thread !== null);
       return threads.slice(0, limit).map((thread) => {
         const threadId = typeof thread.id === "string" ? thread.id : "";
         const cwd = typeof thread.cwd === "string" ? thread.cwd : process.cwd();
@@ -8738,13 +9044,160 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  async locateNativeSession(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null> {
+    if (!(handle.nativeHandle ?? handle.sessionId)) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    const { backend, unsure } = await this.nativeSessionBackend(env);
+    return {
+      handle,
+      home: resolveCodexHomeDir(env),
+      backend,
+      ...(unsure ? { backendUnsure: true } : {}),
+    };
+  }
+
+  /** Copies another Codex account's thread into this account's `CODEX_HOME`. */
+  async carryNativeSession(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null> {
+    const threadId = source.handle.nativeHandle ?? source.handle.sessionId;
+    if (!threadId || (await isPrivateAcceptanceNativeSession("codex", threadId))) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    const own = await this.nativeSessionBackend(env);
+    if (source.backend !== own.backend) return null;
+    // A profile change stays in one home, whose `config.toml` then cannot differ.
+    if (
+      (source.backendUnsure || own.unsure) &&
+      !(await sameFile(source.home, resolveCodexHomeDir(env)))
+    )
+      return null;
+    const carried = await carryCodexSession({
+      threadId,
+      sourceHome: source.home,
+      targetHome: resolveCodexHomeDir(env),
+    });
+    if (!carried) return null;
+    // The target's own configuration applies; none of the source account's settings ride along.
+    const cwd = source.handle.metadata?.cwd;
+    return {
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      nativeHandle: threadId,
+      metadata: { provider: CODEX_PROVIDER, threadId, ...(typeof cwd === "string" ? { cwd } : {}) },
+    };
+  }
+
+  /**
+   * The model provider and endpoint this account's threads were produced by. Without a Paseo
+   * custom provider, the account's own `config.toml` chooses them. Unsure when that file cannot
+   * be read with certainty; the launch environment alone is then counted.
+   */
+  private async nativeSessionBackend(
+    env: NodeJS.ProcessEnv,
+  ): Promise<{ backend: string; unsure: boolean }> {
+    const endpoint = env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
+    const custom = this.customProviderConfig();
+    if (custom) {
+      return { backend: [custom.model_provider, endpoint].join(" ").trim(), unsure: false };
+    }
+    const declared = await readCodexDeclaredProvider(resolveCodexHomeDir(env));
+    const declaredEndpoint = declared?.baseUrl?.trim().replace(/\/+$/, "") ?? "";
+    // Each override is named, so one account's value is never read as another's setting.
+    const overrides = (["openaiBaseUrl", "chatgptBaseUrl"] as const).flatMap((name) => {
+      const value = declared?.[name]?.trim().replace(/\/+$/, "");
+      return value ? [`${name}=${value}`] : [];
+    });
+    return {
+      backend: [declared?.provider ?? "openai", endpoint, declaredEndpoint, ...overrides]
+        .join(" ")
+        .trim(),
+      unsure: declared === null,
+    };
+  }
+
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
+    const launchEnv = context.launchContext?.env;
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
     return importSessionFromPersistence({
       provider: CODEX_PROVIDER,
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      readSettings: () => this.readRolloutSettings(input, reportedPath, launchEnv),
     });
+  }
+
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
+    return this.readRolloutSettings(input, reportedPath, launchEnv);
+  }
+
+  private async readRolloutSettings(
+    input: ImportProviderSessionInput,
+    reportedPath: string | null,
+    launchEnv: Record<string, string> | undefined,
+  ) {
+    const home = resolveCodexHomeDir(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
+    const rollout = await findCodexRollout({
+      home,
+      threadId: input.providerHandleId,
+      reportedPath,
+    });
+    return rollout ? readSessionFileSettings(rollout, lastCodexTurnSettings) : null;
+  }
+
+  async assertPublicHistory(
+    input: Pick<ImportProviderSessionInput, "providerHandleId">,
+    launchEnv?: Record<string, string>,
+  ): Promise<void> {
+    await this.readPublicThreadPath(input, launchEnv);
+  }
+
+  private async readPublicThreadPath(
+    input: Pick<ImportProviderSessionInput, "providerHandleId">,
+    launchEnv: Record<string, string> | undefined,
+  ): Promise<string | null> {
+    if (await isPrivateAcceptanceNativeSession("codex", input.providerHandleId))
+      throw new Error("Private Factory Acceptance sessions cannot be imported.");
+    let thread: ReturnType<typeof toObjectRecord>;
+    try {
+      const child = await this.spawnAppServer(launchEnv);
+      const logger = this.logger.child({}, { level: "silent" });
+      const traceContext = () => ({ privateAcceptance: true });
+      const client =
+        this.deps._createCodexClient?.(child, logger, traceContext) ??
+        new CodexAppServerClient(child, logger, traceContext);
+      try {
+        await client.request("initialize", buildCodexAppServerInitializeParams());
+        client.notify("initialized", {});
+        const reply = toObjectRecord(
+          await client.request("thread/read", {
+            threadId: input.providerHandleId,
+            includeTurns: false,
+          }),
+        );
+        thread = toObjectRecord(reply?.thread);
+      } finally {
+        await client.dispose();
+      }
+    } catch {
+      // An archived thread or an older app-server may not support this optional metadata read.
+      // The ordinary history path retains its own provider diagnostics.
+      this.logger.debug("Native Codex import metadata unavailable");
+      return null;
+    }
+    if (thread && thread.id !== input.providerHandleId)
+      throw new Error("Codex returned a different native thread identity.");
+    if (typeof thread?.cwd === "string" && isPrivateAcceptanceWorkspace(thread.cwd))
+      throw new Error("Private Factory Acceptance sessions cannot be imported.");
+    return typeof thread?.path === "string" && thread.path ? thread.path : null;
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
@@ -8838,15 +9291,61 @@ export class CodexAppServerAgentClient implements AgentClient {
     await this.updateNativeThreadArchiveState(handle, "restore");
   }
 
+  /**
+   * Copies a thread another program writes into a new thread with its whole history. A fork
+   * reads the original without taking its writer lock; this short-lived app-server holds the
+   * copy's lock only until it exits, so the caller then resumes the copy as usual.
+   */
+  async forkNativeSession(
+    handle: AgentPersistenceHandle,
+    options: { cwd: string; env?: Record<string, string> },
+  ): Promise<AgentPersistenceHandle> {
+    const threadId = handle.nativeHandle ?? handle.sessionId;
+    if (await isPrivateAcceptanceNativeSession("codex", threadId))
+      throw new Error("Private Factory Acceptance sessions cannot be copied.");
+    const params: CodexThreadForkParams = { threadId, cwd: options.cwd, excludeTurns: true };
+    const custom = this.customProviderConfig();
+    if (custom) {
+      // A provider on its own endpoint is defined only in per-thread config, as on start.
+      params.modelProvider = custom.model_provider;
+      params.config = { ...custom };
+    }
+    // The launch environment, account home last, selects the CODEX_HOME the resume will read.
+    const child = await this.spawnAppServer(options.env);
+    const client = new CodexAppServerClient(child, this.logger);
+    try {
+      await client.request("initialize", buildCodexAppServerInitializeParams());
+      client.notify("initialized", {});
+      const copy = await forkCodexThread(client, params);
+      return {
+        provider: handle.provider,
+        sessionId: copy.thread.id,
+        nativeHandle: copy.thread.id,
+        metadata: { ...handle.metadata, threadId: copy.thread.id },
+      };
+    } finally {
+      // A copy that was made stays usable even if this short-lived server is slow to stop.
+      await client.dispose().catch((disposeError: unknown) => {
+        this.logger.warn({ err: disposeError, threadId }, "Codex copy server did not stop cleanly");
+      });
+    }
+  }
+
   private async updateNativeThreadArchiveState(
     handle: AgentPersistenceHandle,
     state: "archive" | "restore",
   ): Promise<void> {
     const threadId = handle.nativeHandle ?? handle.sessionId;
     if (!threadId) return;
+    const privateNative = await isPrivateAcceptanceNativeSession("codex", threadId);
+    if (privateNative && state === "restore")
+      throw new Error("Private Factory Acceptance sessions cannot be imported.");
 
     const child = await this.spawnAppServer();
-    const client = new CodexAppServerClient(child, this.logger);
+    const logger = privateNative ? this.logger.child({}, { level: "silent" }) : this.logger;
+    const client = new CodexAppServerClient(child, logger, () => ({
+      privateAcceptance: privateNative,
+    }));
 
     try {
       await client.request("initialize", buildCodexAppServerInitializeParams());

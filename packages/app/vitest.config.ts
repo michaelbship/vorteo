@@ -4,6 +4,7 @@ import path from "path";
 import fs from "fs";
 import { transformSync } from "@babel/core";
 import { build } from "esbuild";
+import { groupUnitTestFiles } from "./vitest.isolation";
 
 // Set this before Vite resolves dependencies and Vitest starts its workers.
 Object.assign(process.env, { NODE_ENV: "test" });
@@ -16,6 +17,27 @@ const resolvePackageEntry = (packageName: string) => {
     ? appPackagePath
     : path.resolve(rootNodeModules, packageName);
 };
+
+const unitTestRootFiles = [
+  "native-release-version.test.ts",
+  "app.config.test.ts",
+  "vitest-environment.test.ts",
+  // Upstream Node test of a Playwright helper; specs stay excluded under e2e/browser.
+  "e2e/support/helpers/stream-smoothness.test.ts",
+];
+const unitTestInclude = [
+  "src/**/*.{test,spec}.{ts,tsx}",
+  "modules/**/*.{test,spec}.{ts,tsx}",
+  ...unitTestRootFiles,
+];
+const unitTestExclude = [
+  ...configDefaults.exclude,
+  "e2e/browser/**",
+  "src/**/*.browser.{test,spec}.{ts,tsx}",
+];
+const unitSetupFiles = [path.resolve(__dirname, "vitest.setup.ts")];
+// Which unit files need a browser page or a fresh process; see vitest.isolation.ts.
+const unitTestGroups = groupUnitTestFiles(__dirname, ["src", "modules", ...unitTestRootFiles]);
 
 export default defineConfig({
   plugins: [
@@ -57,7 +79,9 @@ export default defineConfig({
         // Exercise compiler-sensitive labels and overlay lifetime in the same form as Expo.
         const usageComponent = id.includes("/src/usage/") && id.endsWith(".tsx");
         const overlayLayer = id.endsWith("/src/lib/overlay-root.ts");
-        if ((!usageComponent && !overlayLayer) || id.includes(".test.")) return;
+        // The Factory dialog reads a module store from a hook; the compiler must not cache it.
+        const factoryDialog = id.endsWith("/src/components/sidebar/project-factory.tsx");
+        if ((!usageComponent && !overlayLayer && !factoryDialog) || id.includes(".test.")) return;
         const result = transformSync(source, {
           filename: id,
           babelrc: false,
@@ -90,22 +114,46 @@ export default defineConfig({
   ],
   test: {
     environment: "node",
-    exclude: [...configDefaults.exclude, "e2e/**"],
+    exclude: [...configDefaults.exclude, "e2e/browser/**"],
     projects: [
+      // The three unit projects run one after another (`groupOrder`), so every file a worker
+      // is offered next can reuse the modules it has loaded. Mixed in one line, the runner
+      // would discard a worker each time the next file needed a different kind.
       {
         extends: true,
         test: {
           name: "unit",
           environment: "node",
-          include: [
-            "src/**/*.{test,spec}.{ts,tsx}",
-            "modules/**/*.{test,spec}.{ts,tsx}",
-            "native-release-version.test.ts",
-            "app.config.test.ts",
-            "vitest-environment.test.ts",
-          ],
-          setupFiles: [path.resolve(__dirname, "vitest.setup.ts")],
-          exclude: [...configDefaults.exclude, "e2e/**", "src/**/*.browser.{test,spec}.{ts,tsx}"],
+          include: unitTestInclude,
+          setupFiles: unitSetupFiles,
+          exclude: [...unitTestExclude, ...unitTestGroups.sharedPage, ...unitTestGroups.ownProcess],
+          // Load each module once per worker, not once per file. Files in this project and the
+          // next must leave shared state (stores, globals, timers) as they found it.
+          isolate: false,
+          sequence: { groupOrder: 0 },
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "unit-page",
+          environment: "node",
+          include: [...unitTestGroups.sharedPage],
+          setupFiles: unitSetupFiles,
+          exclude: unitTestExclude,
+          isolate: false,
+          sequence: { groupOrder: 1 },
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "unit-isolated",
+          environment: "node",
+          include: [...unitTestGroups.ownProcess],
+          setupFiles: unitSetupFiles,
+          exclude: unitTestExclude,
+          sequence: { groupOrder: 2 },
         },
       },
       {
@@ -190,6 +238,8 @@ export default defineConfig({
       "react-native-web/dist/exports/StyleSheet/preprocess",
       "react-native-gesture-handler > hoist-non-react-statics",
       "react-native-gesture-handler > invariant",
+      "expo-haptics",
+      "expo-keep-awake",
     ],
     exclude: [
       "react-native-enriched-markdown",

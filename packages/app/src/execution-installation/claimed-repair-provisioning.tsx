@@ -1,3 +1,4 @@
+import { disclosureProps } from "@/components/settings/disclosure";
 import { useCallback, useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -119,7 +120,7 @@ export function ClaimedRepairProvisioning({ banner = false }: { banner?: boolean
         recovery review without stopping processes or changing the selected coordinator. Review and
         approve recovery separately afterward.
       </Text>
-      <Button variant="ghost" onPress={toggleDetails}>
+      <Button variant="ghost" onPress={toggleDetails} {...disclosureProps(details)}>
         {details ? "Hide details" : "Details"}
       </Button>
       {details ? (

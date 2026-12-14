@@ -4,6 +4,7 @@ import { Pressable, Text } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { RetainedPanelActivity } from "@/components/retained-panel";
+import { STATUS_MARK_GLYPH_INSET } from "@/components/status-mark";
 import { ComposerTrackPill, ComposerTrackRow, type ComposerTrackPillSegment } from "./tracks";
 
 const SUBAGENT_SEGMENTS: ComposerTrackPillSegment[] = [{ bucket: null, text: "3 subagents" }];
@@ -156,13 +157,20 @@ describe("composer track panel", () => {
   it("leaves the panel alone when a row's own action button is pressed", () => {
     const onPress = vi.fn();
     const onAction = vi.fn();
+    const trailing = React.createElement(
+      Pressable,
+      { accessibilityRole: "button", testID: "row-archive", onPress: onAction },
+      React.createElement(Text, null, "Archive"),
+    );
     mount(
       <ComposerTrackPill testID="pill" segments={SUBAGENT_SEGMENTS} panelTitle="Subagents">
-        <ComposerTrackRow accessibilityLabel="Subagent one" testID="row" onPress={onPress}>
+        <ComposerTrackRow
+          accessibilityLabel="Subagent one"
+          testID="row"
+          onPress={onPress}
+          trailing={trailing}
+        >
           <Text>Subagent one</Text>
-          <Pressable accessibilityRole="button" testID="row-archive" onPress={onAction}>
-            <Text>Archive</Text>
-          </Pressable>
         </ComposerTrackRow>
       </ComposerTrackPill>,
     );
@@ -175,6 +183,46 @@ describe("composer track panel", () => {
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onPress).not.toHaveBeenCalled();
     expect(isPanelOpen()).toBe(true);
+  });
+
+  it("renders inline row trailing actions as siblings without nesting buttons or logging errors", () => {
+    const onPress = vi.fn();
+    const onAction = vi.fn();
+    const trailing = React.createElement(
+      Pressable,
+      { accessibilityRole: "button", testID: "inline-row-archive", onPress: onAction },
+      React.createElement(Text, null, "Archive"),
+    );
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      mount(
+        <ComposerTrackRow
+          inline
+          accessibilityLabel="Subagent one"
+          testID="inline-row"
+          onPress={onPress}
+          trailing={trailing}
+        >
+          <Text>Subagent one</Text>
+        </ComposerTrackRow>,
+      );
+
+      expect(document.querySelector("button button")).toBeNull();
+      const nonActErrors = errorSpy.mock.calls.filter(
+        (args) => !String(args[0] ?? "").includes("not configured to support act"),
+      );
+      expect(nonActErrors).toEqual([]);
+
+      click(row("inline-row-archive") as Element);
+      expect(onAction).toHaveBeenCalledTimes(1);
+      expect(onPress).not.toHaveBeenCalled();
+
+      click(row("inline-row") as Element);
+      expect(onPress).toHaveBeenCalledTimes(1);
+      expect(onAction).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it.each(["Enter", " "])("selects a track row with %j", (key) => {
@@ -199,7 +247,7 @@ describe("composer track panel", () => {
 });
 
 describe("composer track pill status mark", () => {
-  /** The mark is the glyph itself: the dot for a still state, the ring's carrier for running. */
+  /** The mark is the shared mark's carrier: the cross's trimmed box, or the ring's frame. */
   function mountMark(bucket: "running" | "failed"): { mark: HTMLElement; body: HTMLElement } {
     const container = mount(
       <ComposerTrackPill
@@ -229,14 +277,13 @@ describe("composer track pill status mark", () => {
     expect(animated[0]!.getAnimations()[0]!.playState).toBe("running");
   });
 
-  it("draws a still dot for every other state", () => {
+  it("keeps every other state still", () => {
     const { mark } = mountMark("failed");
-    const animated = [...mark.querySelectorAll("*")].filter(
+    const animated = [mark, ...mark.querySelectorAll("*")].filter(
       (element) => element.getAnimations().length > 0,
     );
 
     expect(animated).toHaveLength(0);
-    expect(getComputedStyle(mark).backgroundColor).toBe("rgb(241, 46, 47)");
   });
 
   it("starts the circle you can see on the pill's own padding, whatever the state", () => {
@@ -245,8 +292,9 @@ describe("composer track pill status mark", () => {
     // looking correctly centred in the box nobody can see.
     for (const bucket of ["running", "failed"] as const) {
       const { mark, body } = mountMark(bucket);
-      // The dot is its own box; the ring is drawn by the rotator inside the frame's halo.
-      const glyph = bucket === "failed" ? mark : mark.firstElementChild?.firstElementChild;
+      // The cross is drawn in its glyph box; the ring by the rotator inside the frame's halo.
+      const glyph =
+        bucket === "failed" ? mark.firstElementChild : mark.firstElementChild?.firstElementChild;
       if (!(glyph instanceof HTMLElement)) {
         throw new Error(`${bucket} mark did not render a glyph`);
       }
@@ -257,7 +305,10 @@ describe("composer track pill status mark", () => {
       }
       const style = getComputedStyle(body);
       const edge = Number.parseFloat(style.paddingLeft) + Number.parseFloat(style.borderLeftWidth);
-      const inset = glyph.getBoundingClientRect().left - body.getBoundingClientRect().left;
+      // The cross's disc sits inside its glyph box by the knockout ring the pill trims away.
+      const knockout = bucket === "failed" ? STATUS_MARK_GLYPH_INSET : 0;
+      const inset =
+        glyph.getBoundingClientRect().left + knockout - body.getBoundingClientRect().left;
 
       expect(inset).toBeCloseTo(edge, 1);
     }

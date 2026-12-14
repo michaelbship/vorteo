@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import pino from "pino";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
-import type { ProviderUsage } from "@getpaseo/protocol/messages";
+import type { AgentProfile, ProviderUsage } from "@getpaseo/protocol/messages";
 import type { StoredAgentRecord } from "../agent-storage.js";
+import type { TeamWorkerAccountChoice } from "../create-agent/create.js";
+import { reopenWorkerAfterUsageLimit } from "./worker-recovery.js";
 import {
   CONTINUED_FROM_LABEL,
   readingFromProviderUsage,
@@ -38,18 +41,165 @@ function hold(overrides: Partial<UsageLimitHold> = {}): UsageLimitHold {
   };
 }
 
+describe("supervisor usage-stop recovery", () => {
+  const worker: AgentProfile = { id: "worker", name: "Worker", provider: "codex", model: "model" };
+  const supervisor = record("supervisor", undefined, {
+    config: {
+      profileLaunch: { profile: { ...worker, id: "supervisor" }, workers: [worker] },
+    },
+  });
+  const governance = {
+    supervisorAgentId: supervisor.id,
+    serverId: "host",
+    workerProfileId: worker.id,
+  };
+  const input = {
+    agentId: "child",
+    supervisorId: supervisor.id,
+    serverId: "host",
+    inScope: (cwd: string) => cwd === "/team",
+  };
+
+  function recoveryHarness(
+    child: StoredAgentRecord,
+    choice: TeamWorkerAccountChoice = {
+      provider: "alternate",
+      reason: "known-headroom",
+      earliestResetAt: null,
+    },
+  ) {
+    const dependencies: Parameters<typeof reopenWorkerAfterUsageLimit>[0] = {
+      agentStorage: {
+        get: async (id) => {
+          if (id === child.id) return child;
+          if (id === supervisor.id) return supervisor;
+          if (id === "unrelated-supervisor") return { ...supervisor, id };
+          return null;
+        },
+      },
+      getLiveAgent: () => null,
+      pickTeamWorkerAccount: vi.fn(async () => choice),
+      switchProfile: vi.fn(async (target, options) => {
+        await options.validateScope?.({
+          provider: child.provider,
+          cwd: child.cwd,
+          workspaceId: child.workspaceId,
+        });
+        return { agentId: target.agentId, outcome: "switched" };
+      }),
+    };
+    return dependencies;
+  }
+
+  function workerRecord(proof: StoredAgentRecord["workerGovernance"]): StoredAgentRecord {
+    return record(input.agentId, undefined, {
+      provider: "codex",
+      cwd: "/team",
+      labels: { [PARENT_AGENT_ID_LABEL]: supervisor.id },
+      config: { model: "saved-model", profileLaunch: { profile: worker }, usageLimitHold: hold() },
+      workerGovernance: proof,
+    });
+  }
+
+  it("reopens the same worker with a recorded quota switch", async () => {
+    const child = workerRecord(governance);
+    const dependencies = recoveryHarness(child);
+    expect(await reopenWorkerAfterUsageLimit(dependencies, input)).toEqual({
+      outcome: "reopened",
+      provider: "alternate",
+      reason: "known-headroom",
+    });
+    expect(dependencies.switchProfile).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: child.id, profileId: worker.id, reason: "quota" }),
+      expect.objectContaining({ workerRecovery: true }),
+    );
+    expect(dependencies.pickTeamWorkerAccount).toHaveBeenCalledWith(
+      expect.objectContaining({
+        worker,
+        launchModel: "saved-model",
+        avoidProvider: child.provider,
+      }),
+    );
+  });
+
+  it("binds a runtime-only saved model to both recovery selection and switch admission", async () => {
+    const child = workerRecord(governance);
+    delete child.config!.model;
+    child.runtimeInfo = { provider: child.provider, sessionId: null, model: "runtime-model" };
+    const dependencies = recoveryHarness(child);
+    await reopenWorkerAfterUsageLimit(dependencies, input);
+    expect(dependencies.pickTeamWorkerAccount).toHaveBeenCalledWith(
+      expect.objectContaining({ launchModel: "runtime-model" }),
+    );
+    expect(dependencies.switchProfile).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ expectedQuotaModel: "runtime-model" }),
+    );
+  });
+  it("refuses another supervisor even when its roster contains the same worker profile", async () => {
+    const dependencies = recoveryHarness(workerRecord(governance));
+    expect(
+      await reopenWorkerAfterUsageLimit(dependencies, {
+        ...input,
+        supervisorId: "unrelated-supervisor",
+      }),
+    ).toEqual({ outcome: "refused", reason: "not-supervised-worker" });
+    expect(dependencies.pickTeamWorkerAccount).not.toHaveBeenCalled();
+    expect(dependencies.switchProfile).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, { ...governance, supervisorAgentId: "different-supervisor" }])(
+    "refuses a matching parent label without matching daemon governance (%j)",
+    async (proof) => {
+      const dependencies = recoveryHarness(workerRecord(proof));
+      expect(await reopenWorkerAfterUsageLimit(dependencies, input)).toEqual({
+        outcome: "refused",
+        reason: "not-supervised-worker",
+      });
+      expect(dependencies.switchProfile).not.toHaveBeenCalled();
+      expect(dependencies.pickTeamWorkerAccount).not.toHaveBeenCalled();
+    },
+  );
+
+  it("records an unreadable alternate and the low account skipped during recovery", async () => {
+    const child = workerRecord(governance);
+    const dependencies = recoveryHarness(child, {
+      provider: "alternate",
+      reason: "alternate-usage-unreadable",
+      earliestResetAt: null,
+      droppedLowProviders: ["low"],
+    });
+    expect(await reopenWorkerAfterUsageLimit(dependencies, input)).toEqual({
+      outcome: "reopened",
+      provider: "alternate",
+      reason: "alternate-usage-unreadable",
+      droppedLowProviders: ["low"],
+    });
+    expect(dependencies.switchProfile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        explanation: expect.stringContaining("Skipped accounts at or below the quota floor: low."),
+      }),
+      expect.anything(),
+    );
+  });
+});
+
 /** A daemon stand-in: holds live on stored records, and released threads record their prompt. */
 function harness(
   records: StoredAgentRecord[],
   options: {
     reading?: AccountUsageReading;
+    readUsage?: (provider: string, model?: string) => AccountUsageReading;
     autoResume?: boolean;
     pausedQueues?: string[];
+    onProviderRecovered?: (provider: string) => void;
+    recheckWaitingQueues?: () => Promise<void>;
   } = {},
 ) {
   let now = T0;
   const released: Array<{ id: string; text: string }> = [];
   const readings: string[] = [];
+  const readingCalls: Array<{ provider: string; model?: string }> = [];
   const byId = new Map(records.map((entry) => [entry.id, entry]));
   const update = async (
     id: string,
@@ -80,11 +230,15 @@ function harness(
         );
       },
     },
-    readUsage: async (provider) => {
+    readUsage: async (provider, model) => {
       readings.push(provider);
+      readingCalls.push({ provider, model });
+      if (options.readUsage) return options.readUsage(provider, model);
       return options.reading ?? { kind: "unknown" };
     },
     autoResumeEnabled: () => options.autoResume ?? true,
+    onProviderRecovered: options.onProviderRecovered,
+    recheckWaitingQueues: options.recheckWaitingQueues,
     logger,
     now: () => now,
   });
@@ -92,6 +246,7 @@ function harness(
     service,
     released,
     readings,
+    readingCalls,
     byId,
     at: (ms: number) => {
       now = ms;
@@ -188,6 +343,52 @@ describe("UsageLimitResumeService", () => {
     await h.service.tick();
     expect(h.released.map((entry) => entry.id)).toEqual(["ready"]);
     expect(h.byId.get("paused")?.config?.usageLimitHold?.releasedAt).toBeUndefined();
+  });
+
+  it("forwards thread models to readUsage, notifies recovered providers, and rechecks waiting queues", async () => {
+    const resetsAt = new Date(T0 + 90 * MINUTE).toISOString();
+    const recovered: string[] = [];
+    const recheckWaitingQueues = vi.fn(async () => {});
+    const h = harness(
+      [
+        record("anti-claude", hold({ resetsAt: undefined }), {
+          provider: "antigravity",
+          config: { model: "claude-opus-4-6", usageLimitHold: hold({ resetsAt: undefined }) },
+        }),
+        record("anti-gemini", hold({ resetsAt: undefined }), {
+          provider: "antigravity",
+          config: {
+            model: "gemini-2.5-pro",
+            usageLimitHold: hold({
+              stoppedAt: new Date(T0 + MINUTE).toISOString(),
+              resetsAt: undefined,
+            }),
+          },
+        }),
+      ],
+      {
+        readUsage: (_provider, model) =>
+          model === "claude-opus-4-6" ? { kind: "limited", resetsAt } : { kind: "available" },
+        onProviderRecovered: (provider) => recovered.push(provider),
+        recheckWaitingQueues,
+      },
+    );
+
+    h.at(T0 + 32 * MINUTE);
+    await h.service.tick();
+    expect(h.readingCalls).toEqual([
+      { provider: "antigravity", model: "claude-opus-4-6" },
+      { provider: "antigravity", model: "gemini-2.5-pro" },
+    ]);
+    expect(h.released.map((entry) => entry.id)).toEqual(["anti-gemini"]);
+    expect(h.byId.get("anti-claude")?.config?.usageLimitHold?.resetsAt).toBe(resetsAt);
+    expect(recovered).toEqual(["antigravity"]);
+    expect(recheckWaitingQueues).toHaveBeenCalledTimes(1);
+
+    // Waiting-queue recheck still runs when no threads carry stored holds.
+    const empty = harness([], { recheckWaitingQueues });
+    await empty.service.tick();
+    expect(recheckWaitingQueues).toHaveBeenCalledTimes(2);
   });
 });
 

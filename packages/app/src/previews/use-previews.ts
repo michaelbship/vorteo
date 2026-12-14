@@ -1,4 +1,10 @@
-import type { PreviewGallery, PreviewVersion, PreviewsAction } from "@getpaseo/protocol/previews";
+import type {
+  OrphanedPreviewReservation,
+  PreviewBrokerCapacity,
+  PreviewGallery,
+  PreviewVersion,
+  PreviewsAction,
+} from "@getpaseo/protocol/previews";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 import { useFetchQuery } from "@/data/query";
@@ -18,9 +24,19 @@ export function previewsQueryKey(serverId: string, agentId: string) {
   return ["previews", serverId, agentId] as const;
 }
 
+export function globalLivePreviewsQueryKey(serverId: string) {
+  return ["previews", "globalLiveUrls", serverId] as const;
+}
+
 export function usePreviewsSupported(serverId: string): boolean {
   return useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.previews === true,
+  );
+}
+
+export function useArtifactsV2Supported(serverId: string): boolean {
+  return useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.artifactsV2 === true,
   );
 }
 
@@ -66,6 +82,44 @@ export function usePreviewsGallery(serverId: string, agentId: string, enabled: b
       void queryClient.invalidateQueries({ queryKey: key });
     });
   }, [agentId, client, connected, enabled, queryClient, serverId]);
+  return query;
+}
+
+export type GlobalLivePreviewsResult = PreviewGallery & {
+  brokerSupportsRetire?: boolean;
+  brokerCapacity?: PreviewBrokerCapacity;
+  orphanedReservations?: OrphanedPreviewReservation[];
+};
+
+/**
+ * Live preview URL metadata (plus optional broker slot capacity and orphaned reservations)
+ * registered across every workspace on one host. Used to enrich the global Live Previews
+ * sidebar accordion with agent-authored titles, descriptions, and real slot cleanup.
+ */
+export function useGlobalLivePreviews(serverId: string, enabled: boolean) {
+  const client = useHostRuntimeClient(serverId);
+  const connected = useHostRuntimeIsConnected(serverId);
+  const queryClient = useQueryClient();
+  const queryKey = globalLivePreviewsQueryKey(serverId);
+  const query = useFetchQuery({
+    dataShape: "value",
+    staleTimeMs: 30_000,
+    queryKey,
+    enabled: enabled && connected && client !== null,
+    queryFn: async (): Promise<GlobalLivePreviewsResult> => {
+      if (!client) return { revision: 0, versions: [], variantSets: [] };
+      return client.listGlobalLivePreviews();
+    },
+  });
+  useEffect(() => {
+    if (!enabled || !client || !connected) return;
+    return client.on("previews.changed", ({ payload }) => {
+      const key = globalLivePreviewsQueryKey(serverId);
+      const current = queryClient.getQueryData<GlobalLivePreviewsResult>(key);
+      if (current && current.revision >= payload.revision) return;
+      void queryClient.invalidateQueries({ queryKey: key });
+    });
+  }, [client, connected, enabled, queryClient, serverId]);
   return query;
 }
 

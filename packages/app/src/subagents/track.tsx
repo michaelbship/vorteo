@@ -21,7 +21,7 @@ import { Pressable, Text, View } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 
 import { useTranslation } from "react-i18next";
-import { BrushCleaning, Archive, Unlink, X } from "lucide-react-native";
+import { BrushCleaning, Archive, ChevronDown, ChevronRight, Unlink, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useHosts } from "@/runtime/host-runtime";
@@ -38,6 +38,7 @@ import {
   useTooltipTouchInteraction,
 } from "@/components/ui/tooltip";
 import { mutedIconColorMapping } from "@/components/ui/icon-button-chrome";
+import { SubagentRowStatusKey } from "./row-status-key";
 import { paneContentToolbarIconSize } from "@/components/ui/pane-content-toolbar";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -52,20 +53,28 @@ import { getPanelManifest } from "@/panels/panel-manifest";
 import { useSheetPanePage } from "@/screens/workspace/sheet-pane";
 import type { SheetTab } from "@/stores/workspace-layout-store";
 import { isActiveSubagent, type SubagentRow } from "./select";
-import { isFinishedSubagent } from "./archive-finished";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { useProviderSubagentStore } from "./provider-store";
-import type { ArchiveFinishedStatus } from "./use-archive-finished";
+import { isClearableSubagent } from "./row-group";
+import { describeArchiveFinishedResult } from "./archive-finished";
+import type { ArchiveFinishedResult, ArchiveFinishedStatus } from "./use-archive-finished";
 import {
   buildSubagentPillPresentation,
   buildSubagentRowDetails,
   buildSubagentRowPresentationData,
-  countFinishedSubagents,
+  pageSubagentRows,
+  showsSubagentsGroup,
+  groupSubagentRows,
+  subagentRowGroup,
+  type SubagentRowGroup,
 } from "./track-presentation";
 
 const ThemedX = withUnistyles(X);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedUnlink = withUnistyles(Unlink);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const foregroundMutedColorMapping = (theme: Theme) => ({
@@ -75,6 +84,10 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 const inheritedIconColorMapping = isWeb
   ? () => ({ color: "currentColor" })
   : foregroundMutedColorMapping;
+// Finished rows sit one step quieter than working ones, and so do their marks and actions.
+const quietIconColorMapping = isWeb
+  ? () => ({ color: "currentColor" })
+  : (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
 
 export interface SubagentsTrackProps {
   inline?: boolean;
@@ -88,8 +101,16 @@ export interface SubagentsTrackProps {
    */
   sheetTabFor?: (row: SubagentRow) => SheetTab | null;
   onArchiveSubagent: (address: AgentAddress) => void;
-  onArchiveFinished?: () => void;
+  onArchiveFinished?: (addresses: readonly AgentAddress[]) => void;
   archiveFinishedStatus?: ArchiveFinishedStatus;
+  /**
+   * False while the host's handshake is missing (connecting or reconnecting): which archive Clear
+   * may use is unknown, so it waits.
+   */
+  archiveFinishedReady?: boolean;
+  /** What the last Clear kept or could not archive, until it is dismissed. */
+  archiveFinishedResult?: ArchiveFinishedResult | null;
+  onDismissArchiveFinishedResult?: () => void;
   onDetachSubagent?: (address: AgentAddress) => void;
 }
 
@@ -120,14 +141,20 @@ export function SubagentsTrack({
   onArchiveSubagent,
   onArchiveFinished,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
+  archiveFinishedReady = true,
+  archiveFinishedResult = null,
+  onDismissArchiveFinishedResult,
   onDetachSubagent,
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
   const sheetPanePage = useSheetPanePage();
-  const sheets = rows.map(sheetTabFor);
-  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
-  const pill = buildSubagentPillPresentation(t, rows);
-  if (rows.length === 0 && archiveFinishedStatus.kind === "idle") return null;
+  const shows = showsSubagentsGroup({
+    kind: "paseo",
+    rowCount: rows.length,
+    clearing: archiveFinishedStatus.kind !== "idle",
+    hasResult: archiveFinishedResult !== null,
+  });
+  if (!shows) return null;
 
   const groups = (["paseo", "provider"] as const).map((kind) => (
     <SubagentsGroup
@@ -148,11 +175,17 @@ export function SubagentsTrack({
       onDetachSubagent={onDetachSubagent}
       onArchiveFinished={onArchiveFinished}
       archiveFinishedStatus={archiveFinishedStatus}
+      archiveFinishedReady={archiveFinishedReady}
+      archiveFinishedResult={archiveFinishedResult}
+      onDismissArchiveFinishedResult={onDismissArchiveFinishedResult}
     />
   ));
   if (inline) {
     return <View style={cardGridGroupStyle}>{groups}</View>;
   }
+  const sheets = rows.map(sheetTabFor);
+  const pages = sheets.flatMap((sheet) => (sheet ? [sheetPanePage(sheet)] : []));
+  const pill = buildSubagentPillPresentation(t, rows);
   return (
     <ComposerTrackPill
       pages={pages}
@@ -171,6 +204,11 @@ interface SubagentsGroupProps extends SubagentsTrackProps {
   cardTestID: string;
 }
 
+/** Clear waits for the host's handshake, for a Clear in progress, and for something to clear. */
+function canPressClear(ready: boolean, status: ArchiveFinishedStatus, count: number): boolean {
+  return ready && status.kind !== "archiving" && count > 0;
+}
+
 function SubagentsGroup({
   kind,
   cardTestID,
@@ -179,6 +217,9 @@ function SubagentsGroup({
   rows,
   onArchiveFinished,
   archiveFinishedStatus = IDLE_ARCHIVE_FINISHED_STATUS,
+  archiveFinishedReady = true,
+  archiveFinishedResult = null,
+  onDismissArchiveFinishedResult,
   ...rowActions
 }: SubagentsGroupProps): ReactElement | null {
   const { t } = useTranslation();
@@ -186,31 +227,77 @@ function SubagentsGroup({
     kind === "paseo" ? "subagents" : "providerSubagents",
   );
   const toggleExpanded = useCallback(() => setExpanded((value) => !value), [setExpanded]);
+  const [visibleCount, setVisibleCount] = useState(24);
+  const showMore = useCallback(() => setVisibleCount((count) => count + 24), []);
   const status = kind === "paseo" ? archiveFinishedStatus : IDLE_ARCHIVE_FINISHED_STATUS;
-  const clearFinished = useCallback(() => {
+  const groups = useMemo(() => groupSubagentRows(rows), [rows]);
+  // On a host with the shared rule the button and the confirmation count the finished group, as
+  // the heading and the fold do; on an older host they count main's rule, as main does.
+  const clearable = useMemo(() => rows.filter(isClearableSubagent), [rows]);
+  const archiveCount = clearable.length;
+  const clearFinished = useCallback(async () => {
     if (kind === "paseo") {
-      onArchiveFinished?.();
+      const addresses = clearable.flatMap((row) =>
+        row.kind === "paseo" ? [{ ...row.address }] : [],
+      );
+      if (
+        addresses.length > 1 &&
+        !(await confirmDialog({
+          title: `Archive ${addresses.length} finished subagents?`,
+          message: "This archives the finished threads belonging to this parent.",
+          confirmLabel: "Archive finished",
+          cancelLabel: t("common.actions.cancel"),
+        }))
+      )
+        return;
+      onArchiveFinished?.(addresses);
       return;
     }
-    for (const row of rows) {
-      if (row.kind === "provider" && isFinishedSubagent(row)) {
-        useProviderSubagentStore.getState().hideFromTrack(serverId, row.parentAgentId, [row.id]);
+    const idsByParent = new Map<string, string[]>();
+    for (const row of clearable) {
+      if (row.kind === "provider") {
+        const ids = idsByParent.get(row.parentAgentId) ?? [];
+        ids.push(row.id);
+        idsByParent.set(row.parentAgentId, ids);
       }
     }
-  }, [kind, onArchiveFinished, rows, serverId]);
+    for (const [parentId, ids] of idsByParent) {
+      useProviderSubagentStore.getState().hideFromTrack(serverId, parentId, ids);
+    }
+  }, [clearable, kind, onArchiveFinished, serverId, t]);
   const title = kind === "paseo" ? t("subagents.workersTitle") : t("subagents.providerTitle");
-  const countBadge = useMemo(
-    () => <CountBadge label={String(rows.length)} accessibilityLabel={title} />,
-    [rows.length, title],
-  );
-  const working = rows.some(isActiveSubagent);
+  const [finishedOpen, setFinishedOpen] = useState(false);
+  const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
+  // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
+  // The same rows the fold names, so a failed worker is never counted as finished.
+  const finishedCount = groups.finished.length;
+  const countBadge = useMemo(() => {
+    const total =
+      rows.length === 1
+        ? t("subagents.pillLabelOne")
+        : t("subagents.pillLabelMany", { count: rows.length });
+    return (
+      <CountBadge
+        count={rows.length}
+        label={`${finishedCount} / ${rows.length}`}
+        accessibilityLabel={`${t("subagents.finishedCount", { count: finishedCount })}, ${total}`}
+        testID={`subagents-group-${kind}-count`}
+      />
+    );
+  }, [finishedCount, kind, rows.length, t]);
+  const activeCount = groups.working.filter(isActiveSubagent).length;
   const activityIndicator = useMemo(
-    () => (working ? <SubagentActivityRing count={rows.length} label={title} /> : null),
-    [working, rows.length, title],
+    () => (activeCount > 0 ? <SubagentActivityRing count={activeCount} label={title} /> : null),
+    [activeCount, title],
   );
-  if (rows.length === 0 && status.kind === "idle") return null;
+  const shows = showsSubagentsGroup({
+    kind,
+    rowCount: rows.length,
+    clearing: status.kind !== "idle",
+    hasResult: archiveFinishedResult !== null,
+  });
+  if (!shows) return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
-  const showClear = canClear && (countFinishedSubagents(rows) > 0 || status.kind !== "idle");
   const header = (
     <>
       <CardDisclosure
@@ -229,45 +316,159 @@ function SubagentsGroup({
         >
           {kind === "paseo" ? t("subagents.workersInfo") : t("subagents.providerInfo")}
         </TaskCardInfo>
-        {showClear ? (
+        {canClear ? (
           <ArchiveFinishedRow
             inline
+            eligibleCount={archiveCount}
             status={status}
-            disabled={status.kind === "archiving"}
+            disabled={!canPressClear(archiveFinishedReady, status, archiveCount)}
             onPress={clearFinished}
           />
         ) : null}
       </TaskCardActions>
     </>
   );
+  const renderRow = (row: SubagentRow) => (
+    <SubagentsTrackRow
+      key={row.kind === "paseo" ? `row:${row.address.serverId}:${row.id}` : `row:${row.id}`}
+      inline={inline}
+      row={row}
+      serverId={serverId}
+      sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
+      {...rowActions}
+    />
+  );
+  // Ordered by what the reader would do about a row: act on it, watch it, or ignore it.
+  const page = pageSubagentRows(groups, visibleCount, finishedOpen);
+  const resultLine = resultLineFor(kind, archiveFinishedResult, onDismissArchiveFinishedResult);
+  // Keep all visible worker rows in one keyed list as they move between groups.
   const body = expanded ? (
     <View>
-      {rows.map((row) => (
-        <SubagentsTrackRow
-          key={row.kind === "paseo" ? `${row.address.serverId}:${row.id}` : row.id}
+      {resultLine}
+      {[
+        ...page.live.map(renderRow),
+        page.showFold && (
+          <FinishedFoldRow
+            key="finished-fold"
+            inline={inline}
+            count={groups.finished.length}
+            expanded={finishedOpen}
+            onPress={toggleFinished}
+          />
+        ),
+        ...page.finished.map(renderRow),
+      ]}
+      {page.remaining > 0 && (
+        <ComposerTrackRow
+          accessibilityLabel="Show more subagents"
+          onPress={showMore}
+          closeOnSelect={false}
           inline={inline}
-          row={row}
-          serverId={serverId}
-          sheetTabId={inline ? null : (rowActions.sheetTabFor?.(row)?.tab.tabId ?? null)}
-          {...rowActions}
-        />
-      ))}
+        >
+          <Text style={styles.rowLabel}>Show more ({page.remaining})</Text>
+        </ComposerTrackRow>
+      )}
     </View>
   ) : null;
   return (
     <View testID={`subagents-group-${kind}`} style={inline && cardGridGroupStyle}>
       {inline ? (
-        <TaskCard flushBody bodyVisible={expanded} testID={cardTestID}>
+        <TaskCard flushBody bodyVisible={expanded || Boolean(resultLine)} testID={cardTestID}>
           <TaskCardHeader>{header}</TaskCardHeader>
 
-          {body}
+          {body ?? resultLine}
         </TaskCard>
       ) : (
         <>
           <TaskCardHeader>{header}</TaskCardHeader>
-          {body}
+          {body ?? resultLine}
         </>
       )}
+    </View>
+  );
+}
+
+/**
+ * The line finished rows fold behind while something is still live. It is a row, not a divider:
+ * it sits on the same rail and opens the rows in place.
+ */
+function FinishedFoldRow({
+  inline,
+  count,
+  expanded,
+  onPress,
+}: {
+  inline?: boolean;
+  count: number;
+  expanded: boolean;
+  onPress: () => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  const label = t("subagents.finishedCount", { count });
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  const chevron = <Chevron size={ROW_ICON_SIZE} uniProps={quietIconColorMapping} />;
+  return (
+    <ComposerTrackRow
+      accessibilityLabel={label}
+      expanded={expanded}
+      inline={inline}
+      // The rows it reveals land inside the panel, so choosing it keeps the panel open.
+      closeOnSelect={false}
+      testID="subagents-track-finished-fold"
+      onPress={onPress}
+    >
+      {inline ? (
+        <TaskCardRowIcon style={styles.quietIconColor}>{chevron}</TaskCardRowIcon>
+      ) : (
+        <View style={styles.quietIconColor}>{chevron}</View>
+      )}
+      <Text
+        style={[styles.rowLabel, inline && taskCardStyles.rowText, styles.labelFinished]}
+        numberOfLines={1}
+      >
+        {label}
+      </Text>
+    </ComposerTrackRow>
+  );
+}
+
+/** The result line belongs to the managed card; provider rows are only hidden, never kept. */
+function resultLineFor(
+  kind: SubagentRow["kind"],
+  result: ArchiveFinishedResult | null,
+  onDismiss: (() => void) | undefined,
+): ReactElement | null {
+  if (kind !== "paseo" || !result) return null;
+  return <ArchiveFinishedResultLine result={result} onDismiss={onDismiss} />;
+}
+
+/**
+ * What the last Clear kept or could not archive, and why. It stays when other rows change and
+ * goes on dismiss, on the next Clear, or when the thread is left.
+ */
+function ArchiveFinishedResultLine({
+  result,
+  onDismiss,
+}: {
+  result: ArchiveFinishedResult;
+  onDismiss?: () => void;
+}): ReactElement {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.resultLine} testID="subagents-track-archive-result">
+      <Text style={styles.resultText}>{describeArchiveFinishedResult(result)}</Text>
+      {onDismiss ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("common.actions.dismiss")}
+          onPress={onDismiss}
+          hitSlop={8}
+          style={styles.resultDismiss}
+          testID="subagents-track-archive-result-dismiss"
+        >
+          <ThemedX size={ROW_ICON_SIZE} uniProps={foregroundMutedColorMapping} />
+        </Pressable>
+      ) : null}
     </View>
   );
 }
@@ -296,11 +497,13 @@ function SubagentActivityRing({ count, label }: { count: number; label: string }
  */
 export function ArchiveFinishedRow({
   inline,
+  eligibleCount,
   status,
   disabled,
   onPress,
 }: {
   inline?: boolean;
+  eligibleCount: number;
   status: ArchiveFinishedStatus;
   disabled: boolean;
   onPress: () => void;
@@ -330,23 +533,14 @@ export function ArchiveFinishedRow({
             {status.completedCount}/{status.totalCount}
           </Text>
         ) : null}
-        {status.kind === "failed" ? (
-          <Text style={styles.rowTrailing} testID="subagents-track-archive-failed">
-            {t("subagents.archiveFinishedRetry", {
-              failed: status.failedCount,
-              total: status.totalCount,
-            })}
-          </Text>
-        ) : null}
       </>
     ),
     [inline, status, t],
   );
 
-  let actionLabel = t("subagents.archiveFinishedAction");
+  let actionLabel = `${t("subagents.archiveFinishedAction")} (${eligibleCount})`;
   if (status.kind === "archiving")
     actionLabel = `Clearing ${status.completedCount}/${status.totalCount}`;
-  if (status.kind === "failed") actionLabel = "Retry cleanup";
   if (inline) {
     return (
       <TaskCardAction
@@ -354,15 +548,12 @@ export function ArchiveFinishedRow({
         disabled={disabled}
         loading={status.kind === "archiving"}
         testID="subagents-track-archive-finished"
-        iconOnly
         leftIcon={BrushCleaning}
         tooltipDescription={`${actionLabel}. Clears finished sub-agents from this track. Running sub-agents remain.`}
-        accessibilityLabel={
-          status.kind === "failed"
-            ? "Retry clearing finished"
-            : t("subagents.archiveFinishedAction")
-        }
-      />
+        accessibilityLabel={t("subagents.archiveFinishedAction")}
+      >
+        {actionLabel}
+      </TaskCardAction>
     );
   }
 
@@ -372,8 +563,8 @@ export function ArchiveFinishedRow({
       inline={inline}
       testID="subagents-track-archive-finished"
       disabled={disabled}
-      // Progress and the retry count land on this row, so the panel is where the result of
-      // pressing it shows up. Dismissing would hide the thing the press produces.
+      // Progress lands on this row and the result line under it, so the panel is where the result
+      // of pressing it shows up. Dismissing would hide the thing the press produces.
       closeOnSelect={false}
       onPress={onPress}
     >
@@ -418,6 +609,7 @@ export function SubagentsTrackRow({
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
   const details = buildSubagentRowDetails(t, row);
+  const group = subagentRowGroup(row);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On touch, the first tap on a row shows its details and the next tap opens it. Native
   // tooltips dismiss through a modal that swallows that next tap, so the reveal outlives it.
@@ -461,9 +653,15 @@ export function SubagentsTrackRow({
     if (row.kind === "paseo") onDetachSubagent?.(row.address);
   }, [onDetachSubagent, row]);
   const actionsAlwaysVisible = inline || isNative || isCompact;
-  const canArchive = row.kind === "paseo" || isFinishedSubagent(row);
+  // A provider row can be dismissed from its own row once it has stopped, failed included.
+  const canArchive =
+    row.kind === "paseo" ||
+    row.status === "completed" ||
+    row.status === "failed" ||
+    row.status === "canceled";
   const canDetach = row.kind === "paseo" && Boolean(onDetachSubagent);
   const detailsText = details.join("\n");
+  const statusKey = useMemo(() => <SubagentRowStatusKey row={row} />, [row]);
 
   const renderRow = useCallback(
     // On web the status knockout follows the row's CSS hover fill through ROW_SURFACE_VAR, so
@@ -473,84 +671,96 @@ export function SubagentsTrackRow({
       const icon = (
         <WorkspaceTabIcon
           presentation={presentation}
+          active={group === "needsYou"}
+          iconColor={group === "finished" ? styles.finishedTone.color : undefined}
           backdrop={pressed && !inline ? "surface2" : "surface1"}
         />
       );
       return (
-        <>
+        <Tooltip
+          open={detailsOpen}
+          onOpenChange={changeDetailsOpen}
+          delayDuration={250}
+          enabledOnDesktop
+          enabledOnMobile
+        >
           {/* The status icon and title reveal everything the row no longer prints. */}
-          <Tooltip
-            open={detailsOpen}
-            onOpenChange={changeDetailsOpen}
-            delayDuration={250}
-            enabledOnDesktop
-            enabledOnMobile
-          >
-            <TooltipTrigger asChild>
-              <View
-                style={[styles.rowMain, inline && styles.rowMainInline]}
-                testID={`subagents-track-details-${row.id}`}
+          <TooltipTrigger asChild>
+            <View
+              style={[styles.rowMain, inline && styles.rowMainInline]}
+              testID={`subagents-track-details-${row.id}`}
+            >
+              {inline ? (
+                <TaskCardRowIcon testID={`subagents-track-icon-${row.id}`}>{icon}</TaskCardRowIcon>
+              ) : (
+                icon
+              )}
+              <Text
+                style={[styles.rowLabel, inline && taskCardStyles.rowText, labelStyleFor(group)]}
+                numberOfLines={1}
+                testID={`subagents-track-label-${row.id}`}
               >
-                {inline ? (
-                  <TaskCardRowIcon testID={`subagents-track-icon-${row.id}`}>
-                    {icon}
-                  </TaskCardRowIcon>
-                ) : (
-                  icon
-                )}
+                {displayLabel}
+              </Text>
+              {remoteHostLabel ? (
                 <Text
-                  style={[styles.rowLabel, inline && taskCardStyles.rowText]}
+                  style={styles.rowTrailing}
                   numberOfLines={1}
-                  testID={`subagents-track-label-${row.id}`}
+                  testID={`subagents-track-host-${row.id}`}
                 >
-                  {displayLabel}
+                  {remoteHostLabel}
                 </Text>
-                {remoteHostLabel ? (
-                  <Text
-                    style={styles.rowTrailing}
-                    numberOfLines={1}
-                    testID={`subagents-track-host-${row.id}`}
-                  >
-                    {remoteHostLabel}
-                  </Text>
-                ) : null}
-              </View>
-            </TooltipTrigger>
-            <TooltipContent maxWidth={440} testID={`subagents-track-tooltip-${row.id}`}>
-              <TooltipText label={displayLabel} description={detailsText || undefined} />
-            </TooltipContent>
-          </Tooltip>
-          {canArchive ? (
-            <SubagentRowActions
-              compact={isCompact}
-              inline={inline}
-              rowId={row.id}
-              displayLabel={displayLabel}
-              revealOnHover={!actionsAlwaysVisible}
-              onDetachPress={canDetach ? handleDetachPress : undefined}
-              onArchivePress={handleArchivePress}
-              providerNative={row.kind === "provider"}
-            />
-          ) : null}
-        </>
+              ) : null}
+            </View>
+          </TooltipTrigger>
+          <TooltipContent maxWidth={440} testID={`subagents-track-tooltip-${row.id}`}>
+            <TooltipText label={displayLabel} description={detailsText || undefined} />
+            {statusKey}
+          </TooltipContent>
+        </Tooltip>
       );
     },
     [
       inline,
-      actionsAlwaysVisible,
       changeDetailsOpen,
       detailsOpen,
       detailsText,
       displayLabel,
-      handleArchivePress,
-      handleDetachPress,
-      canArchive,
-      canDetach,
+      group,
       presentation,
       remoteHostLabel,
       row.id,
-      row.kind,
+      statusKey,
+    ],
+  );
+
+  const trailingActions = useMemo(
+    () =>
+      canArchive ? (
+        <SubagentRowActions
+          compact={isCompact}
+          inline={inline}
+          rowId={row.id}
+          displayLabel={displayLabel}
+          revealOnHover={!actionsAlwaysVisible}
+          quiet={group === "finished"}
+          onDetachPress={canDetach ? handleDetachPress : undefined}
+          onArchivePress={handleArchivePress}
+          providerNative={row.kind === "provider"}
+        />
+      ) : undefined,
+    [
+      actionsAlwaysVisible,
+      canArchive,
+      canDetach,
+      displayLabel,
+      group,
+      handleArchivePress,
+      handleDetachPress,
+      inline,
       isCompact,
+      row.id,
+      row.kind,
     ],
   );
 
@@ -564,6 +774,7 @@ export function SubagentsTrackRow({
       testID={`subagents-track-row-${row.id}`}
       opensPage={sheetTabId ?? undefined}
       onPress={handlePress}
+      trailing={trailingActions}
     >
       {renderRow}
     </ComposerTrackRow>
@@ -578,6 +789,7 @@ function SubagentRowActions({
   displayLabel,
   compact,
   revealOnHover,
+  quiet,
   onDetachPress,
   onArchivePress,
   providerNative,
@@ -588,6 +800,8 @@ function SubagentRowActions({
   compact: boolean;
   /** Keep the actions invisible until the row is hovered or focused. */
   revealOnHover: boolean;
+  /** Rest one step dimmer, for a finished row. */
+  quiet: boolean;
   onDetachPress?: () => void;
   onArchivePress: () => void;
   providerNative: boolean;
@@ -605,6 +819,7 @@ function SubagentRowActions({
           accessibilityLabel={t("subagents.detachAction", { label: displayLabel })}
           tooltipLabel={t("subagents.detachTooltip")}
           inline={inline}
+          quiet={quiet}
           icon="detach"
           onPress={onDetachPress}
           testID={`subagents-track-detach-${rowId}`}
@@ -622,6 +837,7 @@ function SubagentRowActions({
           providerNative ? t("subagents.dismissTooltip") : t("subagents.archiveTooltip")
         }
         inline={inline}
+        quiet={quiet}
         icon={providerNative ? "dismiss" : "archive"}
         onPress={onArchivePress}
         testID={`subagents-track-archive-${rowId}`}
@@ -638,9 +854,11 @@ function renderSubagentActionIcon(
   icon: SubagentActionIcon,
   pressed: boolean,
   size: number,
+  quiet: boolean,
 ): ReactElement {
   // Hover brightens through the button's CSS color (`actionButton`); press stays in JS.
-  const uniProps = pressed ? foregroundColorMapping : inheritedIconColorMapping;
+  const restMapping = quiet ? quietIconColorMapping : inheritedIconColorMapping;
+  const uniProps = pressed ? foregroundColorMapping : restMapping;
   if (icon === "dismiss") return <ThemedX size={size} uniProps={uniProps} />;
   if (icon === "detach") {
     return <ThemedUnlink size={size} uniProps={uniProps} />;
@@ -654,11 +872,13 @@ function SubagentActionButton({
   testID,
   tooltipLabel,
   icon,
+  quiet,
   onPress,
 }: {
   accessibilityLabel: string;
   tooltipLabel: string;
   inline?: boolean;
+  quiet: boolean;
   icon: SubagentActionIcon;
   onPress: () => void;
   testID: string;
@@ -674,10 +894,13 @@ function SubagentActionButton({
           accessibilityLabel={accessibilityLabel}
           testID={testID}
           onPress={onPress}
-          style={[styles.actionButton, inline ? rowActionStyle : touch && styles.touchAction]}
+          style={[
+            quiet ? styles.actionButtonQuiet : styles.actionButton,
+            inline ? rowActionStyle : touch && styles.touchAction,
+          ]}
           hitSlop={inline ? undefined : 8}
         >
-          {({ pressed }) => renderSubagentActionIcon(icon, pressed, ROW_ICON_SIZE)}
+          {({ pressed }) => renderSubagentActionIcon(icon, pressed, ROW_ICON_SIZE, quiet)}
         </Pressable>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
@@ -711,6 +934,20 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     color: theme.colors.foreground,
   },
+  // Three levels, one per group: bright asks for you, normal is working, quiet is finished. A
+  // finished row lifts back to normal under the pointer, because it is still a link.
+  labelNeedsYou: { color: theme.colors.foreground },
+  labelWorking: { color: theme.colors.foregroundMuted },
+  labelFinished: {
+    color: theme.colors.foregroundExtraMuted,
+    ...groupHoverStyle(COMPOSER_TRACK_ROW_HOVER_GROUP, { color: theme.colors.foregroundMuted }),
+  },
+  finishedTone: { color: theme.colors.foregroundExtraMuted },
+  quietIconColor: groupHoverStyle(
+    COMPOSER_TRACK_ROW_HOVER_GROUP,
+    { color: theme.colors.foregroundMuted },
+    { color: theme.colors.foregroundExtraMuted },
+  ),
   // Title over facts. The facts sit under the title rather than beside it, so a long task name
   // keeps the row's full width and neither line truncates the other.
   rowText: {
@@ -735,6 +972,21 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
+  resultLine: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1],
+  },
+  resultText: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  resultDismiss: { flexShrink: 0, paddingTop: 2 },
   actionCluster: {
     flexShrink: 0,
     flexDirection: "row",
@@ -754,6 +1006,12 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
   },
+  actionButtonQuiet: {
+    padding: theme.spacing[1],
+    alignItems: "center",
+    justifyContent: "center",
+    ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundExtraMuted }),
+  },
   tooltipText: {
     fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
@@ -770,3 +1028,9 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const HEADING_ICON = <TaskCardIcon kind="subagents" />;
+
+/** Read during render, so the colour follows the active theme. */
+function labelStyleFor(group: SubagentRowGroup) {
+  if (group === "needsYou") return styles.labelNeedsYou;
+  return group === "working" ? styles.labelWorking : styles.labelFinished;
+}

@@ -1,3 +1,7 @@
+import {
+  clearAttachedNodes,
+  getAttachedNodesSelection,
+} from "@/task-environments/attached-nodes-store";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useTaskEnvironment } from "@/task-environments/use-task-environment";
@@ -137,9 +141,18 @@ function resolveLaunchProfile(
   return autoSubmitConfig ? autoSubmitConfig.profileId : selectedProfileId;
 }
 
+function buildAttachedNodeOptions(serverId: string) {
+  const attached = getAttachedNodesSelection(serverId);
+  return {
+    ...(attached.attachedNodeIds.length > 0 ? { attachedNodeIds: attached.attachedNodeIds } : {}),
+    ...(attached.primaryNodeId ? { primaryNodeId: attached.primaryNodeId } : {}),
+  };
+}
+
 async function submitDraftCreateRequest(input: {
   attempt: Pick<DraftCreateAttempt, "clientMessageId" | "goal">;
   draftId: string;
+  serverId: string;
   text: string;
   images?: UserMessageImageAttachment[];
   attachments?: unknown;
@@ -210,9 +223,11 @@ async function submitDraftCreateRequest(input: {
     ...(attempt.goal ? { initialGoal: attempt.goal } : {}),
     ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
     ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
+    ...buildAttachedNodeOptions(input.serverId),
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);
+  clearAttachedNodes(input.serverId);
 
   return {
     agentId: result.id,
@@ -529,6 +544,7 @@ export function WorkspaceDraftAgentTab({
       }
       return submitDraftCreateRequest({
         draftId,
+        serverId: executionServerId,
         attempt,
         text,
         images,
@@ -748,7 +764,7 @@ export function WorkspaceDraftAgentTab({
     </InputArea>
   );
   return (
-    <WorkspaceDraftLayout fullscreen={isComposerFullscreen}>
+    <WorkspaceDraftLayout fullscreen={isComposerFullscreen} isSubmitting={isSubmitting}>
       {dockContent}
       {composer}
     </WorkspaceDraftLayout>
@@ -758,14 +774,18 @@ export function WorkspaceDraftAgentTab({
 function WorkspaceDraftLayout({
   children: [content, composer],
   fullscreen,
+  isSubmitting,
 }: {
   children: [ReactNode, ReactNode];
   fullscreen: boolean;
+  isSubmitting: boolean;
 }) {
   return (
     <FileDropZone style={styles.container}>
       {
-        <ComposerDock fullscreen={fullscreen}>
+        // Before the first message submits, there is no conversation stream above the draft
+        // setup, so let the inline profile picker and composer use the full viewport height.
+        <ComposerDock fullscreen={fullscreen} reserveConversationSpace={isSubmitting}>
           {content}
           {composer}
         </ComposerDock>
@@ -778,6 +798,7 @@ const animatedStaticStyles = RNStyleSheet.create({
   inputAreaWrapper: {
     width: "100%",
     flexShrink: 1,
+    minHeight: 0,
     // Content-sized inline; fills the dock's fullscreen slot.
     flexGrow: 1,
   },

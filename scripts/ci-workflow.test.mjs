@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { relative as relativePath } from "node:path";
 import test from "node:test";
 import { isVersionOnlyChange } from "./ci-neutralize-version-bumps.mjs";
+import { installerJob } from "./installer/ci-job-changed.mjs";
+import { AUDIT_COMMAND, auditInFreshCache, runAuditWithRetry } from "./npm-audit-signatures.mjs";
 import { runInNewContext } from "node:vm";
 
 const repoRoot = new URL("../", import.meta.url);
@@ -232,6 +242,75 @@ test("PR routing ignores manifests whose only change is the Vorteo version", () 
   assert.equal(isVersionOnlyChange(base, base, "1.0.0-vorteo.1", "1.0.0-vorteo.1"), false);
 });
 
+const contextFor = (event_name, ref = "refs/heads/main") => ({
+  github: { event_name, ref },
+  contains: (list, item) => list.includes(item),
+  fromJSON: JSON.parse,
+  startsWith: (text, prefix) => text.startsWith(prefix),
+});
+
+test("installer detection errors select the installer suite without failing changes", () => {
+  const changes = jobBlocks(readFileSync(ciWorkflowPath, "utf8")).get("changes").join("\n");
+  assert.match(changes, /uses: actions\/checkout@[^\n]+\n        with:\n          fetch-depth: 0/);
+  const step = changes
+    .split("      - name: Detect installer job edits\n")[1]
+    .split("\n      - ")[0];
+  assert.match(step, /continue-on-error: true/);
+  assert.match(step, /BASE_SHA: \$\{\{ github.event.pull_request.base.sha \}\}/);
+  const command = /^        run: (.+)$/m.exec(step)[1];
+
+  for (const base of ["", "HEAD", "0".repeat(40)]) {
+    const detection = spawnSync(process.execPath, ["scripts/installer/ci-job-changed.mjs", base], {
+      cwd: repoRoot,
+      encoding: "utf8",
+    });
+    assert.equal(detection.status, 0);
+    assert.equal(detection.stdout.trim(), "changed=true", JSON.stringify(base));
+  }
+
+  // A missing detector exercises the workflow fallback even if Node cannot start the script.
+  const dir = mkdtempSync(join(tmpdir(), "installer-routing-"));
+  try {
+    const output = join(dir, "output");
+    const result = spawnSync("bash", ["-e", "-c", command], {
+      cwd: dir,
+      env: { ...process.env, BASE_SHA: "HEAD", GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status, 0);
+    assert.equal(readFileSync(output, "utf8"), "changed=true\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  const outputs = changes.split("    outputs:\n")[1].split("    steps:\n")[0];
+  const entries = [...outputs.matchAll(/^      (\w+): \$\{\{ (.*) \}\}$/gm)];
+  function readOutputs(outcome, changed) {
+    const steps = {
+      filter: { outputs: { installer: "false" } },
+      installer_job: { outcome, outputs: changed === undefined ? {} : { changed } },
+    };
+    const context = { ...contextFor("pull_request"), steps };
+    return Object.fromEntries(
+      entries.map(([, name, expr]) => [name, runInNewContext(expr, context)]),
+    );
+  }
+  const before = readOutputs("skipped");
+  assert.equal(before.installer, false);
+  for (const [outcome, changed, installer] of [
+    ["success", "false", false],
+    ["success", "true", true],
+    ["failure", undefined, true],
+    ["success", "invalid", true],
+    ["success", "", true],
+  ]) {
+    assert.deepEqual(
+      readOutputs(outcome, changed),
+      { ...before, installer },
+      `${outcome}: ${changed}`,
+    );
+  }
+});
+
 test("ordinary CI keeps app tests without prebuilding Android modules", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const app = jobBlocks(source).get("app-tests").join("\n");
@@ -249,6 +328,11 @@ test("server builds exclude test utilities at every domain depth", () => {
 test("PR routing declares stable behavior ownership", () => {
   const filters = loadFilters(filtersPath);
   assert.deepEqual(filters, {
+    installer: [
+      "scripts/installer/**",
+      "scripts/install-execution-host*.mjs",
+      "scripts/installation-agent.mjs",
+    ],
     routing: [".github/ci-paths.yml"],
     workspace: [
       ".mise.toml",
@@ -400,7 +484,7 @@ test("browser and desktop tests have exclusive, directory-owned suites", () => {
 });
 
 /** Desktop and Windows server suites run only on manual runs; see the heavy-suites test. */
-function assertManualOnlyRouting(jobs, contextFor, selected, all) {
+function assertManualOnlyRouting(jobs, selected, all) {
   // Desktop suites (PWA is the only release channel) and Windows server suites (no Windows
   // Host yet) run only on manual runs.
   const manualOnly = [
@@ -455,12 +539,6 @@ test("heavy suites run only on merge groups, manual and nightly runs and release
 
   const jobs = jobBlocks(source);
   const heavy = /^      heavy: \$\{\{ (.+) \}\}$/m.exec(jobs.get("changes").join("\n"))[1];
-  const contextFor = (event_name, ref = "refs/heads/main") => ({
-    github: { event_name, ref },
-    contains: (list, item) => list.includes(item),
-    fromJSON: JSON.parse,
-    startsWith: (text, prefix) => text.startsWith(prefix),
-  });
   for (const [event, ref, expected] of [
     ["pull_request", "refs/pull/1/merge", false],
     ["push", "refs/heads/main", false],
@@ -480,6 +558,18 @@ test("heavy suites run only on merge groups, manual and nightly runs and release
       cancelled: () => false,
     });
   const all = { full: "true" };
+  const installer = jobs.get("installer-tests").join("\n");
+  const workflow = readFileSync(ciWorkflowPath, "utf8");
+  assert.ok(installerJob(workflow)?.includes("scripts/install-execution-host.test.mjs"));
+  assert.notEqual(
+    installerJob(workflow),
+    installerJob(workflow.replace("name: Installer engine", "name: Installer cases")),
+  );
+  assert.equal(
+    installerJob(workflow),
+    installerJob(workflow.replace("name: changes", "name: Other routing")),
+  );
+  assert.equal(selected(installer, { heavy: "false", installer: "true" }, "pull_request"), true);
   for (const [jobId, lines] of jobs) {
     if (jobId === "changes") continue;
     const job = lines.join("\n");
@@ -649,7 +739,7 @@ test("heavy suites run only on merge groups, manual and nightly runs and release
       );
     }
   }
-  assertManualOnlyRouting(jobs, contextFor, selected, all);
+  assertManualOnlyRouting(jobs, selected, all);
   // Cheap runs replace the Ubuntu integration chain with server unit tests.
   const server = jobs.get("server-tests-ubuntu").join("\n");
   assert.match(
@@ -872,7 +962,7 @@ test("quality preserves commands and routes each domain independently after fail
   const lint = jobs.get("lint").join("\n");
   for (const command of [
     "npx --yes lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
-    "npx --yes npm@11.19.1 audit signatures",
+    "node scripts/npm-audit-signatures.mjs",
     "npm run lint",
   ]) {
     assert.ok(
@@ -1202,4 +1292,87 @@ test("Nix desktop packaging resolves the workspace-local builder", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+// Captured from the lint job of run 45544279102 (#646): npm's attestations endpoint answered "OK".
+const AUDIT_FETCH_FAULT = `npm error code FETCH_ERROR
+npm error errno FETCH_ERROR
+npm error invalid json response body at https://registry.npmjs.org/-/npm/v1/attestations/electron-publish@26.18.0 reason: Unexpected token 'O', "OK
+npm error " is not valid JSON
+npm error A complete log of this run can be found in: /home/runner/.npm/_logs/2026-11-25T04_07_24_721Z-debug-0.log
+`;
+// npm 11's verification report for a tampered package, as lib/utils/verify-signatures.js prints it.
+const AUDIT_MISMATCH = `audited 3011 packages in 9s
+
+3010 packages have verified registry signatures
+
+1 package has an \u001b[91minvalid\u001b[39m registry signature:
+
+electron-publish@26.18.0 (https://registry.npmjs.org/)
+
+Someone might have tampered with this package since it was published on the registry!
+`;
+const AUDIT_PASS =
+  "audited 3011 packages in 9s\n\n3011 packages have verified registry signatures\n";
+
+test("dependency signature audit retries only a transient registry fetch error", async () => {
+  assert.deepEqual(AUDIT_COMMAND, ["npx", "--yes", "npm@11.19.1", "audit", "signatures"]);
+  const audit = async (results) => {
+    const queue = [...results];
+    let calls = 0;
+    const waits = [];
+    const exitCode = await runAuditWithRetry({
+      runAttempt: async () => {
+        calls++;
+        return queue.shift();
+      },
+      wait: async (ms) => waits.push(ms),
+      log: () => undefined,
+    });
+    return { exitCode, calls, waits };
+  };
+  const fault = { output: AUDIT_FETCH_FAULT, exitCode: 1 };
+
+  // The endpoint's bad body clears on a later attempt.
+  assert.deepEqual(await audit([fault, { output: AUDIT_PASS, exitCode: 0 }]), {
+    exitCode: 0,
+    calls: 2,
+    waits: [5_000],
+  });
+  // A failed verification fails on its first occurrence, with no retry.
+  assert.deepEqual(await audit([{ output: AUDIT_MISMATCH, exitCode: 1 }, fault]), {
+    exitCode: 1,
+    calls: 1,
+    waits: [],
+  });
+  // Any error npm reports that is not a registry fetch fault fails at once, with no retry.
+  assert.deepEqual(
+    await audit([
+      {
+        output: "npm error code EEXPIREDSIGNATUREKEY\nnpm error The registry key has expired\n",
+        exitCode: 1,
+      },
+      fault,
+    ]),
+    { exitCode: 1, calls: 1, waits: [] },
+  );
+  // Every attempt audits in its own empty npm cache, removed afterwards: a restored ~/.npm may
+  // hold the bad body, and a signature check should not trust it.
+  const caches = [];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await auditInFreshCache(async (args) => {
+      assert.equal(args[0], "--cache");
+      assert.deepEqual(readdirSync(args[1]), []);
+      caches.push(args[1]);
+      return { output: AUDIT_PASS, exitCode: 0 };
+    });
+  }
+  assert.notEqual(caches[0], caches[1]);
+  assert.ok(caches.every((cache) => !existsSync(cache)));
+  // A fault that persists fails after three attempts.
+  assert.deepEqual(await audit([fault, fault, fault, fault]), {
+    exitCode: 1,
+    calls: 3,
+    waits: [5_000, 15_000],
+  });
 });

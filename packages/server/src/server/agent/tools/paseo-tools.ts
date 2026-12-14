@@ -13,6 +13,8 @@ import {
 import { AgentDirectory } from "../directory.js";
 import { stat } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import { basename } from "node:path";
+import type { AgentProfile as LeadLaunchProfile } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import { TaskOwnerEvidenceStore } from "../../authorization/task-owner-evidence.js";
 import { ensureValidJson } from "../../json-utils.js";
@@ -42,6 +44,7 @@ import {
 } from "../agent-projections.js";
 import { summarizeAgentActivity } from "../activity-curator.js";
 import type { AgentStorage } from "../agent-storage.js";
+import { reopenWorkerAfterUsageLimit } from "../usage-limit/worker-recovery.js";
 import { AgentNotFoundError, ensureAgentLoaded } from "../agent-loading.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
@@ -55,7 +58,27 @@ import {
   selectProfileSwitchCandidates,
   switchAgentProfileCommand,
 } from "../profile-switch/command.js";
-import { createAgentCommand, type CreateAgentFromMcpInput } from "../create-agent/create.js";
+import {
+  createAgentCommand,
+  leadLaunchCreateInput,
+  logRefusal,
+  prepareLeadLaunch,
+  type CreateAgentCommandDependencies,
+  type CreateAgentFromMcpInput,
+} from "../create-agent/create.js";
+import {
+  leadLaunchQuestion,
+  type LeadLaunchBinding,
+  type LeadLaunchOption,
+  type LeadLaunchRecord,
+} from "../lead-launch/model.js";
+import {
+  assertNoReservedLabels,
+  checkPresetFence,
+  governanceToForward,
+  type PresetFencePath,
+  type PresetFenceRequest,
+} from "../lead-launch/fence.js";
 import type { VoiceCallerContext, VoiceSpeakHandler } from "../../voice-types.js";
 import type { FirstAgentContext } from "../../messages.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
@@ -106,11 +129,14 @@ import {
 import type { ForgeService } from "../../../services/forge-service.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type {
+  PersistedProjectRecord,
   PersistedWorkspaceRecord,
   ProjectRegistry,
   WorkspaceRegistry,
 } from "../../workspace-registry.js";
 import { resolveWorktreeSourceCwd } from "../../workspace-source.js";
+import { findArchivedProjectAt, resolveLocalWorkspaceOwner } from "./workspace-ownership.js";
+import { ProjectsFolderError } from "../../projects-folder.js";
 import type { WorkspaceScriptsService } from "../../session/workspace-scripts/workspace-scripts-service.js";
 import {
   type ArchiveCommandDependencies,
@@ -130,17 +156,32 @@ import {
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
 import { createThreadGoalTools } from "./thread-goal.js";
+import {
+  beginCeilingReport,
+  guardCeiling,
+  NOOP_CEILING_EVALUATION,
+  reportIfSwitched,
+  reportRemoteOperation,
+  reportSchedule,
+  reportSessionMode,
+  type CeilingOperation,
+} from "../access-ceiling/admit.js";
 import { createPauseGoalTool } from "./pause-goal.js";
 import { createJournalTools } from "../journal/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
 import { createPreviewTools } from "../../previews/tools.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
+import { registerExecutionNodeTools } from "../../nodes/agent-tools.js";
+import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handlers.js";
 
 export interface PaseoToolHostDependencies {
   agentMessages?: () => AgentMessageDelivery;
+  pickTeamWorkerAccount?: CreateAgentCommandDependencies["pickTeamWorkerAccount"];
   finishSubscriptions?: () => FinishSubscriptions;
   serverId?: string;
   hosts?: () => ToolHosts;
+  executionNodes?: () => ExecutionNodeRegistry | undefined;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   terminalManager?: TerminalManager | null;
@@ -170,6 +211,11 @@ export interface PaseoToolHostDependencies {
       callerWorkspaceId?: string;
     },
   ) => Promise<PersistedWorkspaceRecord>;
+  /**
+   * Registers a directory as its own project, or returns the project already rooted there.
+   * Applies the Projects folder rule, exactly as adding a project from the interface does.
+   */
+  registerProjectForDirectory?: (cwd: string) => Promise<PersistedProjectRecord>;
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
@@ -190,6 +236,7 @@ export interface PaseoToolHostDependencies {
    * Used for cwd/mode inheritance when agents spawn child agents.
    */
   callerAgentId?: string;
+  /** Set only by the daemon's native catalog, never for the shared-token HTTP MCP route. */
   /**
    * Optional resolver for session-bound speak handlers.
    * Used by hidden voice agents to narrate through daemon-managed TTS.
@@ -231,6 +278,47 @@ const WorkspaceAutomationSummarySchema = z.object({
   title: z.string().nullable(),
   background: z.boolean().optional(),
 });
+
+// Flat MCP input schema without discriminated unions so providers such as Antigravity
+// register typed response fields instead of stripping oneOf to an empty object.
+const PERMISSION_RESPONSE_VARIANT_KEYS: Record<string, readonly string[]> = {
+  allow: ["behavior", "selectedActionId", "updatedInput", "updatedPermissions"],
+  deny: ["behavior", "selectedActionId", "message", "interrupt"],
+};
+
+function stripIrrelevantPermissionResponseFields(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  const allowedKeys =
+    typeof record.behavior === "string" &&
+    Object.hasOwn(PERMISSION_RESPONSE_VARIANT_KEYS, record.behavior)
+      ? PERMISSION_RESPONSE_VARIANT_KEYS[record.behavior]
+      : undefined;
+  if (!allowedKeys) return value;
+  const filtered: Record<string, unknown> = {};
+  for (const key of allowedKeys) {
+    if (Object.hasOwn(record, key)) filtered[key] = record[key];
+  }
+  return filtered;
+}
+
+const PermissionResponseToolSchema = z.preprocess(
+  stripIrrelevantPermissionResponseFields,
+  z.object({
+    behavior: z.enum(["allow", "deny"]).describe("Decision for the permission request."),
+    selectedActionId: z.string().optional().describe("Optional action ID from the request."),
+    updatedInput: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("For allow: replacement tool input."),
+    updatedPermissions: z
+      .array(z.record(z.string(), z.unknown()))
+      .optional()
+      .describe("For allow: permission rule updates."),
+    message: z.string().optional().describe("For deny: reason sent to the agent."),
+    interrupt: z.boolean().optional().describe("For deny: whether to interrupt the turn."),
+  }),
+);
 
 function toWorkspaceAutomationSummary(workspace: PersistedWorkspaceRecord) {
   return {
@@ -647,6 +735,16 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   return createToolCatalog(options, options.callerAgentId ? "agent" : "top-level");
 }
 
+export async function createNativePaseoToolCatalog(
+  options: PaseoToolHostDependencies,
+  factoryLean: Pick<LeanHandlers, "invokeAgent">,
+): Promise<PaseoToolCatalog> {
+  const { callerAgentId, agentManager } = options;
+  if (!callerAgentId) return createPaseoToolCatalog(options);
+  const eligible = await agentManager.hasFactoryOperationalRole(callerAgentId);
+  return createToolCatalog(options, "agent", eligible ? factoryLean : undefined);
+}
+
 export function createPaseoAgentToolManifest(
   options: PaseoToolHostDependencies,
 ): Pick<PaseoToolCatalog, "tools"> {
@@ -659,6 +757,14 @@ function resolveToolCallerContext(
   resolveCallerContext: PaseoToolHostDependencies["resolveCallerContext"],
 ) {
   return callerAgentId ? (resolveCallerContext?.(callerAgentId) ?? null) : null;
+}
+
+/** Account ids and model names are short; anything longer is not a target. */
+const SWITCH_PROVIDER_MAX_LENGTH = 256;
+
+/** create_agent names targets as account/model; an unsplit value matches no account. */
+function parseSwitchTarget(provider: string): { provider: string; model?: string } {
+  return provider.includes("/") ? resolveRequiredProviderModel(provider) : { provider };
 }
 
 /** A tool-side refusal; scope failures found by the tool itself report `out-of-scope`. */
@@ -681,6 +787,7 @@ function toolSwitchRefusal(
 function createToolCatalog(
   options: PaseoToolHostDependencies,
   scope: "agent" | "top-level",
+  factoryLean?: Pick<LeanHandlers, "invokeAgent">,
 ): PaseoToolCatalog {
   const {
     agentManager,
@@ -700,6 +807,71 @@ function createToolCatalog(
     component: "paseo-tool-catalog",
   });
   const callerContext = resolveToolCallerContext(callerAgentId, resolveCallerContext);
+  // Report-only access ceiling (#530): logs, never refuses, never awaited. See admit.ts.
+  // Every hook below runs inside guardCeiling, including reading its own arguments.
+  const ceilingReport = (operation: CeilingOperation) =>
+    guardCeiling(NOOP_CEILING_EVALUATION, () =>
+      beginCeilingReport(
+        {
+          getAgent: (id) => agentManager.getAgent(id),
+          logger: childLogger,
+          serverId: options.serverId,
+          paseoHome: options.paseoHome,
+          worktreesRoot: options.worktreesRoot,
+        },
+        callerAgentId,
+        operation,
+      ),
+    );
+
+  // Preset fence (#360): the presetFence setting decides report or enforce; see lead-launch/fence.ts.
+  const presetFence = (path: PresetFencePath, request: PresetFenceRequest) =>
+    checkPresetFence(
+      {
+        logger: childLogger,
+        getAgent: (id) => agentManager.getAgent(id),
+        getCached: (id) => agentStorage.getLoadedRecord?.(id),
+        getStored: (id) => agentStorage.get(id),
+        serverId: options.serverId,
+      },
+      path,
+      callerAgentId,
+      request,
+    );
+
+  /** The destination daemon does not know this caller's worker preset; check it here. */
+  const fenceRemoteCreate = async (
+    name: string,
+    destination: string | undefined,
+    input: Record<string, unknown>,
+  ): Promise<void> => {
+    if (name !== "create_agent" || destination === options.serverId) return;
+    if (callerAgentId) assertNoReservedLabels(input.labels as Record<string, unknown> | undefined);
+    await presetFence("remote_create_agent", {
+      kind: "launch",
+      profileId: typeof input.profileId === "string" ? input.profileId : null,
+      detached:
+        input.detached === true ||
+        (input.relationship as { kind?: unknown } | undefined)?.kind === "detached",
+    });
+  };
+
+  /** A dry run changes nothing, so only a real switch is checked. */
+  const fenceProfileSwitch = async (agentId: string, dryRun: boolean): Promise<void> => {
+    if (!dryRun)
+      await presetFence("switch_agent_profile", {
+        kind: "change",
+        targetAgentId: agentId,
+        settings: true,
+      });
+  };
+
+  /** Scheduled runs launch without a preset unless their stored target names one. */
+  const scheduleProfileId = (schedule: { target: object }): string | null => {
+    const config =
+      "config" in schedule.target ? (schedule.target.config as { profileId?: unknown }) : null;
+    return typeof config?.profileId === "string" ? config.profileId : null;
+  };
 
   const parseToolInput = async (tool: PaseoToolDefinition, input: unknown): Promise<unknown> => {
     const inputSchema = tool.inputSchema;
@@ -782,6 +954,12 @@ function createToolCatalog(
     serverId: options.serverId ?? "self",
     callerAgentId,
     lockedCwd: callerContext?.lockedCwd,
+    governance: () =>
+      governanceToForward(callerAgentId, {
+        getAgent: (id) => agentManager.getAgent(id),
+        getStored: (id) => agentStorage.get(id),
+        serverId: options.serverId,
+      }),
     hosts: () => {
       if (!options.hosts) throw new Error("Connected hosts are not configured");
       return options.hosts();
@@ -827,6 +1005,7 @@ function createToolCatalog(
       };
       handler = async ({ serverId, ...input }, context) => {
         const destination = serverId ?? options.serverId;
+        await fenceRemoteCreate(name, destination, input);
         const remoteNotification = await prepareRemoteNotification(name, destination, input);
         try {
           const response = await hostResolver.use(serverId, (host) =>
@@ -835,6 +1014,16 @@ function createToolCatalog(
           if (response.isError) await remoteNotification?.reject();
           else remoteNotification?.accept();
           await registerRemoteCreation(name, destination, input, response);
+          guardCeiling(undefined, () =>
+            reportRemoteOperation(
+              ceilingReport,
+              name,
+              destination,
+              options.serverId,
+              input,
+              response.isError,
+            ),
+          );
           return {
             ...response,
             structuredContent: {
@@ -882,6 +1071,9 @@ function createToolCatalog(
       input: unknown,
       context: PaseoToolExecutionContext = {},
     ): Promise<PaseoToolResult> {
+      if (callerAgentId && (await agentManager.getToolAccess(callerAgentId)) === "none") {
+        throw new PaseoToolInputError("Daemon tools are unavailable for this agent.");
+      }
       const tool = tools.get(name);
       if (!tool) {
         throw new PaseoToolInputError(`Vorteo tool not found: ${name}`);
@@ -1303,9 +1495,7 @@ function createToolCatalog(
     profileId: z
       .string()
       .optional()
-      .describe(
-        "Launch a saved preset, including instructions. A supervisor must use its configured worker preset.",
-      ),
+      .describe("Launch a saved preset. Supervisors choose from their frozen worker presets."),
     title: z
       .string()
       .trim()
@@ -1345,6 +1535,9 @@ function createToolCatalog(
   };
   const agentToAgentInputSchema = {
     ...canonicalCreateAgentFields,
+    provider: ProviderModelInputSchema.optional().describe(
+      "Provider/model pair. Only a worker team supervisor can omit it for quota-aware account selection.",
+    ),
     notifyOnFinish: z
       .boolean()
       .optional()
@@ -1366,6 +1559,7 @@ function createToolCatalog(
   const legacyAgentToAgentInputSchema = {
     ...commonCreateAgentFields,
     ...legacyCreateAgentPlacementFields,
+    provider: agentToAgentInputSchema.provider,
     notifyOnFinish: agentToAgentInputSchema.notifyOnFinish,
   };
   const legacyTopLevelCreateAgentInputSchema = {
@@ -1425,7 +1619,7 @@ function createToolCatalog(
     .strict();
   const commonSendAgentPromptInputSchema = {
     activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
-      'How to send into a running turn: "steer" joins it, falling back to interrupt when unavailable; "interrupt" replaces it. Defaults to steer for agent callers and interrupt otherwise.',
+      'How to send into a running turn: "steer" joins it; when the turn cannot take it, an agent caller\'s message waits for the turn to end, and other callers interrupt. "interrupt" replaces the turn. Defaults to steer for agent callers and interrupt otherwise.',
     ),
     agentId: z.string(),
     prompt: z.string(),
@@ -1516,6 +1710,29 @@ function createToolCatalog(
   }
 
   if (scope === "agent") {
+    if (factoryLean) {
+      registerTool(
+        "factory_lean_call",
+        {
+          title: "Call Lean Factory",
+          description:
+            "Read lean Factory status or activity, or decide an event assigned to this Lead session.",
+          inputSchema: {
+            method: z.string().refine(isLeanFactoryMethod),
+            input: z.record(z.string(), z.unknown()),
+          },
+        },
+        async ({ method, input }) => {
+          if (!callerAgentId)
+            throw new PaseoToolInputError("Factory calls require an agent session.");
+          const output = await factoryLean.invokeAgent(callerAgentId, method, input);
+          return {
+            content: [],
+            structuredContent: ensureValidJson(output as Record<string, unknown>),
+          };
+        },
+      );
+    }
     for (const tool of [
       ...createJournalTools(agentManager, callerAgentId),
       ...createChecklistTools(agentManager, callerAgentId),
@@ -1540,7 +1757,20 @@ function createToolCatalog(
     });
   }
 
-  async function resolveWorkspaceOwnership(projectId: string | undefined) {
+  interface WorkspaceOwnership {
+    ownerProjectId: string | undefined;
+    inheritedMembership: PersistedWorkspaceRecord["projectMembership"] | undefined;
+  }
+
+  // An explicit projectId wins. Otherwise a worktree inherits the caller's project, which
+  // provisioning corrects to the repository's own project, and a local workspace inherits it
+  // only when its folder belongs to the caller's project. See workspace-ownership.ts.
+  async function resolveWorkspaceOwnership(input: {
+    projectId: string | undefined;
+    isolation: "local" | "worktree";
+    cwd: string | null;
+  }): Promise<WorkspaceOwnership> {
+    const { projectId } = input;
     if (projectId || !callerAgentId)
       return { ownerProjectId: projectId, inheritedMembership: undefined };
     const caller = resolveCallerAgent();
@@ -1552,10 +1782,75 @@ function createToolCatalog(
         "An active caller workspace is required to inherit project ownership. Supply projectId explicitly.",
       );
     }
-    return {
+    const inherited: WorkspaceOwnership = {
       ownerProjectId: parentWorkspace.projectId,
       inheritedMembership: parentWorkspace.projectMembership,
     };
+    if (input.isolation !== "local" || !input.cwd) return inherited;
+    const callerProject = await options.projectRegistry?.get(parentWorkspace.projectId);
+    // COMPAT(createWorkspaceUnknownCallerProject): added 2026-11-14, remove after 2027-05-14.
+    // Hosts without a project registry, or with a dangling caller project, keep inheriting.
+    if (!callerProject || !options.projectRegistry || !options.workspaceRegistry) return inherited;
+
+    const [projects, workspaces, checkoutRepoRoot] = await Promise.all([
+      options.projectRegistry.list(),
+      options.workspaceRegistry.list(),
+      readCheckoutRepoRoot(input.cwd),
+    ]);
+    const owner = resolveLocalWorkspaceOwner({
+      cwd: input.cwd,
+      callerProject,
+      projects,
+      workspaces,
+      checkoutRepoRoot,
+    });
+    if (owner.kind === "caller") return inherited;
+    if (owner.kind === "existing") {
+      return { ownerProjectId: owner.project.projectId, inheritedMembership: undefined };
+    }
+    const registered = await registerNewProject(input.cwd);
+    return { ownerProjectId: registered.projectId, inheritedMembership: undefined };
+  }
+
+  async function registerNewProject(cwd: string): Promise<PersistedProjectRecord> {
+    if (!options.registerProjectForDirectory) {
+      throw new Error(
+        `${cwd} is outside every registered project, and project registration is not configured. Pass projectId to file it under an existing project.`,
+      );
+    }
+    // Registering an archived project's root would create a new active project there and
+    // return what the owner archived to the sidebar. Session settings sync refuses the same.
+    const archived = findArchivedProjectAt((await options.projectRegistry?.list()) ?? [], cwd);
+    if (archived) {
+      throw new PaseoToolInputError(
+        `${cwd} belongs to a project the owner archived (${archived.projectId}). Pass projectId to file it under an existing project, or ask the owner to restore the archived one.`,
+      );
+    }
+    try {
+      return await options.registerProjectForDirectory(cwd);
+    } catch (error) {
+      // The Projects folder rule and the daemon's own state refuse some folders; say the way out.
+      if (error instanceof ProjectsFolderError) {
+        throw new ProjectsFolderError(
+          error.code,
+          `${error.message} Pass projectId to file it under an existing project.`,
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Main repository root of a git checkout, so a manual worktree stays with its repository. */
+  async function readCheckoutRepoRoot(cwd: string): Promise<string | null> {
+    if (!options.workspaceGitService) return null;
+    try {
+      const snapshot = await options.workspaceGitService.getSnapshot(cwd);
+      if (!snapshot?.git.isGit) return null;
+      return snapshot.git.mainRepoRoot ?? snapshot.git.repoRoot ?? null;
+    } catch (error) {
+      childLogger.debug({ err: error, cwd }, "Could not read checkout for workspace ownership");
+      return null;
+    }
   }
 
   registerTool(
@@ -1580,32 +1875,41 @@ function createToolCatalog(
     },
   );
 
+  maybeRegisterExecutionNodeTools(registerTool, options, agentManager, callerAgentId);
+
   registerTool(
     "create_workspace",
     {
       title: "Create workspace",
-      description:
-        "Create a workspace using an existing local checkout or a new Vorteo-managed worktree.",
+      description: [
+        "Create a workspace from an existing local directory or a new Vorteo-managed worktree.",
+        "Ownership: projectId owns it if given; worktrees follow their source repo's project; local directories join their deepest containing project (or stay in yours for your repo/worktree); nested git roots or uncontained folders register a new project.",
+        "Archived project roots are refused unless projectId is given. Set newProject true to register a local folder as its own project.",
+      ].join(" "),
       inputSchema: {
         isolation: z.enum(["local", "worktree"]),
         path: z
           .string()
           .optional()
           .describe(
-            "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one.",
+            "Local directory or source checkout (defaults to current workspace). Local never creates a directory.",
           ),
         projectId: z
           .string()
           .optional()
+          .describe("Existing project ID to own the workspace; defaults from folder."),
+        newProject: z
+          .boolean()
+          .optional()
           .describe(
-            "Existing project id to own the workspace. Defaults to the caller agent's project.",
+            "Local on this host only: register path as its own project (incompatible with projectId/serverId; never restores archived).",
           ),
         title: z.string().trim().min(1).optional(),
         background: z
           .boolean()
           .optional()
           .describe(
-            "True hides the workspace from default lists and the sidebar while its contents remain durable and accessible; omit background to inherit your current workspace’s value (false without a caller), and override it only when the user explicitly asks.",
+            "Hide from default lists and sidebar (inherits current workspace; override only when asked).",
           ),
         mode: z
           .enum(["branch-off", "checkout-branch", "checkout-pr"])
@@ -1644,6 +1948,7 @@ function createToolCatalog(
       isolation,
       path,
       projectId,
+      newProject,
       title,
       background,
       mode,
@@ -1654,13 +1959,24 @@ function createToolCatalog(
       prNumber,
       forge,
     }) => {
-      const { ownerProjectId, inheritedMembership } = await resolveWorkspaceOwnership(projectId);
+      if (newProject && projectId) {
+        throw new PaseoToolInputError("newProject cannot be combined with projectId");
+      }
+      if (newProject && isolation !== "local") {
+        throw new PaseoToolInputError("newProject requires isolation local");
+      }
       let workspace: PersistedWorkspaceRecord;
       if (isolation === "local") {
         const cwd = resolveScopedCwd(path, { required: true });
         if (!(await isExistingDirectory(cwd))) {
           throw new PaseoToolInputError(`Directory not found: ${cwd}`);
         }
+        const { ownerProjectId, inheritedMembership } = newProject
+          ? {
+              ownerProjectId: (await registerNewProject(cwd)).projectId,
+              inheritedMembership: undefined,
+            }
+          : await resolveWorkspaceOwnership({ projectId, isolation, cwd });
         assertOptionsAbsent(
           [
             ["mode", mode],
@@ -1682,6 +1998,11 @@ function createToolCatalog(
           callerWorkspaceId: resolveCallerAgent()?.workspaceId,
         });
       } else {
+        const { ownerProjectId, inheritedMembership } = await resolveWorkspaceOwnership({
+          projectId,
+          isolation,
+          cwd: null,
+        });
         let cwd =
           path !== undefined || !projectId ? resolveScopedCwd(path, { required: true }) : null;
         if (!cwd) {
@@ -1801,13 +2122,13 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread, or a snapshot of a workspace or project's threads on a source account. Requires a reason. Each thread switches, refuses with a refusalCode, or is skipped independently. A dry run checks only the source thread's eligibility and scope (preview.sourceEligible); it does not check the target account and changes no sessions, history or journals.",
+        "Switch one thread, or workspace/project threads on sourceProvider, to provider (accountId or accountId/model) with a reason. Each thread switches, refuses with refusalCode, or skips independently. dryRun checks only source eligibility (preview.sourceEligible) without touching state.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
         projectId: z.string().min(1).optional(),
         sourceProvider: z.string().min(1).optional(),
-        provider: z.string().min(1),
+        provider: z.string().min(1).max(SWITCH_PROVIDER_MAX_LENGTH),
         profileId: z.string().min(1).optional(),
         reason: z.string().trim().min(1),
         dryRun: z.boolean().optional().default(false),
@@ -1831,6 +2152,7 @@ function createToolCatalog(
         throw new PaseoToolInputError("Select a thread or a workspace/project and source account");
       }
       const selection = { workspaceId, projectId, sourceProvider: sourceProvider ?? "" };
+      const target = parseSwitchTarget(provider);
       const workspaces = (await options.workspaceRegistry?.list()) ?? [];
       const candidates = agentId
         ? [agentId]
@@ -1840,8 +2162,10 @@ function createToolCatalog(
             selection,
           });
       const results: AgentProfileSwitchResult[] = [];
+      const ceiling = ceilingReport("switch_agent_profile");
       for (const id of candidates) {
         try {
+          await fenceProfileSwitch(id, dryRun);
           const record = await agentStorage.get(id);
           if (!record) {
             results.push({ agentId: id, outcome: "skipped", error: "Thread no longer exists" });
@@ -1881,7 +2205,8 @@ function createToolCatalog(
               },
               {
                 agentId: id,
-                provider,
+                provider: target.provider,
+                ...(target.model ? { model: target.model } : {}),
                 profileId,
                 explanation: reason,
                 dryRun,
@@ -1921,11 +2246,53 @@ function createToolCatalog(
               },
             ),
           );
+          guardCeiling(undefined, () => reportIfSwitched(ceiling, results.at(-1)));
         } catch (error) {
-          results.push(toolSwitchRefusal(id, error, dryRun));
+          const refusal = toolSwitchRefusal(id, error, dryRun);
+          logRefusal(childLogger, "Profile switch refused", {
+            agentId: id,
+            callerAgentId: caller.id,
+            requestedProvider: provider,
+            requestedProfileId: profileId,
+            dryRun,
+            refusalCode: refusal.refusalCode,
+          });
+          results.push(refusal);
         }
       }
       return { content: [], structuredContent: ensureValidJson({ results }) };
+    },
+  );
+
+  registerTool(
+    "reopen_worker_after_usage_limit",
+    {
+      title: "Reopen a worker after a usage limit",
+      description:
+        "Reopen one of your team workers on another eligible account after a recorded usage stop. Keeps the worker's thread, saved context, and workspace. Does not send a prompt. A waiting result includes the earliest known reset.",
+      inputSchema: { agentId: z.string().min(1) },
+    },
+    async ({ agentId }) => {
+      const caller = resolveCallerAgent();
+      if (!caller) throw new PaseoToolInputError("Reopening requires an agent-scoped session");
+      const dependencies = { ...createAgentDependencies(), providerSnapshotManager };
+      const result = await reopenWorkerAfterUsageLimit(
+        {
+          agentStorage,
+          getLiveAgent: (id) => agentManager.getAgent(id),
+          getSharedProviderConfig: dependencies.getSharedProviderConfig,
+          pickTeamWorkerAccount: dependencies.pickTeamWorkerAccount,
+          switchProfile: (target, settings) =>
+            switchAgentProfileCommand(dependencies, target, settings),
+        },
+        {
+          agentId,
+          supervisorId: caller.id,
+          serverId: options.serverId,
+          inScope: (cwd) => isSameOrDescendantPath(resolveScopedCwd(cwd), expandUserPath(cwd)),
+        },
+      );
+      return { content: [], structuredContent: ensureValidJson(result) };
     },
   );
 
@@ -1934,7 +2301,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires provider/model (for example codex/gpt-5.4) and an initial prompt. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent with an initialPrompt. Agent-scoped calls inherit your workspace as a subagent; top-level calls without workspaceId create a local workspace. Only a team supervisor may omit provider/model. For another provider, check list_providers/list_models/inspect_provider and pass settings.modeId when required.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -1945,6 +2312,8 @@ function createToolCatalog(
         currentModeId: z.string().nullable(),
         availableModes: z.array(ProviderModeSchema),
         guidance: z.string().optional(),
+        accountChoiceReason: z.string().optional(),
+        accountChoiceCode: z.string().optional(),
       },
     },
     async (args: unknown) => {
@@ -1957,28 +2326,15 @@ function createToolCatalog(
           : (resolvedArgs.parsedArgs.notifyOnFinish ?? false);
       const notifyOnFinish = resolveNotifyOnFinish();
       assertAgentCanSetFeatures(parsedArgs.settings?.features);
-      const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
-      const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
-      const { snapshot, initialPromptStarted } = await createAgentCommand(
-        {
-          agentManager,
-          agentStorage,
-          finishSubscriptions: options.finishSubscriptions?.(),
-          logger: childLogger,
-          paseoHome: options.paseoHome,
-          worktreesRoot: options.worktreesRoot,
-          terminalManager,
-          providerSnapshotManager,
-          createPaseoWorktree: options.createPaseoWorktree,
-          getAgentProfiles: () => daemonConfigStore?.get().agentProfiles ?? [],
-          ...(daemonConfigStore ? { getSharedProviderConfig: () => daemonConfigStore.get() } : {}),
-          validateSharedConfiguration: (selection) =>
-            providerSnapshotManager.validateAgentConfiguration(selection),
-          ...(options.ensureWorkspaceForCreate
-            ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
-            : {}),
-        },
-        {
+      if (callerAgentId) assertNoReservedLabels(parsedArgs.labels);
+      const selectedProvider = parsedArgs.provider
+        ? resolveRequiredProviderModel(parsedArgs.provider).provider
+        : undefined;
+      const inheritedConfig = selectedProvider
+        ? resolveInheritedProviderConfig(selectedProvider)
+        : undefined;
+      const { snapshot, initialPromptStarted, accountChoiceReason, accountChoiceCode } =
+        await createAgentCommand(createAgentDependencies(), {
           kind: "mcp",
           profileId: parsedArgs.profileId,
           provider: parsedArgs.provider,
@@ -2005,11 +2361,13 @@ function createToolCatalog(
           detached: resolvedArgs.detached,
           callerAgentId,
           callerContext,
-        },
-      );
+        });
 
       // Return immediately for async creation.
       const currentSnapshot = agentManager.getAgent(snapshot.id) ?? snapshot;
+      guardCeiling(undefined, () =>
+        ceilingReport("create_agent").report(snapshot.id, { detached: resolvedArgs.detached }),
+      );
       const guidance =
         callerAgentId && notifyOnFinish && initialPromptStarted
           ? "You will get notified when the created agent finishes, errors, or needs permission. Do not poll for status; continue with other work until the notification arrives."
@@ -2024,12 +2382,191 @@ function createToolCatalog(
           ...(currentSnapshot.workspaceId ? { workspaceId: currentSnapshot.workspaceId } : {}),
           currentModeId: currentSnapshot.currentModeId,
           availableModes: currentSnapshot.availableModes,
-          ...(guidance ? { guidance } : {}),
+          guidance,
+          ...(accountChoiceReason ? { accountChoiceReason } : {}),
+          ...(accountChoiceCode ? { accountChoiceCode } : {}),
         }),
       };
       return response;
     },
   );
+
+  registerTool(
+    "request_lead_launch",
+    {
+      title: "Request a lead launch",
+      description:
+        "Ask the owner to start a peer lead thread on a preset other than your worker preset (for worker-preset threads only; others use create_agent). Create the workspace first. No timeout or default; cancel via update_questions withdraw. Owner reply returns the new thread ID.",
+      inputSchema: {
+        workspaceId: z.string().min(1).describe("Existing workspace for the lead."),
+        profileId: z.string().min(1).describe("Preset to launch, from list_profiles."),
+        provider: z
+          .string()
+          .min(1)
+          .describe("Account (provider ID) to run the preset on, from list_providers."),
+        title: z.string().trim().min(1).max(60).describe("Short title for the lead thread."),
+        initialPrompt: z.string().trim().min(1).describe("The lead's first task."),
+        reason: z
+          .string()
+          .trim()
+          .min(1)
+          .max(400)
+          .describe("Why this preset rather than your worker preset. Shown to the owner as yours."),
+      },
+      outputSchema: {
+        status: z.literal("awaiting_owner"),
+        questionId: z.string(),
+        options: z.array(z.object({ optionId: z.string(), label: z.string() })),
+      },
+    },
+    async ({ workspaceId, profileId, provider, title, initialPrompt, reason }) => {
+      if (!callerAgentId)
+        throw new PaseoToolInputError("request_lead_launch requires an agent-scoped session");
+      const caller = resolveCallerAgent()!;
+      if ((await agentStorage.get(callerAgentId))?.workerGovernance)
+        throw new PaseoToolInputError(
+          "Team workers cannot request lead launches. Ask your supervisor.",
+        );
+      const launch = caller.config.profileLaunch;
+      if (launch?.workers?.length === 0)
+        throw new PaseoToolInputError("This preset disables delegation.");
+      const worker = launch?.workers?.[0] ?? launch?.worker;
+      if (!worker)
+        throw new PaseoToolInputError(
+          "You have no worker preset, so create_agent already accepts any preset.",
+        );
+      const placement = await resolveCreateAgentWorkspace(
+        { kind: "existing", workspaceId },
+        undefined,
+      );
+      if (!placement.cwd || !placement.workspaceId)
+        throw new PaseoToolInputError(`Workspace ${workspaceId} has no directory`);
+      const launchId = randomUUID();
+      const dependencies = createAgentDependencies();
+      const prepare = (candidateProfileId: string, account: string) =>
+        prepareLeadLaunch(
+          dependencies,
+          leadLaunchCreateInput({
+            callerAgentId,
+            launchId,
+            profileId: candidateProfileId,
+            provider: account,
+            title,
+            initialPrompt,
+            cwd: placement.cwd!,
+            workspaceId: placement.workspaceId!,
+            leadLaunch: { phase: "prepare" },
+          }),
+        );
+      const { launchOptions, workerBinding } = await buildLeadLaunchOptions({
+        worker,
+        profileId,
+        provider,
+        prepare,
+      });
+      const now = new Date().toISOString();
+      const record: LeadLaunchRecord = {
+        id: launchId,
+        callerAgentId,
+        requestedAt: now,
+        title,
+        reason,
+        initialPrompt,
+        options: launchOptions,
+        status: "pending",
+      };
+      await agentManager.requestLeadLaunch(
+        callerAgentId,
+        record,
+        leadLaunchQuestion({
+          record,
+          callerTitle: caller.config.title ?? "A coordinator",
+          workerBinding,
+          workspaceLabel: basename(placement.cwd) || placement.workspaceId,
+          now,
+        }),
+      );
+      return {
+        content: [],
+        structuredContent: ensureValidJson({
+          status: "awaiting_owner",
+          questionId: launchId,
+          options: launchOptions.map(({ optionId, label }) => ({ optionId, label })),
+        }),
+      };
+    },
+  );
+
+  /**
+   * The requested launch first (its refusal reaches the agent unchanged), then up to three other
+   * presets that resolve on the same account (owner decision, 22 November), then the worker preset.
+   */
+  async function buildLeadLaunchOptions(params: {
+    worker: LeadLaunchProfile;
+    profileId: string;
+    provider: string;
+    prepare: (profileId: string, account: string) => Promise<LeadLaunchBinding>;
+  }): Promise<{ launchOptions: LeadLaunchOption[]; workerBinding: LeadLaunchBinding | null }> {
+    const { worker, profileId, prepare } = params;
+    const tryPrepare = (id: string, account: string) => prepare(id, account).catch(() => null);
+    const requested = await prepare(profileId, params.provider);
+    const config = daemonConfigStore?.get();
+    const profiles =
+      config?.sharedProviderPreferences && config
+        ? sharedProfileDefinitions(config.sharedProviderPreferences, config.providers)
+        : (config?.agentProfiles ?? []);
+    const name = profiles.find((profile) => profile.id === profileId)?.name ?? profileId;
+    const launchOptions: LeadLaunchOption[] = [
+      { optionId: "requested", profileId, label: `Start on ${name}`, binding: requested },
+    ];
+    const candidates = profiles
+      .filter((profile) => profile.id !== profileId && profile.id !== worker.id)
+      .slice(0, 8);
+    for (const profile of candidates) {
+      if (launchOptions.length >= 4) break;
+      const binding = await tryPrepare(profile.id, requested.provider);
+      if (binding)
+        launchOptions.push({
+          optionId: `alternative-${launchOptions.length}`,
+          profileId: profile.id,
+          label: `Start on ${profile.name}`,
+          binding,
+        });
+    }
+    if (profileId === worker.id) return { launchOptions, workerBinding: requested };
+    const workerBinding = await tryPrepare(worker.id, worker.provider);
+    if (workerBinding)
+      launchOptions.push({
+        optionId: "worker",
+        profileId: worker.id,
+        label: `Start on the worker preset (${worker.name})`,
+        binding: workerBinding,
+      });
+    return { launchOptions, workerBinding };
+  }
+
+  function createAgentDependencies(): CreateAgentCommandDependencies {
+    return {
+      agentManager,
+      agentStorage,
+      pickTeamWorkerAccount: options.pickTeamWorkerAccount,
+      finishSubscriptions: options.finishSubscriptions?.(),
+      logger: childLogger,
+      paseoHome: options.paseoHome,
+      worktreesRoot: options.worktreesRoot,
+      terminalManager,
+      providerSnapshotManager,
+      createPaseoWorktree: options.createPaseoWorktree,
+      getAgentProfiles: () => daemonConfigStore?.get().agentProfiles ?? [],
+      ...(daemonConfigStore ? { getSharedProviderConfig: () => daemonConfigStore.get() } : {}),
+      validateSharedConfiguration: (selection) =>
+        providerSnapshotManager.validateAgentConfiguration(selection),
+      ...(options.ensureWorkspaceForCreate
+        ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
+        : {}),
+      ...(options.serverId ? { serverId: options.serverId } : {}),
+    };
+  }
 
   type ResolvedCreateAgentToolArgs =
     | {
@@ -2060,10 +2597,16 @@ function createToolCatalog(
       throw new PaseoToolInputError("workspaceId cannot be combined with legacy placement fields");
     }
     if (callerAgentId) {
+      const assertProvider = (provider: string | undefined): void => {
+        if (!provider && resolveCallerAgent()?.config.profileLaunch?.workers === undefined) {
+          throw new PaseoToolInputError("provider/model is required outside worker team launches");
+        }
+      };
       if (hasLegacyCreateAgentPlacement(args)) {
         // COMPAT(nestedCreateAgentPlacement): accept the old relationship/workspace shape without
         // advertising it to models. Added in v0.2.0; remove after 2027-01-17.
         const parsed = parseToolArguments(legacyAgentToAgentCreateAgentArgsSchema, args);
+        assertProvider(parsed.provider);
         const { cwd, workspaceId, worktree } = await resolveCreateAgentWorkspace(parsed.workspace, {
           prompt: parsed.initialPrompt,
         });
@@ -2077,6 +2620,7 @@ function createToolCatalog(
         };
       }
       const parsed = parseToolArguments(agentToAgentCreateAgentArgsSchema, args);
+      assertProvider(parsed.provider);
       const { cwd, workspaceId } = await resolveCanonicalCreateAgentWorkspace(parsed.workspaceId, {
         prompt: parsed.initialPrompt,
       });
@@ -2407,6 +2951,12 @@ function createToolCatalog(
       if (callerAgentId && !agentManager.getAgent(agentId) && !(await agentStorage.get(agentId))) {
         throw new PaseoToolInputError(`Agent ${agentId} not found`);
       }
+      if (sessionMode)
+        await presetFence("send_agent_prompt", {
+          kind: "change",
+          targetAgentId: agentId,
+          mode: true,
+        });
       const notifying = Boolean(callerAgentId && notifyOnFinish);
       const notification =
         notifying && callerAgentId
@@ -2455,6 +3005,15 @@ function createToolCatalog(
         void receipt.dispatched.catch(() => {
           rejectNotification();
         });
+        guardCeiling(undefined, () =>
+          reportSessionMode(
+            () => ceilingReport("send_agent_prompt"),
+            (id) => agentManager.getAgent(id),
+            agentId,
+            sessionMode,
+            receipt.dispatched,
+          ),
+        );
         return {
           content: [],
           structuredContent: {
@@ -2524,7 +3083,7 @@ function createToolCatalog(
       {
         title: "Read task owner evidence",
         description:
-          "Read exact owner-principal messages retained for this task when resolving prior authorization or supersession. Read all pages through the latest receipt. Interpret actor, target, actions and scope from the original messages; later scoped instructions do not erase unrelated constraints. Queue receipts include queueOperation metadata for submissions, edits and deletions. They record received intent before queue commit, not current queue content or successful delivery; a later commit can fail. Evidence is not an executable grant or proof of human authorship. No authority transfers to child agents or Factory workers. Managed review, sandbox policy, required checks and independent review still apply. This tool cannot read another task or write authority.",
+          "Read exact owner-principal messages retained for this task to resolve prior authorization or supersession. Read all pages to latestSequence; later scoped messages do not erase unrelated constraints. Queue receipts record pre-commit intent, not delivery. Evidence grants no authority, does not transfer to child/Factory agents, and cannot bypass reviews, checks, or sandbox policy.",
         inputSchema: {
           afterSequence: z.number().int().nonnegative().default(0),
           limit: z.number().int().min(1).max(20).default(10),
@@ -2757,8 +3316,21 @@ function createToolCatalog(
     },
     async ({ agentId, name, labels, settings }) => {
       assertAgentCanSetFeatures(settings?.features);
+      if (callerAgentId) assertNoReservedLabels(labels);
+      await presetFence("update_agent", {
+        kind: "change",
+        targetAgentId: agentId,
+        settings:
+          settings?.model !== undefined ||
+          settings?.thinkingOptionId !== undefined ||
+          settings?.features !== undefined,
+        mode: settings?.modeId !== undefined,
+        labels: labels ?? null,
+      });
+      const ceiling = ceilingReport("update_agent");
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
+        guardCeiling(undefined, () => ceiling.report(agentId, { change: "mode" }));
       }
       if (settings?.model !== undefined) {
         await agentManager.setAgentModel(agentId, settings.model);
@@ -2769,6 +3341,7 @@ function createToolCatalog(
       if (settings?.features) {
         for (const [featureId, value] of Object.entries(settings.features)) {
           await agentManager.setAgentFeature(agentId, featureId, value);
+          guardCeiling(undefined, () => ceiling.report(agentId, { change: "feature" }));
         }
       }
 
@@ -3156,6 +3729,8 @@ function createToolCatalog(
       }
 
       const expiresAt = buildScheduleExpiry(expiresIn);
+      // Agent-created schedules carry no preset, so each run would leave the worker preset.
+      await presetFence("create_schedule", { kind: "launch", profileId: null });
       const schedule = await scheduleService.createOrReplace({
         prompt: prompt.trim(),
         cadence: buildCronScheduleCadence({
@@ -3167,6 +3742,7 @@ function createToolCatalog(
         ...(maxRuns === undefined ? {} : { maxRuns }),
         ...(expiresAt === undefined ? {} : { expiresAt }),
       });
+      guardCeiling(undefined, () => reportSchedule(ceilingReport("create_schedule"), schedule));
 
       return {
         content: [],
@@ -3313,6 +3889,7 @@ function createToolCatalog(
       }
 
       await requireScheduleTarget(id, "new-agent");
+      // Not reported to the access ceiling: pausing only stops future agents.
       await runScheduleAction(() => scheduleService.pause(id));
       return {
         content: [],
@@ -3338,8 +3915,15 @@ function createToolCatalog(
         throw new Error("Schedule service is not configured");
       }
 
-      await requireScheduleTarget(id, "new-agent");
+      const schedule = await requireScheduleTarget(id, "new-agent");
+      await presetFence("resume_schedule", {
+        kind: "launch",
+        profileId: scheduleProfileId(schedule),
+      });
       await runScheduleAction(() => scheduleService.resume(id));
+      guardCeiling(undefined, () =>
+        reportSchedule(ceilingReport("resume_schedule"), schedule, { triggered: true }),
+      );
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
@@ -3435,8 +4019,15 @@ function createToolCatalog(
         throw new Error("Schedule service is not configured");
       }
 
-      await requireScheduleTarget(input.id, "new-agent");
+      const previous = await requireScheduleTarget(input.id, "new-agent");
+      await presetFence("update_schedule", {
+        kind: "launch",
+        profileId: scheduleProfileId(previous),
+      });
       const schedule = await scheduleService.update(buildScheduleUpdateInput(input));
+      guardCeiling(undefined, () =>
+        reportSchedule(ceilingReport("update_schedule"), schedule, { previous }),
+      );
 
       return {
         content: [],
@@ -3483,8 +4074,15 @@ function createToolCatalog(
       if (!scheduleService) {
         throw new Error("Schedule service is not configured");
       }
-      await requireScheduleTarget(id, "new-agent");
+      const target = await requireScheduleTarget(id, "new-agent");
+      await presetFence("run_schedule_once", {
+        kind: "launch",
+        profileId: scheduleProfileId(target),
+      });
       const schedule = await runScheduleAction(() => scheduleService.runOnce(id));
+      guardCeiling(undefined, () =>
+        reportSchedule(ceilingReport("run_schedule_once"), schedule, { triggered: true }),
+      );
       return {
         content: [],
         structuredContent: ensureValidJson(schedule),
@@ -3546,13 +4144,7 @@ function createToolCatalog(
     {
       title: "List agent profiles",
       description:
-        "List agent profiles: named provider/model/mode bundles a human configured for specific " +
-        "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating. Launch with create_agent.profileId set to its id and provider set to " +
-        "a compatible account/model pair. Profile IDs are shared across accounts; choose the account separately using list_providers. The preset " +
-        "must have an explicit model. The daemon resolves its instructions, reasoning, " +
-        "features, and worker configuration. Supervisors must use their configured worker " +
-        "preset. Returns an empty list if none are configured.",
+        "List configured agent presets (provider/model/mode bundles). Read each profile's notes to choose, then pass profileId and a compatible account/model from list_providers to create_agent. Supervisors must use their configured worker preset.",
       inputSchema: {},
       outputSchema: {
         profiles: z.array(AgentProfileSchema),
@@ -3689,7 +4281,14 @@ function createToolCatalog(
       },
     },
     async ({ agentId, modeId }) => {
+      await presetFence("set_agent_mode", {
+        kind: "change",
+        targetAgentId: agentId,
+        mode: true,
+      });
+      const ceiling = ceilingReport("set_agent_mode");
       const result = await setAgentModeCommand({ agentManager }, { agentId, modeId });
+      guardCeiling(undefined, () => ceiling.report(agentId));
       return {
         content: [],
         structuredContent: ensureValidJson({
@@ -3743,20 +4342,33 @@ function createToolCatalog(
       inputSchema: {
         agentId: z.string(),
         requestId: z.string(),
-        response: AgentPermissionResponseSchema,
+        response: PermissionResponseToolSchema,
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
     async ({ agentId, requestId, response }) => {
+      const parsed = AgentPermissionResponseSchema.safeParse(response);
+      if (!parsed.success) {
+        throw new PaseoToolInputError(parsed.error.message, parsed.error.issues);
+      }
+      const validatedResponse = parsed.data;
+      const ceiling = ceilingReport("respond_to_permission");
+      guardCeiling(undefined, () => ceiling.noteTarget(agentId));
       await respondToAgentPermission({
         agentManager,
         agentId,
         requestId,
-        response,
+        response: validatedResponse,
         logger: childLogger,
       });
+      // Who answered whose prompt is the fact the ceiling depends on.
+      guardCeiling(undefined, () =>
+        callerAgentId && callerAgentId !== agentId
+          ? ceiling.reportPermissionAnswer(agentId, validatedResponse)
+          : undefined,
+      );
       return {
         content: [],
         structuredContent: ensureValidJson({ success: true }),
@@ -3834,4 +4446,33 @@ function archiveWorktreeDependencies(
       ),
     sessionLogger: context.logger,
   };
+}
+
+function maybeRegisterExecutionNodeTools(
+  registerTool: Parameters<typeof registerExecutionNodeTools>[0],
+  options: PaseoToolHostDependencies,
+  agentManager: AgentManager,
+  callerAgentId: string | undefined,
+): void {
+  const nodeRegistry = options.executionNodes?.();
+  if (!nodeRegistry) return;
+  registerExecutionNodeTools(registerTool, nodeRegistry, {
+    hostId: options.serverId ?? "local",
+    paseoHome: options.paseoHome,
+    callerAgentId,
+    resolveScope: () => {
+      if (!callerAgentId) return {};
+      const managed = agentManager.getAgent(callerAgentId);
+      if (!managed) {
+        return { attachedNodeIds: [] };
+      }
+      return {
+        workspaceId: managed.workspaceId,
+        workspaceCwd: managed.cwd,
+        workspaceRootIdentity: managed.workspaceRootIdentity,
+        attachedNodeIds: managed.config.attachedNodeIds,
+        primaryNodeId: managed.config.primaryNodeId,
+      };
+    },
+  });
 }

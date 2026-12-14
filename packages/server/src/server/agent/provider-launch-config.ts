@@ -1,4 +1,3 @@
-import { managedClaudeCli, isPackagedClaudeCommand } from "./providers/claude/packaged-cli.js";
 import { applyClaudeSignInEnvironment } from "./providers/claude/sign-in-mode.js";
 import { isAbsolute } from "node:path";
 import {
@@ -46,6 +45,7 @@ export interface ResolvedProviderLaunch {
   args: string[];
   source: ProviderLaunchSource;
   env?: ProcessEnvRecord;
+  includeFallbackDirs?: boolean;
 }
 
 export interface ProviderLaunchAvailability {
@@ -67,8 +67,14 @@ function normalizeLaunchDefault(
   return defaultBinary;
 }
 
-async function resolveLaunchPath(command: string, env?: ProcessEnvRecord): Promise<string | null> {
-  const found = await findExecutable(command, { env });
+async function resolveLaunchPath(
+  command: string,
+  env?: ProcessEnvRecord,
+  includeFallbackDirs?: boolean,
+): Promise<string | null> {
+  const allowFallback =
+    includeFallbackDirs === true && (env?.PATH === undefined || env.PATH === process.env.PATH);
+  const found = await findExecutable(command, { env, includeFallbackDirs: allowFallback });
   if (found) {
     return found;
   }
@@ -89,11 +95,15 @@ async function resolveDefaultLaunchPath(
 export interface ResolveProviderLaunchOptions {
   commandConfig?: ProviderCommand;
   defaultBinary?: string | ProviderLaunchDefault;
+  env?: ProcessEnvRecord;
+  includeFallbackDirs?: boolean;
 }
 
 export async function resolveProviderLaunch({
   commandConfig,
   defaultBinary,
+  env,
+  includeFallbackDirs,
 }: ResolveProviderLaunchOptions): Promise<ResolvedProviderLaunch> {
   if (commandConfig?.mode === "replace") {
     const command = commandConfig.argv[0];
@@ -101,6 +111,7 @@ export async function resolveProviderLaunch({
       command,
       args: commandConfig.argv.slice(1),
       source: "override",
+      ...(env ? { env } : {}),
     };
   }
 
@@ -110,12 +121,11 @@ export async function resolveProviderLaunch({
   const normalizedDefault = normalizeLaunchDefault(defaultBinary);
   const args = commandConfig?.mode === "append" ? [...(commandConfig.args ?? [])] : [];
   return {
-    command:
-      normalizedDefault.command === "claude"
-        ? ((await managedClaudeCli()) ?? normalizedDefault.command)
-        : normalizedDefault.command,
+    command: normalizedDefault.command,
     args,
     source: commandConfig?.mode === "append" ? "append" : "default",
+    ...(env ? { env } : {}),
+    ...(includeFallbackDirs ? { includeFallbackDirs: true } : {}),
   };
 }
 
@@ -123,14 +133,10 @@ export async function checkProviderLaunchAvailable(
   launch: ResolvedProviderLaunch,
   defaultBinary?: ProviderLaunchDefault,
 ): Promise<ProviderLaunchAvailability> {
-  if (launch.source !== "override" && isPackagedClaudeCommand(launch.command)) {
-    const resolvedPath = executableExists(launch.command);
-    return { available: resolvedPath !== null, resolvedPath };
-  }
   const resolvedPath =
     defaultBinary && launch.source !== "override"
       ? await resolveDefaultLaunchPath(defaultBinary)
-      : await resolveLaunchPath(launch.command, launch.env);
+      : await resolveLaunchPath(launch.command, launch.env, launch.includeFallbackDirs);
   return {
     available: resolvedPath !== null,
     resolvedPath,

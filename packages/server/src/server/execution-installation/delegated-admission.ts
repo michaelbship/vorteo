@@ -26,6 +26,8 @@ import { writePrivateFileAtomicSync } from "../private-files.js";
  * - `snapshot-restore`: restoring a pre-install safety snapshot.
  * - `source-upgrade-rollback`: rolling back a Stable source upgrade.
  * - `account-credentials`: connecting, editing or synchronizing provider accounts.
+ * - `health-dismissal`: dismissing a failed maintenance record from System Health.
+ * - `lean-factory-owner`: answering Lean Factory questions or changing its owner intent and rules.
  */
 export const OWNER_ONLY_OPERATIONS: readonly string[] = [
   // Owner decision 2026-11-07: agents never edit their own guardrails. An approved request
@@ -35,10 +37,15 @@ export const OWNER_ONLY_OPERATIONS: readonly string[] = [
   // Builds charter: restoring or rolling back an install is the owner's decision. Either one
   // rolls the whole installation back, including work agents did since.
   "snapshot-restore",
+  "dev-environment-lifecycle",
   "source-upgrade-rollback",
   // Every Factory charter forbids agents to touch credentials or account settings, and the
   // maintenance grant never alters credentials.
   "account-credentials",
+  // Issue #639: dismissing a failure hides it from the owner's Health count. Only the owner may.
+  "health-dismissal",
+  "lean-factory-owner",
+  "preview-reservation-release",
 ];
 
 /** Whether the full maintenance grant may approve the operation. Default in. */

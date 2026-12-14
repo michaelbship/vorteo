@@ -1,7 +1,7 @@
 import { useFetchQuery } from "@/data/query";
 import { useEffect, useState, useRef } from "react";
 import { useMutation } from "@tanstack/react-query";
-import type { QueueOperation } from "@getpaseo/protocol/message-queue";
+import type { QueueChangeOperation } from "@getpaseo/protocol/message-queue";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -21,8 +21,8 @@ import {
   subscribeQueue,
 } from "./runtime";
 
-export type QueueAction = QueueOperation extends infer T
-  ? T extends QueueOperation
+export type QueueAction = QueueChangeOperation extends infer T
+  ? T extends QueueChangeOperation
     ? Omit<T, "operationId">
     : never
   : never;
@@ -31,19 +31,29 @@ export interface MessageOutboxState {
   error: string | null;
 }
 
+function selectLiveActiveTurnId(
+  session: ReturnType<typeof useSessionStore.getState>["sessions"][string] | undefined,
+  agentId: string,
+): string | null {
+  const turn = session?.agents.get(agentId)?.turn ?? session?.agentDetails.get(agentId)?.turn;
+  return turn?.phase === "open" ? turn.turnId : null;
+}
+
 export function useMessageQueue(serverId: string, agentId: string) {
   const active = useRetainedPanelActive();
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.durableMessageQueue === true,
   );
+  const editHold = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.messageQueueEditHold === true,
+  );
   const archived = useSessionStore(
     (state) => !!state.sessions[serverId]?.agents.get(agentId)?.archivedAt,
   );
-  const activeTurnId = useSessionStore((state) => {
-    const turn = state.sessions[serverId]?.agents.get(agentId)?.turn;
-    return turn?.phase === "open" ? turn.turnId : null;
-  });
+  const activeTurnId = useSessionStore((state) =>
+    selectLiveActiveTurnId(state.sessions[serverId], agentId),
+  );
   const enabled = active && supported && connected && !!agentId;
   const sendingNow = useRef(false);
   const reportError = useReportActionError();
@@ -97,11 +107,22 @@ export function useMessageQueue(serverId: string, agentId: string) {
       if (immediate) sendingNow.current = true;
       try {
         const operationId = generateMessageId();
+        const operation: QueueChangeOperation =
+          action.kind === "send_now"
+            ? {
+                ...action,
+                expectedTurnId: selectLiveActiveTurnId(
+                  useSessionStore.getState().sessions[serverId],
+                  agentId,
+                ),
+                operationId,
+              }
+            : { ...action, operationId };
         await messageOutbox.commit({
           serverId,
           agentId,
           createdAt: Date.now(),
-          operation: { ...action, operationId },
+          operation,
           localAttachments: [],
         });
         await refreshMessageOutbox(serverId);
@@ -136,6 +157,8 @@ export function useMessageQueue(serverId: string, agentId: string) {
   return {
     visible: true,
     supported,
+    /** The daemon holds a message from delivery while it is being edited. */
+    editHold,
     connected,
     activeTurnId,
     snapshot: queue.data,
@@ -180,6 +203,14 @@ export function useMessageQueue(serverId: string, agentId: string) {
         agentId,
         operationId: record.operation.operationId,
       });
+      await refreshMessageOutbox(serverId);
+      await flushMessageOutbox(serverId);
+    },
+    sendEditAsNewMessage: async (record: OutboxRecord) => {
+      await messageOutbox.resendRejectedEdit(
+        { serverId, agentId, operationId: record.operation.operationId },
+        Date.now(),
+      );
       await refreshMessageOutbox(serverId);
       await flushMessageOutbox(serverId);
     },

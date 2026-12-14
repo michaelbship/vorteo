@@ -40,6 +40,8 @@ import {
   resolveContentMaxWidth,
   sanitizeFontFamily,
   saveAppSettings as saveAppSettingsPure,
+  savePluginThemeSnapshot as savePluginThemeSnapshotPure,
+  queueSettingsWrite,
   type AppSettings,
   type AppSettingsUpdate,
   type ChatDisplay,
@@ -47,6 +49,7 @@ import {
   type PullRequestOpenLocation,
   type DesktopSettingsBridge,
   type KeyValueStorage,
+  type PluginThemeSnapshot,
   type ReleaseChannel,
   type SendBehavior,
   type SendShortcut,
@@ -95,6 +98,7 @@ export {
 export type {
   AppSettings,
   AppSettingsUpdate,
+  PluginThemeSnapshot,
   ChatDisplay,
   AppLanguage,
   OpenInSidePanePreferences,
@@ -181,7 +185,7 @@ export function useAppSettings(): UseAppSettingsReturn {
     try {
       const next = { ...DEFAULT_CLIENT_SETTINGS };
       queryClient.setQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY, next);
-      await AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next));
+      await queueSettingsWrite(() => AsyncStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(next)));
     } catch (err) {
       console.error("[AppSettings] Failed to reset settings:", err);
       throw err;
@@ -274,6 +278,20 @@ export async function saveAppSettings(input: {
   await saveAppSettingsPure({
     queryClient: input.queryClient,
     updates: input.updates,
+    deps: input.deps ?? productionDeps,
+  });
+}
+
+export async function savePluginThemeSnapshot(input: {
+  queryClient: QueryClient;
+  themeId: string;
+  snapshot: PluginThemeSnapshot | null;
+  deps?: SettingsDeps;
+}): Promise<"saved" | "skipped"> {
+  return savePluginThemeSnapshotPure({
+    queryClient: input.queryClient,
+    themeId: input.themeId,
+    snapshot: input.snapshot,
     deps: input.deps ?? productionDeps,
   });
 }

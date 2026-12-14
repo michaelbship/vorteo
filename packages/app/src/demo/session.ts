@@ -16,7 +16,11 @@ import { demoFilePath } from "./files";
 import { DemoFileState, type DemoFilePersistence } from "./file-state";
 import { demoProviderUsage } from "./usage";
 import { createDemoDaemonConfig, demoProvidersSnapshot } from "./daemon-config";
-import { onDemoConnectionChange } from "./installation";
+import {
+  DEMO_RESTART_HOLD_MESSAGE,
+  demoMaintenanceFixture,
+  onDemoConnectionChange,
+} from "./installation";
 
 /** Which simulated daemon a session plays. Only the primary one holds the sample work. */
 export interface DemoSessionIdentity {
@@ -155,6 +159,7 @@ export class DemoSession {
               agentJournal: true,
               workspaceFileEditing: true,
               agentQuestions: true,
+              agentQuestionDismiss: true,
               providerUsageList: true,
               providersSnapshot: true,
               // Agent profiles read and save through the demo daemon config.
@@ -183,6 +188,7 @@ export class DemoSession {
     if (message.type === "send_agent_message_request") return this.sendDemoMessage(message);
     if (message.type === "agent.checklist.mutate.request") return this.mutateTasks(message);
     if (message.type === "agent.questions.answer.request") return this.answerQuestion(message);
+    if (message.type === "agent.questions.withdraw.request") return this.withdrawQuestion(message);
     if (message.type === "provider.usage.list.request")
       return [{ type: "provider.usage.list.response", payload: demoProviderUsage(requestId) }];
     return (
@@ -479,6 +485,8 @@ export class DemoSession {
       const text = message.text.trim();
       if (!text || text.length > 10_000)
         throw new Error("Enter a demo message of 1 to 10,000 characters.");
+      // The maintenance fixture holds new work on the Host, as a real restart hold does (#720).
+      if (demoMaintenanceFixture()) throw new Error(DEMO_RESTART_HOLD_MESSAGE);
       const timestamp = new Date().toISOString();
       const added = this.conversations.append({
         agentId: agent.id,
@@ -593,6 +601,32 @@ export class DemoSession {
             }
           : entry,
       );
+      this.publishAgent(agent);
+    }
+    return reply(agent.questions ?? [], null);
+  }
+
+  /** Removes a sample open question without answering it. */
+  private withdrawQuestion(
+    message: Extract<SessionInboundMessage, { type: "agent.questions.withdraw.request" }>,
+  ): SessionOutboundMessage[] {
+    const { requestId, agentId } = message;
+    const reply = (
+      questions: DemoAgent["questions"] | null,
+      error: string | null,
+    ): SessionOutboundMessage[] => [
+      {
+        type: "agent.questions.withdraw.response",
+        payload: { requestId, agentId, questions: questions ?? null, error },
+      },
+    ];
+    const agent = this.scenario.agents.find((entry) => entry.id === agentId);
+    const question = agent?.questions?.find((entry) => entry.id === message.questionId);
+    if (!agent || !question) return reply(null, "Demo question not found.");
+    if (question.status === "answered")
+      return reply(null, "The owner already answered this question.");
+    if (question.status === "open") {
+      agent.questions = agent.questions?.filter((entry) => entry.id !== question.id);
       this.publishAgent(agent);
     }
     return reply(agent.questions ?? [], null);

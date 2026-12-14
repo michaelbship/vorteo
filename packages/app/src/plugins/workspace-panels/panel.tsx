@@ -1,4 +1,4 @@
-import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { useSetPanelModified } from "@/panels/panel-instance-attributes";
 import type {
   PluginAgentPanelProps,
   PluginWorkspacePanelProps,
@@ -7,7 +7,7 @@ import type {
 import type { PluginTheme } from "@getpaseo/plugin";
 import { PluginClientStateProvider } from "@getpaseo/plugin/client/host";
 import { CircleAlert } from "lucide-react-native";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
@@ -42,11 +42,10 @@ function PluginPanelBody({ theme }: { theme: PluginTheme }) {
     setCurrentTabState,
     panelRevision,
   } = usePaneContext();
-  const [modified, setModified] = useState(false);
-  usePublishPanelInstanceAttributes({ modified });
+  const setModified = useSetPanelModified();
   const tab = useMemo<PluginTab>(
     () => ({ state: tabState, setState: setCurrentTabState, setModified }),
-    [tabState, setCurrentTabState],
+    [tabState, setCurrentTabState, setModified],
   );
   invariant(target.kind === "plugin", "PluginPanel requires plugin target");
   const plugin = useInstalledPlugin(serverId, target.pluginId);

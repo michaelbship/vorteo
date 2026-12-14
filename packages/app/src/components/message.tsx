@@ -361,7 +361,6 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     padding: theme.spacing[1],
     paddingTop: theme.spacing[1],
     marginTop: 0,
-    marginRight: -theme.spacing[1],
   },
   trailingRow: {
     alignSelf: "flex-end",
@@ -374,7 +373,12 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   trailingRowHidden: {
     opacity: 0,
   },
-  trailingRowReveal: revealOnGroupHover("user-message"),
+  trailingActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  trailingActionsReveal: revealOnGroupHover("user-message"),
   timestampText: {
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
@@ -400,7 +404,10 @@ function UserMessageImagePill({ image, onOpen, accessibilityLabel }: UserMessage
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
-/** Desktop reveals the row with CSS hover on the message; touch and compact layouts always show it. */
+/**
+ * The send time always shows once the message is sent. Desktop reveals the actions beside it with
+ * CSS hover on the message; touch and compact layouts always show them.
+ */
 function userMessageTrailingRowMode(pending: boolean, alwaysShown: boolean) {
   if (pending) return "hidden";
   return alwaysShown ? "visible" : "hover";
@@ -481,7 +488,13 @@ export const UserMessage = memo(function UserMessage({
     () => [
       userMessageStylesheet.trailingRow,
       trailingRowMode === "hidden" && userMessageStylesheet.trailingRowHidden,
-      trailingRowMode === "hover" && userMessageStylesheet.trailingRowReveal,
+    ],
+    [trailingRowMode],
+  );
+  const trailingActionsStyle = useMemo(
+    () => [
+      userMessageStylesheet.trailingActions,
+      trailingRowMode === "hover" && userMessageStylesheet.trailingActionsReveal,
     ],
     [trailingRowMode],
   );
@@ -496,6 +509,11 @@ export const UserMessage = memo(function UserMessage({
             agentId={agentId}
             messageId={queueMessageId}
             presentation={queue}
+            style={
+              hasText || hasImages || hasAttachments
+                ? userMessageStylesheet.imagePreviewSpacing
+                : undefined
+            }
           />
           <MessagePreview>
             {hasImages ? (
@@ -546,22 +564,25 @@ export const UserMessage = memo(function UserMessage({
             pointerEvents={trailingRowMode === "hidden" ? "none" : undefined}
             testID="user-message-trailing-row"
           >
+            {/* The time stays flush with the bubble; hover reveals the actions beside it. */}
+            <View style={trailingActionsStyle}>
+              {capabilities && messageId ? (
+                <RewindMenu
+                  capabilities={capabilities}
+                  isPending={rewindMutation.isPending}
+                  rewoundText={message}
+                  onRewind={handleRewind}
+                />
+              ) : null}
+              <TurnCopyButton
+                getContent={getMessageContent}
+                containerStyle={userMessageStylesheet.copyButton}
+                accessibilityLabel={t("message.actions.copyMessage")}
+              />
+            </View>
             <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
               {formattedTimestamp}
             </Text>
-            {capabilities && messageId ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
-            ) : null}
-            <TurnCopyButton
-              getContent={getMessageContent}
-              containerStyle={userMessageStylesheet.copyButton}
-              accessibilityLabel={t("message.actions.copyMessage")}
-            />
           </View>
         ) : null}
       </View>
@@ -574,107 +595,61 @@ interface AssistantTurnFooterProps {
   getContent?: () => string;
   completedAt?: Date;
   durationMs?: number | null;
+  /** The model the provider reported for the turn's latest reply that reported one. */
+  model?: string;
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
 }
 
 const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
   container: {
+    minHeight: 24,
     flexDirection: "row",
     alignItems: "center",
-    gap: theme.spacing[2],
+    flexWrap: "wrap",
+    gap: theme.spacing[3],
   },
   copyButton: {
     alignSelf: "center",
+    minWidth: 0,
+    minHeight: 0,
     padding: theme.spacing[1],
     paddingTop: theme.spacing[1],
     marginTop: 0,
-    marginLeft: -theme.spacing[1],
+    marginHorizontal: -theme.spacing[1],
   },
-  labelWrapper: {
-    position: "relative",
-  },
-  labelSizer: {
+  label: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
-    opacity: 0,
-  },
-  labelOverlay: {
-    position: "absolute",
-    top: 0,
-    left: 0,
-    color: theme.colors.foregroundMuted,
-    fontSize: STREAM_METADATA_FONT_SIZE,
-  },
-  // Web swaps duration for timestamp with CSS hover on the label, so both stay mounted.
-  labelHoverGroup: hoverGroup("turn-footer-label"),
-  labelHideOnHover: groupHoverStyle("turn-footer-label", { opacity: 0 }),
-  labelShowOnHover: {
-    opacity: 0,
-    ...groupHoverStyle("turn-footer-label", { opacity: 1 }),
+    lineHeight: 24,
+    fontVariant: ["tabular-nums"],
   },
 }));
-const TURN_FOOTER_PRIMARY_WEB_STYLE = [
-  assistantTurnFooterStylesheet.labelOverlay,
-  assistantTurnFooterStylesheet.labelHideOnHover,
-];
-const TURN_FOOTER_TIMESTAMP_WEB_STYLE = [
-  assistantTurnFooterStylesheet.labelOverlay,
-  assistantTurnFooterStylesheet.labelShowOnHover,
-];
-
-const TIMESTAMP_REVEAL_MS = 3000;
 
 /**
- * Footer rendered next to the copy button at the end of an assistant turn.
- * Shows the turn duration and swaps to the end timestamp when both are known.
- * A turn without a visible start shows its end timestamp directly.
+ * Footer rendered next to the copy button at the end of an assistant turn: when the reply
+ * arrived, how long the turn took and, when known, the model that wrote it. It uses the same
+ * uniform row height as the running activity bar.
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
   completedAt,
   durationMs,
+  model,
   onFork,
 }: AssistantTurnFooterProps) {
   const { t } = useTranslation();
-  const [pressedReveal, setPressedReveal] = useState(false);
-  const revealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (revealTimerRef.current) {
-        clearTimeout(revealTimerRef.current);
-        revealTimerRef.current = null;
-      }
-    };
-  }, []);
-
-  const durationLabel = useMemo(
+  const label = useMemo(
     () =>
-      durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
-    [durationMs, t],
+      [
+        completedAt ? formatMessageTimestamp(completedAt) : "",
+        durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
+        model ?? "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    [completedAt, durationMs, model, t],
   );
-  const timestampLabel = useMemo(
-    () => (completedAt ? formatMessageTimestamp(completedAt) : ""),
-    [completedAt],
-  );
-
-  const primaryLabel = durationLabel || timestampLabel;
-  const canSwap = Boolean(durationLabel && timestampLabel);
-  // Web swaps on CSS hover (see `labelHoverGroup`); native swaps on a timed press.
-  const swapOnHover = isWeb && canSwap;
-  const showTimestamp = canSwap && !isWeb && pressedReveal;
-
-  const handlePress = useCallback(() => {
-    if (isWeb || !canSwap) return;
-    if (revealTimerRef.current) {
-      clearTimeout(revealTimerRef.current);
-    }
-    setPressedReveal((prev) => !prev);
-    revealTimerRef.current = setTimeout(() => {
-      setPressedReveal(false);
-      revealTimerRef.current = null;
-    }, TIMESTAMP_REVEAL_MS);
-  }, [canSwap]);
   const handleFork = useCallback(
     (target: AssistantForkTarget) => {
       return onFork?.(target);
@@ -692,33 +667,10 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
         />
       ) : null}
       {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
-      {primaryLabel ? (
-        <Pressable
-          onPress={handlePress}
-          style={swapOnHover ? assistantTurnFooterStylesheet.labelHoverGroup : undefined}
-          accessibilityRole={canSwap ? "button" : undefined}
-          accessibilityLabel={canSwap ? `${durationLabel}, ended ${timestampLabel}` : primaryLabel}
-        >
-          <View style={assistantTurnFooterStylesheet.labelWrapper}>
-            {/* Sizer reserves space for whichever label is longer so the
-                container width is stable across hover transitions. */}
-            <Text style={assistantTurnFooterStylesheet.labelSizer} aria-hidden>
-              {primaryLabel.length >= timestampLabel.length ? primaryLabel : timestampLabel}
-            </Text>
-            {swapOnHover ? (
-              <>
-                <Text style={TURN_FOOTER_PRIMARY_WEB_STYLE}>{primaryLabel}</Text>
-                <Text style={TURN_FOOTER_TIMESTAMP_WEB_STYLE} aria-hidden>
-                  {timestampLabel}
-                </Text>
-              </>
-            ) : (
-              <Text style={assistantTurnFooterStylesheet.labelOverlay}>
-                {showTimestamp ? timestampLabel : primaryLabel}
-              </Text>
-            )}
-          </View>
-        </Pressable>
+      {label ? (
+        <Text selectable style={assistantTurnFooterStylesheet.label} testID="turn-footer-label">
+          {label}
+        </Text>
       ) : null}
     </View>
   );
@@ -901,6 +853,7 @@ export const TurnCopyButton = memo(function TurnCopyButton({
   return (
     <Pressable
       onPress={handleCopy}
+      hitSlop={10}
       style={pressableStyle}
       accessibilityRole="button"
       accessibilityLabel={
@@ -946,8 +899,19 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
   },
-  labelRow: {
+  headerToggle: {
+    flexShrink: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  headerSpacer: {
     flex: 1,
+    alignSelf: "stretch",
+  },
+  labelRow: {
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     overflow: "hidden",
@@ -1017,10 +981,6 @@ const expandableBadgeStylesheet = StyleSheet.create((theme) => ({
   openFileReveal: CAN_HOVER
     ? groupHoverStyle("tool-badge", { display: "flex" }, { display: "none" })
     : {},
-  openFileButtonPlaceholderIcon: {
-    width: 14,
-    height: 14,
-  },
   detailWrapper: {
     borderBottomLeftRadius: theme.borderRadius.lg,
     borderBottomRightRadius: theme.borderRadius.lg,
@@ -1084,8 +1044,6 @@ const OPEN_FILE_BUTTON_STYLE = [
   expandableBadgeStylesheet.openFileButton,
   expandableBadgeStylesheet.openFileReveal,
 ];
-// The shimmer overlay mirrors the button's geometry, including when hover hides it.
-const OPEN_FILE_PLACEHOLDER_STYLE = OPEN_FILE_BUTTON_STYLE;
 // On web these icons stroke with their wrapper's CSS color, which brightens on browser hover.
 const inheritedColorMapping = () => ({ color: "currentColor" });
 const restIconColorMapping = isWeb ? inheritedColorMapping : mutedForegroundColorMapping;
@@ -1350,11 +1308,23 @@ export const SpeakMessage = memo(function SpeakMessage({
 interface NotificationProps {
   level: "info" | "warning" | "error";
   message: string;
+  /** Shown under the message once the reader asks for it; it may be long. */
+  details?: string;
   disableOuterSpacing?: boolean;
   action?: ReactNode;
 }
 
 const notificationStylesheet = StyleSheet.create((theme) => ({
+  detailsToggle: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    textDecorationLine: "underline",
+  },
+  details: {
+    color: theme.colors.foreground,
+    fontFamily: theme.fontFamily.mono,
+    fontSize: theme.fontSize.sm,
+  },
   container: {
     borderRadius: theme.borderRadius.md,
     overflow: "hidden",
@@ -1402,6 +1372,7 @@ const notificationStylesheet = StyleSheet.create((theme) => ({
 export const Notification = memo(function Notification({
   level,
   message,
+  details,
   disableOuterSpacing,
   action,
 }: NotificationProps) {
@@ -1447,6 +1418,7 @@ export const Notification = memo(function Notification({
             <Text style={notificationStylesheet.messageText} selectable>
               {message}
             </Text>
+            {details ? <NotificationDetails details={details} /> : null}
             {action ? <View style={notificationStylesheet.action}>{action}</View> : null}
           </View>
         </View>
@@ -1454,6 +1426,34 @@ export const Notification = memo(function Notification({
     </View>
   );
 });
+
+/** A notification's longer text, collapsed until the reader opens it. */
+function NotificationDetails({ details }: { details: string }) {
+  const [open, setOpen] = useState(false);
+  const toggle = useCallback(() => setOpen((value) => !value), []);
+  return (
+    <View>
+      <Pressable
+        onPress={toggle}
+        accessibilityRole="button"
+        accessibilityState={open ? DETAILS_OPEN : DETAILS_CLOSED}
+        testID="notification-details-toggle"
+      >
+        <Text style={notificationStylesheet.detailsToggle}>
+          {open ? "Hide details" : "Show details"}
+        </Text>
+      </Pressable>
+      {open ? (
+        <Text style={notificationStylesheet.details} selectable testID="notification-details">
+          {details}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+const DETAILS_OPEN = { expanded: true };
+const DETAILS_CLOSED = { expanded: false };
 
 interface TodoListCardProps {
   items: TodoEntry[];
@@ -1588,7 +1588,6 @@ interface ExpandableBadgeWebShimmerOverlayProps {
   secondaryLabel?: string;
   shimmerLabelTextStyle: StyleProp<TextStyle>;
   shimmerSecondaryTextStyle: StyleProp<TextStyle>;
-  showOpenFileButton: boolean;
 }
 
 function ExpandableBadgeWebShimmerOverlay({
@@ -1596,7 +1595,6 @@ function ExpandableBadgeWebShimmerOverlay({
   secondaryLabel,
   shimmerLabelTextStyle,
   shimmerSecondaryTextStyle,
-  showOpenFileButton,
 }: ExpandableBadgeWebShimmerOverlayProps) {
   return (
     <View style={expandableBadgeStylesheet.shimmerOverlay} pointerEvents="none">
@@ -1608,14 +1606,7 @@ function ExpandableBadgeWebShimmerOverlay({
           {secondaryLabel}
         </Text>
       ) : null}
-      {showOpenFileButton ? (
-        <View style={OPEN_FILE_PLACEHOLDER_STYLE}>
-          <View style={expandableBadgeStylesheet.openFileButtonPlaceholderIcon} />
-        </View>
-      ) : null}
-      {!secondaryLabel && !showOpenFileButton ? (
-        <View style={expandableBadgeStylesheet.spacer} />
-      ) : null}
+      {!secondaryLabel ? <View style={expandableBadgeStylesheet.spacer} /> : null}
     </View>
   );
 }
@@ -1639,9 +1630,6 @@ interface ExpandableBadgeLabelRowProps {
   onLabelRowLayout: (event: LayoutChangeEvent) => void;
   onLabelLayout: (event: LayoutChangeEvent) => void;
   onSecondaryLayout: (event: LayoutChangeEvent) => void;
-  /** Mounts the open-file button; on hover-capable web it shows only while the header is hovered. */
-  showOpenFileButton: boolean;
-  onOpenFilePress: (event: GestureResponderEvent) => void;
 }
 
 function ExpandableBadgeLabelRow({
@@ -1663,10 +1651,7 @@ function ExpandableBadgeLabelRow({
   onLabelRowLayout,
   onLabelLayout,
   onSecondaryLayout,
-  showOpenFileButton,
-  onOpenFilePress,
 }: ExpandableBadgeLabelRowProps) {
-  const { t } = useTranslation();
   return (
     <View
       style={expandableBadgeStylesheet.labelRow}
@@ -1685,25 +1670,12 @@ function ExpandableBadgeLabelRow({
         shouldMeasureWebShimmer={shouldMeasureWebShimmer}
         onSecondaryLayout={onSecondaryLayout}
       />
-      {showOpenFileButton ? (
-        <Pressable
-          onPress={onOpenFilePress}
-          accessibilityRole="button"
-          accessibilityLabel={t("message.actions.openFile")}
-          testID="tool-call-open-file"
-          style={OPEN_FILE_BUTTON_STYLE}
-          hitSlop={6}
-        >
-          <ThemedFileSymlinkIcon size={14} uniProps={inheritedColorMapping} />
-        </Pressable>
-      ) : null}
       {isWebShimmer ? (
         <ExpandableBadgeWebShimmerOverlay
           label={label}
           secondaryLabel={secondaryLabel}
           shimmerLabelTextStyle={shimmerLabelTextStyle}
           shimmerSecondaryTextStyle={shimmerSecondaryTextStyle}
-          showOpenFileButton={showOpenFileButton}
         />
       ) : null}
       {isNativeShimmer ? (
@@ -1919,6 +1891,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   borderlessWhenExpanded = false,
   testID,
 }: ExpandableBadgeProps) {
+  const { t } = useTranslation();
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const [isPressed, setIsPressed] = useState(false);
   const isInteractive = Boolean(onToggle);
@@ -2079,6 +2052,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   const pressableStyle = useMemo(
     () => [
       expandableBadgeStylesheet.pressable,
+      expandableBadgeStylesheet.headerRow,
       expandableBadgeStylesheet.headerHoverGroup,
       isPressed && isInteractive ? expandableBadgeStylesheet.pressablePressed : null,
       isExpanded && expandableBadgeStylesheet.pressableExpanded,
@@ -2168,19 +2142,21 @@ export const ExpandableBadge = memo(function ExpandableBadge({
       }
     : {};
 
+  const showOpenFileButton = Boolean(onOpenFile && isWeb);
+
   return (
     <View
       style={containerStyle}
       testID={testID}
       onPointerLeave={isWeb ? handlePointerLeave : undefined}
     >
-      <Pressable
-        {...pressHandlers}
-        disabled={!isInteractive}
-        accessibilityState={accessibilityState}
-        style={pressableStyle}
-      >
-        <View style={expandableBadgeStylesheet.headerRow}>
+      <View style={pressableStyle}>
+        <Pressable
+          {...pressHandlers}
+          disabled={!isInteractive}
+          accessibilityState={accessibilityState}
+          style={expandableBadgeStylesheet.headerToggle}
+        >
           <View style={expandableBadgeStylesheet.iconBadge}>{iconSlotNode}</View>
           <ExpandableBadgeLabelRow
             label={label}
@@ -2201,11 +2177,31 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             onLabelRowLayout={handleLabelRowLayout}
             onLabelLayout={handleLabelLayout}
             onSecondaryLayout={handleSecondaryLayout}
-            showOpenFileButton={Boolean(onOpenFile && isWeb)}
-            onOpenFilePress={handleOpenFilePress}
           />
-        </View>
-      </Pressable>
+        </Pressable>
+        {showOpenFileButton ? (
+          <Pressable
+            onPress={handleOpenFilePress}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.actions.openFile")}
+            testID="tool-call-open-file"
+            style={OPEN_FILE_BUTTON_STYLE}
+            hitSlop={6}
+          >
+            <ThemedFileSymlinkIcon size={14} uniProps={inheritedColorMapping} />
+          </Pressable>
+        ) : null}
+        {isInteractive ? (
+          <Pressable
+            onPress={onToggle}
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
+            accessible={false}
+            focusable={false}
+            style={expandableBadgeStylesheet.headerSpacer}
+          />
+        ) : null}
+      </View>
       {detailContent ? (
         <Pressable
           ref={detailWrapperRef}

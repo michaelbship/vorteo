@@ -1,6 +1,13 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
+/**
+ * Factory modes. Kept here, not imported from `./lean`, because this file has no relative
+ * imports: the app's Metro bundler cannot resolve `./lean.js`, and the daemon's Node runtime
+ * cannot resolve `./lean`. Same values as FACTORY_MODES in `lean.ts`; change both together.
+ */
+const FactoryModeSchema = z.enum(["crew", "lean"]);
+
 /** Stored role identities, in sidebar folder order. Never rename one: state files keep them. */
 export const PROJECT_FACTORY_ROLE_IDS = [
   "factory-triage",
@@ -46,6 +53,63 @@ export const ProjectFactoryDrainSchema = z.object({
   pausedAt: z.string(),
 });
 
+/** Only named subprocess facts cross the assignment boundary; no raw error text. */
+export const ProjectFactoryAssignmentDiagnosticSchema = z.object({
+  category: z.enum([
+    "transport",
+    "timeout",
+    "spawn",
+    "exit",
+    "signal",
+    "http",
+    "response",
+    "content",
+    "schema",
+  ]),
+  code: z
+    .union([
+      z.enum([
+        "ENOENT",
+        "EACCES",
+        "EPERM",
+        "EAGAIN",
+        "ENOMEM",
+        "ETIMEDOUT",
+        "ERR_CHILD_PROCESS_STDIO_MAXBUFFER",
+        "ABORT_ERR",
+      ]),
+      z.number().int().min(0).max(255),
+    ])
+    .nullable(),
+  signal: z
+    .enum([
+      "SIGTERM",
+      "SIGKILL",
+      "SIGINT",
+      "SIGABRT",
+      "SIGHUP",
+      "SIGQUIT",
+      "SIGSEGV",
+      "SIGPIPE",
+      "SIGBUS",
+      "SIGILL",
+      "SIGFPE",
+      "SIGTRAP",
+    ])
+    .nullable(),
+  killed: z.boolean().nullable(),
+  timeout: z.enum(["confirmed", "unknown"]),
+  httpStatus: z.number().int().min(100).max(599).nullable(),
+  /** Generated from safe facts, never stderr or Error.message. */
+  reason: z
+    .string()
+    .max(240)
+    .regex(/^[^\r\n]*$/),
+});
+export type ProjectFactoryAssignmentDiagnostic = z.infer<
+  typeof ProjectFactoryAssignmentDiagnosticSchema
+>;
+
 /**
  * Who runs Triage and Releases for a repository, from `.github/factory.json` on its default
  * branch. "none" means no file, so every installation keeps single-installation behavior.
@@ -57,6 +121,8 @@ export const ProjectFactoryAssignmentSchema = z.object({
   releases: z.string().nullable(),
   /** Why the file could not be used; null when it was. */
   detail: z.string().nullable(),
+  /** Optional for state and peers written before assignment diagnostics. */
+  diagnostics: ProjectFactoryAssignmentDiagnosticSchema.optional(),
   readAt: z.string(),
 });
 export type ProjectFactoryAssignment = z.infer<typeof ProjectFactoryAssignmentSchema>;
@@ -89,6 +155,7 @@ export const ProjectFactoryIssueAgentHostSchema = z.object({
 export type ProjectFactoryIssueAgentHost = z.infer<typeof ProjectFactoryIssueAgentHostSchema>;
 
 export const ProjectFactoryStateSchema = z.object({
+  cleanupPending: z.object({ pauseId: z.string().uuid() }).optional(),
   schemaVersion: z.literal(1),
   serverId: z.string().min(1),
   projectId,
@@ -97,6 +164,11 @@ export const ProjectFactoryStateSchema = z.object({
    * `.github/factory.json`. Optional so older daemons still parse.
    */
   installation: z.string().min(1).optional(),
+  /**
+   * "crew" (today's five roles) or "lean". Absent from daemons without the lean mode, which
+   * means crew. A string so a later mode never fails an older client.
+   */
+  mode: z.string().optional(),
   /** The last `.github/factory.json` read; null before the first. Optional for older daemons. */
   assignment: ProjectFactoryAssignmentSchema.nullable().optional(),
   /**
@@ -209,6 +281,11 @@ export const ProjectFactoryQueueSchema = z.object({
         })
         .nullable()
         .optional(),
+      /**
+       * Why no trusted account has approved the issue's current text; `factory.project.claim`
+       * refuses it until one does. Absent when trusted, and from daemons without intake trust.
+       */
+      untrusted: z.string().optional(),
     }),
   ),
 });
@@ -226,6 +303,14 @@ export const factoryProjectEnable = defineRpc({
     repository: ProjectFactoryRepositorySchema,
     /** Existing agents to bind to roles instead of creating new ones. */
     adopt: z.partialRecord(ProjectFactoryRoleIdSchema, z.string().min(1)).optional(),
+    /**
+     * Owner-only, and sent only to daemons advertising `factoryLean`; an older daemon refuses
+     * the unknown key. Absent keeps the project's mode, or crew for a new one.
+     */
+    mode: FactoryModeSchema.optional(),
+    approvedPolicy: z
+      .object({ branch: z.string().min(1), commit: z.string().regex(/^[a-f0-9]{40}$/u) })
+      .optional(),
   }),
   output: ProjectFactoryStateSchema,
 });
@@ -233,6 +318,23 @@ export const factoryProjectEnable = defineRpc({
 export const factoryProjectPause = defineRpc({
   name: "factory.project.pause",
   input: projectInput,
+  output: ProjectFactoryStateSchema,
+});
+
+/** A one-use local operator request, scoped to the native daemon home. */
+export function pausedRunnerRequestFile(requestId: string): string {
+  return ".factory-pause-" + z.string().uuid().parse(requestId);
+}
+
+/** Retries a single fenced pause without changing its drain or resuming intake. */
+export const factoryProjectRetryCleanup = defineRpc({
+  name: "factory.project.retry_cleanup",
+  input: z.strictObject({
+    projectId,
+    pauseId: z.string().uuid(),
+    requestId: z.string().uuid(),
+    agentId: z.string().min(1).max(256),
+  }),
   output: ProjectFactoryStateSchema,
 });
 
@@ -261,6 +363,8 @@ export const factoryProjectConfigure = defineRpc({
     workerProfileId: nullableId.optional(),
     reviewerProfileId: nullableId.optional(),
     issueAgents: ProjectFactoryIssueAgentsSchema.optional(),
+    /** Owner-only switch between crew and lean; drains first. Only to `factoryLean` daemons. */
+    mode: FactoryModeSchema.optional(),
   }),
   output: ProjectFactoryStateSchema,
 });
@@ -286,6 +390,7 @@ export const ProjectFactoryListSchema = z.object({
       state: z.enum(["off", "on", "paused", "unavailable"]),
       repository: ProjectFactoryRepositorySchema.nullable(),
       paused: z.boolean(),
+      cleanupPending: z.object({ pauseId: z.string().uuid() }).optional(),
       /** Set while pause_all holds this project; resume_all releases exactly these. */
       drain: ProjectFactoryDrainSchema.nullable(),
     }),
@@ -413,6 +518,16 @@ export const ProjectFactoryClaimSchema = z.object({
   headSha: z.string().nullable(),
   /** Lines to put in the plan comment and PR body; set when this installation owns the claim. */
   marker: z.string().nullable(),
+  /**
+   * The issue as agents receive it, set with the marker: the trusted task, then outside comments
+   * in a marked block. Absent from daemons without intake trust.
+   */
+  brief: z.string().optional(),
+  /**
+   * The issue's open pull request head that the owner-only file check read. Merge only this
+   * commit, pinned with `gh pr merge --match-head-commit`. Absent without an open pull request.
+   */
+  checkedHeadSha: z.string().optional(),
 });
 export type ProjectFactoryClaim = z.infer<typeof ProjectFactoryClaimSchema>;
 
@@ -519,6 +634,7 @@ export const PROJECT_FACTORY_RPCS = [
   factoryProjectQueue,
   factoryProjectEnable,
   factoryProjectPause,
+  factoryProjectRetryCleanup,
   factoryProjectResume,
   factoryProjectDisable,
   factoryProjectConfigure,

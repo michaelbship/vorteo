@@ -1,3 +1,4 @@
+import { createDaemonStandingRuntime } from "./maintenance/daemon-standing-runtime.js";
 import { installContainerSource } from "./container-updates.js";
 import * as lifecycleJournal from "./lifecycle-journal.js";
 import type { LifecycleJob } from "./lifecycle-journal.js";
@@ -6,6 +7,7 @@ import { PreviewBrokerDeploymentPreparationSchema } from "@getpaseo/protocol/pre
 import type { BrokerDeploymentExecutor } from "./preview-broker-deployment-workflow.js";
 import { z } from "zod";
 import {
+  readdir,
   mkdtemp,
   writeFile,
   rm,
@@ -16,8 +18,18 @@ import {
   chmod,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
+import { hostPhaseState, createHostReleaseObserver, createSourceInstallAdapter } from "./server.js";
 import { InstallationSourceUpdates } from "./source-updates.js";
+import {
+  releaseRelinksSurvivingServices,
+  replaceHostKeepingTerminals,
+} from "./host-install-terminals.js";
 import { hostReleaseRetentionIdle } from "./host-release-retention.js";
+import {
+  RESTART_PROGRESS_STEPS_MAX,
+  recordRestartStep,
+  type RestartProgressRecord,
+} from "./restart-progress.js";
 import { digestBootstrapArtifact } from "./coordinator-bootstrap-artifact.js";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,6 +37,7 @@ import { expect, test, vi } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   createInstallationRestartExecutor,
+  hostServiceCommands,
   createInstallationRegistrationAdmission,
   validateHostStartup,
 } from "./daemon.js";
@@ -597,17 +610,78 @@ test("force restart persists continuation intent before capture and releases onl
   expect(calls).toEqual(["capture", "restart", "ready"]);
 });
 
-test.each(["legacy", "continuation"] as const)(
-  "%s hold release retry restores completed detail after journal recovery without restarting",
-  async (adapter) => {
+const hostileReleaseError =
+  "target offline \x1b[31mcolor\x1b[0m \x1b]0;hidden-title\x07 " +
+  "https://synthetic-user:synthetic-pass@example.invalid/path?token=synthetic-query " +
+  "Authorization: Bearer synthetic-bearer /home/synthetic-linux/.credentials " +
+  "/Users/synthetic-mac/.config C:\\Users\\synthetic-windows\\.config " +
+  "sk-synthetic-token ghp_syntheticgithubtoken " +
+  "eyJsyntheticpayload.eyJsyntheticclaims.syntheticSignature " +
+  '{"token":"synthetic-json-secret","password":"synthetic-json-password"} ' +
+  "Authorization: Basic ZmFrZTp0b2tlbg== " +
+  "access_token=short-secret refresh_token=short-secret client_secret=short-secret db_password=short-secret AWS_SECRET_ACCESS_KEY=short-secret passwd=short-secret cookie=short-secret " +
+  '{"access_token":"short-secret","password":"escaped\\\"secret"} ' +
+  "Owner approved an immediate restart.\u202e " +
+  "x ".repeat(1_000_000) +
+  "\u2028hidden-second-line\u2029hidden-third-line";
+
+test.each([
+  {
+    adapter: "legacy",
+    message: "Timeout waiting for message (5000ms)",
+    category: "Release timed out.",
+  },
+  {
+    adapter: "continuation",
+    message: "Timeout waiting for message (5000ms)",
+    category: "Release timed out.",
+  },
+  {
+    adapter: "legacy",
+    message: "target offline",
+    category: "Unclassified release failure; consult the coordinator log.",
+  },
+  {
+    adapter: "continuation",
+    message: "target offline",
+    category: "Unclassified release failure; consult the coordinator log.",
+  },
+  {
+    adapter: "legacy",
+    message: "private connection detail",
+    code: "ECONNREFUSED",
+    category: "Release connection refused or unreachable.",
+  },
+  {
+    adapter: "legacy",
+    message: hostileReleaseError,
+    hostile: true,
+    category: "Unclassified release failure; consult the coordinator log.",
+  },
+  {
+    adapter: "continuation",
+    message: hostileReleaseError,
+    hostile: true,
+    name: "DaemonRpcError",
+    category: "Daemon RPC release failed.",
+  },
+])(
+  "$adapter release preserves fixed failure categories ($category) after recovery without restarting",
+  async ({ adapter, message, code, name, hostile, category }) => {
     const journal = new MemoryJournal();
-    const restart = vi.fn(async () => "replacement verified");
+    const restart = vi.fn(async () => "unexpected force restart");
+    const restartWhenIdle = vi.fn(async () => "replacement verified");
     const release = vi.fn(async () => true);
-    release.mockRejectedValueOnce(new Error("target offline\nprivate diagnostic continuation"));
+    const error = Object.assign(new Error(`${message}\nprivate diagnostic continuation`), {
+      code: hostile ? hostileReleaseError : code,
+      name: name ?? "Error",
+    });
+    release.mockRejectedValue(error);
+    const now = () => Date.parse("2026-11-19T00:00:00Z");
     const progress = vi.fn();
     const executor: RestartExecutor = {
       restart,
-      restartWhenIdle: restart,
+      restartWhenIdle,
       inspect: async () => idleImpact("host"),
       holdCurrentTurns: async () => {},
       releaseCurrentTurns: async () => {
@@ -617,42 +691,131 @@ test.each(["legacy", "continuation"] as const)(
         ? { captureRestartContinuation: async () => {}, releaseRestartContinuation: release }
         : {}),
     };
-    const queue = new InstallationRestarts(
-      journal,
-      executor,
-      Date.now,
-      {},
-      {
-        fenced: false,
-        progress,
-      },
-    );
+    const queue = new InstallationRestarts(journal, executor, now, {}, { fenced: false, progress });
     const request = queue.request({ target: "host", reason: "Release completed hold" }, "owner");
     queue.decide(request.id, request.revision, "finish-current-turns");
     await queue.drain();
     expect(journal.jobs[0]).toMatchObject({ status: "succeeded", detail: "replacement verified" });
     await queue.drain();
+    const receipt = (categories: string[], confirmed = false) =>
+      `replacement verified\nHold release failures:\n${categories.join("\n")}${confirmed ? "\nHold release confirmed after retry." : ""}`;
     expect(journal.jobs[0]).toMatchObject({
       status: "succeeded",
-      detail: "Waiting for the environment to release its restart hold.",
+      detail: receipt([category]),
+      holdReleased: false,
     });
-    expect(journal.jobs[0].holdReleased).not.toBe(true);
+    expect(JSON.stringify(journal.jobs)).not.toContain("private diagnostic continuation");
+    expect(restartWhenIdle).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
     expect(release).toHaveBeenCalledTimes(1);
+    // Preserve only the existing coordinator log's first-line disclosure scope.
     expect(progress).toHaveBeenLastCalledWith("Restart hold release failed", {
       jobId: request.id,
       target: "host",
-      detail: "target offline",
+      detail: message,
     });
-    const reopened = new InstallationRestarts(journal, executor);
+    let reopened = new InstallationRestarts(journal, executor, now);
+    const writes = vi.spyOn(journal, "write");
+    const stableRead = (detail: string) => {
+      writes.mockClear();
+      const before = structuredClone(journal.jobs);
+      for (let attempt = 0; attempt < 3; attempt++) expect(reopened.list()[0].detail).toBe(detail);
+      expect(writes).not.toHaveBeenCalled();
+      expect(journal.jobs).toEqual(before);
+      expect(restartWhenIdle).toHaveBeenCalledTimes(1);
+      expect(restart).not.toHaveBeenCalled();
+    };
+    stableRead(receipt([category]));
+    for (let attempt = 0; attempt < 12; attempt++) {
+      await reopened.drain();
+      expect(journal.jobs[0].detail).toBe(receipt([category]));
+      stableRead(receipt([category]));
+    }
+    let categories = [category];
+    if (hostile) {
+      const unknown = "Unclassified release failure; consult the coordinator log.";
+      for (const legacy of [
+        `replacement verified\nHold release initially failed: ${message}\nHold release remains unconfirmed.`,
+        `replacement verified\nHold release initially failed (untrusted daemon diagnostic): ${message}\nHold release remains unconfirmed.`,
+      ]) {
+        journal.jobs[0].detail = legacy;
+        reopened = new InstallationRestarts(journal, executor, now);
+        stableRead(receipt([unknown]));
+        await reopened.drain();
+        categories = [...new Set([unknown, category])];
+        expect(journal.jobs[0].detail).toBe(receipt(categories));
+        stableRead(receipt(categories));
+      }
+      expect(JSON.stringify(journal.jobs)).not.toMatch(
+        /synthetic|Owner approved|Bearer|Basic|ZmFrZ|hidden/,
+      );
+    }
+    const previousFailure = journal.jobs[0].detail;
+    release.mockRejectedValueOnce(new Error("release acknowledgement lost\u2028second diagnostic"));
+    await reopened.drain();
+    categories = [
+      ...new Set([...categories, "Unclassified release failure; consult the coordinator log."]),
+    ];
+    expect(journal.jobs[0]).toMatchObject({ holdReleased: false, detail: receipt(categories) });
+    expect(journal.jobs[0].detail.startsWith(previousFailure)).toBe(true);
+    stableRead(receipt(categories));
+    const beforeConfirmation = journal.jobs[0].detail;
+    release.mockResolvedValue(true);
     await reopened.drain();
     expect(journal.jobs[0]).toMatchObject({
       status: "succeeded",
-      detail: "Restart completed and its hold was released.",
       holdReleased: true,
+      detail: receipt(categories, true),
     });
+    expect(journal.jobs[0].detail.startsWith(beforeConfirmation)).toBe(true);
+    stableRead(receipt(categories, true));
+    const attempts = release.mock.calls.length;
     await reopened.drain();
-    expect(release).toHaveBeenCalledTimes(2);
-    expect(restart).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledTimes(attempts);
+    expect(restartWhenIdle).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
+  },
+);
+
+test.each(["succeeded", "rejected"] as const)(
+  "legacy waiting receipt preserves %s outcome after release",
+  async (status) => {
+    const journal = new MemoryJournal();
+    const restart = vi.fn(async () => "unexpected restart");
+    const release = vi.fn(async () => {});
+    const now = () => Date.parse("2026-11-19T00:00:00Z");
+    const executor = {
+      restart,
+      restartWhenIdle: restart,
+      inspect: async () => idleImpact("host"),
+      releaseCurrentTurns: release,
+      holdCurrentTurns: async () => {},
+    };
+    const queue = new InstallationRestarts(journal, executor, now);
+    const request = queue.request({ target: "host", reason: "Legacy cancelled hold" }, "owner");
+    const approved = queue.decide(request.id, request.revision, "finish-current-turns");
+    queue.decide(request.id, approved.revision, "cancel");
+    journal.jobs[0] = {
+      ...journal.jobs[0],
+      status,
+      detail: "Waiting for the environment to release its restart hold.",
+      holdReleased: false,
+    };
+    const reopened = new InstallationRestarts(journal, executor, now);
+    const writes = vi.spyOn(journal, "write");
+    const initial = reopened.list();
+    expect(reopened.list()).toEqual(initial);
+    expect(writes).not.toHaveBeenCalled();
+    await reopened.drain();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(journal.jobs[0]).toMatchObject({ status, holdReleased: true });
+    writes.mockClear();
+    expect(reopened.list()[0].detail).toBe(journal.jobs[0].detail);
+    expect(reopened.list()[0].detail.includes("Restart completed")).toBe(status === "succeeded");
+    expect(writes).not.toHaveBeenCalled();
+    await reopened.drain();
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(restart).not.toHaveBeenCalled();
   },
 );
 
@@ -702,7 +865,9 @@ test("failed restart retains uncertain continuation when replacement refuses can
   const reopened = new InstallationRestarts(journal, executor);
   await reopened.drain();
   expect(release).toHaveBeenCalledWith("host", request.id, "cancelled");
-  expect(reopened.list()[0]?.holdReleased).toBeUndefined();
+  expect(reopened.list()[0]?.holdReleased).toBe(false);
+  expect(reopened.list()[0]?.detail).toContain("replacement readiness unknown");
+  expect(reopened.list()[0]?.detail).toContain("Unclassified release failure");
   expect(reopened.list()[0]?.continuationCaptureRequested).toBe(true);
   expect(restart).toHaveBeenCalledTimes(1);
 });
@@ -747,7 +912,7 @@ test("a legacy executor cannot bypass recorded continuation capture", async () =
   expect(restart).not.toHaveBeenCalled();
   expect(reopened.list()[0]?.continuationCaptureRequested).toBe(true);
   expect(reopened.list()[0]?.status).toBe("failed");
-  expect(reopened.list()[0]?.holdReleased).toBeUndefined();
+  expect(reopened.list()[0]?.holdReleased).toBe(false);
 });
 
 test("retained approved idle capture refuses a missing adapter before dispatch", async () => {
@@ -864,13 +1029,14 @@ test("a finish-current-turns hold asks the owner after its deadline and logs hol
     },
   };
   const progress: Array<{ message: string; fields: Record<string, unknown> }> = [];
+  const restart = vi.fn(async () => "unexpected force restart");
   const restartWhenIdle = vi.fn(async () => "replacement verified");
   const executor: RestartExecutor = {
     restartContinuationAvailable: async () => false,
     inspect: async () => idleImpact("host", busy),
     holdCurrentTurns: async () => {},
     releaseCurrentTurns: async () => {},
-    restart: async () => "wrong",
+    restart,
     restartWhenIdle,
   };
   const startup = (): RestartStartupOptions => ({
@@ -895,13 +1061,13 @@ test("a finish-current-turns hold asks the owner after its deadline and logs hol
   expect(recovered.holdDeadlineExceeded(request.id)).toBe(true);
   expect(recovered.list()[0]).toMatchObject({
     status: "approved",
-    detail: expect.stringContaining("Restart now to interrupt them, or cancel."),
   });
   // Neither the journal nor the shared job carries the private hold fields.
   expect(JSON.stringify(journal.jobs)).not.toContain("holdStartedAt");
   expect(JSON.stringify(journal.jobs)).not.toContain("holdDeadlineExceeded");
   // Past the deadline it stops waiting silently, but never interrupts the turns itself.
   expect(restartWhenIdle).not.toHaveBeenCalled();
+  expect(restart).not.toHaveBeenCalled();
   expect(progress.filter((entry) => entry.message.includes("deadline"))).toHaveLength(1);
   // Holder changes are logged by ID only, once per change, and never for an idle first check.
   const holders = progress.filter((entry) => entry.message === "Restart hold holders changed");
@@ -915,6 +1081,299 @@ test("a finish-current-turns hold asks the owner after its deadline and logs hol
   recovered.request({ target: "container-daemon", reason: "Next" }, "owner");
   await recovered.drain();
   expect(saved).toEqual({});
+  expect(restart).not.toHaveBeenCalled();
+  expect(restartWhenIdle).toHaveBeenCalledTimes(1);
+});
+
+function memoryState(initial?: unknown) {
+  const state = {
+    saved: initial,
+    read: () => state.saved,
+    write: (value: unknown) => {
+      state.saved = structuredClone(value);
+    },
+  };
+  return state;
+}
+
+function onlyJob(queue: InstallationRestarts): RestartJob {
+  const [job] = queue.list();
+  if (!job) throw new Error("No restart job");
+  return job;
+}
+
+function holdingExecutor(
+  state: { busy: boolean },
+  extra: Partial<RestartExecutor> = {},
+): RestartExecutor {
+  return {
+    restartContinuationAvailable: async () => false,
+    inspect: async () => idleImpact("host", state.busy),
+    holdCurrentTurns: async () => {},
+    releaseCurrentTurns: async () => {},
+    restart: vi.fn(async () => "unexpected force restart"),
+    restartWhenIdle: vi.fn(async () => "replacement verified"),
+    ...extra,
+  };
+}
+
+test("operation progress records the coordinator's own steps, survives a restart and starts the hold at admission close", async () => {
+  const journal = new MemoryJournal();
+  const start = Date.parse("2026-11-27T20:00:00.000Z");
+  let now = start;
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  const state = { busy: true };
+  const holdState = memoryState({});
+  const progressState = memoryState();
+  const executor = holdingExecutor(state);
+  const startup = (): RestartStartupOptions => ({
+    fenced: false,
+    finishTurnsDeadlineMs: 15 * 60_000,
+    afterHoldDeadline: "ask",
+    holdState,
+    progressState,
+  });
+  const queue = new InstallationRestarts(journal, executor, () => now, {}, startup());
+  const request = queue.request({ target: "host", reason: "Hold" }, "owner");
+  now = start + 60_000;
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  // Admission closes five minutes after approval, when the target acknowledges the hold.
+  now = start + 6 * 60_000;
+  await queue.drain();
+  expect(queue.progressReply(onlyJob(queue))).toMatchObject({
+    startedAt: at(6),
+    step: "holding-turns",
+    stepStartedAt: at(6),
+    holdStartedAt: at(6),
+    holdDeadlineAt: at(21),
+  });
+
+  now = start + 36 * 60_000;
+  const recovered = new InstallationRestarts(journal, executor, () => now, {}, startup());
+  const resumed = recovered.progressReply(onlyJob(recovered));
+  expect(resumed.steps?.map((step) => step.step)).toEqual([
+    "awaiting-approval",
+    "waiting-to-start",
+    "holding-turns",
+  ]);
+  expect(resumed.stepStartedAt).toBe(at(6));
+
+  state.busy = false;
+  await recovered.drain();
+  await recovered.drain();
+  const done = recovered.progressReply(onlyJob(recovered));
+  expect(onlyJob(recovered).status).toBe("succeeded");
+  expect(done.steps?.map((step) => step.step)).toEqual([
+    "awaiting-approval",
+    "waiting-to-start",
+    "holding-turns",
+    "restarting",
+    "succeeded",
+  ]);
+  expect(done.steps?.[2]).toEqual({ step: "holding-turns", startedAt: at(6), finishedAt: at(36) });
+  // The hold's start and enforced deadline outlive the private hold record, so history shows the overrun.
+  expect(done).toMatchObject({
+    startedAt: at(6),
+    finishedAt: at(36),
+    step: "succeeded",
+    holdStartedAt: at(6),
+    holdDeadlineAt: at(21),
+  });
+  // The shared journal never carries the coordinator-private history.
+  expect(JSON.stringify(journal.jobs)).not.toContain("holding-turns");
+  expect(JSON.stringify(progressState.saved)).toContain("holding-turns");
+});
+
+test("operation progress keeps the newest 16 steps", () => {
+  const queue = new InstallationRestarts(
+    new MemoryJournal(),
+    holdingExecutor({ busy: false }),
+    () => 0,
+  );
+  const job = queue.request({ target: "host", reason: "Cap" }, "owner");
+  let record: RestartProgressRecord | undefined;
+  for (let index = 0; index < 20; index += 1) {
+    const status = index % 2 === 0 ? "pending" : "approved";
+    record = recordRestartStep(record, { ...job, status }, new Date(index * 1000).toISOString());
+  }
+  expect(record?.steps).toHaveLength(RESTART_PROGRESS_STEPS_MAX);
+  expect(record?.steps.at(-1)).toEqual({
+    step: "waiting-to-start",
+    startedAt: new Date(19_000).toISOString(),
+    finishedAt: null,
+  });
+  expect(record?.steps[0]?.startedAt).toBe(new Date(4000).toISOString());
+});
+
+test.each([
+  { name: "a truncated file", read: () => JSON.parse('{"a":'), reason: "unreadable" },
+  {
+    name: "a file of the wrong shape",
+    read: () => ({ job: { steps: "lost" } }),
+    reason: "unrecognized",
+  },
+  {
+    name: "an unreadable file",
+    read: () => {
+      throw new Error("EACCES");
+    },
+    reason: "unreadable",
+  },
+])("a damaged progress history never stops a restart: $name", async ({ read, reason }) => {
+  const journal = new MemoryJournal();
+  const progress: Array<{ message: string; fields: Record<string, unknown> }> = [];
+  const executor = holdingExecutor({ busy: false });
+  const queue = new InstallationRestarts(
+    journal,
+    executor,
+    () => Date.now(),
+    {},
+    {
+      fenced: false,
+      progressState: { read, write: () => {} },
+      progress: (message, fields) => progress.push({ message, fields }),
+    },
+  );
+  const request = queue.request({ target: "host", reason: "Damaged history" }, "owner");
+  queue.decide(request.id, request.revision, "approve");
+  await queue.drain();
+  expect(onlyJob(queue).status).toBe("succeeded");
+  const logged = progress.filter((entry) =>
+    entry.message.includes("progress history was unreadable"),
+  );
+  expect(logged).toEqual([{ message: expect.any(String), fields: { reason } }]);
+  expect(queue.progressReply(onlyJob(queue)).step).toBe("succeeded");
+});
+
+test.each([
+  {
+    name: "an agent's request",
+    requestedBy: "host-agent" as const,
+    requester: "5b4d0f5e-7c1a-4f4b-9d6e-2f0f3c9a1b2c",
+    notice: "not-notified",
+  },
+  {
+    name: "the owner's request",
+    requestedBy: "owner" as const,
+    requester: undefined,
+    notice: undefined,
+  },
+])(
+  "an overdue hold is recorded for the owner, never delivered into a thread: $name",
+  async ({ requestedBy, requester, notice }) => {
+    const journal = new MemoryJournal();
+    let now = Date.now();
+    const state = { busy: true };
+    const progressState = memoryState();
+    const executor = holdingExecutor(state);
+    const queue = new InstallationRestarts(
+      journal,
+      executor,
+      () => now,
+      {},
+      {
+        fenced: false,
+        finishTurnsDeadlineMs: 1000,
+        afterHoldDeadline: "ask",
+        holdState: memoryState({}),
+        progressState,
+      },
+    );
+    const request = queue.request(
+      { target: "host", reason: "Install", ...(requester ? { requester } : {}) },
+      requestedBy,
+    );
+    queue.decide(request.id, request.revision, "finish-current-turns");
+    await queue.drain();
+    now += 1001;
+    await queue.drain();
+    await queue.drain();
+    expect(queue.holdDeadlineExceeded(request.id)).toBe(true);
+    expect(queue.progressReply(onlyJob(queue)).requesterNotice).toBe(notice);
+    // The executor has no route into a thread, so no owner evidence or permission change can
+    // follow from a free-text requester label; the label is never copied into private history.
+    if (requester) expect(JSON.stringify(progressState.saved)).not.toContain(requester);
+    state.busy = false;
+    await queue.drain();
+    await queue.drain();
+    expect(onlyJob(queue).status).toBe("succeeded");
+    expect(queue.progressReply(onlyJob(queue)).requesterNotice).toBe(notice);
+  },
+);
+
+test("a history first seen at startup reports unknown times instead of inventing them", async () => {
+  const journal = new MemoryJournal();
+  const start = Date.parse("2026-11-27T20:00:00.000Z");
+  let now = start;
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  const state = { busy: true };
+  const holdState = memoryState({});
+  const executor = holdingExecutor(state);
+  // A coordinator that kept no history file holds a restart for a while.
+  const first = new InstallationRestarts(
+    journal,
+    executor,
+    () => now,
+    {},
+    {
+      fenced: false,
+      finishTurnsDeadlineMs: 15 * 60_000,
+      holdState,
+    },
+  );
+  const held = first.request({ target: "host", reason: "Held" }, "owner");
+  first.decide(held.id, held.revision, "finish-current-turns");
+  now = start + 2 * 60_000;
+  await first.drain();
+  const waiting = first.request({ target: "container-daemon", reason: "Waiting" }, "owner");
+
+  now = start + 40 * 60_000;
+  const progressState = memoryState();
+  const second = new InstallationRestarts(
+    journal,
+    executor,
+    () => now,
+    {},
+    {
+      fenced: false,
+      finishTurnsDeadlineMs: 15 * 60_000,
+      holdState,
+      progressState,
+    },
+  );
+  const job = (id: string) => {
+    const found = second.list().find((item) => item.id === id);
+    if (!found) throw new Error("missing job");
+    return found;
+  };
+  const reconstructed = second.progressReply(job(held.id));
+  expect(reconstructed).toMatchObject({
+    progressReconstructed: true,
+    step: "holding-turns",
+    steps: [{ step: "holding-turns", startedAt: null, finishedAt: null }],
+    // The coordinator's own persisted hold start and deadline are measured, so they stay.
+    holdStartedAt: at(2),
+    holdDeadlineAt: at(17),
+  });
+  expect(reconstructed).not.toHaveProperty("startedAt");
+  expect(reconstructed).not.toHaveProperty("stepStartedAt");
+  // A job still awaiting approval has its journaled creation time; nothing is unknown.
+  const pending = second.progressReply(job(waiting.id));
+  expect(pending).toMatchObject({ step: "awaiting-approval", stepStartedAt: waiting.createdAt });
+  expect(pending).not.toHaveProperty("progressReconstructed");
+
+  state.busy = false;
+  now = start + 45 * 60_000;
+  await second.drain();
+  await second.drain();
+  const done = second.progressReply(job(held.id));
+  expect(done.steps).toEqual([
+    { step: "holding-turns", startedAt: null, finishedAt: at(45) },
+    { step: "restarting", startedAt: at(45), finishedAt: at(45) },
+    { step: "succeeded", startedAt: at(45), finishedAt: at(45) },
+  ]);
+  expect(done).toMatchObject({ progressReconstructed: true, finishedAt: at(45) });
+  expect(done).not.toHaveProperty("startedAt");
 });
 
 test.each([
@@ -965,13 +1424,17 @@ test.each([
     expect(queue.holdDeadlineExceeded(request.id)).toBe(true);
     expect(queue.list()[0]).toMatchObject({
       status: "approved",
-      detail: expect.stringContaining("Restart now to interrupt them, or cancel."),
     });
     expect(journal.jobs[0]?.cooperativeDrainPreparation).toBeUndefined();
     expect(prepare).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
     expect(observe).not.toHaveBeenCalled();
     expect(restart).not.toHaveBeenCalled();
+    queue.decide(request.id, queue.list()[0].revision, "cancel");
+    await queue.drain();
+    expect(queue.list()[0]).toMatchObject({ status: "rejected" });
+    expect(restart).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
   },
 );
 
@@ -1309,9 +1772,10 @@ test("a terminal continuation awaiting release does not fence another target's r
   await queue.drain();
   expect(release).toHaveBeenCalledWith("host", stuck.id, "cancelled");
   expect(restart).toHaveBeenCalledWith("container-daemon");
+  expect(restart).toHaveBeenCalledTimes(1);
   expect(queue.list().map((job) => [job.target, job.status, job.holdReleased])).toEqual([
-    ["host", "rejected", undefined],
-    ["container-daemon", "succeeded", undefined],
+    ["host", "rejected", false],
+    ["container-daemon", "succeeded", false],
   ]);
 });
 
@@ -1442,6 +1906,305 @@ test("the daemon adapter probes continuation support and releases older targets'
     restartServer.mockRestore();
   }
 });
+
+test.each(["approve", "finish-current-turns"] as const)(
+  "Host readiness and publication have separate deadlines for %s",
+  async (decision) => {
+    vi.useFakeTimers();
+    try {
+      const f = automaticFixture();
+      f.idle();
+      const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      const inspect = vi.fn(async (): Promise<"published"> => {
+        throw new Error("Inspector unavailable");
+      });
+      const install: NonNullable<RestartExecutor["installUpdate"]> = async (_, options) => {
+        await wait(40);
+        options.onPhase!("readiness");
+        await wait(40);
+        options.onPhase!("publication");
+        await wait(40);
+        return "Published";
+      };
+      const executor = {
+        ...f.executor,
+        verifyLateHostUpdate: inspect,
+        installUpdate: vi.fn(install),
+        captureRestartContinuation: async () => {},
+        releaseRestartContinuation: async () => true,
+        prepareInstallation: () => wait(100),
+      };
+      const queue = new InstallationRestarts(
+        f.journal,
+        executor,
+        Date.now,
+        {},
+        { fenced: false, dispatchDeadlineMs: 50 },
+      );
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
+      const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+      queue.decide(job.id, job.revision, decision, update.sha256);
+      for (let i = 0; i < 3; i++) {
+        const drain = queue.drain();
+        await vi.advanceTimersByTimeAsync(250);
+        await drain;
+      }
+      expect(queue.list()[0]).toMatchObject({ status: "succeeded" });
+      expect(executor.installUpdate).toHaveBeenCalledOnce();
+      expect(inspect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["missing", "damaged", "original", "other revision", "corrupt observation"])(
+  "Host readiness recovery respects the original phase receipt: %s",
+  async (evidence) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "host-phase-"));
+    vi.useFakeTimers();
+    try {
+      const f = automaticFixture();
+      const release = vi.fn(async () => true);
+      let published = false;
+      let installed = false;
+      const executor: RestartExecutor = {
+        ...f.executor,
+        restart: vi.fn(async () => "ready"),
+        captureRestartContinuation: async () => {},
+        releaseRestartContinuation: release,
+        prepareInstallation: async () => {},
+        installUpdate: vi.fn(async (_, options) => {
+          options.onPhase!("readiness");
+          throw new Error("Restart transport timed out");
+        }),
+        verifyLateHostUpdate: async () => {
+          if (installed && !published) return "installed";
+          if (!published) throw new Error("Unknown worker");
+          return "published";
+        },
+      };
+      const alias = path.join(directory, "state-link");
+      await symlink(directory, alias);
+      const startup = {
+        fenced: false,
+        dispatchDeadlineMs: 50,
+        hostPhaseState: hostPhaseState(alias),
+      };
+      const queue = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
+      const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+      queue.decide(job.id, job.revision, "approve", update.sha256);
+      await queue.drain();
+      expect(queue.list()[0].status).toBe("running");
+      const heldId = queue.list()[0].continuationCaptureId ?? job.id;
+      const name = (await readdir(directory)).find((entry) => entry.startsWith("host-phase-"))!;
+      const file = path.join(directory, name);
+      if (evidence === "missing" || evidence === "corrupt observation") await rm(file);
+      if (evidence === "damaged") await writeFile(file, "{");
+      if (evidence === "other revision") {
+        const record = JSON.parse(await readFile(file, "utf8"));
+        await writeFile(file, JSON.stringify({ ...record, revision: randomUUID() }));
+      }
+      if (evidence === "corrupt observation") {
+        await writeFile(
+          path.join(directory, name.replace("host-phase-", "host-phase-observation-")),
+          "{",
+          { mode: 0o600 },
+        );
+      }
+      const recovered = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
+      await vi.advanceTimersByTimeAsync(49);
+      await recovered.drain();
+      expect(release).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      await recovered.drain();
+      expect(release).toHaveBeenCalledTimes(evidence === "original" ? 1 : 0);
+      installed = evidence === "damaged";
+      await recovered.drain();
+      if (installed) {
+        expect(recovered.verifiedInstalledCommit(recovered.list()[0])).toBe(update.sourceCommit);
+        expect(release).toHaveBeenCalledOnce();
+      }
+      if (evidence === "corrupt observation") {
+        await recovered.drain();
+        expect(recovered.verifiedInstalledCommit(recovered.list()[0])).toBeNull();
+        expect(release).not.toHaveBeenCalled();
+      }
+      const reopened = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
+      await vi.advanceTimersByTimeAsync(60);
+      await reopened.drain();
+      expect(release).toHaveBeenCalledOnce();
+      expect(reopened.verifiedInstalledCommit(reopened.list()[0])).toBe(
+        installed ? update.sourceCommit : null,
+      );
+      expect(reopened.list()[0]).toMatchObject({ status: "failed", holdReleased: true });
+      expect(release).toHaveBeenCalledWith("host", heldId, "cancelled");
+      published = true;
+      await reopened.drain();
+      await reopened.drain();
+      if (evidence === "original")
+        expect(reopened.verifiedInstalledCommit(reopened.list()[0])).toBe(update.sourceCommit);
+      expect(release).toHaveBeenCalledOnce();
+      expect(reopened.list()[0].status).toBe("failed");
+      const unrelated = reopened.request(
+        { target: "container-daemon", reason: "Restart Dev" },
+        "owner",
+      );
+      reopened.decide(unrelated.id, unrelated.revision, "approve");
+      await reopened.drain();
+      expect(reopened.list().find((item) => item.id === unrelated.id)?.status).toBe("succeeded");
+      expect(executor.installUpdate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+test.each(["build", "readiness"])("a Host %s hang stays bounded without replay", async (phase) => {
+  vi.useFakeTimers();
+  try {
+    const f = automaticFixture();
+    const never = () => new Promise<never>(() => {});
+    const install: NonNullable<RestartExecutor["installUpdate"]> = async (_, options) => {
+      options.onPhase!("readiness");
+      return never();
+    };
+    const executor = {
+      ...f.executor,
+      prepareInstallation: phase === "build" ? never : async () => {},
+      installUpdate: vi.fn(install),
+      verifyLateHostUpdate: async (): Promise<"installed"> => {
+        throw new Error("Unknown worker");
+      },
+      captureRestartContinuation: async () => {},
+      releaseRestartContinuation: vi.fn(async () => true),
+    };
+    const queue = new InstallationRestarts(
+      f.journal,
+      executor,
+      Date.now,
+      {},
+      { fenced: false, dispatchDeadlineMs: 50, hostBuildDeadlineMs: 120 },
+    );
+    const update = {
+      sourceCommit: "a".repeat(40),
+      baseCommit: "b".repeat(40),
+      sha256: "c".repeat(64),
+      bytes: 12,
+    };
+    const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+    queue.decide(job.id, job.revision, "approve", update.sha256);
+    const drain = queue.drain();
+    await vi.advanceTimersByTimeAsync(51);
+    expect(executor.releaseRestartContinuation).toHaveBeenCalledTimes(
+      phase === "readiness" ? 1 : 0,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await drain;
+    await queue.drain();
+    expect(queue.list()[0].status).toBe("failed");
+    expect(executor.installUpdate).toHaveBeenCalledTimes(phase === "readiness" ? 1 : 0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a late observer cannot settle or release a replaced dispatch generation", async () => {
+  const f = automaticFixture();
+  let replacement: string | undefined;
+  const executor: RestartExecutor = {
+    ...f.executor,
+    prepareInstallation: async () => {},
+    captureRestartContinuation: async () => {},
+    releaseRestartContinuation: vi.fn(async () => true),
+    installUpdate: vi.fn(async (_, options) => {
+      options.onPhase!("readiness");
+      throw new Error("Lost restart reply");
+    }),
+    verifyLateHostUpdate: async () => {
+      const current = f.journal.read()[0];
+      replacement = randomUUID();
+      f.journal.write([{ ...current, revision: replacement }]);
+      return "published";
+    },
+  };
+  const queue = new InstallationRestarts(f.journal, executor);
+  const update = {
+    sourceCommit: "a".repeat(40),
+    baseCommit: "b".repeat(40),
+    sha256: "c".repeat(64),
+    bytes: 12,
+  };
+  const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+  queue.decide(job.id, job.revision, "approve", update.sha256);
+  await queue.drain();
+  expect(replacement).toBeDefined();
+  expect(f.journal.read()[0]).toMatchObject({ status: "running", revision: replacement });
+  expect(queue.verifiedInstalledCommit(queue.list()[0])).toBeNull();
+  expect(executor.releaseRestartContinuation).not.toHaveBeenCalled();
+  expect(executor.installUpdate).toHaveBeenCalledOnce();
+});
+
+test.each(["phase receipt", "running reservation"])(
+  "an interrupted %s write cannot reach Host activation",
+  async (failure) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "host-reservation-"));
+    try {
+      const phases = path.join(directory, "phases");
+      if (failure === "phase receipt") await writeFile(phases, "unavailable");
+      else await mkdir(phases, { mode: 0o700 });
+      const journal = new MemoryJournal();
+      const write = journal.write.bind(journal);
+      journal.write = (jobs) => {
+        if (failure === "running reservation" && jobs.some((job) => job.status === "running"))
+          throw new Error("Reservation interrupted");
+        write(jobs);
+      };
+      const installUpdate = vi.fn(async () => "Unexpected");
+      const executor = {
+        ...automaticFixture().executor,
+        prepareInstallation: async () => {},
+        installUpdate,
+        verifyLateHostUpdate: async () => "published" as const,
+      };
+      const startup = { fenced: false, hostPhaseState: hostPhaseState(phases) };
+      const queue = new InstallationRestarts(journal, executor, Date.now, {}, startup);
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
+      const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+      queue.decide(job.id, job.revision, "approve", update.sha256);
+      await expect(queue.drain()).rejects.toThrow();
+      expect(journal.read()[0].status).toBe("approved");
+      expect(installUpdate).not.toHaveBeenCalled();
+      if (failure === "running reservation") {
+        const [name] = await readdir(phases);
+        const receipt = JSON.parse(await readFile(path.join(phases, name), "utf8"));
+        expect(receipt).toMatchObject({
+          id: job.id,
+          revision: journal.read()[0].revision,
+          phase: "validation",
+        });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 test("a restart that never verifies readiness fails at its deadline, releases its hold and ignores a late result", async () => {
   const journal = new MemoryJournal();
@@ -2295,6 +3058,8 @@ test("interruption outcome requires the exact installed candidate and published 
       sha256: hashes["index.html"],
     });
     await json(path.join(work, "prepared.json"), { release, exported });
+    await mkdir(path.join(release, "packages/server"), { recursive: true, mode: 0o700 });
+    await json(path.join(release, "packages/server/package.json"), { version: "1.0.0" });
     const artifactSha256 = await digestBootstrapArtifact(release);
     await json(path.join(work, "admission.json"), {
       previous: path.join(root, "previous"),
@@ -2327,9 +3092,24 @@ test("interruption outcome requires the exact installed candidate and published 
     const receiptBefore = await readFile(activationFile);
     const assertCurrent = await updates.verifyInstalledInterruption(input);
     assertCurrent();
+    const running = { release, version: "1.0.0", sourceCommit: job.update!.sourceCommit };
+    expect(await updates.verifyLateHostUpdate(job, [], async () => running)).toBe("published");
+    await json(activationFile, { ...activation, status: "activating" });
+    expect(await updates.verifyLateHostUpdate(job, [], async () => running)).toBe("installed");
+    await json(activationFile, activation);
+    for (const observed of [
+      { ...running, version: null },
+      { ...running, sourceCommit: job.update!.baseCommit },
+      { ...running, release: work },
+    ]) {
+      await expect(updates.verifyLateHostUpdate(job, [], async () => observed)).rejects.toThrow(
+        "running Host release",
+      );
+    }
     expect(await readFile(activationFile)).toEqual(receiptBefore);
     await writeFile(path.join(web, "app.js"), "changed", { mode: 0o600 });
     expect(assertCurrent).toThrow("Published interface changed");
+    expect(await updates.verifyLateHostUpdate(job, [], async () => running)).toBe("installed");
     await expect(updates.verifyInstalledInterruption(input)).rejects.toThrow("digest changed");
     await writeFile(path.join(web, "app.js"), files["app.js"], { mode: 0o600 });
     await json(activationFile, { ...activation, status: "interface-failed" });
@@ -2355,6 +3135,15 @@ test("interruption outcome requires the exact installed candidate and published 
 
 // 2026-10-21: an idle Host restart replaced only the worker, which reloaded the
 // old supervisor's build (vorteo.726) while the install reported 729 installed.
+/** Compiled re-link evidence, as releaseRelinksSurvivingServices() reads it. */
+const RELINK_EVIDENCE: [string, string][] = [
+  [
+    "packages/server/dist/server/server/workspace-script-relink.js",
+    'logger.info(fields, "Re-linked a workspace service that survived the daemon");',
+  ],
+  ["packages/server/dist/server/server/bootstrap.js", "await relinkWorkspaceScripts({"],
+];
+
 test("Host publication uses the verified candidate migration rules after replacement readiness", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "source-version-")));
   try {
@@ -2399,11 +3188,16 @@ test("Host publication uses the verified candidate migration rules after replace
       const scripts = path.join(release, 'packages/server/dist/scripts');
       await fs.mkdir(scripts, {recursive:true}); await fs.mkdir(exported);
       await fs.writeFile(path.join(scripts, 'supervisor-entrypoint.js'), 'process.exit(0)');
+      await fs.mkdir(path.join(release,'packages/server/dist/server/server'),{recursive:true});
+      await fs.writeFile(path.join(release,'packages/server/dist/server/server/daemon-worker.js'),'');
       await fs.writeFile(path.join(release, 'packages/server/package.json'), JSON.stringify({version: '1.0.1'}));
       await fs.writeFile(path.join(release, '.installation-source.json'), JSON.stringify({sourceCommit: input.update.sourceCommit}));
       await fs.mkdir(path.join(release, 'scripts'), {recursive:true});
       await fs.writeFile(path.join(release, 'scripts/publish-instance-web.mjs'), ${JSON.stringify(publisher)});
       await fs.writeFile(path.join(release, 'scripts/web-icon-migration.mjs'), ${JSON.stringify(migration)});
+      if (await fs.access(path.join(input.work, '..', 'relink-candidate')).then(() => true, () => false))
+        for (const [file, text] of ${JSON.stringify(RELINK_EVIDENCE)})
+          await fs.mkdir(path.dirname(path.join(release, file)), {recursive:true}).then(() => fs.writeFile(path.join(release, file), text));
       await fs.writeFile(input.resultFile, JSON.stringify({release,exported}));`,
     );
     await writeFile(
@@ -2419,7 +3213,7 @@ test("Host publication uses the verified candidate migration rules after replace
       bytes: bundle.length,
     };
     updates.stage(update, bundle);
-    const job = () => ({
+    const newJob = () => ({
       id: randomUUID(),
       revision: randomUUID(),
       target: "host" as const,
@@ -2431,9 +3225,129 @@ test("Host publication uses the verified candidate migration rules after replace
       detail: "Prepared",
       update,
     });
-    const restart = vi.fn(async () => "Replacement worker 2 is ready");
+    // Stands in for the executor: reports terminals kept whenever it is asked to keep them.
+    const restart = vi.fn(
+      async (_target: string, options?: Parameters<RestartExecutor["restart"]>[1]) => {
+        if (options?.keepTerminals) options.onTerminals?.({ terminals: "kept" });
+        return "Replacement worker 2 is ready";
+      },
+    );
 
-    const stale = job();
+    // Exercise the real two minute executor timeout, source activation and native observer together.
+    const configFile = path.join(root, "coordinator.json");
+    const setupFile = path.join(root, "admission.json");
+    const privateJson = (file: string, value: unknown) =>
+      writeFile(file, JSON.stringify(value), { mode: 0o600 });
+    await privateJson(configFile, config);
+    await privateJson(path.join(root, "coordinator-bootstrap-runner.json"), {
+      daemonId: "host",
+      admissionSetupFile: setupFile,
+    });
+    await privateJson(setupFile, {
+      configurationFile: configFile,
+      launcherFile: path.join(root, "launcher"),
+      docker: "/fixture/docker",
+      socket: "/fixture/socket",
+      containerId: "c".repeat(64),
+      helperPath: "/fixture/inspector",
+      helperSha256: "d".repeat(64),
+    });
+    let now = Date.now();
+    let dispatched = false;
+    let timedOut = false;
+    const daemon = createInstallationRestartExecutor(config);
+    const replacement = vi.spyOn(daemon, "restart");
+    const standing = createDaemonStandingRuntime(config, {
+      host: updates,
+      "container-daemon": null,
+    });
+    const observer = createHostReleaseObserver(config, { configFile }, () => updates, {
+      mountRoots: async () => [],
+      reader: async () => ({
+        inspectRunningProcess: async (pid: number) => ({
+          uid: process.getuid!(),
+          pid,
+          executable: process.execPath,
+          argumentsSha256: createHash("sha256")
+            .update(
+              JSON.stringify([
+                process.execPath,
+                path.join(
+                  await realpath(link),
+                  "packages/server/dist/server/server/daemon-worker.js",
+                ),
+              ]),
+            )
+            .digest("hex"),
+        }),
+      }),
+    });
+    const service = vi.spyOn(hostServiceCommands, "run").mockImplementation(async () => {
+      dispatched = true;
+      return { stdout: "", stderr: "" };
+    });
+    const transport = [
+      vi.spyOn(Date, "now").mockImplementation(() => now),
+      vi.spyOn(DaemonClient.prototype, "connect").mockResolvedValue(),
+      vi.spyOn(DaemonClient.prototype, "close").mockResolvedValue(),
+      vi.spyOn(DaemonClient.prototype, "getDaemonStatus").mockImplementation(async () => {
+        const pid = timedOut ? 42 : 41;
+        if (dispatched && !timedOut) {
+          now += 120_000;
+          timedOut = true;
+        }
+        return { serverId: "host", version: "1.0.1", pid, nodePath: process.execPath } as Awaited<
+          ReturnType<DaemonClient["getDaemonStatus"]>
+        >;
+      }),
+    ];
+    try {
+      const ledger = new MemoryJournal();
+      const queue = new InstallationRestarts(
+        ledger,
+        {
+          restart: daemon.restart,
+          prepareInstallation: (job) => updates.prepareInstallation(job),
+          installUpdate: createSourceInstallAdapter(
+            config,
+            () => updates,
+            daemon,
+            standing.assertRegistrationReadiness,
+            (job) => standing.verifySelection(job, daemon),
+          ),
+          verifyLateHostUpdate: (job) => observer(job.update!.sourceCommit, job),
+        },
+        Date.now,
+        {},
+        { fenced: false, hostPhaseState: hostPhaseState(root) },
+      );
+      const request = queue.request(
+        { target: "host", reason: "Observe replacement timeout" },
+        "owner",
+        update,
+      );
+      queue.decide(request.id, request.revision, "approve", update.sha256);
+      await queue.drain();
+      const active = queue.list()[0];
+      expect(timedOut).toBe(true);
+      await expect(replacement.mock.results[0]!.value).rejects.toThrow(
+        "Host replacement was not ready within two minutes",
+      );
+      expect(active.status).toBe("running");
+      expect(queue.verifiedInstalledCommit(active)).toBe(update.sourceCommit);
+      expect(
+        JSON.parse(await readFile(path.join(root, request.id, "activation.json"), "utf8")).status,
+      ).toBe("activating");
+      expect(await readFile(path.join(root, "release.json"), "utf8")).toContain(baseCommit);
+      expect(service).toHaveBeenCalledOnce();
+    } finally {
+      service.mockRestore();
+      for (const spy of transport) spy.mockRestore();
+    }
+    await rm(link);
+    await symlink(previous, link);
+
+    const stale = newJob();
     await expect(updates.install(stale, restart, undefined, async () => "1.0.0")).rejects.toThrow(
       "Host restarted on 1.0.0, not 1.0.1",
     );
@@ -2448,7 +3362,7 @@ test("Host publication uses the verified candidate migration rules after replace
 
     await rm(link);
     await symlink(previous, link);
-    const changed = job();
+    const changed = newJob();
     await expect(
       updates.install(changed, async () => {
         const release = await realpath(link);
@@ -2466,7 +3380,7 @@ test("Host publication uses the verified candidate migration rules after replace
 
     await rm(link);
     await symlink(previous, link);
-    const legacy = { ...job(), updatePreparation: "prepared" as const };
+    const legacy = { ...newJob(), updatePreparation: "prepared" as const };
     await updates.prepareInstallation(legacy);
     const admissionFile = path.join(root, legacy.id, "admission.json");
     const admission = JSON.parse(await readFile(admissionFile, "utf8"));
@@ -2475,15 +3389,208 @@ test("Host publication uses the verified candidate migration rules after replace
     await expect(updates.install(legacy, restart)).rejects.toThrow("requires artifact evidence");
     expect(await realpath(link)).toBe(previous);
     expect(restart).toHaveBeenCalledTimes(1);
+    const phases: string[] = [];
     await expect(
-      updates.install(job(), restart, undefined, async () => "1.0.1"),
+      updates.install(
+        newJob(),
+        restart,
+        undefined,
+        async () => "1.0.1",
+        (phase) => {
+          phases.push(phase);
+        },
+      ),
     ).resolves.toContain("Installed source");
+    expect(phases).toEqual(["readiness", "publication"]);
     expect(await readFile(path.join(root, "published"), "utf8")).toBe("yes");
+    expect(restart.mock.lastCall?.[1]?.keepTerminals).toBe(false);
+
+    // Keep terminals (#587) only when both the candidate and the previous release, the
+    // one a failed readiness check falls back to, re-link surviving services.
+    const installWith = async (candidate: boolean, previousRelinks: boolean) => {
+      await rm(link);
+      await symlink(previous, link);
+      for (const [file, text] of RELINK_EVIDENCE) {
+        await rm(path.join(previous, file), { force: true });
+        if (previousRelinks) {
+          await mkdir(path.dirname(path.join(previous, file)), { recursive: true });
+          await writeFile(path.join(previous, file), text);
+        }
+      }
+      await (candidate
+        ? writeFile(path.join(root, "relink-candidate"), "")
+        : rm(path.join(root, "relink-candidate"), { force: true }));
+      const installed = newJob();
+      const result = await updates.install(installed, restart, undefined, async () => "1.0.1");
+      const receipt = JSON.parse(
+        await readFile(path.join(root, installed.id, "activation.json"), "utf8"),
+      );
+      return { result, receipt, keep: restart.mock.lastCall?.[1]?.keepTerminals };
+    };
+    const kept = await installWith(true, true);
+    expect(kept.keep).toBe(true);
+    expect(kept.receipt).toMatchObject({ status: "succeeded", terminals: "kept" });
+    // A rollback to a release without the re-link closes terminals as before.
+    for (const [candidate, previousRelinks] of [
+      [false, true],
+      [true, false],
+    ]) {
+      const closed = await installWith(candidate, previousRelinks);
+      expect(closed.keep).toBe(false);
+      expect(closed.receipt).toMatchObject({ status: "succeeded", terminals: "not-attempted" });
+    }
   } finally {
     await hostReleaseRetentionIdle();
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("a keep-terminals Host replacement falls back to the old replacement and says so", async () => {
+  type Step = "refused" | "never stops" | "stops";
+  const run = async (step: Step) => {
+    const calls: string[] = [];
+    let now = 0;
+    const outcome = await replaceHostKeepingTerminals({
+      async shutdownKeepingTerminals() {
+        calls.push("shutdown");
+        if (step === "refused") throw new Error("Host daemon cannot keep terminals");
+      },
+      stopped: async () => step === "stops",
+      start: async () => void calls.push("start"),
+      replace: async () => void calls.push("replace"),
+      stopDeadlineMs: 30_000,
+      pollMs: 0,
+      now: () => (now += 10_000),
+    });
+    return { outcome, calls };
+  };
+  expect(await run("stops")).toEqual({
+    outcome: { terminals: "kept" },
+    calls: ["shutdown", "start"],
+  });
+  // A refused, failed or timed-out request still completes the install the old way.
+  expect(await run("refused")).toEqual({
+    outcome: {
+      terminals: "replaced",
+      reason: "Host daemon cannot keep terminals",
+      requestSent: true,
+    },
+    calls: ["shutdown", "replace"],
+  });
+  const stuck = await run("never stops");
+  expect(stuck.calls).toEqual(["shutdown", "replace"]);
+  expect(stuck.outcome).toMatchObject({ terminals: "replaced" });
+
+  // The gate reads regular files only: a linked evidence file proves nothing.
+  const release = await realpath(await mkdtemp(path.join(tmpdir(), "relink-gate-")));
+  try {
+    for (const [file, text] of RELINK_EVIDENCE) {
+      await mkdir(path.dirname(path.join(release, file)), { recursive: true });
+      await writeFile(path.join(release, file), text);
+    }
+    expect(await releaseRelinksSurvivingServices(release)).toBe(true);
+    const [[file, text]] = RELINK_EVIDENCE;
+    await writeFile(path.join(release, "elsewhere.js"), text);
+    await rm(path.join(release, file));
+    await symlink(path.join(release, "elsewhere.js"), path.join(release, file));
+    expect(await releaseRelinksSurvivingServices(release)).toBe(false);
+  } finally {
+    await rm(release, { recursive: true, force: true });
+  }
+});
+
+test("the Host executor keeps terminals only through the checked shutdown and a plain kickstart", async () => {
+  const root = await realpath(await mkdtemp(path.join(tmpdir(), "keep-terminals-executor-")));
+  const entrypoint = path.join(root, "validator.mjs");
+  await writeFile(entrypoint, "process.exit(0);");
+  const launchd = restartTestConfig(root, entrypoint);
+  const { launchdService: _service, ...hostWithoutLaunchd } =
+    launchd.host as typeof launchd.host & {
+      launchdService: string;
+    };
+  const systemd = {
+    ...launchd,
+    host: { ...hostWithoutLaunchd, systemdService: { unit: "vorteo-test.service" } },
+  } as unknown as InstallationConfig;
+  const service = "gui/501/local.vorteo.test.host";
+
+  let pid = 100;
+  let probeFails = false;
+  let capable = true;
+  let events: string[] = [];
+  const spies = [
+    vi.spyOn(DaemonClient.prototype, "connect").mockResolvedValue(),
+    vi.spyOn(DaemonClient.prototype, "close").mockResolvedValue(),
+    vi.spyOn(DaemonClient.prototype, "getDaemonStatus").mockImplementation(async () => {
+      if (probeFails) {
+        probeFails = false;
+        throw new Error("Daemon readiness probe did not answer in time");
+      }
+      return { pid } as Awaited<ReturnType<DaemonClient["getDaemonStatus"]>>;
+    }),
+    vi.spyOn(DaemonClient.prototype, "getLastServerInfoMessage").mockImplementation(() => {
+      events.push("capability checked");
+      return { features: { terminalsSurviveRestart: capable } } as ReturnType<
+        DaemonClient["getLastServerInfoMessage"]
+      >;
+    }),
+    vi.spyOn(DaemonClient.prototype, "shutdownServer").mockImplementation(async (options) => {
+      events.push(`shutdown keepTerminals=${String(options?.keepTerminals)}`);
+      pid = 200;
+      return {} as Awaited<ReturnType<DaemonClient["shutdownServer"]>>;
+    }),
+    vi.spyOn(hostServiceCommands, "run").mockImplementation(async (file, args) => {
+      events.push([file, ...args].join(" "));
+      // A replacing command starts a new worker; a plain kickstart finds it already running.
+      if (args.includes("-k") || args.includes("restart")) pid = 200;
+      return { stdout: "", stderr: "" };
+    }),
+  ];
+  const run = async (config: InstallationConfig, keepTerminals: boolean) => {
+    pid = 100;
+    events = [];
+    const outcomes: unknown[] = [];
+    await createInstallationRestartExecutor(config).restart("host", {
+      keepTerminals,
+      onTerminals: (outcome) => outcomes.push(outcome),
+    });
+    return { events, outcomes };
+  };
+  try {
+    expect(await run(launchd, true)).toEqual({
+      events: [
+        "capability checked",
+        "shutdown keepTerminals=true",
+        `/bin/launchctl kickstart ${service}`,
+      ],
+      outcomes: [{ terminals: "kept" }],
+    });
+    expect(await run(launchd, false)).toEqual({
+      events: [`/bin/launchctl kickstart -k ${service}`],
+      outcomes: [],
+    });
+    capable = false;
+    const refused = await run(launchd, true);
+    capable = true;
+    expect(refused.events).toEqual([
+      "capability checked",
+      `/bin/launchctl kickstart -k ${service}`,
+    ]);
+    expect(refused.outcomes).toMatchObject([{ terminals: "replaced" }]);
+    // Without the old worker's pid the exiting daemon could pass for its replacement.
+    probeFails = true;
+    const unknown = await run(launchd, true);
+    expect(unknown.events).toEqual([`/bin/launchctl kickstart -k ${service}`]);
+    expect(unknown.outcomes).toMatchObject([{ terminals: "not-attempted" }]);
+    // systemd stops the detached worker with the unit, so Linux never claims to keep them.
+    const linux = await run(systemd, true);
+    expect(linux.events).toEqual(["/usr/bin/systemctl --user restart vorteo-test.service"]);
+    expect(linux.outcomes).toMatchObject([{ terminals: "not-attempted" }]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 test("source builds fail before activation, uncertain dispatch retains selection, and publication follows readiness", async () => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), "source-activation-")));
@@ -3585,6 +4692,9 @@ test("repo-shaped batching reconciles generated versions and every note while pr
     );
     expect(lock.version).toBe(manifest.version);
     expect(lock.packages["packages/client"].version).toBe(manifest.version);
+    // Rewrites keep key order; a reordered lockfile conflicted with every later release.
+    expect(Object.keys(lock)).toEqual(Object.keys(templateLock));
+    expect(Object.keys(manifest)).toEqual(Object.keys(templateRoot));
     expect(lock.packages[""].dependencies).toEqual(manifest.dependencies);
     expect(git("show", `${head}:web.txt`)).toBe("published");
     git("merge-base", "--is-ancestor", web, head);

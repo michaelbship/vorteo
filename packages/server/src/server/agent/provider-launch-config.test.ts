@@ -138,6 +138,29 @@ describe("resolveProviderLaunch", () => {
     });
   });
 
+  test("resolves claude from PATH like other default providers", async () => {
+    const binDir = makeTempDir();
+    const claude = createExecutable(binDir, "claude");
+    process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ""}`;
+
+    const launch = await resolveProviderLaunch({
+      defaultBinary: "claude",
+    });
+    expect(launch).toEqual({
+      command: "claude",
+      args: [],
+      source: "default",
+    });
+    const availability = await checkProviderLaunchAvailable(launch);
+    expect(availability.available).toBe(true);
+    // Windows PATHEXT resolves bare "claude" with uppercase ".CMD" even when the file is ".cmd".
+    if (process.platform === "win32") {
+      expect(availability.resolvedPath?.toLowerCase()).toBe(claude.path.toLowerCase());
+    } else {
+      expect(availability.resolvedPath).toBe(claude.path);
+    }
+  });
+
   test("resolves append mode through the default binary", async () => {
     const binDir = makeTempDir();
     const binary = createExecutable(binDir, "default-provider");

@@ -1,3 +1,4 @@
+import { FactoryRefusal } from "./factory/project/owner-writes.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
@@ -20,6 +21,7 @@ import {
 import { tmpdir } from "os";
 import { basename, join, resolve as resolvePath } from "path";
 import pino from "pino";
+import { NativeSessionBusyError } from "./agent/native-session-busy.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -37,7 +39,11 @@ import {
   FileTransferOpcode,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
+import { PreviewsService } from "./previews/service.js";
+import { PreviewStore } from "./previews/store.js";
 import { Session } from "./session.js";
+import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
+import { OwnerCommandService } from "./owner-command/owner-command-service.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -54,6 +60,10 @@ import { createPersistedProjectRecord } from "./workspace-registry.js";
 import { deriveProjectKey } from "./project-key.js";
 import type { SessionOptions } from "./session.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "./messages.js";
+import {
+  effectivePresetFencePolicy,
+  readPresetFencePolicyFile,
+} from "./agent/lead-launch/fence-policy.js";
 import {
   asSessionInternals as asSessionInternalsHelper,
   asAgentManager,
@@ -176,6 +186,154 @@ test("cancel_agent_request reports refusal only through its response", async () 
       },
     },
   ]);
+});
+
+test("a send refused for a held native session carries the refusal; a service cannot copy", async () => {
+  const agentId = "22222222-2222-4222-8222-222222222222";
+  const record = {
+    id: agentId,
+    provider: "codex",
+    cwd: "/tmp",
+    createdAt: "2026-12-07T00:00:00.000Z",
+    updatedAt: "2026-12-07T00:00:00.000Z",
+    lastActivityAt: "2026-12-07T00:00:00.000Z",
+    lastUserMessageAt: null,
+    title: null,
+    labels: {},
+    lastStatus: "closed",
+    lastModeId: null,
+    config: {},
+    persistence: { provider: "codex", sessionId: "held-thread" },
+    archivedAt: null,
+  };
+  let copied = false;
+  const continueInNativeCopy = vi.fn(async () => {
+    copied = true;
+  });
+  const agentManager = {
+    getAgent: vi.fn(() => (copied ? { id: agentId, provider: "codex" } : null)),
+    needsTimelineHydration: vi.fn(() => false),
+    hasCompleteRetainedTimeline: vi.fn(() => false),
+    fetchSavedTimeline: vi.fn(async () => ({
+      epoch: "saved",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+      startSeq: null,
+      endSeq: null,
+      hasOlder: false,
+      hasNewer: false,
+      rows: [],
+    })),
+    waitForAgentClose: vi.fn(async () => undefined),
+    getRetiredInternalAgent: vi.fn(() => null),
+    getRegisteredProviderIds: vi.fn(() => ["codex"]),
+    resumeAgentFromPersistence: vi.fn(async () => {
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: { kind: "chatgpt_desktop" },
+        canContinueInCopy: true,
+      });
+    }),
+    continueInNativeCopy,
+  };
+  const agentStorage = { get: vi.fn(async () => record), list: vi.fn(async () => [record]) };
+  const messages: SessionOutboundMessage[] = [];
+  const owner = createSessionForTest({ messages, agentManager, agentStorage });
+  await owner.handleMessage({
+    type: "fetch_agent_timeline_request",
+    requestId: "read-without-snapshot",
+    agentId,
+    includeAgent: false,
+  });
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "fetch_agent_timeline_response",
+      payload: expect.objectContaining({
+        requestId: "read-without-snapshot",
+        agent: null,
+        error: null,
+      }),
+    }),
+  );
+  expect(agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-held",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-held",
+      accepted: false,
+      refusal: {
+        kind: "native_session_busy",
+        sessionId: "held-thread",
+        holder: { kind: "chatgpt_desktop" },
+        canContinueInCopy: true,
+      },
+    }),
+  });
+
+  // A thread the daemon will refuse to copy is not offered a copy either.
+  const governed = {
+    ...record,
+    config: { controllerExecutionId: "33333333-3333-4333-8333-333333333333" },
+  };
+  agentStorage.get.mockImplementation(async () => governed);
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-governed",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-governed",
+      refusal: expect.objectContaining({ canContinueInCopy: false }),
+    }),
+  });
+  agentStorage.get.mockImplementation(async () => record);
+
+  const serviceMessages: SessionOutboundMessage[] = [];
+  const service = createSessionForTest({
+    messages: serviceMessages,
+    principalId: "service:scheduler",
+    agentManager,
+    agentStorage,
+  });
+  await service.handleMessage({
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy-held",
+    agentId,
+    expectedSessionId: "held-thread",
+  });
+  expect(continueInNativeCopy).not.toHaveBeenCalled();
+  expect(serviceMessages).toContainEqual(
+    expect.objectContaining({
+      payload: expect.objectContaining({ requestId: "copy-held", code: "access_denied" }),
+    }),
+  );
+
+  await owner.handleMessage({
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy-owner",
+    agentId,
+    expectedSessionId: "held-thread",
+  });
+  expect(continueInNativeCopy).toHaveBeenCalledExactlyOnceWith(agentId, {
+    expectedSessionId: "held-thread",
+  });
+  expect(messages).toContainEqual({
+    type: "agent.native_session.continue_in_copy.response",
+    payload: { requestId: "copy-owner", agentId, accepted: true, error: null },
+  });
 });
 
 test("create_agent_request refuses tool access settings from a non-owner principal", async () => {
@@ -340,6 +498,7 @@ interface SessionForTestOptions {
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
+  ownerCommands?: SessionOptions["ownerCommands"];
   principalId?: SessionOptions["principalId"];
   permissions?: readonly DaemonPermission[];
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
@@ -386,6 +545,8 @@ interface SessionForTestOptions {
   pluginRuntime?: SessionOptions["pluginRuntime"];
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
   workspaceLabelService?: WorkspaceLabelService;
+  clientType?: SessionOptions["clientType"];
+  daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
 }
 
 function responseErrorCode(message: SessionOutboundMessage): unknown {
@@ -431,6 +592,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
+    ownerCommands: options.ownerCommands,
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
@@ -497,7 +659,9 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
         providers: {},
       })),
       onChange: vi.fn(() => () => {}),
+      ...options.daemonConfigStore,
     }),
+    clientType: options.clientType,
     pluginRuntime: options.pluginRuntime,
     orchestrationSkills: options.orchestrationSkills,
     stt: options.stt ?? null,
@@ -1335,6 +1499,167 @@ describe("workspace label editing", () => {
       },
     ]);
   });
+});
+
+test("refuses to copy a thread with an active owner command so archive can finish", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-copy-"));
+  const agentId = "00000000-0000-4000-8000-000000000836";
+  const archivedAt = "2026-12-12T00:00:00.000Z";
+  const record = { id: agentId, cwd: home, provider: "codex", archivedAt: null as string | null };
+  const messages: SessionOutboundMessage[] = [];
+  const forkEntered = deferred<void>();
+  const releaseFork = deferred<void>();
+  const archiveEntered = deferred<void>();
+  let loaded = true;
+  const appendFinalTimelineItem = vi.fn(async () => {
+    // The production append would wait to reload this runtime if the fork had closed it.
+    expect(loaded).toBe(true);
+  });
+  const ownerCommands = new OwnerCommandService({
+    ledger: new OwnerCommandLedger(home),
+    threadRecord: () => record,
+    resolveCwd: async () => home,
+    appendTimelineItem: async () => undefined,
+    appendFinalTimelineItem,
+    emitLiveTimelineItem: async () => undefined,
+    deliver: async () => undefined,
+    logger: pino({ level: "silent" }),
+    run: ({ signal }) =>
+      new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve({ outcome: "canceled", output: "" }), {
+          once: true,
+        });
+      }),
+  });
+  const continueInNativeCopy = vi.fn(async () => {
+    loaded = false;
+    forkEntered.resolve();
+    await releaseFork.promise;
+  });
+  const archive = async () => {
+    archiveEntered.resolve();
+    if (!loaded) await releaseFork.promise;
+    await ownerCommands.stopThread(agentId, "archive");
+    record.archivedAt = archivedAt;
+    return { ...record, archivedAt };
+  };
+  const session = createSessionForTest({
+    paseoHome: home,
+    messages,
+    ownerCommands,
+    principalId: "owner",
+    permissions: OWNER_PERMISSIONS,
+    agentManager: {
+      getAgent: () => (loaded ? record : null),
+      continueInNativeCopy,
+      waitForAgentClose: async () => undefined,
+      getRetiredInternalAgent: () => null,
+      assertAgentArchiveAllowed: async () => undefined,
+      hasInFlightRun: () => false,
+      clearAgentAttention: async () => undefined,
+      archiveAgent: archive,
+      archiveSnapshot: archive,
+    },
+    agentStorage: { get: async () => record },
+  });
+  let operations: Promise<void>[] = [];
+  try {
+    await ownerCommands.start({ agentId, command: "printf example" });
+    const copying = session.handleMessage({
+      type: "agent.native_session.continue_in_copy.request",
+      requestId: "copy",
+      agentId,
+      expectedSessionId: "held-thread",
+    });
+    operations = [copying];
+    await Promise.race([copying, forkEntered.promise]);
+    const archiving = session.handleMessage({
+      type: "archive_agent_request",
+      requestId: "archive",
+      agentId,
+    });
+    operations.push(archiving);
+    await archiveEntered.promise;
+    expect(continueInNativeCopy).not.toHaveBeenCalled();
+    await archiving;
+    expect(appendFinalTimelineItem).toHaveBeenCalledOnce();
+    expect(messages).toContainEqual({
+      type: "agent.native_session.continue_in_copy.response",
+      payload: {
+        requestId: "copy",
+        agentId,
+        accepted: false,
+        error: "Wait for the current owner command to finish, then continue in a copy.",
+      },
+    });
+    expect(messages).toContainEqual({
+      type: "agent_archived",
+      payload: { agentId, archivedAt, requestId: "archive" },
+    });
+  } finally {
+    releaseFork.resolve();
+    await Promise.allSettled(operations);
+    await ownerCommands.close();
+    await session.cleanup();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a failed thread delete releases its owner command fence", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-delete-"));
+  const agentId = "00000000-0000-4000-8000-000000000836";
+  const record = { id: agentId, cwd: home };
+  const messages: SessionOutboundMessage[] = [];
+  const ownerCommands = new OwnerCommandService({
+    ledger: new OwnerCommandLedger(home),
+    threadRecord: () => record,
+    resolveCwd: async () => home,
+    appendTimelineItem: async () => undefined,
+    emitLiveTimelineItem: async () => undefined,
+    deliver: async () => undefined,
+    logger: pino({ level: "silent" }),
+    run: async () => ({ outcome: "exited", exitCode: 0, output: "" }),
+  });
+  const session = createSessionForTest({
+    paseoHome: home,
+    messages,
+    ownerCommands,
+    principalId: "owner",
+    permissions: OWNER_PERMISSIONS,
+    agentManager: { getAgent: () => record, flush: async () => undefined },
+    agentStorage: {
+      remove: async () => {
+        throw new Error("test storage write refused");
+      },
+    },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, "password");
+  try {
+    await session.handleMessage(
+      { type: "delete_agent_request", agentId, requestId: "delete" },
+      socket,
+    );
+    await session.handleMessage(
+      {
+        type: "agent.owner_command.run.request",
+        agentId,
+        command: "printf recovered",
+        requestId: "submit",
+      },
+      socket,
+    );
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "agent.owner_command.run.response",
+        payload: expect.objectContaining({ accepted: true, requestId: "submit" }),
+      }),
+    );
+  } finally {
+    await ownerCommands.close();
+    await session.cleanup();
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 describe("session authorization permissions", () => {
@@ -3169,6 +3494,7 @@ describe("session checkout merge handling", () => {
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/base-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "merge-to-base",
     });
     expect(github.invalidate).toHaveBeenCalledTimes(1);
@@ -3254,6 +3580,7 @@ describe("session checkout merge handling", () => {
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "merge-from-base",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -3368,6 +3695,7 @@ diff --git a/file.txt b/file.txt
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledTimes(1);
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "commit-changes",
     });
     expect(checkoutDiffManager.scheduleRefreshForCwd).toHaveBeenCalledWith("/tmp/request-worktree");
@@ -3870,6 +4198,7 @@ diff --git a/file.txt b/file.txt
 
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "create-pr",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -3962,6 +4291,7 @@ describe("session checkout pull request merge", () => {
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "merge-pr",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -4098,6 +4428,7 @@ describe("session checkout pull request merge", () => {
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "merge-pr",
     });
     expect(messages).toContainEqual({
@@ -4238,6 +4569,7 @@ describe("session checkout pull request auto-merge", () => {
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "enable-pr-auto-merge",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -4312,6 +4644,7 @@ describe("session checkout pull request auto-merge", () => {
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "disable-pr-auto-merge",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -4561,6 +4894,7 @@ describe("session checkout pull and push handling", () => {
     expect(checkoutGitMocks.pullCurrentBranch).toHaveBeenCalledWith("/tmp/request-worktree");
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "pull",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -4591,6 +4925,7 @@ describe("session checkout pull and push handling", () => {
     expect(checkoutGitMocks.pushCurrentBranch).toHaveBeenCalledWith("/tmp/request-worktree");
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       reason: "push",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
@@ -4628,6 +4963,7 @@ describe("session checkout refresh handling", () => {
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
+      afterInFlight: true,
       includeForge: true,
       reason: "manual-refresh",
     });
@@ -5101,6 +5437,7 @@ describe("session checkout switch branch handling", () => {
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
+      afterInFlight: true,
       reason: "switch-branch",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/repo" });
@@ -5234,6 +5571,7 @@ describe("session checkout rename branch handling", () => {
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
+      afterInFlight: true,
       reason: "rename-branch",
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/repo" });
@@ -5429,6 +5767,7 @@ describe("session stash mutation handling", () => {
     );
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
+      afterInFlight: true,
       reason: "stash-push",
     });
     expect(messages).toContainEqual({
@@ -5467,6 +5806,7 @@ describe("session stash mutation handling", () => {
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
+      afterInFlight: true,
       reason: "stash-pop",
     });
     expect(messages).toContainEqual({
@@ -5508,12 +5848,14 @@ describe("session paseo worktree creation handling", () => {
 
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
+      afterInFlight: true,
       reason: "create-worktree",
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(
       "/tmp/paseo/worktrees/new-worktree",
       {
         force: true,
+        afterInFlight: true,
         reason: "create-worktree",
       },
     );
@@ -6801,5 +7143,438 @@ test("a failing direct source observes fire-and-forget file replies without unha
     process.off("unhandledRejection", collect);
     await session.cleanup();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("only the owner's app can save the preset fence setting, and it waits for a restart (#360)", async () => {
+  const paseoHome = mkdtempSync(join(tmpdir(), "preset-fence-session-"));
+  try {
+    const config = { mcp: { injectIntoAgents: false }, providers: {} };
+    const patchFromClient = vi.fn(async () => config);
+    const request = (presetFence: unknown) =>
+      ({
+        type: "set_daemon_config_request",
+        requestId: "fence",
+        config: { presetFence },
+      }) as SessionInboundMessage;
+
+    // An agent's CLI (or any non-app client) cannot save it, in either direction.
+    const agentMessages: unknown[] = [];
+    const agentSession = createSessionForTest({
+      clientType: "cli",
+      paseoHome,
+      messages: agentMessages,
+      daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+    });
+    await agentSession.handleMessage(request({ mode: "enforce" }));
+    expect(agentMessages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: "fence" }),
+      }),
+    );
+    expect((await readPresetFencePolicyFile(paseoHome)).source).toBe("default");
+    // Other settings from the same client are untouched by this check.
+    await agentSession.handleMessage({
+      type: "set_daemon_config_request",
+      requestId: "other",
+      config: { autoArchiveAfterMerge: true },
+    } as SessionInboundMessage);
+    expect(patchFromClient).toHaveBeenCalledTimes(1);
+
+    // The owner's app saves it outside config.json; the policy in force does not change.
+    const ownerSession = createSessionForTest({
+      clientType: "browser",
+      paseoHome,
+      daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+    });
+    await ownerSession.handleMessage(request({ mode: "enforce" }));
+    expect((await readPresetFencePolicyFile(paseoHome)).policy).toEqual({ mode: "enforce" });
+    expect(patchFromClient).toHaveBeenCalledTimes(1);
+    expect(effectivePresetFencePolicy()).toBeUndefined();
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    name: "replace quota policy",
+    patch: { accountQuotaPolicy: { version: 1, ladder: {}, accounts: {} } },
+  },
+  { name: "clear quota policy", patch: { accountQuotaPolicy: null } },
+  {
+    name: "write automatic primary eligibility",
+    patch: { providers: { excluded: { automaticPrimary: true } } },
+  },
+  {
+    name: "remove a provider with automatic primary eligibility",
+    patch: { removeProviders: ["excluded"] },
+  },
+])("only the owner's app can $name through daemon config", async ({ patch }) => {
+  const config = {
+    mcp: { injectIntoAgents: false },
+    providers: { excluded: { automaticPrimary: false }, ordinary: {} },
+  };
+  const patchFromClient = vi.fn(async () => config);
+  const daemonConfigStore = { get: vi.fn(() => config), patchFromClient };
+  const messages: unknown[] = [];
+  const cli = createSessionForTest({ clientType: "cli", messages, daemonConfigStore });
+  const owner = createSessionForTest({ clientType: "browser", daemonConfigStore });
+  try {
+    const request: SessionInboundMessage = {
+      type: "set_daemon_config_request",
+      requestId: "protected-config",
+      config: { ...patch, autoArchiveAfterMerge: true },
+    };
+    await cli.handleMessage(request);
+    expect(patchFromClient).not.toHaveBeenCalled();
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "rpc_error",
+        payload: expect.objectContaining({ requestId: request.requestId }),
+      }),
+    );
+    await owner.handleMessage(request);
+    expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(request.config);
+  } finally {
+    await cli.cleanup();
+    await owner.cleanup();
+  }
+});
+
+test("ordinary provider config patches still reach the daemon config store", async () => {
+  const config = {
+    mcp: { injectIntoAgents: false },
+    providers: { excluded: { automaticPrimary: false }, ordinary: {} },
+  };
+  const patchFromClient = vi.fn(async () => config);
+  const cli = createSessionForTest({
+    clientType: "cli",
+    daemonConfigStore: { get: vi.fn(() => config), patchFromClient },
+  });
+  try {
+    const patch = { providers: { excluded: { enabled: false } }, removeProviders: ["ordinary"] };
+    await cli.handleMessage({
+      type: "set_daemon_config_request",
+      requestId: "ordinary-config",
+      config: patch,
+    });
+    expect(patchFromClient).toHaveBeenCalledExactlyOnceWith(patch);
+  } finally {
+    await cli.cleanup();
+  }
+});
+
+test("a CLI or other non-app client cannot write daemon-only labels (#360)", async () => {
+  const updateAgentMetadata = vi.fn();
+  const messages: unknown[] = [];
+  const session = createSessionForTest({
+    clientType: "cli",
+    messages,
+    agentManager: { updateAgentMetadata, getAgent: vi.fn(() => null) },
+  });
+  await session.handleMessage({
+    type: "update_agent_request",
+    agentId: "agent-1",
+    labels: { "vorteo.factory-role": "prj:factory-intake" },
+    requestId: "labels",
+  } as SessionInboundMessage);
+  expect(updateAgentMetadata).not.toHaveBeenCalled();
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "rpc_error",
+      payload: expect.objectContaining({ requestId: "labels" }),
+    }),
+  );
+});
+
+// Every owner-only Factory field, refused from the CLI and accepted from the app, plus the calls
+// role threads still make through the CLI.
+const FACTORY_OWNER_ONLY_WRITES = [
+  ["factory.project.enable", { adopt: { "factory-intake": "agent-1" } }],
+  ["factory.project.configure", { role: "factory-intake", provider: "claude" }],
+  ["factory.project.configure", { role: "factory-intake", profileId: "strong" }],
+  ["factory.project.configure", { plannerProfileId: "strong" }],
+  ["factory.project.configure", { workerProfileId: "strong" }],
+  ["factory.project.configure", { reviewerProfileId: "strong" }],
+  ["factory.project.configure", { issueAgents: "host" }],
+] as const;
+test.each([
+  ...FACTORY_OWNER_ONLY_WRITES.map(([method, fields]) => ["cli", method, fields, false] as const),
+  ...FACTORY_OWNER_ONLY_WRITES.map(
+    ([method, fields]) => ["browser", method, fields, true] as const,
+  ),
+  ["mobile", "factory.project.enable", { adopt: { "factory-intake": "agent-1" } }, true],
+  ["cli", "factory.project.enable", { repository: "acme/app" }, true],
+  ["cli", "factory.project.configure", { planning: false }, true],
+  ["cli", "factory.project.status.set", { role: "factory-intake", line: "Idle" }, true],
+] as const)(
+  "a %s client calling %s with %j reaches the Factory: %s (#360)",
+  async (clientType, method, fields, allowed) => {
+    const messages: SessionOutboundMessage[] = [];
+    const invokePluginRpc = vi.fn(async () => ({ ok: true }));
+    const pluginRuntime = { invokePluginRpc } as unknown as NonNullable<
+      SessionOptions["pluginRuntime"]
+    >;
+    const session = createSessionForTest({ clientType, messages, pluginRuntime });
+    await session.handleMessage({
+      type: "plugin.rpc.invoke.request",
+      requestId: "factory",
+      pluginId: "factory",
+      method,
+      input: { projectId: "prj_app", ...fields },
+    });
+    expect(invokePluginRpc).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    const errors = messages.filter((message) => message.type === "rpc_error");
+    if (allowed) {
+      expect(errors).toEqual([]);
+      return;
+    }
+    // A typed refusal the caller can act on, not a generic handler failure or an error activity.
+    expect(errors.map((message) => message.payload.code)).toEqual(["factory_owner_only"]);
+    expect(messages.some((message) => message.type === "activity_log")).toBe(false);
+  },
+);
+
+test("a coded Factory refusal reaches the app as its code, not a failure (#360)", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const invokePluginRpc = vi.fn(async () => {
+    throw new FactoryRefusal("Adopt the labelled Foreman", "factory_foreman_unadopted");
+  });
+  const pluginRuntime = { invokePluginRpc } as unknown as NonNullable<
+    SessionOptions["pluginRuntime"]
+  >;
+  const session = createSessionForTest({ clientType: "browser", messages, pluginRuntime });
+  await session.handleMessage({
+    type: "plugin.rpc.invoke.request",
+    requestId: "factory",
+    pluginId: "factory",
+    method: "factory.project.enable",
+    input: { projectId: "prj_app", repository: "acme/app" },
+  });
+  const errors = messages.filter((message) => message.type === "rpc_error");
+  expect(errors.map((message) => message.payload.code)).toEqual(["factory_foreman_unadopted"]);
+  expect(messages.some((message) => message.type === "activity_log")).toBe(false);
+});
+
+test("deduplicates repeated command names in list_commands_response for live agents and drafts", async () => {
+  const duplicateCommands = [
+    {
+      name: "goal",
+      description: "Run until goal is finished",
+      argumentHint: "",
+      kind: "command" as const,
+    },
+    {
+      name: "plan",
+      description: "Plan carefully before executing a task.",
+      argumentHint: "",
+      kind: "command" as const,
+    },
+    {
+      name: "plan",
+      description: "Local plan skill description",
+      argumentHint: "",
+      kind: "skill" as const,
+    },
+  ];
+  const expected = [duplicateCommands[0], duplicateCommands[1]];
+
+  const liveMessages: SessionOutboundMessage[] = [];
+  const liveSession = createSessionForTest({
+    messages: liveMessages,
+    agentManager: {
+      waitForAgentClose: async () => undefined,
+      needsTimelineHydration: () => false,
+      getAgent: () =>
+        ({
+          id: "agent-1",
+          session: { listCommands: async () => duplicateCommands },
+        }) as never,
+    },
+  });
+  await liveSession.handleMessage({
+    type: "list_commands_request",
+    agentId: "agent-1",
+    requestId: "req-live",
+  });
+  expect(findByType(liveMessages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "agent-1",
+      requestId: "req-live",
+      error: null,
+      commands: expected,
+    },
+  });
+
+  const draftMessages: SessionOutboundMessage[] = [];
+  const draftSession = createSessionForTest({
+    messages: draftMessages,
+    agentManager: {
+      getAgent: () => undefined,
+      listDraftCommands: async () => duplicateCommands,
+    },
+    agentStorage: { get: async () => null },
+  });
+  await draftSession.handleMessage({
+    type: "list_commands_request",
+    agentId: "draft-1",
+    requestId: "req-draft",
+    draftConfig: { provider: "antigravity", cwd: "/tmp/repo" },
+  });
+  expect(findByType(draftMessages, "list_commands_response")).toMatchObject({
+    payload: {
+      agentId: "draft-1",
+      requestId: "req-draft",
+      error: null,
+      commands: expected,
+    },
+  });
+});
+
+test("previews.action.request requires per-request authenticated owner authority for global deletes and unloaded-author fallback", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "paseo-session-previews-"));
+  try {
+    const workspaces: Record<string, string | undefined> = { a1: "wks_a", b1: "wks_b" };
+    const store = new PreviewStore(join(dir, "previews"));
+    const previews = new PreviewsService({
+      store,
+      describeAgent: (id) => (workspaces[id] ? { workspaceId: workspaces[id] } : null),
+      onChanged: () => undefined,
+      loopbackBaseUrl: () => null,
+      warn: () => undefined,
+    });
+    const targetA = await previews.publish(
+      { title: "Preview A", kind: "url", lineage: "app", url: "https://h:32768/" },
+      "a1",
+    );
+    const siblingA = await previews.publish(
+      { title: "Other A", kind: "url", lineage: "other", url: "https://h:32769/" },
+      "a1",
+    );
+    const targetB = await previews.publish(
+      { title: "Preview B", kind: "url", lineage: "app", url: "https://h:32770/" },
+      "b1",
+    );
+    // Simulate both authoring threads being unloaded/deleted.
+    delete workspaces.a1;
+    delete workspaces.b1;
+
+    const sendAction = async (opts: {
+      principalId: string | null;
+      clientType: "browser" | "mobile" | "cli";
+      credential: "password" | "local" | "service" | "open" | "plugin" | null;
+      scope?: "workspace" | "global";
+      agentId?: string;
+      action:
+        | { kind: "remove"; versionId: string }
+        | { kind: "removeLineage"; lineage: string; versionId?: string };
+    }) => {
+      const messages: SessionOutboundMessage[] = [];
+      const source = {};
+      const session = createSessionForTest({
+        messages,
+        principalId: opts.principalId,
+        clientType: opts.clientType,
+        agentManager: { previews },
+      });
+      if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+      await session.handleMessage(
+        {
+          type: "previews.action.request",
+          requestId: "req-1",
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          ...(opts.scope ? { scope: opts.scope } : {}),
+          action: opts.action,
+        },
+        source,
+      );
+      return {
+        response: findByType(messages, "previews.action.response"),
+        rpcError: findByType(messages, "rpc_error"),
+      };
+    };
+
+    // Non-owner callers (service, null principal, local, open, plugin, missing credential, non-app client) are refused on global & fallback deletes without modifying any data.
+    for (const denied of [
+      {
+        principalId: "service:svc_1",
+        clientType: "browser" as const,
+        credential: "service" as const,
+      },
+      {
+        principalId: "service:svc_1",
+        clientType: "browser" as const,
+        credential: "password" as const,
+      },
+      { principalId: null, clientType: "browser" as const, credential: "password" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: "local" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: "open" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: null },
+      { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+    ]) {
+      const globalResult = await sendAction({
+        ...denied,
+        scope: "global",
+        action: { kind: "removeLineage", lineage: "app", versionId: targetA.id },
+      });
+      expect(
+        globalResult.response?.payload.error ?? globalResult.rpcError?.payload.error,
+      ).toBeTruthy();
+      const fallbackResult = await sendAction({
+        ...denied,
+        agentId: "b1",
+        action: { kind: "removeLineage", lineage: "app" },
+      });
+      expect(
+        fallbackResult.response?.payload.error ?? fallbackResult.rpcError?.payload.error,
+      ).toBeTruthy();
+    }
+    expect((await previews.globalLiveUrls()).versions).toHaveLength(3);
+
+    // Even an authenticated owner is refused if versionId and lineage disagree.
+    const mismatchResp = (
+      await sendAction({
+        principalId: "owner",
+        clientType: "browser",
+        credential: "password",
+        scope: "global",
+        action: { kind: "removeLineage", lineage: "other", versionId: targetA.id },
+      })
+    ).response;
+    expect(mismatchResp?.payload.error).toMatch(/does not match/);
+    expect((await previews.globalLiveUrls()).versions).toHaveLength(3);
+
+    // Authenticated owner succeeds on global delete, removing only targetA while preserving siblingA and targetB.
+    const okGlobal = (
+      await sendAction({
+        principalId: "owner",
+        clientType: "browser",
+        credential: "password",
+        scope: "global",
+        action: { kind: "removeLineage", lineage: "app", versionId: targetA.id },
+      })
+    ).response;
+    expect(okGlobal?.payload.error).toBeNull();
+    expect((await previews.globalLiveUrls()).versions.map((v) => v.id).sort()).toEqual(
+      [siblingA.id, targetB.id].sort(),
+    );
+
+    // Authenticated owner also succeeds on unloaded-author fallback, leaving siblingA untouched.
+    const okFallback = (
+      await sendAction({
+        principalId: "owner",
+        clientType: "browser",
+        credential: "password",
+        agentId: "b1",
+        action: { kind: "removeLineage", lineage: "app" },
+      })
+    ).response;
+    expect(okFallback?.payload.error).toBeNull();
+    expect((await previews.globalLiveUrls()).versions.map((v) => v.id)).toEqual([siblingA.id]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

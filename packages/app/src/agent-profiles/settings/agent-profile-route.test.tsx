@@ -31,6 +31,10 @@ vi.mock("react-native", () => ({
   },
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
 }));
+vi.mock("@/screens/settings-screen", () => ({ default: () => null }));
+vi.mock("@/components/adaptive-modal-sheet", () => ({
+  AdaptiveModalSheet: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock("@/components/host-route-bootstrap-boundary", () => ({
   HostRouteBootstrapBoundary: ({ children }: { children: ReactNode }) => children,
 }));

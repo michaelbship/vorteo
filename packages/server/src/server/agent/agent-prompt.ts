@@ -38,9 +38,16 @@ export interface StartAgentRunOptions {
   runOptions?: AgentRunOptions;
   /** Ask the provider to deny permissions blocking this steer. */
   clearPendingPermissions?: boolean;
+  /**
+   * With activeTurnBehavior "steer": when the running turn cannot take the prompt, return
+   * "deferred" instead of cancelling that turn. The caller owns redelivery.
+   */
+  deferWhenBusy?: boolean;
 }
 
 export type PromptDispatchDisposition = "out_of_band" | "steered" | "turn_started";
+/** "deferred" means nothing reached the provider; only deferWhenBusy callers receive it. */
+export type AgentRunDispatchDisposition = PromptDispatchDisposition | "deferred";
 
 async function steerOrReplaceActiveRun(
   agentManager: AgentRunController,
@@ -49,6 +56,7 @@ async function steerOrReplaceActiveRun(
   options: StartAgentRunOptions | undefined,
 ): Promise<
   | { disposition: "steered" }
+  | { disposition: "deferred" }
   | {
       disposition: "turn_started";
       iterator: AsyncGenerator<import("./agent-sdk-types.js").AgentStreamEvent>;
@@ -61,9 +69,15 @@ async function steerOrReplaceActiveRun(
   const steerOptions = options.clearPendingPermissions
     ? { ...options.runOptions, clearPendingPermissions: true }
     : options.runOptions;
-  const result = await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions);
+  // The replacing default keeps upstream's three-argument call.
+  const result = options.deferWhenBusy
+    ? await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions, "defer")
+    : await agentManager.steerOrReplaceActiveTurn(agentId, prompt, steerOptions);
   if (result.status === "steered") {
     return { disposition: "steered" };
+  }
+  if (result.status === "busy") {
+    return { disposition: "deferred" };
   }
   if (result.status === "replaced") {
     return { disposition: "turn_started", iterator: result.iterator };
@@ -101,7 +115,7 @@ export async function startAgentRun(
   prompt: AgentPromptInput,
   logger: Logger,
   options?: StartAgentRunOptions,
-): Promise<{ disposition: PromptDispatchDisposition }> {
+): Promise<{ disposition: AgentRunDispatchDisposition }> {
   const snapshot = agentManager.getAgent(agentId);
   logger.trace(
     {
@@ -141,12 +155,17 @@ async function startAgentRunInner(
   prompt: AgentPromptInput,
   logger: Logger,
   options?: StartAgentRunOptions,
-): Promise<{ disposition: PromptDispatchDisposition }> {
+): Promise<{ disposition: AgentRunDispatchDisposition }> {
   const snapshot = agentManager.getAgent(agentId);
   const steered = await steerOrReplaceActiveRun(agentManager, agentId, prompt, options);
   if (steered?.disposition === "steered") {
     options?.onDispatch?.("steered");
     return steered;
+  }
+  if (steered?.disposition === "deferred") return steered;
+  // A run still in flight would be replaced below; a deferring caller waits for it instead.
+  if (options?.deferWhenBusy && agentManager.hasInFlightRun(agentId)) {
+    return { disposition: "deferred" };
   }
   const { iterator, replaced } = steered
     ? { iterator: steered.iterator, replaced: true }
@@ -194,6 +213,8 @@ async function startAgentRunInner(
         "agent.session.iterator.error",
       );
       logger.error({ err: error, agentId }, "Agent stream failed");
+    } finally {
+      options?.runOptions?.ownerCommandDelivery?.refusePending();
     }
   })();
   return { disposition: "turn_started" };
@@ -208,7 +229,7 @@ export async function unarchiveAgentState(
   _agentStorage: AgentStorage,
   agentManager: AgentUnarchiveController,
   agentId: string,
-  updates?: { workspaceId?: string; labels?: Record<string, string | null> },
+  updates?: Parameters<AgentUnarchiveController["unarchiveSnapshot"]>[1],
 ): Promise<boolean> {
   const unarchived = await agentManager.unarchiveSnapshot(agentId, updates);
   if (!unarchived) return false;
@@ -237,6 +258,8 @@ export interface SendPromptToAgentParams {
   unarchive?: boolean;
   /** See {@link StartAgentRunOptions.clearPendingPermissions}. */
   clearPendingPermissions?: boolean;
+  /** See {@link StartAgentRunOptions.deferWhenBusy}. */
+  deferWhenBusy?: boolean;
   logger: Logger;
 }
 
@@ -296,7 +319,7 @@ async function resolvePromptSource(
   manager: Pick<AgentManager, "getAgent">,
   storage: AgentStorage,
 ): Promise<AgentPromptSource | undefined> {
-  if (!source || source.title) return source;
+  if (!source || source.kind === "owner-command" || source.title) return source;
   const title = (
     manager.getAgent(source.agentId)?.config.title ?? (await storage.get(source.agentId))?.title
   )?.trim();
@@ -312,11 +335,11 @@ async function resolvePromptSource(
  * drift between them.
  *
  * When `unarchive` is false and the agent is archived, the call is a silent
- * no-op (returns the normal turn-start disposition) — the agent is not run.
+ * no-op. Callers can use the skipped flag to avoid waiting for a turn that will not start.
  */
 export async function sendPromptToAgent(
   params: SendPromptToAgentParams,
-): Promise<{ disposition: PromptDispatchDisposition }> {
+): Promise<{ disposition: AgentRunDispatchDisposition }> {
   const source = await resolvePromptSource(params.source, params.agentManager, params.agentStorage);
   const delivery = prepareAgentMessage(params.prompt, source, params.messageId);
   return sendPreparedPromptToAgent({
@@ -331,14 +354,14 @@ export async function sendPromptToAgent(
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
 export async function sendPreparedPromptToAgent(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
-): Promise<{ disposition: PromptDispatchDisposition }> {
+): Promise<{ disposition: AgentRunDispatchDisposition; skipped?: true }> {
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
   let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
-      return { disposition: "turn_started" };
+      return { disposition: "turn_started", skipped: true };
     }
     if (await unarchiveAgentState(params.agentStorage, params.agentManager, params.agentId)) {
       archivedAtToRestore = record.archivedAt;
@@ -360,6 +383,7 @@ export async function sendPreparedPromptToAgent(
     throw error;
   }
 
+  // Agent message delivery never defers a mode-changing message (see deferWhenBusy there).
   if (params.sessionMode) {
     await params.agentManager.setAgentMode(params.agentId, params.sessionMode);
   }
@@ -369,6 +393,7 @@ export async function sendPreparedPromptToAgent(
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,
+    deferWhenBusy: params.deferWhenBusy,
     runOptions: params.runOptions,
   });
 }

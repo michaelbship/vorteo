@@ -1,3 +1,4 @@
+import { DisclosureCaret } from "@/components/settings/disclosure";
 import { useRetainedUsage } from "@/components/settings/use-retained-usage";
 import { useToast } from "@/contexts/toast-context";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -22,7 +23,7 @@ import { formatPct } from "@/provider-usage/format";
 import type { ProviderUsageWindow } from "@/provider-usage/types";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useMutation } from "@tanstack/react-query";
-import { ChevronRight, MoreHorizontal } from "lucide-react-native";
+import { MoreHorizontal } from "lucide-react-native";
 import { AGENT_PROVIDER_DEFINITIONS } from "@getpaseo/protocol/provider-manifest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
@@ -44,6 +45,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
+import { AutomaticEligibilityRow } from "./automatic-primary";
 import {
   canMakePrimary as offersMakePrimary,
   confirmDisablePrimary,
@@ -93,7 +95,7 @@ import {
 import { useProviderDetection } from "./use-provider-detection";
 
 const ThemedMore = withUnistyles(MoreHorizontal);
-const ThemedChevron = withUnistyles(ChevronRight);
+
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const foregroundColor = (theme: Theme) => ({ color: theme.colors.foreground });
 // On web the icon inherits the menu button's CSS color, so browser-owned :hover brightens it.
@@ -178,6 +180,7 @@ function useEnvironmentState(
       excluded: isExcluded(settings, environment.serverId, provider.id),
       connected,
       needsSignIn: Boolean(usage?.authRecovery),
+      credentialsMissing: usage?.credentialsMissing,
       entry,
       settled: !catalog.isLoading,
     }),
@@ -381,6 +384,7 @@ function ConnectionsSection({
       onKeys={keysFromList}
       secrets={secrets.byDefinition.get(primaryDefinition(account, environments).id)}
       primary={primary.loaded ? isPrimaryConnection(primary.primary, account.definitions) : null}
+      automaticSupported={primary.automatic.supported}
       onMakePrimary={makePrimary}
     />
   );
@@ -541,6 +545,7 @@ function ConnectionRow({
   onKeys,
   secrets,
   primary,
+  automaticSupported,
   onMakePrimary,
 }: {
   account: ProviderAccount;
@@ -555,6 +560,8 @@ function ConnectionRow({
   secrets: ProviderSecretsStatus | undefined;
   /** Whether this is the primary connection; null where the setting is unavailable. */
   primary: boolean | null;
+  /** Clearing the primary connection leaves system threads on Automatic. */
+  automaticSupported: boolean;
   onMakePrimary(account: ProviderAccount, name: string): void;
 }) {
   const isCompact = useIsCompactFormFactor();
@@ -577,7 +584,11 @@ function ConnectionRow({
   );
   const toggle = useCallback(
     async (enabled: boolean) => {
-      if (!enabled && primary === true && !(await confirmDisablePrimary(name, confirmDialog)))
+      if (
+        !enabled &&
+        primary === true &&
+        !(await confirmDisablePrimary(name, confirmDialog, automaticSupported))
+      )
         return;
       const ids = new Set(account.definitions.map((entry) => entry.id));
       save({
@@ -589,7 +600,7 @@ function ConnectionRow({
         },
       });
     },
-    [account, snapshot, save, primary, name],
+    [account, snapshot, save, primary, name, automaticSupported],
   );
   const summary = usageSummary(connection.windows);
   // Errors, undelivered keys and pending sign-ins ask something of the owner, so they always show.
@@ -704,32 +715,26 @@ function ConnectionDisclosure({
   // The name starts on the same inset as the group labels above it; the disclosure chevron
   // follows the status rather than indenting the row.
   const identity = (
-    <>
-      <View style={[styles.identity, stacked && styles.identityStacked]}>
-        <View style={styles.connectionTitle}>
-          <Text style={settingsStyles.rowTitle} numberOfLines={1}>
-            {name}
-          </Text>
-          {primary ? (
-            <View testID={`provider-connection-primary-${accountId}`}>
-              <StatusBadge label="Primary" size="xs" variant="success" />
-            </View>
-          ) : null}
-        </View>
-        <Text
-          style={attention ? styles.statusAttention : styles.status}
-          numberOfLines={1}
-          testID={`provider-connection-status-${accountId}`}
-        >
-          {status}
+    <View style={[styles.identity, stacked && styles.identityStacked]}>
+      <View style={styles.connectionTitle}>
+        <Text style={settingsStyles.rowTitle} numberOfLines={1}>
+          {name}
         </Text>
+        {onToggle ? <DisclosureCaret expanded={open} /> : null}
+        {primary ? (
+          <View testID={`provider-connection-primary-${accountId}`}>
+            <StatusBadge label="Primary" size="xs" variant="success" />
+          </View>
+        ) : null}
       </View>
-      {onToggle ? (
-        <View style={open ? styles.chevronExpanded : undefined}>
-          <ThemedChevron size={14} uniProps={inheritedIconColor} />
-        </View>
-      ) : null}
-    </>
+      <Text
+        style={attention ? styles.statusAttention : styles.status}
+        numberOfLines={1}
+        testID={`provider-connection-status-${accountId}`}
+      >
+        {status}
+      </Text>
+    </View>
   );
   if (!onToggle) return <View style={styles.disclosure}>{identity}</View>;
   return (
@@ -1148,6 +1153,7 @@ function EnvironmentAccessSheet({
           />
         ))}
       </View>
+      <AutomaticEligibilityRow account={account} snapshot={snapshot} busy={busy} save={save} />
       {/* Removing a connection from one environment, or restoring it there, is rare repair work. */}
       <SettingsAdvancedGroup testID="provider-manage-advanced">
         <View style={settingsStyles.card}>
@@ -1503,7 +1509,7 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     ...hoverStyle({ color: theme.colors.foreground }, { color: theme.colors.foregroundMuted }),
   },
-  chevronExpanded: { transform: [{ rotate: "90deg" }] },
+
   // Shrinks rather than fills, so the chevron sits right after the status text.
   identity: {
     flexShrink: 1,

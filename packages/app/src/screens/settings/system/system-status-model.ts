@@ -5,6 +5,8 @@ import type { InstallationUpgrade } from "@getpaseo/protocol/installation-upgrad
 import type { MaintenanceServiceQueueStatus } from "@getpaseo/protocol/maintenance-service-status";
 import type { HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { maintenanceHeadline } from "@/execution-installation/maintenance-dashboard-model";
+import { restartOwnerState, restartProgressLine } from "@/execution-installation/owner-waiting";
+import { isSupersededFailure, upgradeTarget } from "@/execution-installation/failure-review";
 
 export type SystemStatus = "healthy" | "updating" | "attention";
 export interface SystemAction {
@@ -13,6 +15,24 @@ export interface SystemAction {
   id?: string;
   mode?: "finish-current-turns";
 }
+type UpgradeSummary = Pick<
+  InstallationUpgrade,
+  "id" | "status" | "release" | "automatic" | "acknowledgedAt"
+> & { createdAt?: string };
+
+/** An automatic upgrade that failed and still needs the owner: not dismissed, not superseded. */
+function failedAutomaticUpgrade(
+  upgrades: readonly UpgradeSummary[] = [],
+): UpgradeSummary | undefined {
+  return upgrades.find(
+    (entry) =>
+      entry.status === "failed" &&
+      entry.automatic &&
+      !entry.acknowledgedAt &&
+      !isSupersededFailure(entry, upgrades, upgradeTarget),
+  );
+}
+
 export interface SystemEnvironmentInput {
   target: "host" | "container-daemon";
   connection: Pick<HostRuntimeSnapshot, "connectionStatus" | "lastError">;
@@ -27,11 +47,15 @@ export interface SystemEnvironmentInput {
     | "supervisorPlanSha256"
     | "engineRecoveryPlanSha256"
     | "impact"
+    | "delegatedTo"
+    | "delegationOverdue"
+    | "automaticApproval"
+    | "automaticDispatchAfter"
+    | "holdDeadlineExceeded"
+    | "update"
+    | "sourceBatch"
   >[];
-  upgrades?: readonly Pick<
-    InstallationUpgrade,
-    "id" | "status" | "release" | "automatic" | "acknowledgedAt"
-  >[];
+  upgrades?: readonly UpgradeSummary[];
   serviceQueue?: Pick<MaintenanceServiceQueueStatus, "jobs">;
   /** Public counts are installation-wide and cannot safely be attributed to one target. */
   locked?: boolean;
@@ -51,7 +75,12 @@ export function deriveSystemEnvironment(input: SystemEnvironmentInput): {
     ? []
     : (input.restartJobs ?? []).filter((job) => job.target === input.target);
   const upgrades = input.locked ? [] : (input.upgrades ?? []);
-  const waiting = jobs.find((job) => job.status === "pending");
+  // Only a restart that waits on the owner asks for approval; one another agent or the
+  // installation's policy will approve shows a plain line instead (#656).
+  const waiting = jobs.find(
+    (job) => job.status === "pending" && restartOwnerState(job) === "waiting",
+  );
+  const handled = jobs.find((job) => job.status === "pending" && job !== waiting);
   const recovery =
     waiting?.target === "container-daemon" &&
     Boolean(
@@ -72,12 +101,12 @@ export function deriveSystemEnvironment(input: SystemEnvironmentInput): {
     enrollment?.services.some(
       (service) => service.target === input.target && service.readiness === "blocked",
     ) ||
-    jobs.some((job) => job.status === "pending" || job.status === "failed") ||
+    Boolean(waiting) ||
+    jobs.some((job) => job.status === "failed") ||
     Boolean(upgrade) ||
     Boolean(live?.server.state === "failed") ||
-    upgrades.some(
-      (entry) => entry.status === "failed" && entry.automatic && !entry.acknowledgedAt,
-    ) ||
+    live?.available === false ||
+    Boolean(failedAutomaticUpgrade(upgrades)) ||
     Boolean(counts?.requested) ||
     (Boolean(input.availableVersion) && !activeWork);
   const updating =
@@ -111,11 +140,21 @@ export function deriveSystemEnvironment(input: SystemEnvironmentInput): {
   if (attention) status = "attention";
   const reason =
     waiting?.reason ||
+    (handled ? handledLine(handled) : undefined) ||
+    // A running request keeps its purpose; its progress shows in full below the row (#720).
     activeJob?.reason ||
     (upgrade ? `Update to ${upgrade.release}` : undefined) ||
     live?.server.detail ||
     (status === "attention" ? attentionReason(input) : undefined);
   return { status, action, ...(reason ? { reason } : {}) };
+}
+
+/** A pending restart the owner need not approve, in one plain line without its reason. */
+function handledLine(
+  job: Parameters<typeof restartProgressLine>[0] & { delegatedTo?: string },
+): string | undefined {
+  if (job.delegatedTo) return `Being handled by ${job.delegatedTo}`;
+  return restartProgressLine(job) ?? undefined;
 }
 
 /** Hidden when ready; maintenance authority and service health remain separate. */
@@ -124,7 +163,19 @@ export function deriveSystemServices(
 ): SystemStatus | null {
   const headline = maintenanceHeadline(enrollment);
   if (headline.label === "Ready") return null;
-  return headline.variant === "error" || headline.variant === "muted" ? "attention" : "updating";
+  // Muted states (not activated, paused, revoked) are the owner's own choice to leave optional
+  // unattended maintenance off. That is not a problem, so it carries no status at all (#639).
+  if (headline.variant === "muted") return null;
+  return headline.variant === "error" ? "attention" : "updating";
+}
+
+function liveDevAttentionReason(liveDev: LiveDevStatus | null | undefined): string | undefined {
+  if (liveDev?.mode !== "live") return undefined;
+  if (!liveDev.available)
+    return "This Lab cannot serve the live interface. Open Details for the reason.";
+  if (liveDev.server.state === "failed")
+    return "The live development server failed. Open Details to review its status.";
+  return undefined;
 }
 
 /** Reasons use the same evidence as the badge without exposing protected target details. */
@@ -145,13 +196,11 @@ function attentionReason(input: SystemEnvironmentInput): string | undefined {
   );
   if (failed)
     return `The latest restart failed. ${failed.reason || "Open Details to review its result."}`;
-  const upgrade = input.upgrades?.find(
-    (job) => job.status === "failed" && job.automatic && !job.acknowledgedAt,
-  );
+  const upgrade = failedAutomaticUpgrade(input.upgrades);
   if (upgrade)
     return `The automatic update to ${upgrade.release} failed. Open Details to review its result.`;
-  if (input.liveDev?.mode === "live" && input.liveDev.server.state === "failed")
-    return "The live development server failed. Open Details to review its status.";
+  const live = liveDevAttentionReason(input.liveDev);
+  if (live) return live;
   if (input.availableVersion) return `Vorteo ${input.availableVersion} is available.`;
   return "A request needs review. Open Details for the recorded reason.";
 }

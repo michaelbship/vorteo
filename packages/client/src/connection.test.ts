@@ -11,6 +11,11 @@ function connection(
     broadcasts?: boolean;
     browserHost?: { hostKind: string; supportedCommands: string[] };
     acknowledgeTimelineReads?: boolean;
+    factoryLean?: boolean;
+    sidebarState?: boolean;
+    sidebarStateEvents?: boolean;
+    sidebarStateConditionalRead?: boolean;
+    scheduleEvents?: boolean;
   } = {},
 ) {
   const sent: Array<{
@@ -22,6 +27,7 @@ function connection(
       agentIds?: string[];
       events?: string[];
       subscriptionId?: string;
+      ifNoneMatchRevision?: number;
     };
   }> = [];
   let receive = (_data: unknown) => {};
@@ -45,8 +51,17 @@ function connection(
                 features: {
                   ...(options.ownedSubscriptions === false ? {} : { ownedSubscriptions: true }),
                   workspaceMultiplicity: options.workspaceMultiplicity ?? true,
+                  ...(options.factoryLean === undefined
+                    ? {}
+                    : { factoryLean: options.factoryLean }),
                   selectiveAgentTimeline: !options.broadcasts,
                   explicitEventSubscriptions: !options.broadcasts,
+                  ...(options.sidebarState ? { sidebarState: true } : {}),
+                  ...(options.sidebarStateEvents ? { sidebarStateEvents: true } : {}),
+                  ...(options.sidebarStateConditionalRead
+                    ? { sidebarStateConditionalRead: true }
+                    : {}),
+                  ...(options.scheduleEvents ? { scheduleEvents: true } : {}),
                 },
               },
             },
@@ -79,6 +94,17 @@ function connection(
           JSON.stringify({
             type: "session",
             message: timelinePage(frame.message.requestId, "epoch", 0),
+          }),
+        );
+      }
+      if (frame.message?.type === "plugin.rpc.invoke.request") {
+        receive(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "plugin.rpc.invoke.response",
+              payload: { requestId: frame.message.requestId, output: { accepted: true } },
+            },
           }),
         );
       }
@@ -151,6 +177,44 @@ test("a plain client advertises every protocol capability and no browser host", 
     await h.client.close();
   }
 });
+
+test.each([undefined, false, true])(
+  "only sends new Factory requests with advertised capability %s",
+  async (factoryLean) => {
+    const h = connection({ factoryLean });
+    try {
+      const ready = h.client.connect();
+      h.open();
+      await ready;
+      const project = { projectId: "project", repository: "owner/repo" };
+      await expect(
+        h.client.invokePluginRpc("factory", "factory.project.enable", project),
+      ).resolves.toEqual({ accepted: true });
+      const lean = h.client.invokePluginRpc("factory", "factory.lean.view", {
+        projectId: "project",
+      });
+      const enable = h.client.invokePluginRpc("factory", "factory.project.enable", {
+        ...project,
+        mode: "lean",
+      });
+      if (factoryLean === true) {
+        await expect(lean).resolves.toEqual({ accepted: true });
+        await expect(enable).resolves.toEqual({ accepted: true });
+      } else {
+        await Promise.all([
+          expect(lean).rejects.toThrow("Lean Factory is unavailable"),
+          expect(enable).rejects.toThrow("Lean Factory is unavailable"),
+        ]);
+      }
+      const requests = h.sent.filter(
+        ({ message }) => message?.type === "plugin.rpc.invoke.request",
+      );
+      expect(requests).toHaveLength(factoryLean === true ? 3 : 1);
+    } finally {
+      await h.client.close();
+    }
+  },
+);
 
 test("SDK timelines have independent lifetimes and fresh IDs on reconnect", async () => {
   const { createPaseoApi } = await import("./index");
@@ -1025,5 +1089,86 @@ test("subscribeFile returns its initial version without calling the change callb
     await file.unsubscribe();
   } finally {
     await h.client.close();
+  }
+});
+
+test("readSidebarState sends ifNoneMatchRevision only when the daemon advertises sidebarStateConditionalRead", async () => {
+  const capable = connection({ sidebarState: true, sidebarStateConditionalRead: true });
+  const legacy = connection({ sidebarState: true, sidebarStateConditionalRead: false });
+  try {
+    const capableConnect = capable.client.connect();
+    capable.open();
+    await capableConnect;
+    const capableRead = capable.client.readSidebarState({ ifNoneMatchRevision: 4 });
+    const capableRequest = capable.sent.at(-1)!.message!;
+    expect(capableRequest.ifNoneMatchRevision).toBe(4);
+    capable.receive({
+      type: "sidebar.state.read.response",
+      payload: {
+        requestId: capableRequest.requestId,
+        snapshot: { revision: 4, state: null },
+        notModified: true,
+      },
+    });
+    expect(await capableRead).toMatchObject({
+      snapshot: { revision: 4, state: null },
+      notModified: true,
+    });
+
+    const legacyConnect = legacy.client.connect();
+    legacy.open();
+    await legacyConnect;
+    const legacyRead = legacy.client.readSidebarState({ ifNoneMatchRevision: 4 });
+    const legacyRequest = legacy.sent.at(-1)!.message!;
+    expect(legacyRequest.ifNoneMatchRevision).toBeUndefined();
+    legacy.receive({
+      type: "sidebar.state.read.response",
+      payload: {
+        requestId: legacyRequest.requestId,
+        snapshot: { revision: 4, state: null },
+      },
+    });
+    expect(await legacyRead).toMatchObject({
+      snapshot: { revision: 4, state: null },
+    });
+  } finally {
+    await capable.client.close();
+    await legacy.client.close();
+  }
+});
+
+test("observeEvents guards sidebar.state.changed and schedule.changed on daemon capabilities before sending", async () => {
+  const olderOwned = connection({ ownedSubscriptions: true });
+  const capable = connection({
+    ownedSubscriptions: true,
+    sidebarStateEvents: true,
+    scheduleEvents: true,
+  });
+  try {
+    const olderConnect = olderOwned.client.connect();
+    olderOwned.open();
+    await olderConnect;
+
+    const sentBefore = olderOwned.sent.length;
+    const sidebarSub = olderOwned.client.observeEvents(["sidebar.state.changed"]);
+    await expect(sidebarSub.ready).rejects.toThrow(
+      "Update the host to observe sidebar state changes.",
+    );
+    const scheduleSub = olderOwned.client.observeEvents(["schedule.changed"]);
+    await expect(scheduleSub.ready).rejects.toThrow("Update the host to observe schedule changes.");
+    expect(olderOwned.sent.length).toBe(sentBefore);
+
+    const capableConnect = capable.client.connect();
+    capable.open();
+    await capableConnect;
+    const okSidebar = capable.client.observeEvents(["sidebar.state.changed"]);
+    await expect(okSidebar.ready).resolves.toMatchObject({ subscriptionId: expect.any(String) });
+    const okSchedule = capable.client.observeEvents(["schedule.changed"]);
+    await expect(okSchedule.ready).resolves.toMatchObject({ subscriptionId: expect.any(String) });
+    await okSidebar.release();
+    await okSchedule.release();
+  } finally {
+    await olderOwned.client.close();
+    await capable.client.close();
   }
 });

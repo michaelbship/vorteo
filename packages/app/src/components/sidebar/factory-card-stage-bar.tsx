@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -19,14 +19,12 @@ export type StageBarIssue = FactoryQueueIssue & { tag?: string };
  * Queue counts by stage as a thin segmented bar on a Factory section row. Each segment explains its
  * issues on hover; pressing it acts like pressing the row.
  */
-export function FactoryStageBar({
+export const FactoryStageBar = memo(function FactoryStageBar({
   issues,
   onPress,
-  fullWidth = false,
 }: {
   issues: readonly StageBarIssue[];
   onPress: () => void;
-  fullWidth?: boolean;
 }) {
   const { t } = useTranslation();
   const segmentColor: Record<FactoryStageSegment, object> = {
@@ -40,7 +38,7 @@ export function FactoryStageBar({
   const counts = useMemo(() => factoryStageCounts(issues), [issues]);
   if (counts.length === 0) {
     return (
-      <View pointerEvents="none" style={[styles.bar, fullWidth && styles.fullWidth]}>
+      <View pointerEvents="none" style={styles.bar}>
         <Text style={styles.idleText} numberOfLines={1}>
           {t("sidebar.factoryCard.idle")}
         </Text>
@@ -48,7 +46,7 @@ export function FactoryStageBar({
     );
   }
   return (
-    <View style={[styles.bar, fullWidth && styles.fullWidth]} testID="factory-card-stage-bar">
+    <View style={styles.bar} testID="factory-card-stage-bar">
       {counts.map((count) => (
         <Tooltip key={count.segment} delayDuration={200}>
           <TooltipTrigger
@@ -69,7 +67,7 @@ export function FactoryStageBar({
       ))}
     </View>
   );
-}
+});
 
 function StageIssues({ count, limit }: { count: FactoryStageCount<StageBarIssue>; limit: number }) {
   const { t } = useTranslation();
@@ -117,7 +115,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: 2,
     alignSelf: "stretch",
   },
-  fullWidth: { width: "100%", height: 10 },
   // Taller than the bar so a pointer can find a segment.
   segmentHit: {
     alignSelf: "stretch",

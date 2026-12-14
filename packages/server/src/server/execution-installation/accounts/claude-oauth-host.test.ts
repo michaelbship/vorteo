@@ -1,4 +1,13 @@
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -6,6 +15,7 @@ import {
   CLAUDE_REFRESH_REQUEST_ARGS,
   classifyClaudeRefreshFailure,
   createClaudeHostCli,
+  resolveHostClaudeLaunch,
 } from "./claude-oauth-host.js";
 import {
   CLAUDE_REFRESH_LEAD_MS,
@@ -244,4 +254,28 @@ it("treats the CLI's dead-token marker as no grant", async () => {
       scopes: [],
     }),
   ).toBeNull();
+});
+
+it("resolves a claude binary installed only in ~/.local/bin when PATH omits it", async () => {
+  const home = realpathSync(temporary("claude-oauth-home-"));
+  const localBin = join(home, ".local", "bin");
+  mkdirSync(localBin, { recursive: true, mode: 0o755 });
+  const claude = join(localBin, "claude");
+  writeFileSync(claude, "#!/bin/sh\necho '2.1.321 (Claude Code)'\n", { mode: 0o755 });
+  const emptyPath = realpathSync(temporary("claude-oauth-empty-path-"));
+  const previousHome = process.env.HOME;
+  const previousPath = process.env.PATH;
+  process.env.HOME = home;
+  process.env.PATH = emptyPath;
+  try {
+    await expect(resolveHostClaudeLaunch()).resolves.toEqual({
+      executable: claude,
+      args: [],
+    });
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+  }
 });

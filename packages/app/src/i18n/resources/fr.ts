@@ -1,9 +1,43 @@
+import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const fr: TranslationResources = {
-  projectFactory: en.projectFactory,
+  previewStatus: previewStatus.fr,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Machine principale",
+      policyPrimaryHint:
+        "Change la machine principale de toutes les files configurées, y compris les files épinglées.",
+      policyBuilder: "Fournisseur du Builder",
+      policyBuilderHint: "Choisissez un type de fournisseur pour les prochaines compilations.",
+      policyScratch: "Les projets de test utilisent un seul compte pour les trois rôles.",
+      policyChanges: "Modifications proposées",
+      policyInvalid:
+        "Vérifiez le JSON de la politique. Utilisez une seule machine principale et un seul fournisseur pour le Builder.",
+      policyStale:
+        "La politique a changé ou son actualisation a échoué. Copiez vos modifications, puis fermez et rouvrez l’éditeur.",
+      policyUnavailable: "{{name}} (indisponible en local)",
+      pendingBeta: "Bêta en attente",
+      betaWindow: "Livraison au plus tôt à {{time}}",
+      betaHeld: "En suspens",
+      holdBeta: "Suspendre la bêta",
+      holdBetaHint:
+        "La suspension annule cette exécution. Un lot ultérieur pourra mettre une nouvelle bêta en file d’attente.",
+      confirmHoldBeta: "Annuler cette exécution de la bêta",
+      holdingBeta: "Annulation…",
+      betaCancelled: "Exécution de la bêta annulée.",
+      unlockBeta: "Déverrouillez les commandes d’installation pour suspendre cette bêta.",
+    },
+  },
+  factorySetup: en.factorySetup,
+  projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
+  // Draft English until the wording is approved, then translated.
+  codexAdoption: en.codexAdoption,
+  automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
       "Impossible de rechercher dans cette conversation. Vérifiez la connexion à l’hôte et réessayez.",
@@ -73,6 +107,9 @@ export const fr: TranslationResources = {
       folderOutsideWorkspace: "{{path}} se trouve en dehors de cet espace de travail",
       unexpectedDictationError: "Une erreur inattendue s’est produite pendant la dictée.",
       hostConnectionLost: "Connexion à l'hôte perdue. Réessayez une fois la connexion rétablie.",
+      hostRequestTimeout: "L'hôte n'a pas répondu à temps. Vérifiez la connexion et réessayez.",
+      hostRestarting:
+        "L'hôte redémarre ou installe une mise à jour. Réessayez une fois la connexion rétablie.",
     },
     connectionStatus: {
       online: "En ligne",
@@ -121,6 +158,29 @@ export const fr: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} a cette conversation ouverte, donc Vorteo ne peut pas y écrire. Votre message n’a pas été envoyé et reste dans la zone de saisie.",
+      quitApp:
+        "Quittez cette application sur l’ordinateur où elle s’exécute, car fermer seulement sa fenêtre peut ne pas libérer la conversation. Réessayez ensuite.",
+      closeThere: "Fermez la conversation dans ce programme, puis réessayez.",
+      tryAgain: "Réessayer",
+      continueInCopy: "Continuer dans une copie",
+      copyHint:
+        "Poursuivez ce fil dans une copie de la conversation. Votre brouillon reste dans la zone de saisie.",
+      reconnect: "Reconnectez-vous à l’hôte, puis réessayez.",
+      holders: {
+        chatgpt_desktop: "L’application de bureau ChatGPT",
+        codex_desktop: "L’application de bureau Codex",
+        vscode_extension: "L’extension Codex dans VS Code",
+        cursor_extension: "L’extension Codex dans Cursor",
+        codex_daemon: "Le serveur d’applications Codex en arrière-plan",
+        codex_cli: "Une session Codex dans un terminal",
+        vorteo: "Une autre session Vorteo",
+        other: "Un autre programme ({{program}})",
+        unknown: "Un autre programme Codex",
+      },
+    },
     placeholders: {
       desktop: "Écrivez à l’agent, mentionnez des @fichiers ou utilisez les /commandes et /skills",
       mobile: "Message, @fichiers, /commandes",
@@ -259,6 +319,10 @@ export const fr: TranslationResources = {
       implement: "Implémenter",
       question: "Comment souhaitez-vous procéder ?",
       proposedPlan: "Plan proposé",
+      questionNotFound: "Impossible de trouver où cette question a été posée dans la conversation.",
+      approvalNotFound:
+        "Impossible de trouver où cette approbation a été demandée dans la conversation.",
+      mode: "Ce fil est en mode {{mode}}.",
     },
   },
   agentPanel: {
@@ -298,6 +362,8 @@ export const fr: TranslationResources = {
     empty: "Aucune session pour l’instant",
     noMatches: "Aucune session correspondante",
     tooManyMatches: "Trop de résultats — affinez la recherche",
+    messageSearchPartial_one: "Le texte d'1 session n'a pas pu être recherché",
+    messageSearchPartial_other: "Le texte de {{count}} sessions n'a pas pu être recherché",
     hostLoadFailed: "{{host}} : impossible de charger l’historique",
     searchPlaceholder: "Rechercher dans l’historique",
     actions: {
@@ -307,6 +373,10 @@ export const fr: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nouvelle session",
+    messageMatch: {
+      user: "Vous :",
+      assistant: "Réponse :",
+    },
     dateSections: {
       recent: "Récents",
       today: "Aujourd’hui",
@@ -382,10 +452,54 @@ export const fr: TranslationResources = {
       start: "Démarrer la dictée vocale",
       cancel: "Annuler la dictée",
       retry: "Relancer la dictée",
+      saveAudio: "Enregistrer l'audio",
+      audioReady: "Le fichier audio est prêt. Appuyez de nouveau sur Enregistrer l'audio.",
+      preparingAudio: "Préparation du fichier audio…",
+      saveFailed: "L'audio n'a pas pu être enregistré. Réessayez.",
+      truncatedNotice: "La fin de cet enregistrement peut manquer.",
+      unsent: {
+        title: "Enregistrements non envoyés",
+        notice: "Enregistrements non envoyés : {{count}}",
+        dismiss: "Masquer pour l'instant",
+        overlayAction: "Autres enregistrements non envoyés",
+        complete: "Complet",
+        partial: "Partiel",
+        mayBeTruncated: "La fin peut manquer",
+        memoryOnly: "Non sauvegardé sur cet appareil",
+        draft: "Brouillon",
+        threadUnavailable: "Conversation indisponible",
+        retryHere: "Réessayer dans cet éditeur",
+        busy: "Terminez ou abandonnez d'abord la dictée en cours.",
+        gone: "Cet enregistrement n'est plus disponible.",
+        retryFailed: "Impossible de réessayer cet enregistrement. Il est toujours dans la liste.",
+        discard: "Abandonner",
+        discardConfirm:
+          "Abandonner l'enregistrement du {{date}} ({{length}}) ? Il ne pourra pas être récupéré.",
+        keep: "Conserver",
+        empty: "Aucun enregistrement non envoyé.",
+      },
+      recordingKept: "Votre enregistrement est conservé.",
+      recordingNotSaved:
+        "Cet enregistrement n'est pas sauvegardé sur cet appareil. Gardez cette page ouverte jusqu'à son envoi, ou enregistrez l'audio.",
+      recordingEvicted:
+        "Un ancien enregistrement non envoyé a été supprimé pour libérer de l'espace.",
+      storageUnavailable:
+        "Cet appareil ne peut pas sauvegarder d'enregistrements pour le moment. Gardez cette page ouverte jusqu'à l'envoi de la dictée.",
       insert: "Insérer la transcription",
       insertAndSend: "Insérer la transcription et envoyer",
       failed: "Échec de la dictée : {{error}}",
       failedRetry: "La dictée a échoué. Appuyez sur Réessayer.",
+      stillTranscribing: "L'hôte transcrit encore un long enregistrement. Il n'a pas échoué.",
+      errors: {
+        speechService: "Le service vocal de l'hôte n'a pas répondu. Réessayez.",
+        speechDecodeFailed:
+          "Le service vocal de l'hôte n'a pas pu transcrire cet enregistrement. Réessayez.",
+        speechNotConfigured: "La dictée n'est pas configurée sur l'hôte.",
+        streamLost: "L'hôte a perdu cette dictée. Réessayez.",
+        transcriptionTimeout: "L'hôte a mis trop de temps à transcrire. Réessayez.",
+        hostRestarting:
+          "L'hôte redémarre ou installe une mise à jour. Réessayez quand il sera de retour.",
+      },
     },
     question: {
       responseFailed: "Impossible d’envoyer votre réponse. Réessayez.",
@@ -1210,7 +1324,8 @@ export const fr: TranslationResources = {
       failed: "Échec",
       readyToReview: "À relire",
       working: "En cours",
-      done: "Terminé",
+      done: "Inactif",
+      waiting: "En attente",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
@@ -1301,12 +1416,6 @@ export const fr: TranslationResources = {
       sessions: "Historique",
       search: "Recherche",
       schedules: "Planifications",
-    },
-    worktreeSetup: {
-      title: "Configurer les scripts de worktree",
-      description:
-        "Ajoutez des commandes de configuration pour que les nouveaux worktrees installent leurs dépendances et se préparent automatiquement.",
-      openProjectSettings: "Ouvrir les paramètres du projet",
     },
     focus: {
       focusItem: "Se concentrer sur {{name}}",
@@ -2091,6 +2200,7 @@ export const fr: TranslationResources = {
     pillLabelMany: "{{count}} sous-agents",
     pillLabelWorking: "{{count}} en cours",
     pillLabelFailed: "{{count}} en échec",
+    finishedCount: "{{count}} terminés",
     pillLabelNeedsInputOne: "1 attend une réponse",
     pillLabelNeedsInputMany: "{{count}} attendent une réponse",
     pillLabelReadyToReview: "{{count}} à relire",
@@ -2099,7 +2209,36 @@ export const fr: TranslationResources = {
     archiveAction: "Archiver {{label}}",
     archiveTooltip: "Archiver le sous-agent",
     archiveFinishedAction: "Archiver les sous-agents terminés",
-    archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Travail en arrière-plan",
+    runningCount: "{{count}} en cours",
+    info: "Commandes et moniteurs que cet agent a laissés tourner après la fin de son tour. Quand l’un d’eux se termine ou signale quelque chose, l’agent est prévenu et ce fil se réveille de lui-même. Ils s’arrêtent si l’environnement d’exécution de l’agent redémarre.",
+    kind: {
+      command: "Commande en arrière-plan",
+      monitor: "Moniteur",
+      other: "Tâche en arrière-plan",
+    },
+    status: {
+      running: "En cours",
+      completed: "Terminé",
+      failed: "Échec",
+      stopped: "Arrêté",
+      lost: "Perdu",
+      other: "Inconnu",
+    },
+    explain: {
+      commandRunning:
+        "Toujours en cours. À sa sortie, l’agent est prévenu et ce fil se réveille de lui-même.",
+      monitorRunning:
+        "En surveillance. Chaque nouveau rapport réveille ce fil pour que l’agent puisse réagir.",
+      otherRunning: "Toujours en cours. L’agent est prévenu quand elle se termine.",
+      completed: "Terminé sans erreur. L’agent a le résultat.",
+      failed: "Terminé avec une erreur. L’agent a été prévenu.",
+      stopped: "Arrêté volontairement. Ce n’est pas une erreur.",
+      lost: "L’environnement d’exécution de l’agent a redémarré et ceci s’est arrêté avec lui. Demandez à l’agent de le relancer si vous en avez encore besoin.",
+      other: "Cette version de l’application ne reconnaît pas son état.",
+    },
   },
   panels: {
     draft: {
@@ -2161,6 +2300,33 @@ export const fr: TranslationResources = {
       subtitle: "Fichiers de l’espace de travail",
       tooltip: "Parcourir les fichiers de l’espace de travail",
       chooseFile: "Choisissez un fichier",
+    },
+    sharedFiles: {
+      incomplete: "Impossible de lire l’historique de certaines conversations.",
+      label: "Fichiers partagés",
+      subtitle: "Fichiers partagés dans cet espace de travail",
+      tooltip: "Parcourir les fichiers partagés dans les fils de cet espace de travail",
+      filterLabel: "Type",
+      filterAll: "Tous",
+      filterImages: "Images",
+      filterFiles: "Fichiers",
+      searchPlaceholder: "Rechercher dans les fichiers partagés",
+      clearSearch: "Effacer la recherche",
+      emptyTitle: "Aucun fichier partagé pour l’instant",
+      emptyDescription:
+        "Les fichiers que vous envoyez et ceux que les agents lient dans leurs réponses apparaissent ici.",
+      noMatches: "Aucun fichier ne correspond",
+      unsupported: "Mettez à jour cet hôte pour afficher les fichiers partagés.",
+      loadFailed: "Impossible de charger les fichiers partagés.",
+      retry: "Réessayer",
+      fromYou: "Vous",
+      fromAgent: "Agent",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · n’est plus sur l’hôte",
+      open: "Ouvrir {{name}}",
+      openThread: "Ouvrir le fil {{thread}}",
+      untitledThread: "Fil sans titre",
+      truncated: "Seuls les fichiers les plus récents sont affichés.",
     },
     pullRequest: {
       label: "Pull request",
@@ -2229,6 +2395,38 @@ export const fr: TranslationResources = {
   sidebarCallout: {
     dismiss: "Ignorer",
   },
+  buildQueue: {
+    counts: "{{running}} en cours · {{waiting}} en attente",
+    holdsUp: "bloque {{n}} fils",
+    holdsUpOne: "bloque 1 fil",
+    spoken: {
+      running: "en cours",
+      position: "n° {{n}} dans la file",
+      startedBy: "lancé par {{thread}}",
+      noThread: "lancé hors d’un fil",
+      opens: "Ouvre le fil qui l’a lancé.",
+    },
+    title: "File de compilation",
+    scope: "Tous les fils de cet ordinateur",
+    scopeMany: "Tous les fils de ces ordinateurs",
+    idleLine: "inactive",
+    asOf: "à {{time}}",
+    now: "maintenant",
+    minutesAgo: "−{{n}} min",
+    running: "En cours",
+    waiting: "En attente, dans l’ordre",
+    next: "suivant",
+    yours: "à vous",
+    unknownThread: "Fil inconnu",
+    noThread: "Lancé hors d’un fil",
+    legendRunning: "en cours",
+    legendWaiting: "en attente depuis",
+    reason: {
+      slot: "Le n° 1 attend {{job}}",
+      starting: "Le n° 1 démarre",
+      memory: "En pause : mémoire faible",
+    },
+  },
   contextWindow: {
     noData: "Aucune donnée de contexte",
     accessibilityNoData: "Fenêtre de contexte : aucune donnée de contexte",
@@ -2278,6 +2476,13 @@ export const fr: TranslationResources = {
     },
   },
   providerUsage: {
+    codexSignOut: {
+      action: "Se déconnecter sur tous les environnements",
+      title: "Se déconnecter de Codex sur tous les environnements ?",
+      message:
+        "Le Host se déconnecte de ce compte ChatGPT et sa connexion est révoquée : Host et Dev la perdent jusqu’à une nouvelle connexion.",
+      confirm: "Se déconnecter partout",
+    },
     checkUsage: "Vérifier l’utilisation",
     checkUsageHint: "S’applique à {{host}} sur tous les appareils",
     off: "L’utilisation est désactivée sur {{host}}.",
@@ -2734,6 +2939,20 @@ export const fr: TranslationResources = {
         contentWidthAccessibility: "Largeur du contenu en pixels",
         reset: "Réinitialiser",
         resetAccessibility: "Réinitialiser la largeur du contenu",
+        browserTitleBar: "Barre de titre du navigateur",
+        browserTitleBarHidden: "Masquée",
+        browserTitleBarShown: "Affichée",
+        browserTitleBarUnavailable: "Non disponible",
+        browserTitleBarHiddenHint:
+          "La rangée supérieure de Vorteo est le haut de cette fenêtre. Pour réafficher la barre de titre, cliquez sur la flèche en haut à droite.",
+        browserTitleBarShownHint:
+          "Pour la masquer, cliquez sur la flèche à droite de la barre de titre. Pas de flèche ? Fermez cette fenêtre et rouvrez Vorteo.",
+        browserTitleBarTabHint:
+          "Disponible quand Vorteo est installé comme application depuis Chrome, Edge ou Brave et ouvert dans sa propre fenêtre.",
+        browserTitleBarUnsupportedHint:
+          "Disponible dans Chrome, Edge et Brave sur ordinateur, avec Vorteo installé comme application.",
+        browserTitleBarDesktopAppHint:
+          "L'application de bureau Vorteo dessine sa propre barre de titre.",
       },
       syntax: {
         title: "Syntaxe",

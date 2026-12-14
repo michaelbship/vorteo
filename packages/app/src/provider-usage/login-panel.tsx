@@ -37,8 +37,11 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { useRefreshAfterSignIn } from "./refresh-after-sign-in";
+import { CodexAdoptionSection, useCodexSwitchOffered } from "./codex-adoption";
+import { OptionalSectionBoundary } from "./optional-section-boundary";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 
 /** What a connect dialog achieved, reported when it closes. */
@@ -61,6 +64,11 @@ interface LoginPanelProps {
    * field can point at it for errors. Generated when omitted.
    */
   statusId?: string;
+  /** Starts a sign-in as soon as the panel can, for a control that already asked for one. */
+  startOnOpen?: boolean;
+  finishOnSuccess?: boolean;
+  /** Leaves out the Codex adoption section, for a panel shown inside that section. */
+  withoutAdoption?: boolean;
 }
 
 export function ProviderLoginPanel(props: LoginPanelProps) {
@@ -109,7 +117,52 @@ function LoginPanelContent(props: LoginPanelProps) {
         installation, use Add connection in Accounts &amp; profiles.
       </Text>
     );
-  return <AccountLoginContent {...props} />;
+  if (provider !== "codex" || props.withoutAdoption) return <AccountLoginContent {...props} />;
+  return <CodexLoginContent {...props} />;
+}
+
+/**
+ * A legacy Codex account can adopt the Host's sign-in; the section hides itself otherwise. While
+ * it can switch, switching comes first as the one primary action and Dev's own sign-in follows
+ * as a quiet alternative, opened on request.
+ */
+function CodexLoginContent(props: LoginPanelProps) {
+  const { serverId, providerId } = props;
+  const switchOffered = useCodexSwitchOffered(serverId, providerId);
+  if (switchOffered)
+    return (
+      <View style={styles.body}>
+        <OptionalSectionBoundary name="CodexAdoption">
+          <CodexAdoptionSection serverId={serverId} providerId={providerId} />
+        </OptionalSectionBoundary>
+        <DevOnlySignIn {...props} />
+      </View>
+    );
+  return (
+    <View style={styles.body}>
+      <AccountLoginContent {...props} />
+      {/* A failure in the adoption section must never take the Codex sign-in panel down. */}
+      <OptionalSectionBoundary name="CodexAdoption">
+        <CodexAdoptionSection serverId={serverId} providerId={providerId} />
+      </OptionalSectionBoundary>
+    </View>
+  );
+}
+
+/** Dev's own sign-in for a switchable account: a quiet offer that opens the usual panel. */
+function DevOnlySignIn(props: LoginPanelProps) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const openSignIn = useCallback(() => setOpen(true), []);
+  if (open) return <AccountLoginContent {...props} startOnOpen />;
+  return (
+    <View style={styles.devOnly}>
+      <Text style={styles.muted}>{t("codexAdoption.devOnly.text")}</Text>
+      <Button variant="secondary" size="sm" onPress={openSignIn} testID="codex-dev-only-sign-in">
+        {t("codexAdoption.devOnly.action")}
+      </Button>
+    </View>
+  );
 }
 
 type Login = ReturnType<typeof useProviderLogin>;
@@ -129,6 +182,8 @@ interface LayoutProps {
   statusId?: string;
   serverId: string | null;
   providerId: string;
+  startOnOpen?: boolean;
+  finishOnSuccess?: boolean;
 }
 
 function AccountLoginContent({
@@ -139,6 +194,8 @@ function AccountLoginContent({
   onOutcome,
   focusSignIn,
   statusId,
+  startOnOpen,
+  finishOnSuccess,
 }: LoginPanelProps) {
   const login = useProviderLogin(serverId, providerId, provider);
   const upgradeAvailable = useClaudeSignInUpgradeAvailable(serverId, providerId);
@@ -154,6 +211,8 @@ function AccountLoginContent({
     statusId,
     serverId,
     providerId,
+    startOnOpen,
+    finishOnSuccess,
   };
   if (login.sharedClaude && (upgradeAvailable || upgradeEngaged))
     return <UpgradeableLogin {...layout} />;
@@ -184,6 +243,8 @@ function LoginLayout({
   statusId: statusIdProp,
   serverId,
   providerId,
+  startOnOpen,
+  finishOnSuccess,
 }: LayoutProps) {
   const generatedStatusId = `${useId()}-status`;
   const statusId = statusIdProp ?? generatedStatusId;
@@ -219,20 +280,49 @@ function LoginLayout({
   );
   const submitting = useCallback(() => setRequested("submit"), []);
   const startConnect = useCallback(() => act("start", login.start), [act, login.start]);
+  // A control that already asked for this sign-in starts it once the state is known.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!startOnOpen || autoStarted.current || !login.connected || login.busy) return;
+    const status = login.state?.status;
+    if (
+      status !== "idle" &&
+      status !== "failed" &&
+      status !== "cancelled" &&
+      status !== "succeeded"
+    )
+      return;
+    autoStarted.current = true;
+    startConnect();
+  }, [startOnOpen, login.connected, login.busy, login.state?.status, startConnect]);
   const cancel = useCallback(() => act("cancel", current.cancel), [act, current.cancel]);
+  const { t } = useTranslation();
+  // Codex signs the Host out with `codex logout`, which revokes the grant for every environment.
+  const codexSignOut = provider === "codex";
   const signOut = useCallback(async () => {
-    // The browser confirmation takes focus; give it back to Disconnect afterwards.
+    // The browser confirmation takes focus; give it back to the sign-out button afterwards.
     const opener =
       isWeb && document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const confirmed = await confirmDialog({
-      title: `Disconnect ${label}?`,
-      message: "Every environment in this installation loses this sign-in until you connect again.",
-      confirmLabel: "Disconnect",
-      destructive: true,
-    });
+    const confirmed = await confirmDialog(
+      codexSignOut
+        ? {
+            title: t("providerUsage.codexSignOut.title"),
+            message: t("providerUsage.codexSignOut.message"),
+            confirmLabel: t("providerUsage.codexSignOut.confirm"),
+            destructive: true,
+          }
+        : {
+            title: `Disconnect ${label}?`,
+            message:
+              "Every environment in this installation loses this sign-in until you connect again.",
+            confirmLabel: "Disconnect",
+            destructive: true,
+          },
+    );
     if (opener?.isConnected) opener.focus();
     if (confirmed) act("sign-out", login.signOut);
-  }, [act, label, login.signOut]);
+  }, [act, codexSignOut, label, login.signOut, t]);
+  const signOutLabel = codexSignOut ? t("providerUsage.codexSignOut.action") : "Disconnect";
   const upgradeStart = upgrade?.start;
   const startUpgrade = useCallback(
     () => upgradeStart && act("start", upgradeStart),
@@ -257,42 +347,45 @@ function LoginLayout({
     <PanelContext.Provider value={panel}>
       <View ref={root} style={styles.body} testID="provider-login-panel">
         <StatusLine status={status} nativeID={statusId} />
-        <Details>
-          {waiting ? (
-            <Challenge key={waiting.attemptId} state={waiting} login={current} />
-          ) : (
-            <Hint
-              login={login}
-              flow={flow}
-              provider={provider}
-              name={name}
-              upgradeOffered={Boolean(upgrade) && !upgradeEngaged}
-            />
-          )}
-        </Details>
-        <ActionFooter style={styles.actions}>
-          {waiting || ACTIVE.has(state?.status) ? (
-            <ActiveActions
-              login={current}
-              waiting={waiting}
-              onCancel={cancel}
-              onNotice={setNotice}
-            />
-          ) : (
-            <IdleActions
-              login={login}
-              flow={flow}
-              label={label}
-              upgrade={upgrade}
-              upgradeEngaged={upgradeEngaged}
-              upgradeStopped={upgradeStopped}
-              onStartConnect={startConnect}
-              onStartUpgrade={startUpgrade}
-              onSignOut={signOut}
-              focusSignIn={focusSignIn}
-            />
-          )}
-        </ActionFooter>
+        <LoginControls finishOnSuccess={finishOnSuccess} outcome={outcome} status={status}>
+          <Details>
+            {waiting ? (
+              <Challenge key={waiting.attemptId} state={waiting} login={current} />
+            ) : (
+              <Hint
+                login={login}
+                flow={flow}
+                provider={provider}
+                name={name}
+                upgradeOffered={Boolean(upgrade) && !upgradeEngaged}
+              />
+            )}
+          </Details>
+          <ActionFooter style={styles.actions}>
+            {waiting || ACTIVE.has(state?.status) ? (
+              <ActiveActions
+                login={current}
+                waiting={waiting}
+                onCancel={cancel}
+                onNotice={setNotice}
+              />
+            ) : (
+              <IdleActions
+                login={login}
+                flow={flow}
+                label={label}
+                upgrade={upgrade}
+                upgradeEngaged={upgradeEngaged}
+                upgradeStopped={upgradeStopped}
+                onStartConnect={startConnect}
+                onStartUpgrade={startUpgrade}
+                onSignOut={signOut}
+                signOutLabel={signOutLabel}
+                focusSignIn={focusSignIn}
+              />
+            )}
+          </ActionFooter>
+        </LoginControls>
       </View>
     </PanelContext.Provider>
   );
@@ -316,6 +409,21 @@ const PanelContext = createContext<{
  * step change this moves it to the step's primary action, or the status line when there is none.
  * Focus the owner placed elsewhere is left alone. Web only.
  */
+function LoginControls({
+  finishOnSuccess,
+  outcome,
+  status,
+  children,
+}: {
+  finishOnSuccess?: boolean;
+  outcome: ConnectionOutcome | null;
+  status: PanelStatus;
+  children: ReactNode;
+}) {
+  if (finishOnSuccess && outcome === "connected" && status.tone === "success") return null;
+  return children;
+}
+
 function useStepFocus(root: RefObject<View | null>, step: string) {
   useEffect(() => {
     if (!isWeb) return;
@@ -773,6 +881,7 @@ function IdleActions({
   onStartConnect,
   onStartUpgrade,
   onSignOut,
+  signOutLabel,
   focusSignIn,
 }: {
   login: Login;
@@ -784,6 +893,7 @@ function IdleActions({
   onStartConnect(): void;
   onStartUpgrade(): void;
   onSignOut(): void;
+  signOutLabel: string;
   focusSignIn?: boolean;
 }) {
   // A finished upgrade has nothing left to do here.
@@ -796,8 +906,14 @@ function IdleActions({
     <>
       {disconnect ? (
         <ActionFooterLeading>
-          <Button variant="outline" onPress={onSignOut} disabled={disabled} focusableWhenDisabled>
-            Disconnect
+          <Button
+            variant="outline"
+            onPress={onSignOut}
+            disabled={disabled}
+            focusableWhenDisabled
+            testID="provider-login-sign-out"
+          >
+            {signOutLabel}
           </Button>
         </ActionFooterLeading>
       ) : null}
@@ -874,6 +990,7 @@ function StartButton({
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.spacing[4] },
+  devOnly: { gap: theme.spacing[2], alignItems: "flex-start" },
   text: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   warning: { color: theme.colors.destructive },

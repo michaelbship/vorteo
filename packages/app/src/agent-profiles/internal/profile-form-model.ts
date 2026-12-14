@@ -10,7 +10,11 @@ import type {
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { applyFeatureValues, pruneFeatureValues } from "@/hooks/feature-preferences";
-import { filterSelectableModels, findModelByReference } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  findModelByReference,
+  impliedThinkingOptionId,
+} from "@/provider-selection/model-catalog";
 
 /**
  * The persisted profile minus the id; the list owns identity.
@@ -95,6 +99,7 @@ export interface AgentProfileFormState {
   instructions: string;
   skillPolicy: SkillPolicy | undefined;
   workerProfileId: string;
+  workerProfileIds?: readonly string[];
   workerAccount?: string;
   workerAccountId: string | null;
   maxWorkers: number | "uncapped";
@@ -157,6 +162,7 @@ export interface AgentProfileFormModel {
   setInstructions: (value: string) => void;
   setWorkerAccount: (value: string) => void;
   setWorkerProfileId: (value: string) => void;
+  setWorkerProfileIds: (value: readonly string[]) => void;
   setMaxWorkers: (value: number | "uncapped") => void;
   setProvider: (providerId: string, display: AgentProfileFormDisplay) => void;
   setModel: (modelId: string, display: AgentProfileFormDisplay | null) => void;
@@ -199,7 +205,7 @@ function resolveEffectiveModel(
 ): AgentModelDefinition | null {
   const trimmed = modelId.trim();
   if (trimmed) {
-    return models.find((model) => model.id === trimmed) ?? null;
+    return findModelByReference([...models], trimmed);
   }
   return models.find((model) => model.isDefault) ?? models[0] ?? null;
 }
@@ -277,8 +283,8 @@ function buildThinkingOptions(options: readonly AgentSelectOption[]): AgentProfi
 }
 
 /** Names the level an unset reasoning choice resolves to, such as "Model default (Medium)". */
-function modelDefaultThinkingLabel(model: AgentModelDefinition | null): string {
-  const id = defaultThinkingOptionId(model);
+function modelDefaultThinkingLabel(model: AgentModelDefinition | null, modelId = ""): string {
+  const id = defaultThinkingOptionId(model, modelId);
   const option = model?.thinkingOptions?.find((entry) => entry.id === id);
   return id ? `Model default (${formatThinkingOptionLabel(option ?? { id })})` : "Model default";
 }
@@ -290,9 +296,14 @@ function deriveThinkingFields(input: {
   inheritThinking: boolean | undefined;
 }): Pick<AgentProfileFormState, "thinkingOptions" | "thinkingDisplay"> {
   const { state, thinking } = input;
+  // Offer "Model default" whenever a stale saved value needs a way to clear on a fixed-budget model.
+  const hasStaleThinking = thinking.length === 0 && Boolean(state.thinkingOptionId);
   const inherited =
-    input.inheritThinking && thinking.length > 0
-      ? modelDefaultThinkingOption(resolveEffectiveModel(input.models, state.modelId))
+    (input.inheritThinking && thinking.length > 0) || hasStaleThinking
+      ? modelDefaultThinkingOption(
+          resolveEffectiveModel(input.models, state.modelId),
+          state.modelId,
+        )
       : null;
   const thinkingOptions = [...(inherited ? [inherited] : []), ...buildThinkingOptions(thinking)];
   if (inherited && !state.thinkingOptionId) {
@@ -309,11 +320,14 @@ function deriveThinkingFields(input: {
   };
 }
 
-function modelDefaultThinkingOption(model: AgentModelDefinition | null): AgentProfileFormOption {
+function modelDefaultThinkingOption(
+  model: AgentModelDefinition | null,
+  modelId = "",
+): AgentProfileFormOption {
   return {
     id: "model-default",
     value: "",
-    label: modelDefaultThinkingLabel(model),
+    label: modelDefaultThinkingLabel(model, modelId),
     testID: "agent-profile-thinking-option-model-default",
   };
 }
@@ -337,7 +351,11 @@ function defaultModeId(entry: ProviderSnapshotEntry | null, modes: readonly Agen
   return entry?.defaultModeId ?? modes[0]?.id ?? "";
 }
 
-function defaultThinkingOptionId(model: AgentModelDefinition | null): string {
+function defaultThinkingOptionId(model: AgentModelDefinition | null, modelId = ""): string {
+  const implied = impliedThinkingOptionId(model, modelId);
+  if (implied) {
+    return implied;
+  }
   const options = model?.thinkingOptions ?? [];
   return (
     model?.defaultThinkingOptionId ??
@@ -362,7 +380,7 @@ function seedSelections(
     next.thinkingOptionId ||
     (input.inheritThinking
       ? ""
-      : defaultThinkingOptionId(resolveEffectiveModel(input.models, modelId)));
+      : defaultThinkingOptionId(resolveEffectiveModel(input.models, modelId), modelId));
   if (
     modelId === next.modelId &&
     modeId === next.modeId &&
@@ -438,6 +456,9 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     excludedEnvironments: [...state.excludedEnvironments],
     ...(state.skillPolicy ? { skillPolicy: state.skillPolicy } : {}),
     workerProfileId: state.workerProfileId,
+    ...(state.workerProfileIds !== undefined
+      ? { workerProfileIds: [...state.workerProfileIds] }
+      : {}),
     workerAccount: state.workerAccount,
     maxWorkers: state.maxWorkers === "uncapped" ? undefined : state.maxWorkers,
     uncappedWorkers: state.maxWorkers === "uncapped",
@@ -489,6 +510,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     instructions: profile.instructions ?? "",
     skillPolicy: profile.skillPolicy,
     workerProfileId: profile.workerProfileId ?? "",
+    workerProfileIds: profile.workerProfileIds,
     workerAccount: profile.workerAccount,
     workerAccountId: null,
     maxWorkers: savedWorkerLimit(profile),
@@ -660,7 +682,7 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       modelDisplay: refineDisplay(
         next.modelDisplay,
         next.modelId,
-        models.find((model) => model.id === next.modelId)?.label ?? null,
+        findModelByReference([...models], next.modelId)?.label ?? null,
       ),
       modeDisplay: refineDisplay(
         next.modeDisplay,
@@ -771,6 +793,14 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
         workerAccount: undefined,
       })),
     setWorkerProfileId: (value) => publish((current) => ({ ...current, workerProfileId: value })),
+    setWorkerProfileIds: (value) =>
+      publish((current) => ({
+        ...current,
+        workerProfileIds: [...value],
+        workerProfileId: "",
+        workerAccount: undefined,
+        workerAccountId: null,
+      })),
     setMaxWorkers: (value) => publish((current) => ({ ...current, maxWorkers: value })),
     setProvider: (providerId, display) =>
       publish((current) => {

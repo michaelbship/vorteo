@@ -1,16 +1,25 @@
 import type { QueueItem, QueueSnapshot } from "@getpaseo/protocol/message-queue";
 import type { AgentStreamEvent, AgentPromptInput } from "../agent/agent-sdk-types.js";
-import { MessageQueueStore } from "./store.js";
+import { MessageQueueStore, activeEditHold, type QueueSettlementOutcome } from "./store.js";
+import { UNCONFIRMED_DELIVERY_BOUND_MS } from "./evidence.js";
+import { isSessionHostFrameTooLargeError } from "../session-host/client.js";
+
+export { UNCONFIRMED_DELIVERY_BOUND_MS };
 
 export interface QueueDeliveryPort {
   canStartWork?(): boolean;
   recoveryAgentIds?(): Promise<string[]>;
-  history?(agentId: string): Promise<AgentStreamEvent[]>;
+  /**
+   * The agent's complete provider history, read without resuming its runtime where the provider
+   * allows it. Null when no complete history is available, which never marks an item unconfirmed.
+   */
+  history?(agentId: string): Promise<AgentStreamEvent[] | null>;
   prepare(
     agentId: string,
     item: QueueItem,
     canStart: () => boolean,
     canHoldGoal?: () => boolean,
+    options?: { strictTurnMatch?: boolean },
   ): Promise<boolean>;
   complete?(
     agentId: string,
@@ -27,9 +36,21 @@ export interface QueueDeliveryPort {
     item: QueueItem,
     prompt: AgentPromptInput,
     canStart: () => boolean,
+    clientMessageId?: string,
+    options?: { strictTurnMatch?: boolean },
   ): AsyncGenerator<AgentStreamEvent> | null | Promise<AsyncGenerator<AgentStreamEvent> | null>;
   changed(snapshot: QueueSnapshot): void;
   failed(error: unknown, agentId: string): void;
+}
+
+/** A stream that ended before acceptance. */
+function unacceptedOutcome(error: unknown): QueueSettlementOutcome {
+  // Refused before it was written, so it certainly did not arrive. Failed waits for the owner,
+  // so the same oversized message is never retried unchanged.
+  if (isSessionHostFrameTooLargeError(error)) return { status: "failed", reason: error.message };
+  const reason =
+    error instanceof Error ? error.message : "Provider acceptance could not be confirmed.";
+  return { status: "uncertain", reason };
 }
 
 export class QueueDeliveryWorker {
@@ -41,6 +62,7 @@ export class QueueDeliveryWorker {
   private readonly suspensions = new Map<string, number>();
   private readonly admissionVersions = new Map<string, number>();
   private readonly stopVersions = new Map<string, number>();
+  private readonly holdWakes = new Map<string, ReturnType<typeof setTimeout>>();
 
   private unavailable(agentId: string): boolean {
     return (
@@ -80,6 +102,7 @@ export class QueueDeliveryWorker {
   constructor(
     private readonly store: MessageQueueStore,
     private readonly port: QueueDeliveryPort,
+    private readonly now: () => number = Date.now,
   ) {}
 
   wake(agentId: string): Promise<void> {
@@ -135,7 +158,7 @@ export class QueueDeliveryWorker {
       const item = await this.store.claim(agentId);
       if (!item) return;
       this.port.changed(await this.store.read(agentId));
-      await this.deliver(agentId, item, canStart);
+      await this.deliver(agentId, item, canStart, snapshot.paused);
     })()
       .catch((error: unknown) => this.reportFailure(error, agentId))
       .finally(() => {
@@ -153,6 +176,20 @@ export class QueueDeliveryWorker {
   close(): void {
     this.closed = true;
     this.requested.clear();
+    for (const timer of this.holdWakes.values()) clearTimeout(timer);
+    this.holdWakes.clear();
+  }
+
+  /** Re-check the queue when the head's edit hold expires; a renewal reschedules it. */
+  private wakeAfterHold(agentId: string, expiresAt: string): void {
+    clearTimeout(this.holdWakes.get(agentId));
+    const delay = Math.max(0, Date.parse(expiresAt) - this.now()) + 10;
+    const timer = setTimeout(() => {
+      this.holdWakes.delete(agentId);
+      void this.wake(agentId);
+    }, delay);
+    timer.unref?.();
+    this.holdWakes.set(agentId, timer);
   }
 
   private async pump(agentId: string): Promise<void> {
@@ -167,10 +204,11 @@ export class QueueDeliveryWorker {
       const snapshot = await this.store.read(agentId);
       const head = snapshot.items[0];
       if (head?.delivery.status === "uncertain" && this.port.history) {
-        const reconciled = await this.store.reconcileHistory(
-          agentId,
-          await this.port.history(agentId),
-        );
+        const history = await this.port.history(agentId);
+        if (!history) return;
+        const reconciled = await this.store.reconcileHistory(agentId, history, {
+          unconfirmedBefore: this.now() - UNCONFIRMED_DELIVERY_BOUND_MS,
+        });
         if (!reconciled.changed) return;
         this.port.changed(reconciled.snapshot);
         continue;
@@ -201,6 +239,12 @@ export class QueueDeliveryWorker {
         return;
       }
       if (head.delivery.status !== "queued") return;
+      // Queue order holds: everything behind an item open for editing waits for its hold.
+      const hold = activeEditHold(head, this.now());
+      if (hold) {
+        this.wakeAfterHold(agentId, hold.expiresAt);
+        return;
+      }
       const canStart = this.admissionGuard(agentId);
       if (
         !head.sendNow &&
@@ -215,7 +259,7 @@ export class QueueDeliveryWorker {
         this.port.changed(await this.store.release(agentId, item));
         return;
       }
-      if (!(await this.deliver(agentId, item, canStart))) return;
+      if (!(await this.deliver(agentId, item, canStart, snapshot.paused))) return;
     }
   }
 
@@ -223,27 +267,54 @@ export class QueueDeliveryWorker {
     agentId: string,
     item: QueueItem,
     canStart: () => boolean,
+    paused = false,
   ): Promise<boolean> {
     if (item.delivery.status !== "dispatching")
       throw new Error("Delivery requires a persisted claim");
     const attemptId = item.delivery.attemptId;
+    const stream = await this.admitAndStartTurn(agentId, item, attemptId, canStart, paused);
+    if (!stream) return false;
+    return this.consumeDeliveryStream(agentId, item, attemptId, stream);
+  }
+
+  private async admitAndStartTurn(
+    agentId: string,
+    item: QueueItem,
+    attemptId: string,
+    canStart: () => boolean,
+    paused = false,
+  ): Promise<AsyncGenerator<AgentStreamEvent> | null> {
     let stream: AsyncGenerator<AgentStreamEvent> | null;
     try {
       if (!canStart()) {
         this.port.changed(await this.store.release(agentId, item));
-        return false;
+        return null;
       }
+      const sendNowOptions = { strictTurnMatch: paused };
       if (
         item.sendNow &&
-        !(await this.port.prepare(agentId, item, canStart, this.goalGuard(agentId)))
-      )
+        !(await this.port.prepare(agentId, item, canStart, this.goalGuard(agentId), sendNowOptions))
+      ) {
         throw new Error("The task is not ready to accept the selected message.");
+      }
       const prompt = await this.port.load(item);
       if (!canStart()) {
         this.port.changed(await this.store.release(agentId, item));
-        return false;
+        return null;
       }
-      stream = await this.port.start(agentId, item, prompt, canStart);
+      const clientMessageId = await this.store.dispatchClientMessageId(agentId, item.id);
+      if (!canStart()) {
+        this.port.changed(await this.store.release(agentId, item));
+        return null;
+      }
+      stream = await this.port.start(
+        agentId,
+        item,
+        prompt,
+        canStart,
+        clientMessageId,
+        sendNowOptions,
+      );
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Message admission failed.";
       this.port.changed(
@@ -254,17 +325,36 @@ export class QueueDeliveryWorker {
           outcome: { status: "failed", reason },
         }),
       );
-      return false;
+      return null;
     }
     if (!stream) {
       this.port.changed(await this.store.release(agentId, item));
-      return false;
+      return null;
     }
+    return stream;
+  }
+
+  private async consumeDeliveryStream(
+    agentId: string,
+    item: QueueItem,
+    attemptId: string,
+    stream: AsyncGenerator<AgentStreamEvent>,
+  ): Promise<boolean> {
     let accepted = false;
-    let turnFailure: string | null = null;
+    let hadToolCall = false;
+    let turnFailure: { error: string; code?: string; unproductive: boolean } | null = null;
     try {
       for await (const event of stream) {
-        if (event.type === "turn_failed") turnFailure = event.error;
+        if (event.type === "timeline" && event.item.type === "tool_call") {
+          hadToolCall = true;
+        }
+        if (event.type === "turn_failed") {
+          turnFailure = {
+            error: event.error,
+            code: event.code,
+            unproductive: event.usageLimit?.unproductive === true,
+          };
+        }
         if (event.type !== "turn_started" || accepted) continue;
         const snapshot = await this.store.settle({
           agentId,
@@ -280,23 +370,18 @@ export class QueueDeliveryWorker {
         this.port.failed(error, agentId);
         return false;
       }
-      const reason =
-        error instanceof Error ? error.message : "Provider acceptance could not be confirmed.";
       this.port.changed(
         await this.store.settle({
           agentId,
           messageId: item.id,
           attemptId,
-          outcome: { status: "uncertain", reason },
+          outcome: unacceptedOutcome(error),
         }),
       );
       return false;
     }
     if (accepted && turnFailure !== null) {
-      // Acceptance records delivery, not successful work. Keep dependent messages queued
-      // until the agent can accept work again; never replay an already accepted prompt.
-      await this.reportFailure(new Error(turnFailure), agentId);
-      return false;
+      return this.handleAcceptedTurnFailure(agentId, item.id, attemptId, turnFailure, hadToolCall);
     }
     if (!accepted) {
       this.port.changed(
@@ -312,5 +397,32 @@ export class QueueDeliveryWorker {
       );
     }
     return accepted;
+  }
+
+  private async handleAcceptedTurnFailure(
+    agentId: string,
+    messageId: string,
+    attemptId: string,
+    turnFailure: { error: string; code?: string; unproductive: boolean },
+    hadToolCall: boolean,
+  ): Promise<boolean> {
+    if (turnFailure.code === "quota_exhausted" && turnFailure.unproductive && !hadToolCall) {
+      // An unproductive quota rejection never reached model work; return it cleanly to the queue.
+      const requeued = await this.store.requeueQuotaRejected({ agentId, messageId, attemptId });
+      if (requeued) {
+        this.port.changed(requeued);
+        return false;
+      }
+      await this.reportFailure(new Error(turnFailure.error), agentId);
+      return false;
+    }
+    if (turnFailure.code === "quota_exhausted") {
+      // Productive work ran before hitting quota: keep accepted, and let the quota hold pause remaining items.
+      return false;
+    }
+    // Acceptance records delivery, not successful work. Keep dependent messages queued
+    // until the agent can accept work again; never replay an already accepted prompt.
+    await this.reportFailure(new Error(turnFailure.error), agentId);
+    return false;
   }
 }

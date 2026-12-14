@@ -101,6 +101,8 @@ export function allocateCardHeights(available: number, demands: readonly number[
 
 export interface CardGridDemand {
   height: number;
+  /** Natural content height of a resized card, so it can expand into unused column space. */
+  contentHeight?: number;
   /** Undefined for accessory rows, which do not participate in disclosure layout. */
   expanded?: boolean;
   /** Collapsed tiles on the same measured flex line consume one row. */
@@ -159,11 +161,13 @@ export function allocateGridCardHeights(
 ): ReadonlyMap<string, number> {
   const tiles: { id: string; top: number; height: number }[] = [];
   const flexible: [string, number][] = [];
-  const fixed: [string, number][] = [];
+  const fixed: [string, number, number][] = [];
   const heights = new Map<string, number>();
   for (const [id, demand] of demands) {
-    if (demand.row === undefined) (demand.fixed ? fixed : flexible).push([id, demand.height]);
-    else {
+    if (demand.row === undefined) {
+      if (demand.fixed) fixed.push([id, demand.height, demand.contentHeight ?? demand.height]);
+      else flexible.push([id, demand.height]);
+    } else {
       tiles.push({ id, top: demand.row, height: demand.height });
       heights.set(id, demand.height);
     }
@@ -189,6 +193,26 @@ export function allocateGridCardHeights(
     Math.max(0, remaining) + Math.max(0, flexible.length - 1) * CARD_GAP,
     flexible.map(([, height]) => height),
   );
-  flexible.forEach(([id], index) => heights.set(id, allocations[index]));
+  let flexibleUsed = 0;
+  flexible.forEach(([id], index) => {
+    heights.set(id, allocations[index]);
+    flexibleUsed += allocations[index];
+  });
+  // Once every other card fits, let overflowing resized cards grow into unused column space.
+  const surplus = remaining - flexibleUsed;
+  if (surplus > 1e-6 && fixed.length > 0) {
+    const growing = fixed
+      .map(([id, , content]) => [id, Math.max(0, content - (heights.get(id) ?? 0))] as const)
+      .filter(([, extra]) => extra > 0);
+    if (growing.length > 0) {
+      const extras = allocateCardHeights(
+        surplus + Math.max(0, growing.length - 1) * CARD_GAP,
+        growing.map(([, extra]) => extra),
+      );
+      growing.forEach(([id], index) => {
+        heights.set(id, (heights.get(id) ?? 0) + extras[index]);
+      });
+    }
+  }
   return heights;
 }

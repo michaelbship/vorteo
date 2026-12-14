@@ -27,6 +27,7 @@ import {
 import {
   isUnreconciledLocalUserMessage,
   type AgentToolCallData,
+  type AssistantMessageItem,
   type StreamItem,
 } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -141,6 +142,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("assistant_message"),
     messageId: z.string().optional(),
+    model: z.string().optional(),
     text: z.string(),
     // Reject old caches containing display fragments; refetch the complete source text.
   }),
@@ -181,6 +183,8 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     from: ProfileSwitchEndpointSchema,
     to: ProfileSwitchEndpointSchema,
     carriedContextChars: z.number().nonnegative(),
+    nativeSession: z.boolean().optional(),
+    carryAbandoned: z.boolean().optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -301,6 +305,7 @@ const StoredAgentSchema = z.strictObject({
     .optional(),
   projectPlacement: StoredProjectPlacementSchema.nullable(),
   lastActivityAt: IsoDateSchema,
+  isSummary: z.boolean().optional(),
 });
 
 const WorkspaceScriptSchema = z.strictObject({
@@ -480,6 +485,13 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
   }
 }
 
+function assistantMessageMetadata(item: Pick<AssistantMessageItem, "messageId" | "model">) {
+  return {
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.model ? { model: item.model } : {}),
+  };
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
@@ -496,7 +508,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
       return {
         ...base,
         kind: item.kind,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
+        ...assistantMessageMetadata(item),
         text: item.text,
       };
     case "thought":
@@ -536,6 +548,8 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         from: item.from,
         to: item.to,
         carriedContextChars: item.carriedContextChars,
+        ...(item.nativeSession ? { nativeSession: true } : {}),
+        carryAbandoned: item.carryAbandoned,
       };
     case "tool_call":
       if (item.payload.source !== "agent") return null;
@@ -585,6 +599,8 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
       from: item.from,
       to: item.to,
       carriedContextChars: item.carriedContextChars,
+      ...(item.nativeSession ? { nativeSession: true } : {}),
+      carryAbandoned: item.carryAbandoned,
     };
   }
   return deserializeBuiltinTimelineItem(item);
@@ -617,7 +633,7 @@ function deserializeBuiltinTimelineItem(
       return {
         ...base,
         kind: item.kind,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
+        ...assistantMessageMetadata(item),
         text: item.text,
       };
     case "thought":
@@ -691,6 +707,30 @@ function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
   };
 }
 
+function serializeAgentCapabilities(capabilities: Agent["capabilities"]) {
+  return {
+    supportsGoals: capabilities.supportsGoals,
+    supportsStreaming: capabilities.supportsStreaming,
+    supportsSessionPersistence: capabilities.supportsSessionPersistence,
+    ...(capabilities.supportsSessionListing !== undefined
+      ? { supportsSessionListing: capabilities.supportsSessionListing }
+      : {}),
+    supportsDynamicModes: capabilities.supportsDynamicModes,
+    supportsMcpServers: capabilities.supportsMcpServers,
+    supportsReasoningStream: capabilities.supportsReasoningStream,
+    supportsToolInvocations: capabilities.supportsToolInvocations,
+    ...(capabilities.supportsRewindConversation !== undefined
+      ? { supportsRewindConversation: capabilities.supportsRewindConversation }
+      : {}),
+    ...(capabilities.supportsRewindFiles !== undefined
+      ? { supportsRewindFiles: capabilities.supportsRewindFiles }
+      : {}),
+    ...(capabilities.supportsRewindBoth !== undefined
+      ? { supportsRewindBoth: capabilities.supportsRewindBoth }
+      : {}),
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -712,27 +752,7 @@ function serializeAgent(agent: Agent): StoredAgent {
           },
         }
       : {}),
-    capabilities: {
-      supportsGoals: agent.capabilities.supportsGoals,
-      supportsStreaming: agent.capabilities.supportsStreaming,
-      supportsSessionPersistence: agent.capabilities.supportsSessionPersistence,
-      ...(agent.capabilities.supportsSessionListing !== undefined
-        ? { supportsSessionListing: agent.capabilities.supportsSessionListing }
-        : {}),
-      supportsDynamicModes: agent.capabilities.supportsDynamicModes,
-      supportsMcpServers: agent.capabilities.supportsMcpServers,
-      supportsReasoningStream: agent.capabilities.supportsReasoningStream,
-      supportsToolInvocations: agent.capabilities.supportsToolInvocations,
-      ...(agent.capabilities.supportsRewindConversation !== undefined
-        ? { supportsRewindConversation: agent.capabilities.supportsRewindConversation }
-        : {}),
-      ...(agent.capabilities.supportsRewindFiles !== undefined
-        ? { supportsRewindFiles: agent.capabilities.supportsRewindFiles }
-        : {}),
-      ...(agent.capabilities.supportsRewindBoth !== undefined
-        ? { supportsRewindBoth: agent.capabilities.supportsRewindBoth }
-        : {}),
-    },
+    capabilities: serializeAgentCapabilities(agent.capabilities),
     currentModeId: agent.currentModeId,
     availableModes: [],
     pendingPermissions: [],
@@ -757,11 +777,14 @@ function serializeAgent(agent: Agent): StoredAgent {
     turn: serializeAgentTurn(agent),
     projectPlacement: serializeProjectPlacement(agent),
     lastActivityAt: agent.lastActivityAt.toISOString(),
+    ...(agent.isSummary ? { isSummary: true } : {}),
   };
 }
 
 function deserializeAgent(serverId: string, stored: StoredAgent): Agent {
-  const normalized = normalizeAgentSnapshot(stored.snapshot, serverId);
+  const normalized = normalizeAgentSnapshot(stored.snapshot, serverId, {
+    summary: stored.isSummary === true,
+  });
   let turn = normalized.turn;
   if (stored.turn?.phase === "idle") turn = { phase: "idle", cancellationRequestId: null };
   if (stored.turn?.phase === "open") {

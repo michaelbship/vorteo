@@ -1,3 +1,4 @@
+import { NativeSessionRefusalSchema, type NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
 
@@ -5,6 +6,8 @@ export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
+  /** Raw editor text to restore after a failed send, including an owner-command escape. */
+  draftText?: string;
   attachments: TAttachment[];
   hasExternalContent?: boolean;
   allowEmptySubmit?: boolean;
@@ -13,14 +16,19 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   isAgentRunning: boolean;
   canSubmit: boolean;
   queueMessage: (input: { message: string; attachments: TAttachment[] }) => void | Promise<void>;
-  submitMessage: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  queueHeldMessage?: (input: { message: string; attachments: TAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    message: string;
+    attachments: TAttachment[];
+  }) => Promise<void | "deferred">;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   setUserInput: (text: string) => void;
   setAttachments: (attachments: TAttachment[]) => void;
   /** Reads what the user typed while the submit was in flight, so a failure keeps it. */
   getUserInput?: () => string;
   getAttachments?: () => TAttachment[];
-  setSendError: (message: string | null) => void;
+  /** A host rejection, with the refusal behind it when the host named one. */
+  setSendError: (message: string | null, refusal?: NativeSessionRefusal) => void;
   /** Reports a send that failed because the connection dropped; it leaves no inline error. */
   reportConnectionError: (error: unknown) => void;
   setIsProcessing: (isProcessing: boolean) => void;
@@ -61,24 +69,49 @@ export async function submitAgentInput<TAttachment>(
   input.setIsProcessing(true);
 
   try {
-    await input.submitMessage({ message: trimmedMessage, attachments });
-    input.clearDraft("sent");
+    const result = await sendOrQueueHeldMessage(input, trimmedMessage);
+    if (result === "submitted") input.clearDraft("sent");
     input.setIsProcessing(false);
-    return "submitted";
+    return result;
   } catch (error) {
     input.onSubmitError?.(error);
     if (shouldClearOnSubmit) {
-      // The composer was cleared on submit, so anything in it now is a newer draft. Put the
-      // failed message back above it instead of replacing it.
-      const draft = input.getUserInput?.() ?? "";
-      input.setUserInput(
-        draft.trim() && trimmedMessage ? `${trimmedMessage}\n\n${draft}` : trimmedMessage || draft,
-      );
-      input.setAttachments([...attachments, ...(input.getAttachments?.() ?? [])]);
+      restoreFailedDraft(input, trimmedMessage);
     }
     reportSendFailure(input, error);
     input.setIsProcessing(false);
     return "failed";
+  }
+}
+
+function restoreFailedDraft<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  trimmedMessage: string,
+): void {
+  // The composer was cleared on submit. Put the failed text above any newer draft.
+  const draft = input.getUserInput?.() ?? "";
+  const failedDraft = input.draftText?.trim() ? input.draftText : trimmedMessage;
+  input.setUserInput(
+    draft.trim() && failedDraft ? `${failedDraft}\n\n${draft}` : failedDraft || draft,
+  );
+  input.setAttachments([...input.attachments, ...(input.getAttachments?.() ?? [])]);
+}
+
+async function sendOrQueueHeldMessage<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  message: string,
+): Promise<"submitted" | "queued" | "noop"> {
+  const payload = { message, attachments: input.attachments };
+  try {
+    if ((await input.submitMessage(payload)) === "deferred") return "noop";
+    return "submitted";
+  } catch (error) {
+    if (!input.queueHeldMessage || !(error instanceof Error)) throw error;
+    const held =
+      "code" in error ? error.code === "restart_hold" : isRestartHoldRefusal(error.message);
+    if (!held) throw error;
+    await input.queueHeldMessage(payload);
+    return "queued";
   }
 }
 
@@ -117,9 +150,55 @@ function reportSendFailure<TAttachment>(
     input.reportConnectionError(error);
     return;
   }
-  input.setSendError(
+  const message =
     error instanceof Error
       ? toErrorMessage(error)
-      : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-  );
+      : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend"));
+  const refusal = readSendRefusal(error);
+  if (refusal) input.setSendError(message, refusal);
+  else input.setSendError(message);
+}
+
+/** The structured refusal a host attached to a rejected send, if any. */
+export function readSendRefusal(error: unknown): NativeSessionRefusal | undefined {
+  if (!error || typeof error !== "object" || !("refusal" in error)) return undefined;
+  const parsed = NativeSessionRefusalSchema.safeParse(error.refusal);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Older daemons report a restart hold using only its message. */
+export function isRestartHoldRefusal(message: string): boolean {
+  return message.startsWith("A restart is waiting for current turns to finish.");
+}
+
+/**
+ * What the composer tells the owner about a send (#720), so the three outcomes never look alike:
+ * queued (accepted; it is sent when the running turn finishes), held (not sent; a tracked restart
+ * hold refused it and the draft is kept) and failed (not sent, with its own reason).
+ */
+export type SendNotice = "queued" | "held" | "failed" | null;
+
+export function sendNotice(input: {
+  result: AgentInputSubmitResult | null;
+  error: string | null;
+  /** A tracked restart or update hold is active for this thread's daemon. */
+  holdActive: boolean;
+}): SendNotice {
+  if (input.error) {
+    return input.holdActive && isRestartHoldRefusal(input.error) ? "held" : "failed";
+  }
+  return input.result === "queued" ? "queued" : null;
+}
+
+/** How long the queued confirmation stays under the composer. */
+export const QUEUED_NOTICE_MS = 6_000;
+
+/**
+ * Milliseconds the queued confirmation still has to show, measured from the queueing itself, so
+ * a remount can never revive an expired or older confirmation. Zero means do not show it.
+ */
+export function queuedNoticeRemainingMs(queuedAt: number | null, now: number): number {
+  if (queuedAt === null) return 0;
+  // Never longer than the display time, whatever clock the caller read it against.
+  return Math.min(QUEUED_NOTICE_MS, Math.max(0, queuedAt + QUEUED_NOTICE_MS - now));
 }

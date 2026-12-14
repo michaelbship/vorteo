@@ -15,7 +15,14 @@ vi.mock("expo-router/react-navigation", async () => {
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ show: vi.fn() }) }));
 vi.mock("@/execution-installation/policy", () => ({ readExecutionInstallation: () => ({}) }));
 vi.mock("./agent-profile-form", () => ({ AgentProfileForm: () => <div>Profile fields</div> }));
-vi.mock("@/components/adaptive-modal-sheet", () => ({ AdaptiveModalSheet: () => null }));
+vi.mock("@/components/adaptive-modal-sheet", () => ({
+  AdaptiveModalSheet: ({ children, footer }: { children: ReactNode; footer: ReactNode }) => (
+    <>
+      {children}
+      {footer}
+    </>
+  ),
+}));
 vi.mock("@/components/ui/button", () => ({
   Button: ({
     children,
@@ -87,7 +94,7 @@ it("keeps Unlock beside Delete before there are any unsaved edits", () => {
       onBack={vi.fn()}
     />,
   );
-  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Save" }).hasAttribute("disabled")).toBe(true);
   expect(screen.getByRole("button", { name: "Delete profile" }).hasAttribute("disabled")).toBe(
     true,
   );

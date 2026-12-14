@@ -51,6 +51,7 @@ import {
   writableBindRoots,
   writeJson,
 } from "./primitives.mjs";
+import { writeManagedMountTopology } from "./managed-mount-topology.mjs";
 
 export { STEP_TITLES } from "./flow.mjs";
 
@@ -523,7 +524,7 @@ async function services(s) {
 async function ready(s) {
   const modules = await serverModules(s);
   await waitForInstallation(
-    readJson(s.plan.paths.coordinatorConfig),
+    s.effectiveConfig ?? readJson(s.plan.paths.coordinatorConfig),
     modules.connectInstallationDaemon,
     {
       fetchImpl: s.context.fetch,
@@ -600,7 +601,48 @@ async function guestClient(s) {
     runCommand: context.run,
   });
   await verifyDevCoordinatorRoute(s);
-  return { message: "Dev agents can request installation changes." };
+  let message = "Dev agents can request installation changes.";
+  try {
+    await recordManagedMountTopology(s);
+  } catch (error) {
+    const reason = String(error instanceof Error ? error.message : error).split(/\r?\n/u, 1)[0];
+    message += ` Verified Dev mount topology is unavailable. ${reason}`;
+  }
+  return { message };
+}
+
+/** Optional authority for native capabilities. An unavailable inventory never grants them. */
+async function recordManagedMountTopology(s) {
+  const { plan, context, outputs } = s;
+  const config = readJson(plan.paths.coordinatorConfig);
+  const host = config.public.environments.find((row) => row.kind === "host");
+  const dev = config.public.environments.find((row) => row.kind === "container");
+  if (!host || !dev || dev.serverId !== outputs.containerServerId)
+    throw new Error("The coordinator and installer disagree on the managed environment identity.");
+  const docker = plan.executables.docker;
+  await writeManagedMountTopology({
+    root: realpathSync(plan.paths.host),
+    docker,
+    binding: {
+      installationId: plan.installationId,
+      hostServerId: host.serverId,
+      devServerId: dev.serverId,
+      containerName: containerName(s),
+    },
+    command: context.run,
+    readDevId: (id, socket) =>
+      readContainerServerId({
+        docker,
+        containerName: id,
+        containerUser: plan.dev.user,
+        containerDaemonHome: plan.dev.daemonHome,
+        runCommand: (_binary, args) =>
+          context.run(docker, ["--host", `unix://${socket}`, ...args], {
+            timeout: 15_000,
+            env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME },
+          }),
+      }),
+  });
 }
 
 /**

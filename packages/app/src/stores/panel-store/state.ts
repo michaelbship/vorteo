@@ -16,13 +16,17 @@ export const SUPPORTING_CARD_DEFAULTS = {
   queue: true,
   subagents: true,
   providerSubagents: true,
+  backgroundWork: true,
   files: false,
   changes: false,
   // Collapsed by default: expanding it reads the provider's context breakdown.
   context: false,
   // Collapsed by default: the gallery is reference material, not something waiting on the owner.
   previews: false,
+  /** Open by default: what runs and waits on each computer is read at a glance. */
+  buildQueue: true,
   /** Left-sidebar cards that span every thread and account. */
+  globalPreviews: true,
   globalQuestions: true,
   globalQuota: true,
 } as const;
@@ -38,10 +42,13 @@ const SupportingCardStateSchema = z
     queue: z.boolean(),
     subagents: z.boolean(),
     providerSubagents: z.boolean(),
+    backgroundWork: z.boolean(),
     files: z.boolean(),
     changes: z.boolean(),
     context: z.boolean(),
     previews: z.boolean(),
+    buildQueue: z.boolean(),
+    globalPreviews: z.boolean(),
     globalQuestions: z.boolean(),
     globalQuota: z.boolean(),
   })
