@@ -531,27 +531,37 @@ function pushCollision(plan, date) {
 }
 
 /**
- * Writes the tagged commit's `install.sh` to a private temporary file for upload, or
- * returns null for a commit that predates the one-command installer.
+ * Writes the tagged commit's installer scripts (`install.sh` and `install-worker.sh`) to a
+ * private temporary directory for upload, skipping any script absent at that commit.
  */
-function installerAsset(plan) {
-  let script;
-  try {
-    script = git(plan.root, ["show", `${plan.commit}:install.sh`]);
-  } catch {
-    return null;
+function installerAssets(plan) {
+  const specs = [
+    { source: "install.sh", filename: "install.sh" },
+    { source: "scripts/vorteo-node/install-worker.sh", filename: "install-worker.sh" },
+  ];
+  let directory = null;
+  const files = [];
+  for (const { source, filename } of specs) {
+    let script;
+    try {
+      script = git(plan.root, ["show", `${plan.commit}:${source}`]);
+    } catch {
+      continue;
+    }
+    if (!directory) directory = mkdtempSync(path.join(tmpdir(), "vorteo-release-"));
+    const file = path.join(directory, filename);
+    writeFileSync(file, script.endsWith("\n") ? script : `${script}\n`, {
+      mode: 0o600,
+    });
+    files.push(file);
   }
-  const directory = mkdtempSync(path.join(tmpdir(), "vorteo-release-"));
-  const file = path.join(directory, "install.sh");
-  writeFileSync(file, script.endsWith("\n") ? script : `${script}\n`, {
-    mode: 0o600,
-  });
-  return file;
+  return files;
 }
 
 /**
  * Publishes a GitHub Release for the tag; beta releases are prereleases and never "latest".
- * The release carries `install.sh`, which https://github.com/terran-labs/vorteo/releases/latest/download/install.sh redirects to.
+ * The release carries `install.sh` and `install-worker.sh`, which
+ * https://github.com/terran-labs/vorteo/releases/latest/download/<script> redirects to.
  */
 export function curatedReleaseNotes(input) {
   if (typeof input !== "string" || !input.trim())
@@ -625,13 +635,13 @@ export function createRelease(plan, { gh = runGh, repository, notes: input } = {
     return;
   }
   const channelFlags = plan.channel === "beta" ? ["--prerelease", "--latest=false"] : ["--latest"];
-  const asset = installerAsset(plan);
+  const assets = installerAssets(plan);
   gh(
     [
       "release",
       "create",
       plan.name,
-      ...(asset ? [asset] : []),
+      ...assets,
       "-R",
       repository,
       "--verify-tag",
