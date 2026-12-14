@@ -18,17 +18,17 @@ After sign-in, the setup guide helps you choose an appearance, pick one detected
 Keep every conversation, journal, checklist, preview and LLM credential permanently on one **Vorteo Home Host**, then burst heavy work onto any number of macOS or Linux machines running the lightweight, zero-dependency Go **`vorteo-worker`** daemon over pinned TLS 1.3 mTLS.
 
 - **Zero remote AI setup:** Remote machines do not need Claude Code, Codex, Antigravity or provider credentials installed. Threads on your Home Host inspect live telemetry, run commands, read or edit scoped files, and stream SHA-256-verified multi-gigabyte artifacts back to Home.
-- **Built for shared hardware:** One Worker machine (such as a shared Mac Studio) can serve multiple independent Vorteo Hosts at once using Dominant Resource Fairness (DRF) with a 24-hour half-life usage ledger, a 4-rung pressure ladder, a local `pressure.sock` hook for inference servers such as `oMLX`, and OS user-account isolation.
+- **Built for shared hardware:** One Worker machine (such as a shared workstation or server) can serve multiple independent Vorteo Hosts at once using Dominant Resource Fairness (DRF) with a 24-hour half-life usage ledger, a 4-rung pressure ladder, a local `pressure.sock` hook for inference servers such as `oMLX`, and OS user-account isolation.
 - **Tamper-evident custody:** Every command, file mutation, transfer and admission decision appends to an ECDSA P-256 hash-chained audit log witnessed live by connected Hosts.
 - **Independent self-updates:** Workers ship on their own `node-*` release channels with Ed25519-signed manifests and automatic 60-second rollback.
 
-See the [Workers architecture, Wire v1 API specification and migration guide](docs/workers.md).
+See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 ## Security & Isolation Without Mandatory Docker
 
 - **Docker-free Host default:** Fresh Host installations (`install.sh`) run natively without requiring Docker. When you want remote isolation or extra compute, attach a linked **Worker** with a locally locked execution profile (`full-user`, `scoped-user` or `multi-tenant-system`) enforced by the OS and kernel descriptors.
 - **Optional Dev container:** You can still opt in to a local Docker Dev container (`--dev-container=yes`) behind a fail-closed network gate. Agents inside Dev can modify the container home and mounted projects while unmounted personal files stay outside their filesystem access. Keep backups of mounted projects; a container does not protect mounted files from deletion. See [security boundaries](docs/container-tailscale.md) and [Dev network gate](docs/execution-installation.md#dev-network-gate).
-- **Guided legacy Dev migration:** Existing installations with a Dev container get a 4-step migration wizard in **Settings > System > Workers** that verifies and copies inert conversation history to Home, then lets you either delete Dev or replace its daemon with a supervised Worker. See [legacy Dev migration](docs/workers.md#9-guided-legacy-dev-container-migration).
+- **Guided legacy Dev migration:** Existing installations with a Dev container get a 4-step migration wizard in **Settings > System > Workers** that verifies and copies inert conversation history to Home, then lets you either delete Dev or replace its daemon with a supervised Worker. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
 
 <img width="400" alt="Vorteo host versus dev container permissions authorization." src="https://github.com/user-attachments/assets/2429afbe-65fb-41d5-9899-b7c7aea20d04" />
 
@@ -150,7 +150,7 @@ The custom-domain gateway runs separately as two containers sharing a network na
 ## Further Reading
 
 - [Documentation index](docs/README.md) — complete map of every architecture, protocol, UI, testing and operations guide
-- [Workers architecture, Wire v1 API specification, QoS scheduler and migration guide](docs/workers.md)
+- [Workers architecture, Wire v1 API specification and QoS scheduler](docs/workers.md)
 - [System architecture](docs/architecture.md)
 - [Host and container execution](docs/execution-installation.md)
 - [Vorteo customizations beyond upstream Paseo](docs/vorteo-customizations.md)

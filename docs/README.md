@@ -4,24 +4,24 @@ Use this index to find the document that owns your task. Read relevant subjects 
 
 ## Core architecture & product
 
-| Doc                                               | What's in it                                                                                                                  |
-| ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| [Product](product.md)                             | What Vorteo is, who it is for, and where it is going                                                                          |
-| [Vorteo customizations](vorteo-customizations.md) | Cumulative fork features, limitations and comparison with upstream Paseo                                                      |
-| [System architecture](architecture.md)            | System design, package layering, WebSocket protocol, agent lifecycle and data flow                                            |
-| [Workers (`vorteo-worker`)](workers.md)           | Remote Workers: Wire v1 mTLS API spec, DRF QoS scheduler, pressure ladder, OS isolation, audit chain and legacy Dev migration |
-| [Agent lifecycle](agent-lifecycle.md)             | Agent states, parent/child relationships, archive semantics, tabs vs archive and subagents                                    |
-| [Data model](data-model.md)                       | File-based JSON persistence, Zod schemas, atomic writes and replica row store                                                 |
-| [Timeline sync](timeline-sync.md)                 | Live stream vs authoritative `fetch_agent_timeline_request` history and client replica resume                                 |
-| [Glossary](glossary.md)                           | Authoritative terminology — UI label wins, no synonyms                                                                        |
-| [Roadmap](roadmap.md)                             | How planned work is tracked in prioritized GitHub issues                                                                      |
+| Doc                                               | What's in it                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [Product](product.md)                             | What Vorteo is, who it is for, and where it is going                                                    |
+| [Vorteo customizations](vorteo-customizations.md) | Cumulative fork features, limitations and comparison with upstream Paseo                                |
+| [System architecture](architecture.md)            | System design, package layering, WebSocket protocol, agent lifecycle and data flow                      |
+| [Workers (`vorteo-worker`)](workers.md)           | Remote Workers: Wire v1 mTLS API spec, DRF QoS scheduler, pressure ladder, OS isolation and audit chain |
+| [Agent lifecycle](agent-lifecycle.md)             | Agent states, parent/child relationships, archive semantics, tabs vs archive and subagents              |
+| [Data model](data-model.md)                       | File-based JSON persistence, Zod schemas, atomic writes and replica row store                           |
+| [Timeline sync](timeline-sync.md)                 | Live stream vs authoritative `fetch_agent_timeline_request` history and client replica resume           |
+| [Glossary](glossary.md)                           | Authoritative terminology — UI label wins, no synonyms                                                  |
+| [Roadmap](roadmap.md)                             | How planned work is tracked in prioritized GitHub issues                                                |
 
 ## Installation, hosting & operations
 
 | Doc                                                                   | What's in it                                                                                                      |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
 | [Host and container execution](execution-installation.md)             | Host-only default, optional Dev container, trust boundaries, network gate, restart controls, upgrades and removal |
-| [Container operations](docker.md)                                     | Optional Dev container reference, manual builds, volumes, agent images, updates and troubleshooting               |
+| [Container operations](docker.md)                                     | Optional Dev container reference, manual builds, volumes, updates, legacy Dev migration and troubleshooting       |
 | [Container Tailscale](container-tailscale.md)                         | Single-container Tailscale architecture and private installation boundaries                                       |
 | [Private custom domains](private-domain.md)                           | Optional Tailscale + Caddy custom HTTPS gateway, DNS validation, verification and removal                         |
 | [Installation network checks](network-connectivity.md)                | Browser-to-Host paths, Tailscale relay fallback and daily maintenance diagnostics                                 |
