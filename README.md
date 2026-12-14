@@ -129,30 +129,30 @@ On Linux, Host and optional Dev share the selected Projects folder through expli
 
 ### Install a Worker (`vorteo-worker`)
 
-Attach any extra Mac or Linux machine to your Home Host as an unprivileged remote Worker — no Docker, desktop AI CLIs, or LLM credentials required on the Worker machine.
+Attach any extra Mac or Linux machine to your Home Host as an unprivileged remote Worker. No Docker, desktop AI CLIs, or LLM credentials are required on the Worker machine.
 
-**From a tagged `node-*` release** (verify `SHA256SUMS.txt` before running):
+**Build and install from source** (works today; requires Go 1.24+):
+
+```sh
+git clone https://github.com/terran-labs/vorteo.git
+cd vorteo/tools/vorteo-node
+go build -trimpath -o ~/.local/bin/vorteo-worker ./cmd/vorteo-worker
+
+# Preview the animated setup without touching files or services:
+~/.local/bin/vorteo-worker install --demo
+
+# Install, register the background service (LaunchAgent / systemd), and auto-detect Steward:
+~/.local/bin/vorteo-worker install --listen "$(tailscale ip -4 | head -1):9443" --min-free-disk 40G
+```
+
+**Or install from a tagged `node-*` release** (once prebuilt Worker releases are published; verify `SHA256SUMS.txt` before running):
 
 ```sh
 TAG="node-<version>"
 curl -fsSLO "https://github.com/terran-labs/vorteo/releases/download/${TAG}/install-worker.sh"
 curl -fsSLO "https://github.com/terran-labs/vorteo/releases/download/${TAG}/SHA256SUMS.txt"
 shasum -a 256 -c --ignore-missing SHA256SUMS.txt
-
-# Preview the animated setup without touching files or services:
-bash install-worker.sh --tag "${TAG}" --demo
-
-# Install, register the background service (LaunchAgent / systemd), and auto-detect Steward:
 bash install-worker.sh --tag "${TAG}" --listen "$(tailscale ip -4 | head -1):9443" --min-free-disk 40G
-```
-
-**Or build and install directly from source** (requires Go 1.24+):
-
-```sh
-git clone https://github.com/terran-labs/vorteo.git
-cd vorteo/tools/vorteo-node
-go build -trimpath -o ~/.local/bin/vorteo-worker ./cmd/vorteo-worker
-~/.local/bin/vorteo-worker install --listen "$(tailscale ip -4 | head -1):9443" --min-free-disk 40G
 ```
 
 Then pair the Worker to your Home Host:
