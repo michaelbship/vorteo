@@ -58,7 +58,7 @@ jobs:
           echo "version=$VER" >> "$GITHUB_OUTPUT"
 
   test:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -71,7 +71,7 @@ jobs:
 
   build-darwin:
     needs: [prepare, test]
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     strategy:
       matrix:
         goarch: [arm64, amd64]
@@ -85,7 +85,7 @@ jobs:
         env:
           GOOS: darwin
           GOARCH: ${{ matrix.goarch }}
-          CGO_ENABLED: ${{ matrix.goarch == 'arm64' && '1' || '0' }}
+          CGO_ENABLED: "0"
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }}" \
