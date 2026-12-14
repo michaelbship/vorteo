@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import test from "node:test";
-import { currentInstallArgs, publishedInstallArgs, readiness } from "./install-e2e.mjs";
+import { currentInstallArgs, readiness } from "./install-e2e.mjs";
 
 const implicit = ["--yes", "--remote=local"];
 const hostOnly = ["--yes", "--no-dev-container", "--remote=local"];
@@ -9,9 +13,40 @@ test("only a fresh full install explicitly opts into Dev", () => {
   assert.deepEqual(currentInstallArgs("full"), ["--yes", "--dev-container=yes", "--remote=local"]);
   assert.deepEqual(currentInstallArgs("wrap"), implicit);
   assert.deepEqual(currentInstallArgs("host-only"), hostOnly);
-  assert.deepEqual(publishedInstallArgs("full"), implicit);
-  assert.deepEqual(publishedInstallArgs("host-only"), hostOnly);
 });
+
+for (const tag of ["release-26.11.103", "release-26.11.206"]) {
+  for (const [scenario, expected] of [
+    ["full", implicit],
+    ["host-only", hostOnly],
+  ]) {
+    test(`install-release passes the historical ${scenario} arguments to ${tag}`, (t) => {
+      const dir = mkdtempSync(path.join(tmpdir(), "install-release-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      writeFileSync(
+        path.join(dir, "install.sh"),
+        [
+          'mkdir -p "$HOME/vorteo/state"',
+          'printf "%s\\n" "$VORTEO_VERSION" "$@" > "$HOME/vorteo/state/install.json"',
+        ].join("\n"),
+      );
+      execFileSync(
+        process.execPath,
+        [path.join(import.meta.dirname, "install-e2e.mjs"), "install-release", tag, scenario],
+        {
+          env: {
+            HOME: dir,
+            PATH: process.env.PATH,
+            VORTEO_E2E_OLD_SOURCE: dir,
+            VORTEO_E2E_STATE: dir,
+          },
+        },
+      );
+      const recorded = JSON.parse(readFileSync(path.join(dir, "old-release.json"), "utf8"));
+      assert.equal(recorded.journal, [tag, ...expected, ""].join("\n"));
+    });
+  }
+}
 
 test("full and wrap require a ready Dev alongside Host, and host-only rejects Dev", () => {
   const host = { kind: "host", ready: true };
