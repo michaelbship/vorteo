@@ -66,6 +66,23 @@ export function usageForClaudeRetry(
   return usageForClaudeFamily(reading, family.success ? family.data : claudeModelFamily(model));
 }
 
+/** Provider-agnostic retry scoping so generic bootstrap stays free of provider names. */
+export function usageForRetry(
+  reading: ProviderUsage,
+  providerType: string,
+  model: string | null | undefined,
+  reportedFamily: string | undefined,
+): ProviderUsage {
+  return providerType === "claude"
+    ? usageForClaudeRetry(reading, model, reportedFamily)
+    : usageForLaunchModel(reading, providerType, model);
+}
+
+/** Whether a recovered live stop should record a completion marker on the quota gate. */
+export function recordsRecoveryCompletion(providerType: string): boolean {
+  return providerType !== "claude";
+}
+
 function usageForClaudeFamily(
   reading: ProviderUsage,
   family: ClaudeModelFamily | null,

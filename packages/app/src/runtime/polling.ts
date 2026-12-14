@@ -74,7 +74,9 @@ function isPollingInterval(interval: unknown): boolean {
 }
 
 function pollingObservers(query: PolledQuery) {
-  return query.observers.filter((observer) => isPollingInterval(observer.options.refetchInterval));
+  return (query.observers ?? []).filter((observer) =>
+    isPollingInterval(observer.options.refetchInterval),
+  );
 }
 
 function prunePolledQueries(): void {

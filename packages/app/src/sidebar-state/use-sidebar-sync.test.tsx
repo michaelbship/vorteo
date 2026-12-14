@@ -22,7 +22,9 @@ const mocks = vi.hoisted(() => ({
   changeSidebarState: vi.fn(),
   applyLocalSidebar: vi.fn(),
   localState: null as SidebarState | null,
-  lastQueryOptions: null as { refetchInterval?: number | false } | null,
+  lastQueryOptions: null as {
+    refetchInterval?: number | false | ((query: unknown) => number | false);
+  } | null,
 }));
 
 vi.mock("@/demo/mode", () => ({ isDemoSession: () => false }));
@@ -171,7 +173,11 @@ describe("useSidebarSync", () => {
 
     // Cold start while offline: initial query fails before connection comes up.
     const { rerender } = renderHook(() => useSidebarSync(), { wrapper });
-    await waitFor(() => expect(mocks.lastQueryOptions?.refetchInterval).toBe(60_000));
+    await waitFor(() => {
+      const interval = mocks.lastQueryOptions?.refetchInterval;
+      const resolved = typeof interval === "function" ? interval({ state: {} }) : interval;
+      expect(resolved).toBe(60_000);
+    });
     expect(mocks.readSidebarState).not.toHaveBeenCalled();
 
     // Host comes online: refresh runs immediately without waiting for the 60s timer.
