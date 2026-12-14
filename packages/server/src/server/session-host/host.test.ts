@@ -114,6 +114,7 @@ async function hostWith(
     limits?: Partial<SessionHostLimits>;
     audit?: (record: SessionHostAuditRecord) => void;
     socketPath?: string;
+    claudeMemoryPool?: true;
     token?: string | (() => Promise<string>);
     openSession?: () => Promise<HostedSessionPort>;
     factoryCapabilities?: { factoryManagedCodex: true; factoryPrivateAcceptance?: true };
@@ -127,6 +128,7 @@ async function hostWith(
     openSession: input.openSession ?? (async () => session.port),
     limits: input.limits,
     audit: input.audit,
+    claudeMemoryPool: input.claudeMemoryPool,
     ...input.factoryCapabilities,
   });
   cleanups.push(() => host.close());
@@ -187,6 +189,17 @@ async function rawPeer(socketPath: string) {
       ),
   };
 }
+
+test("a host advertises Claude memory pools only to workers that request support", async () => {
+  const { socketPath } = await hostWith(controllableSession(), { claudeMemoryPool: true });
+  const legacyPeer = await rawPeer(socketPath);
+  legacyPeer.hello(token, `previous-worker${FACTORY_CLOSE_HELLO_SUFFIX}`);
+  await expect.poll(() => legacyPeer.frames[0]).toMatchObject({ type: "hello" });
+  expect(legacyPeer.frames[0]).not.toHaveProperty("claudeMemoryPool");
+
+  const current = await worker(socketPath);
+  expect(current.claudeMemoryPool).toBe(true);
+});
 
 test("private Acceptance requires negotiation on the exact Host connection", async () => {
   const provider = controllableSession();

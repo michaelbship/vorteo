@@ -953,6 +953,8 @@ export interface ProfileSwitchItem {
   from: ProfileSwitchEndpoint;
   to: ProfileSwitchEndpoint;
   carriedContextChars: number;
+  nativeSession?: boolean;
+  carryAbandoned?: boolean;
 }
 
 export interface PluginTimelineStreamItem {
@@ -1469,6 +1471,8 @@ function appendProfileSwitch(
     from: item.from,
     to: item.to,
     carriedContextChars: item.carriedContextChars,
+    ...(item.nativeSession ? { nativeSession: true } : {}),
+    ...(item.carryAbandoned ? { carryAbandoned: true } : {}),
   };
   const index = state.findIndex((existing) => existing.id === entry.id);
   if (index < 0) return [...state, entry];
