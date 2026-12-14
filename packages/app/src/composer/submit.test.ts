@@ -235,6 +235,50 @@ describe("submitAgentInput", () => {
     expect(clearDraft).not.toHaveBeenCalled();
   });
 
+  it("keeps the draft and hands over the refusal without stripping its owner-command escape", async () => {
+    const refusal = {
+      kind: "native_session_busy",
+      sessionId: "native-1",
+      holder: { kind: "chatgpt_desktop" },
+      canContinueInCopy: true,
+    };
+    const refused = Object.assign(
+      new Error("The ChatGPT desktop app has this conversation open."),
+      {
+        refusal,
+      },
+    );
+    const setUserInput = vi.fn();
+    const setSendError = vi.fn();
+    const clearDraft = vi.fn();
+    const submitMessage = vi.fn(async () => {
+      throw refused;
+    });
+
+    await expect(
+      submitAgentInput({
+        message: "! status update",
+        draftText: " ! status update",
+        attachments: [],
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage,
+        clearDraft,
+        setUserInput,
+        setAttachments: vi.fn(),
+        setSendError,
+        reportConnectionError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      }),
+    ).resolves.toBe("failed");
+
+    expect(submitMessage).toHaveBeenCalledWith({ message: "! status update", attachments: [] });
+    expect(setUserInput).toHaveBeenLastCalledWith(" ! status update");
+    expect(setSendError).toHaveBeenLastCalledWith(refused.message, refusal);
+    expect(clearDraft).not.toHaveBeenCalled();
+  });
+
   it("restores a steered active-turn draft and toasts an ambiguous connection drop", async () => {
     const error = new Error("Connection lost while sending.", {
       cause: new Error("Transport closed (code 1006)"),
@@ -273,40 +317,57 @@ describe("submitAgentInput", () => {
     expect(reportConnectionError).toHaveBeenCalledWith(error);
   });
 
-  it("keeps a draft typed while a failed send was in flight", async () => {
-    const composer = { text: "", attachments: [] as string[] };
-    const deferred = createDeferredPromise<void>();
-    const result = submitAgentInput({
+  it.each([
+    {
+      sent: "a message with an attachment",
       message: "first message",
-      attachments: ["sent.png"],
-      forceSend: true,
-      isAgentRunning: true,
-      canSubmit: true,
-      queueMessage: vi.fn(),
-      submitMessage: () => deferred.promise,
-      clearDraft: vi.fn(),
-      setUserInput: (text) => {
-        composer.text = text;
-      },
-      setAttachments: (next) => {
-        composer.attachments = next;
-      },
-      getUserInput: () => composer.text,
-      getAttachments: () => composer.attachments,
-      setSendError: vi.fn(),
-      reportConnectionError: vi.fn(),
-      setIsProcessing: vi.fn(),
-    });
-    composer.text = "second thought";
-    composer.attachments = ["draft.png"];
-    deferred.reject(new Error("The provider returned an invalid steerActiveTurn result."));
+      draftText: undefined,
+      restoredText: "first message\n\nsecond thought",
+    },
+    {
+      sent: "an attachment with whitespace-only text",
+      message: "",
+      draftText: "  ",
+      restoredText: "second thought",
+    },
+  ])(
+    "keeps a newer draft when sending $sent fails",
+    async ({ message, draftText, restoredText }) => {
+      const composer = { text: "", attachments: [] as string[] };
+      const deferred = createDeferredPromise<void>();
+      const result = submitAgentInput({
+        message,
+        draftText,
+        attachments: ["sent.png"],
+        forceSend: true,
+        isAgentRunning: true,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage: () => deferred.promise,
+        clearDraft: vi.fn(),
+        setUserInput: (text) => {
+          composer.text = text;
+        },
+        setAttachments: (next) => {
+          composer.attachments = next;
+        },
+        getUserInput: () => composer.text,
+        getAttachments: () => composer.attachments,
+        setSendError: vi.fn(),
+        reportConnectionError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      });
+      composer.text = "second thought";
+      composer.attachments = ["draft.png"];
+      deferred.reject(new Error("The provider returned an invalid steerActiveTurn result."));
 
-    await expect(result).resolves.toBe("failed");
-    expect(composer).toEqual({
-      text: "first message\n\nsecond thought",
-      attachments: ["sent.png", "draft.png"],
-    });
-  });
+      await expect(result).resolves.toBe("failed");
+      expect(composer).toEqual({
+        text: restoredText,
+        attachments: ["sent.png", "draft.png"],
+      });
+    },
+  );
 
   it("submits when empty submit is explicitly allowed", async () => {
     const queueMessage = vi.fn();

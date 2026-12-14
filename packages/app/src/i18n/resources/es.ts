@@ -268,6 +268,29 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} tiene esta conversación abierta, así que Vorteo no puede escribir en ella. Tu mensaje no se envió y sigue en el cuadro.",
+      quitApp:
+        "Cierra esa aplicación en el ordenador donde se ejecuta; cerrar solo su ventana puede no liberar la conversación. Después, vuelve a intentarlo.",
+      closeThere: "Cierra la conversación allí y vuelve a intentarlo.",
+      tryAgain: "Volver a intentar",
+      continueInCopy: "Continuar en una copia",
+      copyHint:
+        "Continúa este hilo en una copia de la conversación. Tu borrador se queda en el cuadro de texto.",
+      reconnect: "Vuelve a conectarte al host y vuelve a intentarlo.",
+      holders: {
+        chatgpt_desktop: "La aplicación de escritorio de ChatGPT",
+        codex_desktop: "La aplicación de escritorio de Codex",
+        vscode_extension: "La extensión de Codex en VS Code",
+        cursor_extension: "La extensión de Codex en Cursor",
+        codex_daemon: "El servidor de aplicaciones de Codex en segundo plano",
+        codex_cli: "Una sesión de Codex en una terminal",
+        vorteo: "Otra sesión de Vorteo",
+        other: "Otro programa ({{program}})",
+        unknown: "Otro programa de Codex",
+      },
+    },
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
       mobile: "Mensaje,@files,/commands",
@@ -2295,7 +2318,6 @@ export const es: TranslationResources = {
     archiveAction: "Archivo{{label}}",
     archiveTooltip: "Subagente de archivo",
     archiveFinishedAction: "Quitar finalizados",
-    archiveFinishedRetry: "Reintentar ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Trabajo en segundo plano",
@@ -2480,6 +2502,38 @@ export const es: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "Despedir",
+  },
+  buildQueue: {
+    counts: "{{running}} en curso · {{waiting}} en espera",
+    holdsUp: "retiene {{n}} hilos",
+    holdsUpOne: "retiene 1 hilo",
+    spoken: {
+      running: "en curso",
+      position: "n.º {{n}} en la cola",
+      startedBy: "iniciado por {{thread}}",
+      noThread: "no iniciado desde un hilo",
+      opens: "Abre el hilo que lo inició.",
+    },
+    title: "Cola de compilación",
+    scope: "Todos los hilos de este equipo",
+    scopeMany: "Todos los hilos de estos equipos",
+    idleLine: "inactiva",
+    asOf: "a las {{time}}",
+    now: "ahora",
+    minutesAgo: "−{{n}} min",
+    running: "En curso",
+    waiting: "En espera, por turno",
+    next: "siguiente",
+    yours: "tuyo",
+    unknownThread: "Hilo desconocido",
+    noThread: "No viene de un hilo",
+    legendRunning: "en curso",
+    legendWaiting: "en espera desde",
+    reason: {
+      slot: "El n.º 1 espera a {{job}}",
+      starting: "El n.º 1 está empezando",
+      memory: "En pausa: poca memoria",
+    },
   },
   contextWindow: {
     noData: "No hay datos de contexto",
@@ -2991,6 +3045,20 @@ export const es: TranslationResources = {
         contentWidthAccessibility: "Ancho del contenido en píxeles",
         reset: "Restablecer",
         resetAccessibility: "Restablecer el ancho del contenido",
+        browserTitleBar: "Barra de título del navegador",
+        browserTitleBarHidden: "Oculta",
+        browserTitleBarShown: "Visible",
+        browserTitleBarUnavailable: "No disponible",
+        browserTitleBarHiddenHint:
+          "La fila superior de Vorteo es la parte superior de esta ventana. Para volver a mostrar la barra de título, haz clic en la flecha de la esquina superior derecha.",
+        browserTitleBarShownHint:
+          "Para ocultarla, haz clic en la flecha a la derecha de la barra de título. ¿No hay flecha? Cierra esta ventana y vuelve a abrir Vorteo.",
+        browserTitleBarTabHint:
+          "Disponible cuando Vorteo está instalado como aplicación desde Chrome, Edge o Brave y abierto en su propia ventana.",
+        browserTitleBarUnsupportedHint:
+          "Disponible en Chrome, Edge y Brave en un ordenador, con Vorteo instalado como aplicación.",
+        browserTitleBarDesktopAppHint:
+          "La aplicación de escritorio de Vorteo dibuja su propia barra de título.",
       },
       syntax: {
         title: "Sintaxis",

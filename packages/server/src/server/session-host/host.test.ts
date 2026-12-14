@@ -1,3 +1,7 @@
+import {
+  findNativeSessionBusyError,
+  NativeSessionBusyError,
+} from "../agent/native-session-busy.js";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -114,6 +118,7 @@ async function hostWith(
     limits?: Partial<SessionHostLimits>;
     audit?: (record: SessionHostAuditRecord) => void;
     socketPath?: string;
+    claudeMemoryPool?: true;
     token?: string | (() => Promise<string>);
     openSession?: () => Promise<HostedSessionPort>;
     factoryCapabilities?: { factoryManagedCodex: true; factoryPrivateAcceptance?: true };
@@ -127,6 +132,7 @@ async function hostWith(
     openSession: input.openSession ?? (async () => session.port),
     limits: input.limits,
     audit: input.audit,
+    claudeMemoryPool: input.claudeMemoryPool,
     ...input.factoryCapabilities,
   });
   cleanups.push(() => host.close());
@@ -187,6 +193,17 @@ async function rawPeer(socketPath: string) {
       ),
   };
 }
+
+test("a host advertises Claude memory pools only to workers that request support", async () => {
+  const { socketPath } = await hostWith(controllableSession(), { claudeMemoryPool: true });
+  const legacyPeer = await rawPeer(socketPath);
+  legacyPeer.hello(token, `previous-worker${FACTORY_CLOSE_HELLO_SUFFIX}`);
+  await expect.poll(() => legacyPeer.frames[0]).toMatchObject({ type: "hello" });
+  expect(legacyPeer.frames[0]).not.toHaveProperty("claudeMemoryPool");
+
+  const current = await worker(socketPath);
+  expect(current.claudeMemoryPool).toBe(true);
+});
 
 test("private Acceptance requires negotiation on the exact Host connection", async () => {
   const provider = controllableSession();
@@ -582,6 +599,59 @@ test("a failed close keeps the session hosted so it can be retried", async () =>
   expect(provider.counts.closed).toBe(1);
   await expect(again.attach({ sessionId: "agent-1", afterSeq: 0 })).rejects.toMatchObject({
     code: "not_found",
+  });
+});
+
+test("a hosted start preserves a native session busy refusal", async () => {
+  const provider = controllableSession();
+  const port: HostedSessionPort = {
+    ...provider.port,
+    call: async () => {
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: { kind: "codex_cli" },
+        canContinueInCopy: true,
+      });
+    },
+  };
+  const { socketPath } = await hostWith(provider, { openSession: async () => port });
+  const legacy = await rawPeer(socketPath);
+  legacy.hello(token, "previous-worker");
+  await expect.poll(() => legacy.frames[0]?.type).toBe("hello");
+  legacy.send({
+    type: "open",
+    requestId: "legacy-open",
+    sessionId: "legacy-agent",
+    provider: "fake",
+    config: {},
+  });
+  await expect
+    .poll(() => legacy.frames.find((frame) => frame.requestId === "legacy-open")?.type)
+    .toBe("result");
+  legacy.send({
+    type: "call",
+    requestId: "legacy-start",
+    sessionId: "legacy-agent",
+    call: { method: "startTurn", prompt: "go" },
+  });
+  const legacyReply = () => legacy.frames.find((frame) => frame.requestId === "legacy-start");
+  await expect.poll(legacyReply).toEqual({
+    type: "error",
+    requestId: "legacy-start",
+    code: "failed",
+    message: expect.stringContaining("Codex session"),
+  });
+
+  const client = await worker(socketPath);
+  const session = await client.open({ sessionId: "agent-1", provider: "fake", config: {} });
+  const error = await session
+    .call({ method: "startTurn", prompt: "go" })
+    .catch((cause: unknown) => cause);
+  expect(findNativeSessionBusyError(error)).toMatchObject({
+    sessionId: "held-thread",
+    holder: { kind: "codex_cli" },
+    canContinueInCopy: true,
   });
 });
 

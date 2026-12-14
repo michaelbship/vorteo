@@ -158,6 +158,28 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}}がこの会話を開いているため、Vorteo から書き込めません。メッセージは送信されず、入力欄に残っています。",
+      quitApp:
+        "そのアプリを実行しているコンピューターで終了してください。ウインドウを閉じるだけでは会話が解放されないことがあります。その後、もう一度お試しください。",
+      closeThere: "そちらで会話を閉じてから、もう一度お試しください。",
+      tryAgain: "もう一度試す",
+      continueInCopy: "コピーで続ける",
+      copyHint: "会話のコピーでこのスレッドを続けます。下書きは入力欄に残ります。",
+      reconnect: "ホストに再接続してから、もう一度お試しください。",
+      holders: {
+        chatgpt_desktop: "ChatGPT デスクトップアプリ",
+        codex_desktop: "Codex デスクトップアプリ",
+        vscode_extension: "VS Code の Codex 拡張機能",
+        cursor_extension: "Cursor の Codex 拡張機能",
+        codex_daemon: "Codex のバックグラウンドアプリサーバー",
+        codex_cli: "ターミナルの Codex セッション",
+        vorteo: "別の Vorteo セッション",
+        other: "別のプログラム（{{program}}）",
+        unknown: "別の Codex プログラム",
+      },
+    },
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
       mobile: "メッセージ、@ファイル、/コマンド",
@@ -2158,7 +2180,6 @@ export const ja: TranslationResources = {
     archiveAction: "{{label}}をアーカイブ",
     archiveTooltip: "サブエージェントをアーカイブ",
     archiveFinishedAction: "完了済みを片付ける",
-    archiveFinishedRetry: "再試行 ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "バックグラウンド作業",
@@ -2344,6 +2365,38 @@ export const ja: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "閉じる",
+  },
+  buildQueue: {
+    counts: "実行中 {{running}} · 待機中 {{waiting}}",
+    holdsUp: "{{n}} スレッドを待たせています",
+    holdsUpOne: "1 スレッドを待たせています",
+    spoken: {
+      running: "実行中",
+      position: "待ち順 {{n}} 番",
+      startedBy: "{{thread}} が開始",
+      noThread: "スレッド外から開始",
+      opens: "開始したスレッドを開きます。",
+    },
+    title: "ビルドキュー",
+    scope: "このコンピューターのすべてのスレッド",
+    scopeMany: "これらのコンピューターのすべてのスレッド",
+    idleLine: "待機なし",
+    asOf: "{{time}} 時点",
+    now: "現在",
+    minutesAgo: "−{{n}}分",
+    running: "実行中",
+    waiting: "待機中（順番どおり）",
+    next: "次",
+    yours: "あなた",
+    unknownThread: "不明なスレッド",
+    noThread: "スレッド外から",
+    legendRunning: "実行中",
+    legendWaiting: "待機開始",
+    reason: {
+      slot: "1番目は {{job}} の終了待ち",
+      starting: "1番目を開始中",
+      memory: "保留中: メモリ不足",
+    },
   },
   contextWindow: {
     noData: "コンテキストデータがありません",
@@ -2847,6 +2900,20 @@ export const ja: TranslationResources = {
         contentWidthAccessibility: "コンテンツ幅 (ピクセル)",
         reset: "リセット",
         resetAccessibility: "コンテンツ幅をデフォルトに戻す",
+        browserTitleBar: "ブラウザのタイトルバー",
+        browserTitleBarHidden: "非表示",
+        browserTitleBarShown: "表示",
+        browserTitleBarUnavailable: "利用不可",
+        browserTitleBarHiddenHint:
+          "Vorteo の上部の行がこのウィンドウの最上部になっています。タイトルバーを再表示するには、右上の矢印をクリックしてください。",
+        browserTitleBarShownHint:
+          "非表示にするには、タイトルバー右側の矢印をクリックしてください。矢印がない場合は、このウィンドウを閉じて Vorteo を開き直してください。",
+        browserTitleBarTabHint:
+          "Chrome、Edge、Brave から Vorteo をアプリとしてインストールし、専用のウィンドウで開いたときに利用できます。",
+        browserTitleBarUnsupportedHint:
+          "パソコンの Chrome、Edge、Brave で、Vorteo をアプリとしてインストールすると利用できます。",
+        browserTitleBarDesktopAppHint:
+          "Vorteo デスクトップアプリは独自のタイトルバーを表示します。",
       },
       syntax: {
         title: "構文ハイライト",

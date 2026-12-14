@@ -677,13 +677,15 @@ Package imports resolve through package exports to compiled `dist/` output, not 
 Use the named root build targets instead of remembering workspace dependency chains:
 
 ```bash
-npm run build:client       # protocol -> client
-npm run build:server-deps  # highlight -> relay -> protocol -> client
+npm run build:client       # protocol, Relay, then client
+npm run build:server-deps  # client build, then highlight and plugin
 npm run build:server       # server-deps -> server -> cli
-npm run build:app-deps     # highlight -> protocol -> client -> expo-two-way-audio
+npm run build:app-deps     # highlight, client build, plugin, then expo-two-way-audio
 ```
 
 Use `npm run build:server` whenever you have changed any daemon/server-facing package and need clean cross-package types or runtime behavior.
+
+The Host release installer runs `build:server` before `build:app-deps:after-server` and `build:daemon-web-ui:after-app-deps`. The server build compiles protocol, Relay, client, highlight and plugin. Keep app-only dependencies in both app dependency targets. The web targets share the same Expo export. Approved Host source updates can reuse these outputs when both the configured preparer and the target snapshot support it. See [reviewed source updates](execution-installation.md#reviewed-source-updates).
 
 The app Metro config disables Watchman and uses Metro's node crawler for exports. Keep that invariant unless you have verified production app exports on machines with and without Watchman installed; distro Watchman builds can differ in capabilities and change Metro's crawl behavior.
 
@@ -987,6 +989,9 @@ node scripts/heavy-job.mjs status
 - **Background priority.** The job runs under `taskpolicy -b nice -n 10` on macOS and `nice -n 10` elsewhere, so it uses efficiency cores and throttled I/O while agents, the Dev machine and the interface keep priority.
 - **Bounded tests.** The queue sets `VITEST_MAX_WORKERS=2` and `E2E_WORKERS=1` unless the caller already set them.
 - **Nested callers.** A job's commands see `VORTEO_HEAVY_JOB=1`. A dependency install that finds it runs at once instead of waiting for the slot its own job holds.
+- **Status file.** Every run keeps `heavy-job-status.v1` in the queue directory current for the Build queue card: the running job, then the waiters in grant order, each with its label, arrival and start times, process, the Vorteo thread that started it (`PASEO_AGENT_ID`, now recorded on the ticket) and why it waits, including the memory guard's reason while it holds the first waiter back. It is replaced atomically on arrival, at each waiter poll, after a job starts, at exit and when a Factory gate reservation starts, binds a container, or ends, and an idle queue leaves it with no jobs. A failed write never fails a job. The name has no `.json` suffix, so no copy of the script mistakes it for a ticket. `node scripts/heavy-job.mjs status --json` prints the same document. The daemon reads the file without running the script. It keeps a Factory recovery row while its marker holds the slot, even if the previous owner has exited. It refuses a file with a time out of range or in the future, ignores a file written before the computer last started and shows process-backed rows only when the saved UTC start time matches a live process or a verified foreground group. The Builds install gate also needs its matching marker. The gate marker producer is outside this repository. A readable marker with an interpretable start time is checked against the process identity. The PID must refer to a process that started no later than the marker's `startedAt`. Rewriting the marker hides the row until the next snapshot. A PID-only marker, an unparseable start time or an unavailable process start retains the prior PID check while that same marker is present. On Linux, the writer and reader must also share a PID namespace. A job without verifiable identity is omitted from a new snapshot. Older snapshots that contain no identity fields still use PID liveness until supported queue writers are updated. If the daemon cannot read the process table, the card shows the reason.
+
+- **Refresh timing.** The Build queue polls. With the card open on an active queue, readings can be about 7 seconds old. A folded card or an idle queue can be about 17 seconds behind. When there is no status file yet or the file predates the last system boot, the first job can take about 62 seconds to appear. These figures assume polling is active and reads complete promptly.
 
 On the Host, the queue defaults to `~/.local/share/vorteo-host/state/heavy-jobs`. In the managed Dev container, it defaults to `/home/paseo/.local/share/vorteo-host/state/heavy-jobs` in the Dev home. They are separate queues. `VORTEO_HEAVY_QUEUE_DIR` overrides the default within an environment.
 
@@ -1051,3 +1056,11 @@ Always run typecheck after changes:
 ```bash
 npm run typecheck
 ```
+
+## Compilers
+
+Typecheck runs the native TypeScript compiler (`tsgo`, the pinned `@typescript/native-preview`). Package builds go through `scripts/compile-typescript.mjs`, which uses the classic compiler (`tsc`) unless `VORTEO_BUILD_COMPILER=native` is set. Only the installer's Host release build sets it: a release runs the compiled JavaScript, which is the same from both compilers. The native preview writes some declarations with less precision, so published packages, CI and the commit hook keep the classic compiler.
+
+Each compile prints which compiler ran. A Host release also keeps the list in `.build-compilers.jsonl` at its root, beside the installer's stamp: compiler, version and any fallback for each project. If the native compiler is missing, is not the verified version, cannot start or fails, the classic compiler compiles the same project with the same arguments and its exit status counts. Set `VORTEO_BUILD_COMPILER=classic` in the environment of the build to turn the native compiler off.
+
+"Same JavaScript" holds for one compiler version, recorded as `VERIFIED_NATIVE` in `scripts/compile-typescript.mjs`. After changing the `@typescript/native-preview` pin or a compile setting, build the server, run `node scripts/compare-typescript-compilers.mjs`, and raise `VERIFIED_NATIVE` only when it reports the JavaScript identical. Until then release builds notice the mismatch, compile with the classic compiler and say so.

@@ -204,6 +204,45 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("guarded worker archive sends the parent and returns the daemon's refusal reason", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "guarded-archive-test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: { guardedWorkerArchive: true } });
+  await connecting;
+
+  const parent = { serverId: "srv_test_1", agentId: "parent" };
+  const archiving = client.archiveFinishedWorker("worker", parent);
+  await expect.poll(() => mock.sent.length).toBe(1);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "archive_agent_request",
+    agentId: "worker",
+    ifFinishedWorkerOf: parent,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "rpc_error",
+      payload: {
+        requestId: request.requestId,
+        requestType: "archive_agent_request",
+        code: "archive_worker_failed",
+        error: "Not archived: this worker failed.",
+      },
+    }),
+  );
+  await expect(archiving).resolves.toEqual({
+    refused: "failed",
+    message: "Not archived: this worker failed.",
+  });
+});
+
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {
   const mock = createMockTransport();
   const recorder = createTraceRecorder();
@@ -592,6 +631,26 @@ test("connection errors preserve legacy outcome flags and upstream context", () 
   expect(isRequestOutcomeUnknown(error)).toBe(true);
   expect(error.serverId).toBe("server-1");
   expect(error.cause).toBe(cause);
+});
+
+test("closing a client with a submitted owner command preserves the unknown outcome", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "owner-command-transport-replaced",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { ownerCommand: true, ownerCommandSubmissionKey: true } });
+  await connecting;
+  const request = client
+    .runOwnerCommand("sample", "printf sample", "in-flight")
+    .catch((error: unknown) => error);
+  expect(parseSentFrame(transport.sent[0])).toMatchObject({ requestId: "in-flight" });
+  await client.close();
+  expect(isRequestOutcomeUnknown(await request)).toBe(true);
 });
 
 test("a message whose reply is lost to a dropped connection has an unknown outcome", async () => {

@@ -376,9 +376,14 @@ test("installed agent commands return a public approval link without authorizing
   }
 });
 
-test.each(["host", "container-daemon"])(
-  "Dev command uploads source for %s without changing the live interface",
-  async (target) => {
+// build:server compiles the shared packages, so the Host build follows it with the
+// after-server script when the source has one. Older source has only build:app-deps.
+test.each([
+  { target: "host", appDependencies: "build:app-deps:after-server" },
+  { target: "container-daemon", appDependencies: "build:app-deps" },
+])(
+  "Dev command uploads source for $target without changing the live interface",
+  async ({ target, appDependencies }) => {
     const root = mkdtempSync(path.join(os.tmpdir(), "installation-source-test-"));
     const run = promisify(execFile);
     const repository = path.join(root, "repository");
@@ -404,11 +409,17 @@ test.each(["host", "container-daemon"])(
           scripts: {
             postinstall: "node build.cjs",
             "build:server": "node build.cjs",
-            "build:app-deps": "node build.cjs",
+            "build:app-deps": "node build.cjs app-dependencies",
+            ...(appDependencies === "build:app-deps:after-server"
+              ? { [appDependencies]: "node build.cjs app-dependencies" }
+              : {}),
           },
         }),
       );
-      put("build.cjs", "require('fs').writeFileSync('built', 'yes')");
+      put(
+        "build.cjs",
+        "const fs=require('fs'); fs.writeFileSync('built', 'yes'); if (process.argv[2]) fs.appendFileSync(process.argv[2], process.env.npm_lifecycle_event + '\\n');",
+      );
       put("packages/app/package.json", JSON.stringify({ name: "fixture-app", version: "1.0.0" }));
       put(
         "packages/expo/package.json",
@@ -550,10 +561,15 @@ test.each(["host", "container-daemon"])(
         JSON.parse(readFileSync(path.join(prepared.release, ".installation-source.json"), "utf8"))
           .sourceCommit,
       ).toBe(sourceCommit);
-      expect(
-        JSON.parse(readFileSync(path.join(prepared.exported, ".build-manifest.json"), "utf8"))
-          .deployment.expectedRelease,
-      ).toEqual(expect.any(String));
+      const manifest = JSON.parse(
+        readFileSync(path.join(prepared.exported, ".build-manifest.json"), "utf8"),
+      );
+      expect(manifest.sourceCommit).toBe(sourceCommit);
+      expect(manifest.deployment.expectedRelease).toEqual(expect.any(String));
+      for (const file of ["index.html", "_expo/static/js/web/entry-abc123.js"]) {
+        const bytes = readFileSync(path.join(prepared.exported, file));
+        expect(manifest.files[file]).toBe(createHash("sha256").update(bytes).digest("hex"));
+      }
       // Installs publish the same entry preloads and build metadata as guarded web builds.
       const entry = readFileSync(path.join(prepared.exported, "index.html"), "utf8");
       expect(entry).toContain(
@@ -567,6 +583,9 @@ test.each(["host", "container-daemon"])(
       );
       expect(readFileSync(path.join(prepared.release, "packages/expo/native-built"), "utf8")).toBe(
         `${process.platform}/${process.arch}`,
+      );
+      expect(readFileSync(path.join(prepared.release, "app-dependencies"), "utf8")).toBe(
+        `${appDependencies}\n`,
       );
       expect(readFileSync(path.join(web, "index.html"), "utf8")).toBe(html);
       put("dirty.txt", "uncommitted");

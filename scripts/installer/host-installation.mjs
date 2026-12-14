@@ -11,6 +11,24 @@ export const SUPERVISOR_ENTRYPOINT = "packages/server/dist/scripts/supervisor-en
 export const COORDINATOR_ENTRYPOINT =
   "packages/server/dist/server/server/execution-installation/main.js";
 export const WEB_DIST = "packages/server/dist/server/web-ui";
+/**
+ * In each built release, beside the installer's stamp: one JSON line per TypeScript compile,
+ * naming the compiler, its version and any fallback (scripts/compile-typescript.mjs). It
+ * answers "what built this release".
+ */
+export const COMPILE_RECORD = ".build-compilers.jsonl";
+
+/** The compiles recorded for a release, and those that fell back to the classic compiler. */
+export function readCompileRecord(release) {
+  const file = path.join(release, COMPILE_RECORD);
+  const compiles = existsSync(file)
+    ? readFileSync(file, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line))
+    : [];
+  return { compiles, fallbacks: compiles.filter((compile) => compile.fallback) };
+}
 const SERVER_DIST = "packages/server/dist/server/server";
 
 /**
@@ -36,14 +54,36 @@ export function pruneBundledClaudeSdkBinaries(release) {
   }
 }
 
+const STANDALONE_APP_BUILD = {
+  appDependencies: "build:app-deps",
+  webInterface: "build:daemon-web-ui",
+};
+const AFTER_SERVER_APP_BUILD = {
+  appDependencies: "build:app-deps:after-server",
+  webInterface: "build:daemon-web-ui:after-app-deps",
+};
+
+// Both targets are needed to reuse the server build throughout the release build.
+function appBuildScripts(release) {
+  const manifest = path.join(release, "package.json");
+  if (!existsSync(manifest)) return STANDALONE_APP_BUILD;
+  const { scripts = {} } = JSON.parse(readFileSync(manifest, "utf8"));
+  const buildsAfterServer = Object.values(AFTER_SERVER_APP_BUILD).every(
+    (name) => typeof scripts[name] === "string" && scripts[name].trim().length > 0,
+  );
+  return buildsAfterServer ? AFTER_SERVER_APP_BUILD : STANDALONE_APP_BUILD;
+}
+
 export async function buildRelease({
   release,
   revision,
   sourceDirectory,
   logDir,
   runCommand = run,
+  notice = (message) => console.warn(message),
 }) {
   mkdirSync(release, { recursive: true, mode: 0o700 });
+  rmSync(path.join(release, COMPILE_RECORD), { force: true });
   mkdirSync(logDir, { recursive: true, mode: 0o700 });
   const archive = path.join(path.dirname(path.dirname(release)), "source.tar");
   await runCommand("git", ["archive", "--format=tar", `--output=${archive}`, revision], {
@@ -74,29 +114,44 @@ export async function buildRelease({
       {},
       runCommand,
     );
+  const { appDependencies, webInterface } = appBuildScripts(release);
   const steps = [
     // Builds native addons such as node-pty.
     [["rebuild", "--foreground-scripts"], "dependency-rebuild.log"],
     [["run", "postinstall"], "dependency-patches.log"],
     [["run", "build:server"], "server-build.log"],
-    [["run", "build:app-deps"], "app-deps.log"],
+    [["run", appDependencies], "app-deps.log"],
   ];
   // The server compiler exceeds Node's 2 GiB default on smaller macOS machines.
   // Keep an explicit owner setting last so it can override this build-only default.
+  // A release runs the compiled JavaScript, which is the same from both compilers, so its
+  // packages compile with the native compiler (scripts/compile-typescript.mjs, which falls back
+  // to the classic one). An explicit owner setting wins here too. Each compile adds a line to
+  // the release's own record.
   const buildEnvironment = {
     NODE_OPTIONS: ["--max-old-space-size=4096", process.env.NODE_OPTIONS].filter(Boolean).join(" "),
+    VORTEO_BUILD_COMPILER: process.env.VORTEO_BUILD_COMPILER ?? "native",
+    VORTEO_BUILD_RECORD: path.join(release, COMPILE_RECORD),
   };
   for (const [args, log] of steps)
     await build("npm", args, release, path.join(logDir, log), buildEnvironment, runCommand);
   pruneBundledClaudeSdkBinaries(release);
   await build(
     "npm",
-    ["run", "build:daemon-web-ui"],
+    ["run", webInterface],
     release,
     path.join(logDir, "web-build.log"),
     { PASEO_BUILD_COMMIT: revision },
     runCommand,
   );
+  const built = readCompileRecord(release);
+  // A fallback still builds a working release; it must not pass unseen in a step's log.
+  if (built.fallbacks.length)
+    notice(
+      `Release ${revision}: ${built.fallbacks.length} of ${built.compiles.length} compiles fell back to the classic compiler:\n` +
+        built.fallbacks.map((compile) => `  ${compile.project}: ${compile.fallback}`).join("\n"),
+    );
+  return built;
 }
 
 /** The compiled server helpers an installation needs, loaded from the built release. */

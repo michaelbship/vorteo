@@ -4,11 +4,23 @@ import type { NativeHelperJob } from "@getpaseo/protocol/native-helper-maintenan
 export type HelperReviewAction = "approve" | "cancel" | "verify-installed";
 
 interface HelperReviewState {
+  helperJobs: readonly NativeHelperJob[];
   busy: boolean;
   unlocked: boolean;
 }
 
-type HelperReviewJob = Pick<NativeHelperJob, "status" | "stage">;
+type HelperReviewJob = Pick<NativeHelperJob, "id" | "status" | "stage">;
+
+export function helperVerificationSuperseded(
+  job: Pick<NativeHelperJob, "id">,
+  requests: readonly NativeHelperJob[],
+): boolean {
+  return requests.some(
+    (candidate) =>
+      (candidate.stage === "recovery_required" || candidate.status === "running") &&
+      candidate.plan.recoveryOf?.id === job.id,
+  );
+}
 
 /** Shared by buttons and their explanations; cancellation remains available while preparing. */
 export function helperActionDisabledReason(
@@ -23,7 +35,11 @@ export function helperActionDisabledReason(
     return "This request has dispatched or finished. Inspect its result before preparing recovery.";
   }
   if (action === "verify-installed") {
-    if (job.status === "failed" && job.stage === "recovery_required") return null;
+    if (job.status === "failed" && job.stage === "recovery_required") {
+      return helperVerificationSuperseded(job, state.helperJobs)
+        ? "Verify the newest rollback request first."
+        : null;
+    }
     return "Verification is available only for an interrupted installation that needs recovery.";
   }
   if (job.status === "pending" && job.stage === "preparing")

@@ -177,7 +177,6 @@ export const Factory = StubIcon;
 export const LayoutDashboard = StubIcon;
 export const LockKeyhole = StubIcon;
 export const Repeat2 = StubIcon;
-
 export const Boxes = StubIcon;
 export const Bug = StubIcon;
 export const Cloud = StubIcon;

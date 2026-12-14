@@ -10,6 +10,7 @@ import { JournalCard } from "@/journal/card";
 import { OpenQuestionsCard } from "@/open-questions/card";
 import { PreviewsCard } from "@/previews/card";
 import { ContextCard } from "@/components/context-breakdown/card";
+import { BuildQueueCard } from "@/build-queue/card";
 import { BackgroundWorkCard } from "@/background-work/card";
 
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -19,6 +20,7 @@ import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPills } from "@/plugins";
 import { useSessionStore } from "@/stores/session-store";
 import {
+  type ArchiveFinishedResult,
   type ArchiveFinishedStatus,
   useArchiveSubagent,
   useDetachSubagent,
@@ -42,7 +44,10 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows,
   tasks,
   archiveFinishedStatus,
+  archiveFinishedResult,
   onArchiveFinished,
+  archiveFinishedReady,
+  onDismissArchiveFinishedResult,
   hasPluginComposerPills,
 }: {
   serverId: string;
@@ -52,7 +57,10 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows: SubagentRow[];
   tasks: TodoEntry[] | undefined;
   archiveFinishedStatus: ArchiveFinishedStatus;
+  archiveFinishedResult?: ArchiveFinishedResult | null;
   onArchiveFinished: (addresses: readonly AgentAddress[]) => void;
+  archiveFinishedReady: boolean;
+  onDismissArchiveFinishedResult?: () => void;
   hasPluginComposerPills: boolean;
 }): ReactElement | null {
   const { tabId } = usePaneContext();
@@ -124,6 +132,7 @@ export const AgentTracks = memo(function AgentTracks({
         tasks={tasks}
       />
       <JournalCard key={agentId} serverId={serverId} agentId={agentId} />
+      <BuildQueueCard key={`build-queue:${agentId}`} serverId={serverId} agentId={agentId} />
       <ContextCard key={`context:${agentId}`} serverId={serverId} agentId={agentId} />
       <SubagentsTrack
         inline
@@ -135,6 +144,9 @@ export const AgentTracks = memo(function AgentTracks({
         onArchiveSubagent={archiveSubagent}
         onArchiveFinished={onArchiveFinished}
         archiveFinishedStatus={archiveFinishedStatus}
+        archiveFinishedReady={archiveFinishedReady}
+        archiveFinishedResult={archiveFinishedResult}
+        onDismissArchiveFinishedResult={onDismissArchiveFinishedResult}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
       />
       <BackgroundWorkCard
@@ -221,7 +233,10 @@ export function AgentHistoryTracks({
       subagentRows={subagentRows}
       tasks={tasks}
       archiveFinishedStatus={archive.status}
+      archiveFinishedResult={archive.result}
       onArchiveFinished={archive.archiveFinished}
+      archiveFinishedReady={archive.ready}
+      onDismissArchiveFinishedResult={archive.dismissResult}
       hasPluginComposerPills={hasPluginComposerPills}
     />
   );

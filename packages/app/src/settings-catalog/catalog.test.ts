@@ -31,7 +31,10 @@ const PANE_SOURCES: Record<string, readonly string[]> = {
   "chat.chat": ["screens/settings/chat/chat-section.tsx"],
   "chat.editor": ["screens/settings/editor-section.tsx"],
   "terminal.terminal": ["screens/settings/terminal/terminal-section.tsx"],
-  "appearance.appearance": ["screens/settings/appearance/appearance-section.tsx"],
+  "appearance.appearance": [
+    "screens/settings/appearance/appearance-section.tsx",
+    "screens/settings/appearance/browser-title-bar-row.tsx",
+  ],
   "environments.environments": [
     "screens/settings/host-appearance-section.tsx",
     "execution-installation/resource-exclusions.tsx",

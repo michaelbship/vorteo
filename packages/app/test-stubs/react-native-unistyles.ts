@@ -38,6 +38,17 @@ const testTheme = {
     },
   },
   borderWidth: { 1: 1 },
+  shape: {
+    panelRadius: 16,
+    controlRadius: 16,
+    sidebarControlHeight: 44,
+    headerHeight: 48,
+    splitButtonHeight: 40,
+    tabHeight: 44,
+    tabRadius: 9999,
+    tabPaddingHorizontal: 12,
+    tabContentGap: 10,
+  },
   spacing: [0, 4, 8, 12, 16, 20, 24, 28, 32],
   fontSize: {
     xs: 12,
@@ -135,6 +146,7 @@ function resolveStyles<T>(styles: T): T {
 }
 
 export const StyleSheet = {
+  addChangeListener: () => () => undefined,
   create: <T>(styles: T | StyleFactory<T>): T =>
     resolveStyles(isStyleFactory(styles) ? styles(testTheme) : styles),
 };
@@ -148,6 +160,7 @@ export const useUnistyles = () => ({
 });
 
 export const UnistylesRuntime = {
+  getTheme: () => testTheme,
   setTheme: () => undefined,
   themeName: "light",
 };

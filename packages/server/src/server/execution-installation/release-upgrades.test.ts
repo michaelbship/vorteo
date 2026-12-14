@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { HandoffOutcome } from "./coordinator-handoff.js";
 import { memoryDelegationEvidence } from "./delegated-admission.js";
 import {
@@ -488,6 +488,62 @@ test("keeps an installer-built Host job and requests it only once", async () => 
   await upgrades.drain();
   expect(statuses(upgrades).status).toBe("failed");
 });
+
+test.each(["failed", "succeeded"] as const)(
+  "a detached installer retains admission until its late %s outcome across recovery",
+  async (outcome) => {
+    const fake = fakePorts({
+      directHost: true,
+      verifyRunningHost: async () => {
+        if (outcome !== "succeeded") throw new Error("Unknown worker");
+      },
+      requestHostUpdate: async (upgrade) => {
+        fake.calls.push("host-request");
+        return `installer-${upgrade.id}`;
+      },
+    });
+    const upgrades = new InstallationUpgrades(journal, fake.ports);
+    await approved(upgrades);
+    await upgrades.drain();
+    fake.advanceClock(fake.ports.hostBuildDeadlineMs + 5 * 60_000);
+    const recovered = new InstallationUpgrades(journal, fake.ports);
+    await recovered.drain();
+    expect(statuses(recovered).status).toBe("failed");
+    const reopened = new InstallationUpgrades(journal, fake.ports);
+    expect(reopened.dispatching()).toBe(true);
+    await expect(reopened.request("release-26.10.3001")).rejects.toThrow("previous Host installer");
+    await reopened.drain();
+    expect(reopened.dispatching()).toBe(true);
+    fake.finishHost(outcome);
+    await reopened.drain();
+    expect(reopened.list()[0].effectiveCommit).toBe(
+      outcome === "succeeded" ? RELEASE_COMMIT : undefined,
+    );
+    expect(statuses(reopened).status).toBe("failed");
+    expect(new InstallationUpgrades(journal, fake.ports).dispatching()).toBe(false);
+    expect(fake.calls.filter((call) => call === "host-request")).toHaveLength(1);
+  },
+);
+
+test.each([true, false])(
+  "a late installer receipt also needs a verified running Host: %s",
+  async (verified) => {
+    const verifyRunningHost = vi.fn(async (commit: string) => {
+      if (!verified || commit !== RELEASE_COMMIT) throw new Error("Unknown running release");
+    });
+    const fake = fakePorts({ directHost: true, verifyRunningHost });
+    const upgrades = new InstallationUpgrades(journal, fake.ports);
+    await approved(upgrades);
+    await upgrades.drain();
+    fake.advanceClock(fake.ports.hostBuildDeadlineMs + 1);
+    fake.finishHost("succeeded");
+    const recovered = new InstallationUpgrades(journal, fake.ports);
+    await recovered.drain();
+    expect(statuses(recovered).steps[2]).toBe(verified ? "succeeded" : "failed");
+    expect(verifyRunningHost).toHaveBeenCalledWith(RELEASE_COMMIT);
+    expect(fake.calls.filter((call) => call === "host-request")).toHaveLength(1);
+  },
+);
 
 test("waits for a running Host release cleanup before restarting the coordinator", async () => {
   // The Host step starts a cleanup; restarting the coordinator under it cut one part way.

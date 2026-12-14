@@ -141,7 +141,7 @@ export interface ProviderSnapshotManagerOptions {
   gatewaySource?: GatewaySource;
   /** Where gateway accounts' own Claude folders live. */
   gatewayAccountsRoot?: string;
-  /** The daemon's home folder, which holds the host key store a gateway's key helper reads. */
+  /** The daemon's home folder, which holds the host key store a gateway's key helper reads and the Claude memory pools. */
   paseoHome?: string;
 }
 

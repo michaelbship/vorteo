@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { hostedNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { readFrames } from "./frame-reader.js";
 import {
   AttachResultSchema,
@@ -10,8 +11,9 @@ import {
   type LoggedHistoryPage,
   MAX_FRAME_BYTES,
   SESSION_HOST_PROTOCOL_VERSION,
-  FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+  CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
   SELF_PROBE_RELEASE,
+  NATIVE_SESSION_BUSY_HELLO_PREFIX,
   type FactoryManagedCodexBinding,
   type FactoryOrphanClose,
   SessionHostReplySchema,
@@ -36,10 +38,17 @@ export class SessionHostClientError extends Error {
       | "unavailable"
       | "frame_too_large",
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "SessionHostClientError";
   }
+}
+
+function nativeSessionBusyCause(
+  refusal: Parameters<typeof hostedNativeSessionBusyError>[0] | undefined,
+) {
+  return refusal ? hostedNativeSessionBusyError(refusal) : undefined;
 }
 
 const MEGABYTE = 1024 * 1024;
@@ -84,6 +93,7 @@ interface Greeting {
   factoryOrphanClose?: true;
   factoryManagedCodex?: true;
   factoryPrivateAcceptance?: true;
+  claudeMemoryPool?: true;
   host: HostIdentity;
   mcpToken: string;
 }
@@ -117,6 +127,7 @@ export interface SessionHostClient {
   readonly mcpToken: string;
   readonly factoryManagedCodex?: true;
   readonly factoryPrivateAcceptance?: true;
+  readonly claudeMemoryPool?: true;
   /** True once the connection has ended. */
   readonly closed: boolean;
   closeFactoryOrphan?(input: FactoryOrphanClose): Promise<void>;
@@ -224,6 +235,7 @@ export async function connectSessionHost(
           factoryManagedCodex: reply.factoryManagedCodex,
           factoryOrphanClose: reply.factoryOrphanClose,
           factoryPrivateAcceptance: reply.factoryPrivateAcceptance,
+          claudeMemoryPool: reply.claudeMemoryPool,
         });
         greeted = null;
         return;
@@ -256,7 +268,9 @@ export async function connectSessionHost(
         return;
       }
       case "error": {
-        const error = new SessionHostClientError(reply.code, reply.message);
+        const error = new SessionHostClientError(reply.code, reply.message, {
+          cause: nativeSessionBusyCause(reply.nativeSessionBusy),
+        });
         // The host follows a connection-level error by closing the socket.
         if (reply.requestId === null) {
           terminate(error);
@@ -348,10 +362,14 @@ export async function connectSessionHost(
           release:
             options.release === SELF_PROBE_RELEASE
               ? options.release
-              : (options.release ?? "").slice(
+              : NATIVE_SESSION_BUSY_HELLO_PREFIX +
+                (options.release ?? "").slice(
                   0,
-                  200 - FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX.length,
-                ) + FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+                  200 -
+                    NATIVE_SESSION_BUSY_HELLO_PREFIX.length -
+                    CLAUDE_MEMORY_POOL_HELLO_SUFFIX.length,
+                ) +
+                CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
         },
       }),
     );
@@ -461,6 +479,7 @@ export async function connectSessionHost(
     mcpToken,
     factoryManagedCodex,
     factoryPrivateAcceptance,
+    claudeMemoryPool: greeting.claudeMemoryPool,
     closeFactoryOrphan: factoryOrphanClose
       ? async (input) => {
           const value = await call((requestId) => ({

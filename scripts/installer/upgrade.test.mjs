@@ -14,6 +14,8 @@ import {
 import { devNull } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
+import { InstallationRestarts } from "../../packages/server/src/server/execution-installation/restarts.ts";
+import { readLabInstallerConflict } from "../../packages/server/src/server/execution-installation/lab-installer-conflict.ts";
 import { detect } from "./detect.mjs";
 import { effectiveConfigModule } from "./dev-participation.mjs";
 import { installationStatus } from "./apply.mjs";
@@ -775,7 +777,7 @@ describe("upgrade", () => {
     [
       // Refused before the Host restarts, and never replaced with a fresh history.
       "it cannot be read",
-      "upgrade-host",
+      "upgrade-check",
       DOCKER_STOPPED,
       (paths) => {
         mkdirSync(path.dirname(upgradesJournal(paths)), { recursive: true });
@@ -984,6 +986,70 @@ describe("upgrade", () => {
     const { failure } = await apply(context, plan);
     expect(failure.step).toBe("upgrade-check");
     expect(state.restarts).toEqual([]);
+  });
+
+  test.each(["upgrades", "source-upgrades"])(
+    "a failed detached installer in %s still owns Host selection",
+    async (folder) => {
+      const { context, paths, state } = machine();
+      const journal = path.join(paths.coordinatorState, folder, "journal.json");
+      const record = {
+        id: ID,
+        status: "failed",
+        release: "release-26.11.301",
+        sourceCommit: OLD,
+        private: { hostJobId: `installer-${ID}` },
+        steps: [{ name: "host", status: "failed" }],
+      };
+      writeJson(journal, { version: 1, upgrades: [record] });
+      utimesSync(journal, STALE, STALE);
+      const { plan } = await upgradePlan(context);
+      const refused = await apply(context, plan);
+      expect(refused.failure.message).toMatch(/detached Host installer/);
+      expect(state.restarts).toEqual([]);
+      expect(describeInstalled(context.root).revision).toBe(OLD);
+      expect(JSON.parse(readFileSync(journal, "utf8")).upgrades).toEqual([record]);
+      writeJson(journal, { version: 1, upgrades: [{ ...record, hostInstallerSettled: true }] });
+      expect((await apply(context, plan)).ok).toBe(true);
+    },
+  );
+
+  test("a detached Host installer reserved after stale takeover review still fences the Host switch", async () => {
+    const { context, paths, state } = machine();
+    const file = upgradesJournal(paths);
+    const legacy = path.join(
+      paths.release,
+      "packages/server/dist/server/server/execution-installation/release-upgrades.js",
+    );
+    mkdirSync(path.dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "// Legacy coordinator fixture");
+    const record = {
+      id: ID,
+      release: "release-26.11.301",
+      status: "running",
+      steps: [{ name: "host", status: "running" }],
+    };
+    writeJson(file, { version: 1, upgrades: [record] });
+    utimesSync(file, STALE, STALE);
+    const { plan } = await upgradePlan(context);
+    let failure;
+    const ok = await applyUpgrade(plan, context, (event) => {
+      if (event.step === "upgrade-check" && event.status === "done") {
+        expect(
+          JSON.parse(readFileSync(path.join(context.root, UPGRADE_JOURNAL), "utf8")).outputs
+            .supersede,
+        ).toContain(ID);
+        writeJson(file, {
+          version: 1,
+          upgrades: [{ ...record, status: "failed", private: { hostJobId: `installer-${ID}` } }],
+        });
+      }
+      if (event.status === "fail") failure = event;
+    });
+    expect(ok).toBe(false);
+    expect(failure.message).toMatch(/detached Host installer/);
+    expect(state.restarts).toEqual([]);
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(paths.release));
   });
 
   // `held` is the reason the refusal gives, or null when the record is replaced.
@@ -1220,6 +1286,285 @@ describe("upgrade", () => {
     await expect(applyUpgrade(plan, context, () => {})).rejects.toThrow(message);
     expect(existsSync(lock)).toBe(true);
   });
+
+  const labJob = "10000000-0000-4000-8000-000000000001";
+  const labDocument = {
+    version: 1,
+    updates: [{ id: labJob, status: "running", steps: [{ name: "build", status: "running" }] }],
+  };
+
+  test("a settings-only apply leaves a stalled Lab update untouched", async () => {
+    const { context, paths, state } = machine({
+      health: () => new Error("Coordinator is down"),
+      pgrep: () => Object.assign(new Error("No matching process"), { code: 1 }),
+    });
+    const { plan } = await upgradePlan(context, {
+      settingsOnly: true,
+      settings: { name: "Studio" },
+    });
+    const file = path.join(paths.coordinatorState, "lab-updates", "journal.json");
+    writeJson(file, labDocument);
+    const changed = new Date(context.now().getTime() - 11 * 60_000);
+    utimesSync(file, changed, changed);
+
+    expect((await apply(context, plan)).ok).toBe(true);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(labDocument);
+    expect(state.restarts).toEqual([]);
+  });
+
+  test("settings that restart the coordinator refuse an active Lab before creating an installer journal", async () => {
+    const { context, paths, state } = machine();
+    const { plan } = await upgradePlan(context, {
+      revision: OLD,
+      settingsOnly: true,
+      settings: { updateMode: "automatic" },
+    });
+    expect(plan.steps).toContain("upgrade-coordinator");
+    const file = path.join(paths.coordinatorState, "lab-updates", "journal.json");
+    writeJson(file, labDocument);
+    await expect(applyUpgrade(plan, context, () => {})).rejects.toThrow(/Lab update.*in progress/i);
+    expect(existsSync(path.join(context.root, UPGRADE_JOURNAL))).toBe(false);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(labDocument);
+    expect(state.restarts).toEqual([]);
+  });
+
+  test.each([true, false])(
+    "the installer preserves an unfinished journal when the requested upgrade mode is %s",
+    async (upgrade) => {
+      const { context, state } = machine();
+      const { plan: full } = await upgradePlan(context);
+      const settings = {
+        ...full,
+        upgrade: false,
+        steps: ["upgrade-settings", "upgrade-finish"],
+        settings: { name: "Studio" },
+      };
+      const previous = {
+        version: 1,
+        installationId: ID,
+        plan: upgrade ? settings : full,
+        steps: {},
+        outputs: {},
+      };
+      const file = path.join(context.root, UPGRADE_JOURNAL);
+      writeJson(file, previous);
+      await expect(applyUpgrade(upgrade ? full : settings, context, () => {})).rejects.toThrow(
+        /unfinished .* different mode/,
+      );
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(previous);
+      expect(state.restarts).toEqual([]);
+    },
+  );
+
+  test("a verified full upgrade closes an unfinished follow to the older release", async () => {
+    const { context, paths } = machine();
+    const { plan } = await upgradePlan(context);
+    const file = path.join(context.root, "state", "coordinator-follow.json");
+    writeJson(file, {
+      version: 1,
+      installationId: ID,
+      plan: { release: paths.release },
+      steps: { "follow-check": { status: "done" } },
+    });
+    expect((await apply(context, plan)).ok).toBe(true);
+    const journal = JSON.parse(readFileSync(file, "utf8"));
+    expect(journal).toMatchObject({ completedAt: context.now().toISOString(), supersededBy: NEW });
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(paths.coordinatorReleaseLink));
+    expect(await readLabInstallerConflict(context.root)).toBeNull();
+  });
+
+  test.each(["active Lab update", "external release selection"])(
+    "installer recovery leaves the current Host release in place after an %s",
+    async (interruption) => {
+      const { context, paths } = machine();
+      const { plan } = await upgradePlan(context);
+      const external = release(path.join(paths.host, "releases", "external"), {
+        revision: "c".repeat(40),
+        version: "26.11.400",
+      });
+      const connect = context.upgradeModules.connectInstallationDaemon;
+      context.upgradeModules.connectInstallationDaemon = async (config, target) => {
+        if (
+          target !== "host" ||
+          realpathSync(paths.hostReleaseLink) === realpathSync(paths.release)
+        )
+          return connect(config, target);
+        if (interruption === "active Lab update") {
+          writeJson(path.join(paths.coordinatorState, "lab-updates", "journal.json"), labDocument);
+        } else {
+          pointLink(paths.hostReleaseLink, external);
+        }
+        throw new Error("The Host did not become ready");
+      };
+
+      const { ok, failure } = await apply(context, plan);
+      expect(ok).toBe(false);
+      expect(failure.step).toBe("upgrade-host");
+      expect(realpathSync(paths.hostReleaseLink)).toBe(
+        realpathSync(interruption === "active Lab update" ? plan.release : external),
+      );
+      expect(realpathSync(paths.coordinatorReleaseLink)).toBe(realpathSync(paths.release));
+    },
+  );
+
+  test("the full installer leaves an active Lab job and both release links in place", async () => {
+    const { context, paths, state } = machine();
+    const { plan } = await upgradePlan(context);
+    const file = path.join(paths.coordinatorState, "lab-updates", "journal.json");
+    writeJson(file, labDocument);
+
+    await expect(applyUpgrade(plan, context, () => {})).rejects.toThrow(/Lab update.*in progress/i);
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(paths.release));
+    expect(realpathSync(paths.coordinatorReleaseLink)).toBe(realpathSync(paths.release));
+    expect(state.restarts).toEqual([]);
+    expect(existsSync(path.join(context.root, UPGRADE_JOURNAL))).toBe(false);
+  });
+
+  test.each(["before Host", "before coordinator"])(
+    "a Lab job admitted %s stops the next installer switch",
+    async (phase) => {
+      const { context, paths, state } = machine();
+      const { plan } = await upgradePlan(context);
+      const addLabJob = () =>
+        writeJson(path.join(paths.coordinatorState, "lab-updates", "journal.json"), labDocument);
+      if (phase === "before Host") {
+        context.upgradeModules.snapshots.createInstallationSnapshots = () => ({
+          take: async () => {
+            addLabJob();
+            return { id: "20261104T000001Z" };
+          },
+          prune: () => {},
+        });
+      } else {
+        const connect = context.upgradeModules.connectInstallationDaemon;
+        context.upgradeModules.connectInstallationDaemon = async (...args) => {
+          addLabJob();
+          return connect(...args);
+        };
+      }
+
+      const { ok, failure } = await apply(context, plan);
+      expect(ok).toBe(false);
+      expect(failure.step).toBe(phase === "before Host" ? "upgrade-host" : "upgrade-coordinator");
+      expect(realpathSync(paths.coordinatorReleaseLink)).toBe(realpathSync(paths.release));
+      expect(state.restarts).toHaveLength(phase === "before Host" ? 0 : 1);
+    },
+  );
+
+  test.each([
+    { name: "stalled", ageMinutes: 11, recover: true },
+    { name: "young", ageMinutes: 1, recover: false },
+    { name: "old with an active build", ageMinutes: 11, recover: false, building: true },
+  ])(
+    "the installer recovers only a stalled Lab update ($name)",
+    async ({ ageMinutes, recover, building }) => {
+      const { context, paths, state } = machine({
+        health: (machineState) =>
+          machineState.pid === 100 ? new Error("Coordinator is down") : undefined,
+        pgrep: () => Object.assign(new Error("No matching process"), { code: 1 }),
+      });
+      const { plan } = await upgradePlan(context);
+      const directory = path.join(paths.coordinatorState, "lab-updates");
+      const file = path.join(directory, "journal.json");
+      writeJson(file, labDocument);
+      const changed = new Date(context.now().getTime() - ageMinutes * 60_000);
+      utimesSync(file, changed, changed);
+      if (building) {
+        mkdirSync(path.join(directory, labJob));
+        writeFileSync(path.join(directory, labJob, "build.pid"), String(process.pid));
+      }
+
+      if (recover) {
+        const restartFile = path.join(paths.coordinatorState, "restart-jobs.json");
+        const hold = {
+          revision: "20000000-0000-4000-8000-000000000000",
+          target: "host",
+          requestedBy: "owner",
+          requester: "Lab self-update",
+          createdAt: context.now().toISOString(),
+          expiresAt: new Date(context.now().getTime() + 60 * 60_000).toISOString(),
+          status: "approved",
+          detail: "Waiting for owner-approved restart",
+          whenIdle: true,
+          finishCurrentTurns: true,
+          holdReleased: false,
+        };
+        const hostRestartId = "20000000-0000-4000-8000-000000000001";
+        const recoveryId = "20000000-0000-4000-8000-000000000002";
+        const unrelatedId = "20000000-0000-4000-8000-000000000003";
+        writeJson(file, {
+          ...labDocument,
+          updates: [
+            {
+              ...labDocument.updates[0],
+              hostRestartId,
+              private: { rollbackRestartId: recoveryId },
+            },
+          ],
+        });
+        utimesSync(file, changed, changed);
+        writeJson(restartFile, [
+          { ...hold, id: hostRestartId, reason: `Lab self-update (${labJob}): restart Host` },
+          { ...hold, id: recoveryId, reason: `Lab self-update rollback (${labJob}): restore Host` },
+          {
+            ...hold,
+            id: unrelatedId,
+            requester: "Owner",
+            reason: "Other work",
+            status: "pending",
+            finishCurrentTurns: false,
+          },
+        ]);
+        const { ok, events } = await apply(context, plan);
+        expect(ok).toBe(true);
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            status: "note",
+            message: expect.stringContaining(`Ended Lab update ${labJob}`),
+          }),
+        );
+        expect(JSON.parse(readFileSync(file, "utf8")).updates[0]).toMatchObject({
+          status: "failed",
+          finishedAt: context.now().toISOString(),
+        });
+        expect(realpathSync(paths.hostReleaseLink)).toBe(
+          realpathSync(paths.coordinatorReleaseLink),
+        );
+        expect(
+          JSON.parse(readFileSync(paths.journal, "utf8")).outputs.upgrades.at(-1),
+        ).toMatchObject({
+          endedLab: labJob,
+          completedAt: context.now().toISOString(),
+        });
+        const read = () => JSON.parse(readFileSync(restartFile, "utf8"));
+        expect(read().map(({ id, status }) => [id, status])).toEqual([
+          [hostRestartId, "rejected"],
+          [recoveryId, "rejected"],
+          [unrelatedId, "pending"],
+        ]);
+        const held = [];
+        const restarted = [];
+        const reopened = new InstallationRestarts(
+          { read, write: (jobs) => writeJson(restartFile, jobs) },
+          {
+            releaseCurrentTurns: async (_target, id) => held.push(id),
+            restart: async (id) => restarted.push(id),
+            restartWhenIdle: async (id) => restarted.push(id),
+          },
+        );
+        await reopened.drain();
+        expect(held).toEqual([hostRestartId, recoveryId]);
+        expect(restarted).toEqual([]);
+      } else {
+        await expect(applyUpgrade(plan, context, () => {})).rejects.toThrow(
+          /Lab update.*in progress/i,
+        );
+        expect(JSON.parse(readFileSync(file, "utf8")).updates[0].status).toBe("running");
+        expect(state.restarts).toEqual([]);
+        expect(existsSync(path.join(context.root, UPGRADE_JOURNAL))).toBe(false);
+      }
+    },
+  );
 
   test("a finished upgrade releases its lock", async () => {
     const { context } = machine();

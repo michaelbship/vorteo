@@ -112,6 +112,28 @@ source's permission mode, thinking option and features, and refuse targets that 
 them, including any target in another provider family. App switches send no explanation and
 keep their earlier behaviour, including switches between provider families.
 
+### Native session refusals and continuing in a copy
+
+`send_agent_message_response` may carry an optional `refusal` when the thread's native session
+could not be resumed. `kind` is an open set of codes (`native_session_busy` today) and
+`holder.kind` names the program holding the session when the daemon can tell; clients tolerate
+codes added later and fall back to `error`, which states the same in words. `errorCode` stays the
+single literal `restart_hold`: released clients validate it as a literal and would reject the
+whole reply for any other value, so new refusals never use it.
+
+`agent.native_session.continue_in_copy.request` requires `server_info.features.agentNativeSessionCopy`;
+the client refuses it before sending to older hosts. The daemon refuses it for threads it governs
+and for a loaded thread with an in-flight turn or permission. It closes an eligible idle runtime before
+copying. A repeat is accepted only when the current session records the refused session as its
+origin. Moving the thread to a copy leaves the draft in the composer.
+`COMPAT(agentNativeSessionCopy)`, added 2026-12-12.
+
+For sessions running under the durable session host, workers request typed refusals with
+the `[native-session-busy-v1]` prefix on the existing hello release label. New hosts send the
+optional `nativeSessionBusy` error field only to those workers. Older hosts ignore the prefix
+and keep their text error. Older workers receive the same text-only frame from new hosts.
+The prefix preserves the existing Factory capability suffixes. `COMPAT(sessionHostNativeSessionBusy)`.
+
 ## Client capability ownership
 
 The client package advertises the protocol behavior it implements. Add each new capability to
@@ -456,6 +478,10 @@ its current state, so devices that discover the same new row converge without ov
 other's drags. Older daemons strip the field, so clients send whole-list replacements to them
 instead.
 
+## Dashboard named sources
+
+Daemons advertising `server_info.features.dashboardNamedSources` can include an optional `namedSources` list on Dashboard samples. The list contains only source kinds, such as `repositories` or `newsletter`, from the same private settings used for that observation's readings. A missing file or a settings object with no named sources yields an empty list. An unreadable file or invalid JSON object leaves the list absent. The app shows the explainer when all environments with current observations report empty lists and none needs attention. Older clients ignore the extra field. Older daemons and samples saved before this change omit it, so the app retains its existing summary in those cases. `COMPAT(dashboardNamedSources)` can be removed when the supported daemon floor advertises it.
+
 ## Installation worker-launch preparation
 
 Worker-launch hints and retained child records are optional additions to the existing installation request schema. They use pure structural declarations. Legacy restart digests omit absent hints, and ordinary HTTP restart replies remove the new fields for older strict requesters. Only explicit `workerLaunch=1` negotiation returns the child record.
@@ -571,6 +597,12 @@ The owner keeps one account order, edited in Settings > Accounts: provider famil
 
 When every account in the order is out, a thread stopped at its limit waits and records one journal line saying until when. Nothing asks the owner. At start, the daemon withdraws an end-of-order question that an earlier build left open, recognised by its exact text and its `wait` and `use:` options, using the existing question shapes.
 
+## Provider memory pools
+
+A provider definition accepts optional `memoryPool`, a name of 1 to 64 letters, digits, hyphens or underscores. No WebSocket message or capability changes. The client's provider config schema does not declare the field and passes unknown provider fields through, so an app of any age keeps it when it reads config and when it patches a provider; the daemon merges a provider patch over the stored entry, so a patch that omits it keeps it. A daemon older than the field strips it when it parses `config.json`, launches that provider without a pool, and writes the file back without it on its next settings write, so a rollback loses the setting. Set it again after upgrading. A future settings control must require a daemon capability before it writes the field, because an older daemon drops it silently.
+
+`COMPAT(claudeMemoryPool)` protects the private session-host protocol. A new worker requests support through the existing hello release label. Only a host that receives this request and supports pools replies with the optional `claudeMemoryPool` flag. Older workers receive the previous strict reply. A worker connected to an older host can attach to an existing session. It refuses new pooled opens, including resumes, until the host is updated. Unpooled launches are unchanged.
+
 ## Managed preview state and restart
 
 `server_info.features.previewStatus` means workspace script payloads may carry an optional `preview` object for a service the preview broker has reserved. It is absent when no broker publishes `preview-status.json`. Its `state`, `stopReason` and `restart.status` are strings, not enums, so a value added later cannot fail an older client's validation; clients treat an unknown value as having no detail. Show `stoppedAt` and `restartedAt` to the minute, never to the second: `restartedAt` can be up to one broker cycle (30 seconds) after the restart that stopped the preview.
@@ -582,6 +614,8 @@ When every account in the order is out, a thread stopped at its limit waits and 
 `server_info.features.previewRestart` gates `workspace.script.restart_preview.request`. The daemon advertises it only when it has a password, and accepts the request only when the socket that sent it was admitted with that password. The kind is kept per socket, not per session: a session can hold several sockets after resumes, so a weaker credential that reuses the owner app's clientId cannot borrow the app's admission, now or after the app reconnects. Local-credential, service, plugin and password-less sessions are refused with `refusalCode: "owner_app_only"`. The response says only whether the request was accepted; the outcome arrives as `preview.restart` in `script_status_update`.
 
 What the password check proves, in plain words: the caller knew the daemon password. That keeps out tools and agents that sign in with the local credential file, service and plugin sessions, and in Dev the container's agents. It is not proof that the caller is the owner. On the Host the daemon's password file is readable by the daemon's OS user, so Host agents can learn it, and every session the Host routes to Dev arrives as password-admitted because the Host connects to Dev with Dev's password. The check is enough for this request only because it grants nothing an agent cannot already do through the preview helper. Do not reuse it for a more powerful request before caller identity is bound to authenticated authority (#525).
+
+Owner commands (`server_info.features.ownerCommand`, `agent.owner_command.run.request`) are the one accepted exception. They run a shell command as the daemon's OS account, which is more than the preview helper grants. For them the check proves the same thing: the caller knew the password. It is accepted for now because the daemon takes the request only from a connection admitted with the password and holding workspace write permission that reaches it directly or through the relay, and refuses sessions routed through a connected host, so the Host's saved copy of Dev's password cannot run a command in Dev. The residual risk: a process that can read the password can run a command and leave a record that says the owner ran it. Aubrey accepted that risk on 2026-12-12. Revisit this exception when #525 lands.
 
 A refusal for the restart limits uses `refusalCode: "capacity"`, separate from `"busy"`, which means this preview already has a request in flight. A client that does not know a code shows the response's `error` text. `server_info.features.previewStop` adds mode `"stop"` to that request, under the same password gate and the one-request-per-preview rule. A stop is not refused for review, an archived workspace or the start limits, and does not count toward those limits, because stopping is always safe. Outcomes in `preview.restart` carry `mode` (`"start"`, `"restart"` or `"stop"`), optional and absent from older daemons, so a client words a failed or unconfirmed stop as a stop. `server_info.features.previewStopOutcome` says the daemon fills `mode` on every outcome. A daemon released between the two advertises `previewStop` without it and reports a failed stop like a failed start, so clients send broker stops only when both are present and otherwise end the terminal as before. `previewStop` also adds `preview.origin`, the broker's reserved HTTPS origin, on every reserved service, stopped or running. A stop goes through the broker, so it records as an explicit stop. An older daemon rejects mode `"stop"`, so clients send it only with `previewStop`.
 
@@ -600,3 +634,8 @@ Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`
 ## Provider error codes
 
 Provider snapshot entries may carry an optional `errorCode` beside `error`, a stable string such as `gateway_key_rejected`. `error` stays filled, so older clients keep showing it; newer clients may show their own text for a code they know and fall back to `error` for one they do not. The field is an open string, so a code added later cannot fail an older client's validation. Marked `COMPAT(providerGateway)`.
+
+## Preview retirement and global owner artifact deletion
+
+- `server_info.features.previewRetire` (`COMPAT(previewRetire)`): advertised only when the running broker consumer positively publishes `capabilities.retire: true` in a fresh `preview-status.json` (and the daemon has password auth). Adds `mode: "retire"` to `workspace.script.restart_preview.request` (admitted only for authenticated owner app sessions with `principalId === "owner"` and password socket credential, and only when the consumer positively advertises `capabilities.retire: true`) and optional `outcome: "retired" | "failed" | "unconfirmed"` on `workspace.script.restart_preview.response`. The daemon awaits the specific retire request's terminal receipt before returning `accepted: true, outcome: "retired"`, and clients and workspace archive preserve rows, actionable status, and artifact metadata on failed/unconfirmed outcomes or older consumers while keeping standalone URL artifact deletion usable. `previews.list.response` (`scope: "globalLiveUrls"`) also gains optional `brokerSupportsRetire`, `brokerCapacity` (`active`, `activeLimit`, `stopped`, `stoppedLimit`, `total`), and `orphanedReservations` arrays so older clients ignore them and newer clients gate retirement on positive consumer support and surface real slot counts and archived-workspace reservations.
+- `server_info.features.previewsGlobalDelete` (`COMPAT(previewsGlobalDelete)`): advertised when previews are enabled and password auth is configured; adds optional `scope: "workspace" | "global"` on `previews.action.request` and optional `versionId` on `removeLineage`. Global deletes and any unloaded-author cross-scope fallback require per-request authenticated owner authority (`mobile`/`browser` clientType, `principalId === "owner"`, and password socket credential) and require `versionId` and `lineage` to agree before deleting a lineage; non-owner callers and mismatches are refused without modifying data. Agent MCP tools and per-thread cards remain strictly workspace-scoped.

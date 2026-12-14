@@ -58,7 +58,10 @@ const mockState = vi.hoisted(() => {
     isCommandAvailable: vi.fn(async (_command: string) => false),
     runtimeModels: new Map<string, AgentModelDefinition[]>(),
     cursorListFeaturesConfigs: [] as AgentSessionConfig[],
-    codexNativeArchiveCalls: [] as Array<{ state: "archive" | "restore"; handle: unknown }>,
+    codexNativeArchiveCalls: [] as Array<{
+      state: "archive" | "restore" | "copy";
+      handle: unknown;
+    }>,
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
@@ -178,6 +181,11 @@ vi.mock("./providers/codex-app-server-agent.js", () => ({
 
     async unarchiveNativeSession(handle: unknown): Promise<void> {
       mockState.codexNativeArchiveCalls.push({ state: "restore", handle });
+    }
+
+    async forkNativeSession(handle: { sessionId: string }) {
+      mockState.codexNativeArchiveCalls.push({ state: "copy", handle });
+      return { provider: "codex", sessionId: `${handle.sessionId}-copy` };
     }
 
     async isAvailable(): Promise<boolean> {
@@ -649,7 +657,7 @@ test("new provider extending claude appears in registry", () => {
   expect(registry.zai.createClient(logger).provider).toBe("zai");
 });
 
-test("new provider extending codex archives and unarchives its native sessions", async () => {
+test("new provider extending codex archives, unarchives and copies its native sessions", async () => {
   const registry = buildProviderRegistry(logger, {
     providerOverrides: { "my-codex": { extends: "codex", label: "My Codex" } },
   });
@@ -658,11 +666,15 @@ test("new provider extending codex archives and unarchives its native sessions",
 
   await client.archiveNativeSession?.(handle);
   await client.unarchiveNativeSession?.(handle);
+  // A thread another program holds continues in a copy; the wrapper must not drop the operation.
+  const copy = await client.forkNativeSession?.(handle, { cwd: "/work" });
 
   expect(mockState.codexNativeArchiveCalls).toEqual([
     { state: "archive", handle: { ...handle, provider: "codex" } },
     { state: "restore", handle: { ...handle, provider: "codex" } },
+    { state: "copy", handle: { ...handle, provider: "codex" } },
   ]);
+  expect(copy).toEqual({ provider: "my-codex", sessionId: "thread-1-copy" });
 });
 
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
@@ -1120,6 +1132,26 @@ test("extension inherits base override — override claude command, zai extends 
       return command?.argv?.[0] === "/opt/custom-claude";
     }),
   ).toBe(true);
+});
+
+test("an account that extends a pooled provider inherits its settings but not its memory pool", () => {
+  buildProviderRegistry(logger, {
+    providerOverrides: {
+      claude: { memoryPool: "team", env: { CLAUDE_CONFIG_DIR: "/tmp/claude" } },
+      "claude-second": { extends: "claude", label: "Second" },
+      "claude-third": { extends: "claude", label: "Third", memoryPool: "other" },
+    },
+  });
+  const settings = mockState.constructorArgs.claude.map((entry) => {
+    const runtime = entry.runtimeSettings as { env?: Record<string, string>; memoryPool?: string };
+    return { home: runtime.env?.CLAUDE_CONFIG_DIR, pool: runtime.memoryPool ?? null };
+  });
+  expect(settings).toHaveLength(3);
+  expect(settings.map((entry) => entry.home)).toEqual(Array(3).fill("/tmp/claude"));
+  // Sharing memory is each account's own choice: only a definition that names a pool has one.
+  expect(settings.map((entry) => entry.pool).toSorted()).toEqual(
+    [null, "other", "team"].toSorted(),
+  );
 });
 
 describe("model merging", () => {

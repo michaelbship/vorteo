@@ -138,7 +138,7 @@ export interface BuildProviderRegistryOptions {
   gatewayAccountsRoot?: string;
   /** Where gateway accounts' models come from. */
   gatewaySource?: GatewaySource;
-  /** The daemon's home folder, which holds the host key store a gateway's key helper reads. */
+  /** The daemon's home folder, which holds the host key store a gateway's key helper reads and the Claude memory pools. */
   paseoHome?: string;
 }
 
@@ -244,6 +244,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       logger,
       runtimeSettings,
       ...(gateway ? { gateway } : {}),
+      paseoHome: options?.paseoHome,
     });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
     // KNOWN-LIMITATION(gateway-no-session-host): gateway threads run in the daemon process, so they do not survive a daemon restart; accepted because an older session host would launch them without their key and the credential guard; to close: teach the session host the gateway launch and its guard, behind a capability.
@@ -366,6 +367,17 @@ function mergeRuntimeSettings(
         ? [...(base?.disallowedTools ?? []), ...(override?.disallowedTools ?? [])]
         : undefined,
   };
+}
+
+/**
+ * A provider shares memory only when its own definition names a pool: an account that extends
+ * `claude` never inherits the built-in entry's pool, which merging leaves behind.
+ */
+function withOwnMemoryPool(
+  settings: ProviderRuntimeSettings | undefined,
+  override: ProviderOverride | undefined,
+): ProviderRuntimeSettings | undefined {
+  return override?.memoryPool ? { ...settings, memoryPool: override.memoryPool } : settings;
 }
 
 function applyOverrideToDefinition(
@@ -622,10 +634,17 @@ function accountClientOperations(inner: AgentClient) {
   };
 }
 
-function nativeSessionOperations(inner: AgentClient) {
+function nativeSessionOperations(provider: AgentProvider, inner: AgentClient) {
   const archive = inner.archiveNativeSession?.bind(inner);
   const unarchive = inner.unarchiveNativeSession?.bind(inner);
+  const fork = inner.forkNativeSession?.bind(inner);
   return {
+    forkNativeSession: fork
+      ? async (
+          handle: AgentPersistenceHandle,
+          options: { cwd: string; env?: Record<string, string> },
+        ) => ({ ...(await fork({ ...handle, provider: inner.provider }, options)), provider })
+      : undefined,
     readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     archiveNativeSession: archive
@@ -695,6 +714,19 @@ function wrapClientProvider(
           { ...options, configuredModelIds },
         ),
       ),
+    locateNativeSession: inner.locateNativeSession
+      ? (handle, launchEnv) =>
+          inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
+    carryNativeSession: inner.carryNativeSession
+      ? async (source, launchEnv) => {
+          const carried = await inner.carryNativeSession!(
+            { ...source, handle: { ...source.handle, provider: inner.provider } },
+            launchEnv,
+          );
+          return carried ? { ...carried, provider } : null;
+        }
+      : undefined,
     fetchCatalog: async (options, context) => {
       const catalog = await inner.fetchCatalog({ ...options, providerOptions }, context);
       return {
@@ -775,7 +807,7 @@ function wrapClientProvider(
           };
         }
       : undefined,
-    ...nativeSessionOperations(inner),
+    ...nativeSessionOperations(provider, inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     unavailableReason: inner.unavailableReason?.bind(inner),
@@ -911,7 +943,10 @@ interface RegisteredProvider {
 
 function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider {
   const { definition, override, contract } = input;
-  const runtimeSettings = mergeRuntimeSettings(input.runtimeSettings, toRuntimeSettings(override));
+  const runtimeSettings = withOwnMemoryPool(
+    mergeRuntimeSettings(input.runtimeSettings, toRuntimeSettings(override)),
+    override,
+  );
   return {
     definition: applyOverrideToDefinition(definition, override),
     runtimeSettings,
@@ -938,6 +973,7 @@ function buildResolvedBuiltinProviders(
     | "sessionHost"
     | "resolveFactoryManagedCodexAccount"
     | "hostKeys"
+    | "paseoHome"
   >,
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
@@ -965,6 +1001,7 @@ function buildResolvedBuiltinProviders(
             sessionHost: options.sessionHost,
             resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
             hostKeys: options.hostKeys,
+            paseoHome: options.paseoHome,
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
       }),
@@ -1089,7 +1126,10 @@ function addDerivedProviders(
     }
 
     const gateway = baseProviderId === "claude" ? override.gateway : undefined;
-    const mergedRuntimeSettings = derivedRuntimeSettings(baseProvider, override, gateway);
+    const mergedRuntimeSettings = withOwnMemoryPool(
+      derivedRuntimeSettings(baseProvider, override, gateway),
+      override,
+    );
     const baseDefinition = baseProvider.definition;
     const baseFactory = getProviderClientFactory(baseProviderId);
     const providerOptions = derivedProviderOptions(baseProvider, override, gateway);

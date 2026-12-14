@@ -17,6 +17,8 @@ import {
   resolveContentMaxWidth,
   sanitizeFontFamily,
   saveAppSettings,
+  savePluginThemeSnapshot,
+  type AppSettings,
   type SettingsDeps,
 } from "./storage";
 import { createFakeDesktopBridge, createInMemoryKeyValueStorage } from "./fakes";
@@ -628,9 +630,11 @@ describe("saveAppSettings", () => {
     const firstSave = saveAppSettings({ queryClient, updates: { theme: "midas" }, deps });
     const rejected = expect(firstSave).rejects.toBe(failure);
     await entered.promise;
-    await saveAppSettings({ queryClient, updates: { theme: "neon" }, deps });
+    // Settings writes run one after another, so the newer save writes once the earlier one fails.
+    const secondSave = saveAppSettings({ queryClient, updates: { theme: "neon" }, deps });
     firstWrite.reject(failure);
     await rejected;
+    await secondSave;
 
     expect(queryClient.getQueryData(APP_SETTINGS_QUERY_KEY)).toMatchObject({ theme: "neon" });
     expect((await loadAppSettingsFromStorage(deps)).theme).toBe("neon");
@@ -866,6 +870,87 @@ describe("saveAppSettings", () => {
     const loaded = await loadAppSettingsFromStorage(deps);
     expect(loaded.theme).toBe("plugin");
     expect(loaded.pluginThemeId).toBe("catppuccin/theme/mocha");
+  });
+
+  // Startup paints the remembered plugin theme before plugins load; a damaged copy must load as
+  // nothing rather than reach the theme builder.
+  // The copy is saved in the background, so it must not write this window's other settings over a
+  // theme another window chose since this one loaded.
+  it("persists the remembered plugin theme alone and drops a damaged one", async () => {
+    const deps = makeDeps();
+    const queryClient = new QueryClient();
+    const pluginThemeSnapshot = {
+      id: "catppuccin/theme/mocha",
+      serverId: "host-a",
+      name: "Catppuccin Mocha",
+      contribution: { id: "mocha", name: "Catppuccin Mocha", appearance: "dark", colors: {} },
+    };
+    await saveAppSettings({
+      queryClient,
+      updates: { theme: "plugin", pluginThemeId: pluginThemeSnapshot.id },
+      deps,
+    });
+    const otherWindow = new QueryClient();
+    await saveAppSettings({ queryClient: otherWindow, updates: { theme: "starship-light" }, deps });
+
+    const themeId = pluginThemeSnapshot.id;
+    await savePluginThemeSnapshot({ queryClient, themeId, snapshot: pluginThemeSnapshot, deps });
+    const stored = await loadAppSettingsFromStorage(deps);
+    expect(stored.pluginThemeSnapshot).toEqual(pluginThemeSnapshot);
+    expect(stored.theme).toBe("starship-light");
+    expect(
+      queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.pluginThemeSnapshot,
+    ).toEqual(pluginThemeSnapshot);
+
+    // Once another window selects another plugin theme, saving that theme's copy with it, this
+    // window neither rewrites nor clears the copy for the selection it still believes in.
+    const yCopy = { ...pluginThemeSnapshot, id: "other/theme/y", name: "Y" };
+    await saveAppSettings({
+      queryClient: otherWindow,
+      updates: { pluginThemeId: yCopy.id, pluginThemeSnapshot: yCopy },
+      deps,
+    });
+    const stale = { ...pluginThemeSnapshot, name: "Stale" };
+    expect(await savePluginThemeSnapshot({ queryClient, themeId, snapshot: stale, deps })).toBe(
+      "skipped",
+    );
+    expect(await savePluginThemeSnapshot({ queryClient, themeId, snapshot: null, deps })).toBe(
+      "skipped",
+    );
+    expect((await loadAppSettingsFromStorage(deps)).pluginThemeSnapshot).toEqual(yCopy);
+
+    // A pick and a background save started together both land: each read-then-write waits for
+    // the previous one, so the second never writes back a blob read before the first landed. A
+    // value this version does not know survives the background save.
+    const raw = JSON.parse((await deps.storage.getItem(APP_SETTINGS_KEY)) ?? "{}");
+    await deps.storage.setItem(APP_SETTINGS_KEY, JSON.stringify({ ...raw, futureKey: "kept" }));
+    const zCopy = { ...pluginThemeSnapshot, id: "other/theme/z", name: "Z" };
+    const pick = saveAppSettings({ queryClient, updates: { pluginThemeId: zCopy.id }, deps });
+    const copy = savePluginThemeSnapshot({ queryClient, themeId: zCopy.id, snapshot: zCopy, deps });
+    await Promise.all([pick, copy]);
+    const both = await loadAppSettingsFromStorage(deps);
+    expect([both.pluginThemeId, both.pluginThemeSnapshot]).toEqual([zCopy.id, zCopy]);
+    expect(JSON.parse((await deps.storage.getItem(APP_SETTINGS_KEY)) ?? "{}").futureKey).toBe(
+      "kept",
+    );
+    // The other order: a setting changed while a background save is in flight is saved with the
+    // newer copy, not the one this window held when the change was made.
+    const zNewer = { ...zCopy, name: "Z newer" };
+    const refresh = savePluginThemeSnapshot({
+      queryClient,
+      themeId: zCopy.id,
+      snapshot: zNewer,
+      deps,
+    });
+    const setting = saveAppSettings({ queryClient, updates: { uiBaseFontSize: 15 }, deps });
+    await Promise.all([refresh, setting]);
+    expect((await loadAppSettingsFromStorage(deps)).pluginThemeSnapshot).toEqual(zNewer);
+
+    await deps.storage.setItem(
+      APP_SETTINGS_KEY,
+      JSON.stringify({ theme: "plugin", pluginThemeSnapshot: { id: 3 } }),
+    );
+    expect((await loadAppSettingsFromStorage(deps)).pluginThemeSnapshot).toBeNull();
   });
 
   // The row items are written as one object through one strict schema, so an item the schema

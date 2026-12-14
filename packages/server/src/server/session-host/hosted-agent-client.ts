@@ -1,3 +1,4 @@
+import { findNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "pino";
@@ -87,6 +88,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref());
 }
 
+interface HostedOpenInput {
+  request: HostedOpenRequest;
+  agentId: string;
+  config: AgentSessionConfig;
+  launchContext: AgentLaunchContext;
+  requirePrivateAcceptance?: true;
+}
+
 interface EligibilityInput {
   config: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
@@ -151,6 +160,15 @@ function resumeConfig(handle: AgentPersistenceHandle, overrides?: Partial<AgentS
     overrides = { ...overrides, factoryCodexBoundary: boundary };
   }
   return { config, overrides };
+}
+
+/** The provider's own native session operations, which run outside the host. */
+function nativeSessionOperations(inner: AgentClient) {
+  return {
+    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
+    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
+  };
 }
 
 /**
@@ -442,16 +460,33 @@ export function createHostedAgentClient(input: {
     }
   }
 
-  async function open(
-    params: {
-      request: HostedOpenRequest;
-      agentId: string;
-      config: AgentSessionConfig;
-      launchContext: AgentLaunchContext;
-      requirePrivateAcceptance?: true;
-    },
-    retried = false,
-  ): Promise<AgentSession | null> {
+  async function attachBeforeUnsupportedPoolOpen(
+    client: SessionHostClient,
+    params: HostedOpenInput,
+  ): Promise<HostedAgentSession | null> {
+    const usesMemoryPool =
+      inner.provider === "claude" &&
+      input.runtimeSettings?.memoryPool !== undefined &&
+      !params.config.factoryReviewHead &&
+      params.config.toolAccess !== "none";
+    if (!usesMemoryPool || client.claudeMemoryPool) return null;
+
+    // An older host may already own this session. Preserve takeover before refusing a new open.
+    const existing = await attachExisting({
+      client,
+      agentId: params.agentId,
+      config: params.config,
+      launchEnv: params.launchContext.env,
+      requirePrivateAcceptance: params.requirePrivateAcceptance,
+    });
+    if (existing) return existing;
+    throw new SessionHostClientError(
+      "version",
+      "Update the session host to use Claude memory pools.",
+    );
+  }
+
+  async function open(params: HostedOpenInput, retried = false): Promise<AgentSession | null> {
     const client: SessionHostClient | null = await connectForOpen(params.agentId);
     if (!client) {
       if (params.requirePrivateAcceptance) throw privateHostRequired();
@@ -463,6 +498,8 @@ export function createHostedAgentClient(input: {
       }
       return null;
     }
+    const existingPoolSession = await attachBeforeUnsupportedPoolOpen(client, params);
+    if (existingPoolSession) return existingPoolSession;
     const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const request = factoryManagedCodex
       ? {
@@ -481,6 +518,8 @@ export function createHostedAgentClient(input: {
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
       });
     } catch (error) {
+      const busy = findNativeSessionBusyError(error);
+      if (busy) throw busy;
       // The host already runs this agent's session: take it over rather than start another.
       if (error instanceof SessionHostClientError && error.code === "conflict") {
         const existing = await attachExisting({
@@ -736,6 +775,7 @@ export function createHostedAgentClient(input: {
     listFeatures: inner.listFeatures?.bind(inner),
     listImportableSessions: inner.listImportableSessions?.bind(inner),
     importSession: inner.importSession?.bind(inner),
+    ...nativeSessionCarry(inner),
     readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
@@ -747,8 +787,17 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
-    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
-    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    ...nativeSessionOperations(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
+}
+
+/** An account switch carries a native session between account homes, outside the session host. */
+function nativeSessionCarry(inner: AgentClient): {
+  [K in "locateNativeSession" | "carryNativeSession"]: AgentClient[K];
+} {
+  return {
+    locateNativeSession: inner.locateNativeSession?.bind(inner),
+    carryNativeSession: inner.carryNativeSession?.bind(inner),
+  };
 }

@@ -284,6 +284,7 @@ function submitDraft() {
   return submitDraftCreateRequest({
     attempt: { clientMessageId: "message-1" },
     draftId: "draft:owner-account-pick",
+    serverId: "srv-1",
     text: "hello",
     cwd: "/work",
     client: fakeClient as unknown as DaemonClient,

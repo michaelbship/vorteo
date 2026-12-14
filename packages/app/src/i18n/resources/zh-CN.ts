@@ -253,6 +253,26 @@ export const zhCN: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message: "{{holder}}正在打开此对话，因此 Vorteo 无法写入。你的消息未发送，仍在输入框中。",
+      quitApp: "请在运行该应用的电脑上退出它；只关闭窗口可能不会释放此对话。然后重试。",
+      closeThere: "请在那里关闭对话，然后重试。",
+      tryAgain: "重试",
+      continueInCopy: "在副本中继续",
+      copyHint: "在对话的副本中继续此线程。草稿会保留在输入框中。",
+      reconnect: "请重新连接主机，然后重试。",
+      holders: {
+        chatgpt_desktop: "ChatGPT 桌面应用",
+        codex_desktop: "Codex 桌面应用",
+        vscode_extension: "VS Code 中的 Codex 扩展",
+        cursor_extension: "Cursor 中的 Codex 扩展",
+        codex_daemon: "Codex 后台应用服务器",
+        codex_cli: "终端中的 Codex 会话",
+        vorteo: "另一个 Vorteo 会话",
+        other: "另一个程序（{{program}}）",
+        unknown: "另一个 Codex 程序",
+      },
+    },
     placeholders: {
       desktop: "给 Agent 发消息，标记 @files，或使用 /commands 和 /skills",
       mobile: "发消息，@files，/commands",
@@ -2198,7 +2218,6 @@ export const zhCN: TranslationResources = {
     archiveAction: "归档 {{label}}",
     archiveTooltip: "归档 subagent",
     archiveFinishedAction: "清理已完成项",
-    archiveFinishedRetry: "重试 ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "后台工作",
@@ -2380,6 +2399,38 @@ export const zhCN: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "关闭",
+  },
+  buildQueue: {
+    counts: "{{running}} 个运行中 · {{waiting}} 个等待中",
+    holdsUp: "阻塞 {{n}} 个线程",
+    holdsUpOne: "阻塞 1 个线程",
+    spoken: {
+      running: "运行中",
+      position: "排第 {{n}} 位",
+      startedBy: "由 {{thread}} 启动",
+      noThread: "非线程启动",
+      opens: "打开启动它的线程。",
+    },
+    title: "构建队列",
+    scope: "这台电脑上的所有线程",
+    scopeMany: "这些电脑上的所有线程",
+    idleLine: "空闲",
+    asOf: "截至 {{time}}",
+    now: "现在",
+    minutesAgo: "−{{n}} 分钟",
+    running: "运行中",
+    waiting: "等待中（按顺序）",
+    next: "下一个",
+    yours: "你的",
+    unknownThread: "未知线程",
+    noThread: "非来自线程",
+    legendRunning: "运行中",
+    legendWaiting: "开始等待",
+    reason: {
+      slot: "第 1 个在等 {{job}}",
+      starting: "第 1 个正在启动",
+      memory: "暂停：内存不足",
+    },
   },
   contextWindow: {
     noData: "暂无上下文数据",
@@ -2876,6 +2927,19 @@ export const zhCN: TranslationResources = {
         contentWidthAccessibility: "内容宽度（像素）",
         reset: "重置",
         resetAccessibility: "将内容宽度重置为默认值",
+        browserTitleBar: "浏览器标题栏",
+        browserTitleBarHidden: "已隐藏",
+        browserTitleBarShown: "已显示",
+        browserTitleBarUnavailable: "不可用",
+        browserTitleBarHiddenHint:
+          "Vorteo 的顶部行位于此窗口的最上方。要重新显示标题栏，请点击右上角的箭头。",
+        browserTitleBarShownHint:
+          "要隐藏它，请点击标题栏右侧的箭头。没有箭头？请关闭此窗口并重新打开 Vorteo。",
+        browserTitleBarTabHint:
+          "从 Chrome、Edge 或 Brave 将 Vorteo 安装为应用并在其独立窗口中打开时可用。",
+        browserTitleBarUnsupportedHint:
+          "在电脑上的 Chrome、Edge 和 Brave 中，将 Vorteo 安装为应用后可用。",
+        browserTitleBarDesktopAppHint: "Vorteo 桌面应用会绘制自己的标题栏。",
       },
       syntax: {
         title: "语法",

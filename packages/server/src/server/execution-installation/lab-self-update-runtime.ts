@@ -26,6 +26,7 @@ import {
   type CoordinatorSwapPlan,
 } from "./coordinator-handoff.js";
 import { removeReleaseTree } from "./host-release-retention.js";
+import { readCompletedLabRecoveries, readLabInstallerConflict } from "./lab-installer-conflict.js";
 import { checkoutContainment, readInstalledRevision } from "./live-dev/checkout-base.js";
 import { missingLabReleaseRevision } from "./live-dev/readiness.js";
 import { reportedInstallationType } from "./installation-type.js";
@@ -431,16 +432,18 @@ async function releaseStillSelected(
 }
 
 /** Candidate markers keep the verified basis across coordinator restarts. */
+async function readVerifiedLabBuild(release: string) {
+  const value: unknown = JSON.parse(
+    await readFile(path.join(release, ".installer-release.json"), "utf8"),
+  );
+  return LabBuildMarkerSchema.parse(value).lab.verifiedInstalled;
+}
+
 export async function labReleaseChangeBlocker(
   input: LabReleaseSelection & InstalledReleaseLinks,
 ): Promise<string | null> {
   try {
-    const value: unknown = JSON.parse(
-      await readFile(path.join(input.release, ".installer-release.json"), "utf8"),
-    );
-    const {
-      lab: { verifiedInstalled },
-    } = LabBuildMarkerSchema.parse(value);
+    const verifiedInstalled = await readVerifiedLabBuild(input.release);
     if (
       input.component === "host" &&
       !(await releaseStillSelected(input.hostReleaseLink, verifiedInstalled.host, input.previous))
@@ -718,6 +721,8 @@ export function createLabSelfUpdateRuntime(input: {
     now: () => new Date(),
     blocker,
     conflict: input.conflict,
+    installerConflict: () => readLabInstallerConflict(config.deployment?.installRoot),
+    completedInstallerRecoveries: () => readCompletedLabRecoveries(config.deployment?.installRoot),
     inspectSource,
     build,
     releaseChangeBlocker(selection) {
@@ -731,6 +736,8 @@ export function createLabSelfUpdateRuntime(input: {
     },
     hostRelease: () => realpath(hostLink!),
     coordinatorRelease: async () => readCurrentLink(coordinatorLink!),
+    verifiedPreviousCoordinator: async (release) =>
+      (await readVerifiedLabBuild(release).catch(() => null))?.coordinator.release ?? null,
     resolveRelease: (release) => realpath(release),
     runningRelease: async () => runningRelease(),
     pointHostLink: async (release) => pointLink(hostLink!, release),
@@ -783,6 +790,7 @@ export function createLabSelfUpdateRuntime(input: {
         kind: "coordinator-swap",
         id: update.id,
         releaseLink: coordinatorLink,
+        labInstallRoot: config.deployment?.installRoot,
         previous,
         next,
         services,

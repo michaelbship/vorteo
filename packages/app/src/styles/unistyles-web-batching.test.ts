@@ -17,14 +17,23 @@ interface Listener {
   addListeners: (dependencies: number[], listener: () => void) => () => void;
   emitChanges: (dependencies: number[]) => void;
 }
+interface Runtime {
+  getTheme: (
+    name: string,
+    cssVars?: boolean,
+  ) => { fontSize: { content: number }; shape: { tabHeight: number } };
+  updateTheme: (name: string, updater: (theme: object) => object) => void;
+}
 let CSSState: new (services: unknown) => Stylesheet;
 let UnistylesListener: new (services: unknown) => Listener;
+let UnistylesRuntime: new (services: unknown) => Runtime;
 
 beforeAll(async () => {
   // The web entry first: its modules import each other in a cycle that only resolves from there.
   await import(path.join(packageRoot, "lib/module/web/index.js"));
   ({ CSSState } = await import(path.join(packageRoot, "lib/module/web/css/state.js")));
   ({ UnistylesListener } = await import(path.join(packageRoot, "lib/module/web/listener.js")));
+  ({ UnistylesRuntime } = await import(path.join(packageRoot, "lib/module/web/runtime.js")));
 });
 
 const THEME = 0;
@@ -67,5 +76,34 @@ describe("Unistyles web theme changes (#609)", () => {
     expect(() => listener.emitChanges([THEME])).toThrow("subscriber failed");
     expect(rebuilds()).toBe(2);
     expect(css.batchDepth).toBe(0);
+  });
+
+  // Restyling reads the CSS-variable copy of the theme. The stock library refreshed that copy
+  // after notifying, so an in-place update of the active theme restyled numeric tokens (sizes)
+  // from the previous values, one update behind.
+  it("lets subscribers read an in-place theme update while it is announced", () => {
+    const { css, listener } = createStylesheet();
+    // A plugin theme switch in the same slot replaces its shape the same way.
+    const before = { fontSize: { content: 15 }, shape: { tabHeight: 28 } };
+    const state = {
+      themes: new Map([["active", before]]),
+      cssThemes: new Map([["active", before]]),
+      CSSVars: true,
+      themeName: "active",
+    };
+    const runtime = new UnistylesRuntime({ state, listener, registry: { css } });
+    const seen: Array<[number, number]> = [];
+    listener.addListeners([THEME], () => {
+      const theme = runtime.getTheme("active", true);
+      seen.push([theme.fontSize.content, theme.shape.tabHeight]);
+    });
+
+    runtime.updateTheme("active", (theme) => ({
+      ...theme,
+      fontSize: { content: 14 },
+      shape: { tabHeight: 32 },
+    }));
+
+    expect(seen).toEqual([[14, 32]]);
   });
 });

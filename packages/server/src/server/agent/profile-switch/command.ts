@@ -13,7 +13,12 @@ import {
   type CreateAgentCommandDependencies,
 } from "../create-agent/create.js";
 import { ProfileLaunchError } from "../create-agent/profile.js";
-import { formatSwitchInstructions } from "./context.js";
+import {
+  formatSwitchInstructions,
+  newBoundaryToken,
+  workerStandingInstructions,
+  type SwitchInstructionsInput,
+} from "./context.js";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import type { PersistedWorkspaceRecord } from "../../workspace-registry.js";
 import { randomUUID } from "node:crypto";
@@ -65,6 +70,8 @@ export type ProfileSwitchTarget = Pick<
   | "model"
   | "thinkingOptionId"
   | "reason"
+  | "recordedContext"
+  | "expectedSwitchId"
   | "dryRun"
   | "explanation"
 >;
@@ -82,7 +89,7 @@ function describeAccount(
 export type ProfileSwitchDependencies = CreateAgentCommandDependencies & {
   providerSnapshotManager: Pick<
     ProviderSnapshotManager,
-    "resolveCreateConfig" | "readSessionHistory"
+    "resolveCreateConfig" | "readSessionHistory" | "listModels"
   >;
 };
 
@@ -177,8 +184,8 @@ export function profileSwitchRefusalCode(error: unknown): string {
 
 /**
  * Coordinator requests, from the agent tool or CLI, always carry an explanation for the journal.
- * Only they preserve settings or refuse; app switches keep their existing behaviour, including
- * switches between provider families.
+ * Ordinary app switches keep their existing behaviour, including switching provider families.
+ * Choosing recorded context keeps the effective settings of the current thread.
  */
 function isCoordinatorRequest(target: ProfileSwitchTarget): boolean {
   return target.explanation !== undefined;
@@ -247,16 +254,16 @@ function switchResult(
   };
 }
 
-/** Snapshots the source before any asynchronous work; coordinator and dry-run requests recheck it. */
+/** Capture the live settings that a preserving switch or preview must recheck. */
 function captureSwitchSource(
   agentManager: ProfileSwitchDependencies["agentManager"],
   target: ProfileSwitchTarget,
   record: StoredAgentRecord,
-  coordinator: boolean,
+  preserveSource: boolean,
 ) {
   const live = agentManager.getAgent(target.agentId);
   const expectedSource =
-    live && (coordinator || target.dryRun)
+    live && (preserveSource || target.dryRun)
       ? structuredClone({
           config: live.config,
           runtimeInfo: live.runtimeInfo,
@@ -313,11 +320,13 @@ async function prepareCommand(
   const record = await agentStorage.get(target.agentId);
   if (!record) throw new ProfileSwitchError(`Agent not found: ${target.agentId}`, "not-found");
   const coordinator = isCoordinatorRequest(target);
+  const recordedContextOnly = target.recordedContext === true;
+  const preserveSource = coordinator || recordedContextOnly;
   const { live, expectedSource, sourceConfig, sourceResult } = captureSwitchSource(
     agentManager,
     target,
     record,
-    coordinator,
+    preserveSource,
   );
   captureSource(sourceResult);
   assertSwitchableRecord(record);
@@ -329,11 +338,9 @@ async function prepareCommand(
     });
     return { dryRun: true as const };
   }
-  const preservedSettings = coordinator
+  const preservedSettings = preserveSource
     ? effectiveSwitchSettings(sourceConfig, expectedSource, record)
     : undefined;
-  const preserveProfile = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
-  const frozenWorker = preserveProfile ? sourceConfig.profileLaunch : undefined;
   if (preservedSettings) {
     captureSource({
       ...sourceResult,
@@ -357,35 +364,44 @@ async function prepareCommand(
         rows: await agentManager.readStoredSwitchHistory(record, history),
       };
   const settings = dependencies.getSharedProviderConfig?.();
-  const config = switchTargetConfig(target, sourceConfig, options);
+  const from = switchOrigin(target, record, live?.runtimeInfo, sourceConfig);
+  const config = await resolveCommandTarget({
+    dependencies,
+    target,
+    options,
+    source: sourceConfig,
+    sourceModel: sourceSwitchModel(expectedSource, record),
+    preservedSettings,
+  });
+  // Recovery can use cached model sizes without waiting for catalog discovery.
+  const targetModels = await dependencies.providerSnapshotManager
+    .listModels({
+      cwd: config.cwd,
+      provider: config.provider,
+      wait: !recordedContextOnly,
+    })
+    .catch((error: unknown) => {
+      if (!recordedContextOnly) throw error;
+      return [];
+    });
   const input = {
     validateScope: options.validateScope,
     expectedSource,
-    preservedSettings,
+    preservedSettings: recordedContextOnly ? undefined : preservedSettings,
     storedSource,
-    config: await resolveProfileSwitchConfig(
-      dependencies,
-      config,
-      preservedSettings
-        ? {
-            sourceProvider: sourceConfig.provider,
-            sourceModel: sourceSwitchModel(expectedSource, record),
-            settings: preservedSettings,
-            frozenWorker,
-          }
-        : undefined,
-    ),
+    config,
+    targetModels,
     reason: switchReason(target, options),
     accountOrderReturnAfter: options.accountOrderReturnAfter,
     carriedContextChars: 0,
+    recordedContextOnly,
+    expectedSwitchId: target.expectedSwitchId,
     carryContext: (context: string) =>
-      formatSwitchInstructions({
-        from: describeAccount(
-          settings,
-          record.provider,
-          live?.runtimeInfo?.model ?? sourceConfig.model,
-        ),
-        to: describeAccount(settings, target.provider, target.model),
+      formatWithFreshBoundary({
+        from: describeAccount(settings, from.provider, from.model),
+        to: recordedContextOnly
+          ? describeAccount(settings, config.provider, config.model)
+          : describeAccount(settings, target.provider, target.model),
         context,
       }),
   };
@@ -397,23 +413,83 @@ async function prepareCommand(
   return { dryRun: false as const, input, record, settings };
 }
 
-function switchTargetConfig(
+/**
+ * The account the new session is told the thread came from. Recorded context in place of a
+ * carried session comes from the account that session was carried from, not the one it stays on.
+ */
+function switchOrigin(
   target: ProfileSwitchTarget,
+  record: StoredAgentRecord,
+  runtime: AgentRuntimeInfo | undefined,
   source: AgentSessionConfig,
-  options: ProfileSwitchOptions,
-): AgentSessionConfig {
+): { provider: string; model?: string | null } {
+  const carriedFrom = target.recordedContext
+    ? record.profileSwitches?.at(-1)?.marker.from
+    : undefined;
+  return carriedFrom ?? { provider: record.provider, model: runtime?.model ?? source.model };
+}
+
+/** Bounds the redraws; the context holding even one random 128-bit token is not expected. */
+const BOUNDARY_ATTEMPTS = 4;
+
+/** Switch instructions behind a boundary token that the recorded context does not contain. */
+function formatWithFreshBoundary(input: Omit<SwitchInstructionsInput, "boundary">): string {
+  for (let attempt = 0; attempt < BOUNDARY_ATTEMPTS; attempt += 1) {
+    const instructions = formatSwitchInstructions({ ...input, boundary: newBoundaryToken() });
+    if (instructions !== null) return instructions;
+  }
+  throw new Error("Could not draw a boundary token that the recorded context does not contain");
+}
+
+async function resolveCommandTarget(input: {
+  dependencies: ProfileSwitchDependencies;
+  target: ProfileSwitchTarget;
+  options: ProfileSwitchOptions;
+  source: AgentSessionConfig;
+  sourceModel: string | undefined;
+  preservedSettings: AgentProfileSwitchInput["preservedSettings"];
+}): Promise<AgentSessionConfig> {
+  const { dependencies, target, options, source, sourceModel, preservedSettings } = input;
   if (options.workerRecovery && source.quotaReserve)
     throw new ProfileSwitchError(
       "This worker has a quota reserve. Reopen it through the owner's quota controls.",
       "incompatible-target",
     );
+  if (target.recordedContext) {
+    // Older clients still send target settings. Only the thread's own frozen launch and
+    // current settings apply when it stays on the same account.
+    const systemPrompt = workerStandingInstructions(source.systemPrompt);
+    return { ...source, ...preservedSettings, model: sourceModel, systemPrompt };
+  }
+  const preserveProfile = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
+  return resolveProfileSwitchConfig(
+    dependencies,
+    switchTargetConfig(target, source, options),
+    preservedSettings
+      ? {
+          sourceProvider: source.provider,
+          sourceModel,
+          settings: preservedSettings,
+          frozenWorker: preserveProfile ? source.profileLaunch : undefined,
+        }
+      : undefined,
+  );
+}
+
+function switchTargetConfig(
+  target: ProfileSwitchTarget,
+  source: AgentSessionConfig,
+  options: ProfileSwitchOptions,
+): AgentSessionConfig {
   const keepRestrictions = options.workerRecovery || options.accountOrderReturnAfter !== undefined;
   return {
     provider: target.provider,
     cwd: source.cwd,
     title: source.title,
     mcpServers: source.mcpServers,
-    systemPrompt: keepRestrictions ? source.systemPrompt : options.standingInstructions,
+    systemPrompt: keepRestrictions
+      ? workerStandingInstructions(source.systemPrompt)
+      : options.standingInstructions,
     ...(keepRestrictions ? { toolAccess: source.toolAccess, toolPolicy: source.toolPolicy } : {}),
     ...(target.profileId ? { profileId: target.profileId } : {}),
     ...(target.model ? { model: target.model } : {}),
