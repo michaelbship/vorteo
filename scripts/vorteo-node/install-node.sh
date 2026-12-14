@@ -340,14 +340,23 @@ if [ "$REGISTER_SERVICE" = "1" ]; then
   if [ "$OS" = "darwin" ]; then
     PLIST="$HOME/Library/LaunchAgents/com.terranlabs.vorteo.node.plist"
     mkdir -p "$(dirname "$PLIST")"
-    "${STATE_DIR}/current" service --state "$STATE_DIR" --binary "${STATE_DIR}/current" > "$PLIST"
-    launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.node" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$PLIST"
-    echo "Registered LaunchAgent: ${PLIST}"
+    "${STATE_DIR}/current" service --state "$STATE_DIR" --binary "${STATE_DIR}/current" \
+      --home "$HOME" --tmpdir "${TMPDIR:-$HOME/.tmp}" > "$PLIST"
+    if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+      launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.node" 2>/dev/null || true
+      launchctl bootstrap "gui/$(id -u)" "$PLIST"
+      echo "Registered LaunchAgent: ${PLIST}"
+    else
+      echo "Wrote LaunchAgent plist to ${PLIST}, but no macOS Aqua GUI session (gui/$(id -u)) is active (headless SSH)." >&2
+      echo "For unattended headless boot on macOS, install a system LaunchDaemon instead:" >&2
+      echo "  sudo ${STATE_DIR}/current service --system --user $(id -un) --group $(id -gn) --home ${HOME} --tmpdir ${TMPDIR:-$HOME/.tmp} --state ${STATE_DIR} --binary ${STATE_DIR}/current > /Library/LaunchDaemons/com.terranlabs.vorteo.node.$(id -un).plist" >&2
+      echo "  sudo launchctl bootstrap system /Library/LaunchDaemons/com.terranlabs.vorteo.node.$(id -un).plist" >&2
+    fi
   elif [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
     UNIT="$HOME/.config/systemd/user/vorteo-node.service"
     mkdir -p "$(dirname "$UNIT")"
-    "${STATE_DIR}/current" service --state "$STATE_DIR" --binary "${STATE_DIR}/current" > "$UNIT"
+    "${STATE_DIR}/current" service --state "$STATE_DIR" --binary "${STATE_DIR}/current" \
+      --home "$HOME" --tmpdir "${TMPDIR:-$HOME/.tmp}" > "$UNIT"
     systemctl --user daemon-reload
     systemctl --user enable --now vorteo-node.service
     echo "Registered systemd user service: ${UNIT}"

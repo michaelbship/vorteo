@@ -38,6 +38,9 @@ type ServiceSpec struct {
 	BinaryPath string
 	StateDir   string
 	User       string // empty for current user; non-empty for system daemon
+	Group      string // optional primary group (e.g. staff on macOS)
+	HomeDir    string // optional explicit HOME for headless LaunchDaemon / systemd
+	TmpDir     string // optional explicit TMPDIR (e.g. inside an APFS quota volume)
 	SystemWide bool
 }
 
@@ -90,8 +93,8 @@ func ProbeTailscaleKey() *protocol.TailscaleKeyInfo {
 	}
 	var parsed struct {
 		Self struct {
-			DNSName    string `json:"DNSName"`
-			KeyExpiry  string `json:"KeyExpiry"`
+			DNSName   string `json:"DNSName"`
+			KeyExpiry string `json:"KeyExpiry"`
 		} `json:"Self"`
 	}
 	if err := json.Unmarshal(out, &parsed); err != nil {

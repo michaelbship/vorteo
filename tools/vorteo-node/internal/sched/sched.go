@@ -59,13 +59,24 @@ func (j *jobEntry) closeDone() {
 	})
 }
 
-type efficiencyOp struct {
+type completedSample struct {
+	finishedAt int64
+	runSec     int64
+	memMiB     int64
+}
+
+type priorityOp struct {
 	pgid       int
+	nice       int
 	background bool
 }
 
-func applyEfficiencyOps(ops []efficiencyOp) {
+func applyPriorityOps(ops []priorityOp) {
 	for _, op := range ops {
+		if op.pgid <= 0 {
+			continue
+		}
+		_ = sys.ApplyPriority(op.pgid, op.nice)
 		_ = sys.ApplyEfficiencyMode(op.pgid, op.background)
 	}
 }
@@ -119,12 +130,14 @@ type PressureState struct {
 	Draining        bool                   `json:"draining"`
 }
 
-// Scheduler owns job admission, DRF fair-share ordering, throttling, and process tracking.
+// Scheduler owns job admission, DRF fair-share ordering, throttling, storage guardrails,
+// rolling queue stats, and process tracking.
 type Scheduler struct {
 	jobsDir     string
 	store       *identity.Store
 	ledger      *ledger.Store
 	auditLog    *audit.Logger
+	storage     *StorageGuard
 	sampleTick  time.Duration
 	maxLogBytes int64
 
@@ -134,10 +147,14 @@ type Scheduler struct {
 	inFlightIdem    map[string]chan struct{} // tenant+key currently being submitted
 	queue           []*jobEntry
 	running         []*jobEntry
+	completedRing   [64]completedSample
+	completedHead   int
+	completedCount  int
 	totalMemMiB     int64
 	reservedOSMiB   int64
 	extReservedMiB  int64
 	pressureLevel   protocol.PressureLevel
+	vmPressure      protocol.PressureLevel
 	pressureExpires time.Time
 	ladderRung      int
 	lastCalmAt      time.Time
@@ -169,6 +186,7 @@ func New(jobsDir string, store *identity.Store, led *ledger.Store, aud *audit.Lo
 		store:         store,
 		ledger:        led,
 		auditLog:      aud,
+		storage:       NewStorageGuard(store.Root, store, aud),
 		sampleTick:    defaultSamplePeriod,
 		maxLogBytes:   defaultMaxJobLogBytes,
 		jobs:          make(map[string]*jobEntry),
@@ -177,10 +195,16 @@ func New(jobsDir string, store *identity.Store, led *ledger.Store, aud *audit.Lo
 		totalMemMiB:   totalMem,
 		reservedOSMiB: reservedOS,
 		pressureLevel: protocol.PressureGreen,
+		vmPressure:    protocol.PressureGreen,
 		lastCalmAt:    time.Now(),
 		stopCh:        make(chan struct{}),
 		now:           time.Now,
 	}, nil
+}
+
+// Storage returns the scheduler's Tier 1 storage guardrail manager.
+func (s *Scheduler) Storage() *StorageGuard {
+	return s.storage
 }
 
 // Start launches the background 5-second resource sampler and ladder step-down loop.
@@ -249,9 +273,11 @@ func (s *Scheduler) ApplyPressure(u PressureUpdate) error {
 		ttlSec = MaxPressureTTLSeconds
 	}
 	ttl := time.Duration(ttlSec) * time.Second
+	if u.Level != "" || u.ReservedMemMiB != nil {
+		s.pressureExpires = s.now().Add(ttl)
+	}
 	if u.Level != "" {
 		s.pressureLevel = u.Level
-		s.pressureExpires = s.now().Add(ttl)
 		switch u.Level {
 		case protocol.PressureDegraded:
 			if s.ladderRung < 1 {
@@ -265,10 +291,51 @@ func (s *Scheduler) ApplyPressure(u PressureUpdate) error {
 			s.lastCalmAt = s.now()
 		}
 	}
-	effOps := s.applyLadderLocked()
+	prioOps := s.applyLadderLocked()
 	s.mu.Unlock()
-	applyEfficiencyOps(effOps)
+	applyPriorityOps(prioOps)
 	return nil
+}
+
+// QueueStats computes privacy-preserving rolling queue drain metrics from the
+// fixed 64-entry completion ring buffer (<1 us, zero peer command/identity leaks).
+func (s *Scheduler) QueueStats() protocol.QueueStatsSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	nowUnix := s.now().Unix()
+	oneHourAgo := nowUnix - 3600
+	dayAgo := nowUnix - 86400
+
+	var stats protocol.QueueStatsSnapshot
+	stats.TotalQueued = len(s.queue)
+
+	var durations [64]int64
+	nDur := 0
+	for i := 0; i < s.completedCount; i++ {
+		sample := s.completedRing[i]
+		if sample.finishedAt >= oneHourAgo {
+			stats.Completed1h++
+			stats.MemGiBCompleted1h += float64(sample.memMiB) / 1024.0
+		}
+		if sample.finishedAt >= dayAgo && sample.runSec > 0 {
+			durations[nDur] = sample.runSec
+			nDur++
+		}
+	}
+	if nDur > 0 {
+		slice := durations[:nDur]
+		sort.Slice(slice, func(i, j int) bool { return slice[i] < slice[j] })
+		stats.MedianRunSec24h = slice[nDur/2]
+		p90Idx := (nDur*9 - 1) / 10
+		if p90Idx < 0 {
+			p90Idx = 0
+		}
+		if p90Idx >= nDur {
+			p90Idx = nDur - 1
+		}
+		stats.P90RunSec24h = slice[p90Idx]
+	}
+	return stats
 }
 
 // PressureStatus returns current reservation, pressure level, ladder rung, and queue depth.
@@ -362,6 +429,15 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		return protocol.JobSnapshot{}, err
 	}
 	req.Cwd = cwd
+	if req.EstimatedSec < 0 {
+		req.EstimatedSec = 0
+	}
+	if req.EstimatedSec > 86400 {
+		req.EstimatedSec = 86400
+	}
+	if err := s.storage.CheckAdmission(access, 0, "exec.start"); err != nil {
+		return protocol.JobSnapshot{}, err
+	}
 	if req.MemoryMiB <= 0 {
 		req.MemoryMiB = defaultJobMemMiB
 	}
@@ -483,6 +559,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 			State:          protocol.JobQueued,
 			Priority:       req.Priority,
 			MemoryMiB:      req.MemoryMiB,
+			EstimatedSec:   req.EstimatedSec,
 			CreatedAt:      s.now().Unix(),
 		},
 		req:      req,
@@ -507,10 +584,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 
 	s.dispatch()
 
-	entry.mu.Lock()
-	snap := entry.snap
-	entry.mu.Unlock()
-	return snap, nil
+	return s.enrichedSnapshot(entry), nil
 }
 
 // Get returns the current snapshot of jobID, enforcing tenant ownership.
@@ -519,9 +593,7 @@ func (s *Scheduler) Get(tenant, jobID string) (protocol.JobSnapshot, error) {
 	if err != nil {
 		return protocol.JobSnapshot{}, err
 	}
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	return entry.snap, nil
+	return s.enrichedSnapshot(entry), nil
 }
 
 // List returns all jobs owned by tenant, newest first.
@@ -533,15 +605,128 @@ func (s *Scheduler) List(tenant string) []protocol.JobSnapshot {
 			entries = append(entries, j)
 		}
 	}
+	positions := s.computeQueuePositionsLocked()
+	nowUnix := s.now().Unix()
 	s.mu.Unlock()
 	out := make([]protocol.JobSnapshot, 0, len(entries))
 	for _, j := range entries {
 		j.mu.Lock()
-		out = append(out, j.snap)
+		snap := j.snap
 		j.mu.Unlock()
+		applyDerivedFields(&snap, positions, nowUnix)
+		out = append(out, snap)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out
+}
+
+type queuePosInfo struct {
+	overall   int
+	tenantPos int
+	aheadMem  int64
+}
+
+func (s *Scheduler) computeQueuePositionsLocked() map[string]queuePosInfo {
+	if len(s.queue) == 0 {
+		return nil
+	}
+	poolMem := max(s.buildPoolMemLocked(), 1)
+	tenantMem := make(map[string]int64)
+	activeUrgent := make(map[string]bool)
+	for _, r := range s.running {
+		tenantMem[r.snap.Tenant] += r.snap.MemoryMiB
+		if r.snap.Priority == protocol.PriorityUrgent {
+			activeUrgent[r.snap.Tenant] = true
+		}
+	}
+	type ranked struct {
+		entry      *jobEntry
+		urgent     bool
+		belowShare bool
+		ratio      float64
+	}
+	ordered := make([]ranked, 0, len(s.queue))
+	for _, q := range s.queue {
+		share := s.tenantShareLocked(q.snap.Tenant)
+		guaranteed := int64(float64(poolMem) * share)
+		ordered = append(ordered, ranked{
+			entry:      q,
+			urgent:     q.snap.Priority == protocol.PriorityUrgent && !activeUrgent[q.snap.Tenant],
+			belowShare: tenantMem[q.snap.Tenant] < guaranteed,
+			ratio:      s.ledger.Usage(q.snap.Tenant) / max(share, 0.01),
+		})
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		a, b := ordered[i], ordered[j]
+		if a.urgent != b.urgent {
+			return a.urgent
+		}
+		if a.belowShare != b.belowShare {
+			return a.belowShare
+		}
+		if a.entry.snap.Tenant != b.entry.snap.Tenant {
+			if a.ratio != b.ratio {
+				return a.ratio < b.ratio
+			}
+			return a.entry.snap.CreatedAt < b.entry.snap.CreatedAt
+		}
+		if a.entry.req.LocalRank != b.entry.req.LocalRank {
+			return a.entry.req.LocalRank < b.entry.req.LocalRank
+		}
+		return a.entry.snap.CreatedAt < b.entry.snap.CreatedAt
+	})
+
+	positions := make(map[string]queuePosInfo, len(ordered))
+	tenantCounts := make(map[string]int)
+	var aheadMem int64
+	for idx, item := range ordered {
+		t := item.entry.snap.Tenant
+		tenantCounts[t]++
+		positions[item.entry.snap.JobID] = queuePosInfo{
+			overall:   idx + 1,
+			tenantPos: tenantCounts[t],
+			aheadMem:  aheadMem,
+		}
+		aheadMem += item.entry.snap.MemoryMiB
+	}
+	return positions
+}
+
+func applyDerivedFields(snap *protocol.JobSnapshot, positions map[string]queuePosInfo, nowUnix int64) {
+	if snap.State == protocol.JobQueued {
+		if pos, ok := positions[snap.JobID]; ok {
+			snap.QueuePosition = pos.overall
+			snap.TenantQueuePosition = pos.tenantPos
+			snap.QueuedAheadMemMiB = pos.aheadMem
+		}
+		return
+	}
+	snap.QueuePosition = 0
+	snap.TenantQueuePosition = 0
+	snap.QueuedAheadMemMiB = 0
+	if (snap.State == protocol.JobRunning || snap.State == protocol.JobPaused) && snap.EstimatedSec > 0 && snap.StartedAt > 0 {
+		elapsed := int(nowUnix - snap.StartedAt)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		rem := snap.EstimatedSec - elapsed
+		if rem < 0 {
+			rem = 0
+		}
+		snap.EstimatedRemainingSec = rem
+	}
+}
+
+func (s *Scheduler) enrichedSnapshot(entry *jobEntry) protocol.JobSnapshot {
+	s.mu.Lock()
+	positions := s.computeQueuePositionsLocked()
+	nowUnix := s.now().Unix()
+	s.mu.Unlock()
+	entry.mu.Lock()
+	snap := entry.snap
+	entry.mu.Unlock()
+	applyDerivedFields(&snap, positions, nowUnix)
+	return snap
 }
 
 // Wait blocks up to req.TimeoutSec (clamped <= 50s) for completion or new log output.
@@ -563,8 +748,8 @@ func (s *Scheduler) Wait(ctx context.Context, tenant string, req protocol.ExecWa
 	}
 
 	readLogs := func() (protocol.ExecWaitResponse, bool) {
+		snap := s.enrichedSnapshot(entry)
 		entry.mu.Lock()
-		snap := entry.snap
 		logPath := entry.logPath
 		entry.mu.Unlock()
 
@@ -718,11 +903,11 @@ func (s *Scheduler) dispatch() {
 }
 
 // pickNextQueuedLocked implements the "Who runs next" decision tree from fair-share-slide.html:
-// 1. Urgent job waiting? (max 1 active urgent per tenant; least-used/share wins)
-// 2. Otherwise: tenants currently below their 1/N guaranteed share go first,
-//    then lowest (decayedUsage / shareFraction); ties go to earliest arrival.
-// 3. Within the winning tenant, highest LocalRank (lowest number), then FIFO.
-// 4. Admit only if MemoryMiB fits freeMem; allow smaller eligible jobs to backfill.
+//  1. Urgent job waiting? (max 1 active urgent per tenant; least-used/share wins)
+//  2. Otherwise: tenants currently below their 1/N guaranteed share go first,
+//     then lowest (decayedUsage / shareFraction); ties go to earliest arrival.
+//  3. Within the winning tenant, highest LocalRank (lowest number), then FIFO.
+//  4. Admit only if MemoryMiB fits freeMem; allow smaller eligible jobs to backfill.
 func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
 	// Collect active urgent tenants and current memory held per tenant.
 	activeUrgent := make(map[string]bool)
@@ -736,12 +921,12 @@ func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
 	poolMem := s.buildPoolMemLocked()
 
 	type candidate struct {
-		idx       int
-		entry     *jobEntry
-		urgent    bool
+		idx        int
+		entry      *jobEntry
+		urgent     bool
 		belowShare bool
-		ratio     float64
-		borrowed  bool
+		ratio      float64
+		borrowed   bool
 	}
 	var eligible []candidate
 	for i, q := range s.queue {
@@ -965,6 +1150,22 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 	snap := entry.snap
 	entry.mu.Unlock()
 
+	// Record completed duration into the fixed 64-entry rolling stats ring buffer.
+	if snap.StartedAt > 0 {
+		runSec := max(int64(1), snap.FinishedAt-snap.StartedAt)
+		s.mu.Lock()
+		s.completedRing[s.completedHead] = completedSample{
+			finishedAt: snap.FinishedAt,
+			runSec:     runSec,
+			memMiB:     snap.MemoryMiB,
+		}
+		s.completedHead = (s.completedHead + 1) % len(s.completedRing)
+		if s.completedCount < len(s.completedRing) {
+			s.completedCount++
+		}
+		s.mu.Unlock()
+	}
+
 	decision := "allowed"
 	if snap.State == protocol.JobFailed {
 		decision = "error"
@@ -991,24 +1192,73 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 }
 
 func (s *Scheduler) sampleAndMaintain() {
+	vmPressure := sys.VMPressure()
 	s.mu.Lock()
 	now := s.now()
-	var effOps []efficiencyOp
-	if s.pressureLevel != protocol.PressureGreen && now.After(s.pressureExpires) {
+	var prioOps []priorityOp
+	s.vmPressure = vmPressure
+	if (s.pressureLevel != protocol.PressureGreen || s.extReservedMiB > 0) && !s.pressureExpires.IsZero() && now.After(s.pressureExpires) {
 		s.pressureLevel = protocol.PressureGreen
+		s.extReservedMiB = 0
 		s.lastCalmAt = now
 	}
-	if s.pressureLevel == protocol.PressureGreen && s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
+	// Escalate ladder if native kernel VM pressure is elevated even without pressure.sock input.
+	effectiveLevel := s.pressureLevel
+	if vmPressure == protocol.PressureCritical {
+		effectiveLevel = protocol.PressureCritical
+		if s.ladderRung < 3 {
+			s.ladderRung = 3
+			prioOps = s.applyLadderLocked()
+		}
+	} else if vmPressure == protocol.PressureDegraded && effectiveLevel == protocol.PressureGreen {
+		effectiveLevel = protocol.PressureDegraded
+		if s.ladderRung < 1 {
+			s.ladderRung = 1
+			prioOps = s.applyLadderLocked()
+		}
+	}
+	if effectiveLevel == protocol.PressureGreen && s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
 		s.ladderRung--
 		s.lastCalmAt = now
-		effOps = s.applyLadderLocked()
+		prioOps = s.applyLadderLocked()
 	}
 	runningCopy := append([]*jobEntry(nil), s.running...)
 	poolMem := max(s.buildPoolMemLocked(), 1)
 	cores := float64(max(runtime.NumCPU(), 1))
 	s.mu.Unlock()
 
-	applyEfficiencyOps(effOps)
+	applyPriorityOps(prioOps)
+
+	// Emergency OS free-disk floor protection: terminate newest running job if disk plunges below floor.
+	if breached, freeBytes, floorBytes := s.storage.FreeDiskFloorBreached(); breached && len(runningCopy) > 0 {
+		victim := runningCopy[len(runningCopy)-1]
+		victim.mu.Lock()
+		vPGID := victim.pgid
+		vHostID := victim.snap.HostID
+		vTenant := victim.snap.Tenant
+		vJobID := victim.snap.JobID
+		vAttr := victim.req.Attribution
+		victim.snap.State = protocol.JobCancelled
+		victim.snap.Error = fmt.Sprintf("cancelled: OS free disk %s below safety floor %s", formatBytes(freeBytes), formatBytes(floorBytes))
+		victim.mu.Unlock()
+		if vPGID > 0 {
+			_ = sys.SignalProcessGroup(vPGID, syscall.SIGCONT)
+			_ = sys.SignalProcessGroup(vPGID, syscall.SIGTERM)
+			scheduleGuardedKill(vPGID, 2*time.Second, victim.doneCh)
+		}
+		_, _ = s.auditLog.Append(audit.Event{
+			Action:      "exec.disk_floor_kill",
+			Decision:    "denied",
+			Reason:      fmt.Sprintf("free disk %s breached OS floor %s", formatBytes(freeBytes), formatBytes(floorBytes)),
+			HostID:      vHostID,
+			Tenant:      vTenant,
+			WorkspaceID: vAttr.WorkspaceID,
+			AgentID:     vAttr.AgentID,
+			ThreadID:    vAttr.ThreadID,
+			RequestID:   vAttr.RequestID,
+			JobID:       vJobID,
+		})
+	}
 
 	for _, j := range runningCopy {
 		j.mu.Lock()
@@ -1068,9 +1318,12 @@ func (s *Scheduler) sampleAndMaintain() {
 	s.dispatch()
 }
 
-// applyLadderLocked applies the 4-rung throttling/pause ladder across active jobs and returns
-// efficiency-mode operations to execute outside s.mu and j.mu.
-func (s *Scheduler) applyLadderLocked() []efficiencyOp {
+// applyLadderLocked applies the 4-rung throttling ladder across active jobs and returns
+// priority/efficiency operations to execute outside s.mu and j.mu.
+// Non-restartable jobs use floor-only nice + efficiency mode rather than SIGSTOP so
+// live builds, sockets, and file locks never deadlock or pin RAM unnecessarily; only
+// jobs explicitly marked Restartable=true are paused via SIGSTOP at Rungs 2-3.
+func (s *Scheduler) applyLadderLocked() []priorityOp {
 	// Sort running newest-first so newest borrowers yield first.
 	type sortableJob struct {
 		entry     *jobEntry
@@ -1087,13 +1340,18 @@ func (s *Scheduler) applyLadderLocked() []efficiencyOp {
 		return ordered[i].startedAt > ordered[j].startedAt
 	})
 
-	var effOps []efficiencyOp
+	var ops []priorityOp
 	for _, item := range ordered {
 		j := item.entry
 		j.mu.Lock()
 		pgid := j.pgid
 		borrowed := j.snap.Borrowed
 		bg := j.snap.Priority == protocol.PriorityBackground
+		restartable := j.req.Restartable
+		baseNice := 5
+		if borrowed || bg {
+			baseNice = 15
+		}
 		switch s.ladderRung {
 		case 0:
 			if j.snap.State == protocol.JobPaused {
@@ -1101,36 +1359,54 @@ func (s *Scheduler) applyLadderLocked() []efficiencyOp {
 				j.snap.State = protocol.JobRunning
 			}
 			if pgid > 0 {
-				effOps = append(effOps, efficiencyOp{pgid: pgid, background: false})
+				ops = append(ops, priorityOp{pgid: pgid, nice: baseNice, background: false})
 			}
 		case 1:
 			if j.snap.State == protocol.JobPaused {
 				_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
 				j.snap.State = protocol.JobRunning
 			}
-			if (borrowed || bg) && pgid > 0 {
-				effOps = append(effOps, efficiencyOp{pgid: pgid, background: true})
+			if pgid > 0 {
+				if borrowed || bg {
+					ops = append(ops, priorityOp{pgid: pgid, nice: 19, background: true})
+				} else {
+					ops = append(ops, priorityOp{pgid: pgid, nice: baseNice, background: false})
+				}
 			}
 		case 2:
 			if borrowed || bg {
-				if j.snap.State == protocol.JobRunning {
+				if pgid > 0 {
+					ops = append(ops, priorityOp{pgid: pgid, nice: 19, background: true})
+				}
+				if restartable && j.snap.State == protocol.JobRunning {
 					_ = sys.SignalProcessGroup(pgid, syscall.SIGSTOP)
 					j.snap.State = protocol.JobPaused
 				}
-			} else if j.snap.State == protocol.JobPaused {
-				// Stepping down from Rung 3 -> 2 resumes in-share normal/urgent jobs immediately.
-				_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
-				j.snap.State = protocol.JobRunning
+			} else {
+				if j.snap.State == protocol.JobPaused {
+					_ = sys.SignalProcessGroup(pgid, syscall.SIGCONT)
+					j.snap.State = protocol.JobRunning
+				}
+				if pgid > 0 {
+					targetNice := 19
+					if j.snap.Priority == protocol.PriorityUrgent {
+						targetNice = 10
+					}
+					ops = append(ops, priorityOp{pgid: pgid, nice: targetNice, background: j.snap.Priority != protocol.PriorityUrgent})
+				}
 			}
 		case 3:
-			if j.snap.State == protocol.JobRunning {
+			if pgid > 0 {
+				ops = append(ops, priorityOp{pgid: pgid, nice: 19, background: true})
+			}
+			if restartable && j.snap.State == protocol.JobRunning {
 				_ = sys.SignalProcessGroup(pgid, syscall.SIGSTOP)
 				j.snap.State = protocol.JobPaused
 			}
 		}
 		j.mu.Unlock()
 	}
-	return effOps
+	return ops
 }
 
 func (s *Scheduler) buildPoolMemLocked() int64 {
@@ -1259,11 +1535,34 @@ func minimalEnv(osUser *sys.OSUserInfo, multiTenant bool) []string {
 		home = osUser.HomeDir
 		userName = osUser.Username
 	}
-	return []string{
+	env := []string{
 		"PATH=" + pathVal,
 		"HOME=" + home,
 		"USER=" + userName,
 		"LANG=en_US.UTF-8",
 		"TERM=dumb",
 	}
+	// Preserve TMPDIR (or steer it inside $HOME/.tmp) so compiler/build temp files
+	// count against quota-enforced user volumes instead of spilling onto OS /tmp.
+	tmpDir := ""
+	if !multiTenant {
+		tmpDir = os.Getenv("TMPDIR")
+		if tmpDir == "" && home != "" {
+			candidate := filepath.Join(home, ".tmp")
+			if st, err := os.Stat(candidate); err == nil && st.IsDir() {
+				tmpDir = candidate
+			}
+		}
+	} else if home != "" {
+		candidate := filepath.Join(home, ".tmp")
+		_ = os.MkdirAll(candidate, 0700)
+		if osUser != nil {
+			_ = os.Chown(candidate, int(osUser.UID), int(osUser.GID))
+		}
+		tmpDir = candidate
+	}
+	if tmpDir != "" {
+		env = append(env, "TMPDIR="+tmpDir)
+	}
+	return env
 }

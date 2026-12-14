@@ -124,13 +124,13 @@ type WitnessFunc func(rc Receipt) error
 
 // Logger maintains the append-only, signed local chain and optional live witnesses.
 type Logger struct {
-	dir     string
-	nodeID  string
-	nodeFP  string
-	bootID  string
-	mode    protocol.AuditMode
-	key     *ecdsa.PrivateKey
-	pub     *ecdsa.PublicKey
+	dir    string
+	nodeID string
+	nodeFP string
+	bootID string
+	mode   protocol.AuditMode
+	key    *ecdsa.PrivateKey
+	pub    *ecdsa.PublicKey
 
 	witnessMu sync.Mutex // serializes Append + witness delivery in strict sequence order
 	mu        sync.Mutex
@@ -381,6 +381,55 @@ func (l *Logger) ReadRange(afterSeq uint64, limit int) ([]Receipt, error) {
 			return nil, err
 		}
 		if rc.Record.Sequence > afterSeq {
+			out = append(out, rc.WithRawRecord())
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out, scanner.Err()
+}
+
+// ReadRangeForTenant returns up to limit verified receipts strictly after afterSeq
+// filtered to a single tenant (or all records when tenant is empty).
+func (l *Logger) ReadRangeForTenant(afterSeq uint64, limit int, tenant string) ([]Receipt, error) {
+	if tenant == "" {
+		return l.ReadRange(afterSeq, limit)
+	}
+	if limit <= 0 || limit > 1000 {
+		limit = 200
+	}
+	l.mu.Lock()
+	snapshotSize := l.size
+	closed := l.f == nil
+	l.mu.Unlock()
+
+	f, err := os.Open(filepath.Join(l.dir, "events.jsonl"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+	if closed {
+		if st, err := f.Stat(); err == nil {
+			snapshotSize = st.Size()
+		}
+	}
+	var out []Receipt
+	scanner := bufio.NewScanner(io.LimitReader(f, snapshotSize))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rc Receipt
+		if err := json.Unmarshal(line, &rc); err != nil {
+			return nil, err
+		}
+		if rc.Record.Sequence > afterSeq && rc.Record.Event.Tenant == tenant {
 			out = append(out, rc.WithRawRecord())
 			if len(out) >= limit {
 				break
