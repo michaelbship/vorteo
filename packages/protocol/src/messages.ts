@@ -1265,6 +1265,23 @@ export const AgentSnapshotPayloadSchema = z.object({
   // switch whose carried session had a turn fail before any turn completed on it. While it is
   // set, a switch request with `recordedContext` replaces that session.
   failedCarrySwitchId: z.string().optional(),
+  // COMPAT(agentHistoryLookup): added 2026-12-06; older daemons omit it. What the session started
+  // by the thread's latest switch may look up: `all`, `this-provider` (history from another vendor
+  // stays out) or `off`. A string, so later values do not break older clients; treat unknown
+  // values as unknown. `declinedBefore`: the owner declined lookups on an earlier switch.
+  // `crossedVendor`: some switch moved the thread to another vendor. `boundarySwitchId` names the
+  // switch before which history stays out, and `withheldReason` why (`owner-declined`,
+  // `no-owner-answer`, `unrecorded`; a string, as `scope` is). Retain the gate through 2027-06-06.
+  historyLookup: z
+    .object({
+      switchId: z.string(),
+      scope: z.string(),
+      declinedBefore: z.boolean().optional(),
+      crossedVendor: z.boolean().optional(),
+      boundarySwitchId: z.string().optional(),
+      withheldReason: z.string().optional(),
+    })
+    .optional(),
   // COMPAT(usageLimitResume): added 2026-10-22; older daemons omit it.
   usageLimitHold: UsageLimitHoldSchema.optional(),
   provider: AgentProviderSchema,
@@ -2947,6 +2964,13 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   // COMPAT(presetFenceSetting): added 2026-11-23. The CLI names the agent whose shell runs it,
   // from PASEO_AGENT_ID; the daemon checks that caller against the preset fence. Self-declared.
   callerAgentId: z.string().optional(),
+  // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06. The owner's
+  // answer in the app's switch
+  // confirmation: whether the new session may look up the thread's earlier history from another
+  // vendor. The daemon counts it only from the owner's own password-admitted, direct connection
+  // and records no answer otherwise. Older daemons strip it; clients send it only when
+  // `server_info.features.agentHistoryLookup` is advertised.
+  historyLookups: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -3032,6 +3056,22 @@ export const AgentMoveResponseMessageSchema = z.object({
     /** Why a refused move was refused; an open string so newer daemons can add reasons. */
     refusal: z.string().optional(),
   }),
+});
+
+/**
+ * Turns off history lookups for a thread, for good. It has no on/off field on purpose: no request
+ * turns lookups back on. Gated on `server_info.features.agentHistoryLookup`
+ * (COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06).
+ */
+export const AgentHistoryLookupDisableRequestMessageSchema = z.object({
+  type: z.literal("agent.history_lookup.disable.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentHistoryLookupDisableResponseMessageSchema = z.object({
+  type: z.literal("agent.history_lookup.disable.response"),
+  payload: AgentActionResponsePayloadSchema,
 });
 
 export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
@@ -4451,6 +4491,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentDetachRequestMessageSchema,
   AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentMoveRequestMessageSchema,
+  AgentHistoryLookupDisableRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   CheckoutStatusRequestSchema,
@@ -5183,6 +5224,10 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: z.boolean().optional(),
+        // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06. The
+        // history tool, the switch's `historyLookups` answer, the snapshot's `historyLookup` and
+        // the disable request.
+        agentHistoryLookup: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
@@ -8926,6 +8971,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentDetachResponseMessageSchema,
   AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentMoveResponseMessageSchema,
+  AgentHistoryLookupDisableResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -9170,6 +9216,9 @@ export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyResponseMessageSchema
 >;
 export type AgentMoveResponseMessage = z.infer<typeof AgentMoveResponseMessageSchema>;
+export type AgentHistoryLookupDisableResponseMessage = z.infer<
+  typeof AgentHistoryLookupDisableResponseMessageSchema
+>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
@@ -9370,6 +9419,9 @@ export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
   typeof AgentNativeSessionContinueInCopyRequestMessageSchema
 >;
 export type AgentMoveRequestMessage = z.infer<typeof AgentMoveRequestMessageSchema>;
+export type AgentHistoryLookupDisableRequestMessage = z.infer<
+  typeof AgentHistoryLookupDisableRequestMessageSchema
+>;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;
 export type CheckoutStatusResponse = z.infer<typeof CheckoutStatusResponseSchema>;

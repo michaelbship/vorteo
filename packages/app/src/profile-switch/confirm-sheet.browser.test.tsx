@@ -25,6 +25,27 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
   ),
 }));
 
+// The test theme cannot colour the animated toggle; a checkbox stands in for what it reports.
+vi.mock("@/components/ui/switch", async () => {
+  const react = await import("react");
+  function Switch({
+    value,
+    onValueChange,
+    testID,
+  }: {
+    value: boolean;
+    onValueChange?: (value: boolean) => void;
+    testID?: string;
+  }) {
+    const change = react.useCallback(
+      (event: React.ChangeEvent<HTMLInputElement>) => onValueChange?.(event.target.checked),
+      [onValueChange],
+    );
+    return <input type="checkbox" checked={value} onChange={change} data-testid={testID} />;
+  }
+  return { Switch };
+});
+
 let root: Root;
 let container: HTMLDivElement;
 
@@ -55,10 +76,12 @@ function Harness({
   switches,
   onNewTask,
   busy,
+  historyQuestion,
 }: {
   switches: Deferred[];
   onNewTask: () => void;
   busy: boolean;
+  historyQuestion?: { asks: boolean; startsOn: boolean };
 }) {
   const [open, setOpen] = useState(true);
   const close = useCallback(() => setOpen(false), []);
@@ -74,6 +97,7 @@ function Harness({
     <ProfileSwitchSheet
       profileName="Codex 2"
       busy={busy}
+      historyQuestion={historyQuestion}
       onSwitch={switchThread}
       onNewTask={onNewTask}
       onClose={close}
@@ -81,8 +105,22 @@ function Harness({
   );
 }
 
-function mount(switches: Deferred[], onNewTask = vi.fn(), busy = false) {
-  act(() => root.render(<Harness switches={switches} onNewTask={onNewTask} busy={busy} />));
+function mount(
+  switches: Deferred[],
+  onNewTask = vi.fn(),
+  busy = false,
+  historyQuestion?: { asks: boolean; startsOn: boolean },
+) {
+  act(() =>
+    root.render(
+      <Harness
+        switches={switches}
+        onNewTask={onNewTask}
+        busy={busy}
+        historyQuestion={historyQuestion}
+      />,
+    ),
+  );
   return onNewTask;
 }
 
@@ -102,8 +140,26 @@ test("shows progress while switching and closes when the daemon accepts", async 
   await expect.element(page.getByTestId("profile-switch-new-task")).toBeDisabled();
   expect(switches).toHaveLength(1);
   expect(switches[0].request.stopTurn).toBe(false);
+  // Not asked, so no answer goes with the switch.
+  expect(switches[0].request.historyLookups).toBeUndefined();
   await act(async () => switches[0].resolve());
   await expect.element(page.getByText("Sheet closed", { exact: true })).toBeVisible();
+});
+
+// The owner's answer to whether the new session may look up earlier tool results: on by default,
+// off once the owner declined on an earlier switch, and whatever the owner set it to.
+test.each([
+  { startsOn: true, flip: false, sent: true },
+  { startsOn: true, flip: true, sent: false },
+  { startsOn: false, flip: false, sent: false },
+  { startsOn: false, flip: true, sent: true },
+])("sends the owner's history lookup answer: starts $startsOn, flipped $flip", async (row) => {
+  const switches: Deferred[] = [];
+  mount(switches, vi.fn(), false, { asks: true, startsOn: row.startsOn });
+  if (row.flip) await page.getByTestId("profile-switch-history-lookups").click();
+  await switchButton().click();
+  expect(switches[0].request.historyLookups).toBe(row.sent);
+  await act(async () => switches[0].resolve());
 });
 
 test("offers to stop a running turn and reports each stage", async () => {

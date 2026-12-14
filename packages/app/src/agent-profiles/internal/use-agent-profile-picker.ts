@@ -24,6 +24,7 @@ import { ProfileHandoffModal } from "../handoff-modal";
 import { ProfileSwitchSheet, type ProfileSwitchRequest } from "@/profile-switch/confirm-sheet";
 import { offersStopTurn, switchThreadProfile } from "@/profile-switch/switch-thread";
 import { profileSwitchReason } from "@/profile-switch/reason";
+import { useHistoryLookupQuestion } from "@/profile-switch/history-lookup-question";
 import { useHostFeature } from "@/runtime/host-features";
 import { agentProfileApplyAction } from "./apply-action";
 import type {
@@ -233,9 +234,10 @@ export function useAgentProfilePicker(
       ? offersStopTurn(state.sessions[serverId ?? ""]?.agents.get(target.agentId))
       : false,
   );
+  const historyQuestion = useHistoryLookupQuestion(serverId, target, pendingSwitch, daemonConfig);
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
   const confirmSwitch = useCallback(
-    async ({ stopTurn, onStage }: ProfileSwitchRequest) => {
+    async ({ stopTurn, onStage, historyLookups }: ProfileSwitchRequest) => {
       if (target.kind !== "agent" || !pendingSwitch || !serverId) {
         throw new Error("Select a profile for this thread before switching.");
       }
@@ -254,6 +256,7 @@ export function useAgentProfilePicker(
           model: pendingSwitch.model,
           thinkingOptionId: pendingSwitch.thinkingOptionId,
           reason: profileSwitchReason(items),
+          ...(historyLookups !== undefined ? { historyLookups } : {}),
         };
       };
       await switchThreadProfile(client, agentId, readTarget, { stopTurn, onStage });
@@ -292,6 +295,7 @@ export function useAgentProfilePicker(
       key: `${target.agentId}:${pendingSwitch.id}:${pendingSwitch.provider}`,
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
+      historyQuestion,
       onSwitch: confirmSwitch,
       onNewTask: recovery ? undefined : startSuccessorInstead,
       onClose: closeSwitch,

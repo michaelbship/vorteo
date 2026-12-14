@@ -244,6 +244,7 @@ import {
   type PresetFenceRequest,
 } from "./agent/lead-launch/fence.js";
 import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
+import { admitOwnerHistoryAnswer } from "./agent/history/owner-answer.js";
 import {
   FACTORY_OWNER_ONLY_CODE,
   FactoryRefusal,
@@ -3166,7 +3167,7 @@ export class Session {
   ): Promise<void> | undefined {
     return (
       this.dispatchAgentRewindMessage(msg, source) ??
-      this.dispatchAgentRelationshipMessage(msg) ??
+      this.dispatchAgentRelationshipMessage(msg, source) ??
       this.dispatchAgentTimelineMessage(msg, source)
     );
   }
@@ -3695,7 +3696,10 @@ export class Session {
     }
   }
 
-  private dispatchAgentRelationshipMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentRelationshipMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
@@ -3704,7 +3708,9 @@ export class Session {
       case "agent.move.request":
         return this.handleMoveAgentRequest(msg);
       case "agent.profile.switch.request":
-        return this.handleAgentProfileSwitchRequest(msg);
+        return this.handleAgentProfileSwitchRequest(msg, source);
+      case "agent.history_lookup.disable.request":
+        return this.handleHistoryLookupDisableRequest(msg);
       default:
         return undefined;
     }
@@ -6157,12 +6163,64 @@ export class Session {
     }
   }
 
+  /**
+   * The owner's answer to the switch confirmation's history-lookup question, when this socket may
+   * give one. Any other answer is dropped, so the switch counts as one nobody confirmed.
+   */
+  private ownerHistoryLookupAnswer(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    source: object | undefined,
+  ): boolean | undefined {
+    if (msg.historyLookups === undefined) return undefined;
+    if (
+      admitOwnerHistoryAnswer({
+        principalId: this.principalId,
+        credential: this.credentialFor(source),
+        routed: this.hostLinkFor(source) !== null,
+        callerAgentId: msg.callerAgentId,
+      })
+    )
+      return msg.historyLookups;
+    this.sessionLogger.warn(
+      { agentId: msg.agentId, requestId: msg.requestId, credential: this.credentialFor(source) },
+      "session: history lookup answer ignored; it did not come from the owner's app",
+    );
+    return undefined;
+  }
+
+  private async handleHistoryLookupDisableRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.history_lookup.disable.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    try {
+      const result = await this.agentManager.disableHistoryLookups(agentId);
+      if (!result.live) await this.agentUpdates.emitStoredRecord(result.record);
+      this.sessionLogger.info({ agentId }, "session: history lookups turned off");
+      this.emit({
+        type: "agent.history_lookup.disable.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.history_lookup.disable.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to turn off history lookups"),
+        },
+      });
+    }
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    socket?: object,
   ): Promise<void> {
     const { agentId, requestId } = msg;
     const logFields = { agentId, requestId, provider: msg.provider, profileId: msg.profileId };
     this.sessionLogger.info(logFields, "session: agent.profile.switch.request");
+    const ownerHistoryLookups = this.ownerHistoryLookupAnswer(msg, socket);
     try {
       if (msg.callerAgentId && !msg.dryRun)
         await this.sessionPresetFence("session_switch_agent_profile", msg.callerAgentId, {
@@ -6192,6 +6250,7 @@ export class Session {
         {
           includeResult: true,
           actor: { kind: "principal", id: actorId, label: actorLabel },
+          ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
           // Only requests that carry a source precondition check scope.
           validateScope: sourceScope
             ? async (source) => {

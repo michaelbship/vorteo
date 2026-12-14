@@ -1007,6 +1007,27 @@ export const en = {
         stopping: "Stopping turn...",
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
+        historyLookups:
+          "Let the new session look up this thread's earlier tool results, such as files it read and command output, with its history tool. They may come from another provider, so this sends them to the new one when it asks. Turning it off stops the history tool only: a session that can run commands on this computer could still read them.",
+        historyLookupsDeclined: "You did not allow this on an earlier switch of this thread.",
+      },
+      historyLookup: {
+        all: "The new session can look up this thread's earlier tool results, including those from another provider.",
+        sinceEarlier:
+          "The new session can look up what ran since an earlier switch. Tool results from before that switch stay out; its marker says why.",
+        withheld: {
+          ownerDeclined:
+            "Tool results from before this switch stay out of history lookups: you did not allow them to go to the other provider.",
+          noOwnerAnswer:
+            "Tool results from before this switch stay out of history lookups: the move to another provider was not confirmed in the switch dialog.",
+          unrecorded:
+            "Tool results from before this switch stay out of history lookups: the switch happened before Vorteo asked, and Vorteo cannot confirm that both accounts reach the same company.",
+        },
+        off: "History lookups are off for this thread.",
+        turnOff: "Turn off lookups",
+        confirm: "Turn off for good? Nothing can turn lookups back on for this thread.",
+        confirmAction: "Turn off",
+        cancel: "Keep on",
       },
       recordedContext: {
         message:

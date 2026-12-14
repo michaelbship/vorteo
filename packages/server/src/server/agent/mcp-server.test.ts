@@ -9428,6 +9428,7 @@ import {
   createPaseoAgentToolManifest,
 } from "./tools/paseo-tools.js";
 import { createJournalTools } from "./journal/tools.js";
+import { createThreadHistoryTools } from "./history/tools.js";
 import { createChecklistTools } from "./task-checklist/tools.js";
 import { createQuestionTools } from "./questions/tools.js";
 import { createThreadGoalTools } from "./tools/thread-goal.js";
@@ -9853,6 +9854,7 @@ async function waitForUnexpectedWorkspaceNamingSideEffects(): Promise<void> {
 describe("thread tool declaration authority", () => {
   const cases = [
     { name: "get_journal", method: "readJournal", input: {} },
+    { name: "get_thread_history", method: "readThreadHistory", input: { query: "cat" } },
     {
       name: "append_journal",
       method: "appendJournal",
@@ -9897,6 +9899,7 @@ describe("thread tool declaration authority", () => {
     const manager = {
       readJournal: vi.fn(refuse),
       appendJournal: vi.fn(refuse),
+      readThreadHistory: vi.fn(refuse),
       readChecklist: vi.fn(refuse),
       mutateChecklist: vi.fn(refuse),
       readQuestions: vi.fn(refuse),
@@ -9907,6 +9910,7 @@ describe("thread tool declaration authority", () => {
     };
     const tools = [
       ...createJournalTools(manager, callerAgentId),
+      ...createThreadHistoryTools(manager, callerAgentId),
       ...createChecklistTools(manager, callerAgentId),
       ...createQuestionTools(manager, callerAgentId),
       ...createThreadGoalTools(manager, callerAgentId),
