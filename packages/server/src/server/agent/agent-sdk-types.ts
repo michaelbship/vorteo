@@ -29,6 +29,7 @@ import type {
   ProviderResetOutcome,
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -167,6 +168,7 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  accounts?: ProviderAccountMetadata;
 }
 
 export interface AgentCreateConfigParent {

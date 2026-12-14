@@ -1,9 +1,14 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { ProviderAccountSupport } from "@getpaseo/plugin/server/provider";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
-import { planProviderRemoval, deleteManagedProviderCredentials } from "./removal.js";
+import {
+  planProviderRemoval,
+  deleteManagedProviderCredentials,
+  signOutGenericAccount,
+} from "./removal.js";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -225,4 +230,184 @@ it("retains deletion confirmation across policy projection but rejects account i
   f.providers[f.providerId].label = "Different account name";
   expect(() => deleteManagedProviderCredentials(f, plan.revision)).toThrow("changed");
   expect(existsSync(path.join(f.home, "auth.json"))).toBe(true);
+});
+
+it("plans and deletes exclusively managed generic accounts while guarding symlinks and shared dirs", () => {
+  const f = fixture();
+  const providerId = "copilot-account-44444444-4444-4444-8444-444444444444";
+  const home = path.join(f.paseoHome, "copilot-accounts", providerId);
+  mkdirSync(home, { recursive: true });
+  writeFileSync(path.join(home, "hosts.json"), "token", { mode: 0o600 });
+  const input = {
+    ...f,
+    providerId,
+    providers: {
+      [providerId]: {
+        extends: "copilot",
+        label: "Copilot Work",
+        env: { COPILOT_HOME: home },
+      },
+    },
+  };
+
+  // Shared via symlink alias retains credentials.
+  const alias = path.join(f.paseoHome, "copilot-alias");
+  symlinkSync(home, alias);
+  input.providers.alias = {
+    extends: "copilot",
+    label: "Copilot Alias",
+    env: { COPILOT_HOME: alias },
+  };
+  const sharedPlan = planProviderRemoval(input);
+  expect(sharedPlan.credentials).toBe("shared");
+  expect(sharedPlan.sharedWith).toEqual(["Copilot Alias"]);
+  deleteManagedProviderCredentials(input, sharedPlan.revision);
+  expect(existsSync(path.join(home, "hosts.json"))).toBe(true);
+
+  // Exclusive managed directory is deleted cleanly.
+  delete input.providers.alias;
+  const managedPlan = planProviderRemoval(input);
+  expect(managedPlan.credentials).toBe("managed");
+  deleteManagedProviderCredentials(input, managedPlan.revision);
+  expect(existsSync(home)).toBe(false);
+
+  // Symlink inside managed root pointing to another managed directory is refused.
+  const target = path.join(
+    f.paseoHome,
+    "copilot-accounts",
+    "copilot-account-55555555-5555-4555-8555-555555555555",
+  );
+  mkdirSync(target, { recursive: true });
+  writeFileSync(path.join(target, "hosts.json"), "target-token");
+  symlinkSync(target, home);
+  const symlinkPlan = planProviderRemoval(input);
+  expect(symlinkPlan.credentials).toBe("external");
+  deleteManagedProviderCredentials(input, symlinkPlan.revision);
+  expect(existsSync(path.join(target, "hosts.json"))).toBe(true);
+
+  // Symlink escape outside managed root is treated as external.
+  rmSync(home);
+  const externalDir = path.join(f.paseoHome, "external-copilot");
+  mkdirSync(externalDir, { recursive: true });
+  symlinkSync(externalDir, home);
+  expect(planProviderRemoval(input).credentials).toBe("external");
+});
+
+it("requires managed deletion before legacy config removal for a generic account", async () => {
+  const { DaemonConfigStore } = await import("../../server/daemon-config-store.js");
+  const f = fixture();
+  const providerId = "copilot-account-66666666-6666-4666-8666-666666666666";
+  const home = path.join(f.paseoHome, "copilot-accounts", providerId);
+  mkdirSync(home, { recursive: true });
+  writeFileSync(path.join(home, "hosts.json"), "token");
+  const store = new DaemonConfigStore(
+    f.paseoHome,
+    MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: {
+        [providerId]: {
+          extends: "copilot",
+          label: "Copilot",
+          env: { COPILOT_HOME: home },
+        },
+      },
+    }),
+  );
+  expect(() => store.patch({ removeProviders: [providerId] })).toThrow("connection deletion");
+  const input = { ...f, providerId, providers: store.get().providers };
+  deleteManagedProviderCredentials(input, planProviderRemoval(input).revision);
+  expect(() => store.patch({ removeProviders: [providerId] })).not.toThrow();
+});
+
+it("runs signOutGenericAccount with non-blocking warnings on errors, warnings, and timeout", async () => {
+  await expect(signOutGenericAccount({ accountDir: "/tmp/none" })).resolves.toBeUndefined();
+
+  const okSupport: ProviderAccountSupport = {
+    loginMode: "device-code",
+    buildEnv: ({ accountDir }) => ({ HOME_DIR: accountDir }),
+    signOut: async () => ({}),
+  };
+  await expect(
+    signOutGenericAccount({ accountSupport: okSupport, accountDir: "/tmp/ok" }),
+  ).resolves.toBeUndefined();
+
+  const warnSupport: ProviderAccountSupport = {
+    ...okSupport,
+    signOut: async () => ({ warning: "Could not revoke remote session." }),
+  };
+  await expect(
+    signOutGenericAccount({ accountSupport: warnSupport, accountDir: "/tmp/warn" }),
+  ).resolves.toBe("Could not revoke remote session.");
+
+  const errorSupport: ProviderAccountSupport = {
+    ...okSupport,
+    signOut: async () => {
+      throw new Error("keychain locked");
+    },
+  };
+  await expect(
+    signOutGenericAccount({ accountSupport: errorSupport, accountDir: "/tmp/err" }),
+  ).resolves.toContain("keychain locked");
+
+  vi.useFakeTimers();
+  try {
+    const hangingSupport: ProviderAccountSupport = {
+      ...okSupport,
+      signOut: () => new Promise(() => {}),
+    };
+    const pending = signOutGenericAccount({
+      accountSupport: hangingSupport,
+      accountDir: "/tmp/hang",
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    await expect(pending).resolves.toContain("timed out");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("skips plugin signOut on a projected Dev Antigravity home so Dev removal never revokes Host grant", async () => {
+  const projectedHome = mkdtempSync(path.join(tmpdir(), "vorteo-removal-projected-"));
+  const hostHome = mkdtempSync(path.join(tmpdir(), "vorteo-removal-host-"));
+  try {
+    mkdirSync(path.join(projectedHome, ".vorteo-signin"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      path.join(projectedHome, ".vorteo-signin", "projection.json"),
+      JSON.stringify({ phase: "applied" }),
+      { mode: 0o600 },
+    );
+    mkdirSync(path.join(hostHome, ".gemini", "antigravity-cli"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      path.join(hostHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+      JSON.stringify({
+        token: {
+          access_token: "synthetic-access-host",
+          refresh_token: "synthetic-refresh-host",
+          token_type: "Bearer",
+          expiry: new Date(Date.now() + 3_600_000).toISOString(),
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const signOutSpy = vi.fn(async () => ({}));
+    const support: ProviderAccountSupport = {
+      loginMode: "oauth-code",
+      buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+      signOut: signOutSpy,
+    };
+
+    await expect(
+      signOutGenericAccount({ accountSupport: support, accountDir: projectedHome }),
+    ).resolves.toBeUndefined();
+    expect(signOutSpy).not.toHaveBeenCalled();
+
+    await expect(
+      signOutGenericAccount({ accountSupport: support, accountDir: hostHome }),
+    ).resolves.toBeUndefined();
+    expect(signOutSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    rmSync(projectedHome, { recursive: true, force: true });
+    rmSync(hostHome, { recursive: true, force: true });
+  }
 });

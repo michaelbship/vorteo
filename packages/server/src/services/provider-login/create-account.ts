@@ -1,4 +1,8 @@
 import path from "node:path";
+import { homedir } from "node:os";
+import { isValidGenericAccountBase } from "@getpaseo/protocol/provider-config";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import type { ProviderAccountSupport } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
 import type { DaemonConfigStore } from "../../server/daemon-config-store.js";
 import {
@@ -149,4 +153,133 @@ async function createAccount(
   });
   const label = saved.providers[providerId].label;
   return { providerId, name: typeof label === "string" ? label : name };
+}
+
+export interface GenericAccountCreationInput extends AccountCreationInput {
+  baseProviderId: string;
+  options?: Readonly<Record<string, JsonValue>>;
+  accountSupport: ProviderAccountSupport;
+}
+
+type ExistingGenericProviderEntry = Readonly<{
+  removed?: boolean;
+  extends?: string;
+  env?: unknown;
+  label?: string;
+}>;
+
+function matchesExpectedAccountEnv(
+  env: Readonly<Record<string, string>>,
+  expectedEnv: Readonly<Record<string, string>>,
+  accountDir: string,
+): boolean {
+  const expectedEntries = Object.entries(expectedEnv);
+  if (expectedEntries.length > 0) {
+    return expectedEntries.every(([key, value]) => env[key] === value);
+  }
+  return Object.values(env).includes(accountDir) || Object.keys(env).length === 0;
+}
+
+/** Create a plugin-managed account binding with an isolated folder and validated options/env. */
+export async function createGenericAccount(
+  input: GenericAccountCreationInput,
+): Promise<{ providerId: string; name: string }> {
+  const creationId = z.string().uuid().parse(input.creationId);
+  const name = input.name.trim();
+  if (!name || name.length > 100) {
+    throw new AccountCreationError("Enter an account name of 1 to 100 characters.");
+  }
+  if (!isValidGenericAccountBase(input.baseProviderId)) {
+    throw new AccountCreationError("Invalid base provider identifier.");
+  }
+
+  let validatedOptions = input.options;
+  if (input.accountSupport.validateOptions) {
+    const validation = await input.accountSupport.validateOptions(input.options);
+    if (!validation.ok) {
+      throw new AccountCreationError(validation.error);
+    }
+    if (validation.value !== undefined) {
+      validatedOptions = validation.value;
+    }
+  }
+
+  const providerId = `${input.baseProviderId}-account-${creationId}`;
+  const accountDir = path.join(input.paseoHome, `${input.baseProviderId}-accounts`, providerId);
+  const expectedEnv = await input.accountSupport.buildEnv({
+    accountDir,
+    options: validatedOptions,
+  });
+
+  const validateExistingShape = (
+    existing: ExistingGenericProviderEntry,
+  ): { env: Record<string, string>; label: string } => {
+    if (existing.removed) {
+      throw new AccountCreationError(
+        "This local connection was removed. Restore it in Settings before signing in.",
+      );
+    }
+    const envParsed = AccountEnvironmentSchema.safeParse(existing.env);
+    if (existing.extends !== input.baseProviderId || !envParsed.success) {
+      throw new AccountCreationError("This account identifier is already in use.");
+    }
+    if (typeof existing.label !== "string") {
+      throw new AccountCreationError("The account configuration has no name.");
+    }
+    return { env: envParsed.data, label: existing.label };
+  };
+
+  const validateExisting = async (
+    existing: ExistingGenericProviderEntry,
+  ): Promise<{ providerId: string; name: string }> => {
+    const { env, label } = validateExistingShape(existing);
+    if (input.accountSupport.validateEnv) {
+      if (
+        !(await input.accountSupport.validateEnv(env, {
+          accountDir,
+          options: validatedOptions,
+        }))
+      ) {
+        throw new AccountCreationError("This account identifier is already in use.");
+      }
+    } else if (!matchesExpectedAccountEnv(env, expectedEnv, accountDir)) {
+      throw new AccountCreationError("This account identifier is already in use.");
+    }
+    return { providerId, name: label };
+  };
+
+  const existing = input.store.get().providers[providerId];
+  if (existing) {
+    const account = await validateExisting(existing);
+    await input.accountSupport.prepareDirectory?.({ accountDir, realHome: homedir() });
+    return account;
+  }
+
+  let concurrentExistingBinding: ExistingGenericProviderEntry | undefined;
+  const saved = await input.store.createProviderAccountBinding(
+    providerId,
+    {
+      extends: input.baseProviderId,
+      label: name,
+      enabled: true,
+      env: expectedEnv,
+    },
+    (concurrentExisting) => {
+      if (input.accountSupport.validateEnv) {
+        validateExistingShape(concurrentExisting);
+        concurrentExistingBinding = concurrentExisting;
+        return;
+      }
+      const { env } = validateExistingShape(concurrentExisting);
+      if (!matchesExpectedAccountEnv(env, expectedEnv, accountDir)) {
+        throw new AccountCreationError("This account identifier is already in use.");
+      }
+    },
+  );
+  const label = saved.providers[providerId]?.label;
+  const account = concurrentExistingBinding
+    ? await validateExisting(concurrentExistingBinding)
+    : { providerId, name: typeof label === "string" ? label : name };
+  await input.accountSupport.prepareDirectory?.({ accountDir, realHome: homedir() });
+  return account;
 }

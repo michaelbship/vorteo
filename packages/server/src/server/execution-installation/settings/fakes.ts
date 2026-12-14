@@ -57,7 +57,10 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
       if (!id || !definition.accountSetup || this.config.providers[id]) continue;
       this.accountCreations.push(id);
       this.config.providers[id] = {
-        extends: definition.accountSetup.provider,
+        extends:
+          definition.accountSetup.provider === "generic"
+            ? definition.accountSetup.baseProviderId
+            : definition.accountSetup.provider,
         ...definition.policy,
         env: { LOCAL_ACCOUNT_HOME: `/private/${this.serverId}/${id}` },
       };

@@ -8,7 +8,8 @@ import { randomUUID } from "node:crypto";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { DaemonConfigStore } from "../../server/daemon-config-store.js";
 import { loadPersistedConfig } from "../../server/persisted-config.js";
-import { createCodexAccount } from "./create-account.js";
+import type { ProviderAccountSupport } from "@getpaseo/plugin/server/provider";
+import { createCodexAccount, createGenericAccount } from "./create-account.js";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -276,4 +277,281 @@ it("creates a missing binding as a full sign-in account when upgrading", async (
     CLAUDE_CONFIG_DIR: path.join(f.paseoHome, "claude-accounts", account.providerId),
     VORTEO_CLAUDE_SIGN_IN: "full",
   });
+});
+
+it("creates generic plugin accounts, supports retry idempotency, and validates options and conflicts", async () => {
+  const f = fixture();
+  const accountSupport: ProviderAccountSupport = {
+    loginMode: "device-code",
+    validateOptions(options) {
+      if (options?.host !== undefined && typeof options.host !== "string") {
+        return { ok: false, error: "Host must be a string." };
+      }
+      const host = typeof options?.host === "string" ? options.host.trim() : "github.com";
+      if (!host) return { ok: false, error: "Enter a host." };
+      return { ok: true, value: { host } };
+    },
+    buildEnv({ accountDir, options }) {
+      return {
+        COPILOT_HOME: accountDir,
+        COPILOT_HOST: typeof options?.host === "string" ? options.host : "github.com",
+      };
+    },
+  };
+
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "copilot",
+      creationId: randomUUID(),
+      name: "Work",
+      options: { host: "   " },
+      accountSupport,
+    }),
+  ).rejects.toThrow("Enter a host.");
+
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "../bad",
+      creationId: randomUUID(),
+      name: "Work",
+      accountSupport,
+    }),
+  ).rejects.toThrow("Invalid base provider identifier.");
+
+  const creationId = randomUUID();
+  const created = await createGenericAccount({
+    ...f,
+    baseProviderId: "copilot",
+    creationId,
+    name: " Copilot Work ",
+    options: { host: " ghe.example.test " },
+    accountSupport,
+  });
+  const expectedDir = path.join(f.paseoHome, "copilot-accounts", created.providerId);
+  expect(created).toEqual({ providerId: `copilot-account-${creationId}`, name: "Copilot Work" });
+  expect(f.store.get().providers[created.providerId]).toEqual({
+    extends: "copilot",
+    label: "Copilot Work",
+    enabled: true,
+    env: {
+      COPILOT_HOME: expectedDir,
+      COPILOT_HOST: "ghe.example.test",
+    },
+  });
+
+  // Retry with matching options reconciles idempotently without changing stored label/env.
+  const reopened = new DaemonConfigStore(f.paseoHome, f.store.get());
+  await expect(
+    createGenericAccount({
+      ...f,
+      store: reopened,
+      baseProviderId: "copilot",
+      creationId,
+      name: "Renamed on retry",
+      options: { host: "ghe.example.test" },
+      accountSupport,
+    }),
+  ).resolves.toEqual(created);
+
+  // Retry with conflicting options or tampered env is rejected.
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "copilot",
+      creationId,
+      name: "Copilot Work",
+      options: { host: "other.example.test" },
+      accountSupport,
+    }),
+  ).rejects.toThrow("already in use");
+
+  // Removed account is not recreated on retry.
+  f.store.patch({ providers: { [created.providerId]: { removed: true, enabled: false } } });
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "copilot",
+      creationId,
+      name: "Copilot Work",
+      options: { host: "ghe.example.test" },
+      accountSupport,
+    }),
+  ).rejects.toThrow("Restore it in Settings");
+});
+
+it("keeps the first binding when concurrent creation requests disagree", async () => {
+  const fixtureInput = fixture();
+  const creationId = randomUUID();
+  const accountSupport: ProviderAccountSupport = {
+    loginMode: "none",
+    buildEnv: ({ accountDir, options }) => ({
+      PLUGIN_HOME: accountDir,
+      PLUGIN_REGION: String(options?.region),
+    }),
+  };
+  const input = {
+    ...fixtureInput,
+    creationId,
+    baseProviderId: "custom.plugin",
+    name: "Plugin Account",
+    accountSupport,
+  };
+  const [winner, conflict] = await Promise.allSettled([
+    createGenericAccount({ ...input, options: { region: "east" } }),
+    createGenericAccount({ ...input, options: { region: "west" } }),
+  ]);
+  expect(winner.status).toBe("fulfilled");
+  expect(conflict).toMatchObject({
+    status: "rejected",
+    reason: expect.objectContaining({ message: "This account identifier is already in use." }),
+  });
+  const providerId = `custom.plugin-account-${creationId}`;
+  expect(fixtureInput.store.get().providers[providerId].env?.PLUGIN_REGION).toBe("east");
+});
+
+it("uses custom accountSupport.validateEnv when provided for generic account retries", async () => {
+  const f = fixture();
+  const creationId = randomUUID();
+  const providerId = `custom.plugin-account-${creationId}`;
+  let providers: Record<
+    string,
+    {
+      extends?: string;
+      label?: string;
+      enabled?: boolean;
+      env?: Record<string, string>;
+      removed?: boolean;
+    }
+  > = {};
+  const stubStore = {
+    get: () => ({ ...f.store.get(), providers }),
+    createProviderAccountBinding: async (
+      id: string,
+      entry: { extends?: string; label?: string; enabled?: boolean; env?: Record<string, string> },
+    ) => {
+      providers = { ...providers, [id]: entry };
+      return { ...f.store.get(), providers };
+    },
+  };
+  const accountSupport: ProviderAccountSupport = {
+    loginMode: "api-key",
+    buildEnv: ({ accountDir }) => ({ PLUGIN_HOME: accountDir }),
+    validateEnv: (env, { accountDir }) => env.PLUGIN_HOME === accountDir && env.REQUIRED === "yes",
+  };
+  const created = await createGenericAccount({
+    paseoHome: f.paseoHome,
+    store: stubStore,
+    baseProviderId: "custom.plugin",
+    creationId,
+    name: "Plugin Account",
+    accountSupport,
+  });
+  expect(created.providerId).toBe(providerId);
+  await expect(
+    createGenericAccount({
+      paseoHome: f.paseoHome,
+      store: stubStore,
+      baseProviderId: "custom.plugin",
+      creationId,
+      name: "Plugin Account",
+      accountSupport,
+    }),
+  ).rejects.toThrow("already in use");
+  providers[providerId] = {
+    ...providers[providerId],
+    env: { ...providers[providerId].env, REQUIRED: "yes" },
+  };
+  await expect(
+    createGenericAccount({
+      paseoHome: f.paseoHome,
+      store: stubStore,
+      baseProviderId: "custom.plugin",
+      creationId,
+      name: "Plugin Account",
+      accountSupport,
+    }),
+  ).resolves.toEqual(created);
+});
+
+it("persists antigravity accounts through DaemonConfigStore and awaits async accountSupport hooks", async () => {
+  const f = fixture();
+  const creationId = randomUUID();
+  const accountSupport: ProviderAccountSupport = {
+    loginMode: "oauth-code",
+    validateOptions: async (options) => {
+      const tag = typeof options?.tag === "string" ? options.tag.trim() : "";
+      return tag ? { ok: true, value: { tag } } : { ok: false, error: "Tag required." };
+    },
+    buildEnv: async ({ accountDir, options }) => ({
+      HOME: accountDir,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      TAG: String(options?.tag ?? ""),
+    }),
+    validateEnv: async (env, { accountDir, options }) =>
+      env.HOME === accountDir &&
+      env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE === "1" &&
+      env.TAG === String(options?.tag ?? ""),
+  };
+
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "antigravity",
+      creationId,
+      name: "Example Work Account",
+      options: { tag: "   " },
+      accountSupport,
+    }),
+  ).rejects.toThrow("Tag required.");
+
+  const created = await createGenericAccount({
+    ...f,
+    baseProviderId: "antigravity",
+    creationId,
+    name: "Example Work Account",
+    options: { tag: " work " },
+    accountSupport,
+  });
+  const expectedDir = path.join(f.paseoHome, "antigravity-accounts", created.providerId);
+  expect(created).toEqual({
+    providerId: `antigravity-account-${creationId}`,
+    name: "Example Work Account",
+  });
+
+  const persisted = loadPersistedConfig(f.paseoHome);
+  expect(persisted.agents?.providers?.[created.providerId]).toEqual({
+    extends: "antigravity",
+    label: "Example Work Account",
+    enabled: true,
+    env: {
+      HOME: expectedDir,
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      TAG: "work",
+    },
+  });
+
+  // Idempotent retry awaits async validateEnv cleanly, and mismatched options reject.
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "antigravity",
+      creationId,
+      name: "Example Work Account",
+      options: { tag: "work" },
+      accountSupport,
+    }),
+  ).resolves.toEqual(created);
+
+  await expect(
+    createGenericAccount({
+      ...f,
+      baseProviderId: "antigravity",
+      creationId,
+      name: "Example Work Account",
+      options: { tag: "personal" },
+      accountSupport,
+    }),
+  ).rejects.toThrow("already in use");
 });

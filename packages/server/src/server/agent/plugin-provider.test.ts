@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -2413,6 +2413,116 @@ test("forwards quota_exhausted usageLimit metadata from plugin session.turn fail
         error: "Individual quota reached",
         usageLimit: { resetsAt: "2026-12-01T00:00:00.000Z", unproductive: true },
       }),
+    ]);
+  } finally {
+    await registry.shutdown();
+  }
+});
+
+test("PluginAgentClient.openAccountLoginSession resolves command launch and defaults accountDir to homedir()", async () => {
+  const harness = createProviderHarness();
+  let capturedOpen: { launch: ProviderLaunch; accountDir: string } | undefined;
+  const registration: ProviderRegistration = {
+    ...harness.registration,
+    command: [process.execPath, "login-arg"],
+    accounts: {
+      loginMode: "device-code",
+      buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+      async openLoginSession(context) {
+        capturedOpen = context;
+        return {
+          scope: context.accountDir,
+          async start() {
+            return { verificationUrl: "https://example.test/device", userCode: "XYZ" };
+          },
+          async readAccountLabel() {
+            return "user@example.test";
+          },
+          async cancel() {},
+          async dispose() {},
+        };
+      },
+    },
+  };
+  const logger = createTestLogger();
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([registration]);
+  try {
+    const client = registry.clients()[registration.id]!;
+    const session = await client.openAccountLoginSession!();
+    expect(capturedOpen).toMatchObject({
+      accountDir: homedir(),
+      launch: {
+        command: process.execPath,
+        args: ["login-arg"],
+      },
+    });
+    await expect(session.readAccountLabel()).resolves.toBe("user@example.test");
+  } finally {
+    await registry.shutdown();
+  }
+});
+
+test("PluginAgentClient.openAccountLoginSession skips prepareDirectory when HOME is absent or equals homedir()", async () => {
+  const harness = createProviderHarness();
+  const prepareCalls: Array<{ accountDir: string; realHome: string }> = [];
+  const openedDirs: string[] = [];
+  const registration: ProviderRegistration = {
+    ...harness.registration,
+    command: [process.execPath, "login-arg"],
+    accounts: {
+      loginMode: "oauth-code",
+      buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+      async prepareDirectory(context) {
+        prepareCalls.push(context);
+      },
+      async openLoginSession(context) {
+        openedDirs.push(context.accountDir);
+        return {
+          scope: context.accountDir,
+          async start() {
+            return { verificationUrl: "https://example.test/oauth", userCode: "" };
+          },
+          async cancel() {},
+          async dispose() {},
+        };
+      },
+    },
+  };
+  const logger = createTestLogger();
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([registration]);
+  try {
+    const baseClient = registry.clients()[registration.id]!;
+    await baseClient.openAccountLoginSession!();
+    expect(prepareCalls).toEqual([]);
+    expect(openedDirs).toEqual([homedir()]);
+
+    const sameHomeRegistry = buildProviderRegistry(logger, {
+      pluginProviders: registry.definitions(),
+      providerOverrides: {
+        "plugin-same-home": {
+          extends: registration.id,
+          label: "Same Home",
+          env: { HOME: `${homedir()}/.` },
+        },
+        "plugin-isolated-home": {
+          extends: registration.id,
+          label: "Isolated Home",
+          env: { HOME: "/tmp/paseo-isolated-plugin-home" },
+        },
+      },
+    });
+
+    await sameHomeRegistry["plugin-same-home"].createClient(logger).openAccountLoginSession!();
+    expect(prepareCalls).toEqual([]);
+
+    await sameHomeRegistry["plugin-isolated-home"].createClient(logger).openAccountLoginSession!();
+    expect(prepareCalls).toEqual([
+      {
+        accountDir: "/tmp/paseo-isolated-plugin-home",
+        realHome: homedir(),
+      },
     ]);
   } finally {
     await registry.shutdown();

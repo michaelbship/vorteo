@@ -8,10 +8,10 @@ export interface ConnectionStatus {
   text: string;
 }
 
-/** Status of one installation-wide connection, for Claude or Codex. */
+/** Status of one installation-wide connection (Claude, Codex, Antigravity, etc.). */
 export function installationConnectionStatus(
   connection: z.infer<typeof ClaudeSetupConnectionSchema> | undefined,
-  provider: "Claude" | "Codex",
+  provider: string,
 ): ConnectionStatus {
   if (!connection) return { tone: "busy", text: "Checking connection..." };
   const status = sharedStatus(connection, provider);
@@ -21,7 +21,7 @@ export function installationConnectionStatus(
 
 function sharedStatus(
   connection: z.infer<typeof ClaudeSetupConnectionSchema>,
-  provider: "Claude" | "Codex",
+  provider: string,
 ): ConnectionStatus {
   if (connection.needsSignIn)
     return { tone: "error", text: `${provider} sign-in expired. Sign in again.` };

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ProviderOverrideSchema } from "./provider-config.js";
+import { JsonValueSchema } from "./provider-login.js";
 
 /**
  * Portable provider policy. Runtime arguments, account homes and credentials stay local.
@@ -25,14 +26,23 @@ export const InstallationProviderSchema = z.strictObject({
   removed: z.boolean().optional(),
   accountId: z.string().uuid().optional(),
   accountSetup: z
-    .strictObject({
-      provider: z.enum(["codex", "claude"]),
-      creationId: z.string().uuid(),
-      /** Claude only. Absent means a setup-token account; "full" is web sign-in whose
-       * grant the Host keeps and refreshes. Older daemons reject the field, so it is set
-       * only after every environment advertises claudeFullSignIn. */
-      signIn: z.literal("full").optional(),
-    })
+    .discriminatedUnion("provider", [
+      z.strictObject({
+        provider: z.enum(["codex", "claude"]),
+        creationId: z.string().uuid(),
+        /** Claude only. Absent means a setup-token account; "full" is web sign-in whose
+         * grant the Host keeps and refreshes. Older daemons reject the field, so it is set
+         * only after every environment advertises claudeFullSignIn. */
+        signIn: z.literal("full").optional(),
+      }),
+      z.strictObject({
+        provider: z.literal("generic"),
+        baseProviderId: z.string().min(1).max(64),
+        creationId: z.string().uuid(),
+        options: z.record(z.string(), JsonValueSchema).optional(),
+        signIn: z.never().optional(),
+      }),
+    ])
     .optional(),
   bindings: z.record(z.string().min(1), z.string().min(1)),
   policy: InstallationProviderPolicySchema,

@@ -3,8 +3,17 @@ import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import {
   PluginProcessRequestSchema,
+  providerAccountBuildEnvResultSchema,
+  providerAccountLoginChallengeSchema,
+  providerAccountLoginLabelResultSchema,
+  providerAccountLoginOpenResultSchema,
+  providerAccountOkResultSchema,
+  providerAccountSignOutResultSchema,
+  providerAccountValidateEnvResultSchema,
+  providerAccountValidateOptionsResultSchema,
   type PluginProcessMessage,
   type PluginProcessRequest,
+  type PluginProviderAccountsMetadata,
 } from "./plugin-process-protocol.js";
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
 import type {
@@ -22,10 +31,13 @@ import {
   PluginSubscriptionHandlers,
   type PluginSubscriptionHandler,
 } from "./subscription-handlers.js";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
 import {
   ProviderEventSchema,
+  type ProviderAccountLoginSession,
+  type ProviderAccountSupport,
   type ProviderConnection,
   type ProviderRegistration,
   ProviderStatusSchema,
@@ -87,6 +99,10 @@ export function createPluginWorker(options: {
     { connection: ProviderConnection; unsubscribe: () => void; closing?: Promise<void> }
   >();
   const pendingProviderConnections = new Map<string, { tombstoned: boolean }>();
+  const loginSessions = new Map<
+    string,
+    { session: ProviderAccountLoginSession; disposed: boolean; closing?: Promise<void> }
+  >();
   let cleanup: (() => void | Promise<void>) | null = null;
   let daemonClient: DaemonClient | null = null;
   // A plugin process serves one daemon. Keep its identity while the client reconnects, when
@@ -176,8 +192,38 @@ export function createPluginWorker(options: {
         provider.command.some((part) => typeof part !== "string" || !part.trim()))
     )
       throw new Error(`Invalid command for plugin provider ${id}`);
+    if (provider.accounts !== undefined) {
+      validateProviderAccounts(id, provider.accounts);
+    }
     if (providers.has(id)) throw new Error(`Duplicate plugin provider ID: ${id}`);
     providers.set(id, { ...provider, id });
+  }
+
+  function validateProviderAccounts(id: string, accounts: ProviderAccountSupport): void {
+    if (typeof accounts.buildEnv !== "function") {
+      throw new Error(`Plugin provider ${id} accounts must implement buildEnv()`);
+    }
+    if (accounts.validateOptions !== undefined && typeof accounts.validateOptions !== "function") {
+      throw new Error(`Invalid accounts.validateOptions callback for plugin provider ${id}`);
+    }
+    if (accounts.validateEnv !== undefined && typeof accounts.validateEnv !== "function") {
+      throw new Error(`Invalid accounts.validateEnv callback for plugin provider ${id}`);
+    }
+    if (
+      accounts.prepareDirectory !== undefined &&
+      typeof accounts.prepareDirectory !== "function"
+    ) {
+      throw new Error(`Invalid accounts.prepareDirectory callback for plugin provider ${id}`);
+    }
+    if (
+      accounts.openLoginSession !== undefined &&
+      typeof accounts.openLoginSession !== "function"
+    ) {
+      throw new Error(`Invalid accounts.openLoginSession callback for plugin provider ${id}`);
+    }
+    if (accounts.signOut !== undefined && typeof accounts.signOut !== "function") {
+      throw new Error(`Invalid accounts.signOut callback for plugin provider ${id}`);
+    }
   }
 
   function registerUsageSource(source: UsageSourceRegistration): void {
@@ -196,6 +242,41 @@ export function createPluginWorker(options: {
     usageSources.set(id, { ...source, id });
   }
 
+  function providerAccountsMetadata(
+    accounts: ProviderAccountSupport,
+  ): PluginProviderAccountsMetadata {
+    return {
+      loginMode: accounts.loginMode,
+      ...(accounts.fields !== undefined
+        ? {
+            fields: accounts.fields.map((field) => ({
+              key: field.key,
+              label: field.label,
+              kind: field.kind,
+              ...(field.required !== undefined ? { required: field.required } : {}),
+              ...(field.placeholder !== undefined ? { placeholder: field.placeholder } : {}),
+              ...(field.description !== undefined ? { description: field.description } : {}),
+              ...(field.defaultValue !== undefined ? { defaultValue: field.defaultValue } : {}),
+            })),
+          }
+        : {}),
+      ...(accounts.signInButtonLabel !== undefined
+        ? { signInButtonLabel: accounts.signInButtonLabel }
+        : {}),
+      ...(accounts.codeInputPrompt !== undefined
+        ? { codeInputPrompt: accounts.codeInputPrompt }
+        : {}),
+      ...(accounts.startFailureMessage !== undefined
+        ? { startFailureMessage: accounts.startFailureMessage }
+        : {}),
+      hasValidateOptions: accounts.validateOptions !== undefined,
+      hasValidateEnv: accounts.validateEnv !== undefined,
+      hasPrepareDirectory: accounts.prepareDirectory !== undefined,
+      hasOpenLoginSession: accounts.openLoginSession !== undefined,
+      hasSignOut: accounts.signOut !== undefined,
+    };
+  }
+
   function providerMetadata(provider: ProviderRegistration) {
     return {
       id: provider.id,
@@ -206,6 +287,7 @@ export function createPluginWorker(options: {
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
       command: provider.command,
+      ...(provider.accounts ? { accounts: providerAccountsMetadata(provider.accounts) } : {}),
     };
   }
 
@@ -377,13 +459,270 @@ export function createPluginWorker(options: {
     } catch (error) {
       console.error("Plugin cleanup failed", error);
     }
-    await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await Promise.all([
+      ...[...providerConnections.keys()].map(closeProviderConnection),
+      ...[...loginSessions.keys()].map((sessionId) =>
+        disposeLoginSession(sessionId).catch(() => undefined),
+      ),
+    ]);
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
     await sendAndWait({ type: "paseo_close" });
     daemonClient = null;
     paseo = null;
     channel.disconnect();
+  }
+
+  type ProviderAccountsRequest = Extract<
+    PluginProcessRequest,
+    {
+      type:
+        | "provider.accounts.validateOptions"
+        | "provider.accounts.buildEnv"
+        | "provider.accounts.validateEnv"
+        | "provider.accounts.prepareDirectory"
+        | "provider.accounts.signOut"
+        | "provider.accounts.login.open"
+        | "provider.accounts.login.start"
+        | "provider.accounts.login.submitCode"
+        | "provider.accounts.login.readAccountLabel"
+        | "provider.accounts.login.cancel"
+        | "provider.accounts.login.dispose";
+    }
+  >;
+
+  type ProviderAccountLoginRequest = Extract<
+    ProviderAccountsRequest,
+    {
+      type:
+        | "provider.accounts.login.open"
+        | "provider.accounts.login.start"
+        | "provider.accounts.login.submitCode"
+        | "provider.accounts.login.readAccountLabel"
+        | "provider.accounts.login.cancel"
+        | "provider.accounts.login.dispose";
+    }
+  >;
+
+  type ProviderAccountActionRequest = Exclude<ProviderAccountsRequest, ProviderAccountLoginRequest>;
+
+  function isProviderAccountsRequest(
+    message: PluginProcessRequest,
+  ): message is ProviderAccountsRequest {
+    return message.type.startsWith("provider.accounts.");
+  }
+
+  function isProviderAccountLoginRequest(
+    message: ProviderAccountsRequest,
+  ): message is ProviderAccountLoginRequest {
+    return message.type.startsWith("provider.accounts.login.");
+  }
+
+  function requireProviderAccounts(providerId: string): ProviderAccountSupport {
+    const provider = providers.get(providerId);
+    if (!provider) throw new Error(`Unknown plugin provider: ${providerId}`);
+    if (!provider.accounts) {
+      throw new Error(`Provider does not support accounts: ${providerId}`);
+    }
+    return provider.accounts;
+  }
+
+  function requireLoginSession(sessionId: string) {
+    const entry = loginSessions.get(sessionId);
+    if (!entry || entry.disposed) {
+      throw new Error(`Unknown login session: ${sessionId}`);
+    }
+    return entry;
+  }
+
+  async function disposeLoginSession(sessionId: string): Promise<void> {
+    const entry = loginSessions.get(sessionId);
+    if (!entry) return;
+    if (entry.closing) return entry.closing;
+    entry.disposed = true;
+    const closing = (async () => {
+      try {
+        await entry.session.dispose();
+      } finally {
+        loginSessions.delete(sessionId);
+      }
+    })();
+    entry.closing = closing;
+    return closing;
+  }
+
+  async function executeProviderAccountAction(
+    message: ProviderAccountActionRequest,
+  ): Promise<unknown> {
+    const accounts = requireProviderAccounts(message.providerId);
+    switch (message.type) {
+      case "provider.accounts.validateOptions": {
+        if (!accounts.validateOptions) {
+          throw new Error(
+            `Provider has no accounts.validateOptions capability: ${message.providerId}`,
+          );
+        }
+        const result = await accounts.validateOptions(message.options);
+        if (!result.ok) {
+          return providerAccountValidateOptionsResultSchema.parse({
+            ok: false,
+            error: result.error,
+          });
+        }
+        return providerAccountValidateOptionsResultSchema.parse({
+          ok: true,
+          ...(result.value !== undefined ? { value: jsonTransportValue(result.value) } : {}),
+        });
+      }
+      case "provider.accounts.buildEnv": {
+        const env = await accounts.buildEnv({
+          accountDir: message.accountDir,
+          ...(message.options !== undefined ? { options: message.options } : {}),
+        });
+        return providerAccountBuildEnvResultSchema.parse({ env: jsonTransportValue(env) });
+      }
+      case "provider.accounts.validateEnv": {
+        if (!accounts.validateEnv) {
+          throw new Error(`Provider has no accounts.validateEnv capability: ${message.providerId}`);
+        }
+        const valid = await accounts.validateEnv(message.env, {
+          accountDir: message.accountDir,
+          ...(message.options !== undefined ? { options: message.options } : {}),
+        });
+        return providerAccountValidateEnvResultSchema.parse({ valid });
+      }
+      case "provider.accounts.prepareDirectory": {
+        if (!accounts.prepareDirectory) {
+          throw new Error(
+            `Provider has no accounts.prepareDirectory capability: ${message.providerId}`,
+          );
+        }
+        await accounts.prepareDirectory({
+          accountDir: message.accountDir,
+          realHome: message.realHome,
+        });
+        return providerAccountOkResultSchema.parse({ ok: true });
+      }
+      case "provider.accounts.signOut": {
+        if (!accounts.signOut) {
+          throw new Error(`Provider has no accounts.signOut capability: ${message.providerId}`);
+        }
+        const result = await accounts.signOut({
+          launch: message.launch,
+          accountDir: message.accountDir,
+        });
+        return providerAccountSignOutResultSchema.parse(
+          result?.warning !== undefined ? { warning: result.warning } : {},
+        );
+      }
+    }
+  }
+
+  async function executeProviderAccountLoginRequest(
+    message: ProviderAccountLoginRequest,
+  ): Promise<unknown> {
+    switch (message.type) {
+      case "provider.accounts.login.open": {
+        const accounts = requireProviderAccounts(message.providerId);
+        if (!accounts.openLoginSession) {
+          throw new Error(
+            `Provider has no accounts.openLoginSession capability: ${message.providerId}`,
+          );
+        }
+        const session = await accounts.openLoginSession({
+          launch: message.launch,
+          accountDir: message.accountDir,
+        });
+        if (stopping) {
+          await session.dispose().catch(() => undefined);
+          throw new Error("Plugin is stopping");
+        }
+        const sessionId = randomUUID();
+        loginSessions.set(sessionId, { session, disposed: false });
+        return providerAccountLoginOpenResultSchema.parse({
+          sessionId,
+          scope: session.scope,
+          hasSubmitCode: typeof session.submitCode === "function",
+          hasReadAccountLabel: typeof session.readAccountLabel === "function",
+        });
+      }
+      case "provider.accounts.login.submitCode": {
+        const entry = requireLoginSession(message.sessionId);
+        if (!entry.session.submitCode) {
+          throw new Error("Login session does not support submitCode");
+        }
+        await entry.session.submitCode(message.code);
+        return providerAccountOkResultSchema.parse({ ok: true });
+      }
+      case "provider.accounts.login.readAccountLabel": {
+        const entry = requireLoginSession(message.sessionId);
+        const label = entry.session.readAccountLabel
+          ? await entry.session.readAccountLabel()
+          : null;
+        return providerAccountLoginLabelResultSchema.parse({ label: label ?? null });
+      }
+      case "provider.accounts.login.cancel": {
+        const entry = requireLoginSession(message.sessionId);
+        await entry.session.cancel();
+        return providerAccountOkResultSchema.parse({ ok: true });
+      }
+      case "provider.accounts.login.dispose": {
+        await disposeLoginSession(message.sessionId);
+        return providerAccountOkResultSchema.parse({ ok: true });
+      }
+      case "provider.accounts.login.start":
+        throw new Error("Handled separately");
+    }
+  }
+
+  function handleProviderAccountsRequest(message: ProviderAccountsRequest): void {
+    if (message.type === "provider.accounts.login.start") {
+      void (async () => {
+        const entry = requireLoginSession(message.sessionId);
+        let startSettled = false;
+        let pendingCompletion: boolean | null = null;
+        let emittedComplete = false;
+        const emitComplete = (succeeded: boolean) => {
+          if (emittedComplete || entry.disposed || stopping) return;
+          emittedComplete = true;
+          send({
+            type: "provider.accounts.login.complete",
+            sessionId: message.sessionId,
+            succeeded,
+          });
+        };
+        const challenge = await entry.session.start((succeeded) => {
+          if (!startSettled) {
+            pendingCompletion = succeeded;
+            return;
+          }
+          emitComplete(succeeded);
+        });
+        if (entry.disposed || stopping) {
+          throw new Error("Login session is closed");
+        }
+        startSettled = true;
+        const output = providerAccountLoginChallengeSchema.parse({
+          verificationUrl: challenge.verificationUrl,
+          userCode: challenge.userCode,
+          ...(challenge.inputRequired !== undefined
+            ? { inputRequired: challenge.inputRequired }
+            : {}),
+        });
+        send({ type: "result", requestId: message.requestId, output });
+        if (pendingCompletion !== null) emitComplete(pendingCompletion);
+      })().catch((error) =>
+        send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      );
+      return;
+    }
+    const task = isProviderAccountLoginRequest(message)
+      ? executeProviderAccountLoginRequest(message)
+      : executeProviderAccountAction(message);
+    void task.then(
+      (output) => send({ type: "result", requestId: message.requestId, output }),
+      (error) => send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+    );
   }
 
   function handleUsageRequest(
@@ -408,7 +747,8 @@ export function createPluginWorker(options: {
       message.type === "provider.catalog_key" ||
       message.type === "usage.fetch" ||
       message.type === "usage.discover" ||
-      message.type === "subscribe"
+      message.type === "subscribe" ||
+      isProviderAccountsRequest(message)
     ) {
       send({ type: "error", requestId: message.requestId, error: "Plugin is stopping" });
     } else if (message.type === "provider.connect") {
@@ -523,6 +863,37 @@ export function createPluginWorker(options: {
       return;
     }
     if (handleToolMessage(message)) return;
+    if (handleProviderControlMessage(message)) return;
+    if (message.type === "usage.fetch" || message.type === "usage.discover") {
+      handleUsageRequest(message);
+      return;
+    }
+    if (message.type === "paseo_frame" || message.type === "paseo_close") return;
+    if (isHookMessage(message)) {
+      handleHookMessage(message);
+      return;
+    }
+    if (message.type === "invoke") invoke(message);
+    else handleSubscriptionMessage(message);
+  }
+
+  type ProviderControlRequest =
+    | Extract<
+        PluginProcessRequest,
+        {
+          type:
+            | "provider.status"
+            | "provider.catalog_key"
+            | "provider.connect"
+            | "provider.send"
+            | "provider.close";
+        }
+      >
+    | ProviderAccountsRequest;
+
+  function handleProviderControlMessage(
+    message: PluginProcessRequest,
+  ): message is ProviderControlRequest {
     if (message.type === "provider.status") {
       void (async () => {
         const provider = providers.get(message.providerId);
@@ -533,7 +904,7 @@ export function createPluginWorker(options: {
       })().catch((error) =>
         send({ type: "error", requestId: message.requestId, error: describeError(error) }),
       );
-      return;
+      return true;
     }
     if (message.type === "provider.catalog_key") {
       void (async () => {
@@ -546,11 +917,11 @@ export function createPluginWorker(options: {
       })().catch((error) =>
         send({ type: "error", requestId: message.requestId, error: describeError(error) }),
       );
-      return;
+      return true;
     }
-    if (message.type === "usage.fetch" || message.type === "usage.discover") {
-      handleUsageRequest(message);
-      return;
+    if (isProviderAccountsRequest(message)) {
+      handleProviderAccountsRequest(message);
+      return true;
     }
     if (message.type === "provider.connect") {
       void connectProvider(message).catch((error) => {
@@ -561,7 +932,7 @@ export function createPluginWorker(options: {
           error: describeError(error),
         });
       });
-      return;
+      return true;
     }
     if (message.type === "provider.send") {
       void sendProviderInput(message).catch((error) => {
@@ -573,19 +944,13 @@ export function createPluginWorker(options: {
           error: describeError(error),
         });
       });
-      return;
+      return true;
     }
     if (message.type === "provider.close") {
       void closeProviderConnection(message.connectionId);
-      return;
+      return true;
     }
-    if (message.type === "paseo_frame" || message.type === "paseo_close") return;
-    if (isHookMessage(message)) {
-      handleHookMessage(message);
-      return;
-    }
-    if (message.type === "invoke") invoke(message);
-    else handleSubscriptionMessage(message);
+    return false;
   }
 
   function invoke(message: Extract<PluginProcessRequest, { type: "invoke" }>): void {

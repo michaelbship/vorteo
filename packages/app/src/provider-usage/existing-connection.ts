@@ -1,10 +1,12 @@
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 import { groupInstallationProviders } from "@/screens/settings/shared-providers-model";
 import type { ProviderUsage } from "./types";
 
 export type AccountProvider = "claude" | "codex";
 
-/** A Claude or Codex connection that already exists before the owner adds another. */
+/** A provider connection that already exists before the owner adds another. */
 export interface ExistingConnection {
   providerId: string;
   name: string;
@@ -24,8 +26,21 @@ export const ACCOUNT_PROVIDER_LABELS: Record<AccountProvider, string> = {
   codex: "Codex",
 };
 
+export function accountProviderLabel(provider: string, providerLabel?: string): string {
+  if (provider === "claude" || provider === "codex") return ACCOUNT_PROVIDER_LABELS[provider];
+  return providerLabel?.trim() || provider;
+}
+
+/** Reads optional `accounts` metadata from a provider snapshot entry. */
+export function snapshotAccounts(
+  entry: ProviderSnapshotEntry | undefined,
+): ProviderAccountMetadata | undefined {
+  return entry?.accounts;
+}
+
 interface ConnectionInput {
-  provider: AccountProvider;
+  provider: string;
+  providerLabel?: string;
   /** Shared settings definitions; undefined outside an installation. */
   definitions: readonly InstallationProvider[] | undefined;
   /** The environment whose bindings, usage and catalog are read: the Host in an installation. */
@@ -42,8 +57,8 @@ interface ConnectionInput {
  */
 export function existingConnections(input: ConnectionInput): ExistingConnection[] {
   const candidates = input.definitions
-    ? definitionCandidates(input.provider, input.definitions, input.serverId)
-    : catalogCandidates(input.provider, input.entries);
+    ? definitionCandidates(input.provider, input.providerLabel, input.definitions, input.serverId)
+    : catalogCandidates(input.provider, input.providerLabel, input.entries);
   const connections: ExistingConnection[] = [];
   for (const candidate of candidates) {
     const usage = input.usage?.find((item) => item.providerId === candidate.providerId);
@@ -73,11 +88,13 @@ interface Candidate {
 }
 
 function definitionCandidates(
-  provider: AccountProvider,
+  provider: string,
+  providerLabel: string | undefined,
   definitions: readonly InstallationProvider[],
   serverId: string,
 ): Candidate[] {
   const family = groupInstallationProviders(definitions).find((entry) => entry.id === provider);
+  const label = accountProviderLabel(provider, providerLabel);
   const candidates: Candidate[] = [];
   for (const account of family?.accounts ?? []) {
     const bound = account.definitions.find((entry) => entry.bindings[serverId]);
@@ -85,7 +102,7 @@ function definitionCandidates(
     const isDefault = account.id === `default/${provider}`;
     candidates.push({
       providerId: bound.bindings[serverId]!,
-      name: isDefault ? ACCOUNT_PROVIDER_LABELS[provider] : account.name,
+      name: isDefault ? label : account.name,
       isDefault,
       setup: account.definitions.some((entry) => entry.accountSetup !== undefined),
       enabled: account.enabled,
@@ -96,16 +113,18 @@ function definitionCandidates(
 
 /** Outside an installation the daemon's catalog is the only list of connections. */
 function catalogCandidates(
-  provider: AccountProvider,
+  provider: string,
+  providerLabel: string | undefined,
   entries: ConnectionInput["entries"],
 ): Candidate[] {
+  const label = accountProviderLabel(provider, providerLabel);
   return (entries ?? [])
     .filter(
       (entry) => entry.provider === provider || entry.provider.startsWith(`${provider}-account-`),
     )
     .map((entry) => ({
       providerId: entry.provider,
-      name: entry.label ?? ACCOUNT_PROVIDER_LABELS[provider],
+      name: entry.label ?? label,
       isDefault: entry.provider === provider,
       setup: entry.provider !== provider,
       enabled: true,

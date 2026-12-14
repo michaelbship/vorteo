@@ -281,6 +281,86 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("publishes stripped serializable accounts metadata on plugin and derived provider snapshots", async () => {
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: {
+        loginMode: "oauth-code",
+        fields: [{ key: "project", label: "Project", kind: "text", required: false }],
+        signInButtonLabel: "Sign in",
+        codeInputPrompt: "Enter code",
+        startFailureMessage: "Could not start",
+        buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+        async prepareDirectory() {},
+        async openLoginSession() {
+          throw new Error("not opened");
+        },
+      },
+      async connect() {
+        let listener: ((event: ProviderEvent) => void) | undefined;
+        return {
+          version: 1,
+          capabilities: [],
+          async send(input) {
+            if (input.type === "catalog") {
+              listener?.({
+                type: "catalog",
+                requestId: input.requestId,
+                catalog: { models: [{ id: "gemini-pro", label: "Gemini Pro" }], modes: [] },
+              });
+            }
+          },
+          onEvent(next) {
+            listener = next;
+            return () => {
+              listener = undefined;
+            };
+          },
+          async close() {},
+        };
+      },
+    };
+    const manager = new ProviderSnapshotManager({ logger: createTestLogger() });
+
+    try {
+      manager.replacePluginProviders([registration]);
+      manager.applyMutableProviderConfig({
+        "antigravity-work": {
+          extends: "antigravity",
+          label: "Antigravity Work",
+          env: { HOME: "/tmp/ag-work" },
+        },
+      });
+
+      const expectedAccounts = {
+        loginMode: "oauth-code",
+        fields: [{ key: "project", label: "Project", kind: "text", required: false }],
+        signInButtonLabel: "Sign in",
+        codeInputPrompt: "Enter code",
+        startFailureMessage: "Could not start",
+      };
+
+      const baseEntry = await manager.getProvider({ provider: "antigravity", wait: true });
+      const derivedEntry = await manager.getProvider({ provider: "antigravity-work", wait: true });
+      expect(baseEntry).toMatchObject({
+        provider: "antigravity",
+        status: "ready",
+        accounts: expectedAccounts,
+      });
+      expect(derivedEntry).toMatchObject({
+        provider: "antigravity-work",
+        status: "ready",
+        accounts: expectedAccounts,
+      });
+      expect(Reflect.get(baseEntry, "accounts")).toEqual(expectedAccounts);
+      expect(Reflect.get(derivedEntry, "accounts")).toEqual(expectedAccounts);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
   test("validates catalog choices while leaving provider options opaque", async () => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
@@ -3901,6 +3981,169 @@ describe("plugin provider overrides and launch", () => {
       expect(launches).toEqual([]);
       manager.replacePluginProviders([]);
       expect(manager.hasProvider(registration.id)).toBe(true);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
+  test("constructs with persisted plugin-derived accounts before plugins load, activates on registration, and warns only if unsettled", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write(line: string) {
+          warnings.push(line);
+        },
+      },
+    );
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: {
+        loginMode: "oauth-code",
+        buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+      },
+      async connect() {
+        let listener: ((event: ProviderEvent) => void) | undefined;
+        return {
+          version: 1,
+          capabilities: [],
+          async send(input) {
+            if (input.type === "catalog") {
+              listener?.({
+                type: "catalog",
+                requestId: input.requestId,
+                catalog: { models: [{ id: "gemini-pro", label: "Gemini Pro" }], modes: [] },
+              });
+            }
+          },
+          onEvent(next) {
+            listener = next;
+            return () => {
+              listener = undefined;
+            };
+          },
+          async close() {},
+        };
+      },
+    };
+    const derivedOverride = {
+      extends: "antigravity",
+      label: "Example Work Account",
+      enabled: true,
+      env: { HOME: "/tmp/ag-account-1" },
+    };
+
+    const manager = new ProviderSnapshotManager({
+      logger,
+      providerOverrides: {
+        "antigravity-account-1": derivedOverride,
+      },
+    });
+    try {
+      expect(warnings).toEqual([]);
+      expect(manager.hasProvider("antigravity-account-1")).toBe(false);
+
+      manager.replacePluginProviders([]);
+      expect(warnings).toEqual([]);
+      expect(manager.hasProvider("antigravity-account-1")).toBe(false);
+
+      manager.replacePluginProviders([registration]);
+      manager.settlePluginProviders();
+      expect(warnings).toEqual([]);
+      expect(manager.hasProvider("antigravity-account-1")).toBe(true);
+      expect(
+        await manager.getProvider({ provider: "antigravity-account-1", wait: true }),
+      ).toMatchObject({
+        provider: "antigravity-account-1",
+        label: "Example Work Account",
+        status: "ready",
+        accounts: { loginMode: "oauth-code" },
+      });
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+
+    const unsettledWarnings: string[] = [];
+    const unsettledLogger = pino(
+      { level: "warn" },
+      {
+        write(line: string) {
+          unsettledWarnings.push(line);
+        },
+      },
+    );
+    const missingPluginManager = new ProviderSnapshotManager({
+      logger: unsettledLogger,
+      providerOverrides: {
+        "antigravity-account-1": derivedOverride,
+      },
+    });
+    try {
+      expect(unsettledWarnings).toEqual([]);
+      missingPluginManager.settlePluginProviders();
+      missingPluginManager.settlePluginProviders();
+      expect(unsettledWarnings).toHaveLength(1);
+      expect(JSON.parse(unsettledWarnings[0]!)).toMatchObject({
+        provider: "antigravity-account-1",
+        extends: "antigravity",
+        msg: "Derived provider extends no registered provider",
+      });
+    } finally {
+      await missingPluginManager.shutdown();
+      missingPluginManager.destroy();
+    }
+  });
+
+  test("preserves existing unresolved plugin-derived accounts across mutable config patches while rejecting newly introduced unknown extends", async () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "antigravity-account-1": {
+          extends: "antigravity",
+          label: "Persisted Antigravity",
+          enabled: true,
+        },
+      },
+    });
+    try {
+      // Unrelated config patch before the plugin registers must preserve the persisted entry.
+      expect(() =>
+        manager.applyMutableProviderConfig(
+          {
+            claude: { label: "Updated Claude" },
+            "antigravity-account-1": {
+              extends: "antigravity",
+              label: "Persisted Antigravity",
+              enabled: true,
+            },
+          },
+          { replace: true },
+        ),
+      ).not.toThrow();
+      expect(manager.getProviderLabel("claude")).toBe("Updated Claude");
+      expect(manager.hasProvider("antigravity-account-1")).toBe(false);
+
+      // Adding a brand-new unknown extends target must still fail closed.
+      expect(() =>
+        manager.prepareMutableProviderConfig(
+          {
+            "antigravity-account-1": {
+              extends: "antigravity",
+              label: "Persisted Antigravity",
+              enabled: true,
+            },
+            "new-unknown-account": {
+              extends: "unknown-plugin",
+              label: "Bad Account",
+              enabled: true,
+            },
+          },
+          { replace: true },
+        ),
+      ).toThrow(/unknown provider 'unknown-plugin'/i);
     } finally {
       await manager.shutdown();
       manager.destroy();

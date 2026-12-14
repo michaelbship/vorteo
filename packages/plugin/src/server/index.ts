@@ -33,5 +33,21 @@ export type {
 
 export { spawnProcess, execCommand, terminateProcess } from "./process.js";
 
+export {
+  bootstrapIsolatedHome,
+  DEFAULT_ISOLATED_HOME_ALLOWLIST,
+  type BootstrapIsolatedHomeOptions,
+  type BootstrapIsolatedHomeResult,
+} from "./isolated-home.js";
+
+export type {
+  ProviderAccountLoginMode,
+  ProviderAccountOptionField,
+  ProviderAccountMetadata,
+  ProviderAccountLoginChallenge,
+  ProviderAccountLoginSession,
+  ProviderAccountSupport,
+} from "./provider.js";
+
 export { defineAgentTool } from "./agent-tools.js";
 export type { AgentToolDefinition, AgentToolResult, AgentToolContext } from "./agent-tools.js";

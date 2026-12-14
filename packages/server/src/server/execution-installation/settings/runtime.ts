@@ -74,6 +74,44 @@ export function createSettingsJournal(directory: string): SettingsJournal {
   };
 }
 
+const ACCOUNT_CREATION_CAPABILITY = {
+  codex: "codexAccountCreation",
+  claude: "claudeAccountCreation",
+  generic: "genericAccountCreation",
+} as const;
+
+async function prepareProviderAccountDefinition(
+  client: DaemonClient,
+  serverId: string,
+  definition: InstallationProvider,
+  assertCurrent: () => void,
+): Promise<void> {
+  validateProviderAccountSetup(definition);
+  const setup = definition.accountSetup;
+  if (!setup || !Object.hasOwn(definition.bindings, serverId)) return;
+  const features = client.getLastServerInfoMessage()?.features;
+  if (
+    features?.installationSettingsAuthority !== true ||
+    features[ACCOUNT_CREATION_CAPABILITY[setup.provider]] !== true ||
+    (setup.signIn === "full" && features.claudeFullSignIn !== true) ||
+    (setup.provider === "generic" &&
+      setup.baseProviderId === "antigravity" &&
+      features.antigravityInstallationSignIn !== true)
+  )
+    throw new Error("Update the daemon before creating shared account bindings.");
+  const name =
+    definition.policy.label ??
+    (setup.provider === "generic" ? setup.baseProviderId : setup.provider);
+  assertCurrent();
+  if (setup.provider === "codex") await client.createCodexAccount(setup.creationId, name);
+  else if (setup.provider === "generic")
+    await client.createProviderAccount(setup.baseProviderId, setup.creationId, name, setup.options);
+  // A setup-token binding whose definition was upgraded switches to full sign-in in place.
+  else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
+    await client.upgradeClaudeAccount(setup.creationId, name);
+  else await client.createClaudeAccount(setup.creationId, name, setup.signIn);
+}
+
 export function createInstallationSettings(
   config: InstallationConfig,
   assertRegistrationReadiness?: (target: "host" | "container-daemon") => void,
@@ -118,25 +156,12 @@ export function createInstallationSettings(
           assertReady(environment.kind === "host" ? "host" : "container-daemon");
         assertCurrent();
         for (const definition of definitions) {
-          validateProviderAccountSetup(definition);
-          const setup = definition.accountSetup;
-          if (!setup || !Object.hasOwn(definition.bindings, environment.serverId)) continue;
-          const features = client.getLastServerInfoMessage()?.features;
-          const capability =
-            setup.provider === "codex" ? "codexAccountCreation" : "claudeAccountCreation";
-          if (
-            features?.installationSettingsAuthority !== true ||
-            features[capability] !== true ||
-            (setup.signIn === "full" && features.claudeFullSignIn !== true)
-          )
-            throw new Error("Update the daemon before creating shared account bindings.");
-          const name = definition.policy.label ?? setup.provider;
-          assertCurrent();
-          if (setup.provider === "codex") await client.createCodexAccount(setup.creationId, name);
-          // A setup-token binding whose definition was upgraded switches to full sign-in in place.
-          else if (setup.signIn === "full" && features.claudeSignInUpgrade === true)
-            await client.upgradeClaudeAccount(setup.creationId, name);
-          else await client.createClaudeAccount(setup.creationId, name, setup.signIn);
+          await prepareProviderAccountDefinition(
+            client,
+            environment.serverId,
+            definition,
+            assertCurrent,
+          );
         }
       } finally {
         await client.close();

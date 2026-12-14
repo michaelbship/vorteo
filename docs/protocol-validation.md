@@ -25,6 +25,8 @@ The protocol package owns generation.
 
 Generation runs from protocol-owned lifecycle hooks: `prebuild`, `pretypecheck`, `pretest`, and `watch`. Installs do not run generation: published packages consume protocol from prebuilt `dist`, and local build/typecheck/test flows generate the source file at the point it is actually needed.
 
+The watcher checks for stale or missing validator outputs at startup. The live development launcher also refreshes stale declarations before starting Metro and the watchers. The generated runtime metadata resolves schemas by message tag, so reordering the protocol options does not attach fallback values to another message.
+
 ## Regression Tests
 
 zod-aot is exact-pinned and young enough that compiler patches are treated as part of this package. `packages/protocol/tests/validation/ws-outbound.test.ts` keeps small regression tests for the patched cases:

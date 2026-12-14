@@ -1,10 +1,17 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { expect, test, vi } from "vitest";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
   InstallationSettingsSnapshotSchema,
   effectiveTimeZone,
 } from "@getpaseo/protocol/installation-settings";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
+import type { InstallationConfig } from "../config.js";
 import { SettingsEnvironmentFake, SettingsJournalFake } from "./fakes.js";
+import { createInstallationSettings } from "./runtime.js";
 import {
   InstallationSettingsConflict,
   InstallationSettingsInvalidUpdate,
@@ -1764,4 +1771,149 @@ test("the owner's time zone persists, reaches daemons that know it and resolves 
   expect(applied.sources.container.error).toBeNull();
   const restarted = new InstallationSettingsService(journal, [host, container]);
   expect((await restarted.reconcile()).settings?.timeZone?.override).toBe("Europe/Berlin");
+});
+
+test("generic account setup validates baseProviderId and deterministic bindings and keeps excluded or unsupported environments non-blocking", async () => {
+  const { service, host, container } = fixture();
+  await service.reconcile();
+  const creationId = "9d4b5f0a-7c1e-4b3a-8c2e-1a2b3c4d5e6f";
+  const providerId = `antigravity-account-${creationId}`;
+  const definition: InstallationProvider = {
+    id: `managed/${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+      options: { project: "alpha" },
+    },
+    bindings: { host: providerId, container: providerId },
+    policy: { label: "Antigravity Work", enabled: true },
+  };
+  await expect(
+    service.update({
+      expectedRevision: service.snapshot().revision,
+      settings: { providerDefinitions: [{ ...definition, providerType: "claude" }] },
+    }),
+  ).rejects.toThrow("deterministic binding IDs");
+  await expect(
+    service.update({
+      expectedRevision: service.snapshot().revision,
+      settings: {
+        providerDefinitions: [
+          { ...definition, bindings: { host: "other-id", container: providerId } },
+        ],
+      },
+    }),
+  ).rejects.toThrow("deterministic binding IDs");
+
+  await service.update({
+    expectedRevision: service.snapshot().revision,
+    settings: {
+      providerDefinitions: [definition],
+      resourceExclusions: {
+        container: {
+          providerIds: [definition.id],
+          terminalProfileIds: [],
+          metadataProviderIds: [],
+        },
+      },
+    },
+  });
+  const excludedSync = await service.reconcile();
+  expect(host.accountCreations).toEqual([providerId]);
+  expect(container.accountCreations).toEqual([]);
+  expect(host.config.providers[providerId]).toMatchObject({
+    extends: "antigravity",
+    label: "Antigravity Work",
+    enabled: true,
+  });
+  expect(container.config.providers[providerId]).toBeUndefined();
+  expect(excludedSync.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(excludedSync.sources.container).toMatchObject({ pendingRevision: null, error: null });
+
+  container.rejectAccountSetup = true;
+  await service.update({
+    expectedRevision: excludedSync.revision,
+    settings: { resourceExclusions: {} },
+  });
+  const unready = await service.reconcile();
+  expect(unready.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(unready.sources.container.error).toBe("account_binding_unavailable");
+
+  container.rejectAccountSetup = false;
+  const ready = await service.reconcile();
+  expect(container.accountCreations).toEqual([providerId]);
+  expect(ready.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(ready.sources.container).toMatchObject({ pendingRevision: null, error: null });
+});
+
+test("runtime prepareProviderAccounts gates generic accounts on genericAccountCreation and dispatches to createProviderAccount", async () => {
+  const creationId = "4f7c9b12-83d1-4a52-9d60-2b8e4c1a7f30";
+  const providerId = `antigravity-account-${creationId}`;
+  const definition: InstallationProvider = {
+    id: `managed/${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+      options: { workspace: "demo" },
+    },
+    bindings: { "host-id": providerId, "dev-id": providerId },
+    policy: { label: "Antigravity Work" },
+  };
+  const hostClient = {
+    getLastServerInfoMessage: () => ({
+      features: { installationSettingsAuthority: true, genericAccountCreation: true },
+    }),
+    createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
+    close: vi.fn(async () => undefined),
+  };
+  const devClient = {
+    getLastServerInfoMessage: () => ({
+      features: { installationSettingsAuthority: true },
+    }),
+    createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
+    close: vi.fn(async () => undefined),
+  };
+  const stateDir = mkdtempSync(path.join(tmpdir(), "settings-service-generic-"));
+  try {
+    const config = {
+      stateDir,
+      ownerPasswordFile: path.join(stateDir, "owner-password"),
+      public: {
+        environments: [
+          { serverId: "host-id", kind: "host" },
+          { serverId: "dev-id", kind: "container" },
+        ],
+      },
+    } as unknown as InstallationConfig;
+    const runtimeService = createInstallationSettings(
+      config,
+      undefined,
+      async (kind) => (kind === "host" ? hostClient : devClient) as unknown as DaemonClient,
+    );
+    const [hostEnv, devEnv] = runtimeService["environments"];
+
+    await expect(hostEnv.prepareProviderAccounts([definition])).resolves.toBeUndefined();
+    expect(hostClient.createProviderAccount).toHaveBeenCalledExactlyOnceWith(
+      "antigravity",
+      creationId,
+      "Antigravity Work",
+      { workspace: "demo" },
+    );
+
+    await expect(devEnv.prepareProviderAccounts([definition])).rejects.toThrow(
+      "Update the daemon before creating shared account bindings.",
+    );
+    expect(devClient.createProviderAccount).not.toHaveBeenCalled();
+
+    await expect(
+      devEnv.prepareProviderAccounts([{ ...definition, bindings: { "host-id": providerId } }]),
+    ).resolves.toBeUndefined();
+    expect(devClient.createProviderAccount).not.toHaveBeenCalled();
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });

@@ -2506,6 +2506,76 @@ describe("AntigravityQuotaProvider", () => {
     ]);
   });
 
+  it("passes isolated env.HOME and inherited command cleanly for extended antigravity providers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "agy-extended-home-"));
+    const primaryHome = join(dir, "primary-home");
+    const personalHome = join(dir, "personal-home");
+    const script = join(dir, "fake-agy.mjs");
+    mkdirSync(primaryHome, { recursive: true });
+    mkdirSync(personalHome, { recursive: true });
+    writeFileSync(
+      script,
+      [
+        "const home = process.env.HOME ?? '';",
+        "const tag = process.env.AGY_SHARED_TAG ?? '';",
+        "const remaining = home.endsWith('primary-home') ? 0.05 : home.endsWith('personal-home') && tag === 'shared' ? 0.8 : tag === 'shared' ? 0.4 : 0.1;",
+        "process.stdout.write(JSON.stringify({",
+        "  status: 'SUCCESS',",
+        "  command: {",
+        "    name: 'usage',",
+        "    data: {",
+        "      groups: [{ name: 'Gemini Models', buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: remaining }] }]",
+        "    }",
+        "  }",
+        "}));",
+      ].join("\n"),
+    );
+
+    try {
+      const fetchers = createProviderUsageFetchers({
+        logger: createLogger(),
+        providers: {
+          antigravity: {
+            label: "Antigravity Primary",
+            command: [process.execPath, script],
+            env: { HOME: primaryHome, AGY_SHARED_TAG: "shared" },
+          },
+          "antigravity-personal": {
+            extends: "antigravity",
+            label: "Antigravity Personal",
+            env: { HOME: personalHome },
+          },
+          "antigravity-no-home": {
+            extends: "antigravity",
+            label: "Antigravity No Home",
+          },
+        },
+      }).filter((fetcher) => fetcher.providerId.startsWith("antigravity"));
+
+      const personal = fetchers.find((fetcher) => fetcher.providerId === "antigravity-personal");
+      const noHome = fetchers.find((fetcher) => fetcher.providerId === "antigravity-no-home");
+      expect(personal).toBeDefined();
+      expect(noHome).toBeDefined();
+
+      const personalUsage = await personal!.fetchUsage();
+      expect(personalUsage).toMatchObject({
+        providerId: "antigravity-personal",
+        displayName: "Antigravity Personal",
+        status: "available",
+        windows: [expect.objectContaining({ remainingPct: 80 })],
+      });
+
+      const noHomeUsage = await noHome!.fetchUsage();
+      expect(noHomeUsage).toMatchObject({
+        providerId: "antigravity-no-home",
+        status: "available",
+        windows: [expect.objectContaining({ remainingPct: 40 })],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("enforces the 5-minute floor across quota-reserve forceRefresh calls and unrelated invalidations", async () => {
     let now = Date.parse("2026-11-27T21:00:00Z");
     const runCommand = vi.fn(async () => ({ code: 0, stdout: sampleOutput, stderr: "" }));

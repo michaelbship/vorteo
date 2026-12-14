@@ -73,8 +73,17 @@ async function assertNotDeniedSensitivePath(
       `node_transfer refused: localPath "${originalPath}" targets a protected .ssh path`,
     );
   }
+  if (segments.includes(".gemini")) {
+    throw new Error(
+      `node_transfer refused: localPath "${originalPath}" targets a protected .gemini path`,
+    );
+  }
   const home = os.homedir();
-  const deniedRoots = [path.join(home, ".ssh"), path.join(home, ".paseo")];
+  const deniedRoots = [
+    path.join(home, ".ssh"),
+    path.join(home, ".paseo"),
+    path.join(home, ".gemini"),
+  ];
   if (paseoHome?.trim()) {
     deniedRoots.push(path.resolve(paseoHome));
   }
@@ -92,7 +101,11 @@ async function collectDeniedDirectoryIdentities(
   paseoHome?: string,
 ): Promise<DeniedDirectoryIdentity[]> {
   const home = os.homedir();
-  const candidates = [path.join(home, ".ssh"), path.join(home, ".paseo")];
+  const candidates = [
+    path.join(home, ".ssh"),
+    path.join(home, ".paseo"),
+    path.join(home, ".gemini"),
+  ];
   if (paseoHome?.trim()) {
     candidates.push(path.resolve(paseoHome));
   }

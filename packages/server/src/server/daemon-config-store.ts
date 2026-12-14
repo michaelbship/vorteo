@@ -816,31 +816,39 @@ export class DaemonConfigStore {
   public async createProviderAccountBinding(
     providerId: string,
     provider: MutableDaemonConfig["providers"][string],
+    validateExisting?: (existing: MutableDaemonConfig["providers"][string]) => void,
   ): Promise<MutableDaemonConfig> {
     const admission = await this.readInstallationSettingsAuthority();
-    if (!admission) return this.patch({ providers: { [providerId]: provider } });
-    const definitions = admission.settings.providerDefinitions?.filter(
-      (definition) => definition.bindings[admission.serverId] === providerId,
-    );
-    if (!definitions || definitions.length !== 1 || definitions[0].accountId)
-      throw new InstallationSettingsAdmissionError(
-        "Create this account through the shared provider catalog first.",
+    let providers = { [providerId]: provider };
+    if (admission) {
+      const definitions = admission.settings.providerDefinitions?.filter(
+        (definition) => definition.bindings[admission.serverId] === providerId,
       );
-    if (
-      admission.settings.resourceExclusions[admission.serverId]?.providerIds?.includes(
-        definitions[0].id,
+      if (!definitions || definitions.length !== 1 || definitions[0].accountId)
+        throw new InstallationSettingsAdmissionError(
+          "Create this account through the shared provider catalog first.",
+        );
+      if (
+        admission.settings.resourceExclusions[admission.serverId]?.providerIds?.includes(
+          definitions[0].id,
+        )
       )
-    )
-      throw new InstallationSettingsAdmissionError(
-        "This account is excluded from this environment.",
+        throw new InstallationSettingsAdmissionError(
+          "This account is excluded from this environment.",
+        );
+      providers = projectInstallationProviders(
+        definitions,
+        admission.serverId,
+        providers,
+        admission.settings.resourceExclusions[admission.serverId]?.providerIds ?? [],
       );
-    const projected = projectInstallationProviders(
-      definitions,
-      admission.serverId,
-      { [providerId]: provider },
-      admission.settings.resourceExclusions[admission.serverId]?.providerIds ?? [],
-    );
-    return this.applyPatch({ providers: projected }, admission);
+    }
+    // Recheck after the authority read. No await separates this check from the write.
+    if (validateExisting && Object.hasOwn(this.current.providers, providerId)) {
+      validateExisting(this.current.providers[providerId]);
+      return this.current;
+    }
+    return admission ? this.applyPatch({ providers }, admission) : this.patch({ providers });
   }
 
   /**
