@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import type { ComponentType, ReactNode } from "react";
 
 export type LucideIcon = ComponentType<{
   size?: number;
@@ -7,6 +7,11 @@ export type LucideIcon = ComponentType<{
 }>;
 
 const StubIcon: LucideIcon = () => null;
+
+/** The app wraps its tree in this; children render as they are. */
+export function LucideProvider({ children }: { children?: ReactNode }) {
+  return children;
+}
 
 export const Activity = StubIcon;
 export const BrushCleaning = StubIcon;
@@ -26,6 +31,7 @@ export const AudioLines = StubIcon;
 export const Blocks = StubIcon;
 export const Bot = StubIcon;
 export const Brain = StubIcon;
+export const ChartGantt = StubIcon;
 export const ChartPie = StubIcon;
 export const Check = StubIcon;
 export const CheckSquare = StubIcon;
@@ -126,7 +132,6 @@ export const ShieldQuestionMark = StubIcon;
 export const Smartphone = StubIcon;
 export const Split = StubIcon;
 export const Square = StubIcon;
-export const SquareMinus = StubIcon;
 export const SquarePen = StubIcon;
 export const SquareTerminal = StubIcon;
 export const Star = StubIcon;
@@ -169,6 +174,7 @@ export const Images = StubIcon;
 export const Presentation = StubIcon;
 export const CirclePause = StubIcon;
 export const Factory = StubIcon;
+export const LayoutDashboard = StubIcon;
 export const LockKeyhole = StubIcon;
 export const Repeat2 = StubIcon;
 
@@ -186,3 +192,58 @@ export const Microscope = StubIcon;
 export const Package = StubIcon;
 export const Rocket = StubIcon;
 export const TestTube = StubIcon;
+// Icons the app imports elsewhere, so whole screens can mount in browser tests.
+export const AlertCircle = StubIcon;
+export const AlignJustify = StubIcon;
+export const ArrowRightToLine = StubIcon;
+export const Ban = StubIcon;
+export const Camera = StubIcon;
+export const Captions = StubIcon;
+export const ChevronsRight = StubIcon;
+export const CircleDashed = StubIcon;
+export const CopyPlus = StubIcon;
+export const CopyX = StubIcon;
+export const CornerDownRight = StubIcon;
+export const CornerUpLeft = StubIcon;
+export const Diff = StubIcon;
+export const EllipsisVertical = StubIcon;
+export const FileDiff = StubIcon;
+export const FilePlus = StubIcon;
+export const FileWarning = StubIcon;
+export const Focus = StubIcon;
+export const FolderCheck = StubIcon;
+export const FolderGit2 = StubIcon;
+export const FolderInput = StubIcon;
+export const FolderMinus = StubIcon;
+export const HardDrive = StubIcon;
+export const Hash = StubIcon;
+export const House = StubIcon;
+export const Keyboard = StubIcon;
+export const KeyboardOff = StubIcon;
+export const Languages = StubIcon;
+export const ListChecks = StubIcon;
+export const ListChevronsDownUp = StubIcon;
+export const ListChevronsUpDown = StubIcon;
+export const Maximize = StubIcon;
+export const MessageCircle = StubIcon;
+export const MessageSquareCode = StubIcon;
+export const MicVocal = StubIcon;
+export const Minimize = StubIcon;
+export const Move = StubIcon;
+export const Network = StubIcon;
+export const OctagonPause = StubIcon;
+export const PanelRight = StubIcon;
+export const PanelRightOpen = StubIcon;
+export const Pause = StubIcon;
+export const Pilcrow = StubIcon;
+export const Send = StubIcon;
+export const ShieldEllipsis = StubIcon;
+export const ShieldPlus = StubIcon;
+export const SquareDot = StubIcon;
+export const SquareMinus = StubIcon;
+export const SquarePlus = StubIcon;
+export const Summary = StubIcon;
+export const Tablet = StubIcon;
+export const TriangleAlertIcon = StubIcon;
+export const Type = StubIcon;
+export const WrapText = StubIcon;

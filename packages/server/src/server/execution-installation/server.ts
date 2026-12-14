@@ -121,7 +121,13 @@ import {
 } from "./installation-type.js";
 import { createLabSelfUpdateRuntime } from "./lab-self-update-runtime.js";
 import { LabUpdateCancelSchema, LabUpdateRequestSchema } from "@getpaseo/protocol/lab-self-update";
-import { ProfileSharingConflict } from "./profiles/merge.js";
+import { ProfileSaveRefused, ProfileSharingConflict } from "./profiles/merge.js";
+import {
+  ProfileLibraryInvalid,
+  ProfileListNotSaved,
+  ProfileListUnavailable,
+  ProfileSaveUnfinished,
+} from "./profiles/library.js";
 import { ProviderPreferencesValidationError } from "../agent/provider-preferences/validation.js";
 import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
@@ -147,6 +153,8 @@ import {
   RestartRequestSchema,
   RestartDecisionSchema,
   InstallationProfilesPatchSchema,
+  InstallationProfileLibraryPatchSchema,
+  type InstallationProfilesSnapshot,
 } from "@getpaseo/protocol/execution-installation";
 import { extractHttpBearerToken, isBearerTokenValidAsync } from "../auth.js";
 import { createWebUiMiddleware } from "../web-ui.js";
@@ -593,6 +601,26 @@ function serverCoordinatorSettings(
     followJob: (id) => releaseRuntime?.coordinatorFollow.job(id) ?? null,
     warn: (message) => input.logger.warn(message),
   });
+}
+
+/**
+ * A settings or profile save that saving again cannot fix answers 400 with the reason; 409
+ * stays for a stale revision only.
+ */
+function refusedSaveBody(
+  error: unknown,
+): { status: 400 | 503; body: Record<string, string> } | null {
+  if (error instanceof ProfileLibraryInvalid)
+    return { status: 400, body: { error: error.message, profileId: error.profileId } };
+  if (error instanceof ProfileSaveRefused || error instanceof ProfileListUnavailable)
+    return { status: 400, body: { error: error.message, code: error.code } };
+  // The reason lets clients tell a stale primary connection choice from other refusals.
+  if (error instanceof InstallationSettingsInvalidUpdate)
+    return { status: 400, body: { error: error.message, reason: error.reason } };
+  // Saving again can succeed once the coordinator can write its state folder.
+  if (error instanceof ProfileListNotSaved || error instanceof ProfileSaveUnfinished)
+    return { status: 503, body: { error: error.message, code: error.code } };
+  return null;
 }
 
 export function createInstallationServer(
@@ -1918,11 +1946,16 @@ export function createInstallationServer(
       return;
     }
     res.setHeader("Cache-Control", "no-store");
+    // COMPAT(profileLibrary): added 2026-12-09. Older daemons parse admission strictly. No
+    // list while the stored one is unreadable; the daemon then resolves by the groups.
+    const library =
+      req.query.profileLibrary === "1" ? profiles.profileLibrary(environment.serverId) : undefined;
     res.json({
       installationId: config.public.installationId,
       environment: kind,
       serverId: environment.serverId,
       preferences: profiles.admission(environment.serverId),
+      ...(library ? { profileLibrary: library } : {}),
     });
   });
 
@@ -3144,14 +3177,26 @@ export function createInstallationServer(
         return res.json(ownerSettingsSnapshot(snapshot, client));
       }, next);
   });
-  const readProfiles = (_req: Request, res: Response) => {
+  // COMPAT(profileLibrary): added 2026-12-09. Only clients that send this header see the
+  // version 2 list; older clients keep editing the per-provider groups.
+  const withProfileLibrary = (
+    req: Request,
+    res: Response,
+    snapshot: InstallationProfilesSnapshot,
+  ) => {
+    if (req.get("X-Vorteo-Profile-Library") !== "1") return snapshot;
+    const library = profiles.ownerProfileLibrary();
+    res.setHeader("X-Vorteo-Profile-Library", "1");
+    return library ? { ...snapshot, profileLibrary: library } : snapshot;
+  };
+  const readProfiles = (req: Request, res: Response) => {
     const snapshot = profiles.snapshot();
     if (!snapshot) {
       res.sendStatus(503);
       return;
     }
     res.setHeader("Cache-Control", "no-store");
-    res.json(snapshot);
+    res.json(withProfileLibrary(req, res, snapshot));
   };
   app.get("/api/installation/owner/profiles", readProfiles);
   app.post("/api/installation/owner/profiles/read", readProfiles);
@@ -3161,7 +3206,22 @@ export function createInstallationServer(
       res.sendStatus(503);
       return;
     }
-    void profiles.patch(input).then((snapshot) => res.json(snapshot), next);
+    void profiles
+      .patch(input)
+      .then((snapshot) => res.json(withProfileLibrary(req, res, snapshot)), next);
+  });
+  // COMPAT(profileLibrary): added 2026-12-09. Only clients that read the list save it.
+  app.put("/api/installation/owner/profiles/library", (req, res, next) => {
+    const input = InstallationProfileLibraryPatchSchema.parse(req.body);
+    if (!profiles.snapshot()) {
+      res.sendStatus(503);
+      return;
+    }
+    void profiles.patchLibrary(input).then((snapshot) => {
+      const library = profiles.ownerProfileLibrary();
+      res.setHeader("X-Vorteo-Profile-Library", "1");
+      return res.json(library ? { ...snapshot, profileLibrary: library } : snapshot);
+    }, next);
   });
   app.post("/api/installation/owner/profiles/synchronize", (_req, res, next) => {
     void profiles.synchronize().then(() => res.json(profiles.status()), next);
@@ -3893,9 +3953,9 @@ export function createInstallationServer(
       res.status(502).json({ error: error.message });
       return;
     }
-    if (error instanceof InstallationSettingsInvalidUpdate) {
-      // The reason lets clients tell a stale primary connection choice from other refusals.
-      res.status(400).json({ error: error.message, reason: error.reason });
+    const refusal = refusedSaveBody(error);
+    if (refusal) {
+      res.status(refusal.status).json(refusal.body);
       return;
     }
     if (

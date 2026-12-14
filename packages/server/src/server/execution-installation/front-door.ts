@@ -100,6 +100,7 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
     why: "Lean Factory answers, intent and standing rules require a verified owner session.",
   },
   "/api/installation/owner/profiles": CREDENTIALS,
+  "/api/installation/owner/profiles/library": CREDENTIALS,
   "/api/installation/owner/profiles/resolve": CREDENTIALS,
   "/api/installation/owner/profiles/synchronize": CREDENTIALS,
   "/api/installation/owner/source-upgrades/rollback": {

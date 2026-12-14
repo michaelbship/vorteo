@@ -302,8 +302,6 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     label: "Profiles",
     legacySlugs: ["accounts.profiles", "profiles"],
     requiresHost: true,
-    // Each provider's details show its profiles when an installation exists.
-    withoutInstallation: true,
   },
   {
     id: "accounts.usage",
@@ -658,7 +656,17 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     id: "accounts.profiles.list",
     pane: "accounts.profiles",
     label: "Profiles",
-    keywords: ["presets", "workflows", "model", "reasoning", "instructions", "workers"],
+    keywords: [
+      "presets",
+      "workflows",
+      "model",
+      "models",
+      "fallback",
+      "order",
+      "reasoning",
+      "instructions",
+      "workers",
+    ],
     scope: installation,
   },
   {
@@ -667,6 +675,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Edit defaults",
     keywords: ["provider defaults", "launch defaults", "model picker"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.profiles.olderCopies",
@@ -674,6 +685,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Older copies",
     keywords: ["duplicate profiles", "legacy profiles", "migrated profiles"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.profiles.preferredModels",
@@ -681,6 +695,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Preferred models and reasoning",
     keywords: ["model picker", "favorites"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.profiles.preferredReasoning",
@@ -688,6 +705,9 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Preferred reasoning",
     keywords: ["thinking", "effort"],
     scope: installation,
+    // On an installation these rows are in each provider's Model defaults (Settings › Providers);
+    // the Profiles pane there is the shared list, which has no such rows.
+    withoutInstallation: true,
   },
   {
     id: "accounts.usage.plan",

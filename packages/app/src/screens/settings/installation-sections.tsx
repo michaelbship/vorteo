@@ -12,7 +12,7 @@ import {
   InstallationSettingsStatus,
   InstallationSettingsSyncStatus,
 } from "@/execution-installation/settings-status";
-import { AgentProfilesSection } from "@/agent-profiles/settings/agent-profiles-section";
+import { ProfileLibrarySection } from "@/agent-profiles/library/profile-library-section";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import ProjectsScreen from "@/screens/projects-screen";
@@ -71,8 +71,8 @@ function installationWidePane(section: InstallationSettingsSection) {
           <SharedPluginsPage />
         </InstallationSettingsStatus>
       );
-    // Profiles and usage live in each provider's details.
-    case "profiles":
+    // Usage lives in each provider's details. Profiles have their own pane (Settings › Profiles):
+    // the shared list, one editor for every provider.
     case "usage":
       return null;
     default:
@@ -132,7 +132,13 @@ export function InstallationSettingsContent({
         </InstallationSettingsStatus>
       );
     case "profiles":
-      return <AgentProfilesSection serverId={serverId} />;
+      return installation ? (
+        <InstallationSettingsStatus title="Profiles">
+          <ProfileLibrarySection serverId={serverId} onInstallation />
+        </InstallationSettingsStatus>
+      ) : (
+        <ProfileLibrarySection serverId={serverId} />
+      );
   }
 
   if (section === "connections") return <ConnectionsGroup onAddHost={onAddHost} />;

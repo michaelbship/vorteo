@@ -1433,7 +1433,14 @@ function ProviderProfiles({
       },
     ]).get(providerType) ?? (hostId ? { serverId: hostId, provider: providerType } : null);
   if (!target) return null;
-  return <SharedProviderSection serverId={target.serverId} provider={target.provider} embedded />;
+  return (
+    <SharedProviderSection
+      serverId={target.serverId}
+      provider={target.provider}
+      listProviderType={providerType}
+      embedded
+    />
+  );
 }
 
 function RemoveProviderRow({

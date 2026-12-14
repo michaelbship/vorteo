@@ -71,9 +71,14 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, request as httpRequest, type Server, type IncomingMessage } from "node:http";
 import pino from "pino";
+import { profileModels, withProfileModels } from "@getpaseo/protocol/agent-profile";
 import { hashDaemonPassword } from "../auth.js";
 import { createInstallationServer, type InstallationStartupFence } from "./server.js";
-import { InstallationProfiles, type ProfileSharingState } from "./profiles/service.js";
+import {
+  InstallationProfiles,
+  type ProfileSharingJournal,
+  type ProfileSharingState,
+} from "./profiles/service.js";
 import { createInstallationProfileReader } from "./profiles/admission.js";
 import { InstallationSettingsService } from "./settings/service.js";
 import { SettingsEnvironmentFake, SettingsJournalFake } from "./settings/fakes.js";
@@ -1342,7 +1347,9 @@ async function fixture(
   };
 }
 
-async function canonicalProfiles() {
+async function canonicalProfiles(
+  list: Pick<ProfileSharingJournal, "readLibrary" | "writeLibrary"> = {},
+) {
   let state: ProfileSharingState | null = null;
   const kinds: ExecutionEnvironmentKind[] = ["host", "container"];
   const environments = kinds.map((kind) => {
@@ -1393,6 +1400,7 @@ async function canonicalProfiles() {
         state = structuredClone(next);
       },
       backup: () => {},
+      ...list,
     },
     environments,
     "00000000-0000-4000-8000-000000000001",
@@ -1400,6 +1408,173 @@ async function canonicalProfiles() {
   await profiles.synchronize();
   return profiles;
 }
+
+async function ownerProfileRequests(profiles: InstallationProfiles) {
+  const { request, url } = await fixture(profiles);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("missing owner cookie");
+  const send = (route: string, method: string, body?: unknown) =>
+    requestWithHost(`${url}/api/installation/owner/${route}`, {
+      method,
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Cookie: cookie,
+        "Content-Type": "application/json",
+        "X-Vorteo-Profile-Library": "1",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  return { request, send };
+}
+
+test("S6: a profile refusal answers 400 with its sentence and code; only a stale revision answers 409", async () => {
+  const profiles = await canonicalProfiles();
+  const { send } = await ownerProfileRequests(profiles);
+  const snapshot = InstallationProfilesSnapshotSchema.parse(
+    await (await send("profiles/read", "POST", {})).json(),
+  );
+  const providers = structuredClone(snapshot.providers);
+  providers.codex.workflows[0].workerProfileIds = ["shared-profile/codex/review"];
+  const refused = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers,
+  });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({
+    error: "Update every environment before changing a worker team.",
+    code: "profile_sharing_refused",
+  });
+  // Another save moves the revision on; a save from the earlier read is the one conflict.
+  const renamed = structuredClone(snapshot.providers);
+  renamed.codex.workflows[0].name = "Review renamed";
+  const saved = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers: renamed,
+  });
+  expect(saved.status).toBe(200);
+  const stale = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers: snapshot.providers,
+  });
+  expect(stale.status).toBe(409);
+});
+
+test("N9: with an unreadable list neither owner nor daemon gets one, and a list save is refused without a write", async () => {
+  let writes = 0;
+  const profiles = await canonicalProfiles({
+    readLibrary: () => {
+      throw new Error("library.json: version 3 is not supported");
+    },
+    writeLibrary: () => {
+      writes += 1;
+    },
+  });
+  const { request, send } = await ownerProfileRequests(profiles);
+  const read = await send("profiles/read", "POST", {});
+  expect(read.status).toBe(200);
+  const snapshot = (await read.json()) as Record<string, unknown> & {
+    revision: number;
+  };
+  expect(snapshot).not.toHaveProperty("profileLibrary");
+  const admission = await request(
+    "/api/installation/profiles/admission?profileLibrary=1",
+    "host-agent-test-token",
+  );
+  expect(admission.status).toBe(200);
+  expect(await admission.json()).not.toHaveProperty("profileLibrary");
+  const saved = await send("profiles/library", "PUT", {
+    expectedRevision: snapshot.revision,
+    library: { version: 2, defaultProfileId: null, aliases: {}, profiles: [] },
+  });
+  expect(saved.status).toBe(400);
+  expect(await saved.json()).toMatchObject({
+    code: "profile_list_unavailable",
+  });
+  expect(writes).toBe(0);
+});
+
+test("owner list round trip: read the list, save it, and get the list and the older groups back", async () => {
+  const profiles = await canonicalProfiles();
+  const { request, url } = await fixture(profiles);
+  const route = "/api/installation/owner/profiles/library";
+  const put = (headers: Record<string, string>, body: unknown) =>
+    requestWithHost(`${url}${route}`, {
+      method: "PUT",
+      headers: { Host: "owner.example.test", "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+  // Agents have no front door to the list save; another origin is refused.
+  const empty = {
+    expectedRevision: 1,
+    library: { version: 2, profiles: [], defaultProfileId: null, aliases: {} },
+  };
+  expect(
+    (
+      await put(
+        { Origin: "https://owner.example.test", Authorization: "Bearer guest-agent-test-token" },
+        empty,
+      )
+    ).status,
+  ).toBe(401);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("missing owner cookie");
+  expect(
+    (await put({ Origin: "https://foreign.example.test", Cookie: cookie }, empty)).status,
+  ).toBe(403);
+  const owner = {
+    Origin: "https://owner.example.test",
+    Cookie: cookie,
+    "X-Vorteo-Profile-Library": "1",
+  };
+  const read = await requestWithHost(`${url}/api/installation/owner/profiles/read`, {
+    method: "POST",
+    headers: { Host: "owner.example.test", "Content-Type": "application/json", ...owner },
+    body: "{}",
+  });
+  expect(read.status).toBe(200);
+  expect(read.headers.get("x-vorteo-profile-library")).toBe("1");
+  const snapshot = InstallationProfilesSnapshotSchema.parse(await read.json());
+  const library = structuredClone(snapshot.profileLibrary);
+  if (!library) throw new Error("missing profile list");
+  // The import gives the Codex profile a shared id under its provider type.
+  const review = library.profiles.findIndex((profile) =>
+    profile.id.startsWith("shared-profile/codex/"),
+  );
+  const reviewId = library.profiles[review]?.id ?? "";
+  const workflowId = decodeURIComponent(reviewId.split("/")[2] ?? "");
+  expect(review).toBeGreaterThanOrEqual(0);
+  // The Codex profile gains a Claude model after its own.
+  library.profiles[review] = withProfileModels(library.profiles[review], [
+    ...profileModels(library.profiles[review]),
+    { provider: "claude", model: "claude-sonnet-5-5" },
+  ]);
+  const saved = await put(owner, { expectedRevision: snapshot.revision, library });
+  expect(saved.status).toBe(200);
+  expect(saved.headers.get("x-vorteo-profile-library")).toBe("1");
+  const answer = InstallationProfilesSnapshotSchema.parse(await saved.json());
+  expect(answer.revision).toBe(snapshot.revision + 1);
+  const stored = answer.profileLibrary?.profiles.find((profile) => profile.id === reviewId);
+  expect(stored && profileModels(stored).map((entry) => entry.model)).toEqual([
+    "astra",
+    "claude-sonnet-5-5",
+  ]);
+  // Older readers see the same profile as one Codex workflow on its Codex model.
+  const workflow = answer.providers.codex.workflows.find((item) => item.id === workflowId);
+  expect(workflow?.model).toBe("astra");
+  expect(JSON.stringify(answer.providers)).not.toMatch(/"models"|profileVersion/);
+  // A client that does not ask for the list never gets it.
+  const plain = await request(
+    "/api/installation/owner/profiles/read",
+    undefined,
+    {},
+    undefined,
+    cookie,
+  );
+  expect(await plain.json()).not.toHaveProperty("profileLibrary");
+});
 
 test("owner canonical profile GET/PATCH use independent revisions and reject stale or guest writes", async () => {
   const profiles = await canonicalProfiles();
