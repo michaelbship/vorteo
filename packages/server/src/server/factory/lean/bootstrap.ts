@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isNonHostNetworkMode } from "../../execution-installation/network-mode.js";
 import type { FactoryGitHub } from "../project/claims.js";
 import {
   FACTORY_CONFIG_PATH,
@@ -556,7 +557,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     if (
       deps.verifiedMachineHost !== true ||
       deps.localEnvironment !== "host" ||
-      process.env.PASEO_NETWORK_MODE ||
+      isNonHostNetworkMode() ||
       !guestRoots ||
       deps.settings().sharedProviderPreferences?.installation?.environment === "container" ||
       !github.authorizeGitPush
@@ -826,7 +827,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       return (
         deps.verifiedMachineHost === true &&
         deps.localEnvironment === "host" &&
-        !process.env.PASEO_NETWORK_MODE &&
+        !isNonHostNetworkMode() &&
         current.home?.environment !== "container" &&
         deps.settings().sharedProviderPreferences?.installation?.environment !== "container"
       );
@@ -1463,7 +1464,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
           if (usesHostDispatch) return verifyPausedHostWorkspace(issue);
           if (
             process.env.VORTEO_INSTALLATION_CLIENT_CONFIG ||
-            process.env.PASEO_NETWORK_MODE ||
+            isNonHostNetworkMode() ||
             deps.settings().sharedProviderPreferences?.installation ||
             (await projects.read()).projects[projectId]?.home?.environment === "container"
           )
