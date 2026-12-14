@@ -268,6 +268,31 @@ describe("startBuildsAgent", () => {
     const persistedState = JSON.parse(readFileSync(systemPaths(home).state, "utf8"));
     expect(persistedState.builds).toEqual({ agentId: "agt_factory_builds", createdAt: T0 });
   });
+
+  test("adopts an existing top-level Vorteo :: Builds thread in wks_builds on existing Host upgrade", async () => {
+    const checkout = makeGitCheckout();
+    writeSystemConfig({ source: { checkout } });
+
+    const { handle, createCalls } = makeHarness({
+      existingAgents: [
+        {
+          id: "agt_live_builds",
+          workspaceId: "wks_builds",
+          cwd: checkout,
+          title: "Vorteo :: Builds",
+          labels: { "paseo.parent-agent-id": "" },
+          createdAt: T0,
+          archivedAt: null,
+        } as unknown as StoredAgentRecord,
+      ],
+    });
+    await flushAsync();
+    handle.stop();
+
+    expect(createCalls).toHaveLength(0);
+    const persistedState = JSON.parse(readFileSync(systemPaths(home).state, "utf8"));
+    expect(persistedState.builds).toEqual({ agentId: "agt_live_builds", createdAt: T0 });
+  });
 });
 
 describe("updateSystemState concurrency and fail-closed safety", () => {

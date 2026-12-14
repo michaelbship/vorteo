@@ -476,6 +476,46 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 8
+              },
+              "profileVersion": {
+                "type": "number",
+                "const": 2
+              },
+              "models": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "provider": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    },
+                    "modeId": {
+                      "type": "string"
+                    },
+                    "thinkingOptionId": {
+                      "type": "string"
+                    },
+                    "featureValues": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string"
+                      },
+                      "additionalProperties": {}
+                    }
+                  },
+                  "required": ["provider"],
+                  "additionalProperties": {}
+                }
+              },
+              "legacyIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               }
             },
             "required": ["id", "name", "provider"],
@@ -698,6 +738,46 @@
                         "type": "integer",
                         "minimum": 1,
                         "maximum": 8
+                      },
+                      "profileVersion": {
+                        "type": "number",
+                        "const": 2
+                      },
+                      "models": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "provider": {
+                              "type": "string"
+                            },
+                            "model": {
+                              "type": "string"
+                            },
+                            "modeId": {
+                              "type": "string"
+                            },
+                            "thinkingOptionId": {
+                              "type": "string"
+                            },
+                            "featureValues": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            }
+                          },
+                          "required": ["provider"],
+                          "additionalProperties": {}
+                        }
+                      },
+                      "legacyIds": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
                       }
                     }
                   },
@@ -873,6 +953,46 @@
                           "type": "integer",
                           "minimum": 1,
                           "maximum": 8
+                        },
+                        "profileVersion": {
+                          "type": "number",
+                          "const": 2
+                        },
+                        "models": {
+                          "minItems": 1,
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "provider": {
+                                "type": "string"
+                              },
+                              "model": {
+                                "type": "string"
+                              },
+                              "modeId": {
+                                "type": "string"
+                              },
+                              "thinkingOptionId": {
+                                "type": "string"
+                              },
+                              "featureValues": {
+                                "type": "object",
+                                "propertyNames": {
+                                  "type": "string"
+                                },
+                                "additionalProperties": {}
+                              }
+                            },
+                            "required": ["provider"],
+                            "additionalProperties": {}
+                          }
+                        },
+                        "legacyIds": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": ["id", "name", "provider"],
@@ -1307,6 +1427,20 @@
               },
               "removed": {
                 "type": "boolean"
+              },
+              "gateway": {
+                "type": "object",
+                "properties": {
+                  "hiddenModels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "plainHttp": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }

@@ -180,8 +180,10 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
       continue;
     }
     const adoptId = config.adopt?.[role.role];
-    const candidate = adoptId ? workspaces.find((w) => w.workspaceId === adoptId) : undefined;
-    const refusal = adoptId ? adoptionRefusal(candidate) : null;
+    const candidate = adoptId
+      ? workspaces.find((w) => w.workspaceId === adoptId)
+      : findExistingBuildsWorkspace(workspaces, project, role);
+    const refusal = candidate || adoptId ? adoptionRefusal(candidate, role) : null;
     if (adoptId && refusal) {
       input.logger.warn(
         { role: role.role, workspaceId: adoptId, reason: refusal },
@@ -414,10 +416,37 @@ async function reconcileMember(
   if (titleChanged) result.retitled.push(member.workspaceId);
 }
 
-function adoptionRefusal(candidate: PersistedWorkspaceRecord | undefined): string | null {
+function findExistingBuildsWorkspace(
+  workspaces: readonly PersistedWorkspaceRecord[],
+  project: PersistedProjectRecord,
+  role: SystemRole,
+): PersistedWorkspaceRecord | undefined {
+  if (role.role !== BUILDS_ROLE) return undefined;
+  const eligible = workspaces.filter(
+    (workspace) =>
+      workspace.projectId === project.projectId &&
+      !workspace.archivedAt &&
+      !workspace.systemMembership &&
+      (!activeFactoryMembership(workspace) || workspace.factoryMembership?.role === "builds"),
+  );
+  const byFactory = eligible.filter((workspace) => workspace.factoryMembership?.role === "builds");
+  if (byFactory.length === 1) return byFactory[0];
+  const byTitle = eligible.filter((workspace) => workspace.title === role.title);
+  return byTitle.length === 1 ? byTitle[0] : undefined;
+}
+
+function adoptionRefusal(
+  candidate: PersistedWorkspaceRecord | undefined,
+  role: SystemRole,
+): string | null {
   if (!candidate) return "workspace not found";
   if (candidate.archivedAt) return "workspace is archived";
-  if (activeFactoryMembership(candidate)) return "workspace belongs to Factory";
+  if (
+    activeFactoryMembership(candidate) &&
+    !(role.role === BUILDS_ROLE && candidate.factoryMembership?.role === "builds")
+  ) {
+    return "workspace belongs to Factory";
+  }
   if (candidate.systemMembership) return "workspace already has a system role";
   return null;
 }

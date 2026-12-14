@@ -724,4 +724,37 @@ describe("Vorteo :: Builds standing role", () => {
     expect(builds.workspaceId).not.toBe(shared.workspaceId);
     expect(builds.workspaceId).toBe(result.created[0]);
   });
+
+  test("automatically adopts an existing Vorteo :: Builds workspace in the System project on upgrade", async () => {
+    const checkout = path.join(home, "vorteo-source");
+    mkdirSync(path.join(checkout, ".git"), { recursive: true });
+    writeConfig({ source: { checkout } });
+    // Simulate an existing Host whose System project already has a non-system-role Builds workspace.
+    const first = await ensure("host");
+    const existingBuilds = await buildsWorkspace();
+    const { systemMembership: _dropped, ...preUpgrade } = existingBuilds;
+    await workspaces.writeSystemWorkspace({
+      ...preUpgrade,
+      standing: false,
+      protected: false,
+      title: "Vorteo :: Builds",
+    });
+
+    open();
+    const upgraded = await ensure("host");
+    expect(upgraded.adopted).toEqual([existingBuilds.workspaceId]);
+    expect(upgraded.created).toEqual([]);
+    const adopted = await workspaces.get(existingBuilds.workspaceId);
+    expect(adopted).toMatchObject({
+      workspaceId: existingBuilds.workspaceId,
+      projectId: first.projectId,
+      title: "Vorteo :: Builds",
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+    expect(
+      (await workspaces.list()).filter((w) => w.title === "Vorteo :: Builds" && !w.archivedAt),
+    ).toHaveLength(1);
+  });
 });

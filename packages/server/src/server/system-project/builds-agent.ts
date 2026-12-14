@@ -145,19 +145,37 @@ async function ensureBuildsAgent(
   );
   if (!workspace) return false;
 
-  // If Project Factory already created a factory-builds agent inside this system workspace
-  // (e.g. before source.checkout was configured), record it instead of creating a duplicate.
+  // If Project Factory already created a factory-builds agent on this System project
+  // (or an existing Host already has a live Builds thread inside the adopted workspace),
+  // record it instead of creating a duplicate.
   const factoryLabel = roleLabelValue(workspace.projectId, "factory-builds");
-  const factoryBuilds = agents.find(
+  const factoryBuilds =
+    agents.find(
+      (record) =>
+        record.workspaceId === workspace.workspaceId &&
+        record.labels?.[PROJECT_FACTORY_ROLE_LABEL] === factoryLabel &&
+        !record.archivedAt,
+    ) ??
+    agents.find(
+      (record) =>
+        record.labels?.[PROJECT_FACTORY_ROLE_LABEL] === factoryLabel && !record.archivedAt,
+    );
+  const existingInWorkspace = agents.filter(
     (record) =>
       record.workspaceId === workspace.workspaceId &&
-      record.labels?.[PROJECT_FACTORY_ROLE_LABEL] === factoryLabel &&
-      !record.archivedAt,
+      !record.archivedAt &&
+      !record.labels?.["paseo.parent-agent-id"],
   );
-  if (factoryBuilds) {
+  const adoptedBuilds =
+    factoryBuilds ??
+    existingInWorkspace.find(
+      (record) => record.title === BUILDS_AGENT_TITLE || record.title === "Vorteo :: Builds",
+    ) ??
+    (existingInWorkspace.length === 1 ? existingInWorkspace[0] : undefined);
+  if (adoptedBuilds) {
     await updateSystemState(paths.state, logger, "the Builds agent", (current) => ({
       ...current,
-      builds: { agentId: factoryBuilds.id, createdAt: factoryBuilds.createdAt },
+      builds: { agentId: adoptedBuilds.id, createdAt: adoptedBuilds.createdAt },
     }));
     return true;
   }
