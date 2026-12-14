@@ -54,7 +54,35 @@ func CollectTelemetry(diskPath string) protocol.TelemetrySnapshot {
 	if free, err := FreeDiskBytes(diskPath); err == nil {
 		snap.DiskFreeBytes = free
 	}
+	snap.VMPressure = VMPressure()
 	return snap
+}
+
+// VMPressure reads Linux PSI /proc/pressure/memory when available.
+func VMPressure() protocol.PressureLevel {
+	raw, err := os.ReadFile("/proc/pressure/memory")
+	if err != nil {
+		return protocol.PressureGreen
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(line, "some ") {
+			continue
+		}
+		for _, field := range strings.Fields(line) {
+			if strings.HasPrefix(field, "avg10=") {
+				v, err := strconv.ParseFloat(strings.TrimPrefix(field, "avg10="), 64)
+				if err == nil {
+					switch {
+					case v >= 50.0:
+						return protocol.PressureCritical
+					case v >= 15.0:
+						return protocol.PressureDegraded
+					}
+				}
+			}
+		}
+	}
+	return protocol.PressureGreen
 }
 
 // FreeDiskBytes returns available bytes on the filesystem hosting path.
@@ -201,6 +229,15 @@ Type=simple
 {{- if and .SystemWide .User }}
 User={{.User}}
 {{- end }}
+{{- if and .SystemWide .Group }}
+Group={{.Group}}
+{{- end }}
+{{- if .Home }}
+Environment=HOME={{.Home}}
+{{- end }}
+{{- if .Tmp }}
+Environment=TMPDIR={{.Tmp}}
+{{- end }}
 ExecStart={{.Bin}} serve --state {{.Dir}}
 Restart=always
 RestartSec=5
@@ -217,9 +254,12 @@ WantedBy={{if .SystemWide}}multi-user.target{{else}}default.target{{end}}
 	if err := t.Execute(&out, struct {
 		SystemWide bool
 		User       string
+		Group      string
+		Home       string
+		Tmp        string
 		Bin        string
 		Dir        string
-	}{spec.SystemWide, spec.User, spec.BinaryPath, spec.StateDir}); err != nil {
+	}{spec.SystemWide, spec.User, spec.Group, spec.HomeDir, spec.TmpDir, spec.BinaryPath, spec.StateDir}); err != nil {
 		return "", err
 	}
 	return out.String(), nil

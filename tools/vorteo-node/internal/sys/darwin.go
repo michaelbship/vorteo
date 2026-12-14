@@ -51,7 +51,29 @@ func CollectTelemetry(diskPath string) protocol.TelemetrySnapshot {
 	if free, err := FreeDiskBytes(diskPath); err == nil {
 		snap.DiskFreeBytes = free
 	}
+	snap.VMPressure = VMPressure()
 	return snap
+}
+
+// VMPressure reads native macOS XNU kern.memorystatus_vm_pressure_level.
+// Level 1 = normal (green), 2 = warn (degraded), 4 = critical.
+func VMPressure() protocol.PressureLevel {
+	out, err := exec.Command("/usr/sbin/sysctl", "-n", "kern.memorystatus_vm_pressure_level").Output()
+	if err != nil {
+		return protocol.PressureGreen
+	}
+	level, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return protocol.PressureGreen
+	}
+	switch {
+	case level >= 4:
+		return protocol.PressureCritical
+	case level >= 2:
+		return protocol.PressureDegraded
+	default:
+		return protocol.PressureGreen
+	}
 }
 
 func macOSFreeMemMiB(totalMiB int64) int64 {
@@ -257,6 +279,23 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	userEsc, err := esc(spec.User)
+	if err != nil {
+		return "", err
+	}
+	groupEsc, err := esc(spec.Group)
+	if err != nil {
+		return "", err
+	}
+	homeEsc, err := esc(spec.HomeDir)
+	if err != nil {
+		return "", err
+	}
+	tmpEsc, err := esc(spec.TmpDir)
+	if err != nil {
+		return "", err
+	}
+	hasEnv := userEsc != "" || homeEsc != "" || tmpEsc != ""
 	const tmpl = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -264,6 +303,23 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
   <key>Label</key><string>com.terranlabs.vorteo.node</string>
 {{- if .User }}
   <key>UserName</key><string>{{.User}}</string>
+{{- end }}
+{{- if .Group }}
+  <key>GroupName</key><string>{{.Group}}</string>
+{{- end }}
+{{- if .HasEnv }}
+  <key>EnvironmentVariables</key>
+  <dict>
+{{- if .User }}
+    <key>USER</key><string>{{.User}}</string>
+{{- end }}
+{{- if .Home }}
+    <key>HOME</key><string>{{.Home}}</string>
+{{- end }}
+{{- if .Tmp }}
+    <key>TMPDIR</key><string>{{.Tmp}}</string>
+{{- end }}
+  </dict>
 {{- end }}
   <key>ProgramArguments</key>
   <array>
@@ -287,7 +343,10 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 		return "", err
 	}
 	var out bytes.Buffer
-	if err := t.Execute(&out, struct{ User, Bin, Dir, Log string }{spec.User, binEsc, dirEsc, logEsc}); err != nil {
+	if err := t.Execute(&out, struct {
+		User, Group, Home, Tmp, Bin, Dir, Log string
+		HasEnv                                bool
+	}{userEsc, groupEsc, homeEsc, tmpEsc, binEsc, dirEsc, logEsc, hasEnv}); err != nil {
 		return "", err
 	}
 	return out.String(), nil

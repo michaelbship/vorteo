@@ -276,6 +276,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	ps := d.Scheduler.PressureStatus()
 	tel.ReservedMemMiB = ps.ReservedMemMiB
 	tel.AvailableMemMiB = ps.AvailableMemMiB
+	tel.MinFreeDiskBytes = cfg.MinFreeDiskBytes
 	tel.Pressure = ps.Level
 	tel.LadderRung = ps.LadderRung
 	tel.ActiveJobs = ps.ActiveJobs
@@ -283,6 +284,8 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	hostName, _ := os.Hostname()
 	seq, headID := d.Audit.Head()
 	fsView := d.Scheduler.FairShareFor(access.Peer.Tenant)
+	fsView.DiskUsedBytes, fsView.DiskQuotaBytes = d.Scheduler.Storage().UsageFor(access)
+	qStats := d.Scheduler.QueueStats()
 
 	info := protocol.NodeInfo{
 		NodeID:       cfg.NodeID,
@@ -302,6 +305,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Telemetry:    tel,
 		Toolchains:   d.toolchains,
 		FairShare:    &fsView,
+		QueueStats:   &qStats,
 		AuditHeadSeq: seq,
 		AuditHeadID:  headID,
 		Draining:     ps.Draining,
@@ -325,7 +329,9 @@ func (d *NodeDaemon) handleExecStart(w http.ResponseWriter, r *http.Request) {
 	snap, err := d.Scheduler.Submit(access, req)
 	if err != nil {
 		code := http.StatusBadRequest
-		if strings.Contains(err.Error(), "capability \"exec\"") || strings.Contains(err.Error(), "not granted") {
+		if errors.Is(err, sched.ErrStorageQuotaExceeded) {
+			code = http.StatusInsufficientStorage
+		} else if strings.Contains(err.Error(), "capability \"exec\"") || strings.Contains(err.Error(), "not granted") {
 			code = http.StatusForbidden
 		}
 		writeJSONError(w, code, err.Error())
@@ -396,10 +402,25 @@ func (d *NodeDaemon) handleFS(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid fs request JSON")
 		return
 	}
+	var incomingBytes int64
+	if req.Action == "write" || req.Action == "edit" || req.Action == "mkdir" {
+		if req.Action == "write" {
+			incomingBytes = int64(len(req.Content))
+		} else if req.Action == "edit" && len(req.NewText) > len(req.OldText) {
+			incomingBytes = int64(len(req.NewText) - len(req.OldText))
+		}
+		if err := d.Scheduler.Storage().CheckAdmission(access, incomingBytes, "fs."+req.Action); err != nil {
+			writeJSONError(w, http.StatusInsufficientStorage, err.Error())
+			return
+		}
+	}
 	resp, err := d.FS.Execute(access, req)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if incomingBytes > 0 {
+		d.Scheduler.Storage().RecordWrite(access.Peer.Tenant, incomingBytes)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -414,6 +435,12 @@ func (d *NodeDaemon) handleTransferInit(w http.ResponseWriter, r *http.Request) 
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid transfer init JSON")
 		return
+	}
+	if req.Direction == "push" {
+		if err := d.Scheduler.Storage().CheckAdmission(access, req.TotalBytes, "transfer.push"); err != nil {
+			writeJSONError(w, http.StatusInsufficientStorage, err.Error())
+			return
+		}
 	}
 	st, err := d.Transfers.Init(access, req)
 	if err != nil {
@@ -463,6 +490,9 @@ func (d *NodeDaemon) handleTransferComplete(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if st.TotalBytes > 0 {
+		d.Scheduler.Storage().RecordWrite(access.Peer.Tenant, st.TotalBytes)
+	}
 	writeJSON(w, http.StatusOK, st)
 }
 
@@ -508,18 +538,34 @@ func (d *NodeDaemon) handleTransferGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *NodeDaemon) handleAuditEvents(w http.ResponseWriter, r *http.Request) {
-	if _, err := d.accessFor(r); err != nil {
+	access, err := d.accessFor(r)
+	if err != nil {
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	events, err := d.Audit.ReadRange(after, limit)
+
+	// In multi-tenant-system, scope audit visibility strictly to the caller's own
+	// tenant unless explicitly granted CapAuditAll, preventing cross-tenant leakage.
+	tenantFilter := ""
+	if access.Profile == protocol.ProfileMultiTenantSystem && access.RequireCapability(protocol.CapAuditAll) != nil {
+		tenantFilter = access.Peer.Tenant
+	}
+	events, err := d.Audit.ReadRangeForTenant(after, limit, tenantFilter)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	seq, headID := d.Audit.Head()
+	var seq uint64
+	var headID string
+	if tenantFilter == "" {
+		seq, headID = d.Audit.Head()
+	} else if len(events) > 0 {
+		last := events[len(events)-1]
+		seq = last.Record.Sequence
+		headID = last.ID()
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"headSeq": seq,
 		"headId":  headID,
@@ -528,9 +574,19 @@ func (d *NodeDaemon) handleAuditEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *NodeDaemon) handleDrain(w http.ResponseWriter, r *http.Request) {
-	if _, err := d.accessFor(r); err != nil {
+	access, err := d.accessFor(r)
+	if err != nil {
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
+	}
+	// Require explicit CapDrain for multi-tenant-system and scoped-user profiles so
+	// ordinary tenants cannot drain a shared Worker. Preserve backwards compatibility
+	// for existing single-user full-user peers linked before CapDrain was added.
+	if err := access.RequireCapability(protocol.CapDrain); err != nil {
+		if access.Profile != protocol.ProfileFullUser {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
 	}
 	var req struct {
 		Draining bool `json:"draining"`

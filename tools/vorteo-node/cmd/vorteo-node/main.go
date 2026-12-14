@@ -27,6 +27,7 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/transfer"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/updater"
@@ -137,8 +138,13 @@ func cmdInit(args []string) error {
 	channel := fs.String("channel", "beta", "update channel: beta | stable")
 	roots := fs.String("roots", "", "comma-separated allowed directory roots (required for scoped-user)")
 	pressureSock := fs.String("pressure-socket", "", "optional Unix socket path for external pressure hook (e.g. oMLX)")
+	minFreeDisk := fs.String("min-free-disk", "", "minimum OS free-disk safety floor (e.g. 20G, 60GiB; 0 disables)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	minFreeDiskBytes, err := sched.ParseByteSize(*minFreeDisk)
+	if err != nil {
+		return fmt.Errorf("invalid --min-free-disk: %w", err)
 	}
 	var rootList []string
 	for _, r := range strings.Split(*roots, ",") {
@@ -147,13 +153,14 @@ func cmdInit(args []string) error {
 		}
 	}
 	cfg := identity.Config{
-		Name:           *name,
-		Profile:        protocol.ExecutionProfile(*prof),
-		AuditMode:      protocol.AuditMode(*auditMode),
-		ListenAddr:     *listen,
-		UpdateChannel:  *channel,
-		AllowedRoots:   rootList,
-		PressureSocket: *pressureSock,
+		Name:             *name,
+		Profile:          protocol.ExecutionProfile(*prof),
+		AuditMode:        protocol.AuditMode(*auditMode),
+		ListenAddr:       *listen,
+		UpdateChannel:    *channel,
+		AllowedRoots:     rootList,
+		PressureSocket:   *pressureSock,
+		MinFreeDiskBytes: minFreeDiskBytes,
 	}
 	if cfg.PressureSocket == "" {
 		cfg.PressureSocket = filepath.Join(*stateDir, "pressure.sock")
@@ -187,11 +194,17 @@ func cmdLink(args []string) error {
 	defaultRoot := fs.String("default-root", "", "default working directory for this host")
 	caps := fs.String("capabilities", "", "comma-separated capabilities (defaults to profile-allowed set)")
 	weight := fs.Float64("share-weight", 1.0, "relative DRF fair-share weight")
+	maxStorage := fs.String("max-storage", "", "optional per-tenant soft storage quota (e.g. 100G, 250GiB; 0 = unlimited)")
+	admin := fs.Bool("admin", false, "grant node administration capabilities (drain, audit:all)")
 	if err := fs.Parse(reorderFlagsFirst(args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return errors.New("usage: vorteo-node link <pairing-token> [flags]")
+	}
+	maxStorageBytes, err := sched.ParseByteSize(*maxStorage)
+	if err != nil {
+		return fmt.Errorf("invalid --max-storage: %w", err)
 	}
 	tok, err := protocol.DecodePairingToken(fs.Arg(0), time.Now())
 	if err != nil {
@@ -209,13 +222,24 @@ func cmdLink(args []string) error {
 	}
 	capsSpec := *caps
 	if strings.TrimSpace(capsSpec) == "" {
-		if store.Config().Profile == protocol.ProfileScopedUser {
+		switch store.Config().Profile {
+		case protocol.ProfileScopedUser:
 			capsSpec = "fs:read,fs:write,transfer,telemetry"
-		} else {
+		case protocol.ProfileMultiTenantSystem:
 			capsSpec = "exec,fs:read,fs:write,transfer,telemetry"
+		default:
+			capsSpec = "exec,fs:read,fs:write,transfer,telemetry,drain"
 		}
 	}
 	var capList []protocol.Capability
+	hasCap := func(target protocol.Capability) bool {
+		for _, c := range capList {
+			if c == target {
+				return true
+			}
+		}
+		return false
+	}
 	for _, c := range strings.Split(capsSpec, ",") {
 		if t := strings.TrimSpace(c); t != "" {
 			if store.Config().Profile == protocol.ProfileScopedUser && protocol.Capability(t) == protocol.CapExec {
@@ -224,19 +248,28 @@ func cmdLink(args []string) error {
 			capList = append(capList, protocol.Capability(t))
 		}
 	}
+	if *admin {
+		if !hasCap(protocol.CapDrain) {
+			capList = append(capList, protocol.CapDrain)
+		}
+		if !hasCap(protocol.CapAuditAll) {
+			capList = append(capList, protocol.CapAuditAll)
+		}
+	}
 	grant := identity.PeerGrant{
-		HostID:       tok.HostID,
-		Label:        tok.HostLabel,
-		Fingerprint:  tok.HostFingerprint,
-		CertPEM:      tok.HostCertPEM,
-		Endpoint:     tok.HostEndpoint,
-		Direction:    tok.Direction,
-		Tenant:       *tenant,
-		OSUser:       *osUser,
-		AllowedRoots: rootList,
-		DefaultRoot:  *defaultRoot,
-		Capabilities: capList,
-		ShareWeight:  *weight,
+		HostID:          tok.HostID,
+		Label:           tok.HostLabel,
+		Fingerprint:     tok.HostFingerprint,
+		CertPEM:         tok.HostCertPEM,
+		Endpoint:        tok.HostEndpoint,
+		Direction:       tok.Direction,
+		Tenant:          *tenant,
+		OSUser:          *osUser,
+		AllowedRoots:    rootList,
+		DefaultRoot:     *defaultRoot,
+		Capabilities:    capList,
+		ShareWeight:     *weight,
+		MaxStorageBytes: maxStorageBytes,
 	}
 	if grant.Direction == "" {
 		grant.Direction = "inbound"
@@ -549,6 +582,9 @@ func cmdService(args []string) error {
 	stateDir := fs.String("state", defaultStateDir(), "node state directory")
 	binPath := fs.String("binary", "", "path to vorteo-node binary (defaults to current executable)")
 	userName := fs.String("user", "", "service user account")
+	groupName := fs.String("group", "", "service primary group (e.g. staff on macOS)")
+	homeDir := fs.String("home", "", "explicit HOME environment variable for headless LaunchDaemon / systemd")
+	tmpDir := fs.String("tmpdir", "", "explicit TMPDIR environment variable (e.g. inside an APFS quota volume)")
 	systemWide := fs.Bool("system", false, "generate system-wide daemon unit instead of user agent")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -565,6 +601,9 @@ func cmdService(args []string) error {
 		BinaryPath: bin,
 		StateDir:   *stateDir,
 		User:       *userName,
+		Group:      *groupName,
+		HomeDir:    *homeDir,
+		TmpDir:     *tmpDir,
 		SystemWide: *systemWide,
 	})
 	if err != nil {

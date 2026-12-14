@@ -32,38 +32,40 @@ const (
 
 // PeerGrant describes a linked Vorteo Host and the local authority granted to it.
 type PeerGrant struct {
-	HostID        string                `json:"hostId"`
-	Label         string                `json:"label"`
-	Fingerprint   string                `json:"fingerprint"`
-	CertPEM       string                `json:"certPem"`
-	Endpoint      string                `json:"endpoint,omitempty"`      // used for outbound reverse-dial & witness push
-	Direction     string                `json:"direction"`               // "inbound" | "outbound" | "both"
-	Tenant        string                `json:"tenant"`                  // fair-share tenant key
-	OSUser        string                `json:"osUser,omitempty"`        // required in multi-tenant-system profile
-	AllowedRoots  []string              `json:"allowedRoots,omitempty"`  // required in scoped-user / multi-tenant-system
-	DefaultRoot   string                `json:"defaultRoot,omitempty"`
-	Capabilities  []protocol.Capability `json:"capabilities"`
-	ShareWeight   float64               `json:"shareWeight,omitempty"` // default 1.0
-	LinkedAt      int64                 `json:"linkedAt"`
-	Revoked       bool                  `json:"revoked,omitempty"`
-	RevokedAt     int64                 `json:"revokedAt,omitempty"`
+	HostID          string                `json:"hostId"`
+	Label           string                `json:"label"`
+	Fingerprint     string                `json:"fingerprint"`
+	CertPEM         string                `json:"certPem"`
+	Endpoint        string                `json:"endpoint,omitempty"`     // used for outbound reverse-dial & witness push
+	Direction       string                `json:"direction"`              // "inbound" | "outbound" | "both"
+	Tenant          string                `json:"tenant"`                 // fair-share tenant key
+	OSUser          string                `json:"osUser,omitempty"`       // required in multi-tenant-system profile
+	AllowedRoots    []string              `json:"allowedRoots,omitempty"` // required in scoped-user / multi-tenant-system
+	DefaultRoot     string                `json:"defaultRoot,omitempty"`
+	Capabilities    []protocol.Capability `json:"capabilities"`
+	ShareWeight     float64               `json:"shareWeight,omitempty"`     // default 1.0
+	MaxStorageBytes int64                 `json:"maxStorageBytes,omitempty"` // 0 = unlimited (Tier 1 soft quota)
+	LinkedAt        int64                 `json:"linkedAt"`
+	Revoked         bool                  `json:"revoked,omitempty"`
+	RevokedAt       int64                 `json:"revokedAt,omitempty"`
 }
 
 // Config is the local Node configuration stored in <stateDir>/config.json.
 type Config struct {
-	NodeID           string                    `json:"nodeId"`
-	Name             string                    `json:"name"`
-	Profile          protocol.ExecutionProfile `json:"profile"`
-	AuditMode        protocol.AuditMode        `json:"auditMode"`
-	ListenAddr       string                    `json:"listenAddr"`
-	PressureSocket   string                    `json:"pressureSocket,omitempty"`
-	UpdateChannel    string                    `json:"updateChannel"`
-	UpdateManifestURL string                   `json:"updateManifestUrl,omitempty"`
-	UpdatePublicKey  string                    `json:"updatePublicKey,omitempty"` // hex-encoded Ed25519 pubkey
-	MaxMemoryMiB     int64                     `json:"maxMemoryMiB,omitempty"`    // 0 = auto-detect
-	ReservedOSMiB    int64                     `json:"reservedOsMiB,omitempty"`   // default 16384 or 15%
-	AllowedRoots     []string                  `json:"allowedRoots,omitempty"`    // default roots for scoped-user
-	DefaultRoot      string                    `json:"defaultRoot,omitempty"`
+	NodeID            string                    `json:"nodeId"`
+	Name              string                    `json:"name"`
+	Profile           protocol.ExecutionProfile `json:"profile"`
+	AuditMode         protocol.AuditMode        `json:"auditMode"`
+	ListenAddr        string                    `json:"listenAddr"`
+	PressureSocket    string                    `json:"pressureSocket,omitempty"`
+	UpdateChannel     string                    `json:"updateChannel"`
+	UpdateManifestURL string                    `json:"updateManifestUrl,omitempty"`
+	UpdatePublicKey   string                    `json:"updatePublicKey,omitempty"`  // hex-encoded Ed25519 pubkey
+	MaxMemoryMiB      int64                     `json:"maxMemoryMiB,omitempty"`     // 0 = auto-detect
+	ReservedOSMiB     int64                     `json:"reservedOsMiB,omitempty"`    // default 16384 or 15%
+	MinFreeDiskBytes  int64                     `json:"minFreeDiskBytes,omitempty"` // 0 = disabled (OS free-disk floor)
+	AllowedRoots      []string                  `json:"allowedRoots,omitempty"`     // default roots for scoped-user
+	DefaultRoot       string                    `json:"defaultRoot,omitempty"`
 }
 
 type fileMeta struct {

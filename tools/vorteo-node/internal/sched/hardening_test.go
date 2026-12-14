@@ -1,0 +1,392 @@
+package sched
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
+)
+
+func TestParseByteSize(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"", 0},
+		{"0", 0},
+		{"1024", 1024},
+		{"500K", 500 << 10},
+		{"64M", 64 << 20},
+		{"20G", 20 << 30},
+		{"100GiB", 100 << 30},
+		{"1T", 1 << 40},
+	}
+	for _, tc := range cases {
+		got, err := ParseByteSize(tc.in)
+		if err != nil || got != tc.want {
+			t.Fatalf("ParseByteSize(%q) = (%d, %v), want (%d, nil)", tc.in, got, err, tc.want)
+		}
+	}
+	for _, bad := range []string{"-5G", "abc", "12X", "999999999999T"} {
+		if _, err := ParseByteSize(bad); err == nil {
+			t.Fatalf("expected error for ParseByteSize(%q)", bad)
+		}
+	}
+}
+
+func TestPressureTTLExpiryReleasesReservedMemory(t *testing.T) {
+	root := t.TempDir()
+	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
+		Profile:      protocol.ProfileFullUser,
+		MaxMemoryMiB: 16384,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, err := ledger.Open(store.Path("jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aud.Close()
+	sc, err := New(store.Path("jobs"), store, led, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	sc.mu.Lock()
+	sc.now = func() time.Time { return now }
+	sc.mu.Unlock()
+
+	res := int64(4096)
+	if err := sc.ApplyPressure(PressureUpdate{
+		Source:         "omlx",
+		Level:          protocol.PressureDegraded,
+		ReservedMemMiB: &res,
+		TTLSeconds:     30,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stBefore := sc.PressureStatus()
+	if stBefore.ReservedMemMiB < 4096 || stBefore.Level != protocol.PressureDegraded {
+		t.Fatalf("expected degraded + >=4096 MiB reserved, got %+v", stBefore)
+	}
+
+	// Advance past TTL and run maintenance; BOTH pressureLevel AND extReservedMiB must clear.
+	now = now.Add(45 * time.Second)
+	sc.sampleAndMaintain()
+	stAfter := sc.PressureStatus()
+	if stAfter.Level != protocol.PressureGreen {
+		t.Fatalf("expected pressure reset to green after TTL expiry, got %s", stAfter.Level)
+	}
+	sc.mu.Lock()
+	extRes := sc.extReservedMiB
+	sc.mu.Unlock()
+	if extRes != 0 {
+		t.Fatalf("expected extReservedMiB=0 after TTL expiry, got %d", extRes)
+	}
+}
+
+func TestFloorOnlyLadderAvoidsSIGSTOPForNonRestartableJobs(t *testing.T) {
+	root := t.TempDir()
+	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
+		Profile:      protocol.ProfileFullUser,
+		MaxMemoryMiB: 16384,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, err := ledger.Open(store.Path("jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aud.Close()
+	sc, err := New(store.Path("jobs"), store, led, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nonRestartable := &jobEntry{
+		snap: protocol.JobSnapshot{JobID: "j_live", Tenant: "t1", State: protocol.JobRunning, Priority: protocol.PriorityBackground, Borrowed: true, StartedAt: 10},
+		req:  protocol.ExecStartRequest{Restartable: false},
+		pgid: 0, // synthetic entry; no real signal sent
+	}
+	restartable := &jobEntry{
+		snap: protocol.JobSnapshot{JobID: "j_restart", Tenant: "t1", State: protocol.JobRunning, Priority: protocol.PriorityBackground, Borrowed: true, StartedAt: 20},
+		req:  protocol.ExecStartRequest{Restartable: true},
+		pgid: 0,
+	}
+
+	sc.mu.Lock()
+	sc.running = []*jobEntry{nonRestartable, restartable}
+	sc.ladderRung = 3
+	_ = sc.applyLadderLocked()
+	sc.mu.Unlock()
+
+	if nonRestartable.snap.State != protocol.JobRunning {
+		t.Fatalf("non-restartable job must stay running (floor-only nice) at Rung 3, got %s", nonRestartable.snap.State)
+	}
+	if restartable.snap.State != protocol.JobPaused {
+		t.Fatalf("restartable job should pause at Rung 3, got %s", restartable.snap.State)
+	}
+
+	sc.mu.Lock()
+	sc.ladderRung = 0
+	_ = sc.applyLadderLocked()
+	sc.mu.Unlock()
+	if restartable.snap.State != protocol.JobRunning {
+		t.Fatalf("restartable job should resume at Rung 0, got %s", restartable.snap.State)
+	}
+}
+
+func TestMinimalEnvPreservesAndSteersTMPDIR(t *testing.T) {
+	home := t.TempDir()
+	dotTmp := filepath.Join(home, ".tmp")
+	if err := os.MkdirAll(dotTmp, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", "/custom/steward/tmp")
+
+	singleEnv := minimalEnv(nil, false)
+	if !envHas(singleEnv, "TMPDIR=/custom/steward/tmp") {
+		t.Fatalf("expected single-user minimalEnv to preserve TMPDIR, got %v", singleEnv)
+	}
+
+	t.Setenv("TMPDIR", "")
+	fallbackEnv := minimalEnv(nil, false)
+	if !envHas(fallbackEnv, "TMPDIR="+dotTmp) {
+		t.Fatalf("expected single-user minimalEnv to fall back to $HOME/.tmp when present, got %v", fallbackEnv)
+	}
+
+	tenantHome := t.TempDir()
+	multiEnv := minimalEnv(&sys.OSUserInfo{Username: "alice", HomeDir: tenantHome}, true)
+	expectedTenantTmp := filepath.Join(tenantHome, ".tmp")
+	if !envHas(multiEnv, "TMPDIR="+expectedTenantTmp) {
+		t.Fatalf("expected multi-tenant minimalEnv to steer TMPDIR into %s, got %v", expectedTenantTmp, multiEnv)
+	}
+}
+
+func envHas(env []string, want string) bool {
+	for _, kv := range env {
+		if kv == want {
+			return true
+		}
+	}
+	return false
+}
+
+func TestTier1StorageQuotaAndOSDiskFloor(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	if err := os.MkdirAll(work, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Seed 2048 bytes into tenant root.
+	if err := os.WriteFile(filepath.Join(work, "seed.bin"), make([]byte, 2048), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
+		Profile:          protocol.ProfileFullUser,
+		MinFreeDiskBytes: 10 << 20, // 10 MiB OS floor
+		DefaultRoot:      work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aud.Close()
+
+	sg := NewStorageGuard(store.Root, store, aud)
+	fakeFree := int64(50 << 20) // 50 MiB free initially
+	sg.freeFn = func(string) (int64, error) { return fakeFree, nil }
+
+	access := profile.AccessContext{
+		Profile:      protocol.ProfileFullUser,
+		AllowedRoots: []string{work},
+		DefaultRoot:  work,
+		Peer: identity.PeerGrant{
+			HostID:          "host_alice",
+			Tenant:          "alice",
+			MaxStorageBytes: 4096, // 4 KiB soft quota
+		},
+	}
+
+	// Within quota (2048 + 1024 <= 4096).
+	if err := sg.CheckAdmission(access, 1024, "fs.write"); err != nil {
+		t.Fatalf("expected within-quota admission to succeed, got %v", err)
+	}
+	sg.RecordWrite("alice", 1024)
+
+	// Exceeding per-tenant quota (3072 + 2048 > 4096).
+	err = sg.CheckAdmission(access, 2048, "transfer.push")
+	if !errors.Is(err, ErrStorageQuotaExceeded) {
+		t.Fatalf("expected ErrStorageQuotaExceeded on tenant quota breach, got %v", err)
+	}
+
+	// Breaching machine-wide OS disk floor (5 MiB free < 10 MiB floor).
+	fakeFree = 5 << 20
+	err = sg.CheckAdmission(access, 0, "exec.start")
+	if !errors.Is(err, ErrStorageQuotaExceeded) || !strings.Contains(err.Error(), "OS safety floor") {
+		t.Fatalf("expected OS safety floor breach, got %v", err)
+	}
+
+	// Verify audit trail captured both storage denials.
+	events, err := aud.ReadRange(0, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sawQuota, sawFloor bool
+	for _, ev := range events {
+		if ev.Record.Event.Action == "storage.quota_exceeded" {
+			sawQuota = true
+		}
+		if ev.Record.Event.Action == "storage.disk_floor_breached" {
+			sawFloor = true
+		}
+	}
+	if !sawQuota || !sawFloor {
+		t.Fatalf("expected both storage.quota_exceeded and storage.disk_floor_breached audit events (quota=%v floor=%v)", sawQuota, sawFloor)
+	}
+}
+
+func TestQueuePositionsEstimatedRemainingAndRollingStats(t *testing.T) {
+	root := t.TempDir()
+	work := filepath.Join(root, "work")
+	_ = os.MkdirAll(work, 0700)
+
+	store, err := identity.Init(filepath.Join(root, "state"), identity.Config{
+		Profile:       protocol.ProfileFullUser,
+		MaxMemoryMiB:  2048,
+		ReservedOSMiB: 512, // build pool = 1536 MiB
+		DefaultRoot:   work,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	led, err := ledger.Open(store.Path("jobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer led.Close()
+	aud, err := audit.Open(store.Path("audit"), store.Config().NodeID, store.FP, store.Key, protocol.AuditModeBuffered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aud.Close()
+	sc, err := New(store.Path("jobs"), store, led, aud)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	alice := profile.AccessContext{
+		Profile:     protocol.ProfileFullUser,
+		DefaultRoot: work,
+		Peer: identity.PeerGrant{
+			HostID:       "host_a",
+			Tenant:       "alice",
+			Capabilities: []protocol.Capability{protocol.CapExec},
+		},
+	}
+	bob := profile.AccessContext{
+		Profile:     protocol.ProfileFullUser,
+		DefaultRoot: work,
+		Peer: identity.PeerGrant{
+			HostID:       "host_b",
+			Tenant:       "bob",
+			Capabilities: []protocol.Capability{protocol.CapExec},
+		},
+	}
+
+	// Fill pool with a short running job carrying advisory EstimatedSec.
+	jRun, err := sc.Submit(alice, protocol.ExecStartRequest{
+		Command:      "sleep 0.4",
+		Cwd:          work,
+		MemoryMiB:    1024,
+		EstimatedSec: 120,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jRun.State != protocol.JobRunning || jRun.EstimatedRemainingSec <= 0 {
+		t.Fatalf("expected running job with positive EstimatedRemainingSec, got %+v", jRun)
+	}
+
+	// Enqueue two more jobs that cannot fit yet (1024 + 1024 > 1536).
+	jQ1, err := sc.Submit(bob, protocol.ExecStartRequest{
+		Command:   "echo bob",
+		Cwd:       work,
+		MemoryMiB: 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jQ2, err := sc.Submit(alice, protocol.ExecStartRequest{
+		Command:   "echo alice2",
+		Cwd:       work,
+		MemoryMiB: 1024,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	snap1, err := sc.Get("bob", jQ1.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap2, err := sc.Get("alice", jQ2.JobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap1.State != protocol.JobQueued || snap2.State != protocol.JobQueued {
+		t.Fatalf("expected queued jobs, got %s and %s", snap1.State, snap2.State)
+	}
+	if snap1.QueuePosition == 0 || snap2.QueuePosition == 0 || snap1.QueuePosition == snap2.QueuePosition {
+		t.Fatalf("expected distinct 1-based queue positions, got pos1=%d pos2=%d", snap1.QueuePosition, snap2.QueuePosition)
+	}
+	second := snap2
+	if snap1.QueuePosition > snap2.QueuePosition {
+		second = snap1
+	}
+	if second.QueuedAheadMemMiB != 1024 {
+		t.Fatalf("expected second waiter to see 1024 MiB queued ahead, got %d", second.QueuedAheadMemMiB)
+	}
+
+	// Wait for all jobs to complete and verify rolling QueueStats populated.
+	for _, tc := range []struct {
+		tenant string
+		id     string
+	}{{"alice", jRun.JobID}, {"bob", jQ1.JobID}, {"alice", jQ2.JobID}} {
+		if _, err := sc.Wait(context.Background(), tc.tenant, protocol.ExecWaitRequest{JobID: tc.id, TimeoutSec: 5}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stats := sc.QueueStats()
+	if stats.Completed1h < 3 || stats.MedianRunSec24h <= 0 || stats.P90RunSec24h <= 0 {
+		t.Fatalf("expected populated rolling QueueStats, got %+v", stats)
+	}
+}
