@@ -16,6 +16,7 @@ export {
   type OwnerCommandDeliveryOutcome,
   quoteUnissuedOwnerCommandRecords,
   OWNER_COMMAND_NOTE,
+  OWNER_COMMAND_REPLY_NOTE,
   type AgentPromptSource,
   type AgentTimelineOwnerCommand,
   type IssuedOwnerCommandRecord,

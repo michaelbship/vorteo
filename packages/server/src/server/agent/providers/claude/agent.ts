@@ -14,7 +14,10 @@ import {
   privateAcceptanceLogger,
   protectAcceptanceNativeSession,
 } from "../../private-acceptance-workspace.js";
-import { verifySkillSnapshot } from "../../../orchestration-skills/internal/policy.js";
+import {
+  sessionSkillSnapshot,
+  verifySkillSnapshot,
+} from "../../../orchestration-skills/internal/policy.js";
 import { ClaudeSetupTokenLoginSession } from "./setup-token-login.js";
 import { ClaudeLoginSession } from "./login.js";
 import { CLAUDE_SIGN_IN_ENV, claudeSignInMode } from "./sign-in-mode.js";
@@ -156,6 +159,7 @@ import {
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { ClaudeMemoryPoolError, claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
+import { readClaudeGoal } from "./goal.js";
 import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
 import { readSessionFileSettings } from "../session-file-settings.js";
 import { CLAUDE_SESSION_ID, lastClaudeReplySettings } from "./transcript-settings.js";
@@ -233,6 +237,9 @@ import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { execCommand } from "../../../../utils/spawn.js";
 import { readVersionOutput } from "../../../../executable-resolution/executable-resolution.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
+
+/** How long reading a session's `/goal` from its transcript may take. */
+const CLAUDE_GOAL_READ_TIMEOUT_MS = 10_000;
 
 const fsPromises = promises;
 const CLAUDE_SETTING_SOURCES: NonNullable<ClaudeOptions["settingSources"]> = [
@@ -2316,6 +2323,29 @@ export class ClaudeAgentClient implements AgentClient {
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
   }
 
+  readonly nativeGoalCommand = "/goal";
+
+  /** The active `/goal` of a session in this account's config directory, read from its transcript. */
+  async readNativeGoal(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<string | null> {
+    const sessionId = handle.nativeHandle ?? handle.sessionId;
+    if (!sessionId) return null;
+    const { cwd } = coerceSessionMetadata(handle.metadata);
+    const configDir = claudeConfigDir(this.buildProviderEnv(launchEnv));
+    // One time limit covers finding the transcript, which may walk every project of the
+    // account, and reading it to the end, so a slow walk or a stuck disk ends in an error
+    // instead of holding the caller. The signal stops the read stream at the same moment.
+    const signal = AbortSignal.timeout(CLAUDE_GOAL_READ_TIMEOUT_MS);
+    return withTimeout(
+      (async () =>
+        readClaudeGoal(await claudeTranscriptPath({ cwd, sessionId, configDir }), signal))(),
+      CLAUDE_GOAL_READ_TIMEOUT_MS,
+      "Reading the Claude goal from the session transcript timed out",
+    );
+  }
+
   /**
    * Claude limit resets for a full sign-in account. They use the account's own claude.ai grant,
    * read the same way its usage is; the CLI keeps refreshing that grant on each turn.
@@ -3129,6 +3159,7 @@ class ClaudeAgentSession implements AgentSession {
   >();
   private queryPumpPromise: Promise<void> | null = null;
   private queryRestartNeeded = false;
+  private querySkillSnapshot: ReturnType<typeof sessionSkillSnapshot>;
   private queryCredentialDigest: string | null = null;
   private pendingInterruptAbort = false;
   /**
@@ -3298,7 +3329,10 @@ class ClaudeAgentSession implements AgentSession {
       throw new Error("A foreground turn is already active");
     }
 
-    await verifySkillSnapshot(this.config);
+    await this.verifySessionSkills();
+    if (this.query && sessionSkillSnapshot(this.config) !== this.querySkillSnapshot) {
+      this.queryRestartNeeded = true;
+    }
     const slashCommand = this.resolveSlashCommandInvocation(prompt);
     if (this.config.factoryReviewHead) {
       if (slashCommand) throw new Error("The Factory Reviewer cannot use slash commands.");
@@ -4472,6 +4506,7 @@ class ClaudeAgentSession implements AgentSession {
     const input = createAsyncMessageInput<SDKUserMessage>();
     await this.protectPrivateNativeQuery();
     const options = await this.buildOptions(launchMode);
+    const skillSnapshot = sessionSkillSnapshot(this.config);
     this.applyLaunchCredential(options, launchCredential);
     const configDir = claudeConfigDir(this.harnessEnvironment);
     const debugFile = isPrivateAcceptanceWorkspace(this.config.cwd)
@@ -4525,6 +4560,7 @@ class ClaudeAgentSession implements AgentSession {
       throw error;
     }
     this.query = startedQuery;
+    this.querySkillSnapshot = skillSnapshot;
     // The CLI answers the SDK's initialize request once its startup, including any sign-in
     // refresh, is done; it fails if the CLI exits first. The slot bounds a CLI that does neither.
     startSlot.releaseWhen(
@@ -4769,10 +4805,15 @@ class ClaudeAgentSession implements AgentSession {
     this.protectedNativeIds.add(id);
   }
 
-  private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
-    const selectedSkills = await verifySkillSnapshot(this.config, {
-      claudeConfigDir: claudeConfigDir(this.buildSdkEnv()),
+  private verifySessionSkills(): Promise<string[] | undefined> {
+    return verifySkillSnapshot(this.config, {
+      claudeConfigDir: claudeConfigDir(this.harnessEnvironment),
+      logger: this.logger,
     });
+  }
+
+  private async buildOptions(permissionMode: PermissionMode): Promise<ClaudeOptions> {
+    const selectedSkills = await this.verifySessionSkills();
     const { thinking, effort, ultracode } = this.resolveThinkingConfig();
     const appendedSystemPrompt = this.buildAppendedSystemPrompt();
     const providerOptions = applyClaudeToolPolicy(

@@ -5,7 +5,7 @@ import { ThreadGoalEditSchema } from "../agent-goal.js";
 import type { PaseoToolDefinition } from "./types.js";
 
 export function createThreadGoalTools(
-  manager: Pick<AgentManager, "readAgentGoal" | "editOwnGoal">,
+  manager: Pick<AgentManager, "readThreadGoal" | "editOwnGoal">,
   callerAgentId?: string,
 ): PaseoToolDefinition[] {
   return [
@@ -13,16 +13,20 @@ export function createThreadGoalTools(
       name: "get_thread_goal",
       title: "Read your thread goal",
       description:
-        "Read this thread's existing goal before editing it. Returns the native objective, status, usage, budget, edit revision and restart or queue hold. Does not create or replace a goal.",
+        "Read this thread's existing goal before editing it. Returns the native objective, status, usage, budget, edit revision and restart or queue hold. Does not create or replace a goal. When the result has nativeCommand, the provider keeps the goal itself: Vorteo can only read it, its usage and times read as zero, and it cannot be paused or edited with update_thread_goal or pause_goal. Tell the owner to type that command to change it.",
       inputSchema: z.object({}).strict(),
-      outputSchema: { state: AgentGoalStateSchema },
+      outputSchema: {
+        state: AgentGoalStateSchema,
+        // Present when the provider keeps the goal itself: Vorteo can only read it.
+        nativeCommand: z.string().optional(),
+      },
       handler: async () => {
         if (!callerAgentId?.trim()) {
           throw new Error("An agent-scoped caller identity is required");
         }
         return {
           content: [],
-          structuredContent: { state: await manager.readAgentGoal(callerAgentId) },
+          structuredContent: await manager.readThreadGoal(callerAgentId),
         };
       },
     },

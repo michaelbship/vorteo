@@ -265,6 +265,8 @@ import { extractAttention } from "../persistence-hooks.js";
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
 const IMPORTABLE_SESSION_LIST_TIMEOUT_MS = 90_000;
+/** The longest objective a goal may be set to, as the goal set request allows. */
+const GOAL_OBJECTIVE_MAX_CHARS = 4_000;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
   supportsStreaming: false,
   supportsSessionPersistence: true,
@@ -1126,6 +1128,8 @@ function limitAgentStreamEventContent(event: AgentStreamEvent): AgentStreamEvent
 interface WriteLabelsResult {
   record: StoredAgentRecord | null;
   live: boolean;
+  /** The live agent already had the labels, so nothing was saved or broadcast. */
+  skipped?: true;
 }
 
 interface AgentMetadataPatch {
@@ -1208,6 +1212,13 @@ function applyLabelPatch(
     }
   }
   return nextLabels;
+}
+
+/** True when applying the patch would leave the labels as they are. */
+function isLabelPatchApplied(labels: Record<string, string>, patch: AgentLabelPatch): boolean {
+  return Object.entries(patch).every(([key, value]) =>
+    value === null ? !Object.hasOwn(labels, key) : labels[key] === value,
+  );
 }
 
 function buildExplicitTimelineSeedForRegister(
@@ -2328,8 +2339,10 @@ export class AgentManager {
     // Only worker-profile teams latch: a worker's supervisor, or a supervisor itself.
     if (rootId === failed.id && !hasManagedWorkers(failed.config.profileLaunch)) return;
     const records = (await this.registry?.list()) ?? [];
-    const loadedTeam = this.listAgents().filter((agent) =>
-      isTeammate(agent.labels, agent.id, agent.provider),
+    // The live agents, not listAgents() copies: a pause message set only on a saved copy is erased
+    // from storage and every window by the live agent's next save.
+    const loadedTeam = [...this.agents.values()].filter(
+      (agent) => !agent.internal && isTeammate(agent.labels, agent.id, agent.provider),
     );
     const storedTeam = records.filter((record) =>
       isTeammate(record.labels, record.id, record.provider),
@@ -2355,7 +2368,8 @@ export class AgentManager {
       });
     }
     for (const agent of team) {
-      await this.registry?.applySnapshot(agent, { internal: agent.internal });
+      if (this.registry)
+        await this.saveSnapshot(this.registry, agent, { internal: agent.internal });
       if (agent.id !== failed.id && (isAgentBusy(agent.lifecycle) || this.runs.hasRun(agent.id))) {
         // Interrupted mid-work, so it continues with the rest of the team after the reset.
         this.holdForUsageLimit(agent, failed.config.usageLimitHold);
@@ -2488,6 +2502,10 @@ export class AgentManager {
   private readonly runtimeCleanupIdentities = new WeakMap<AgentSession, object>();
   private readonly collectingRuntimes = new Set<string>();
   private readonly lifecycleMutationTails = new Map<string, Promise<void>>();
+  /** Live agents whose save failed after their state changed, until their state is broadcast. */
+  private readonly stateNotBroadcast = new Set<string>();
+  /** The updatedAt of each live agent's last broadcast state. */
+  private readonly broadcastUpdatedAt = new Map<string, Date>();
   private readonly pendingCancellations = new Map<string, Promise<unknown>>();
   /** Threads whose running turn has produced model output on a session still unconfirmed. */
   private readonly carriedTurnOutput = new Set<string>();
@@ -5694,16 +5712,22 @@ export class AgentManager {
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
 
       handedToRegistration = true;
-      const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
-        labels: input.labels,
-        workspaceId: input.workspaceId,
-        timelineRows,
-        timelineNextSeq: timelineRows.length + 1,
-        persistence: imported.persistence,
-        historyPrimed: true,
-        initialTitle,
-        publishWhenReady: true,
-      });
+      let agent: ManagedAgent;
+      try {
+        agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
+          labels: input.labels,
+          workspaceId: input.workspaceId,
+          timelineRows,
+          timelineNextSeq: timelineRows.length + 1,
+          persistence: imported.persistence,
+          historyPrimed: true,
+          initialTitle,
+          publishWhenReady: true,
+        });
+      } catch (error) {
+        await this.forgetFailedImport(resolvedAgentId, imported.session);
+        throw error;
+      }
       for (const event of imported.providerSubagentEvents ?? []) {
         const update = this.providerSubagents.apply(agent.id, event.provider, event.event);
         this.dispatch({ type: "provider_subagent", event: update });
@@ -7189,7 +7213,7 @@ export class AgentManager {
       throw new Error("Agent storage is not configured");
     }
 
-    await this.registry.applySnapshot(agent, {
+    await this.saveSnapshot(this.registry, agent, {
       internal: agent.internal,
     });
     const stored = await this.registry.get(agentId);
@@ -7553,11 +7577,66 @@ export class AgentManager {
     );
   }
 
+  /**
+   * Why a thread's goal cannot be read through its session or changed. A provider that keeps
+   * its goal for itself, as Claude Code does with `/goal`, gets the plain facts: the daemon can
+   * only read it, it cannot be paused, and the owner changes it by typing the command.
+   */
+  private goalsUnavailable(agent: Pick<ManagedAgent, "provider">): Error {
+    const command = this.clients.get(agent.provider)?.nativeGoalCommand;
+    if (!command) return new Error("This provider does not support goals");
+    return new Error(
+      `This thread's provider keeps its goal itself, and Vorteo can only read it. It cannot be paused or edited from here. The owner changes it by typing ${command} <text>, or ${command} clear to stop it.`,
+    );
+  }
+
+  /**
+   * The goal a thread's own agent can read: the session's, or one the provider keeps for itself
+   * and the daemon can only read, such as Claude Code's `/goal`. Only the agent's read tool
+   * calls this. Everything that acts on a goal reads `session.goals` and must pause the goal
+   * to do its work, so a goal that cannot be paused must never reach the queue, restart, stop
+   * or idle paths: it stays out of `session.goals` and out of `readAgentGoal`.
+   */
+  async readThreadGoal(agentId: string): Promise<{
+    state: import("@getpaseo/protocol/agent-goals").AgentGoalState;
+    /** Set when the provider keeps the goal itself: what the owner types to change it. */
+    nativeCommand?: string;
+  }> {
+    const agent = this.requireSessionAgent(agentId);
+    if (agent.session.goals) return { state: await this.readAgentGoal(agentId) };
+    const client = this.clients.get(agent.provider);
+    const nativeCommand = client?.nativeGoalCommand;
+    if (!client?.readNativeGoal || !nativeCommand) throw this.goalsUnavailable(agent);
+    const handle = agent.persistence;
+    const objective = handle ? await client.readNativeGoal(handle, agent.launchEnv) : null;
+    return {
+      nativeCommand,
+      state: {
+        status: "ready",
+        observedAt: new Date(this.now()).toISOString(),
+        // The provider reports no budget, usage or times for a goal it keeps itself.
+        goal:
+          handle && objective
+            ? {
+                threadId: handle.nativeHandle ?? handle.sessionId,
+                objective: objective.slice(0, GOAL_OBJECTIVE_MAX_CHARS),
+                status: "active",
+                tokenBudget: null,
+                tokensUsed: 0,
+                timeUsedSeconds: 0,
+                createdAt: 0,
+                updatedAt: 0,
+              }
+            : null,
+      },
+    };
+  }
+
   async readAgentGoal(
     agentId: string,
   ): Promise<import("@getpaseo/protocol/agent-goals").AgentGoalState> {
     const agent = this.requireSessionAgent(agentId);
-    if (!agent.session.goals) throw new Error("This provider does not support goals");
+    if (!agent.session.goals) throw this.goalsUnavailable(agent);
     const state = await agent.session.goals.read();
     await this.drainSessionEvents(agentId);
     this.observeGoalState(agent, agent.session.goals.state);
@@ -7596,7 +7675,7 @@ export class AgentManager {
       await this.prepareQuotaReserveAdmission(agentId);
     }
     const agent = this.requireSessionAgent(agentId);
-    if (!agent.session.goals) throw new Error("This provider does not support goals");
+    if (!agent.session.goals) throw this.goalsUnavailable(agent);
     const previousObjective = agent.session.goals.state.goal?.objective;
     const state = await agent.session.goals.set(input);
     this.onStreamThreadStarted(agent);
@@ -7639,7 +7718,7 @@ export class AgentManager {
     return this.withQueueGoalMutation(agentId, async () => {
       await this.persistQueueGoalHold(agentId, undefined);
       const agent = this.requireSessionAgent(agentId);
-      if (!agent.session.goals) throw new Error("This provider does not support goals");
+      if (!agent.session.goals) throw this.goalsUnavailable(agent);
       const state = await agent.session.goals.clear();
       await this.drainSessionEvents(agentId);
       return state;
@@ -7861,6 +7940,21 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       await this.assertControllerSettled(liveAgent);
+      // Clients resend labels the agent already has. Such a write is neither persisted nor
+      // broadcast; the session answers its sender with the agent (Session.handleUpdateAgentRequest).
+      // It is skipped only when saving the live agent would store exactly the record already
+      // stored, apart from the activity times streaming advances without a save, and that record
+      // is not older than the last broadcast. This is judged in the agent's write queue after its
+      // queued writes, so a skip never leaves storage different from a save (one that failed, or a
+      // stale writer that put an old record back, leaves a difference and the resend saves). Other
+      // windows learn state only from a broadcast, so an agent whose failed save was never
+      // broadcast is not skipped either.
+      if (isLabelPatchApplied(liveAgent.labels, patch) && !this.stateNotBroadcast.has(agentId)) {
+        if (!this.registry) return { record: null, live: true, skipped: true };
+        if (await this.registry.isSnapshotStored(liveAgent, this.broadcastUpdatedAt.get(agentId))) {
+          return { record: await this.registry.get(agentId), live: true, skipped: true };
+        }
+      }
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
       await this.persistSnapshot(liveAgent);
@@ -8302,14 +8396,18 @@ export class AgentManager {
     await this.unarchiveSnapshot(matched.id);
   }
 
+  /**
+   * Updates a thread's title and labels. labelWriteSkipped is true when a live thread already had
+   * the labels and nothing was saved or broadcast, so the caller's view must be refreshed directly.
+   */
   async updateAgentMetadata(
     agentId: string,
     updates: {
       title?: string;
       labels?: Record<string, string>;
     },
-  ): Promise<void> {
-    await this.runLifecycleMutation(agentId, () =>
+  ): Promise<{ labelWriteSkipped: boolean }> {
+    return this.runLifecycleMutation(agentId, () =>
       this.updateAgentMetadataUnlocked(agentId, updates),
     );
   }
@@ -8343,19 +8441,19 @@ export class AgentManager {
       title?: string;
       labels?: Record<string, string>;
     },
-  ): Promise<void> {
+  ): Promise<{ labelWriteSkipped: boolean }> {
     const liveAgent = this.getAgent(agentId);
     if (liveAgent) {
       if (updates.title) {
         await this.setTitle(agentId, updates.title);
       }
-      if (updates.labels) {
-        await this.writeLabels(agentId, updates.labels);
-      }
-      return;
+      const labelWrite = updates.labels ? await this.writeLabels(agentId, updates.labels) : null;
+      // A title change was broadcast, which already refreshes every view.
+      return { labelWriteSkipped: labelWrite?.skipped === true && !updates.title };
     }
 
     await this.writeStoredMetadata(agentId, updates);
+    return { labelWriteSkipped: false };
   }
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
@@ -10627,6 +10725,39 @@ export class AgentManager {
     }
   }
 
+  /**
+   * The caller can remove the workspace after a failed import. Unload the thread
+   * without saving it again. The import has a fresh id, so any record or timeline
+   * at that id belongs to the failed attempt.
+   */
+  private async forgetFailedImport(agentId: string, session: AgentSession): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (agent && agent.session !== session) return;
+    if (agent) {
+      this.prepareAgentForClosure(agent, "Import failed");
+      await this.closeUnregisteredSession(session);
+    }
+    // In memory first, tool policy included, so a storage error below cannot skip it.
+    this.discardRetainedAgentState(agentId);
+    try {
+      await this.deleteCommittedTimeline(agentId);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not delete the failed import's timeline");
+    }
+    const saved = await this.registry?.get(agentId).catch((error: unknown) => {
+      this.logger.warn({ err: error, agentId }, "Could not read the failed import's record");
+      return null;
+    });
+    try {
+      await this.registry?.remove(agentId);
+      // Clients can discover the loaded thread while the first save is pending.
+      const removed = saved ?? agent;
+      if (removed) this.notifyAgentRemoved(removed);
+    } catch (error) {
+      this.logger.warn({ err: error, agentId }, "Could not delete the failed import's record");
+    }
+  }
+
   private async closeUnregisteredSession(session: AgentSession): Promise<void> {
     try {
       await session.close();
@@ -10789,6 +10920,8 @@ export class AgentManager {
     }
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
+    this.stateNotBroadcast.delete(agent.id);
+    this.broadcastUpdatedAt.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
       agent.unsubscribeSession = null;
@@ -11238,7 +11371,23 @@ export class AgentManager {
     if (agent.internal) {
       return;
     }
-    await this.registry.applySnapshot(agent, options);
+    await this.saveSnapshot(this.registry, agent, options);
+  }
+
+  /** Saves an agent's snapshot and marks a live agent whose save failed as not broadcast. */
+  private async saveSnapshot(
+    registry: AgentStorage,
+    agent: ManagedAgent,
+    options?: { title?: string | null; internal?: boolean },
+  ): Promise<void> {
+    try {
+      await registry.applySnapshot(agent, options);
+    } catch (error) {
+      // The caller usually changed live state and broadcasts only after this save succeeds. A copy
+      // of the live agent marks it too.
+      if (this.agents.has(agent.id)) this.stateNotBroadcast.add(agent.id);
+      throw error;
+    }
   }
 
   private requireRegistry(): AgentStorage {
@@ -12596,6 +12745,8 @@ export class AgentManager {
       "agent.manager.emit_state",
     );
 
+    this.stateNotBroadcast.delete(agent.id);
+    if (this.agents.has(agent.id)) this.broadcastUpdatedAt.set(agent.id, agent.updatedAt);
     this.dispatch({
       type: "agent_state",
       agent: { ...agent },

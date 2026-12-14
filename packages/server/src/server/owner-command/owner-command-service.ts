@@ -135,6 +135,17 @@ export function ownerCommandAccount(): string {
   }
 }
 
+/** Where the command came from: the owner's own text, or a code block in the agent's reply. */
+export type OwnerCommandOrigin = "reply";
+
+/**
+ * The owner evidence receipt's text. A command run from a reply is marked, so nothing in it,
+ * comments included, reads as the owner's own words.
+ */
+export function ownerCommandReceiptText(command: string, origin?: OwnerCommandOrigin): string {
+  return origin === "reply" ? `[Ran from the agent's reply] ! ${command}` : `! ${command}`;
+}
+
 /** The command to run, or null when it is empty or too long. */
 export function readOwnerCommand(command: string): string | null {
   const trimmed = command.trim();
@@ -184,7 +195,9 @@ interface OwnerCommandStart {
   command: string;
   submissionKey?: string;
   caller?: { clientId?: string; credential?: string };
-  recordReceipt?: (commandId: string, command: string) => Promise<unknown>;
+  origin?: OwnerCommandOrigin;
+  /** Writes the owner evidence receipt, given its text. */
+  recordReceipt?: (commandId: string, text: string) => Promise<unknown>;
 }
 
 interface RunningOwnerCommand {
@@ -295,13 +308,15 @@ export class OwnerCommandService {
         submissionKey: input.submissionKey,
       });
       startedCwd = cwd;
-      await input.recordReceipt?.(id, command);
+      await input.recordReceipt?.(id, ownerCommandReceiptText(command, input.origin));
       await this.dependencies.appendTimelineItem(agentId, runningItem({ id, command, cwd }));
       if (abort.signal.aborted || this.isUnavailable(agentId)) throw this.stopped();
       entry.phase = "running";
-      entry.finished = this.run({ agentId, id, command, cwd, entry }).finally(() => {
-        if (this.running.get(agentId) === entry) this.running.delete(agentId);
-      });
+      entry.finished = this.run({ agentId, id, command, cwd, origin: input.origin, entry }).finally(
+        () => {
+          if (this.running.get(agentId) === entry) this.running.delete(agentId);
+        },
+      );
       return { commandId: id };
     } catch (error) {
       if (startedCwd) await this.closeUnstarted({ agentId, id, command, cwd: startedCwd });
@@ -499,9 +514,10 @@ export class OwnerCommandService {
     id: string;
     command: string;
     cwd: string;
+    origin?: OwnerCommandOrigin;
     entry: RunningOwnerCommand;
   }): Promise<void> {
-    const { agentId, id, command, cwd } = input;
+    const { agentId, id, command, cwd, origin } = input;
     const { logger } = this.dependencies;
     let latest = "";
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -549,7 +565,7 @@ export class OwnerCommandService {
       // Recorded before the agent can be told. Without the record the agent still gets the
       // output, but as quoted text, and a rebuilt thread shows it as a plain message.
       try {
-        await this.dependencies.ledger.finish(agentId, id, { ...result, command, cwd });
+        await this.dependencies.ledger.finish(agentId, id, { ...result, command, cwd, origin });
       } catch (err) {
         logger.warn({ err, agentId, commandId: id }, "Owner command record was not completed");
       }
@@ -566,7 +582,7 @@ export class OwnerCommandService {
         ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}),
         cwd,
       };
-      const body = formatOwnerCommandBody(result.output);
+      const body = formatOwnerCommandBody(result.output, origin);
       // Not awaited: a busy agent takes the record at its next turn boundary, and the owner
       // can run another command meanwhile.
       this.trackDelivery(

@@ -7,11 +7,12 @@ import { useSessionStore } from "@/stores/session-store";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   decideOwnerCommand,
-  findRunningOwnerCommandId,
   trackOwnerCommandIntent,
   type OwnerCommandDecision,
   type OwnerCommandIntent,
 } from "./owner-command";
+import { useRunningOwnerCommandId } from "./reply-command";
+import { useReplyCommandMarks } from "./reply-command-marks";
 import type { ComposerTextSource } from "./text-source";
 
 export interface OwnerCommandIntentReader {
@@ -19,36 +20,71 @@ export interface OwnerCommandIntentReader {
   noteTyped(text: string): void;
   /** True when this exact text is what the owner typed as a command. */
   typedAsCommand(text: string): boolean;
+  /** Edit first just put this reply's command text in the box, or it was put back. */
+  noteEditFirst(text: string): void;
+  /** This text, about to be sent, is still the command Edit first put in the box. */
+  fromEditFirst(text: string): boolean;
 }
 
 /** One per composer: the send path and the notice must agree on what was typed. */
 export function useOwnerCommandIntent(
   textSource: ComposerTextSource,
-  agentId: string | undefined,
+  /** The box's draft store key: Edit first's mark is kept under it. */
+  draftKey: string | undefined,
 ): OwnerCommandIntentReader {
   const state = useRef<OwnerCommandIntent>({ text: "", typed: false });
+  // The box's live text, and the texts typed since the draft store last published one: a
+  // published text among them is the owner's own edit arriving late, not a replacement.
+  const live = useRef("");
+  const typedSince = useRef(new Set<string>());
   const reader = useMemo<OwnerCommandIntentReader>(() => {
     // Another thread's text, or a restored draft, was never typed here.
+    const thread = draftKey ?? "";
     state.current = { text: textSource.getSnapshot(), typed: false };
+    live.current = textSource.getSnapshot();
+    typedSince.current = new Set();
+    const mark = () => (thread ? (useReplyCommandMarks.getState().marks[thread] ?? null) : null);
+    const setMark = (text: string | null) => {
+      if (thread) useReplyCommandMarks.getState().setMark(thread, text);
+    };
     return {
       noteTyped: (text) => {
         state.current = trackOwnerCommandIntent(state.current, text, "typed");
+        // Edited or not, the command stays the reply's: the mark follows the owner's edits from
+        // the marked text, and an emptied box lets it go.
+        if (mark() === live.current) setMark(text);
+        live.current = text;
+        typedSince.current.add(text);
       },
       typedAsCommand: (text) => state.current.typed && state.current.text === text,
+      noteEditFirst: (text) => {
+        setMark(text);
+        live.current = text;
+      },
+      fromEditFirst: (text) => text.trim() !== "" && mark() === text,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- a thread switch resets it
-  }, [agentId, textSource]);
+  }, [draftKey, textSource]);
   useEffect(
     () =>
       textSource.subscribe(() => {
+        const next = textSource.getSnapshot();
         // Any change the box did not report as an edit was given to it, not typed.
-        state.current = trackOwnerCommandIntent(
-          state.current,
-          textSource.getSnapshot(),
-          "replaced",
-        );
+        state.current = trackOwnerCommandIntent(state.current, next, "replaced");
+        if (typedSince.current.has(next)) {
+          typedSince.current = new Set([live.current]);
+          return;
+        }
+        typedSince.current = new Set();
+        live.current = next;
+        // Replaced by another text, such as a restored prompt, or emptied: no longer the reply's.
+        const thread = draftKey ?? "";
+        const marked = thread ? useReplyCommandMarks.getState().marks[thread] : undefined;
+        if (marked !== undefined && marked !== next) {
+          useReplyCommandMarks.getState().setMark(thread, null);
+        }
       }),
-    [reader, textSource],
+    [draftKey, reader, textSource],
   );
   return reader;
 }
@@ -85,14 +121,7 @@ export function ComposerOwnerCommandNotice({
     (state) => state.sessions[serverId]?.serverInfo?.features?.ownerCommand === true,
   );
   const target = useOwnerCommandTarget(serverId);
-  const runningId = useSessionStore((state) => {
-    const session = state.sessions[serverId];
-    if (!agentId || session?.serverInfo?.features?.ownerCommand !== true) return null;
-    return findRunningOwnerCommandId(
-      session.agentStreamTail.get(agentId) ?? [],
-      session.agentStreamHead.get(agentId) ?? [],
-    );
-  });
+  const runningId = useRunningOwnerCommandId(serverId, agentId);
   const readAction = useCallback((): OwnerCommandDecision["action"] => {
     const text = textSource.getSnapshot();
     return decideOwnerCommand({

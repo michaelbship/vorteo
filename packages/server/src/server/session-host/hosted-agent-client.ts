@@ -185,6 +185,9 @@ function nativeSessionOperations(inner: AgentClient) {
     archiveNativeSession: inner.archiveNativeSession?.bind(inner),
     unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
     forkNativeSession: inner.forkNativeSession?.bind(inner),
+    // A goal kept inside a native session is read from the account's files, outside the host.
+    nativeGoalCommand: inner.nativeGoalCommand,
+    readNativeGoal: inner.readNativeGoal?.bind(inner),
   };
 }
 
