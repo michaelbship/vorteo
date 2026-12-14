@@ -60,6 +60,7 @@ const gatedCiJobs = new Map([
 // Vorteo: suites that run only on merge groups, manual and nightly runs and release tags.
 const heavyCiJobs = new Set([
   "installer-tests",
+  "server-tests-ubuntu",
   "server-tests-windows",
   "server-integration-windows",
   "server-tests-macos",
@@ -123,7 +124,8 @@ test("gated checks are statically named jobs with real job-level gating", () => 
   const jobs = jobBlocks(workflowSource);
   const trigger = workflowSource.split("jobs:", 1)[0];
 
-  assert.match(trigger, /^\s+merge_group:\s*$/m);
+  // Each change is checked once, on its pull request. No merge queue, no rerun on main.
+  assert.doesNotMatch(trigger, /^\s+merge_group:/m);
 
   assert.doesNotMatch(workflowSource, /RUN_TESTS|Skip unaffected|No .* changes detected/);
 
@@ -497,7 +499,6 @@ function assertManualOnlyRouting(jobs, selected, all) {
       jobs.get("changes").join("\n"),
     )[1];
     for (const [event, ref, expected] of [
-      ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", false],
       ["schedule", "refs/heads/main", false],
       ["push", "refs/tags/release-26.11.500-beta", false],
       ["workflow_dispatch", "refs/heads/main", true],
@@ -511,23 +512,24 @@ function assertManualOnlyRouting(jobs, selected, all) {
   }
 }
 
-test("heavy suites run only on merge groups, manual and nightly runs and release tags", () => {
+test("heavy suites run only on manual and nightly runs and release tags", () => {
   const source = readFileSync(ciWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
-  for (const event of ["merge_group", "workflow_dispatch", "schedule"]) {
+  for (const event of ["workflow_dispatch", "schedule"]) {
     assert.match(trigger, new RegExp(`^  ${event}:`, "m"));
   }
+  // A merge to main reruns only the required checks, on the merge commit.
   assert.match(trigger, /push:\n\s+branches: \[main\]\n\s+tags: \["release-\*"\]/);
   const secretScan = readFileSync(new URL(".github/workflows/secret-scan.yml", repoRoot), "utf8");
-  assert.match(secretScan.split("jobs:", 1)[0], /^  merge_group:/m, "scan is required");
-  // Pull requests, merge groups and main pushes scan the commits they add; the nightly
+  assert.match(secretScan.split("jobs:", 1)[0], /^  pull_request:/m, "scan is required");
+  assert.doesNotMatch(secretScan.split("jobs:", 1)[0], /^  merge_group:/m);
+  // Pull requests and main pushes scan the commits they add; the nightly
   // and manual runs scan all reachable history. Branch pushes rely on their pull request.
   const scanTrigger = secretScan.split("jobs:", 1)[0];
   assert.match(scanTrigger, /push:\n\s+branches: \[main\]/);
   assert.match(scanTrigger, /^  schedule:/m);
   assert.match(scanTrigger, /^  workflow_dispatch:/m);
   assert.match(secretScan, /pull_request\) range="\$PR_BASE\.\.\$PR_HEAD"/);
-  assert.match(secretScan, /merge_group\) range="\$QUEUE_BASE\.\.\$QUEUE_HEAD"/);
   assert.match(secretScan, /\*\) range="--all --full-history"/);
   assert.match(
     secretScan,
@@ -544,11 +546,23 @@ test("heavy suites run only on merge groups, manual and nightly runs and release
     ["pull_request", "refs/pull/1/merge", false],
     ["push", "refs/heads/main", false],
     ["push", "refs/tags/release-26.11.500-beta", true],
-    ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", true],
     ["workflow_dispatch", "refs/heads/main", true],
     ["schedule", "refs/heads/main", true],
   ]) {
     assert.equal(runInNewContext(heavy, contextFor(event, ref)), expected, `${event} ${ref}`);
+  }
+
+  const light = /^      light: \$\{\{ (.+) \}\}$/m.exec(jobs.get("changes").join("\n"))[1];
+  for (const [event, ref, expected] of [
+    ["pull_request", "refs/pull/1/merge", true],
+    ["push", "refs/heads/main", false],
+    ["push", "refs/tags/release-26.11.500-beta", true],
+    ["schedule", "refs/heads/main", true],
+  ]) {
+    assert.equal(runInNewContext(light, contextFor(event, ref)), expected, `light ${event} ${ref}`);
+  }
+  for (const jobId of ["quality", "app-tests", "cli-unit"]) {
+    assert.match(jobs.get(jobId).join("\n"), /needs\.changes\.outputs\.light != 'false'/, jobId);
   }
 
   const condition = (job) => /^    if: \$\{\{ (.+) \}\}$/m.exec(job)?.[1] ?? "";
@@ -595,10 +609,9 @@ test("heavy suites run only on merge groups, manual and nightly runs and release
     // Missing routing outputs fail open to the heavy suites.
     assert.equal(selected(job, all), jobId !== "cli-unit" && !smoke, jobId);
   }
-  // Merge groups run the Playwright smoke; nightly, manual and release runs the full shards.
+  // Nightly, manual and release runs use the full Playwright shards.
   const e2e = /^      e2e: \$\{\{ (.+) \}\}$/m.exec(jobs.get("changes").join("\n"))[1];
   for (const [event, ref, full] of [
-    ["merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc", false],
     ["schedule", "refs/heads/main", true],
     ["workflow_dispatch", "refs/heads/main", true],
     ["push", "refs/tags/release-26.11.500-beta", true],
@@ -854,10 +867,11 @@ test("heavy suites reuse one server-stack build and build locally without it", (
   assert.match(runner, /if \(process\.env\.PASEO_PREBUILT_SERVER_STACK === "1"\) \{/);
 });
 
-test("Nix packaging runs on main without allocating pull-request runners", () => {
+test("Nix packaging runs nightly without allocating pull-request runners", () => {
   const source = readFileSync(nixWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
-  assert.match(trigger, /push:\s*\n\s+branches: \[main\]/);
+  assert.match(trigger, /^  schedule:/m);
+  assert.doesNotMatch(trigger, /^  push:/m);
   assert.doesNotMatch(trigger, /pull_request/);
   assert.doesNotMatch(source, /dorny\/paths-filter/);
   // Desktop packages build only on manual runs while PWA is the only release channel.
@@ -870,13 +884,13 @@ test("Nix packaging runs on main without allocating pull-request runners", () =>
   );
 });
 
-test("container installation smokes run after merge and on demand, not on pull requests", () => {
+test("container installation smokes run nightly and on demand, not on pull requests", () => {
   const source = readFileSync(dockerWorkflowPath, "utf8");
   const trigger = source.split("jobs:", 1)[0];
   assert.doesNotMatch(trigger, /^  pull_request:/m);
-  assert.match(trigger, /push:\s*\n\s+branches: \[main\]\s*\n\s+paths:/);
+  assert.match(trigger, /^  schedule:/m);
+  assert.doesNotMatch(trigger, /^  push:/m);
   assert.match(trigger, /^  workflow_dispatch:/m);
-  assert.match(trigger, /- "docker\/\*\*"/);
   assert.match(source, /architecture: \[amd64, arm64\]/);
   // Each architecture runs natively; QEMU emulation made the arm64 smoke the slowest job.
   assert.match(

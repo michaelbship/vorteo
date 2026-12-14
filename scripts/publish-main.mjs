@@ -496,7 +496,7 @@ export async function mergePullRequest(
   pr,
   { gh = runGh, wait = {}, log = () => {}, ruleset = readMainRuleset(plan.root) } = {},
 ) {
-  await assertMergeable(plan, pr, { gh, log, ...wait });
+  const view = await assertMergeable(plan, pr, { gh, log, ...wait });
   // A rerun after a timeout finds the entry still queued; enqueueing it again would fail.
   const current = mergeState(gh, plan.repository, pr.number);
   const enqueue = () =>
@@ -513,6 +513,13 @@ export async function mergePullRequest(
   if (!current.isInMergeQueue && ruleset.rules.some((rule) => rule.type === "merge_queue")) {
     enqueue();
   } else if (!current.isInMergeQueue) {
+    // Without a merge queue the ruleset requires an up-to-date branch, and the required
+    // checks must pass on that updated head. Refuse with the step to take.
+    if (view.mergeStateStatus === "BEHIND") {
+      throw new PublishRefusal(
+        `Pull request #${pr.number} is behind ${plan.branch}. Merge ${plan.remote}/${plan.branch} into the branch, commit with a change fragment, and publish again. Never force-push.`,
+      );
+    }
     try {
       gh([
         "pr",
