@@ -12,7 +12,9 @@ import {
   inspectBootstrapWritableMountRoots,
   readPrivateBootstrapConfiguration,
 } from "./coordinator-bootstrap-host.js";
+import { readOptionalPrivateBootstrapConfiguration } from "./coordinator-bootstrap-private-configuration.js";
 import { createNativeBootstrapServiceReader } from "./coordinator-bootstrap-service.js";
+import { totalmem } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import {
   assertBootstrapPathsProtected,
@@ -133,6 +135,7 @@ import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-progress.js";
+import { writeLifecycleReceipt } from "./lifecycle-journal.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
@@ -345,6 +348,19 @@ function restartHoldState(stateDir: string, initial: unknown) {
 /** main.ts passes this when the restart progress file exists but cannot be read or parsed. */
 export const RESTART_PROGRESS_UNREADABLE = Symbol("restart-progress-unreadable");
 
+export function hostPhaseState(directory: string) {
+  const file = (key: string) => path.join(directory, `host-phase-${key}.json`);
+  return {
+    read: (key: string): unknown =>
+      readOptionalPrivateBootstrapConfiguration(file(key), process.getuid?.()),
+    write: (key: string, receipt: unknown) => {
+      const target = file(key);
+      readOptionalPrivateBootstrapConfiguration(target, process.getuid?.());
+      writeLifecycleReceipt(target, receipt);
+    },
+  };
+}
+
 /** Coordinator-private restart step history: the copy main.ts read at startup, and the writer.
  * An unreadable copy is thrown, so the coordinator logs once and starts a fresh history. */
 function restartProgressState(stateDir: string, initial: unknown): RestartProgressStore {
@@ -517,7 +533,60 @@ export interface InstallationStartupFence {
   released(): boolean;
 }
 
-/** Version reported by the daemon now answering for this environment. */
+/** Match the authenticated daemon to the selected worker and retained release marker. */
+export async function observeHostWorker(input: {
+  status(): Promise<{ serverId: string; pid: number; nodePath: string; version?: string | null }>;
+  inspect(
+    pid: number,
+  ): Promise<{ uid: number; pid: number; executable: string; argumentsSha256: string }>;
+  uid: number;
+  serverId: string;
+  link: string;
+  release: string;
+  commit: string;
+  sourceUpdate: boolean;
+}) {
+  const status = await input.status();
+  const worker = await input.inspect(status.pid);
+  const entry = path.join(input.release, "packages/server/dist/server/server/daemon-worker.js");
+  // The production supervisor may size the worker heap at one quarter of
+  // available memory, capped at 12 GiB. Both commands name the exact entry.
+  const memory = Math.min(totalmem(), process.constrainedMemory?.() || Infinity);
+  const heapMb = Math.min(12288, Math.floor(memory / (4 * 1024 * 1024)));
+  const commands = [
+    [status.nodePath, entry],
+    [status.nodePath, `--max-old-space-size=${heapMb}`, entry],
+  ];
+  const matchingArguments = commands.some(
+    (args) =>
+      createHash("sha256").update(JSON.stringify(args)).digest("hex") === worker.argumentsSha256,
+  );
+  const marker = path.join(
+    input.release,
+    input.sourceUpdate ? ".installation-source.json" : ".installer-release.json",
+  );
+  const receipt = JSON.parse((await readProtectedDocument(marker)).toString("utf8"));
+  const sourceCommit = input.sourceUpdate ? receipt.sourceCommit : receipt.revision;
+  const current = await input.status();
+  if (
+    status.serverId !== input.serverId ||
+    !status.version ||
+    current.serverId !== status.serverId ||
+    current.pid !== status.pid ||
+    current.version !== status.version ||
+    current.nodePath !== status.nodePath ||
+    !isDeepStrictEqual(worker, await input.inspect(status.pid)) ||
+    worker.uid !== input.uid ||
+    worker.pid !== status.pid ||
+    worker.executable !== status.nodePath ||
+    !matchingArguments ||
+    sourceCommit !== input.commit ||
+    realpathSync(input.link) !== input.release
+  )
+    throw new RestartRequestError("The running Host worker differs from the approved release.");
+  return { release: input.release, sourceCommit: input.commit, version: status.version };
+}
+
 async function loadedDaemonVersion(
   config: InstallationConfig,
   kind: "host" | "container",
@@ -622,7 +691,7 @@ export function createInstallationServer(
     return updater;
   };
   const standingRuntime = createDaemonStandingRuntime(config, updates);
-  async function verifyRunningHost(commit: string, job?: RestartJob): Promise<void> {
+  async function verifyRunningHost(commit: string, job?: RestartJob) {
     const uid = process.getuid?.();
     const host = config.public.environments.find((item) => item.kind === "host");
     const link = config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
@@ -659,38 +728,23 @@ export function createInstallationServer(
     const observe = async () => {
       const client = await connectInstallationDaemon(config, "host");
       try {
-        const status = await client.getDaemonStatus({ timeout: 15_000 });
-        const worker = await reader.inspectRunningProcess(status.pid);
-        const argv = createHash("sha256")
-          .update(JSON.stringify([status.nodePath, workerEntry]))
-          .digest("hex");
-        const receipt = JSON.parse((await readProtectedDocument(marker)).toString("utf8"));
-        const sourceCommit = job ? receipt.sourceCommit : receipt.revision;
-        const current = await client.getDaemonStatus({ timeout: 15_000 });
-        if (
-          status.serverId !== host.serverId ||
-          !status.version ||
-          current.serverId !== status.serverId ||
-          current.pid !== status.pid ||
-          current.version !== status.version ||
-          !isDeepStrictEqual(worker, await reader.inspectRunningProcess(status.pid)) ||
-          worker.uid !== uid ||
-          worker.pid !== status.pid ||
-          worker.executable !== status.nodePath ||
-          worker.argumentsSha256 !== argv ||
-          sourceCommit !== commit ||
-          realpathSync(link) !== release
-        )
-          throw new RestartRequestError(
-            "The running Host worker differs from the approved release.",
-          );
-        return { release, sourceCommit: commit, version: status.version };
+        return await observeHostWorker({
+          status: () => client.getDaemonStatus({ timeout: 15_000 }),
+          inspect: (pid) => reader.inspectRunningProcess(pid),
+          uid,
+          serverId: host.serverId,
+          link,
+          release,
+          commit,
+          sourceUpdate: Boolean(job),
+        });
       } finally {
         await client.close();
       }
     };
-    if (job) await forTarget("host").verifyLateHostUpdate(job, roots, observe);
-    else await observe();
+    const state = job
+      ? await forTarget("host").verifyLateHostUpdate(job, roots, observe)
+      : await observe().then(() => "installed" as const);
     if (
       !isDeepStrictEqual(roots, await inspectBootstrapWritableMountRoots(setup)) ||
       realpathSync(link) !== release
@@ -698,6 +752,7 @@ export function createInstallationServer(
       throw new RestartRequestError(
         "Host selection or writable mounts changed during observation.",
       );
+    return state;
   }
   function assertUpdateReadiness(target: RestartJob["target"]): void {
     standingRuntime.assertRegistrationReadiness(target);
@@ -788,6 +843,7 @@ export function createInstallationServer(
         job.target === "host"
           ? () => loadedDaemonVersion(config, "host").catch(() => null)
           : undefined,
+        options.onPhase,
       ),
   };
   const daemonAutomation = new DaemonAutomation(
@@ -864,6 +920,7 @@ export function createInstallationServer(
     },
     {
       fenced: startupFence !== undefined,
+      hostPhaseState: hostPhaseState(config.stateDir),
       progress: (message, fields) => logger.info(fields, message),
       finishTurnsDeadlineMs: restartHoldDeadlineMs(config),
       afterHoldDeadline: config.restartHoldAfterDeadline,
@@ -875,7 +932,9 @@ export function createInstallationServer(
     config,
     restarts,
     hostUpdates: updates.host,
-    verifyRunningHost,
+    verifyRunningHost: async (commit) => {
+      await verifyRunningHost(commit);
+    },
     logger,
     // The jobs these checks read are created below; they exist before any upgrade runs.
     conflict: () => restartBlocker("upgrade"),

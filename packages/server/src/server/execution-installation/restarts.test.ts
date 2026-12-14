@@ -6,6 +6,7 @@ import { PreviewBrokerDeploymentPreparationSchema } from "@getpaseo/protocol/pre
 import type { BrokerDeploymentExecutor } from "./preview-broker-deployment-workflow.js";
 import { z } from "zod";
 import {
+  readdir,
   mkdtemp,
   writeFile,
   rm,
@@ -16,6 +17,7 @@ import {
   chmod,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
+import { hostPhaseState } from "./server.js";
 import { InstallationSourceUpdates } from "./source-updates.js";
 import {
   releaseRelinksSurvivingServices,
@@ -1904,81 +1906,262 @@ test("the daemon adapter probes continuation support and releases older targets'
   }
 });
 
-test.each(["ready", "stuck build", "unknown identity", "wrong commit"])(
-  "immediate Host upgrade separates build and readiness deadlines: %s",
-  async (outcome) => {
+test.each(["approve", "finish-current-turns"] as const)(
+  "Host readiness and publication have separate deadlines for %s",
+  async (decision) => {
     vi.useFakeTimers();
     try {
       const f = automaticFixture();
-      const update = {
-        sourceCommit: "a".repeat(40),
-        baseCommit: "b".repeat(40),
-        sha256: "c".repeat(64),
-        bytes: 12,
-      };
+      f.idle();
       const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-      const installUpdate = vi.fn(async () => {
-        await wait(60);
-        return "Installed";
+      const inspect = vi.fn(async (): Promise<"published"> => {
+        throw new Error("Inspector unavailable");
       });
-      const verifyLateHostUpdate = vi.fn(async () => {
-        if (outcome !== "ready") throw new Error(outcome);
-      });
-      const release = vi.fn(async () => true);
-      const progressState = memoryState();
+      const install: NonNullable<RestartExecutor["installUpdate"]> = async (_, options) => {
+        await wait(40);
+        options.onPhase!("readiness");
+        await wait(40);
+        options.onPhase!("publication");
+        await wait(40);
+        return "Published";
+      };
       const executor = {
         ...f.executor,
+        verifyLateHostUpdate: inspect,
+        installUpdate: vi.fn(install),
         captureRestartContinuation: async () => {},
-        releaseRestartContinuation: release,
-        prepareInstallation: () => wait(outcome === "stuck build" ? 300 : 100),
-        installUpdate,
-        verifyLateHostUpdate,
+        releaseRestartContinuation: async () => true,
+        prepareInstallation: () => wait(100),
       };
       const queue = new InstallationRestarts(
         f.journal,
         executor,
         Date.now,
         {},
-        { fenced: false, dispatchDeadlineMs: 50, hostBuildDeadlineMs: 200, progressState },
+        { fenced: false, dispatchDeadlineMs: 50 },
       );
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
       const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
-      queue.decide(job.id, job.revision, "approve", update.sha256);
-      const draining = queue.drain();
-      await vi.advanceTimersByTimeAsync(75);
-      expect(queue.list()[0]?.updatePreparation).toBe("preparing");
-      expect(installUpdate).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(80);
-      if (outcome !== "stuck build") {
-        expect(release).toHaveBeenCalledOnce();
-        expect(release).toHaveBeenCalledWith("host", job.id, "cancelled");
-        const journal = new MemoryJournal();
-        journal.write(f.journal.read());
-        expect(journal.jobs[0].status).toBe("running");
-        const recovered = new InstallationRestarts(
-          journal,
-          executor,
-          Date.now,
-          {},
-          {
-            fenced: false,
-            dispatchDeadlineMs: 50,
-            progressState: memoryState(progressState.read()),
-          },
-        );
-        await recovered.drain();
-        expect(recovered.list()[0].status).toBe("running");
-        await vi.advanceTimersByTimeAsync(50);
-        await recovered.drain();
-        expect(recovered.list()[0].status).toBe(outcome === "ready" ? "succeeded" : "failed");
+      queue.decide(job.id, job.revision, decision, update.sha256);
+      for (let i = 0; i < 3; i++) {
+        const drain = queue.drain();
+        await vi.advanceTimersByTimeAsync(250);
+        await drain;
       }
-      await vi.advanceTimersByTimeAsync(220);
-      await draining;
-      await queue.drain();
-      expect(queue.list()[0]?.status).toBe(outcome === "ready" ? "succeeded" : "failed");
-      expect(installUpdate).toHaveBeenCalledTimes(outcome === "stuck build" ? 0 : 1);
-      expect(verifyLateHostUpdate).toHaveBeenCalledTimes(outcome === "stuck build" ? 0 : 2);
+      expect(queue.list()[0]).toMatchObject({ status: "succeeded" });
+      expect(executor.installUpdate).toHaveBeenCalledOnce();
+      expect(inspect).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
+    }
+  },
+);
+
+test.each(["missing", "damaged", "original", "other revision"])(
+  "Host readiness recovery respects the original phase receipt: %s",
+  async (evidence) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "host-phase-"));
+    vi.useFakeTimers();
+    try {
+      const f = automaticFixture();
+      const release = vi.fn(async () => true);
+      let published = false;
+      const executor: RestartExecutor = {
+        ...f.executor,
+        captureRestartContinuation: async () => {},
+        releaseRestartContinuation: release,
+        prepareInstallation: async () => {},
+        installUpdate: vi.fn(async (_, options) => {
+          options.onPhase!("readiness");
+          throw new Error("Restart transport timed out");
+        }),
+        verifyLateHostUpdate: async () => {
+          if (!published) throw new Error("Unknown worker");
+          return "published";
+        },
+      };
+      const startup = {
+        fenced: false,
+        dispatchDeadlineMs: 50,
+        hostPhaseState: hostPhaseState(directory),
+      };
+      const queue = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
+      const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+      queue.decide(job.id, job.revision, "approve", update.sha256);
+      await queue.drain();
+      expect(queue.list()[0].status).toBe("running");
+      const [name] = await readdir(directory);
+      const file = path.join(directory, name);
+      if (evidence === "missing") await rm(file);
+      if (evidence === "damaged") await writeFile(file, "{");
+      if (evidence === "other revision") {
+        const record = JSON.parse(await readFile(file, "utf8"));
+        await writeFile(file, JSON.stringify({ ...record, revision: randomUUID() }));
+      }
+      const recovered = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
+      await vi.advanceTimersByTimeAsync(49);
+      await recovered.drain();
+      expect(release).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      await recovered.drain();
+      expect(release).toHaveBeenCalledTimes(evidence === "original" ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(60);
+      await recovered.drain();
+      expect(recovered.list()[0].status).toBe(evidence === "original" ? "failed" : "running");
+      published = true;
+      await recovered.drain();
+      await recovered.drain();
+      if (evidence === "original")
+        expect(recovered.verifiedInstalledCommit(recovered.list()[0])).toBe(update.sourceCommit);
+      expect(release).toHaveBeenCalledOnce();
+      expect(executor.installUpdate).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);
+test.each(["build", "readiness"])("a Host %s hang stays bounded without replay", async (phase) => {
+  vi.useFakeTimers();
+  try {
+    const f = automaticFixture();
+    const never = () => new Promise<never>(() => {});
+    const install: NonNullable<RestartExecutor["installUpdate"]> = async (_, options) => {
+      options.onPhase!("readiness");
+      return never();
+    };
+    const executor = {
+      ...f.executor,
+      prepareInstallation: phase === "build" ? never : async () => {},
+      installUpdate: vi.fn(install),
+      verifyLateHostUpdate: async (): Promise<"installed"> => {
+        throw new Error("Unknown worker");
+      },
+      captureRestartContinuation: async () => {},
+      releaseRestartContinuation: vi.fn(async () => true),
+    };
+    const queue = new InstallationRestarts(
+      f.journal,
+      executor,
+      Date.now,
+      {},
+      { fenced: false, dispatchDeadlineMs: 50, hostBuildDeadlineMs: 120 },
+    );
+    const update = {
+      sourceCommit: "a".repeat(40),
+      baseCommit: "b".repeat(40),
+      sha256: "c".repeat(64),
+      bytes: 12,
+    };
+    const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+    queue.decide(job.id, job.revision, "approve", update.sha256);
+    const drain = queue.drain();
+    await vi.advanceTimersByTimeAsync(51);
+    expect(executor.releaseRestartContinuation).toHaveBeenCalledTimes(
+      phase === "readiness" ? 1 : 0,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await drain;
+    await queue.drain();
+    expect(queue.list()[0].status).toBe("failed");
+    expect(executor.installUpdate).toHaveBeenCalledTimes(phase === "readiness" ? 1 : 0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a late observer cannot settle or release a replaced dispatch generation", async () => {
+  const f = automaticFixture();
+  let replacement: string | undefined;
+  const executor: RestartExecutor = {
+    ...f.executor,
+    prepareInstallation: async () => {},
+    captureRestartContinuation: async () => {},
+    releaseRestartContinuation: vi.fn(async () => true),
+    installUpdate: vi.fn(async (_, options) => {
+      options.onPhase!("readiness");
+      throw new Error("Lost restart reply");
+    }),
+    verifyLateHostUpdate: async () => {
+      const current = f.journal.read()[0];
+      replacement = randomUUID();
+      f.journal.write([{ ...current, revision: replacement }]);
+      return "published";
+    },
+  };
+  const queue = new InstallationRestarts(f.journal, executor);
+  const update = {
+    sourceCommit: "a".repeat(40),
+    baseCommit: "b".repeat(40),
+    sha256: "c".repeat(64),
+    bytes: 12,
+  };
+  const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+  queue.decide(job.id, job.revision, "approve", update.sha256);
+  await queue.drain();
+  expect(replacement).toBeDefined();
+  expect(f.journal.read()[0]).toMatchObject({ status: "running", revision: replacement });
+  expect(queue.verifiedInstalledCommit(queue.list()[0])).toBeNull();
+  expect(executor.releaseRestartContinuation).not.toHaveBeenCalled();
+  expect(executor.installUpdate).toHaveBeenCalledOnce();
+});
+
+test.each(["phase receipt", "running reservation"])(
+  "an interrupted %s write cannot reach Host activation",
+  async (failure) => {
+    const directory = await mkdtemp(path.join(tmpdir(), "host-reservation-"));
+    try {
+      const phases = path.join(directory, "phases");
+      if (failure === "phase receipt") await writeFile(phases, "unavailable");
+      const journal = new MemoryJournal();
+      const write = journal.write.bind(journal);
+      journal.write = (jobs) => {
+        if (failure === "running reservation" && jobs.some((job) => job.status === "running"))
+          throw new Error("Reservation interrupted");
+        write(jobs);
+      };
+      const installUpdate = vi.fn(async () => "Unexpected");
+      const executor = {
+        ...automaticFixture().executor,
+        prepareInstallation: async () => {},
+        installUpdate,
+        verifyLateHostUpdate: async () => "published" as const,
+      };
+      const startup = { fenced: false, hostPhaseState: hostPhaseState(phases) };
+      const queue = new InstallationRestarts(journal, executor, Date.now, {}, startup);
+      const update = {
+        sourceCommit: "a".repeat(40),
+        baseCommit: "b".repeat(40),
+        sha256: "c".repeat(64),
+        bytes: 12,
+      };
+      const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
+      queue.decide(job.id, job.revision, "approve", update.sha256);
+      await expect(queue.drain()).rejects.toThrow();
+      expect(journal.read()[0].status).toBe("approved");
+      expect(installUpdate).not.toHaveBeenCalled();
+      if (failure === "running reservation") {
+        const [name] = await readdir(phases);
+        const receipt = JSON.parse(await readFile(path.join(phases, name), "utf8"));
+        expect(receipt).toMatchObject({
+          id: job.id,
+          revision: journal.read()[0].revision,
+          phase: "validation",
+        });
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   },
 );
@@ -2870,7 +3053,10 @@ test("interruption outcome requires the exact installed candidate and published 
     const assertCurrent = await updates.verifyInstalledInterruption(input);
     assertCurrent();
     const running = { release, version: "1.0.0", sourceCommit: job.update!.sourceCommit };
-    await updates.verifyLateHostUpdate(job, [], async () => running);
+    expect(await updates.verifyLateHostUpdate(job, [], async () => running)).toBe("published");
+    await json(activationFile, { ...activation, status: "activating" });
+    expect(await updates.verifyLateHostUpdate(job, [], async () => running)).toBe("installed");
+    await json(activationFile, activation);
     for (const observed of [
       { ...running, version: null },
       { ...running, sourceCommit: job.update!.baseCommit },
@@ -2883,6 +3069,7 @@ test("interruption outcome requires the exact installed candidate and published 
     expect(await readFile(activationFile)).toEqual(receiptBefore);
     await writeFile(path.join(web, "app.js"), "changed", { mode: 0o600 });
     expect(assertCurrent).toThrow("Published interface changed");
+    expect(await updates.verifyLateHostUpdate(job, [], async () => running)).toBe("installed");
     await expect(updates.verifyInstalledInterruption(input)).rejects.toThrow("digest changed");
     await writeFile(path.join(web, "app.js"), files["app.js"], { mode: 0o600 });
     await json(activationFile, { ...activation, status: "interface-failed" });
@@ -3046,9 +3233,19 @@ test("Host publication uses the verified candidate migration rules after replace
     await expect(updates.install(legacy, restart)).rejects.toThrow("requires artifact evidence");
     expect(await realpath(link)).toBe(previous);
     expect(restart).toHaveBeenCalledTimes(1);
+    const phases: string[] = [];
     await expect(
-      updates.install(job(), restart, undefined, async () => "1.0.1"),
+      updates.install(
+        job(),
+        restart,
+        undefined,
+        async () => "1.0.1",
+        (phase) => {
+          phases.push(phase);
+        },
+      ),
     ).resolves.toContain("Installed source");
+    expect(phases).toEqual(["readiness", "publication"]);
     expect(await readFile(path.join(root, "published"), "utf8")).toBe("yes");
     expect(restart.mock.lastCall?.[1]?.keepTerminals).toBe(false);
 

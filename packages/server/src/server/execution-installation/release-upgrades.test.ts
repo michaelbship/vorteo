@@ -489,23 +489,41 @@ test("keeps an installer-built Host job and requests it only once", async () => 
   expect(statuses(upgrades).status).toBe("failed");
 });
 
-test("an unresponsive legacy Host installer keeps its deadline across coordinator recovery", async () => {
-  const fake = fakePorts({
-    directHost: true,
-    requestHostUpdate: async (upgrade) => {
-      fake.calls.push("host-request");
-      return `installer-${upgrade.id}`;
-    },
-  });
-  const upgrades = new InstallationUpgrades(journal, fake.ports);
-  await approved(upgrades);
-  await upgrades.drain();
-  fake.advanceClock(fake.ports.hostBuildDeadlineMs + 5 * 60_000);
-  const recovered = new InstallationUpgrades(journal, fake.ports);
-  await recovered.drain();
-  expect(statuses(recovered).status).toBe("failed");
-  expect(fake.calls.filter((call) => call === "host-request")).toHaveLength(1);
-});
+test.each(["failed", "succeeded"] as const)(
+  "a detached installer retains admission until its late %s outcome across recovery",
+  async (outcome) => {
+    const fake = fakePorts({
+      directHost: true,
+      verifyRunningHost: async () => {
+        if (outcome !== "succeeded") throw new Error("Unknown worker");
+      },
+      requestHostUpdate: async (upgrade) => {
+        fake.calls.push("host-request");
+        return `installer-${upgrade.id}`;
+      },
+    });
+    const upgrades = new InstallationUpgrades(journal, fake.ports);
+    await approved(upgrades);
+    await upgrades.drain();
+    fake.advanceClock(fake.ports.hostBuildDeadlineMs + 5 * 60_000);
+    const recovered = new InstallationUpgrades(journal, fake.ports);
+    await recovered.drain();
+    expect(statuses(recovered).status).toBe("failed");
+    const reopened = new InstallationUpgrades(journal, fake.ports);
+    expect(reopened.dispatching()).toBe(true);
+    await expect(reopened.request("release-26.10.3001")).rejects.toThrow("previous Host installer");
+    await reopened.drain();
+    expect(reopened.dispatching()).toBe(true);
+    fake.finishHost(outcome);
+    await reopened.drain();
+    expect(reopened.list()[0].effectiveCommit).toBe(
+      outcome === "succeeded" ? RELEASE_COMMIT : undefined,
+    );
+    expect(statuses(reopened).status).toBe("failed");
+    expect(new InstallationUpgrades(journal, fake.ports).dispatching()).toBe(false);
+    expect(fake.calls.filter((call) => call === "host-request")).toHaveLength(1);
+  },
+);
 
 test.each([true, false])(
   "a late installer receipt also needs a verified running Host: %s",

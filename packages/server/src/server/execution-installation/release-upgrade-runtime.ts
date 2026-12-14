@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { requiredDevParticipationModule } from "./effective-installation-config.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
@@ -293,6 +294,14 @@ function directHostUpgrades(config: InstallationConfig): boolean {
 }
 
 const DIRECT_JOB_PREFIX = "installer-";
+const InstallerOutcome = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("succeeded"),
+    release: z.string().refine(path.isAbsolute),
+    detail: z.string().min(1),
+  }),
+  z.object({ status: z.literal("failed"), detail: z.string().min(1) }),
+]);
 
 /** The revision the installer engine built into a release, from its marker file. */
 function installerRevision(release: string): string | null {
@@ -898,9 +907,13 @@ export function createReleaseUpgradeRuntime(input: {
 
   const ports: UpgradePorts = {
     verifyRunningHost: input.verifyRunningHost,
-    effectiveCommit: (id) => {
-      const job = upgradeJob(id);
-      return job?.status === "succeeded" ? (job.update?.sourceCommit ?? null) : null;
+    effectiveCommit: (id, hostJobId) => {
+      const job = hostJobId
+        ? restarts.list().find((item) => item.id === hostJobId && item.target === "host")
+        : upgradeJob(id);
+      if (!job) return null;
+      if (job.status === "succeeded") return job.update?.sourceCommit ?? null;
+      return hostJobId === job.id ? restarts.verifiedInstalledCommit(job) : null;
     },
     now: () => new Date(),
     conflict: () => {
@@ -1062,7 +1075,9 @@ export function createReleaseUpgradeRuntime(input: {
         const outcome = directOutcome(jobId.slice(DIRECT_JOB_PREFIX.length));
         if (!existsSync(outcome))
           return { status: "running", detail: "Building the Host release." };
-        const result = JSON.parse(readFileSync(outcome, "utf8"));
+        const parsed = InstallerOutcome.safeParse(JSON.parse(readFileSync(outcome, "utf8")));
+        if (!parsed.success) throw new Error("The Host installer outcome is unrecognized.");
+        const result = parsed.data;
         if (
           result.status === "succeeded" &&
           (currentCommit() !== approvedCommit ||
@@ -1074,9 +1089,7 @@ export function createReleaseUpgradeRuntime(input: {
             detail:
               "The installer receipt and selected Host release do not identify the approved commit.",
           };
-        return result.status === "succeeded"
-          ? { status: "succeeded", detail: String(result.detail) }
-          : { status: "failed", detail: String(result.detail ?? "The Host release failed.") };
+        return { status: result.status, detail: result.detail };
       }
       const job = restarts.list().find((item) => item.id === jobId);
       if (!job) return { status: "failed", detail: "The Host update request disappeared." };

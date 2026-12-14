@@ -142,6 +142,7 @@ function publicationFileIdentity(file: string) {
 
 async function verifyPublishedInterruption(input: PublishedInterruption) {
   const deadline = Date.now() + 30_000;
+  await assertBootstrapPathsProtected([input.destination], input.writableMountRoots);
   const destination = realpathSync(input.destination);
   const manifestFile = path.join(input.exported, ".build-manifest.json");
   const receiptFile = path.join(destination, "release.json");
@@ -536,8 +537,13 @@ export class InstallationSourceUpdates {
     job: RestartJob,
     writableMountRoots: readonly string[],
     observe: () => Promise<{ release: string; sourceCommit: string; version: string | null }>,
-  ): Promise<void> {
-    const verifyCurrent = await this.verifyInstalledHostUpdate(job, writableMountRoots);
+  ): Promise<"installed" | "published"> {
+    const verifyCurrent = await this.verifyInstalledHostUpdate(
+      job,
+      writableMountRoots,
+      undefined,
+      true,
+    );
     const release = realpathSync(this.hostSettings().currentReleaseLink);
     const expected = releaseServerVersion(release);
     const running = await observe();
@@ -550,13 +556,14 @@ export class InstallationSourceUpdates {
       throw new Error(
         "The running Host release could not be verified after the readiness deadline.",
       );
-    verifyCurrent();
+    return verifyCurrent();
   }
 
   private async verifyInstalledHostUpdate(
     job: RestartJob,
     writableMountRoots: readonly string[],
     expected?: InstalledInterruption["expected"],
+    allowPartial = false,
   ) {
     if (this.target !== "host" || job.target !== "host" || !job.update)
       throw new Error("Installed interruption source verification is unavailable for this target");
@@ -573,33 +580,54 @@ export class InstallationSourceUpdates {
     const settings = this.hostSettings();
     const activationFile = path.join(settings.releaseRoot, job.id, "activation.json");
     await assertBootstrapPathsProtected(
-      [activationFile, verified.prepared.release, settings.webDirectory],
+      [activationFile, verified.prepared.release],
       writableMountRoots,
     );
+    const activationBytes = await readProtectedDocument(activationFile);
     const activation = z
-      .object({ candidate: z.string(), update: SourceUpdateSchema, status: z.literal("succeeded") })
-      .parse(JSON.parse((await readProtectedDocument(activationFile)).toString("utf8")));
+      .object({
+        candidate: z.string(),
+        update: SourceUpdateSchema,
+        status: z.enum(["activating", "daemon-ready", "interface-failed", "succeeded"]),
+      })
+      .parse(JSON.parse(activationBytes.toString("utf8")));
     if (
       activation.candidate !== verified.prepared.release ||
       !isDeepStrictEqual(activation.update, job.update) ||
       realpathSync(settings.currentReleaseLink) !== verified.prepared.release
     )
       throw new Error("Retained activation or selected source differs from the reviewed candidate");
-    const assertPublication = await verifyPublishedInterruption({
+    if (!allowPartial && activation.status !== "succeeded")
+      throw new Error("Host publication is incomplete.");
+    const publication = {
       exported: verified.prepared.exported,
       destination: settings.webDirectory,
       sourceCommit: job.update.sourceCommit,
       writableMountRoots,
-    });
-    const files = [...verified.files, activationFile];
-    const selectedReceipts = receiptDigest(files.map((file) => readFileSync(file)));
+    };
+    const assertPublication =
+      activation.status === "succeeded"
+        ? await verifyPublishedInterruption(publication).catch((error: unknown) => {
+            if (!allowPartial) throw error;
+            return undefined;
+          })
+        : undefined;
     return () => {
       if (
         realpathSync(settings.currentReleaseLink) !== verified.prepared.release ||
-        receiptDigest(files.map((file) => readFileSync(file))) !== selectedReceipts
+        !readFileSync(activationFile).equals(activationBytes) ||
+        receiptDigest(verified.files.map((file) => readFileSync(file))) !== verified.receiptSha256
       )
         throw new Error("Installed interruption receipts changed during observation");
-      assertPublication();
+      if (assertPublication) {
+        try {
+          assertPublication();
+          return "published" as const;
+        } catch (error) {
+          if (!allowPartial) throw error;
+        }
+      }
+      return "installed" as const;
     };
   }
 
@@ -803,6 +831,7 @@ export class InstallationSourceUpdates {
     beforeSelection?: () => Promise<void>,
     // Reports the version of the Host daemon that answered after the restart.
     loadedHostVersion?: () => Promise<string | null | undefined>,
+    onPhase?: (phase: "readiness" | "publication") => (() => void) | void,
   ): Promise<string> {
     if (job.target !== this.target) throw new Error("Source update target changed");
     const activationDirectory =
@@ -824,6 +853,17 @@ export class InstallationSourceUpdates {
         restart,
         beforeSelection,
       });
+    return this.installHost(job, update, restart, beforeSelection, loadedHostVersion, onPhase);
+  }
+
+  private async installHost(
+    job: RestartJob,
+    update: SourceUpdate,
+    restart: RestartExecutor["restart"],
+    beforeSelection?: () => Promise<void>,
+    loadedHostVersion?: () => Promise<string | null | undefined>,
+    onPhase?: (phase: "readiness" | "publication") => (() => void) | void,
+  ): Promise<string> {
     const settings = this.hostSettings();
     const work = path.join(settings.releaseRoot, job.id);
     const activationFile = path.join(work, "activation.json");
@@ -853,7 +893,9 @@ export class InstallationSourceUpdates {
       link: settings.currentReleaseLink,
       candidate: prepared.release,
     });
+    const keepTerminals = await installMayKeepTerminals(prepared.release, previous);
     await beforeSelection?.();
+    onPhase?.("readiness");
     writeLifecycleReceipt(activationFile, {
       previous,
       candidate: prepared.release,
@@ -863,7 +905,6 @@ export class InstallationSourceUpdates {
     // Keep terminals only if whichever release starts next re-links the services that
     // survive: the candidate, or the previous one a failed readiness check falls back to.
     // Read from the releases' own files, before the selection moves (#587).
-    const keepTerminals = await installMayKeepTerminals(prepared.release, previous);
     this.selectRelease(prepared.release);
     let terminals: KeepTerminalsOutcome = {
       terminals: "not-attempted",
@@ -886,6 +927,7 @@ export class InstallationSourceUpdates {
       );
     }
     await assertLoadedHostRelease(prepared.release, loadedHostVersion);
+    const assertPublicationPhase = onPhase?.("publication");
     const ready = {
       previous,
       candidate: prepared.release,
@@ -909,6 +951,7 @@ export class InstallationSourceUpdates {
       // Only the Host account can write this release; it already controls the running
       // daemon. The child reopening these files does not isolate that same account.
       await this.verifiedHostPublication({ job, receiptSha256 });
+      assertPublicationPhase?.();
       const published = await execute(
         validation.node,
         [

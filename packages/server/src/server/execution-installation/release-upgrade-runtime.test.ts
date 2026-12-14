@@ -10,14 +10,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { resolveWorkerHeapLimitMb } from "../../../scripts/worker-heap-limit.js";
+import { tmpdir, totalmem } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RestartJob } from "@getpaseo/protocol/execution-installation";
 import { createHash } from "node:crypto";
 import { hashDaemonPassword } from "../auth.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { createInstallationServer } from "./server.js";
+import { createInstallationServer, observeHostWorker } from "./server.js";
 import type { InstallationConfig } from "./config.js";
 import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
@@ -48,6 +49,70 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+posixTest.each([true, false])(
+  "verify the selected Host against the answering worker and protected release marker: source update %s",
+  async (sourceUpdate) => {
+    const release = realpathSync(root);
+    const marker = path.join(
+      release,
+      sourceUpdate ? ".installation-source.json" : ".installer-release.json",
+    );
+    writeFileSync(
+      marker,
+      JSON.stringify(sourceUpdate ? { sourceCommit: INSTALLED } : { revision: INSTALLED }),
+      { mode: 0o600 },
+    );
+    const link = path.join(root, "current");
+    symlinkSync(release, link);
+    const status = { serverId: "host", version: "26.12.1302", pid: 42, nodePath: "/fixture/node" };
+    const heap = resolveWorkerHeapLimitMb({
+      totalMemoryBytes: totalmem(),
+      constrainedMemoryBytes: process.constrainedMemory?.(),
+      defaultHeapLimitBytes: 0,
+      nodeOptions: undefined,
+      execArgv: [],
+    });
+    const worker = {
+      uid: 123,
+      pid: 42,
+      executable: status.nodePath,
+      argumentsSha256: createHash("sha256")
+        .update(
+          JSON.stringify([
+            status.nodePath,
+            ...(sourceUpdate && heap ? [`--max-old-space-size=${heap}`] : []),
+            path.join(release, "packages/server/dist/server/server/daemon-worker.js"),
+          ]),
+        )
+        .digest("hex"),
+    };
+    const input = {
+      status: async () => status,
+      inspect: vi.fn(async (_pid: number) => worker),
+      uid: 123,
+      serverId: "host",
+      link,
+      release,
+      commit: INSTALLED,
+      sourceUpdate,
+    };
+    await expect(observeHostWorker(input)).resolves.toMatchObject({
+      sourceCommit: INSTALLED,
+      version: status.version,
+    });
+    expect(input.inspect).toHaveBeenCalledWith(status.pid);
+    await expect(
+      observeHostWorker({
+        ...input,
+        inspect: async () => ({ ...worker, argumentsSha256: "wrong" }),
+      }),
+    ).rejects.toThrow("differs");
+    await expect(observeHostWorker({ ...input, commit: "2".repeat(40) })).rejects.toThrow(
+      "differs",
+    );
+  },
+);
 
 posixTest(
   "a slow topology command is killed and cannot publish after its shared deadline",
@@ -332,6 +397,55 @@ test("an approved source upgrade holds off release upgrades and snapshot restore
   await expect(
     upgrades.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
   ).rejects.toThrow("running upgrade");
+});
+
+test("a detached installer keeps both upgrade queues fenced through missing and malformed outcomes", async () => {
+  const installation = installerInstallation();
+  const id = "00000000-0000-4000-8000-0000000000a1";
+  const directory = path.join(installation.config.stateDir, "upgrades");
+  const outcome = path.join(directory, id, "host-release.json");
+  touch(
+    path.join(directory, "journal.json"),
+    JSON.stringify({
+      version: 1,
+      upgrades: [
+        {
+          id,
+          revision: id,
+          sourceCommit: "2".repeat(40),
+          previousCommit: INSTALLED,
+          createdAt: "2026-11-07T12:00:00.000Z",
+          release: "release-26.11.3001",
+          status: "failed",
+          detail: "Host deadline elapsed",
+          steps: [{ name: "host", status: "failed", detail: "Unverified" }],
+          private: { hostJobId: `installer-${id}` },
+        },
+      ],
+    }),
+  );
+  const recovered = runtime([], installation);
+  await recovered.upgrades!.drain();
+  expect(recovered.upgrades!.dispatching()).toBe(true);
+  await expect(
+    recovered.sourceUpgrades!.request({
+      commit: "3".repeat(40),
+      reason: "Upgrade",
+      requestedBy: "Owner",
+    }),
+  ).rejects.toThrow("release upgrade");
+  for (const incomplete of [
+    { status: "unknown" },
+    { status: "failed" },
+    { status: "succeeded", detail: "Missing release" },
+  ]) {
+    touch(outcome, JSON.stringify(incomplete));
+    await expect(recovered.upgrades!.drain()).rejects.toThrow("unrecognized");
+    expect(runtime([], installation).upgrades!.dispatching()).toBe(true);
+  }
+  touch(outcome, JSON.stringify({ status: "failed", detail: "Installer exited" }));
+  await recovered.upgrades!.drain();
+  expect(runtime([], installation).upgrades!.dispatching()).toBe(false);
 });
 
 test("an approved release upgrade holds off source upgrades", async () => {

@@ -87,6 +87,8 @@ type UpgradePrivate = z.infer<typeof UpgradePrivateSchema>;
 const journalFields = {
   private: UpgradePrivateSchema,
   hostInstallerDeadline: z.string().datetime().optional(),
+  hostInstallerVerified: z.literal(true).optional(),
+  hostInstallerSettled: z.literal(true).optional(),
   deferredDev: z.enum(["offline", "resuming", "prepared"]).optional(),
 };
 const UpgradeRecordSchema = z.union([
@@ -185,7 +187,7 @@ export interface AdoptionOutcome {
 }
 
 export interface UpgradePorts {
-  effectiveCommit?(upgradeId: string): string | null;
+  effectiveCommit?(upgradeId: string, hostJobId?: string): string | null;
   now(): Date;
   /** Why another installation operation keeps an upgrade from starting now, or null. */
   conflict(): string | null;
@@ -303,6 +305,8 @@ function project(record: UpgradeRecord): UpgradeJob {
     private: _private,
     deferredDev: _deferred,
     hostInstallerDeadline: _deadline,
+    hostInstallerSettled: _settled,
+    hostInstallerVerified: _verified,
     ...upgrade
   } = record;
   return upgrade;
@@ -363,8 +367,9 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
   protected projectJob(record: UpgradeRecord): UpgradeJob {
     const job = project(record);
     const effectiveCommit =
-      this.ports.effectiveCommit?.(job.id) ??
-      (record.private.hostJobId === `installer-${job.id}` && hostStep(job)?.status === "succeeded"
+      this.ports.effectiveCommit?.(job.id, record.private.hostJobId) ??
+      (record.private.hostJobId === `installer-${job.id}` &&
+      (hostStep(job)?.status === "succeeded" || record.hostInstallerVerified)
         ? job.sourceCommit
         : null);
     return effectiveCommit ? { ...job, effectiveCommit } : job;
@@ -378,7 +383,19 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
   /** True while an upgrade is approved or running, which keeps the other kind from starting. */
   dispatching(): boolean {
     const record = this.activeRecord();
-    return record !== undefined && record.status !== "pending";
+    return (
+      (record !== undefined && record.status !== "pending") || Boolean(this.unresolvedInstaller())
+    );
+  }
+
+  private unresolvedInstaller(): UpgradeRecord | undefined {
+    return this.records.find(
+      (record) =>
+        record.status === "failed" &&
+        record.private.hostJobId === `installer-${record.id}` &&
+        hostStep(record)?.status !== "succeeded" &&
+        !record.hostInstallerSettled,
+    );
   }
 
   protected activeRecord(): UpgradeRecord | undefined {
@@ -387,8 +404,9 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
 
   protected save(record: UpgradeRecord, changes: Partial<UpgradeRecord>): UpgradeRecord {
     const next = UpgradeRecordSchema.parse({ ...record, ...changes, revision: randomUUID() });
-    this.records = this.records.map((item) => (item.id === record.id ? next : item));
-    this.journal.write(this.records);
+    const records = this.records.map((item) => (item.id === record.id ? next : item));
+    this.journal.write(records);
+    this.records = records;
     return next;
   }
 
@@ -400,6 +418,10 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
   }
 
   protected refuseConflict(): void {
+    if (this.unresolvedInstaller())
+      throw new RestartRequestError(
+        "The previous Host installer has not reported its final outcome.",
+      );
     const conflict = this.ports.conflict();
     if (conflict) throw new RestartRequestError(conflict);
   }
@@ -661,6 +683,37 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     if (this.draining) return;
     this.draining = true;
     try {
+      const unresolved = this.unresolvedInstaller();
+      if (unresolved) {
+        const outcome = this.ports.hostUpdate(
+          `installer-${unresolved.id}`,
+          unresolved.sourceCommit,
+        );
+        if (outcome.status === "running") return;
+        let verified = false;
+        if (this.ports.verifyRunningHost) {
+          try {
+            await withTimeout(
+              this.ports.verifyRunningHost(unresolved.sourceCommit),
+              60_000,
+              "Host inspection timed out.",
+            );
+            verified = true;
+          } catch {
+            // The terminal installer result ends its authority to act. Installed identity is separate.
+          }
+        }
+        if (
+          this.unresolvedInstaller()?.revision !== unresolved.revision ||
+          this.journal.read().find((item) => item.id === unresolved.id)?.revision !==
+            unresolved.revision
+        )
+          return;
+        this.save(unresolved, {
+          hostInstallerSettled: true,
+          ...(verified ? { hostInstallerVerified: true } : {}),
+        });
+      }
       if (!this.activeRecord()) await this.resumeDev();
       for (;;) {
         const record = this.activeRecord();

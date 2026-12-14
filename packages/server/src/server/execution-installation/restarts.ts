@@ -126,9 +126,20 @@ import type {
   SourceUpdate,
 } from "@getpaseo/protocol/execution-installation";
 
+const HostPhase = z.strictObject({
+  id: z.string(),
+  revision: z.string(),
+  sourceSha256: z.string(),
+  phase: z.enum(["validation", "readiness", "publication"]),
+  deadline: z.number().int().nonnegative(),
+  installed: z.boolean(),
+});
+type HostPhase = z.infer<typeof HostPhase>;
+
 export interface InstallUpdateOptions {
   /** Replace the whole service, as an owner approve does, after the turns hold settles. */
   serviceRestart: boolean;
+  onPhase?: (phase: "readiness" | "publication") => (() => void) | void;
 }
 
 /** A dispatched restart must verify readiness within this, or it fails without replay. */
@@ -140,6 +151,7 @@ export interface RestartStartupOptions {
   progress?: (message: string, fields: Record<string, unknown>) => void;
   dispatchDeadlineMs?: number;
   hostBuildDeadlineMs?: number;
+  hostPhaseState?: { read(key: string): unknown; write(key: string, receipt: HostPhase): void };
   /** How long a finish-current-turns hold may wait before applying its deadline policy. */
   finishTurnsDeadlineMs?: number;
   /** Automatic interruption with durable continuation, or an explicit owner decision. */
@@ -313,7 +325,7 @@ export interface RestartExecutor {
   /** Final independent evidence after the locked running reservation. */
   verifyDispatch?(job: RestartJob): Promise<void>;
   installUpdate?(job: RestartJob, options: InstallUpdateOptions): Promise<string>;
-  verifyLateHostUpdate?(job: RestartJob): Promise<void>;
+  verifyLateHostUpdate?(job: RestartJob): Promise<"installed" | "published">;
   /**
    * keepTerminals is set only by a Host source update whose candidate and previous
    * releases both re-link surviving services; see host-install-terminals.ts.
@@ -466,6 +478,9 @@ export class InstallationRestarts {
   private operationalActivitySink: OperationalActivitySink | null = null;
   private readonly progress: NonNullable<RestartStartupOptions["progress"]>;
   private readonly dispatchDeadlineMs: number;
+  private readonly hostPhaseState: RestartStartupOptions["hostPhaseState"];
+  private readonly observedFailedAt = new Map<string, number>();
+  private readonly memoryPhases = new Map<string, HostPhase>();
   private readonly hostBuildDeadlineMs: number;
   private readonly finishTurnsDeadlineMs: number;
   private readonly afterHoldDeadline: "auto" | "ask";
@@ -502,6 +517,7 @@ export class InstallationRestarts {
   ) {
     this.progress = startup.progress ?? (() => {});
     this.dispatchDeadlineMs = startup.dispatchDeadlineMs ?? DISPATCH_READINESS_DEADLINE_MS;
+    this.hostPhaseState = startup.hostPhaseState;
     this.hostBuildDeadlineMs = startup.hostBuildDeadlineMs ?? 2 * 60 * 60_000;
     this.finishTurnsDeadlineMs = startup.finishTurnsDeadlineMs ?? FINISH_TURNS_DEADLINE_MS;
     this.afterHoldDeadline = startup.afterHoldDeadline ?? "ask";
@@ -3211,7 +3227,7 @@ export class InstallationRestarts {
         await this.executor.releaseCurrentTurns(job.target, job.id);
       }
       const current = this.jobs.find((item) => item.id === job.id);
-      if (current) {
+      if (current?.revision === job.revision) {
         this.replace({
           ...withoutCaptureId(current),
           holdReleased: true,
@@ -3225,7 +3241,7 @@ export class InstallationRestarts {
       )[0];
       this.progress("Restart hold release failed", { jobId: job.id, target: job.target, detail });
       const current = this.jobs.find((item) => item.id === job.id);
-      if (current)
+      if (current?.revision === job.revision)
         this.replace({
           ...current,
           holdReleased: false,
@@ -3967,6 +3983,19 @@ export class InstallationRestarts {
     job = preparedRunning;
     // Persist uncertainty before executing any plan code. Coordinator recovery
     // keeps this fence even when the process never returned a phase receipt.
+    if (this.canObserveHostUpdate(job)) {
+      this.writePhase(job, {
+        id: job.id,
+        revision: job.revision,
+        sourceSha256: job.update!.sha256,
+        phase: "validation",
+        deadline: this.now() + this.dispatchDeadlineMs,
+        installed: false,
+      });
+      this.replace(job);
+      await this.executeHostUpdate(job);
+      return;
+    }
     this.replace(job);
     await this.executeDispatched(job);
   }
@@ -3983,22 +4012,6 @@ export class InstallationRestarts {
     try {
       const outcome = await Promise.race([execution.then((detail) => ({ detail })), expired]);
       if (outcome === "expired") {
-        if (this.canObserveHostUpdate(job)) {
-          this.progress("Checking late Host activation", fields);
-          if ((job.finishCurrentTurns || job.continuationCaptureRequested) && !job.holdReleased)
-            await this.releaseCompletedHold(job);
-          // Publication can finish after the readiness window. A lost executor
-          // reply still permits one observation of the retained activation.
-          await Promise.race([
-            execution.catch(() => undefined),
-            new Promise<void>((resolve) => {
-              timer = setTimeout(resolve, this.dispatchDeadlineMs);
-            }),
-          ]);
-          clearTimeout(timer);
-          await this.observeLateHostUpdate(job);
-          return;
-        }
         this.expireDispatch(job, execution);
         return;
       }
@@ -4020,25 +4033,198 @@ export class InstallationRestarts {
     }
   }
 
-  private async recoverHostUpdate(): Promise<boolean> {
-    const interrupted = this.jobs.find(
-      (job) => job.status === "running" && this.canObserveHostUpdate(job),
-    );
-    if (!interrupted) return false;
-    const step = this.progressRecords.get(interrupted.id)?.steps.at(-1);
-    const started =
-      step?.step === "restarting" && step.startedAt ? Date.parse(step.startedAt) : null;
-    const readiness = started === null ? this.now() : started + this.dispatchDeadlineMs;
-    if (this.now() < readiness) return true;
+  private retainedHostDispatch(job: RestartJob): RestartJob | undefined {
+    const current = this.jobs.find((item) => item.id === job.id);
+    if (current?.revision !== job.revision || current.status !== job.status) return undefined;
+    return isDeepStrictEqual(this.journal.read(), this.snapshot) ? current : undefined;
+  }
+
+  private phaseKey(job: RestartJob): string {
+    return createHash("sha256")
+      .update(JSON.stringify([job.id, job.revision]))
+      .digest("hex");
+  }
+
+  private readPhase(job: RestartJob): HostPhase | undefined {
+    const key = this.phaseKey(job);
+    try {
+      const receipt = this.hostPhaseState
+        ? HostPhase.parse(this.hostPhaseState.read(key))
+        : this.memoryPhases.get(key);
+      if (
+        receipt?.id === job.id &&
+        receipt.revision === job.revision &&
+        receipt.sourceSha256 === job.update?.sha256
+      )
+        return receipt;
+    } catch {
+      // Legacy and unreadable receipts provide no timing or dispatch authority.
+    }
+    return undefined;
+  }
+
+  private writePhase(job: RestartJob, receipt: HostPhase): void {
+    const key = this.phaseKey(job);
+    if (this.hostPhaseState) this.hostPhaseState.write(key, receipt);
+    else this.memoryPhases.set(key, receipt);
+  }
+
+  verifiedInstalledCommit(job: RestartJob): string | null {
+    return this.readPhase(job)?.installed ? (job.update?.sourceCommit ?? null) : null;
+  }
+
+  private async executeHostUpdate(job: RestartJob): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let expire!: () => void;
+    const elapsed = new Promise<null>((resolve) => {
+      expire = () => resolve(null);
+    });
+    const arm = (deadline: number) => {
+      clearTimeout(timer);
+      timer = setTimeout(expire, Math.max(0, deadline - this.now()));
+    };
+    const onPhase: NonNullable<InstallUpdateOptions["onPhase"]> = (phase) => {
+      const current = this.retainedHostDispatch(job);
+      const receipt = this.readPhase(job);
+      if (
+        !current ||
+        !receipt ||
+        receipt.phase !== (phase === "readiness" ? "validation" : "readiness") ||
+        this.now() >= receipt.deadline
+      )
+        throw new Error("Host activation phase reservation expired or changed.");
+      const deadline = this.now() + this.dispatchDeadlineMs;
+      this.writePhase(job, { ...receipt, phase, deadline });
+      arm(deadline);
+      return () => {
+        const active = this.retainedHostDispatch(job);
+        const retained = this.readPhase(job);
+        if (
+          !active ||
+          retained?.phase !== phase ||
+          retained.deadline !== deadline ||
+          this.now() >= deadline
+        )
+          throw new Error("Host dispatch no longer owns this phase.");
+      };
+    };
+    const initial = this.readPhase(job);
+    if (!initial || initial.phase !== "validation" || this.now() >= initial.deadline) return;
+    arm(initial.deadline);
+    try {
+      const result = await Promise.race([this.executeApproved(job, onPhase), elapsed]);
+      const current = this.retainedHostDispatch(job);
+      if (!current) return;
+      const receipt = this.readPhase(job);
+      if (result !== null && receipt?.phase === "publication" && this.now() < receipt.deadline)
+        await this.finishRestartDispatch(current, result);
+      else await this.recoverHostUpdate();
+    } catch (error) {
+      const current = this.retainedHostDispatch(job);
+      if (!current) return;
+      if (this.readPhase(job)?.phase === "validation")
+        this.replace({ ...current, status: "failed", detail: restartFailureDetail(job, error) });
+      else await this.recoverHostUpdate();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async observeHost(job: RestartJob, receipt: HostPhase | undefined, limit: number) {
+    try {
+      const state = await withTimeout(
+        this.executor.verifyLateHostUpdate!(job),
+        Math.max(1, limit),
+        "Host activation verification timed out.",
+      );
+      if (!this.retainedHostDispatch(job) || !isDeepStrictEqual(this.readPhase(job), receipt))
+        return null;
+      if (receipt && !receipt.installed && (state === "installed" || state === "published"))
+        this.writePhase(job, { ...receipt, installed: true });
+      return state;
+    } catch {
+      return null;
+    }
+  }
+
+  private async observeFailedHost(): Promise<void> {
+    const job = this.jobs.findLast((item) => item.target === "host");
+    if (job?.status !== "failed" || !this.canObserveHostUpdate(job)) return;
+    const receipt = this.readPhase(job);
+    const now = this.now();
     if (
-      (interrupted.finishCurrentTurns || interrupted.continuationCaptureRequested) &&
-      !interrupted.holdReleased
+      !receipt ||
+      receipt.phase === "validation" ||
+      receipt.installed ||
+      now > receipt.deadline + 2 * this.dispatchDeadlineMs ||
+      now < (this.observedFailedAt.get(job.id) ?? 0)
     )
-      await this.releaseCompletedHold(interrupted);
-    // Recovery has no executor promise. Retain the original publication
-    // window even when the coordinator restarts again during observation.
-    if (started === null || this.now() >= readiness + this.dispatchDeadlineMs)
-      await this.observeLateHostUpdate(interrupted);
+      return;
+    this.observedFailedAt.set(job.id, now + 15_000);
+    await this.observeHost(job, receipt, this.dispatchDeadlineMs);
+  }
+
+  private async releaseExpiredHostHold(job: RestartJob, receipt: HostPhase | undefined) {
+    const retained = this.readPhase(job);
+    if (
+      !this.retainedHostDispatch(job) ||
+      retained?.phase !== receipt?.phase ||
+      retained?.deadline !== receipt?.deadline
+    )
+      return undefined;
+    if (
+      receipt &&
+      this.now() >= receipt.deadline &&
+      !job.holdReleased &&
+      (job.finishCurrentTurns || job.continuationCaptureRequested)
+    )
+      await this.releaseCompletedHold(job);
+    return this.retainedHostDispatch(job);
+  }
+
+  private async recoverHostUpdate(): Promise<boolean> {
+    const job = this.jobs.find(
+      (item) => item.status === "running" && this.canObserveHostUpdate(item),
+    );
+    if (!job) {
+      await this.observeFailedHost();
+      return false;
+    }
+    const receipt = this.readPhase(job);
+    let current = await this.releaseExpiredHostHold(job, receipt);
+    if (!current) return true;
+    if (receipt?.phase === "validation") {
+      if (this.now() >= receipt.deadline)
+        this.replace({
+          ...current,
+          status: "failed",
+          detail: "Host candidate validation expired before activation.",
+        });
+      return true;
+    }
+    const remaining =
+      receipt && this.now() < receipt.deadline
+        ? receipt.deadline - this.now()
+        : this.dispatchDeadlineMs;
+    const state = await this.observeHost(job, receipt, remaining);
+    current = this.retainedHostDispatch(job);
+    if (!current) return true;
+    if (state === "published") {
+      this.replace({
+        ...current,
+        status: "succeeded",
+        detail: "Verified the approved running Host and published interface.",
+      });
+      return true;
+    }
+    if (!current.holdReleased) current = await this.releaseExpiredHostHold(current, receipt);
+    if (current && receipt && this.now() >= receipt.deadline + this.dispatchDeadlineMs)
+      this.replace({
+        ...current,
+        status: "failed",
+        detail:
+          "Host activation or interface publication could not be verified before its deadline.",
+      });
     return true;
   }
 
@@ -4050,24 +4236,6 @@ export class InstallationRestarts {
       !job.standingInterruption &&
       this.executor.verifyLateHostUpdate,
     );
-  }
-
-  private async observeLateHostUpdate(job: RestartJob): Promise<void> {
-    let status: "succeeded" | "failed" = "succeeded";
-    let detail = `Verified late Host activation and publication of ${job.update?.sourceCommit}.`;
-    try {
-      await withTimeout(
-        this.executor.verifyLateHostUpdate!(job),
-        this.dispatchDeadlineMs,
-        "Host activation verification timed out.",
-      );
-    } catch (error) {
-      status = "failed";
-      detail = restartFailureDetail(job, error);
-    }
-    const current = this.jobs.find((item) => item.id === job.id);
-    if (current?.status === "running" && current.revision === job.revision)
-      this.replace({ ...current, status, detail });
   }
 
   /**
@@ -4190,7 +4358,10 @@ export class InstallationRestarts {
     );
   }
 
-  private async executeApproved(job: RestartJob): Promise<string | null> {
+  private async executeApproved(
+    job: RestartJob,
+    onPhase?: InstallUpdateOptions["onPhase"],
+  ): Promise<string | null> {
     if (
       job.automaticApproval &&
       (job.automaticApproval.requestRevision !== job.revision ||
@@ -4198,7 +4369,7 @@ export class InstallationRestarts {
     )
       throw new RestartRequestError("Automatic approval no longer matches the prepared request");
     if (this.executor.verifyDispatch) await this.executor.verifyDispatch(job);
-    const dispatch = () => this.dispatchApproved(job);
+    const dispatch = () => this.dispatchApproved(job, onPhase);
     if (
       job.target === "container-daemon" &&
       !job.engineRecoveryPlanSha256 &&
@@ -4208,12 +4379,18 @@ export class InstallationRestarts {
     return dispatch();
   }
 
-  private async dispatchApproved(job: RestartJob): Promise<string | null> {
+  private async dispatchApproved(
+    job: RestartJob,
+    onPhase?: InstallUpdateOptions["onPhase"],
+  ): Promise<string | null> {
     const planned = this.executePlanBound(job);
     if (planned) return planned;
     if (job.update) {
       if (!this.executor.installUpdate) throw new Error("Source update executor unavailable");
-      return this.executor.installUpdate(job, { serviceRestart: this.serviceRestartGranted(job) });
+      return this.executor.installUpdate(job, {
+        serviceRestart: this.serviceRestartGranted(job),
+        onPhase,
+      });
     }
     if (job.standingInterruption) {
       if (!this.executor.restartHeld)
