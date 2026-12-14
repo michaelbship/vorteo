@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import {
+  chmodSync,
   promises as fsPromises,
   mkdirSync,
   mkdtempSync,
@@ -329,6 +330,128 @@ describe("readHeavyJobStatus", () => {
     writeFileSync(
       file,
       JSON.stringify({ version: 1, kind: "slot", observedAt: NOW * 1_000_000, jobs: [] }),
+    );
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
+  });
+
+  it("deduplicates verified rows by id preferring running and ignoring stale duplicates", async () => {
+    processes.set(103, { groupId: 103, start: "start d", zombie: false });
+    writeFileSync(
+      path.join(queueDir, "heavy-job-status.v1"),
+      document([
+        {
+          id: "dup-job",
+          label: "server build",
+          state: "waiting",
+          pid: 101,
+          processStart: "start a",
+          arrivedAt: NOW - 10_000,
+          agentId: "thread-alpha",
+          wait: { reason: "slot", text: "Waiting." },
+        },
+        {
+          id: "other-job",
+          label: "typecheck",
+          state: "waiting",
+          pid: 103,
+          processStart: "start d",
+          arrivedAt: NOW - 5_000,
+          agentId: "thread-beta",
+          wait: { reason: "slot", text: "Behind." },
+        },
+        {
+          id: "dup-job",
+          label: "server build",
+          state: "running",
+          pid: 102,
+          processGroupId: 101,
+          processStart: "start a",
+          startedAt: NOW - 3_000,
+        },
+        {
+          id: "dup-job",
+          label: "forged stale duplicate",
+          state: "running",
+          pid: 102,
+          processStart: "stale-start-never-matches",
+          startedAt: NOW - 99_000,
+          arrivedAt: NOW - 99_000,
+          agentId: "stale-thread",
+          processGroupId: 999,
+        },
+      ]),
+    );
+
+    const result = await read();
+    expect(result.error).toBeNull();
+    expect(result.status?.jobs).toEqual([
+      {
+        id: "dup-job",
+        label: "server build",
+        state: "running",
+        pid: 102,
+        processGroupId: 101,
+        arrivedAt: NOW - 10_000,
+        startedAt: NOW - 3_000,
+        agentId: "thread-alpha",
+      },
+      {
+        id: "other-job",
+        label: "typecheck",
+        state: "waiting",
+        pid: 103,
+        arrivedAt: NOW - 5_000,
+        agentId: "thread-beta",
+        wait: { reason: "slot", text: "Behind." },
+      },
+    ]);
+  });
+
+  it("reads the file a private settings file names, refuses world-writable files, and enforces budget/hold time ranges", async () => {
+    const gate = path.join(root, "gate", "heavy-job-status.v1");
+    mkdirSync(path.dirname(gate));
+    writeFileSync(
+      gate,
+      document([
+        { id: "g", label: "gate job", state: "running", pid: 101, processStart: "start a" },
+      ]),
+    );
+    chmodSync(gate, 0o644);
+    const settings = path.join(paseoHome, "heavy-jobs.json");
+    writeFileSync(settings, JSON.stringify({ statusFile: gate }), { mode: 0o600 });
+    expect((await read()).status?.jobs.map((job) => job.id)).toEqual(["g"]);
+
+    // Refused, not absent, so the card shows why instead of hiding.
+    chmodSync(settings, 0o666);
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
+
+    chmodSync(settings, 0o600);
+    chmodSync(gate, 0o666);
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
+
+    // Out-of-range budget/hold times are refused.
+    chmodSync(gate, 0o644);
+    writeFileSync(
+      gate,
+      JSON.stringify({
+        version: 1,
+        kind: "budget",
+        observedAt: NOW,
+        budget: { cores: 10, targetPercent: 80, measuredAt: NOW * 1_000_000 },
+        jobs: [],
+      }),
+    );
+    expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
+
+    writeFileSync(
+      gate,
+      JSON.stringify({
+        version: 1,
+        kind: "budget",
+        observedAt: NOW,
+        hold: { reason: "quiet", until: NOW * 1_000_000 },
+        jobs: [],
+      }),
     );
     expect(await read()).toMatchObject({ status: null, source: "file", error: expect.any(String) });
   });

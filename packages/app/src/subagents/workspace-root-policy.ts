@@ -26,6 +26,33 @@ export interface AgentPresentation {
 
 type PresentationAgent = Pick<Agent, "id" | "workspaceId" | "parentAgentId" | "archivedAt">;
 
+function findWorkspace(
+  workspaces: Map<string, WorkspaceDescriptor>,
+  workspaceId: string,
+): WorkspaceDescriptor | undefined {
+  const workspaceKey = resolveWorkspaceMapKeyByIdentity({ workspaces, workspaceId });
+  return workspaceKey ? workspaces.get(workspaceKey) : undefined;
+}
+
+function isDurableWorkspace(workspace: WorkspaceDescriptor): boolean {
+  return Boolean(
+    workspace.standing ||
+    workspace.protected ||
+    workspace.systemMembership ||
+    workspace.factoryMembership,
+  );
+}
+
+function blocksCrossWorkspaceClimb(
+  workspaces: Map<string, WorkspaceDescriptor>,
+  currentWorkspaceId: string | null,
+  parentWorkspaceId: string,
+): boolean {
+  if (!currentWorkspaceId || currentWorkspaceId === parentWorkspaceId) return false;
+  const currentWorkspace = findWorkspace(workspaces, currentWorkspaceId);
+  return Boolean(currentWorkspace && isDurableWorkspace(currentWorkspace));
+}
+
 export function resolveAgentPresentation(input: {
   agent: PresentationAgent;
   agents: ReadonlyMap<string, PresentationAgent>;
@@ -37,11 +64,7 @@ export function resolveAgentPresentation(input: {
   };
   if (input.agent.archivedAt) return own;
   if (input.workspaces && own.workspaceId) {
-    const workspaceKey = resolveWorkspaceMapKeyByIdentity({
-      workspaces: input.workspaces,
-      workspaceId: own.workspaceId,
-    });
-    const workspace = workspaceKey ? input.workspaces.get(workspaceKey) : undefined;
+    const workspace = findWorkspace(input.workspaces, own.workspaceId);
     // Keep recovery attached to the execution workspace if it is no longer available.
     if (!workspace || workspace.archivingAt) return own;
   }
@@ -52,14 +75,14 @@ export function resolveAgentPresentation(input: {
     const parent = input.agents.get(current.parentAgentId);
     if (!parent || parent.archivedAt) break;
     if (visited.has(parent.id)) return own;
-    const workspaceId = normalizeWorkspaceOpaqueId(parent.workspaceId);
-    if (!workspaceId) break;
+    const currentWorkspaceId = normalizeWorkspaceOpaqueId(current.workspaceId);
+    const parentWorkspaceId = normalizeWorkspaceOpaqueId(parent.workspaceId);
+    if (!parentWorkspaceId) break;
     if (input.workspaces) {
-      const workspaceKey = resolveWorkspaceMapKeyByIdentity({
-        workspaces: input.workspaces,
-        workspaceId,
-      });
-      const workspace = workspaceKey ? input.workspaces.get(workspaceKey) : undefined;
+      // A thread in a durable/system workspace never climbs across workspace boundaries
+      // into another workspace's Sub-agents card, even if another agent spawned it.
+      if (blocksCrossWorkspaceClimb(input.workspaces, currentWorkspaceId, parentWorkspaceId)) break;
+      const workspace = findWorkspace(input.workspaces, parentWorkspaceId);
       if (!workspace || workspace.archivingAt) break;
     }
     visited.add(parent.id);

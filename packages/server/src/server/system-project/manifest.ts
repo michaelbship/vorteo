@@ -16,16 +16,23 @@ export interface SystemRole {
   environments: readonly SystemEnvironment[];
 }
 
+/** Marks an agent the daemon created for a system role, so a lost state file never leads to a second one. */
+export const SYSTEM_AGENT_LABEL = "vorteo.system-agent";
+
 /** The role whose workspace holds the Optimizer agent the daemon creates. */
 export const OPTIMIZER_ROLE = "optimization-runner";
 
+/** The role whose workspace holds the installation's Builds coordinator. */
+export const BUILDS_ROLE = "builds-runner";
+
 /**
  * System-managed workspaces each daemon keeps in its Vorteo System project.
- * The Host runner also covers the Dev container, so the container has none
+ * The Host runners also cover the Dev container, so the container has none
  * until monitoring ships its collector.
  */
 export const SYSTEM_ROLES: readonly SystemRole[] = [
   { role: OPTIMIZER_ROLE, title: "Vorteo :: Mechanic", environments: ["host", "single"] },
+  { role: BUILDS_ROLE, title: "Vorteo :: Builds", environments: ["host", "single"] },
 ];
 
 export function rolesForEnvironment(environment: SystemEnvironment): SystemRole[] {

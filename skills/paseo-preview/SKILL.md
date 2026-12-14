@@ -1,6 +1,6 @@
 ---
 name: paseo-preview
-description: Start, verify and share a private workspace preview through the managed Tailscale HTTPS preview broker. Use when asked for a preview, demo, live link, browser check, "show me", "show the owner", or any URL where someone else will open a running app.
+description: Start, verify, and share a workspace preview via the Tailscale HTTPS broker. Use for previews, demos, live links, browser checks, "show me", or "show the owner".
 user-invocable: true
 ---
 

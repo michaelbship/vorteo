@@ -17,8 +17,14 @@ import type { AgentClient, AgentMode, AgentSession } from "../agent-sdk-types.js
 import { AgentStorage } from "../agent-storage.js";
 import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
 import {
+  daemonEnvironmentRuntime,
+  daemonNetworkMode,
+  daemonRunsNoChats,
+} from "../../execution-installation/network-mode.js";
+import {
   ALLOWED_MESSAGE,
   beginCeilingReport,
+  daemonEnvironment,
   guardCeiling,
   NOOP_CEILING_EVALUATION,
   reportIfSwitched,
@@ -79,6 +85,50 @@ function record(overrides: Partial<CeilingAgentRecord> = {}): CeilingAgentRecord
 }
 
 describe("access ceiling input derivation", () => {
+  it("classifies plain-systemd room and Docker gate modes as non-Host environments", () => {
+    expect(daemonEnvironment("srv-room", { PASEO_NETWORK_MODE: "room" })).toEqual({
+      kind: "container",
+      id: "srv-room",
+    });
+    expect(daemonEnvironment("srv-gate", { PASEO_NETWORK_MODE: "gate" })).toEqual({
+      kind: "container",
+      id: "srv-gate",
+    });
+    expect(daemonEnvironment("srv-host", {})).toEqual({ kind: "host", id: "srv-host" });
+    // Only a truly unset or empty variable is the Host. Blank, padded and unknown values are a
+    // non-Host environment, and a padded value is never the Docker gate either.
+    expect(daemonEnvironment("srv-host", { PASEO_NETWORK_MODE: "" })).toEqual({
+      kind: "host",
+      id: "srv-host",
+    });
+    for (const value of ["   ", "\t", " room ", "Room", "rom", "host"])
+      expect(daemonEnvironment("srv-odd", { PASEO_NETWORK_MODE: value })).toEqual({
+        kind: "container",
+        id: "srv-odd",
+      });
+    expect(daemonNetworkMode({ PASEO_NETWORK_MODE: " gate " })).toBe("other");
+    expect(daemonNetworkMode({ PASEO_NETWORK_MODE: " room " })).toBe("other");
+    // What the daemon reports to the installation coordinator. A room says so even when it
+    // also looks like a container; a unit that lost its variable never passes for Docker.
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "room" }, true)).toBe("room");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, true)).toBe("docker");
+    // Gate mode is Docker only with Docker's marker: a room unit given the gate value by
+    // mistake has none, so it never reports Docker and is never saved on the Host.
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, false)).toBe("other");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: "gate" }, undefined)).toBeUndefined();
+    expect(daemonEnvironmentRuntime({}, true)).toBe("docker");
+    expect(daemonEnvironmentRuntime({}, false)).toBe("host");
+    expect(daemonEnvironmentRuntime({ PASEO_NETWORK_MODE: " room " }, false)).toBe("other");
+    // Before the marker files have been looked for, a daemon that needs them says nothing.
+    expect(daemonEnvironmentRuntime({}, undefined)).toBeUndefined();
+    // A daemon runs chats only when PASEO_NO_CHATS is unset or empty. Any value refuses them,
+    // including ones that read as "no", so a mistyped value never reopens a core to chats.
+    expect(daemonRunsNoChats({})).toBe(false);
+    expect(daemonRunsNoChats({ PASEO_NO_CHATS: "" })).toBe(false);
+    for (const value of ["1", "true", "false", "0", "no", " "])
+      expect([value, daemonRunsNoChats({ PASEO_NO_CHATS: value })]).toEqual([value, true]);
+  });
+
   // One row per way daemon state makes a mode authoritative or not. Assertions never come from
   // tool arguments; every row is built from an agent record alone.
   it.each([

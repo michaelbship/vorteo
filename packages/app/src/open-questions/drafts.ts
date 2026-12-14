@@ -8,7 +8,21 @@ import { create } from "zustand";
  * UUID, so questions from different threads and hosts never collide.
  */
 
-export type DraftExtra = "note" | "other" | null;
+/**
+ * The one open answer box: a note on one option, the Other answer, or the note on a tick-box
+ * selection. Each box sits with what it belongs to, so the owner never has to guess.
+ */
+export type DraftComposer =
+  | { kind: "note"; optionId: string }
+  | { kind: "other" }
+  | { kind: "selection" }
+  | null;
+
+export function sameComposer(left: DraftComposer, right: DraftComposer): boolean {
+  if (left === null || right === null) return left === right;
+  if (left.kind === "note" && right.kind === "note") return left.optionId === right.optionId;
+  return left.kind === right.kind;
+}
 
 interface TextField {
   value: string;
@@ -21,8 +35,10 @@ export interface QuestionDraft {
   /** Free-text answer, tied to the recommendation it started from. */
   text?: TextField & { basis: string };
   selected?: string[];
-  extra?: DraftExtra;
-  extraText?: TextField;
+  composer?: DraftComposer;
+  composerText?: TextField;
+  /** The card that opened the box; only it takes the cursor. */
+  composerOpener?: string;
 }
 
 interface DraftStore {
@@ -61,7 +77,7 @@ export function useQuestionDraft(questionId: string, recommended: string) {
   // A revised recommendation replaces the draft, so the owner never accepts a stale default.
   const text = draft.text?.basis === recommended ? draft.text : undefined;
   const textVersion = useForeignVersion(text, me);
-  const extraVersion = useForeignVersion(draft.extraText, me);
+  const composerVersion = useForeignVersion(draft.composerText, me);
 
   const setText = useCallback(
     (value: string, writer: string = me) =>
@@ -77,36 +93,50 @@ export function useQuestionDraft(questionId: string, recommended: string) {
       update(questionId, (current) => ({ ...current, selected: change(current.selected) })),
     [questionId, update],
   );
-  const setExtra = useCallback(
-    (change: (current: DraftExtra) => DraftExtra) =>
+  const setComposer = useCallback(
+    (change: (current: DraftComposer) => DraftComposer) =>
       update(questionId, (current) => {
-        const extra = change(current.extra ?? null);
-        // Switching between a note and an Other answer starts that field empty in every card.
-        if (extra === (current.extra ?? null)) return current;
-        return { ...current, extra, extraText: nextField(current.extraText, "", EVERY_CARD) };
+        const composer = change(current.composer ?? null);
+        if (sameComposer(composer, current.composer ?? null)) return current;
+        // Moving to another box keeps the words typed so far; closing a box clears them everywhere.
+        return {
+          ...current,
+          composer,
+          composerOpener: me,
+          ...(composer === null
+            ? { composerText: nextField(current.composerText, "", EVERY_CARD) }
+            : {}),
+        };
       }),
-    [questionId, update],
+    [me, questionId, update],
   );
-  const setExtraText = useCallback(
+  const setComposerText = useCallback(
     (value: string) =>
       update(questionId, (current) =>
-        current.extraText?.value === value
+        current.composerText?.value === value
           ? current
-          : { ...current, extraText: nextField(current.extraText, value, me) },
+          : { ...current, composerText: nextField(current.composerText, value, me) },
       ),
     [me, questionId, update],
   );
 
+  const composer = draft.composer ?? null;
   return {
     text: text?.value ?? recommended,
     textResetKey: `${recommended}:${textVersion}`,
     setText,
     selected: draft.selected,
     setSelected,
-    extra: draft.extra ?? null,
-    setExtra,
-    extraText: draft.extraText?.value ?? "",
-    extraResetKey: `${draft.extra ?? "none"}:${extraVersion}`,
-    setExtraText,
+    composer,
+    setComposer,
+    composerText: draft.composerText?.value ?? "",
+    composerOpenedHere: draft.composerOpener === me,
+    composerResetKey: `${composerKey(composer)}:${composerVersion}`,
+    setComposerText,
   };
+}
+
+function composerKey(composer: DraftComposer): string {
+  if (composer === null) return "none";
+  return composer.kind === "note" ? `note:${composer.optionId}` : composer.kind;
 }

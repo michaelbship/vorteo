@@ -94,4 +94,30 @@ describe("global-card-budget", () => {
     expect(allocation.globalPreviews.maxHeight).toBe(0);
     expect(allocation.globalQuestions.maxHeight).toBe(0);
   });
+  it("lets one card grow to its own cap while the others keep the default", () => {
+    // The System section holding the install card may reach half of a 900 px sidebar.
+    const budget = computeGlobalCardBudget({ sidebarHeight: 900, shownCount: 2 }); // 459
+    const allocation = allocateGlobalCardHeights({
+      totalBodyBudget: budget,
+      defaultMaxBodyHeight: 225,
+      maxBodyHeights: { globalSystem: 450 },
+      expandedKinds: ["globalSystem"],
+      draggedHeights: {},
+      contentHeights: { globalSystem: 330 },
+    });
+    expect(allocation.globalSystem.maxHeight).toBe(450);
+    const both = allocateGlobalCardHeights({
+      totalBodyBudget: budget,
+      defaultMaxBodyHeight: 225,
+      maxBodyHeights: { globalSystem: 450 },
+      expandedKinds: ["globalSystem", "globalQuestions"],
+      draggedHeights: {},
+      contentHeights: { globalSystem: 330, globalQuestions: 600 },
+    });
+    // Open questions keeps its 225 cap; the shared budget still holds.
+    expect(both.globalQuestions.maxHeight).toBeLessThanOrEqual(225);
+    expect(both.globalSystem.maxHeight + both.globalQuestions.maxHeight).toBeLessThanOrEqual(
+      budget,
+    );
+  });
 });

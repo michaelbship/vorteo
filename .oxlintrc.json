@@ -103,6 +103,12 @@
               // TODO: new-session construction still resolves its project directory synchronously; move preparation before construction.
               // TODO: Chrome integration checks one native-host manifest synchronously at session setup; move the probe to async startup.
               "server/agent/providers/claude/chrome-integration.ts": ["existsSync"],
+              // The Claude SDK's spawn hook is synchronous and the private MCP and settings files must exist before the child starts; small files, one per launch.
+              "server/agent/providers/claude/launch-config-files.ts": [
+                "mkdtempSync",
+                "rmSync",
+                "writeFileSync"
+              ],
               "server/agent/providers/claude/project-dir.ts": ["realpathSync"],
               // TODO: Codex Chrome checks the Chrome profile and resolves npx synchronously at session setup; move both probes to async startup.
               "server/agent/providers/codex/chrome-devtools.ts": ["existsSync", "realpathSync"],

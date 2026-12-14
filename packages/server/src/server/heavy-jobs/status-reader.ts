@@ -14,9 +14,12 @@ import {
 /**
  * Reads what this environment's heavy-job queue is doing. The queue keeps a "heavy-job status v1"
  * document current in its own folder; the daemon only reads that file and never runs anything to
- * ask the queue. The folder is the one scripts/heavy-job.mjs uses
- * (`VORTEO_HEAVY_QUEUE_DIR`, else `~/.local/share/vorteo-host/state/heavy-jobs`).
+ * ask the queue. By default the folder is the one scripts/heavy-job.mjs uses
+ * (`VORTEO_HEAVY_QUEUE_DIR`, else `~/.local/share/vorteo-host/state/heavy-jobs`). A machine whose
+ * heavy work goes through another queue writing the same document can name that file in a private
+ * `heavy-jobs.json` in the daemon's home: `{ "statusFile": "/absolute/path" }`.
  */
+export const HEAVY_JOB_SETTINGS_FILE_NAME = "heavy-jobs.json";
 export const HEAVY_JOB_STATUS_MAX_BYTES = 1024 * 1024;
 const MAX_JOBS = 200;
 const FACTORY_RECOVERY_MARKER = ".factory-heavy-run";
@@ -121,7 +124,11 @@ export function defaultHeavyJobQueueDir(env: NodeJS.ProcessEnv, homedir: string)
  * Reads a regular file without following a symlink, up to `maxBytes`. Returns null when it does
  * not exist. Throws `RefusedFile` for anything else that is not a plain file of an acceptable size.
  */
-async function readPlainFile(file: string, maxBytes: number): Promise<FileReading | null> {
+async function readPlainFile(
+  file: string,
+  maxBytes: number,
+  check?: (stat: Stats) => void,
+): Promise<FileReading | null> {
   // Look before opening: opening a FIFO or a device can block or have side effects.
   let seen: Stats;
   try {
@@ -148,6 +155,7 @@ async function readPlainFile(file: string, maxBytes: number): Promise<FileReadin
     if (stat.ino !== seen.ino || stat.dev !== seen.dev)
       throw new ReplacedFile("it changed while read");
     if (stat.size > maxBytes) throw new RefusedFile("it is too large");
+    check?.(stat);
     const buffer = Buffer.alloc(Math.min(stat.size, maxBytes) + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead > maxBytes) throw new RefusedFile("it is too large");
@@ -158,12 +166,24 @@ async function readPlainFile(file: string, maxBytes: number): Promise<FileReadin
 }
 
 /** The queue replaces its file atomically; a read that lands on a replacement looks once more. */
-async function readSteadyFile(file: string, maxBytes: number): Promise<FileReading | null> {
+async function readSteadyFile(
+  file: string,
+  maxBytes: number,
+  check?: (stat: Stats) => void,
+): Promise<FileReading | null> {
   try {
-    return await readPlainFile(file, maxBytes);
+    return await readPlainFile(file, maxBytes, check);
   } catch (error) {
-    if (error instanceof ReplacedFile) return readPlainFile(file, maxBytes);
+    if (error instanceof ReplacedFile) return readPlainFile(file, maxBytes, check);
     throw error;
+  }
+}
+
+/** Only the daemon's own user may write a file that decides what it reads or shows. */
+function ownerOnly(stat: Stats): void {
+  const uid = process.getuid?.();
+  if ((uid !== undefined && stat.uid !== uid) || stat.mode & 0o022) {
+    throw new RefusedFile("others can change it");
   }
 }
 
@@ -172,10 +192,34 @@ function timesInRange(status: HeavyJobStatus, now: number): boolean {
   const latest = now + FUTURE_SLACK_MS;
   const valid = (time: number | null | undefined) =>
     time === null || time === undefined || (Number.isFinite(time) && time >= 0 && time <= latest);
+  // A hold may last into the future, but only to a date a clock can show.
+  const until = status.hold?.until;
   return (
     valid(status.observedAt) &&
+    valid(status.budget?.measuredAt) &&
+    (until === null || until === undefined || Number.isFinite(new Date(until).getTime())) &&
     status.jobs.every((job) => valid(job.arrivedAt) && valid(job.startedAt))
   );
+}
+
+/** The status file named by the private settings file, or null when there is none. */
+async function configuredStatusFile(paseoHome: string): Promise<string | null> {
+  const reading = await readPlainFile(
+    path.join(paseoHome, HEAVY_JOB_SETTINGS_FILE_NAME),
+    64 * 1024,
+    ownerOnly,
+  );
+  if (reading === null) return null;
+  let statusFile: unknown;
+  try {
+    statusFile = (JSON.parse(reading.text) as { statusFile?: unknown } | null)?.statusFile;
+  } catch {
+    throw new RefusedFile("it is not valid JSON");
+  }
+  if (typeof statusFile !== "string" || !path.isAbsolute(statusFile)) {
+    throw new RefusedFile("it does not name an absolute statusFile path");
+  }
+  return statusFile;
 }
 
 const clip = (value: string) =>
@@ -245,9 +289,44 @@ function trimmed(
     }
     return !process.zombie;
   });
+  const deduplicated = new Map<string, (typeof verified)[number]>();
+  for (const job of verified) {
+    const previous = deduplicated.get(job.id);
+    if (!previous) {
+      const initial = { ...job };
+      if (initial.state === "running") delete initial.wait;
+      deduplicated.set(job.id, initial);
+      continue;
+    }
+    const preferIncoming = previous.state !== "running" && job.state === "running";
+    const preferred = preferIncoming ? job : previous;
+    const fallback = preferIncoming ? previous : job;
+    const merged: (typeof verified)[number] = {
+      ...preferred,
+      startedAt: preferred.startedAt ?? fallback.startedAt,
+      arrivedAt: preferred.arrivedAt ?? fallback.arrivedAt,
+      cores: preferred.cores ?? fallback.cores,
+      typicalSeconds: preferred.typicalSeconds ?? fallback.typicalSeconds,
+      agentId: preferred.agentId ?? fallback.agentId,
+      processGroupId: preferred.processGroupId ?? fallback.processGroupId,
+    };
+    if (merged.state === "running") {
+      delete merged.wait;
+    } else {
+      merged.wait = preferred.wait ?? fallback.wait;
+    }
+    deduplicated.set(job.id, merged);
+  }
+  const hold = status.hold
+    ? {
+        ...status.hold,
+        ...(status.hold.text ? { text: clip(status.hold.text) } : {}),
+      }
+    : status.hold;
   return {
     ...status,
-    jobs: verified
+    hold,
+    jobs: [...deduplicated.values()]
       .slice(0, MAX_JOBS)
       .map(
         ({ processStart: _start, buildsGateStamp: _gate, buildsGateLegacy: _legacy, ...job }) => {
@@ -268,17 +347,35 @@ function refused(reason: string): HeavyJobStatusRead {
 }
 
 export async function readHeavyJobStatus({
+  paseoHome,
   env = process.env,
   homedir = os.homedir(),
   listProcesses = listLocalProcesses,
   now = Date.now(),
   bootedAt = now - os.uptime() * 1000,
 }: ReadHeavyJobStatusOptions): Promise<HeavyJobStatusRead> {
+  let configured: string | null;
+  try {
+    configured = await configuredStatusFile(paseoHome);
+  } catch (error) {
+    // Reported as a refused file, so the card shows why instead of hiding.
+    const reason = error instanceof RefusedFile ? error.message : "it cannot be read";
+    return {
+      status: null,
+      source: "file",
+      error: `The heavy-job settings file was not used: ${reason}.`,
+    };
+  }
   const queueDir = defaultHeavyJobQueueDir(env, homedir);
-  const file = path.join(queueDir, HEAVY_JOB_STATUS_FILE_NAME);
+  const file = configured ?? path.join(queueDir, HEAVY_JOB_STATUS_FILE_NAME);
   let reading: FileReading | null;
   try {
-    reading = await readSteadyFile(file, HEAVY_JOB_STATUS_MAX_BYTES);
+    // A file named in the settings may sit anywhere, so it must be the owner's alone too.
+    reading = await readSteadyFile(
+      file,
+      HEAVY_JOB_STATUS_MAX_BYTES,
+      configured ? ownerOnly : undefined,
+    );
   } catch (error) {
     return refused(error instanceof RefusedFile ? error.message : "it cannot be read");
   }
@@ -296,12 +393,12 @@ export async function readHeavyJobStatus({
   if (!timesInRange(result.data, now)) return refused("it has a time that is out of range");
   // Its process ids may now belong to unrelated processes, so nothing in it is current.
   if (result.data.observedAt < bootedAt) return NONE;
-  return verifyStatusRows(result.data, queueDir, env, homedir, listProcesses);
+  return verifyStatusRows(result.data, configured ? null : queueDir, env, homedir, listProcesses);
 }
 
 async function verifyStatusRows(
   status: HeavyJobStatusDisk,
-  queueDir: string,
+  queueDir: string | null,
   env: NodeJS.ProcessEnv,
   homedir: string,
   listProcesses: NonNullable<ReadHeavyJobStatusOptions["listProcesses"]>,
@@ -331,7 +428,7 @@ async function verifyStatusRows(
     }
   }
   let hasFactoryMarker = false;
-  if (jobs.some((job) => job.id === FACTORY_RECOVERY_MARKER)) {
+  if (queueDir !== null && jobs.some((job) => job.id === FACTORY_RECOVERY_MARKER)) {
     // A marker retains the slot after its old owner and guard stop. An older snapshot can
     // still list the recovery row after another writer clears the marker.
     try {

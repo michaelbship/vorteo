@@ -8,6 +8,7 @@ import {
   AGE_STEP_MS,
   acquireSlot,
   declaredPriority,
+  defaultQueueDir,
   enqueue,
   launchSpec,
   memoryDeferral,
@@ -31,6 +32,75 @@ delete process.env.VORTEO_HEAVY_AGE_MS;
 delete process.env.PASEO_AGENT_ID;
 
 const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "heavy-job-"));
+
+test("queue status collapses legacy slot guards across symlink aliases", (t) => {
+  const root = temp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const real = path.join(root, "real");
+  const alias = path.join(root, "alias");
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, alias, "dir");
+  const ticket = enqueue(real, { label: "fixture build" });
+  const name = path.basename(ticket);
+  const gateMarker = path.join(root, name);
+  const status = (dir) =>
+    execFileSync(process.execPath, [path.resolve("scripts/heavy-job.mjs"), "status"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        VORTEO_HEAVY_QUEUE_DIR: dir,
+        VORTEO_BUILDS_GATE_MARKER: gateMarker,
+      },
+    })
+      .trim()
+      .split("\n");
+
+  for (const [writer, reader] of [
+    [real, alias],
+    [alias, real],
+  ]) {
+    const guard = JSON.stringify({
+      label: "fixture guard",
+      pid: process.pid,
+      startedAt: Date.now(),
+      slotGuard: true,
+      originTicket: path.join(writer, name),
+    });
+    fs.writeFileSync(path.join(writer, "!wrapper.json"), guard);
+    fs.writeFileSync(path.join(writer, "!child.json"), guard);
+    const rows = status(reader);
+    assert.equal(rows.length, 1, `expected one job when reading through ${path.basename(reader)}`);
+    assert.match(rows[0], /^1\. running: fixture build /u);
+  }
+
+  fs.writeFileSync(gateMarker, JSON.stringify({ pid: process.pid }));
+  const rows = status(real);
+  assert.equal(rows.length, 2);
+  assert.match(rows[0], /^1\. running: Builds install gate /u);
+  assert.match(rows[1], /^2\. running: fixture build /u);
+});
+
+test("enqueue resolves the physical queue path after creating a missing directory", (t) => {
+  const root = temp();
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const real = path.join(fs.realpathSync(root), "real");
+  const alias = path.join(root, "alias");
+  fs.mkdirSync(real);
+  fs.symlinkSync(real, alias, "dir");
+  const queue = path.join(alias, "queue");
+  const env = { VORTEO_HEAVY_QUEUE_DIR: queue };
+
+  assert.equal(defaultQueueDir(env), queue);
+  const ticket = enqueue(queue);
+  assert.equal(path.dirname(ticket), path.join(real, "queue"));
+  assert.equal(defaultQueueDir(env), path.dirname(ticket));
+
+  const release = acquireSlot(queue, { ticket: path.join(queue, path.basename(ticket)) });
+  assert.ok(release);
+  t.after(release);
+  const [guard] = readQueue(queue, { gateMarker: path.join(root, "no-gate") });
+  assert.equal(guard.originTicket, ticket);
+});
 
 test("native Factory reservation shares the heavy slot and releases it for ordinary jobs", async (t) => {
   const dir = temp();
@@ -161,7 +231,7 @@ test("operator recovery confirms the observed record and requires an answering D
     docker,
     `#!/bin/sh
 if [ "$1" != --host ] || [ "$2" != 'unix://${socket}' ]; then exit 2; fi
-state="$(cat '${mode}')"
+IFS= read -r state < '${mode}' || exit 2
 if [ "$state" = unavailable ]; then exit 125; fi
 if [ "$3" = info ]; then
   if [ "$state" = wrong ]; then echo successor; else echo original; fi
@@ -198,7 +268,7 @@ fi
     token: "fixture",
     boundAt: Date.now() - 60_000,
   };
-  fs.writeFileSync(mode, "absent");
+  fs.writeFileSync(mode, "absent\n");
   fs.writeFileSync(file, JSON.stringify(run));
   const status = cli("status").stdout;
   const recoveryGuide = /Recover a native Factory gate slot' in docs\/development\.md/u;
@@ -215,11 +285,11 @@ fi
   const observed = fingerprint();
   assert.ok(observed);
   for (const failure of ["unavailable", "wrong", "present"]) {
-    fs.writeFileSync(mode, failure);
+    fs.writeFileSync(mode, failure + "\n");
     assert.equal(recover(observed).status, 1, failure);
     assert.equal(fingerprint(), observed);
   }
-  fs.writeFileSync(mode, "absent");
+  fs.writeFileSync(mode, "absent\n");
   fs.copyFileSync(file, file + ".replacement");
   fs.renameSync(file + ".replacement", file);
   assert.equal(recover(observed).status, 1, "replacement needs its own confirmation");
@@ -235,13 +305,13 @@ fi
   assert.equal(recover(fingerprint(), "--engine", "original").status, 1, "live wrapper");
   ordinary();
   assert.equal(recover(fingerprint()).status, 1, "unknown engine must be supplied");
-  fs.writeFileSync(mode, "present");
+  fs.writeFileSync(mode, "present\n");
   assert.equal(
     recover(fingerprint(), "--engine", "original").status,
     1,
     "Factory container exists",
   );
-  fs.writeFileSync(mode, "absent");
+  fs.writeFileSync(mode, "absent\n");
   assert.equal(recover(fingerprint(), "--engine", "original").status, 0);
   assert.equal(fs.existsSync(file), false);
 
@@ -965,3 +1035,135 @@ os._exit(0)`;
     await until(() => events(dir).includes("end-grandchild"));
   },
 );
+
+test("queueStatus collapses symlinked and physical originTicket spellings and keeps group evidence", async () => {
+  const root = temp();
+  const realDir = path.join(root, "real-queue");
+  const linkDir = path.join(root, "link-queue");
+  fs.mkdirSync(realDir, { recursive: true });
+  fs.symlinkSync(realDir, linkDir);
+
+  const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    detached: true,
+    stdio: "ignore",
+  });
+  try {
+    const wrapperIdentity = processIdentity(process.pid, { forStatus: true });
+    const groupIdentity = { ...processIdentity(child.pid, { forStatus: true }), group: true };
+    assert.ok(wrapperIdentity?.statusStart, "live wrapper identity has statusStart");
+    assert.ok(groupIdentity?.statusStart, "live child group identity has statusStart");
+
+    const ticketName = "0000000001000-wrapper.json";
+    const cases = [
+      {
+        name: "physical originTicket read through symlink",
+        readDir: linkDir,
+        originTicket: path.join(fs.realpathSync(realDir), ticketName),
+      },
+      {
+        name: "symlink originTicket read through physical dir",
+        readDir: realDir,
+        originTicket: path.join(linkDir, ticketName),
+      },
+    ];
+
+    for (const scenario of cases) {
+      for (const name of fs.readdirSync(realDir)) {
+        fs.rmSync(path.join(realDir, name), { recursive: true, force: true });
+      }
+      fs.writeFileSync(
+        path.join(realDir, ticketName),
+        JSON.stringify({
+          pid: process.pid,
+          label: "heavy build",
+          queuedAt: 1000,
+          identity: wrapperIdentity,
+          agentId: "agent-symlink-1",
+        }),
+      );
+      fs.writeFileSync(
+        path.join(realDir, "0000000000900-guard.json"),
+        JSON.stringify({
+          pid: process.pid,
+          label: "heavy build",
+          startedAt: 2000,
+          slotGuard: true,
+          originTicket: scenario.originTicket,
+          identity: wrapperIdentity,
+        }),
+      );
+      fs.writeFileSync(
+        path.join(realDir, "0000000000950-child.json"),
+        JSON.stringify({
+          pid: child.pid,
+          label: "heavy build",
+          startedAt: 2000,
+          slotGuard: true,
+          originTicket: scenario.originTicket,
+          identity: groupIdentity,
+        }),
+      );
+
+      const entries = readQueue(scenario.readDir, { gateMarker: path.join(root, "none") });
+      const snapshot = queueStatus(entries, 5000);
+      assert.equal(snapshot.jobs.length, 1, scenario.name);
+      assert.deepEqual(
+        {
+          id: snapshot.jobs[0].id,
+          state: snapshot.jobs[0].state,
+          pid: snapshot.jobs[0].pid,
+          processGroupId: snapshot.jobs[0].processGroupId,
+          processStart: snapshot.jobs[0].processStart,
+          agentId: snapshot.jobs[0].agentId,
+          startedAt: snapshot.jobs[0].startedAt,
+        },
+        {
+          id: ticketName,
+          state: "running",
+          pid: process.pid,
+          processGroupId: child.pid,
+          processStart: groupIdentity.statusStart,
+          agentId: "agent-symlink-1",
+          startedAt: 2000,
+        },
+        scenario.name,
+      );
+    }
+
+    // If a configured Builds gate marker shares a ticket's basename, keep both IDs distinct.
+    for (const name of fs.readdirSync(realDir)) {
+      fs.rmSync(path.join(realDir, name), { recursive: true, force: true });
+    }
+    const collidingGate = path.join(root, ticketName);
+    fs.writeFileSync(collidingGate, JSON.stringify({ pid: process.pid, startedAt: Date.now() }));
+    fs.writeFileSync(
+      path.join(realDir, ticketName),
+      JSON.stringify({
+        pid: process.pid,
+        label: "waiting job",
+        queuedAt: 3000,
+        identity: wrapperIdentity,
+        agentId: "agent-waiting",
+      }),
+    );
+    const collided = queueStatus(readQueue(realDir, { gateMarker: collidingGate }), 6000);
+    assert.equal(collided.jobs.length, 2);
+    assert.deepEqual(
+      collided.jobs.map((job) => [job.id, job.state]),
+      [
+        [`gate:${ticketName}`, "running"],
+        [ticketName, "waiting"],
+      ],
+    );
+  } finally {
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+  }
+});

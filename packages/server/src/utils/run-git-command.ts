@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "pino";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { withProjectsFolderSafeDirectory } from "../server/projects-folder-git-trust.js";
+import { gitProcessEnv } from "./git-process-env.js";
 import {
   GitCommandRuntimeMetricsWindow,
   type GitCommandRuntimeMetricsSnapshot,
@@ -282,6 +283,24 @@ function executeGitCommand<Output>(
   decode: (output: Buffer) => Output,
   provenance?: string,
 ): Promise<GitCommandResult<Output>> {
+  // Inside the Projects folder, trust this repository for this invocation only.
+  const envOverlay = withProjectsFolderSafeDirectory(
+    options.cwd,
+    mergeEnvOverlays(options.env, options.envOverlay),
+  );
+  // Programs the repository names (hooks, filters, helpers) inherit git's environment.
+  return gitProcessEnv({ cwd: options.cwd, env: { ...process.env, ...envOverlay } }).then((env) =>
+    executeGitCommandWithEnv(args, options, decode, { env, envOverlay }, provenance),
+  );
+}
+
+function executeGitCommandWithEnv<Output>(
+  args: string[],
+  options: GitCommandOptions,
+  decode: (output: Buffer) => Output,
+  environment: { env: NodeJS.ProcessEnv; envOverlay: ProcessEnvRecord | undefined },
+  provenance?: string,
+): Promise<GitCommandResult<Output>> {
   const metricsState = submitGitCommandMetric(args, options.cwd);
   const commandTrace = submitGitCommandTrace(args, options.cwd, {
     active: gitProcessScheduler.activeCount,
@@ -303,11 +322,7 @@ function executeGitCommand<Output>(
       const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
       const acceptExitCodes = options.acceptExitCodes ?? [0];
       const command = formatGitCommand(args);
-      // Inside the Projects folder, trust this repository for this invocation only.
-      const envOverlay = withProjectsFolderSafeDirectory(
-        options.cwd,
-        mergeEnvOverlays(options.env, options.envOverlay),
-      );
+      const { envOverlay } = environment;
       const startedAt = Date.now();
       beginGitCommandMetric(metricsState);
       const logger = typeof options.logger?.trace === "function" ? options.logger : undefined;
@@ -405,7 +420,7 @@ function executeGitCommand<Output>(
           ["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", ...args],
           {
             cwd: options.cwd,
-            envOverlay,
+            env: environment.env,
             shell: false,
             stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
           },

@@ -314,18 +314,18 @@ function stripIrrelevantPermissionResponseFields(value: unknown): unknown {
 const PermissionResponseToolSchema = z.preprocess(
   stripIrrelevantPermissionResponseFields,
   z.object({
-    behavior: z.enum(["allow", "deny"]).describe("Decision for the permission request."),
-    selectedActionId: z.string().optional().describe("Optional action ID from the request."),
+    behavior: z.enum(["allow", "deny"]),
+    selectedActionId: z.string().optional().describe("Action ID from request."),
     updatedInput: z
       .record(z.string(), z.unknown())
       .optional()
-      .describe("For allow: replacement tool input."),
+      .describe("Allow: replacement input."),
     updatedPermissions: z
       .array(z.record(z.string(), z.unknown()))
       .optional()
-      .describe("For allow: permission rule updates."),
-    message: z.string().optional().describe("For deny: reason sent to the agent."),
-    interrupt: z.boolean().optional().describe("For deny: whether to interrupt the turn."),
+      .describe("Allow: rule updates."),
+    message: z.string().optional().describe("Deny: reason shown to agent."),
+    interrupt: z.boolean().optional().describe("Deny: stop the turn."),
   }),
 );
 
@@ -1050,11 +1050,7 @@ function createToolCatalog(
       localHostOperations.set(name, handler);
       const original = config.inputSchema;
       const selector = {
-        serverId: z
-          .string()
-          .min(1)
-          .optional()
-          .describe("Destination server ID from list_hosts; omit for this host."),
+        serverId: z.string().min(1).optional().describe("Remote ID from list_hosts."),
       };
       config = {
         ...config,
@@ -1418,19 +1414,17 @@ function createToolCatalog(
     );
   const CreateAgentSettingsInputSchema = z
     .object({
-      modeId: z.string().optional().describe("Session mode to configure before the first run."),
-      thinkingOptionId: z.string().optional().describe("Thinking option ID."),
+      modeId: z.string().optional().describe("Mode for the first run."),
+      thinkingOptionId: z.string().optional(),
       features: z
         .record(z.string(), z.unknown())
         .optional()
-        .describe(
-          "Provider-specific feature values, for example { fast_mode: true } for Codex. Agents cannot turn on chrome; only the owner can, from the thread's controls.",
-        ),
+        .describe("Provider flags (e.g. fast_mode). Chrome requires the owner."),
     })
     .strict();
   const UpdateAgentSettingsInputSchema = z
     .object({
-      modeId: z.string().optional().describe("Session mode ID."),
+      modeId: z.string().optional(),
       model: z.string().nullable().optional().describe("Model ID. Pass null to clear."),
       thinkingOptionId: z
         .string()
@@ -1440,20 +1434,15 @@ function createToolCatalog(
       features: z
         .record(z.string(), z.unknown())
         .optional()
-        .describe(
-          "Provider-specific feature values, for example { fast_mode: true } for Codex. Agents cannot turn on chrome; only the owner can, from the thread's controls.",
-        ),
+        .describe("Provider flags (e.g. fast_mode). Chrome requires the owner."),
     })
     .strict();
   const InspectProviderSettingsInputSchema = z
     .object({
-      modeId: z.string().optional().describe("Draft session mode ID."),
-      model: z.string().optional().describe("Draft model ID."),
-      thinkingOptionId: z.string().optional().describe("Draft thinking option ID."),
-      features: z
-        .record(z.string(), z.unknown())
-        .optional()
-        .describe("Draft provider feature values."),
+      modeId: z.string().optional(),
+      model: z.string().optional(),
+      thinkingOptionId: z.string().optional(),
+      features: z.record(z.string(), z.unknown()).optional(),
     })
     .strict();
   const AgentRelationshipInputSchema = z.discriminatedUnion("kind", [
@@ -1555,25 +1544,19 @@ function createToolCatalog(
     profileId: z
       .string()
       .optional()
-      .describe("Launch a saved preset. Supervisors choose from their frozen worker presets."),
+      .describe("Saved preset, or a frozen worker preset for supervisors."),
     title: z
       .string()
       .trim()
       .min(1, "Title is required")
       .max(60, "Title must be 60 characters or fewer")
-      .describe("Short descriptive title (<= 60 chars) summarizing the agent's focus."),
+      .describe("Short task title."),
     provider: ProviderModelInputSchema.describe(
       "Required provider/model pair, for example codex/gpt-5.4.",
     ),
-    labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
-    settings: CreateAgentSettingsInputSchema.optional().describe(
-      "Initial runtime settings for the new agent.",
-    ),
-    initialPrompt: z
-      .string()
-      .trim()
-      .min(1, "initialPrompt is required")
-      .describe("Required first task to run immediately after creation."),
+    labels: z.record(z.string(), z.string()).optional(),
+    settings: CreateAgentSettingsInputSchema.optional(),
+    initialPrompt: z.string().trim().min(1, "initialPrompt is required"),
   };
   const legacyCreateAgentPlacementFields = {
     relationship: AgentRelationshipInputSchema.describe(
@@ -1589,22 +1572,18 @@ function createToolCatalog(
       .string()
       .min(1)
       .optional()
-      .describe(
-        "Existing workspace id. Agent-scoped calls default to the caller workspace; top-level calls create a new local workspace when omitted.",
-      ),
+      .describe("Defaults to your workspace, or a new one for top-level calls."),
   };
   const agentToAgentInputSchema = {
     ...canonicalCreateAgentFields,
     provider: ProviderModelInputSchema.optional().describe(
-      "Provider/model pair. Only a worker team supervisor can omit it for quota-aware account selection.",
+      "provider/model. Supervisors may omit for quota-aware selection.",
     ),
     notifyOnFinish: z
       .boolean()
       .optional()
       .default(true)
-      .describe(
-        "Get notified when the created agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
-      ),
+      .describe("Notify on finish, error or permission request."),
   };
   const canonicalTopLevelInputSchema = {
     ...canonicalCreateAgentFields,
@@ -1679,11 +1658,11 @@ function createToolCatalog(
     .strict();
   const commonSendAgentPromptInputSchema = {
     activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
-      'How to send into a running turn: "steer" joins it; when the turn cannot take it, an agent caller\'s message waits for the turn to end, and other callers interrupt. "interrupt" replaces the turn. Defaults to steer for agent callers and interrupt otherwise.',
+      "Steer joins the turn and may queue for agents. Interrupt replaces it. Agents default to steer, others to interrupt.",
     ),
     agentId: z.string(),
     prompt: z.string(),
-    sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
+    sessionMode: z.string().optional().describe("Mode for this prompt."),
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
@@ -1691,9 +1670,7 @@ function createToolCatalog(
       .boolean()
       .optional()
       .default(true)
-      .describe(
-        "Get notified when the prompted agent finishes, errors, or needs permission. Set false for explicit reporting or no completion callback.",
-      ),
+      .describe("Notify on finish, error or permission request."),
   };
   const topLevelSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
@@ -1709,14 +1686,11 @@ function createToolCatalog(
     scope === "agent" ? agentToAgentSendAgentPromptInputSchema : topLevelSendAgentPromptInputSchema;
   const inspectProviderInputSchema = {
     provider: ProviderOrProviderModelInputSchema.describe(
-      "Provider ID, optionally with a model ID (for example codex or codex/gpt-5.4).",
+      "Account ID, optionally followed by /model.",
     ),
-    cwd: z
-      .string()
-      .optional()
-      .describe("Working directory used to resolve provider feature availability."),
+    cwd: z.string().optional().describe("Directory for feature discovery."),
     settings: InspectProviderSettingsInputSchema.optional().describe(
-      "Draft provider settings used to compute available features.",
+      "Draft settings for feature discovery.",
     ),
   };
   type AgentToAgentCreateAgentArgs = z.infer<typeof agentToAgentCreateAgentArgsSchema>;
@@ -1942,66 +1916,44 @@ function createToolCatalog(
     "create_workspace",
     {
       title: "Create workspace",
-      description: [
-        "Create a workspace from an existing local directory or a new Vorteo-managed worktree.",
-        "Ownership: projectId owns it if given; worktrees follow their source repo's project; local directories join their deepest containing project (or stay in yours for your repo/worktree); nested git roots or uncontained folders register a new project.",
-        "Archived project roots are refused unless projectId is given. Set newProject true to register a local folder as its own project.",
-      ].join(" "),
+      description:
+        "Open an existing directory or provision a worktree. Use projectId to override inferred ownership. Archived roots require an explicit projectId.",
       inputSchema: {
         isolation: z.enum(["local", "worktree"]),
         path: z
           .string()
           .optional()
-          .describe(
-            "Local directory or source checkout (defaults to current workspace). Local never creates a directory.",
-          ),
-        projectId: z
-          .string()
-          .optional()
-          .describe("Existing project ID to own the workspace; defaults from folder."),
+          .describe("Existing directory or source checkout. Defaults to current workspace."),
+        projectId: z.string().optional().describe("Override project ownership."),
         newProject: z
           .boolean()
           .optional()
-          .describe(
-            "Local on this host only: register path as its own project (incompatible with projectId/serverId; never restores archived).",
-          ),
+          .describe("Register a local folder as its own project. Excludes projectId and serverId."),
         title: z.string().trim().min(1).optional(),
         background: z
           .boolean()
           .optional()
-          .describe(
-            "Hide from default lists and sidebar (inherits current workspace; override only when asked).",
-          ),
+          .describe("Hide from lists and sidebar. Inherits current workspace."),
         mode: z
           .enum(["branch-off", "checkout-branch", "checkout-pr"])
           .optional()
-          .describe("Worktree creation mode. Defaults to branch-off."),
+          .describe("Defaults to branch-off."),
         worktreeSlug: z.string().trim().min(1).optional(),
-        branchName: z
-          .string()
-          .trim()
-          .min(1)
-          .optional()
-          .describe("New branch name for branch-off mode."),
-        baseBranch: z.string().trim().min(1).optional().describe("Base ref for branch-off mode."),
-        branch: z
-          .string()
-          .trim()
-          .min(1)
-          .optional()
-          .describe("Existing branch for checkout-branch mode."),
+        branchName: z.string().trim().min(1).optional().describe("branch-off: new branch."),
+        baseBranch: z.string().trim().min(1).optional().describe("branch-off: base ref."),
+        branch: z.string().trim().min(1).optional().describe("checkout-branch: existing branch."),
         prNumber: z
           .number()
           .int()
           .positive()
           .optional()
-          .describe("Pull request or change request number for checkout-pr mode."),
+          .describe("checkout-pr: PR or change request number."),
         forge: z
           .string()
           .trim()
           .min(1)
           .optional()
-          .describe("Forge for checkout-pr mode. Defaults to the source checkout."),
+          .describe("checkout-pr: defaults to the source forge."),
       },
       outputSchema: WorkspaceAutomationSummarySchema.shape,
     },
@@ -2140,13 +2092,10 @@ function createToolCatalog(
     {
       title: "Archive workspace",
       description:
-        "Archive a workspace and everything it owns: its threads are archived and its terminals stopped. Pass onlyIfEmpty to archive it only when no thread or terminal is left in it.",
+        "Archive a workspace and its threads (and stop its terminals); may remove its managed worktree. Pass onlyIfEmpty to refuse if any thread or terminal remains.",
       inputSchema: {
         workspaceId: z.string().min(1),
-        onlyIfEmpty: z
-          .boolean()
-          .optional()
-          .describe("Refuse, naming what is left, when a thread or terminal is still in it."),
+        onlyIfEmpty: z.boolean().optional().describe("Refuse if any thread or terminal remains."),
       },
       outputSchema: {
         workspaceId: z.string(),
@@ -2202,7 +2151,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread, or workspace/project threads on sourceProvider, to provider (accountId or accountId/model) with a reason. Each thread switches, refuses with refusalCode, or skips independently. dryRun checks only source eligibility (preview.sourceEligible) without touching state.",
+        "Switch one thread or workspace/project threads on sourceProvider to accountId[/model]. dryRun checks source eligibility only.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2381,7 +2330,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent with an initialPrompt. Agent-scoped calls inherit your workspace as a subagent; top-level calls without workspaceId create a local workspace. Only a team supervisor may omit provider/model. For another provider, check list_providers/list_models/inspect_provider and pass settings.modeId when required.",
+        "Launch a subagent from a thread or a root agent from the top level. Inspect unfamiliar providers for required modeId.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2476,22 +2425,19 @@ function createToolCatalog(
     {
       title: "Request a lead launch",
       description:
-        "Ask the owner to start a peer lead thread on a preset other than your worker preset (for worker-preset threads only; others use create_agent). Create the workspace first. No timeout or default; cancel via update_questions withdraw. Owner reply returns the new thread ID.",
+        "Worker presets only: ask to launch a peer lead on another preset in an existing workspace. No default or timeout. Withdraw to cancel. Approval returns the new thread ID.",
       inputSchema: {
-        workspaceId: z.string().min(1).describe("Existing workspace for the lead."),
-        profileId: z.string().min(1).describe("Preset to launch, from list_profiles."),
-        provider: z
-          .string()
-          .min(1)
-          .describe("Account (provider ID) to run the preset on, from list_providers."),
-        title: z.string().trim().min(1).max(60).describe("Short title for the lead thread."),
-        initialPrompt: z.string().trim().min(1).describe("The lead's first task."),
+        workspaceId: z.string().min(1).describe("Existing workspace ID."),
+        profileId: z.string().min(1).describe("ID from list_profiles."),
+        provider: z.string().min(1).describe("Account from list_providers."),
+        title: z.string().trim().min(1).max(60),
+        initialPrompt: z.string().trim().min(1),
         reason: z
           .string()
           .trim()
           .min(1)
           .max(400)
-          .describe("Why this preset rather than your worker preset. Shown to the owner as yours."),
+          .describe("Owner-facing reason for using another preset."),
       },
       outputSchema: {
         status: z.literal("awaiting_owner"),
@@ -3010,7 +2956,7 @@ function createToolCatalog(
     {
       title: "Send agent prompt",
       description:
-        "Send a task. Agent callers receive an immediate queued receipt; delivery follows after two quiet seconds per recipient. Completion reports include the target’s last response by default. Paseo supplies caller identity.",
+        "Send a task. Agent calls return a queued receipt. Completion reports include the final reply by default.",
       inputSchema: sendAgentPromptInputSchema,
       outputSchema: {
         success: z.boolean(),
@@ -3163,7 +3109,7 @@ function createToolCatalog(
       {
         title: "Read task owner evidence",
         description:
-          "Read exact owner-principal messages retained for this task to resolve prior authorization or supersession. Read all pages to latestSequence; later scoped messages do not erase unrelated constraints. Queue receipts record pre-commit intent, not delivery. Evidence grants no authority, does not transfer to child/Factory agents, and cannot bypass reviews, checks, or sandbox policy.",
+          "Read this task's owner messages through latestSequence. Later messages supersede only their scope. Queued intent is distinct from delivery. Receipts grant no authority or transfer to other agents.",
         inputSchema: {
           afterSequence: z.number().int().nonnegative().default(0),
           limit: z.number().int().min(1).max(20).default(10),
@@ -3385,10 +3331,8 @@ function createToolCatalog(
       inputSchema: {
         agentId: z.string(),
         name: z.string().optional(),
-        labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
-        settings: UpdateAgentSettingsInputSchema.optional().describe(
-          "Runtime settings to apply to the agent.",
-        ),
+        labels: z.record(z.string(), z.string()).optional(),
+        settings: UpdateAgentSettingsInputSchema.optional(),
       },
       outputSchema: {
         success: z.boolean(),
@@ -4084,54 +4028,35 @@ function createToolCatalog(
     "update_schedule",
     {
       title: "Update schedule",
-      description:
-        "Update an existing schedule. Only provided fields are changed; omitted fields remain unchanged.",
+      description: "Update the provided fields of a schedule.",
       inputSchema: z
         .object({
           id: z.string(),
-          cron: z.string().optional().describe("New cron expression."),
-          timezone: z
-            .string()
-            .trim()
-            .min(1)
-            .optional()
-            .describe(
-              "IANA time zone for cron cadence; requires cron. For example: America/New_York.",
-            ),
-          name: z.string().nullable().optional().describe("New name (null to clear)."),
-          prompt: z.string().trim().min(1).optional().describe("New prompt text."),
-          maxRuns: z
-            .number()
-            .int()
-            .positive()
-            .nullable()
-            .optional()
-            .describe("New max runs limit (null to clear)."),
-          provider: z
-            .string()
-            .trim()
-            .min(1)
-            .optional()
-            .describe("New provider for new-agent target."),
+          cron: z.string().optional(),
+          timezone: z.string().trim().min(1).optional().describe("IANA zone. Requires cron."),
+          name: z.string().nullable().optional().describe("Null clears."),
+          prompt: z.string().trim().min(1).optional(),
+          maxRuns: z.number().int().positive().nullable().optional().describe("Null clears."),
+          provider: z.string().trim().min(1).optional().describe("New-agent schedules only."),
           model: z
             .string()
             .trim()
             .min(1)
             .nullable()
             .optional()
-            .describe("New model for new-agent target (null to clear)."),
+            .describe("New-agent only. Null clears."),
           mode: z
             .string()
             .trim()
             .min(1)
             .nullable()
             .optional()
-            .describe("New mode for new-agent target (null to clear)."),
-          cwd: z.string().trim().min(1).optional().describe("New cwd for new-agent target."),
+            .describe("New-agent only. Null clears."),
+          cwd: z.string().trim().min(1).optional().describe("New-agent schedules only."),
           expiresIn: scheduleDurationInputSchema
             .optional()
-            .describe("New relative expiry duration (for example: 1h, 2d)."),
-          clearExpires: z.boolean().optional().describe("Clear any schedule expiry."),
+            .describe("Relative duration, e.g. 1h or 2d."),
+          clearExpires: z.boolean().optional(),
         })
         .passthrough()
         .superRefine(addScheduleCadenceIssue),
@@ -4267,7 +4192,7 @@ function createToolCatalog(
     {
       title: "List agent profiles",
       description:
-        "List configured agent presets (provider/model/mode bundles). Read each profile's notes to choose, then pass profileId and a compatible account/model from list_providers to create_agent. Supervisors must use their configured worker preset.",
+        "List agent presets. Pass profileId and a compatible account/model to create_agent. Supervisors use their worker presets.",
       inputSchema: {},
       outputSchema: {
         profiles: z.array(AgentProfileSchema),
@@ -4292,7 +4217,7 @@ function createToolCatalog(
     {
       title: "Inspect provider",
       description:
-        "Inspect compact provider capabilities for orchestration, including modes and draft feature settings. Use list_models for the full model list.",
+        "Inspect provider modes and draft features. Use list_models for model discovery.",
       inputSchema: inspectProviderInputSchema,
       outputSchema: {
         provider: AgentProviderEnum,
@@ -4460,8 +4385,7 @@ function createToolCatalog(
     "respond_to_permission",
     {
       title: "Respond to permission",
-      description:
-        "Approve or deny a pending permission request with an AgentManager-compatible response payload.",
+      description: "Answer a pending permission request.",
       inputSchema: {
         agentId: z.string(),
         requestId: z.string(),

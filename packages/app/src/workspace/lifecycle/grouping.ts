@@ -1,4 +1,5 @@
 import type { ProjectFactoryState } from "@/components/sidebar/factory-state";
+import { fallbackFactoryRoleForSystemRole, isSystemFactoryRole } from "./system-workspace";
 import {
   PROJECT_FACTORY_ROLE_IDS,
   fallbackFactoryRoleTitle,
@@ -111,8 +112,8 @@ export function splitFactoryWorkspaces(
       supported && entry?.factoryMembership?.installationId.startsWith("project-factory:");
     const standingMember =
       foldsStandingIntoFactory(state, activeStates, projectHasFactory) && entry?.standing;
-    const systemMechanic =
-      !state && projectHasFactory && entry?.systemMembership?.role === "optimization-runner";
+    const systemRoleMember =
+      !state && projectHasFactory && isSystemFactoryRole(entry?.systemMembership?.role);
     const issueMember = isActiveIssueMember(workspace, entry, activeStates);
     // Once a Factory reports its roles, its state owns role identity: a membership no role
     // claims, such as one kept from an older Factory, no longer makes a crew chip (#683).
@@ -122,7 +123,7 @@ export function splitFactoryWorkspaces(
       candidate.roles.some((role) => role.workspaceId === workspace.workspaceId),
     );
     const native = rolesKnown ? claimed : roleMember || nativeMember;
-    if (native || standingMember || systemMechanic || issueMember) factory.push(workspace);
+    if (native || standingMember || systemRoleMember || issueMember) factory.push(workspace);
     else remaining.push(workspace);
   }
   const roles = PROJECT_FACTORY_ROLE_IDS;
@@ -137,8 +138,8 @@ export function splitFactoryWorkspaces(
       return index < 0 ? state.roles.length : index;
     }
     // Display-only fallback until daemon state arrives. Membership is established above.
-    if (entry?.systemMembership?.role === "optimization-runner")
-      return roles.indexOf("factory-mechanic");
+    const fallbackSystemRole = fallbackFactoryRoleForSystemRole(entry?.systemMembership?.role);
+    if (fallbackSystemRole) return roles.indexOf(fallbackSystemRole);
     if (!entry?.factoryMembership?.installationId.startsWith("project-factory:"))
       return roles.length;
     const title = entry?.title ?? entry?.name ?? "";

@@ -1,4 +1,8 @@
 import {
+  fallbackFactoryRoleForSystemRole,
+  isSystemFactoryRole,
+} from "@/workspace/lifecycle/system-workspace";
+import {
   splitStandingWorkspaces,
   splitFactoryWorkspaces,
   factoryOverviewTargets,
@@ -1696,6 +1700,42 @@ it("orders project Factory roles and places the system Mechanic after Releases",
   const withoutMembers = splitFactoryWorkspaces([mechanic], entries, new Map([["one", true]]));
   expect(withoutMembers.factory).toEqual([]);
   expect(withoutMembers.standing).toEqual([mechanic]);
+
+  // Fallback grouping & ordering also places a system builds-runner workspace in the Builds slot.
+  const systemBuilds = createSidebarWorkspaceEntry({
+    serverId: "one",
+    workspace: {
+      ...base,
+      id: "system-builds",
+      title: "Vorteo :: Builds",
+      standing: true,
+      systemMembership: { role: "builds-runner" },
+    },
+  });
+  const nonBuildsRoles = roles.filter((entry) => entry.workspaceId !== "Builds");
+  const systemEntries = new Map(
+    [...nonBuildsRoles, systemBuilds, mechanic].map((entry) => [entry.workspaceKey, entry]),
+  );
+  const groupedWithSystemBuilds = splitFactoryWorkspaces(
+    [...nonBuildsRoles, mechanic, systemBuilds],
+    systemEntries,
+    new Map([["one", true]]),
+  );
+  expect(groupedWithSystemBuilds.factory.map((entry) => entry.workspaceId)).toEqual([
+    "Triage",
+    "Foreman",
+    "system-builds",
+    "Releases",
+    "mechanic",
+    "worker",
+  ]);
+  expect(groupedWithSystemBuilds.standing).toEqual([]);
+  expect(isSystemFactoryRole("builds-runner")).toBe(true);
+  expect(isSystemFactoryRole("optimization-runner")).toBe(true);
+  expect(isSystemFactoryRole("unknown")).toBe(false);
+  expect(fallbackFactoryRoleForSystemRole("builds-runner")).toBe("factory-builds");
+  expect(fallbackFactoryRoleForSystemRole("optimization-runner")).toBe("factory-mechanic");
+  expect(fallbackFactoryRoleForSystemRole("unknown")).toBeNull();
 });
 
 it("consolidates standing workspaces after daemon roles, including an adopted non-standing Mechanic", () => {

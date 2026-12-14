@@ -111,13 +111,12 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { JoinedField } from "@/components/settings/joined-field";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
-import { CountBadge } from "@/components/ui/count-badge";
 import { Alert } from "@/components/ui/alert";
-import { SidebarSectionButton } from "@/agent-stream/card-disclosure";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useTranslation } from "react-i18next";
 
 import { getHostRuntimeStore, useHostRegistryLoaded } from "@/runtime/host-runtime";
+import { startPolling, type PollCadence } from "@/runtime/polling";
 import { useSessionStore } from "@/stores/session-store";
 import { useVortonTouch } from "@/vorton-touch";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
@@ -349,6 +348,14 @@ export function InstallationControls({ requestId = null }: { requestId?: string 
   return <InstallationPanel model={model} requestId={requestId} />;
 }
 
+/** An approved restart can finish while the owner watches without input; keep its pace. */
+function installationCadence(model: InstallationPanelModel): PollCadence {
+  const restarting = model
+    .getState()
+    .jobs.some((job) => job.status === "approved" || job.status === "running");
+  return { activeMs: 5000, idleMs: restarting ? 5000 : 60_000 };
+}
+
 // Session restoration stays app-wide. New devices sign in on the welcome page;
 // incoming restart requests never interrupt another screen or open a dialog.
 export function InstallationSessionHost() {
@@ -373,13 +380,15 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     void getBootstrapPanel()?.refresh();
     void getPreclaimRecoveryPanel()?.refresh();
     void getClaimedRecoveryPanel()?.refresh();
-    const timer = setInterval(() => {
-      void model.refresh();
-      void getBootstrapPanel()?.refresh(true);
-      void getPreclaimRecoveryPanel()?.refresh(true);
-      void getClaimedRecoveryPanel()?.refresh(true);
-    }, 5000);
-    return () => clearInterval(timer);
+    return startPolling(
+      () => {
+        void model.refresh();
+        void getBootstrapPanel()?.refresh(true);
+        void getPreclaimRecoveryPanel()?.refresh(true);
+        void getClaimedRecoveryPanel()?.refresh(true);
+      },
+      () => installationCadence(model),
+    );
   }, [model]);
   useEffect(() => {
     if (!state.initialized || state.busy || !state.visible) return;
@@ -3368,7 +3377,8 @@ export function useRestartsAwaitingApproval(): number {
   return state.unlocked ? state.pendingJobs.length : (state.restartSummary?.requested ?? 0);
 }
 
-const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
+/** The warning icon of "System needs attention", in the rail and in its sidebar section. */
+export const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
 
 export function InstallationRestartBanner({
   placement = "sidebar",
@@ -3378,80 +3388,66 @@ export function InstallationRestartBanner({
   onBeforeNavigate?: () => void;
 }) {
   const model = useInstallationSystemModel();
-  return model && placement !== "floating" ? (
-    <SystemAttentionNoticeBody
-      model={model}
-      rail={placement === "rail"}
-      onBeforeNavigate={onBeforeNavigate}
-    />
+  // The wide sidebar shows "System needs attention" as its own foldable section
+  // (components/sidebar/global-system-card.tsx); the collapsed rail keeps this icon.
+  return model && placement === "rail" ? (
+    <SystemAttentionNoticeBody model={model} onBeforeNavigate={onBeforeNavigate} />
   ) : null;
+}
+
+/**
+ * What "System needs attention" counts and lists, by the same rules everywhere: the
+ * installation's own items the sidebar does not ask elsewhere, plus the rows the Health list
+ * last published. No provider query runs from here.
+ */
+export function useSystemAttention(model: InstallationPanelModel | null) {
+  const getState = useCallback(() => model?.getState() ?? null, [model]);
+  const state = useSyncExternalStore(model?.subscribe ?? NO_SUBSCRIPTION, getState, getState);
+  const client = useInstallationOwnerClient();
+  const upgrades = useInstallationUpgradeStatus(client);
+  const extras = useHealthExtrasCount();
+  const items = systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data);
+  const count = items.length + extras;
+  return { items, count, label: `System needs attention (${count})`, locked: !state?.unlocked };
+}
+
+/** Opens the System health list: an open settings page jumps there, else it is navigated to. */
+export function useOpenSystemHealth(onBeforeNavigate?: () => void) {
+  const router = useRouter();
+  // An open settings page scrolls to the health list and focuses it. Pushing a route there would
+  // stack a second settings page over the first, and do nothing when System is already named.
+  return useCallback(() => {
+    onBeforeNavigate?.();
+    if (!requestSettingsJump(SYSTEM_HEALTH_TARGET)) router.push(SYSTEM_HEALTH_ROUTE);
+  }, [onBeforeNavigate, router]);
 }
 export const SystemAttentionNotice = InstallationRestartBanner;
 /** The collapsed sidebar shows only the warning icon; its message moves to the tooltip. */
 function SystemAttentionNoticeBody({
   model,
-  rail,
   onBeforeNavigate,
 }: {
   model: InstallationPanelModel;
-  rail: boolean;
   onBeforeNavigate?: () => void;
 }) {
-  const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
-  const router = useRouter();
-  // An open settings page scrolls to the health list and focuses it. Pushing a route there would
-  // stack a second settings page over the first, and do nothing when System is already named.
-  const open = useCallback(() => {
-    onBeforeNavigate?.();
-    if (!requestSettingsJump(SYSTEM_HEALTH_TARGET)) router.push(SYSTEM_HEALTH_ROUTE);
-  }, [onBeforeNavigate, router]);
-  const client = useInstallationOwnerClient();
-  const upgrades = useInstallationUpgradeStatus(client);
-  // The Health list's rows: the installation rows read here, plus the provider, primary
-  // connection and update rows the list last published. No provider query runs from here.
-  const extras = useHealthExtrasCount();
-  const count =
-    systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data).length + extras;
-  const label = `System needs attention (${count})`;
-  const badge = useMemo(
-    () => (
-      <CountBadge
-        count={count}
-        label={String(count)}
-        accessibilityLabel={label}
-        testID="installation-restart-banner-count"
-      />
-    ),
-    [count, label],
-  );
+  const open = useOpenSystemHealth(onBeforeNavigate);
+  const { count, label } = useSystemAttention(model);
   if (!count) return null;
-  if (rail)
-    return (
-      <Tooltip delayDuration={300}>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            onPress={open}
-            leftIcon={TriangleAlert}
-            accessibilityLabel={label}
-            testID="installation-restart-banner"
-          />
-        </TooltipTrigger>
-        <TooltipContent side="right" align="center" offset={8}>
-          <Text style={styles.systemNoticeText}>{label}</Text>
-        </TooltipContent>
-      </Tooltip>
-    );
   return (
-    <SidebarSectionButton
-      icon={SYSTEM_ATTENTION_ICON}
-      title="System needs attention"
-      count={badge}
-      accessibilityLabel={label}
-      accessibilityHint="Opens the System health list"
-      onPress={open}
-      testID="installation-restart-banner"
-    />
+    <Tooltip delayDuration={300}>
+      <TooltipTrigger asChild>
+        <Button
+          variant="ghost"
+          onPress={open}
+          leftIcon={TriangleAlert}
+          accessibilityLabel={label}
+          testID="installation-restart-banner"
+        />
+      </TooltipTrigger>
+      <TooltipContent side="right" align="center" offset={8}>
+        <Text style={styles.systemNoticeText}>{label}</Text>
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

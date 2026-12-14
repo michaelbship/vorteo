@@ -1,6 +1,6 @@
 ---
 name: release-stable
-description: Cut a stable release of Vorteo by promoting a beta. Use when the user says "release stable", "ship stable", "promote", "release:patch", "release:minor", "release:promote", or "/release-stable".
+description: Promote a Vorteo beta to stable. Use for "release stable", "ship stable", "promote", "release:patch", "release:minor", "release:promote", or "/release-stable".
 user-invocable: true
 ---
 

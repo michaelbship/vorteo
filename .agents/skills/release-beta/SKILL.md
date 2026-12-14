@@ -1,6 +1,6 @@
 ---
 name: release-beta
-description: Cut a beta release of Vorteo. Use when the user says "release beta", "cut a beta", "ship a beta", "beta release", or "/release-beta".
+description: Cut a Vorteo beta release. Use for "release beta", "cut a beta", "ship a beta", or "/release-beta".
 user-invocable: true
 ---
 
