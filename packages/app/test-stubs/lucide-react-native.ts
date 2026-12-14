@@ -26,6 +26,7 @@ export const AudioLines = StubIcon;
 export const Blocks = StubIcon;
 export const Bot = StubIcon;
 export const Brain = StubIcon;
+export const ChartGantt = StubIcon;
 export const ChartPie = StubIcon;
 export const Check = StubIcon;
 export const CheckSquare = StubIcon;
