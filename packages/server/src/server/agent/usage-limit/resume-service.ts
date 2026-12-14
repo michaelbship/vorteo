@@ -20,9 +20,13 @@ interface UsageLimitResumeOptions {
   >;
   agentStorage: Pick<AgentStorage, "list">;
   /** Reads the account's usage; used only for stops that reported no reset time. */
-  readUsage: (provider: string) => Promise<AccountUsageReading>;
+  readUsage: (provider: string, model?: string) => Promise<AccountUsageReading>;
   /** The account's resume switch. Absent configuration means on. */
   autoResumeEnabled: (provider: string) => boolean;
+  /** Called after an automatic continuation releases headroom on an account. */
+  onProviderRecovered?: (provider: string, model?: string) => void;
+  /** Rechecks waiting queues held by quota telemetry even when no thread has a stored hold. */
+  recheckWaitingQueues?: () => Promise<void>;
   logger: Logger;
   now?: () => number;
   /** Wait after the reported reset before continuing, so the provider has rolled the window. */
@@ -117,12 +121,15 @@ export class UsageLimitResumeService {
       const continued = new Set(
         records.map((record) => record.labels[CONTINUED_FROM_LABEL]).filter(Boolean),
       );
-      const byProvider = new Map<string, Array<{ id: string; hold: UsageLimitHold }>>();
+      const byProvider = new Map<
+        string,
+        Array<{ id: string; hold: UsageLimitHold; model?: string }>
+      >();
       for (const record of records) {
         const hold = waitingHold(record);
         if (!hold || continued.has(record.id)) continue;
         const held = byProvider.get(record.provider) ?? [];
-        held.push({ id: record.id, hold });
+        held.push({ id: record.id, hold, model: record.config?.model ?? undefined });
         byProvider.set(record.provider, held);
       }
       for (const [provider, held] of byProvider) {
@@ -131,6 +138,11 @@ export class UsageLimitResumeService {
         held.sort((a, b) => a.hold.stoppedAt.localeCompare(b.hold.stoppedAt));
         await this.releaseNext(provider, held);
       }
+      if (!this.stopped && !this.options.agentManager.isRestartDraining()) {
+        await this.options.recheckWaitingQueues?.().catch((error: unknown) => {
+          this.options.logger.warn({ err: error }, "Waiting-queue quota recheck failed");
+        });
+      }
     } finally {
       this.running = false;
     }
@@ -138,7 +150,7 @@ export class UsageLimitResumeService {
 
   private async releaseNext(
     provider: string,
-    held: Array<{ id: string; hold: UsageLimitHold }>,
+    held: Array<{ id: string; hold: UsageLimitHold; model?: string }>,
   ): Promise<void> {
     const now = this.now();
     const last = this.lastRelease.get(provider);
@@ -147,20 +159,11 @@ export class UsageLimitResumeService {
     if (!due.length) return;
 
     // Stops without a reported reset ask the account's usage reader when it frees up.
-    if (due.some(({ hold }) => !hold.resetsAt)) {
-      const reading = await this.options.readUsage(provider).catch((error: unknown) => {
-        this.options.logger.warn({ err: error, provider }, "Usage reading failed");
-        return { kind: "unknown" } as const;
-      });
-      if (reading.kind === "limited") {
-        for (const { id, hold } of due)
-          if (!hold.resetsAt) await this.setResetsAt(id, reading.resetsAt);
-        return;
-      }
-    }
+    const readings = await this.refreshUnknownResets(provider, due);
 
-    for (const { id, hold } of due) {
+    for (const { id, hold, model } of due) {
       if (this.stopped || this.options.agentManager.isRestartDraining()) return;
+      if (!hold.resetsAt && readings.get(model ?? "")?.kind === "limited") continue;
       if (hold.attempts >= this.maxAttempts) {
         await this.options.agentManager.updateUsageLimitHold(id, (current) =>
           current && !current.releasedAt ? { ...current, gaveUp: true } : undefined,
@@ -175,12 +178,36 @@ export class UsageLimitResumeService {
         // A paused queue keeps the thread waiting until the owner resumes the queue.
         if (result === false) continue;
         this.lastRelease.set(provider, now);
+        if (result) this.options.onProviderRecovered?.(provider, model);
         this.options.logger.info({ agentId: id, provider }, "Usage-limit continuation queued");
         return;
       } catch (error) {
         this.options.logger.warn({ err: error, agentId: id }, "Usage-limit continuation failed");
       }
     }
+  }
+
+  private async refreshUnknownResets(
+    provider: string,
+    due: Array<{ id: string; hold: UsageLimitHold; model?: string }>,
+  ): Promise<Map<string, AccountUsageReading>> {
+    const readings = new Map<string, AccountUsageReading>();
+    for (const { id, hold, model } of due) {
+      if (hold.resetsAt) continue;
+      const modelKey = model ?? "";
+      let reading = readings.get(modelKey);
+      if (!reading) {
+        reading = await this.options.readUsage(provider, model).catch((error: unknown) => {
+          this.options.logger.warn({ err: error, provider, model }, "Usage reading failed");
+          return { kind: "unknown" } as const;
+        });
+        readings.set(modelKey, reading);
+      }
+      if (reading.kind === "limited") {
+        await this.setResetsAt(id, reading.resetsAt);
+      }
+    }
+    return readings;
   }
 
   private dueAt(hold: UsageLimitHold): number {

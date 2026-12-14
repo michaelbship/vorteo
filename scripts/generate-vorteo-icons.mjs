@@ -122,9 +122,11 @@ for (const size of [192, 512])
     `${publicDir}/vorteo-icon-${size}-${hash}.png`,
     `${publicDir}/pwa-icon-${size}.png`,
   );
-const oldManifest = fs
-  .readdirSync(publicDir)
-  .find((name) => name.startsWith("manifest-") && name.endsWith(".json"));
+// Start from the manifest the page links, not the oldest one kept for older bundles, so fields
+// such as display_override survive an icon refresh.
+const oldManifest = /<link rel="manifest" href="\/([^"]+\.json)"/.exec(
+  fs.readFileSync(`${publicDir}/index.html`, "utf8"),
+)[1];
 const manifest = JSON.parse(fs.readFileSync(`${publicDir}/${oldManifest}`, "utf8"));
 manifest.icons = [192, 512].map((size) => ({
   src: `/vorteo-icon-${size}-${hash}.png`,

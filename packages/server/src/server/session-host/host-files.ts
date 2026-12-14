@@ -1,10 +1,19 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, renameSync, statSync, constants } from "node:fs";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  chmodSync,
+  renameSync,
+  statSync,
+  constants,
+  type BigIntStats,
+} from "node:fs";
 import {
   chmod,
+  link,
   lstat,
   mkdir,
   readFile,
+  readdir,
   rename,
   rm,
   unlink,
@@ -14,6 +23,7 @@ import {
 } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
+import type { FactoryOrphanClose } from "./protocol.js";
 
 /**
  * Where a release keeps the session host entrypoint; a release without it has no support. Kept
@@ -28,6 +38,16 @@ export const SESSION_HOST_ENTRYPOINT = "packages/server/dist/scripts/session-hos
  */
 export const SESSION_HOST_RELEASE_FILE_NAME = "release.json";
 
+function isBoundedPrivateFile(info: BigIntStats, limit: number): boolean {
+  return (
+    info.isFile() &&
+    info.uid === BigInt(currentUid()) &&
+    (info.mode & 0o077n) === 0n &&
+    info.size > 0n &&
+    info.size <= BigInt(limit)
+  );
+}
+
 /** Read the actual private inode; a pathname or PID alone is not a generation. */
 async function retentionFile(file: string, limit: number) {
   const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -35,14 +55,7 @@ async function retentionFile(file: string, limit: number) {
     const before = await handle.stat({ bigint: true });
     const identity = (info: typeof before) =>
       [info.dev, info.ino, info.mtimeNs, info.ctimeNs, info.size].join(":");
-    if (
-      !before.isFile() ||
-      before.uid !== BigInt(currentUid()) ||
-      (before.mode & 0o077n) !== 0n ||
-      before.nlink !== 1n ||
-      before.size <= 0n ||
-      before.size > BigInt(limit)
-    )
+    if (!isBoundedPrivateFile(before, limit) || before.nlink !== 1n)
       throw new SessionHostFileError(
         file,
         "Session host retention evidence is not a bounded private file.",
@@ -76,12 +89,44 @@ async function retentionLock(socketPath: string) {
   return { pid, generation: value.generation };
 }
 
+/**
+ * The release this host loaded its code from is no longer at its path: Host release cleanup
+ * set it aside or removed it while the host was starting. The host must not serve from it.
+ */
+export class SessionHostReleaseRemovedError extends Error {
+  constructor(readonly releaseRoot: string) {
+    super(`The session host's release was removed while it started: ${releaseRoot}`);
+    this.name = "SessionHostReleaseRemovedError";
+  }
+}
+
+/**
+ * Only a missing path means removed. A path that exists but is not canonical, or cannot be
+ * read, is some other fault and never fails a host start.
+ */
+async function releaseRemoved(releaseRoot: string): Promise<boolean> {
+  try {
+    await realpath(releaseRoot);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+/**
+ * Publishes the release, then confirms it is still there. Cleanup sets a release aside first
+ * and reads this receipt second; the host writes first and looks second. Whichever order the
+ * two run in, either cleanup sees the receipt and puts the release back, or the host sees the
+ * release gone and throws SessionHostReleaseRemovedError before it serves anything.
+ */
 export async function writeSessionHostRelease(
   directory: string,
   releaseRoot: string,
 ): Promise<void> {
   const socketPath = path.join(directory, "host.sock");
   const lock = await retentionLock(socketPath);
+  if (path.isAbsolute(releaseRoot) && (await releaseRemoved(releaseRoot)))
+    throw new SessionHostReleaseRemovedError(releaseRoot);
   if (lock.pid !== process.pid || (await realpath(releaseRoot)) !== releaseRoot)
     throw new SessionHostFileError(
       directory,
@@ -107,6 +152,7 @@ export async function writeSessionHostRelease(
       if (error.code !== "ENOENT") throw error;
     });
   }
+  if (await releaseRemoved(releaseRoot)) throw new SessionHostReleaseRemovedError(releaseRoot);
 }
 
 async function retentionEvidenceAbsent(file: string): Promise<boolean> {
@@ -471,4 +517,156 @@ export function createSessionHostAuditLog(input: {
     }
     append(line);
   };
+}
+
+type FactoryCloseScope = Omit<FactoryOrphanClose, "hostId" | "binding"> & {
+  binding: Pick<FactoryOrphanClose["binding"], "providerId" | "accountKey" | "boundary">;
+};
+
+function factoryCloseReceipt(directory: string, close: FactoryCloseScope): string {
+  const { providerId, accountKey, boundary } = close.binding;
+  const digest = createHash("sha256")
+    .update(JSON.stringify([close.sessionId, close.pauseId, providerId, accountKey, boundary]))
+    .digest("hex");
+  return path.join(directory, `factory-close-${digest}.json`);
+}
+
+/** The authenticated session Host writes the original generation to its owner-private directory. */
+export async function readFactoryCloseHost(directory: string, close: FactoryCloseScope) {
+  return readFactoryCloseEvidence(directory, factoryCloseReceipt(directory, close));
+}
+
+export async function readFactoryCloseIntent(directory: string, close: FactoryCloseScope) {
+  return readFactoryCloseEvidence(
+    directory,
+    factoryCloseReceipt(directory, close) + ".intent",
+    true,
+  );
+}
+
+async function readFactoryCloseEvidence(directory: string, file: string, intent = false) {
+  let text: string;
+  try {
+    const parent = await lstat(directory);
+    if (!parent.isDirectory() || parent.uid !== currentUid() || (parent.mode & 0o077) !== 0)
+      throw new SessionHostFileError(
+        directory,
+        "The Factory close receipt directory is not private.",
+      );
+    if (intent) await finishFactoryCloseIntentPublication(directory, file);
+    ({ text } = await retentionFile(file, 1024));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  const hostId: unknown = JSON.parse(text);
+  if (typeof hostId !== "string" || hostId.length !== 36)
+    throw new SessionHostFileError(
+      file,
+      "Invalid session Host identity in the Factory close receipt.",
+    );
+  return hostId;
+}
+
+const closeStagingName =
+  /^\.factory-close-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
+
+function sameInode(left: BigIntStats, right: BigIntStats) {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
+async function closeStagingInode(file: string) {
+  try {
+    return await lstat(file, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+async function syncCloseEvidenceDirectory(directory: string) {
+  const parent = await open(directory, "r");
+  try {
+    await parent.sync();
+  } finally {
+    await parent.close();
+  }
+}
+
+async function finishFactoryCloseIntentPublication(directory: string, file: string) {
+  const published = await lstat(file, { bigint: true });
+  if (published.nlink !== 2n || !isBoundedPrivateFile(published, 1024)) return;
+
+  // A writer can die after its no-replacement link succeeds. Heal only the second
+  // name for that exact private inode created by our staging protocol.
+  for (const name of await readdir(directory)) {
+    if (!closeStagingName.test(name)) continue;
+    const staged = path.join(directory, name);
+    const candidate = await closeStagingInode(staged);
+    if (!candidate || !sameInode(published, candidate)) continue;
+
+    // Make the published name durable before dropping its staging name.
+    await syncCloseEvidenceDirectory(directory);
+    const current = await lstat(file, { bigint: true });
+    const alias = await closeStagingInode(staged);
+    if (!alias) return; // The publishing process already removed its staging name.
+    if (
+      current.nlink !== 2n ||
+      !isBoundedPrivateFile(current, 1024) ||
+      !sameInode(published, current) ||
+      !sameInode(current, alias)
+    )
+      throw new SessionHostFileError(file, "The Factory close intent changed during publication.");
+    await rm(staged, { force: true });
+    await syncCloseEvidenceDirectory(directory);
+    return;
+  }
+}
+
+export async function writeFactoryCloseReceipt(directory: string, close: FactoryOrphanClose) {
+  await writeFactoryCloseEvidence(directory, factoryCloseReceipt(directory, close), close.hostId);
+}
+
+export async function writeFactoryCloseIntent(
+  directory: string,
+  close: FactoryCloseScope & Pick<FactoryOrphanClose, "hostId">,
+) {
+  const file = factoryCloseReceipt(directory, close) + ".intent";
+  await writeFactoryCloseEvidence(directory, file, close.hostId, true);
+}
+
+async function writeFactoryCloseEvidence(
+  directory: string,
+  file: string,
+  hostId: string,
+  immutable = false,
+) {
+  const temporary = path.join(directory, `.factory-close-${randomUUID()}`);
+  const handle = await open(temporary, "wx", FILE_MODE);
+  try {
+    try {
+      await handle.writeFile(JSON.stringify(hostId));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (immutable) {
+      try {
+        await link(temporary, file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if ((await readFactoryCloseEvidence(directory, file, true)) !== hostId)
+          throw new SessionHostFileError(
+            file,
+            "The Factory close intent names a different session Host.",
+          );
+      }
+    } else {
+      await rename(temporary, file);
+    }
+    await syncCloseEvidenceDirectory(directory);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  if (immutable) await syncCloseEvidenceDirectory(directory);
 }

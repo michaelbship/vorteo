@@ -54,6 +54,7 @@ import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createTestLogger } from "../test-utils/test-logger.js";
 
 import { Session, SessionOptions } from "./session.js";
+import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 
@@ -67,7 +68,10 @@ import { createTerminalManager } from "../terminal/terminal-manager.js";
 
 import { AgentManager, type AgentManagerEvent, type ManagedAgent } from "./agent/agent-manager.js";
 import { InMemoryAgentTimelineStore } from "./agent/agent-timeline-store.js";
+import { ControlledSession } from "./test-utils/controlled-provider-session.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { buildProviderRegistry } from "./agent/provider-registry.js";
+import { claudeProjectDirSync } from "./agent/providers/claude/project-dir.js";
 
 import type { ProviderSubagentDescriptor } from "./agent/provider-subagents/store.js";
 
@@ -609,6 +613,7 @@ function createSessionForWorkspaceTests(
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
     terminalManager?: TerminalManager | null;
     liveAgentManager?: AgentManager;
+    transcriptTextIndex?: SessionOptions["transcriptTextIndex"];
     providerSnapshotManager?: SessionOptions["providerSnapshotManager"];
     agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
     agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
@@ -638,6 +643,7 @@ function createSessionForWorkspaceTests(
       subscribe: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
+      listProviderSubagents: () => [],
       getAgent: () => null,
       getLastAssistantMessage: async () => null,
       assertWorkspaceArchiveAllowed: async () => {},
@@ -702,6 +708,7 @@ function createSessionForWorkspaceTests(
   const session = asTestSession(
     new Session({
       workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
+      transcriptTextIndex: options.transcriptTextIndex,
       messageReceipts: createMessageReceiptsStub(),
       agentMessages: createAgentMessageDeliveryStub(),
       creationService: createTestCreationService(),
@@ -2842,6 +2849,175 @@ test("workspace placements preserve checkout facts independently from the projec
   );
 });
 
+test("resolved native provider refuses a private handle with no agent record and resumes an ordinary handle", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "acceptance-registry-resume-"));
+  vi.stubEnv("PASEO_HOME", home);
+  const logger = createTestLogger();
+  const provider = "resume-fixture";
+  const configDir = path.join(home, "claude");
+  const privateCwd = path.join(
+    home,
+    "factory",
+    "lean",
+    "runner-workspaces",
+    "a".repeat(64),
+    `acceptance-private-1-${"b".repeat(40)}`,
+  );
+  const publicCwd = path.join(home, "ordinary");
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      [provider]: {
+        extends: "claude",
+        label: "Resume fixture",
+        env: { CLAUDE_CONFIG_DIR: configDir },
+      },
+    },
+  });
+  const client = registry[provider].createClient(logger);
+  vi.spyOn(client, "isAvailable").mockResolvedValue(true);
+  const resume = vi.spyOn(client, "resumeSession");
+  const storage = new AgentStorage(path.join(home, "agents"), logger);
+  const manager = new AgentManager({ clients: { [provider]: client }, registry: storage, logger });
+  const messages: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    onMessage: (message) => messages.push(message),
+    agentStorage: {
+      get: (id: string) => storage.get(id),
+      listByProviderSession: (id: string, handle: string) =>
+        storage.listByProviderSession(id, handle),
+    },
+  });
+  const privateId = "private-native-resume";
+  const withheldId = "private-native-no-transcript";
+  const publicId = "ordinary-native-resume";
+  const send = (sessionId: string) =>
+    session.handleMessage({
+      type: "resume_agent_request",
+      requestId: sessionId,
+      handle: { provider, sessionId },
+      overrides: { cwd: publicCwd },
+    });
+  try {
+    for (const [sessionId, cwd] of [
+      [privateId, privateCwd],
+      [publicId, publicCwd],
+    ]) {
+      mkdirSync(cwd, { recursive: true });
+      const projectDir = claudeProjectDirSync(cwd, { configDir });
+      mkdirSync(projectDir, { recursive: true });
+      writeFileSync(
+        path.join(projectDir, `${sessionId}.jsonl`),
+        JSON.stringify({
+          sessionId,
+          cwd,
+          type: "user",
+          message: { role: "user", content: "Fixture prompt" },
+        }) + "\n",
+      );
+    }
+    expect(await storage.list()).toEqual([]);
+    await send(privateId);
+    expect(resume.mock.calls).toHaveLength(0);
+    expect(findByType(messages, "rpc_error")?.payload).toMatchObject({
+      requestId: privateId,
+      code: "agent_resume_failed",
+      error: expect.stringContaining("Private Factory Acceptance"),
+    });
+    await protectAcceptanceNativeSession("claude", withheldId);
+    const firstMissingTranscriptReply = messages.length;
+    await session.handleMessage({
+      type: "resume_agent_request",
+      requestId: withheldId,
+      handle: { provider, sessionId: withheldId },
+    });
+    expect(
+      findByType(messages.slice(firstMissingTranscriptReply), "rpc_error")?.payload,
+    ).toMatchObject({
+      requestId: withheldId,
+      code: "agent_resume_failed",
+      error: expect.stringContaining("Private Factory Acceptance"),
+    });
+    await expect(
+      manager.importProviderSession({
+        provider,
+        providerHandleId: withheldId,
+        cwd: publicCwd,
+        workspaceId: "ordinary-workspace",
+      }),
+    ).rejects.toThrow("Private Factory Acceptance");
+    expect(resume).not.toHaveBeenCalled();
+    expect(await storage.list()).toEqual([]);
+    await send(publicId);
+    expect(resume).toHaveBeenCalledOnce();
+    expect(findByType(messages, "status")?.payload).toMatchObject({
+      requestId: publicId,
+      status: "agent_resumed",
+      agent: { provider },
+    });
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the workspace history endpoint refuses a private Acceptance checkout without agent privacy metadata", async () => {
+  const session = createSessionForWorkspaceTests({ appVersion: "0.1.45" });
+  const finding = "private Acceptance stored snapshot sentinel";
+  const record = {
+    ...makeStoredAgent({
+      id: "saved-acceptance",
+      cwd: `/var/example/factory/lean/runner-workspaces/${"a".repeat(64)}/acceptance-private-1-${"b".repeat(40)}`,
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    }),
+    factoryAcceptanceReply: finding,
+  };
+  session.agentStorage.get = async () => record;
+  const saved = vi.fn();
+  session.agentManager.fetchSavedTimeline = saved;
+  const emitted: SessionOutboundMessage[] = [];
+  session.emit = (message) => emitted.push(message);
+  await session.handleMessage({
+    type: "fetch_agent_timeline_request",
+    requestId: "private-history",
+    agentId: record.id,
+  });
+  expect(saved).not.toHaveBeenCalled();
+  expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+    agent: null,
+    entries: [],
+    error: "The private Factory Acceptance transcript is unavailable.",
+  });
+  session.resolveAgentIdentifier = async () => ({ ok: true, agentId: record.id });
+  session.agentManager.getLastAssistantMessage = async () => null;
+  await session.handleMessage({
+    type: "fetch_agent_request",
+    requestId: "private-snapshot",
+    agentId: record.id,
+  });
+  expect(findByType(emitted, "fetch_agent_response")?.payload).toMatchObject({
+    agent: { id: record.id },
+    error: null,
+  });
+  session.agentStorage.listByProviderSession = async () => [record];
+  const resume = vi.fn();
+  session.agentManager.resumeAgentFromPersistence = resume;
+  await session.handleMessage({
+    type: "resume_agent_request",
+    requestId: "private-native-resume",
+    handle: { provider: "codex", sessionId: "private-native-id" },
+    overrides: { cwd: "/tmp/caller-supplied" },
+  });
+  expect(resume).not.toHaveBeenCalled();
+  expect(findByType(emitted, "rpc_error")?.payload).toMatchObject({
+    requestId: "private-native-resume",
+    code: "agent_resume_failed",
+  });
+  expect(JSON.stringify(emitted)).not.toContain(finding);
+});
+
 test("timeline requests read saved history without resuming an unavailable provider", async () => {
   const session = createSessionForWorkspaceTests({ appVersion: "0.1.45" });
   const record = {
@@ -2944,6 +3120,74 @@ test.each([false, true])(
   },
 );
 
+test("saved timeline reads return the Lost background work from the closing update", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "saved-background-work-"));
+  const logger = createTestLogger();
+  const config: AgentSessionConfig = { provider: "codex", cwd: home };
+  const provider = new ControlledSession(config);
+  const client = new CreateAgentTestClient();
+  client.createSession = async () => provider;
+  const storage = new AgentStorage(path.join(home, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent(config, undefined, { workspaceId: undefined });
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+  providers.manager.readSessionHistory = async function* () {
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Saved answer" },
+    };
+  };
+  const emitted: SessionOutboundMessage[] = [];
+  const session = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    providerSnapshotManager: providers.manager,
+    agentStorage: { get: (agentId: string) => storage.get(agentId) },
+    onMessage: (message) => emitted.push(message),
+  });
+  let closing: ManagedAgent | undefined;
+  const unsubscribe = manager.subscribe(
+    (event) => {
+      if (event.type === "agent_state" && event.agent.lifecycle === "closed") closing = event.agent;
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  const running = {
+    id: "watch",
+    kind: "monitor",
+    status: "running",
+    title: "Watch the build",
+    startedAt: "2026-12-12T08:00:00.000Z",
+  };
+  try {
+    provider.emit({ type: "background_work", provider: "codex", items: [running] });
+    await expect.poll(() => manager.getAgent(agent.id)?.backgroundWork).toEqual([running]);
+    const runningRevision = manager.getAgent(agent.id)!.updatedAt;
+    await manager.closeAgent(agent.id);
+    expect(closing?.updatedAt.getTime()).toBeGreaterThan(runningRevision.getTime());
+    expect(closing?.backgroundWork).toEqual([
+      { ...running, status: "lost", endedAt: expect.any(String) },
+    ]);
+    expect(await storage.get(agent.id)).not.toHaveProperty("backgroundWork");
+
+    await session.handleMessage({
+      type: "fetch_agent_timeline_request",
+      requestId: "saved-background",
+      agentId: agent.id,
+    });
+    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+      error: null,
+      agent: { id: agent.id, backgroundWork: closing?.backgroundWork },
+    });
+  } finally {
+    unsubscribe();
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("timeline polling reads saved history without resuming and backs off failed reads", async () => {
   const record = makeStoredAgent({
     id: "00000000-0000-4000-8000-000000000116",
@@ -3009,49 +3253,149 @@ test("timeline polling reads saved history without resuming and backs off failed
   }
 });
 
-// OpenCode has no passive history reader (the snapshot manager refuses it), so an unloaded
-// OpenCode-derived thread keeps loading through its provider to show history.
-test("timeline requests load an unloaded OpenCode-derived thread instead of refusing its history", async () => {
-  const record = makeStoredAgent({
-    id: "00000000-0000-4000-8000-000000000118",
+test("timeline reads of a thread closed in this process keep its live epoch", async () => {
+  const hydrated = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000119",
     cwd: process.cwd(),
-    updatedAt: "2026-11-16T00:00:00.000Z",
+    updatedAt: "2026-11-22T00:00:00.000Z",
   });
-  record.provider = "opencode-work";
-  record.persistence = { provider: "opencode-work", sessionId: "native-opencode" };
-  const client = new CreateAgentTestClient();
-  const resume = vi.spyOn(client, "resumeSession");
+  hydrated.persistence = { provider: "codex", sessionId: "hydrated-thread" };
+  const partial = makeStoredAgent({
+    id: "00000000-0000-4000-8000-000000000120",
+    cwd: process.cwd(),
+    updatedAt: "2026-11-22T00:00:00.000Z",
+  });
+  partial.persistence = { provider: "codex", sessionId: "partial-thread" };
+  const records = new Map([hydrated, partial].map((record) => [record.id, record]));
   const manager = new AgentManager({
-    clients: { "opencode-work": client },
+    clients: { codex: new CreateAgentTestClient() },
     logger: createTestLogger(),
   });
-  const providers = new ProviderSnapshotManager({
-    logger: createTestLogger(),
-    providerOverrides: { "opencode-work": { extends: "opencode", label: "Work OpenCode" } },
+  const providers = createProviderSnapshotManagerStub();
+  providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+  const readHistory = vi.fn(async function* (): AsyncGenerator<AgentStreamEvent> {
+    yield {
+      type: "timeline",
+      provider: "codex",
+      item: { type: "assistant_message", text: "Transcript answer" },
+    };
   });
+  providers.manager.readSessionHistory = readHistory;
   const emitted: SessionOutboundMessage[] = [];
   const session = createSessionForWorkspaceTests({
     liveAgentManager: manager,
-    providerSnapshotManager: providers,
-    agentStorage: { get: async () => record, list: async () => [record] },
+    providerSnapshotManager: providers.manager,
+    agentStorage: { get: async (id: string) => records.get(id) ?? null },
     onMessage: (message) => emitted.push(message),
   });
-  try {
+  const read = async (agentId: string) => {
+    emitted.length = 0;
     await session.handleMessage({
       type: "fetch_agent_timeline_request",
-      requestId: "opencode-history",
-      agentId: record.id,
+      requestId: `read-${agentId}`,
+      agentId,
     });
-    expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
-      error: null,
-      agent: { id: record.id },
-    });
-    expect(resume).toHaveBeenCalledOnce();
-  } finally {
-    await manager.closeAgent(record.id).catch(() => {});
-    await providers.shutdown();
-  }
+    return findByType(emitted, "fetch_agent_timeline_response")?.payload;
+  };
+
+  // An idle release closes a hydrated thread; it resumes with the same retained timeline.
+  await manager.resumeAgentFromPersistence(
+    hydrated.persistence,
+    { cwd: hydrated.cwd },
+    hydrated.id,
+  );
+  await manager.hydrateTimelineFromProvider(hydrated.id);
+  const liveEpoch = manager.fetchTimeline(hydrated.id).epoch;
+  await manager.closeAgent(hydrated.id);
+  expect(await read(hydrated.id)).toMatchObject({ error: null, epoch: liveEpoch });
+  expect(readHistory).not.toHaveBeenCalled();
+
+  // A thread closed before its history was read holds a partial timeline: read the transcript.
+  await manager.resumeAgentFromPersistence(partial.persistence, { cwd: partial.cwd }, partial.id);
+  const partialEpoch = manager.fetchTimeline(partial.id).epoch;
+  await manager.closeAgent(partial.id);
+  const transcript = await read(partial.id);
+  expect(readHistory).toHaveBeenCalledTimes(1);
+  expect(transcript?.epoch).not.toBe(partialEpoch);
+  expect(transcript?.entries).toMatchObject([
+    { item: { type: "assistant_message", text: "Transcript answer" } },
+  ]);
+
+  // Resumed again without a history read, the partial timeline must not pass as complete.
+  await manager.resumeAgentFromPersistence(partial.persistence, { cwd: partial.cwd }, partial.id);
+  expect(manager.getAgent(partial.id)?.historyPrimed).toBe(false);
+  const resumedEpoch = manager.fetchTimeline(partial.id).epoch;
+  await manager.closeAgent(partial.id);
+  expect((await read(partial.id))?.epoch).not.toBe(resumedEpoch);
+  expect(readHistory).toHaveBeenCalledTimes(2);
 });
+
+// Only Claude and Codex transcripts replay in full without resuming. OpenCode refuses passive
+// reads (unstubbed here, so a saved read would hit the real guard), and plugin or ACP providers
+// may replay nothing, so those
+// threads load through their provider. A Claude thread whose transcript replays nothing, such as
+// one never prompted, falls back to loading instead of reporting an unreadable transcript.
+test.each([
+  { provider: "opencode-work", base: "opencode", history: "real", loads: true, savedReads: 0 },
+  { provider: "pi-work", base: "pi", history: "none", loads: true, savedReads: 0 },
+  { provider: "claude-work", base: "claude", history: "answer", loads: false, savedReads: 1 },
+  { provider: "claude-new", base: "claude", history: "none", loads: true, savedReads: 1 },
+] as const)(
+  "timeline requests for an unloaded $base thread with $history history load it: $loads",
+  async ({ provider, base, history, loads, savedReads }) => {
+    const record = makeStoredAgent({
+      id: "00000000-0000-4000-8000-000000000118",
+      cwd: process.cwd(),
+      updatedAt: "2026-11-16T00:00:00.000Z",
+    });
+    record.provider = provider;
+    record.persistence = { provider, sessionId: `native-${base}` };
+    const client = new CreateAgentTestClient();
+    const resume = vi.spyOn(client, "resumeSession");
+    const manager = new AgentManager({
+      clients: { [provider]: client },
+      logger: createTestLogger(),
+    });
+    const providers = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: { [provider]: { extends: base, label: `Work ${base}` } },
+    });
+    const savedRead = vi.spyOn(providers, "readSessionHistory");
+    if (history !== "real") {
+      savedRead.mockImplementation(async function* (): AsyncGenerator<AgentStreamEvent> {
+        if (history === "none") return;
+        yield {
+          type: "timeline",
+          provider,
+          item: { type: "assistant_message", text: "Saved answer" },
+        };
+      });
+    }
+    const emitted: SessionOutboundMessage[] = [];
+    const session = createSessionForWorkspaceTests({
+      liveAgentManager: manager,
+      providerSnapshotManager: providers,
+      agentStorage: { get: async () => record, list: async () => [record] },
+      onMessage: (message) => emitted.push(message),
+    });
+    try {
+      await session.handleMessage({
+        type: "fetch_agent_timeline_request",
+        requestId: `${provider}-history`,
+        agentId: record.id,
+      });
+      expect(findByType(emitted, "fetch_agent_timeline_response")?.payload).toMatchObject({
+        error: null,
+        agent: { id: record.id },
+      });
+      expect(resume).toHaveBeenCalledTimes(loads ? 1 : 0);
+      expect(savedRead).toHaveBeenCalledTimes(savedReads);
+    } finally {
+      await manager.closeAgent(record.id).catch(() => {});
+      await providers.shutdown();
+    }
+  },
+);
 
 test("a timeline read crossing close keeps the retained cursor without creating a session", async () => {
   const record = makeStoredAgent({
@@ -3248,6 +3592,20 @@ test("provider subagent polling before opening restores children from saved hist
           status: "completed",
         }),
       },
+    });
+    await session.handleMessage({
+      type: "agent.provider_subagents.list.request",
+      requestId: "after-open",
+      parentAgentId: record.id,
+    });
+    const reply = filterByType(emitted, "agent.provider_subagents.list.response").find(
+      (message) => message.payload.requestId === "after-open",
+    );
+    expect(reply?.payload).toEqual({
+      requestId: "after-open",
+      parentAgentId: record.id,
+      subagents: [expect.objectContaining({ id: "restored-child", status: "completed" })],
+      error: null,
     });
     expect(resume).not.toHaveBeenCalled();
     expect(manager.getAgent(record.id)).toBeNull();
@@ -3672,7 +4030,9 @@ test("fetch_agent_history_request pages archived historical rows separately", as
 
 test("fetch_agent_history_request filters across history and paginates chronologically", async () => {
   const emitted: SessionOutboundMessage[] = [];
-  const session = createSessionForWorkspaceTests();
+  const session = createSessionForWorkspaceTests({
+    transcriptTextIndex: new TranscriptTextIndex({ resolve: async () => null }),
+  });
   const historyCwd = path.resolve("/tmp/history-search");
   const project = createPersistedProjectRecord({
     projectId: "proj-search",
@@ -3736,6 +4096,7 @@ test("fetch_agent_history_request filters across history and paginates chronolog
     type: "fetch_agent_history_request",
     requestId: "req-search-truncated",
     search: "bill",
+    searchScope: "names_and_messages",
     page: { limit: 1 },
   });
 
@@ -3744,15 +4105,18 @@ test("fetch_agent_history_request filters across history and paginates chronolog
   expect(first.payload.entries.map((entry) => entry.agent.id)).toEqual(["weak"]);
   expect(first.payload.pageInfo.hasMore).toBe(true);
   expect(first.payload.entries[0].searchScore).toBeUndefined();
+  expect(first.payload.messageSearchSkipped).toBeUndefined();
   await session.handleMessage({
     type: "fetch_agent_history_request",
     requestId: "req-search-next",
     search: "bill",
+    searchScope: "names_and_messages",
     page: { limit: 1, cursor: first.payload.pageInfo.nextCursor! },
   });
   expect(emitted).toHaveLength(2);
   const second = filterByType(emitted, "fetch_agent_history_response")[1];
   expect(second.payload.entries.map((entry) => entry.agent.id)).toEqual(["strong"]);
+  expect(second.payload.messageSearchSkipped).toBe(1);
   expect(second.payload.pageInfo.hasMore).toBe(false);
 });
 
@@ -10903,3 +11267,196 @@ describe("moving a workspace's local project with its group", () => {
     }
   });
 });
+
+test("forwarded governance is admitted only from the host-link socket that sent the create, and a storage failure does not fail it (#360 C2)", async () => {
+  vi.useFakeTimers();
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-forwarded-governance-"));
+  try {
+    const cwd = path.join(workdir, "repo");
+    mkdirSync(cwd, { recursive: true });
+    const logger = {
+      child: () => logger,
+      trace: vi.fn(),
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: vi.fn(),
+      error: vi.fn(),
+    };
+    const agentStorage = new AgentStorage(path.join(workdir, "agents"), asSessionLogger(logger));
+    let nextId = 0;
+    const agentManager = new AgentManager({
+      clients: { codex: new CreateAgentTestClient() },
+      registry: agentStorage,
+      logger: asSessionLogger(logger),
+      idFactory: () => `00000000-0000-4000-8000-00000000060${(nextId += 1)}`,
+    });
+    const projectRegistry = new FileBackedProjectRegistry(
+      path.join(workdir, "projects.json"),
+      asSessionLogger(logger),
+    );
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(workdir, "workspaces.json"),
+      asSessionLogger(logger),
+    );
+    await projectRegistry.upsert(
+      createPersistedProjectRecord({
+        projectId: "proj-dev",
+        rootPath: cwd,
+        kind: "git",
+        displayName: "repo",
+        createdAt: "2026-11-23T00:00:00.000Z",
+        updatedAt: "2026-11-23T00:00:00.000Z",
+      }),
+    );
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: "ws-dev",
+        projectId: "proj-dev",
+        cwd,
+        kind: "local_checkout",
+        displayName: "repo",
+        title: null,
+        createdAt: "2026-11-23T00:00:00.000Z",
+        updatedAt: "2026-11-23T00:00:00.000Z",
+      }),
+    );
+    const messages: Array<{ type: string; payload?: { status?: string; agentId?: string } }> = [];
+    const session = asTestSession(
+      new Session({
+        workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+        messageReceipts: createMessageReceiptsStub(),
+        agentMessages: createAgentMessageDeliveryStub(),
+        creationService: createTestCreationService(),
+        clientId: "test-client",
+        serverId: "srv_dev",
+        permissions: OWNER_PERMISSIONS,
+        appVersion: null,
+        onMessage: (message) => messages.push(message as (typeof messages)[number]),
+        logger: asSessionLogger(logger),
+        downloadTokenStore: asDownloadTokenStore(),
+        pushNotifications: asPushNotifications(),
+        paseoHome: path.join(workdir, "paseo-home"),
+        agentManager,
+        agentStorage,
+        projectRegistry,
+        workspaceRegistry,
+        scheduleService: asScheduleService(),
+        checkoutDiffManager: asCheckoutDiffManager({
+          subscribe: async () => ({
+            initial: { cwd, files: [], error: null },
+            unsubscribe: () => {},
+          }),
+          scheduleRefreshForCwd: () => {},
+          onWorkspaceStateMayHaveChanged: () => {},
+          invalidateForge: () => {},
+          getMetrics: () => ({
+            checkoutDiffTargetCount: 0,
+            checkoutDiffSubscriptionCount: 0,
+            checkoutDiffWatcherCount: 0,
+            checkoutDiffFallbackRefreshTargetCount: 0,
+          }),
+          dispose: () => {},
+        }),
+        workspaceGitService: createNoopWorkspaceGitService(),
+        daemonConfigStore: asDaemonConfigStore({
+          get: () => ({ mcp: { injectIntoAgents: false }, providers: {} }),
+          onChange: () => () => {},
+        }),
+        mcpBaseUrl: null,
+        stt: null,
+        tts: null,
+        generateWorkspaceName: async () => ({ title: null, branch: null }),
+        providerSnapshotManager: createProviderSnapshotManagerStub().manager,
+        terminalManager: null,
+      }),
+    );
+    const forwardedGovernance = {
+      supervisorAgentId: "host-coordinator",
+      serverId: "srv_host",
+      workerProfileId: "shared-profile/worker",
+    };
+    // One session, two sockets: a host-link channel and an ordinary connection.
+    const hostLink = {};
+    const ordinary = {};
+    session.setSourceHostLink(hostLink, { producerServerId: "srv_host" });
+    const create = async (requestId: string, source: object) => {
+      await session.handleMessage(
+        {
+          type: "create_agent_request",
+          requestId,
+          workspaceId: "ws-dev",
+          config: { provider: "codex", cwd },
+          forwardedGovernance,
+          labels: {
+            "paseo.parent-agent-id": "host-worker",
+            "paseo.parent-server-id": "srv_host",
+          },
+          attachments: [],
+        },
+        source,
+      );
+      await vi.runAllTimersAsync();
+      const created = messages.find(
+        (message) =>
+          message.payload?.status === "agent_created" &&
+          (message.payload as { requestId?: string }).requestId === requestId,
+      );
+      expect(created, JSON.stringify(messages.map((m) => [m.type, m.payload]))).toBeDefined();
+      return created!.payload!.agentId!;
+    };
+
+    const fromOrdinary = await create("ordinary", ordinary);
+    expect((await agentStorage.get(fromOrdinary))?.forwardedGovernance).toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: "not-host-link" }),
+      "Forwarded governance ignored",
+    );
+
+    const fromLink = await create("host-link", hostLink);
+    expect((await agentStorage.get(fromLink))?.forwardedGovernance).toEqual(forwardedGovernance);
+
+    // The Host's client sends agent.create.request, through the creation service. The socket must
+    // reach admission through every hop, or the governance is silently dropped.
+    await session.handleMessage(
+      {
+        type: "agent.create.request",
+        requestId: "host-route",
+        idempotencyKey: "host-route-key",
+        workspaceId: "ws-dev",
+        config: { provider: "codex", cwd },
+        forwardedGovernance,
+        labels: {
+          "paseo.parent-agent-id": "host-worker",
+          "paseo.parent-server-id": "srv_host",
+        },
+        initialPrompt: "Work",
+      },
+      hostLink,
+    );
+    await vi.runAllTimersAsync();
+    const routed = messages.find(
+      (message) =>
+        message.type === "agent.create.response" &&
+        (message.payload as { requestId?: string }).requestId === "host-route",
+    )?.payload as { agent?: { id: string } | null } | undefined;
+    expect(routed?.agent, JSON.stringify(messages.map((m) => [m.type, m.payload]))).toBeTruthy();
+    expect((await agentStorage.get(routed!.agent!.id))?.forwardedGovernance).toEqual(
+      forwardedGovernance,
+    );
+
+    // The field only feeds a log line, so a storage failure must not fail the create.
+    vi.spyOn(agentStorage, "recordForwardedGovernance").mockRejectedValueOnce(
+      new Error("disk full"),
+    );
+    const failedRecord = await create("record-fails", hostLink);
+    expect(agentManager.getAgent(failedRecord)).toBeDefined();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ agentId: failedRecord }),
+      "Forwarded governance not recorded",
+    );
+  } finally {
+    vi.useRealTimers();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+import { protectAcceptanceNativeSession } from "./agent/private-acceptance-workspace.js";

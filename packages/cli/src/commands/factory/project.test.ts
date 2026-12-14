@@ -319,7 +319,14 @@ describe("paseo factory project drain", () => {
     expect(invoke).toHaveBeenLastCalledWith("factory", "factory.project.pause_all", {
       reason: "drain before restart",
     });
+    invoke.mockResolvedValue({
+      projects: listed.projects.map((row) => ({
+        ...row,
+        cleanupPending: { pauseId: "00000000-0000-4000-8000-000000000001" },
+      })),
+    });
     await run("pause-all", "--reason", "upgrade to 26.11.300");
+    expect(stdout.join("")).toContain("pending");
     expect(invoke).toHaveBeenLastCalledWith("factory", "factory.project.pause_all", {
       reason: "upgrade to 26.11.300",
     });
@@ -332,6 +339,76 @@ describe("paseo factory project drain", () => {
   });
 });
 
-it("registers only per-project Factory commands", () => {
-  expect(createFactoryCommand().commands.map((command) => command.name())).toEqual(["project"]);
+it("registers only project-scoped Factory commands", () => {
+  expect(createFactoryCommand().commands.map((command) => command.name())).toEqual([
+    "project",
+    "machine",
+    "setup",
+  ]);
+});
+
+describe("paseo factory setup", () => {
+  it("resumes from merged policy and owner activation without writing Factory settings", async () => {
+    const projectId = "prj_app";
+    const repository = "acme/app";
+    const registration = vi.fn().mockResolvedValue({ project: { projectId, projectKind: "git" } });
+    connect.mockResolvedValue({
+      addProject: registration,
+      getCheckoutStatus: async () => ({
+        isGit: true,
+        remoteUrl: "https://github.com/acme/app",
+        repoRoot: dir,
+      }),
+      invokePluginRpc: invoke,
+      close,
+      getLastServerInfoMessage: info,
+    });
+    info.mockReturnValue({
+      serverId: "srv",
+      features: { plugins: true, factoryLean: true, factoryLeanSetup: true },
+    });
+    let phase = 0;
+    invoke.mockImplementation(async (_plugin, method) => {
+      if (method === "factory.project.get") {
+        if (phase >= 2) return { ...state, mode: "lean" };
+        return { ...state, state: "off", repository: null };
+      }
+      if (method === "factory.lean.config.read") {
+        const mode = phase >= 1 ? "lean" : "crew";
+        return {
+          repository,
+          file: null,
+          commit: null,
+          effective: {
+            value: { mode },
+            fromFile: [],
+            defaults: [],
+            notUnderstood: [],
+            sectionErrors: [],
+            source: { path: null, commit: null },
+          },
+          installations: [],
+        };
+      }
+      throw new Error(`Unexpected Factory write: ${method}`);
+    });
+
+    for (const status of ["policy-required", "activation-required", "complete"]) {
+      stdout.length = 0;
+      await createFactoryCommand().parseAsync(["setup", path.join(dir, "nested"), "--json"], {
+        from: "user",
+      });
+      expect(JSON.parse(stdout.join(""))).toMatchObject({ projectId, repository, status });
+      phase += 1;
+    }
+    expect(registration.mock.calls).toEqual([[dir], [dir], [dir]]);
+    expect(invoke.mock.calls.map(([, method]) => method)).toEqual([
+      "factory.project.get",
+      "factory.lean.config.read",
+      "factory.project.get",
+      "factory.lean.config.read",
+      "factory.project.get",
+      "factory.lean.config.read",
+    ]);
+  });
 });

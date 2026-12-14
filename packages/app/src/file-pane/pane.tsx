@@ -1,5 +1,7 @@
+import { clipMime } from "@getpaseo/protocol/agent-questions";
+import { WorkspaceClip } from "@/components/workspace-clip";
 import { usePaneContext } from "@/panels/pane-context";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -12,7 +14,7 @@ import { FilePanelLoading } from "@/file-panels/loading";
 import { FilePanelPicker, FilePanelView, useFilePanelChoice, type FilePanel } from "@/file-panels";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
-import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { useSetPanelModified } from "@/panels/panel-instance-attributes";
 import { useSessionStore } from "@/stores/session-store";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
@@ -69,8 +71,6 @@ export function FilePane({
     presentable: isActive,
     lineNavigation: location.lineStart ? navigationRevision : null,
   });
-  const [modified, setModified] = useState(false);
-  usePublishPanelInstanceAttributes({ modified, suspendPendingSave: handle?.holdWrites });
   const panelLocation = useMemo(
     () => ({
       lineStart: location.lineStart,
@@ -103,7 +103,19 @@ export function FilePane({
   } else if (!panel) {
     body = (
       <>
-        <Text style={styles.mutedText}>{t("panels.file.binaryPreviewUnavailable")}</Text>
+        {clipMime(path) && target ? (
+          isActive && (
+            <WorkspaceClip
+              key={targetKey}
+              path={path}
+              root={root}
+              serverId={serverId}
+              mime={clipMime(path)!}
+            />
+          )
+        ) : (
+          <Text style={styles.mutedText}>{t("panels.file.binaryPreviewUnavailable")}</Text>
+        )}
         <Text style={styles.mutedText}>{formatFileSize(snapshot.size)}</Text>
         <Button variant="outline" size="sm" onPress={downloadFile}>
           {t("workspace.fileActions.download")}
@@ -120,7 +132,7 @@ export function FilePane({
           file={handle.file}
           params={panelLocation}
           revision={navigationRevision}
-          onModifiedChange={setModified}
+          suspendPendingSave={handle.holdWrites}
         />
       </View>
     );
@@ -138,24 +150,24 @@ function MountedFilePanel({
   file,
   params,
   revision,
-  onModifiedChange,
+  suspendPendingSave,
 }: {
   panel: FilePanel;
   file: PluginFile;
   params: { path: string; lineStart?: number; lineEnd?: number };
   revision: number;
-  onModifiedChange: (modified: boolean) => void;
+  suspendPendingSave: () => () => void;
 }) {
   const { state, setCurrentTabState } = usePaneContext();
+  const setModified = useSetPanelModified(suspendPendingSave);
   const tab = useMemo<PluginTab>(
     () => ({
-      setModified: onModifiedChange,
+      setModified,
       state,
       setState: setCurrentTabState,
     }),
-    [onModifiedChange, state, setCurrentTabState],
+    [setModified, state, setCurrentTabState],
   );
-  useEffect(() => () => onModifiedChange(false), [onModifiedChange]);
   return <FilePanelView panel={panel} file={file} tab={tab} params={params} revision={revision} />;
 }
 

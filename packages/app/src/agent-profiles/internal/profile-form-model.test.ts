@@ -824,3 +824,171 @@ it("round-trips explicit uncapped policy and allows selecting a finite limit aga
   expect(model.getState().submitValue?.maxWorkers).toBe(3);
   expect(model.getState().submitValue?.uncappedWorkers).toBe(false);
 });
+
+const ANTIGRAVITY: ProviderSnapshotEntry = {
+  provider: "antigravity",
+  status: "ready",
+  enabled: true,
+  label: "Antigravity",
+  modes: [{ id: "full-access", label: "Full access" }],
+  models: [
+    {
+      provider: "antigravity",
+      id: "gemini-4-neon",
+      label: "Gemini 4 Neon",
+      isDefault: true,
+      aliases: ["gemini-4-neon-high", "gemini-4-neon-xhigh"],
+      thinkingOptions: [
+        { id: "low", label: "Low" },
+        { id: "high", label: "High" },
+        { id: "xhigh", label: "Extra high" },
+      ],
+      defaultThinkingOptionId: "high",
+    },
+    {
+      provider: "antigravity",
+      id: "gemini-pro-orchestrator-neon",
+      label: "Orchestrator (Neon)",
+      thinkingOptions: [],
+    },
+  ],
+};
+
+it("hides thinking disclosure when a fixed-budget model has no thinking options or saved value", () => {
+  const model = openAgentProfileForm({
+    mode: "edit",
+    profile: {
+      id: "orchestrator-neon",
+      name: "Orchestrator",
+      provider: "antigravity",
+      model: "gemini-pro-orchestrator-neon",
+    },
+  });
+  model.applyProviderCatalog([ANTIGRAVITY]);
+  expect(model.getState().thinkingOptions).toEqual([]);
+  expect(model.getState().disclosure.showThinkingField).toBe(false);
+});
+
+it("offers Model default to clear a stale saved thinking option on a fixed-budget model, then hides the field", () => {
+  const model = openAgentProfileForm({
+    mode: "edit",
+    profile: {
+      id: "orchestrator-neon",
+      name: "Orchestrator",
+      provider: "antigravity",
+      model: "gemini-pro-orchestrator-neon",
+      thinkingOptionId: "high",
+    },
+  });
+  model.applyProviderCatalog([ANTIGRAVITY]);
+  expect(model.getState().disclosure.showThinkingField).toBe(true);
+  expect(model.getState().thinkingOptions).toEqual([
+    {
+      id: "model-default",
+      value: "",
+      label: "Model default",
+      testID: "agent-profile-thinking-option-model-default",
+    },
+  ]);
+
+  model.setThinking("", { label: "Model default" });
+  expect(model.getState().thinkingOptionId).toBe("");
+  expect(model.getState().thinkingOptions).toEqual([]);
+  expect(model.getState().disclosure.showThinkingField).toBe(false);
+});
+
+it("resolves legacy model aliases for display and thinking options while preserving alias-implied effort", () => {
+  const model = openAgentProfileForm({
+    mode: "edit",
+    profile: {
+      id: "neon-xhigh",
+      name: "Neon Max",
+      provider: "antigravity",
+      model: "gemini-4-neon-xhigh",
+    },
+  });
+  model.applyProviderCatalog([ANTIGRAVITY]);
+  expect(model.getState().modelDisplay).toEqual({ label: "Gemini 4 Neon" });
+  expect(model.getState().thinkingOptions.map((option) => option.value)).toEqual([
+    "low",
+    "high",
+    "xhigh",
+  ]);
+  expect(model.getState().thinkingOptionId).toBe("xhigh");
+  expect(model.getState().thinkingDisplay).toEqual({ label: "Extra high" });
+  expect(model.getState().disclosure.showThinkingField).toBe(true);
+
+  model.setName("Neon Max Edited");
+  expect(model.getState().submitValue?.thinkingOptionId).toBe("xhigh");
+});
+
+it("keeps an explicit saved thinkingOptionId authoritative over an alias-implied effort", () => {
+  const model = openAgentProfileForm({
+    mode: "edit",
+    profile: {
+      id: "neon-override",
+      name: "Neon Override",
+      provider: "antigravity",
+      model: "gemini-4-neon-xhigh",
+      thinkingOptionId: "low",
+    },
+  });
+  model.applyProviderCatalog([ANTIGRAVITY]);
+  expect(model.getState().thinkingOptionId).toBe("low");
+  expect(model.getState().thinkingDisplay).toEqual({ label: "Low" });
+  expect(model.getState().submitValue?.thinkingOptionId).toBe("low");
+});
+
+it("keeps inherited thinking unset in shared workflows while naming the alias-implied effort", () => {
+  const model = openAgentProfileForm({
+    mode: "edit",
+    inheritThinking: true,
+    profile: {
+      id: "neon-shared",
+      name: "Neon Shared",
+      provider: "antigravity",
+      model: "gemini-4-neon-xhigh",
+    },
+  });
+  model.applyProviderCatalog([ANTIGRAVITY]);
+  expect(model.getState().thinkingOptionId).toBe("");
+  expect(model.getState().thinkingDisplay).toEqual({ label: "Model default (Extra high)" });
+  expect(model.getState().submitValue?.thinkingOptionId).toBeUndefined();
+});
+
+it("keeps non-Antigravity model aliases on their model default thinking level", () => {
+  const OTHER_PROVIDER: ProviderSnapshotEntry = {
+    provider: "other-plugin",
+    status: "ready",
+    enabled: true,
+    label: "Other Plugin",
+    modes: [{ id: "default", label: "Default" }],
+    models: [
+      {
+        provider: "other-plugin",
+        id: "alpha",
+        label: "Alpha",
+        isDefault: true,
+        aliases: ["alpha-high"],
+        defaultThinkingOptionId: "low",
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High" },
+        ],
+      },
+    ],
+  };
+  const model = openAgentProfileForm({
+    mode: "edit",
+    profile: {
+      id: "other-alias",
+      name: "Other Alias",
+      provider: "other-plugin",
+      model: "alpha-high",
+    },
+  });
+  model.applyProviderCatalog([OTHER_PROVIDER]);
+  expect(model.getState().thinkingOptionId).toBe("low");
+  model.setName("Other Alias Edited");
+  expect(model.getState().submitValue?.thinkingOptionId).toBe("low");
+});

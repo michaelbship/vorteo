@@ -306,6 +306,7 @@ export async function chooseAccount(input: {
   const avoid = new Set(
     candidates.filter((provider) => provider === input.avoid || placed.get(provider) === avoided),
   );
+  // This advisory pick cannot bind a subsequent create to the model used for ranking.
   const ranked = rankAccounts({ candidates, usage, nowMs: input.nowMs, avoid });
   return {
     provider: ranked.chosen ? (placed.get(ranked.chosen.provider) ?? null) : null,
@@ -372,7 +373,7 @@ export function daemonFactoryAccounts(input: {
       return input.readUsage({ forceRefresh: true });
     },
     async defaultProvider() {
-      return (await resolveDefaultLaunch(input))?.provider ?? null;
+      return (await resolveDefaultLaunch(input, { bareProviderOnly: true }))?.provider ?? null;
     },
     async destinationAccounts(serverId) {
       const authority = await input.readInstallationSettings().catch((error: unknown) => {

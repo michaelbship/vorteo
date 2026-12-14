@@ -1,8 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  AGENT_STATE_WORD_KEYS,
+  agentStateFromStatus,
+  agentStateMark,
   aggregateSidebarStateBuckets,
+  cornerStateMark,
   deriveSidebarStateBucket,
   type SidebarStateBucket,
+  STATUS_BUCKET_ORDER,
+  STATUS_KEY_ORDER,
+  statusKeyEntries,
 } from "./sidebar-agent-state";
 
 describe("deriveSidebarStateBucket", () => {
@@ -95,5 +102,71 @@ describe("aggregateSidebarStateBuckets", () => {
     expect(aggregateSidebarStateBuckets(buckets)).toBe(
       aggregateSidebarStateBuckets(buckets.toReversed()),
     );
+  });
+});
+
+describe("agentStateFromStatus", () => {
+  it("describes a lifecycle status as one of the shared states", () => {
+    // Starting counts as working: the agent has been told to go.
+    expect(agentStateFromStatus("initializing")).toBe("running");
+    expect(agentStateFromStatus("running")).toBe("running");
+    expect(agentStateFromStatus("error")).toBe("failed");
+    expect(agentStateFromStatus("failed")).toBe("failed");
+    // Nothing running and nothing new is the quiet state.
+    expect(agentStateFromStatus("idle")).toBe("done");
+    expect(agentStateFromStatus("closed")).toBe("done");
+  });
+
+  it("leaves a status that is not an agent's lifecycle to its own surface", () => {
+    expect(agentStateFromStatus("canceled")).toBeNull();
+    expect(agentStateFromStatus("future_internal_status")).toBeNull();
+  });
+});
+
+describe("statusKeyEntries", () => {
+  const everyState = Object.keys(AGENT_STATE_WORD_KEYS).sort();
+
+  it("lists every state exactly once and marks only the current one", () => {
+    for (const current of STATUS_BUCKET_ORDER) {
+      const entries = statusKeyEntries(current);
+      expect(entries.map((entry) => entry.state).sort()).toEqual(everyState);
+      expect(entries.filter((entry) => entry.current).map((entry) => entry.state)).toEqual([
+        current,
+      ]);
+    }
+  });
+
+  it("keeps the states a mark can show in the order the status groups use", () => {
+    const shown = statusKeyEntries("waiting").map((entry) => entry.state);
+    expect(shown.filter((state) => state !== "waiting")).toEqual(STATUS_BUCKET_ORDER);
+  });
+});
+
+describe("agentStateMark", () => {
+  it("gives every state a mark of its own", () => {
+    const marks = STATUS_KEY_ORDER.map((state) => agentStateMark(state));
+    expect(new Set(marks.map((mark) => `${mark.shape} ${mark.tone}`)).size).toBe(
+      STATUS_KEY_ORDER.length,
+    );
+  });
+
+  it("tells the states that want the owner apart by shape, not by colour alone", () => {
+    const wantsOwner = ["needs_input", "failed", "attention"] as const;
+    const shapes = wantsOwner.map((state) => agentStateMark(state).shape);
+    expect(new Set(shapes).size).toBe(wantsOwner.length);
+  });
+
+  it("gives only live work the turning ring", () => {
+    expect(STATUS_KEY_ORDER.filter((state) => agentStateMark(state).live)).toEqual(["running"]);
+  });
+});
+
+describe("cornerStateMark", () => {
+  it("puts the shared mark on an icon's corner and leaves a quiet icon unmarked", () => {
+    for (const state of STATUS_KEY_ORDER.filter((candidate) => candidate !== "done")) {
+      expect(cornerStateMark(state)).toEqual(agentStateMark(state));
+    }
+    expect(cornerStateMark("done")).toBeNull();
+    expect(cornerStateMark(null)).toBeNull();
   });
 });

@@ -56,6 +56,7 @@ import {
   writeJson as json,
 } from "./installer/primitives.mjs";
 import { HOST_EXIT_TIMEOUT_SECONDS, createLaunchdManager } from "./installer/launchd.mjs";
+import { servicePath } from "./installer/service-path.mjs";
 import {
   AGENT_SCRIPT,
   COORDINATOR_ENTRYPOINT,
@@ -71,6 +72,22 @@ import {
   renderSkill,
   waitForInstallation,
 } from "./installer/host-installation.mjs";
+
+export function legacyHostServiceEnv({
+  platform = process.platform,
+  home = os.homedir(),
+  nodeDirectory = path.dirname(process.execPath),
+  envPath = process.env.PATH,
+  hostHome,
+  hostClientFile,
+}) {
+  return {
+    HOME: home,
+    PATH: servicePath({ platform, home, nodeDirectory, envPath }),
+    PASEO_HOME: hostHome,
+    VORTEO_INSTALLATION_CLIENT_CONFIG: hostClientFile,
+  };
+}
 
 // Kept as a re-export: earlier callers and tests import it from this script.
 export { assertProtectedPaths };
@@ -281,12 +298,7 @@ async function install(planFile) {
       root: plan.projectsFolder,
     });
   }
-  const env = {
-    HOME: os.homedir(),
-    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-    PASEO_HOME: hostHome,
-    VORTEO_INSTALLATION_CLIENT_CONFIG: hostClientFile,
-  };
+  const env = legacyHostServiceEnv({ hostHome, hostClientFile });
   launchd.write({
     label: `${name}.host`,
     argv: [process.execPath, path.join(release, SUPERVISOR_ENTRYPOINT)],

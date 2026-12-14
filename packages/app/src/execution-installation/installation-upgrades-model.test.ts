@@ -9,7 +9,9 @@ import type {
 } from "@getpaseo/protocol/installation-upgrades";
 import {
   activeUpgrade,
+  canRetryUpgradeWait,
   coordinatorFollowView,
+  failedUpgradesNeedingReview,
   DELEGATION_VISIBLE_POLL_MS,
   installationChangesPollMs,
   sourceUpgradesPollMs,
@@ -18,6 +20,7 @@ import {
   pendingUpgradeDecisions,
   upgradeDecisions,
   restoreProgress,
+  shownFinishedUpgrade,
   snapshotPartsSummary,
   snapshotReasonLabel,
   snapshotRestorePlan,
@@ -25,6 +28,7 @@ import {
   upgradeApprovalText,
   upgradeOffer,
   upgradeStepRows,
+  upgradesStillOpen,
 } from "./installation-upgrades-model";
 import { coordinatorSettingsView } from "./coordinator-settings-model";
 
@@ -135,6 +139,160 @@ describe("safety snapshots", () => {
 });
 
 describe("release upgrades", () => {
+  // #639: a forward failure the installation has moved past no longer asks for the owner. A
+  // failure to the installed release itself, or an owner-requested one that may be a rollback,
+  // still does.
+  it.each([
+    [
+      "update check, older than installed",
+      "release-26.11.600-beta",
+      "release-26.11.2400",
+      "update-check",
+      0,
+    ],
+    [
+      "update check, the installed release itself",
+      "release-26.11.2400",
+      "release-26.11.2400",
+      "update-check",
+      1,
+    ],
+    [
+      "update check, beta of the installed stable",
+      "release-26.11.2400-beta",
+      "release-26.11.2400",
+      "update-check",
+      0,
+    ],
+    [
+      "update check, newer than installed",
+      "release-26.12.100",
+      "release-26.11.2400",
+      "update-check",
+      1,
+    ],
+    [
+      "owner request to an older release (a rollback)",
+      "release-26.11.600",
+      "release-26.11.2400",
+      "owner",
+      1,
+    ],
+  ])("a failed upgrade (%s)", (_name, target, installed, origin, open) => {
+    const failed = {
+      ...upgrade("failed", "2026-11-06T00:00:00.000Z", target),
+      origin,
+    } as InstallationUpgrade;
+    expect(upgradesStillOpen(upgrades([failed], installed))).toHaveLength(open);
+  });
+
+  it("clears a forward failure across all views using the legacy ahead-of tag", () => {
+    const failed = {
+      ...upgrade("failed", "2026-11-06T00:00:00.000Z", "release-26.11.600-beta"),
+      automatic: true,
+    };
+    const status: UpgradeStatus = {
+      ...upgrades([failed], null),
+      current: {
+        sourceCommit: "c".repeat(40),
+        release: null,
+        aheadOf: "release-26.11.600-beta",
+      },
+      policy: { mode: "automatic", channel: "beta" },
+    };
+
+    expect({
+      warnings: failedUpgradesNeedingReview(status),
+      finished: shownFinishedUpgrade(status),
+      notice: installationUpdateEntry(status),
+    }).toEqual({ warnings: [], finished: null, notice: null });
+    expect(upgradesStillOpen(upgrades([failed], null))).toHaveLength(1);
+  });
+
+  describe("a failed upgrade the installation was installed past another way", () => {
+    const before = "1".repeat(40);
+    const release = "a".repeat(40);
+    const other = "c".repeat(40);
+    const steps = ["snapshot", "fetch", "host", "coordinator", "dev"] as const;
+    function failedAt(
+      step: (typeof steps)[number],
+      origin: InstallationUpgrade["origin"] = "update-check",
+    ): InstallationUpgrade {
+      const failed = steps.indexOf(step);
+      return {
+        ...upgrade("failed", "2026-12-07T18:53:25.000Z", "release-26.12.700"),
+        origin,
+        sourceCommit: release,
+        previousCommit: before,
+        steps: steps.map((name, index) => {
+          let status: InstallationUpgrade["steps"][number]["status"] =
+            index < failed ? "succeeded" : "skipped";
+          if (index === failed) status = "failed";
+          return { name, status, detail: "" };
+        }),
+      };
+    }
+    function installed(
+      sourceCommit: string,
+      version: string | undefined,
+    ): UpgradeStatus["current"] {
+      return { sourceCommit, release: null, ...(version ? { version } : {}) };
+    }
+
+    it("keeps a failed rollback in the warnings and finished summary after a newer Host install", () => {
+      const rollback = failedAt("snapshot", "owner");
+      const status = { ...upgrades([rollback], null), current: installed(other, "26.12.800") };
+
+      expect({
+        warnings: failedUpgradesNeedingReview(status),
+        finished: shownFinishedUpgrade(status),
+      }).toEqual({ warnings: [rollback], finished: rollback });
+    });
+
+    it("keeps a Dev failure visible while the Host still runs the build the update installed", () => {
+      const failed = { ...failedAt("dev"), effectiveCommit: other };
+      const status = { ...upgrades([failed], null), current: installed(other, "26.12.700") };
+
+      expect({
+        warnings: failedUpgradesNeedingReview(status),
+        finished: shownFinishedUpgrade(status),
+      }).toEqual({ warnings: [failed], finished: failed });
+    });
+
+    // Where the Host is now: still on the commit the upgrade started from, on the release's own
+    // commit, or on another commit installed since.
+    const hosts = { "its start": before, "the release": release, "another build": other };
+    it.each([
+      ["snapshot", "update-check", "another build", "26.12.700", 0],
+      ["fetch", "update-check", "the release", "26.12.700", 0],
+      ["snapshot", "update-check", "another build", "26.12.800", 0],
+      ["snapshot", "update-check", "its start", "26.12.600", 1],
+      ["snapshot", "update-check", "another build", "26.12.600", 1],
+      ["snapshot", "update-check", "another build", undefined, 1],
+      ["host", "update-check", "the release", "26.12.700", 1],
+      ["host", "update-check", "another build", "26.12.700", 0],
+      ["dev", "update-check", "the release", "26.12.700", 1],
+      ["dev", "update-check", "another build", "26.12.700", 0],
+    ] as const)(
+      "failed at %s (%s), Host now on %s at version %s: %i still open",
+      (step, origin, host, version, open) => {
+        const failed = failedAt(step, origin);
+        const status = { ...upgrades([failed], null), current: installed(hosts[host], version) };
+        expect(upgradesStillOpen(status)).toHaveLength(open);
+        expect(failedUpgradesNeedingReview(status)).toHaveLength(open);
+        // Resolved, it no longer sits beside the Updates status or in Open questions.
+        expect(shownFinishedUpgrade(status) === null).toBe(open === 0);
+        const automatic = { ...status, upgrades: [{ ...failed, automatic: true }] };
+        expect(
+          installationUpdateEntry({
+            ...automatic,
+            policy: { mode: "automatic", channel: "stable" },
+          })?.kind ?? null,
+        ).toBe(open ? "notice" : null);
+      },
+    );
+  });
+
   it("finds the active and the latest finished upgrade", () => {
     const failed = upgrade("failed", "2026-10-29T00:00:00.000Z");
     const pending = upgrade("pending", "2026-10-30T00:00:00.000Z");
@@ -180,11 +338,49 @@ describe("release upgrades", () => {
     );
     expect(pendingUpgradeDecisions(status)).toEqual(["approve-after-work", "approve", "reject"]);
     expect(pendingUpgradeDecisions(upgrades([]))).toEqual(["approve", "reject"]);
-    // An upgrade waiting for current work offers only Install now.
+    // Older coordinators only support installing now.
     const waiting = {
       ...upgrade("running", "2026-10-30T00:00:00.000Z"),
       restart: "after-work" as const,
     };
+    const paused = {
+      ...waiting,
+      safeWait: { step: "dev", reason: "work", since: waiting.createdAt },
+    } as const;
+    expect(upgradeDecisions(status, paused)).toEqual(["defer-dev", "cancel-remaining", "approve"]);
+    expect(
+      upgradeDecisions(status, { ...paused, safeWait: { ...paused.safeWait, step: "host" } }),
+    ).toEqual(["cancel-remaining", "approve"]);
+    const expired = { ...paused, status: "failed", effectiveCommit: "b".repeat(40) } as const;
+    const history = { ...status, upgrades: [expired] };
+    expect(upgradeDecisions(history, expired)).toEqual(["retry-wait"]);
+    expect(upgradeDecisions({ ...history, current: null }, expired)).toEqual([]);
+    const changed = { ...status.current!, sourceCommit: "c".repeat(40) };
+    expect(upgradeDecisions({ ...history, current: changed }, expired)).toEqual([]);
+    const rollback = {
+      ...upgrade("succeeded", waiting.createdAt),
+      id: "other",
+      steps: [{ name: "host", status: "succeeded", detail: "" } as const],
+    };
+    expect(upgradeDecisions(upgrades([rollback, expired]), expired)).toEqual([]);
+    const source = {
+      ...expired,
+      kind: "source-upgrade",
+      reason: "Update",
+      requestedBy: "Owner",
+      lastRelease: null,
+    } as const;
+    const sources = {
+      available: true,
+      detail: "",
+      upgrades: [source],
+      current: { ...changed, lastRelease: null, ahead: true },
+      rollback: { available: false, detail: "" },
+    };
+    expect(canRetryUpgradeWait(sources, source)).toBe(false);
+    sources.current.sourceCommit = source.effectiveCommit;
+    expect(canRetryUpgradeWait(sources, source)).toBe(true);
+    expect(installationUpdateEntry({ ...status, upgrades: [expired] })?.kind).toBe("notice");
     expect(upgradeDecisions(status, waiting)).toEqual(["approve"]);
     expect(upgradeDecisions(status, { ...waiting, restart: "now" as const })).toEqual([]);
   });

@@ -5,26 +5,21 @@ import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
+import { recordedWorkspaceAgentIds } from "@/utils/workspace-agent-membership";
 import { messageQueueKey, readSharedQueue, watchSharedQueue } from "./runtime";
 
 const ignoreSubscriptionError = () => {};
+const NO_AGENT_IDS: readonly string[] = [];
 
-export function WorkspaceQueueCount({
-  serverId,
-  workspaceId,
-}: {
-  serverId: string;
-  workspaceId: string;
-}) {
+export function useWorkspaceQueueCount(serverId: string, workspaceId: string): number {
   const connected = useHostRuntimeIsConnected(serverId);
   const agentIds = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
-      if (!session?.serverInfo?.features?.durableMessageQueue) return [];
-      return [...session.agents.values()]
-        .filter((agent) => agent.workspaceId === workspaceId && !agent.archivedAt)
-        .map((agent) => agent.id)
-        .sort();
+      if (!session?.serverInfo?.features?.durableMessageQueue) return NO_AGENT_IDS;
+      // Shared with every other row on this host. A queue stays with the workspace its thread
+      // is recorded in, never the one a child is shown under; see workspace-agent-membership.
+      return recordedWorkspaceAgentIds(session.agents, workspaceId);
     }),
   );
   // Observe every task in the row, including tasks that have never been opened
@@ -44,7 +39,17 @@ export function WorkspaceQueueCount({
       retry: false,
     })),
   );
-  const count = queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
+  return queues.reduce((total, queue) => total + (queue.data?.items.length ?? 0), 0);
+}
+
+export function WorkspaceQueueCount({
+  serverId,
+  workspaceId,
+}: {
+  serverId: string;
+  workspaceId: string;
+}) {
+  const count = useWorkspaceQueueCount(serverId, workspaceId);
   if (!count) return null;
   return (
     <SidebarCountBadge

@@ -1,3 +1,7 @@
+import {
+  findNativeSessionBusyError,
+  NativeSessionBusyError,
+} from "../agent/native-session-busy.js";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
@@ -15,7 +19,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { afterEach, expect, test } from "vitest";
-import { connectSessionHost, type HostedSession, type SessionHostClient } from "./client.js";
+import {
+  connectSessionHost,
+  SessionHostFrameTooLargeError,
+  type HostedSession,
+  type SessionHostClient,
+} from "./client.js";
 import {
   claimSocketPath,
   createRotatingAppender,
@@ -34,7 +43,12 @@ import {
   type SessionHost,
   type SessionHostLimits,
 } from "./host.js";
-import { SELF_PROBE_RELEASE, SESSION_HOST_PROTOCOL_VERSION } from "./protocol.js";
+import {
+  FACTORY_CLOSE_HELLO_SUFFIX,
+  MAX_FRAME_BYTES,
+  SELF_PROBE_RELEASE,
+  SESSION_HOST_PROTOCOL_VERSION,
+} from "./protocol.js";
 
 const token = "test-session-host-token";
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -104,8 +118,10 @@ async function hostWith(
     limits?: Partial<SessionHostLimits>;
     audit?: (record: SessionHostAuditRecord) => void;
     socketPath?: string;
+    claudeMemoryPool?: true;
     token?: string | (() => Promise<string>);
     openSession?: () => Promise<HostedSessionPort>;
+    factoryCapabilities?: { factoryManagedCodex: true; factoryPrivateAcceptance?: true };
   } = {},
 ) {
   const socketPath = input.socketPath ?? join(scratchDirectory(), "host.sock");
@@ -116,6 +132,8 @@ async function hostWith(
     openSession: input.openSession ?? (async () => session.port),
     limits: input.limits,
     audit: input.audit,
+    claudeMemoryPool: input.claudeMemoryPool,
+    ...input.factoryCapabilities,
   });
   cleanups.push(() => host.close());
   return { socketPath, host };
@@ -164,17 +182,97 @@ async function rawPeer(socketPath: string) {
     frames,
     closed,
     send: (frame: unknown) => socket.write(`${JSON.stringify(frame)}\n`),
-    hello: (helloToken = token) =>
+    hello: (helloToken = token, release?: string) =>
       socket.write(
         `${JSON.stringify({
           type: "hello",
           protocolVersion: SESSION_HOST_PROTOCOL_VERSION,
           token: helloToken,
-          client: { pid: process.pid },
+          client: { pid: process.pid, release },
         })}\n`,
       ),
   };
 }
+
+test("a host advertises Claude memory pools only to workers that request support", async () => {
+  const { socketPath } = await hostWith(controllableSession(), { claudeMemoryPool: true });
+  const legacyPeer = await rawPeer(socketPath);
+  legacyPeer.hello(token, `previous-worker${FACTORY_CLOSE_HELLO_SUFFIX}`);
+  await expect.poll(() => legacyPeer.frames[0]).toMatchObject({ type: "hello" });
+  expect(legacyPeer.frames[0]).not.toHaveProperty("claudeMemoryPool");
+
+  const current = await worker(socketPath);
+  expect(current.claudeMemoryPool).toBe(true);
+});
+
+test("private Acceptance requires negotiation on the exact Host connection", async () => {
+  const provider = controllableSession();
+  const { socketPath, host } = await hostWith(provider, {
+    factoryCapabilities: { factoryManagedCodex: true, factoryPrivateAcceptance: true },
+  });
+  const legacyPeer = await rawPeer(socketPath);
+  // The intermediate worker knew transport redaction, but did not require native ID custody.
+  legacyPeer.hello(
+    token,
+    `previous-worker [factory-private-acceptance-v1]${FACTORY_CLOSE_HELLO_SUFFIX}`,
+  );
+  await expect
+    .poll(() => legacyPeer.frames[0])
+    .toMatchObject({
+      type: "hello",
+      factoryManagedCodex: true,
+      factoryOrphanClose: true,
+    });
+  expect(legacyPeer.frames[0]).not.toHaveProperty("factoryPrivateAcceptance");
+  legacyPeer.send({
+    type: "open",
+    requestId: "legacy-ordinary",
+    sessionId: "legacy-ordinary",
+    provider: "fake",
+    config: {},
+  });
+  await expect
+    .poll(() => legacyPeer.frames[1])
+    .toMatchObject({
+      type: "result",
+      requestId: "legacy-ordinary",
+    });
+
+  const capable = await worker(socketPath);
+  expect(capable.factoryPrivateAcceptance).toBe(true);
+  const open = { sessionId: "acceptance", provider: "fake", config: {} };
+  const attach = { sessionId: open.sessionId, afterSeq: 0 };
+  await capable.open({ ...open, requirePrivateAcceptance: true });
+  const reconnected = await worker(socketPath);
+  await expect(
+    reconnected.attach({ ...attach, requirePrivateAcceptance: true }),
+  ).resolves.toMatchObject({ sessionId: open.sessionId });
+
+  await host.close();
+  const ordinary = controllableSession();
+  await hostWith(ordinary, { socketPath, factoryCapabilities: { factoryManagedCodex: true } });
+  const replacement = await worker(socketPath);
+  expect(replacement.host.id).not.toBe(capable.host.id);
+  expect(replacement.factoryManagedCodex).toBe(true);
+  expect(replacement.closeFactoryOrphan).toBeTypeOf("function");
+  expect(replacement.factoryPrivateAcceptance).toBeUndefined();
+  const refusal = {
+    code: "version",
+    message: "The session host does not support private Factory Acceptance.",
+  };
+  await expect(replacement.open({ ...open, requirePrivateAcceptance: true })).rejects.toMatchObject(
+    refusal,
+  );
+  expect(await replacement.list()).toEqual([]);
+  const ordinarySession = await replacement.open(open);
+  await expect(
+    replacement.attach({ ...attach, requirePrivateAcceptance: true }),
+  ).rejects.toMatchObject(refusal);
+  // A refused attach never reaches the Host or fences the ordinary attachment.
+  await expect(ordinarySession.call({ method: "startTurn", prompt: "ordinary" })).resolves.toEqual({
+    turnId: "turn-1",
+  });
+});
 
 test("a running turn survives its worker; the next worker replays what it missed and finishes it", async () => {
   const provider = controllableSession();
@@ -345,6 +443,33 @@ test("a malformed or oversized frame after hello ends only that connection", asy
   await expect.poll(() => seen.seqs).toEqual([1]);
 });
 
+test("the client refuses a prompt over the frame limit without ending the connection or the running turn", async () => {
+  const provider = controllableSession();
+  const { socketPath } = await hostWith(provider);
+  const client = await worker(socketPath);
+  const session = await client.open({ sessionId: "agent-1", provider: "fake", config: {} });
+  const seen = record(session);
+  const detached: string[] = [];
+  session.onDetached((reason) => detached.push(reason));
+  await session.call({ method: "startTurn", prompt: "long task" });
+
+  const refused = session.call({ method: "startTurn", prompt: "x".repeat(MAX_FRAME_BYTES) });
+  await expect(refused).rejects.toBeInstanceOf(SessionHostFrameTooLargeError);
+  await expect(refused).rejects.toMatchObject({
+    code: "frame_too_large",
+    limitBytes: MAX_FRAME_BYTES,
+    message:
+      "These attachments are too large to send together (33 MB; the limit is 32 MB). Send fewer or smaller images.",
+  });
+
+  expect(client.closed).toBe(false);
+  expect(await client.list()).toHaveLength(1);
+  provider.emit({ type: "text", text: "the running turn continues" });
+  await expect.poll(() => seen.seqs).toEqual([1, 2]);
+  expect(detached).toEqual([]);
+  expect(provider.counts).toEqual({ interrupted: 0, closed: 0 });
+});
+
 test("an event too large for one frame is replaced by a marker so seqs stay contiguous", async () => {
   const provider = controllableSession();
   const { socketPath } = await hostWith(provider, { limits: { maxFrameBytes: 16 * 1024 } });
@@ -474,6 +599,59 @@ test("a failed close keeps the session hosted so it can be retried", async () =>
   expect(provider.counts.closed).toBe(1);
   await expect(again.attach({ sessionId: "agent-1", afterSeq: 0 })).rejects.toMatchObject({
     code: "not_found",
+  });
+});
+
+test("a hosted start preserves a native session busy refusal", async () => {
+  const provider = controllableSession();
+  const port: HostedSessionPort = {
+    ...provider.port,
+    call: async () => {
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: { kind: "codex_cli" },
+        canContinueInCopy: true,
+      });
+    },
+  };
+  const { socketPath } = await hostWith(provider, { openSession: async () => port });
+  const legacy = await rawPeer(socketPath);
+  legacy.hello(token, "previous-worker");
+  await expect.poll(() => legacy.frames[0]?.type).toBe("hello");
+  legacy.send({
+    type: "open",
+    requestId: "legacy-open",
+    sessionId: "legacy-agent",
+    provider: "fake",
+    config: {},
+  });
+  await expect
+    .poll(() => legacy.frames.find((frame) => frame.requestId === "legacy-open")?.type)
+    .toBe("result");
+  legacy.send({
+    type: "call",
+    requestId: "legacy-start",
+    sessionId: "legacy-agent",
+    call: { method: "startTurn", prompt: "go" },
+  });
+  const legacyReply = () => legacy.frames.find((frame) => frame.requestId === "legacy-start");
+  await expect.poll(legacyReply).toEqual({
+    type: "error",
+    requestId: "legacy-start",
+    code: "failed",
+    message: expect.stringContaining("Codex session"),
+  });
+
+  const client = await worker(socketPath);
+  const session = await client.open({ sessionId: "agent-1", provider: "fake", config: {} });
+  const error = await session
+    .call({ method: "startTurn", prompt: "go" })
+    .catch((cause: unknown) => cause);
+  expect(findNativeSessionBusyError(error)).toMatchObject({
+    sessionId: "held-thread",
+    holder: { kind: "codex_cli" },
+    canContinueInCopy: true,
   });
 });
 

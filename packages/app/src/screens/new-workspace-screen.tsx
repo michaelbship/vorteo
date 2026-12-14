@@ -18,6 +18,10 @@ import { buildWorkspaceDraftAgentConfig } from "./workspace/workspace-draft-agen
 import { useAppSettings } from "@/hooks/use-settings";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import {
+  clearAttachedNodes,
+  getAttachedNodesSelection,
+} from "@/task-environments/attached-nodes-store";
+import {
   readExecutionInstallation,
   installationDefaultServerId,
 } from "@/execution-installation/policy";
@@ -29,7 +33,11 @@ import type {
   CreateAgentRequestOptions,
   CreateWorkspaceRequestOptions,
 } from "@getpaseo/client/internal/daemon-client";
-import type { AgentSnapshotPayload, CreationSnapshot } from "@getpaseo/protocol/messages";
+import type {
+  AgentSnapshotPayload,
+  CreationSnapshot,
+  WorkspaceMatch,
+} from "@getpaseo/protocol/messages";
 import { encodeImages } from "@/utils/encode-images";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -116,8 +124,16 @@ import { useProjectIcons } from "@/projects/icons";
 import { useNewWorkspaceProjectStore } from "@/stores/new-workspace-project-store";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { ComposerAttachment } from "@/attachments/types";
-import { useDraftWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
+import {
+  useDraftWorkspaceAttachmentScopeKey,
+  useWorkspaceAttachments,
+} from "@/attachments/workspace-attachments-store";
 import type { MessagePayload } from "@/composer/types";
+import {
+  RelatedWorkspacesCard,
+  shouldAskBeforeCreating,
+  type RelatedWorkspaceTarget,
+} from "@/related-workspaces";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { AgentAttachment, ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -159,6 +175,7 @@ import {
   type ListTerminalsPayload,
   upsertCreatedTerminalPayload,
 } from "./workspace/terminals/state";
+import { placeCreatedWorkspaceInFolder } from "@/sidebar-folders/actions";
 import { captureWorkspaceDraftCleanup } from "./new-workspace/background-handoff";
 import { useNewWorkspaceScreenPresence } from "./new-workspace/screen-presence";
 
@@ -213,6 +230,7 @@ interface NewWorkspaceScreenProps {
   sourceDirectory?: string;
   projectId?: string;
   projectViewKey?: string;
+  folderId?: string;
   displayName?: string;
   draftId?: string;
 }
@@ -220,6 +238,20 @@ interface NewWorkspaceScreenProps {
 // A terminal launch sends argv, not a message: there is nothing to attach and
 // no draft to persist, so the composer's attachment and draft seams are inert.
 const NO_TERMINAL_ATTACHMENTS: UserComposerAttachment[] = [];
+function useRelatedWorkspaceSuggestionsEnabled(): boolean {
+  // Defaults enable suggestions. Wait for a saved opt-out before sharing any draft.
+  const { settings, isLoading, error } = useAppSettings();
+  return !isLoading && !error && settings.suggestRelatedWorkspaces;
+}
+
+/** The selected project's id on this host, for ranking its workspaces first. */
+function resolveRelatedProjectId(
+  project: HostProjectListItem | null,
+  serverId: string,
+): string | null {
+  return project ? getHostProjectId(project, serverId) : null;
+}
+
 function noopChangeAttachments() {}
 function noopClearDraft() {}
 
@@ -768,7 +800,6 @@ type SubmitOutcome = "navigated" | "background";
 
 interface SubmitDraftInput {
   goal?: MessagePayload["goal"];
-  clearConsumedDraft: () => void;
   agentCreation?: {
     result: Promise<AgentSnapshotPayload>;
     retry: (input: CreateAgentRequestOptions) => Promise<AgentSnapshotPayload>;
@@ -992,6 +1023,17 @@ async function transferNewWorkspaceFiles(
   return result;
 }
 
+function buildAttachedNodeOptions(serverId: string): {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string;
+} {
+  const { attachedNodeIds, primaryNodeId } = getAttachedNodesSelection(serverId);
+  return {
+    ...(attachedNodeIds.length > 0 ? { attachedNodeIds: [...attachedNodeIds] } : {}),
+    ...(primaryNodeId ? { primaryNodeId } : {}),
+  };
+}
+
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
   const { payload, composerState, ensureWorkspace, serverId, clearDraft } = input;
   const clearConsumedDraft = captureWorkspaceDraftCleanup(input);
@@ -1036,6 +1078,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     clientMessageId: `${input.draftId}:initial-message`,
     images: images?.length ? images : undefined,
     attachments: wirePayload.attachments?.length ? wirePayload.attachments : undefined,
+    ...buildAttachedNodeOptions(serverId),
   };
   const execute = async (requestedAgent = initialAgent): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
@@ -1059,7 +1102,6 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
           composerState,
         });
         outcome = submitWorkspaceDraft({
-          clearConsumedDraft,
           draftKey: input.draftKey,
           draftContextScopeKey: input.draftContextScopeKey,
           resolveClient: input.resolveClient,
@@ -1081,6 +1123,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       },
     });
     if (!agent) throw new Error("Workspace creation returned no agent");
+    clearAttachedNodes(serverId);
     return agent;
   };
   const agentCreation = {
@@ -1651,6 +1694,7 @@ export function NewWorkspaceScreen({
   sourceDirectory: sourceDirectoryProp,
   projectId,
   projectViewKey,
+  folderId,
   displayName: displayNameProp,
   draftId,
 }: NewWorkspaceScreenProps) {
@@ -2094,6 +2138,13 @@ export function NewWorkspaceScreen({
         serverId: selectedServerId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
       });
+      if (folderId) {
+        placeCreatedWorkspaceInFolder({
+          folderId,
+          projectKey: selectedProject.viewKey,
+          workspaceKey: `${selectedServerId}:${normalizedWorkspace.workspace.id}`,
+        });
+      }
       setCreationResult(normalizedWorkspace);
       return normalizedWorkspace;
     },
@@ -2101,6 +2152,7 @@ export function NewWorkspaceScreen({
       resolveProjectDirectory,
       creationIdentity,
       creationResult,
+      folderId,
       effectiveIsolation,
       mergeWorkspaces,
       queryClient,
@@ -2114,17 +2166,58 @@ export function NewWorkspaceScreen({
     ],
   );
 
+  const suggestionsEnabled = useRelatedWorkspaceSuggestionsEnabled();
+  const relatedProjectId = resolveRelatedProjectId(selectedProject, selectedServerId);
+  const [relatedStrongMatch, setRelatedStrongMatch] = useState<WorkspaceMatch | null>(null);
+  const [relatedDecisionPayload, setRelatedDecisionPayload] = useState<MessagePayload | null>(null);
+  const submittingDraft = useRef(false);
+  const draftSubmissionRef = useRef<() => MessagePayload | null>(null);
+  const draftContext = useWorkspaceAttachments(draftContextScopeKey);
+
+  // Edits invalidate a held payload, including its captured uploads and goal.
+  useEffect(() => {
+    setRelatedDecisionPayload(null);
+    return chatDraft.textSource.subscribe(() => setRelatedDecisionPayload(null));
+  }, [
+    chatDraft.textSource,
+    chatDraft.attachments,
+    draftContext,
+    suggestionsEnabled,
+    draftKey,
+    selectedServerId,
+    relatedProjectId,
+    launchTarget.kind,
+  ]);
+
   const handleSubmitNewWorkspace = useCallback(
-    async (payload: MessagePayload) => {
+    async (incoming: MessagePayload): Promise<void | "deferred"> => {
+      if (submittingDraft.current) return "deferred";
+      // Send again accepts the pending choice, including an objective edited in the goal dialog.
+      const payload =
+        !incoming.goal && relatedDecisionPayload?.goal ? relatedDecisionPayload : incoming;
+      submittingDraft.current = true;
       try {
         setErrorMessage(null);
         if (!composerState?.selectedProfileId) {
           throw new Error("Select a configuration before starting a Vorteo chat.");
         }
-        await composerState?.persistFormPreferences();
+        // Sending never waits on a suggestion. It only pauses when one already arrived, and the
+        // draft is held here so the choice does not depend on what the composer kept. Pressing
+        // Send again with the question open answers it: Send must never look inert.
+        if (
+          shouldAskBeforeCreating({
+            strongMatch: relatedStrongMatch,
+            alreadyAsked: relatedDecisionPayload !== null,
+            isEmptySubmission: isEmptyWorkspaceSubmission(payload),
+          })
+        ) {
+          setRelatedDecisionPayload(payload);
+          return "deferred";
+        }
+        setPendingAction(isEmptyWorkspaceSubmission(payload) ? "empty" : "chat");
+        await composerState.persistFormPreferences();
         await updateFormPreferences({ launchTarget });
         if (isEmptyWorkspaceSubmission(payload)) {
-          setPendingAction("empty");
           let outcome: SubmitOutcome = "background";
           await runCreateEmptyWorkspace({
             payload,
@@ -2147,7 +2240,6 @@ export function NewWorkspaceScreen({
           return;
         }
 
-        setPendingAction("chat");
         const outcome = await runCreateChatAgent({
           payload,
           composerState,
@@ -2173,6 +2265,9 @@ export function NewWorkspaceScreen({
         setPendingAction(null);
         toast.error(toErrorMessage(error));
         if (payload.goal) throw error;
+        return "deferred";
+      } finally {
+        submittingDraft.current = false;
       }
     },
     [
@@ -2185,6 +2280,8 @@ export function NewWorkspaceScreen({
       forkDraftSetup,
       isStillOnCreateScreen,
       launchTarget,
+      relatedDecisionPayload,
+      relatedStrongMatch,
       leaveFullscreen,
       selectedServerId,
       supportsForgeSearch,
@@ -2194,6 +2291,97 @@ export function NewWorkspaceScreen({
       withConnectedClient,
     ],
   );
+
+  const handleContinueInRelatedWorkspace = useCallback(
+    async (target: RelatedWorkspaceTarget) => {
+      const provider = composerState?.selectedProvider;
+      if (!composerState?.selectedProfileId || !provider) {
+        toast.error(t("newWorkspace.errors.selectModel"));
+        return;
+      }
+      if (submittingDraft.current || isPending) return;
+      const current = draftSubmissionRef.current?.();
+      if (!current) {
+        toast.error("Wait for the composer to finish preparing your draft.");
+        return;
+      }
+      const payload = relatedDecisionPayload ?? current;
+      if (isEmptyWorkspaceSubmission(payload)) return;
+      submittingDraft.current = true;
+      setPendingAction("chat");
+      try {
+        setErrorMessage(null);
+        const clearConsumedDraft = captureWorkspaceDraftCleanup({
+          draftId: creationIdentity.draftId,
+          draftKey,
+          draftContextScopeKey,
+          clearDraft: chatDraft.clear,
+        });
+        const attachments = await transferNewWorkspaceFiles(
+          payload.attachments,
+          selectedServerId,
+          withConnectedClient(),
+        );
+        if (!isStillOnCreateScreen()) return;
+        await composerState.persistFormPreferences();
+        if (!isStillOnCreateScreen()) return;
+        // The chosen workspace owns the directory the chat runs in, so the isolation and branch
+        // picked for a new workspace no longer apply.
+        submitWorkspaceDraft({
+          draftKey,
+          draftContextScopeKey,
+          resolveClient: withConnectedClient,
+          isStillOnCreateScreen,
+          serverId: selectedServerId,
+          clearDraft: clearConsumedDraft,
+          draftId: creationIdentity.draftId,
+          workspaceId: target.workspaceId,
+          workspaceDirectory: target.workspaceDirectory,
+          text: payload.text,
+          attachments,
+          provider,
+          composerState,
+          supportsForgeSearch,
+          goal: payload.goal,
+        });
+        setRelatedDecisionPayload(null);
+        setRelatedStrongMatch(null);
+        leaveFullscreen();
+      } catch (error) {
+        toast.error(toErrorMessage(error));
+      } finally {
+        setPendingAction(null);
+        submittingDraft.current = false;
+      }
+    },
+    [
+      isPending,
+      chatDraft.clear,
+      composerState,
+      creationIdentity,
+      draftContextScopeKey,
+      draftKey,
+      isStillOnCreateScreen,
+      leaveFullscreen,
+      relatedDecisionPayload,
+      selectedServerId,
+      supportsForgeSearch,
+      t,
+      toast,
+      withConnectedClient,
+    ],
+  );
+
+  const handleCreateNewWorkspaceInstead = useCallback(() => {
+    const held = relatedDecisionPayload;
+    if (!held) return;
+    if (!draftSubmissionRef.current?.()) {
+      toast.error("Wait for the composer to finish preparing your draft.");
+      return;
+    }
+    // The original goal submit has already returned. The handler displays any failure here.
+    void handleSubmitNewWorkspace(held).catch(() => {});
+  }, [handleSubmitNewWorkspace, relatedDecisionPayload, toast]);
 
   const handleSubmitTerminalLaunch = useCallback(async () => {
     try {
@@ -2419,6 +2607,7 @@ export function NewWorkspaceScreen({
       serverId={selectedServerId}
       isPaneFocused={true}
       onSubmitMessage={handleSubmitNewWorkspace}
+      draftSubmissionRef={draftSubmissionRef}
       onSubmitGoal={handleSubmitNewWorkspace}
       allowEmptySubmit={true}
       submitButtonAccessibilityLabel={t("newWorkspace.create")}
@@ -2455,6 +2644,19 @@ export function NewWorkspaceScreen({
         onImportSession={importSession.open}
         submitting={isPending}
       >
+        <RelatedWorkspacesCard
+          key={draftKey}
+          serverId={selectedServerId}
+          projectId={relatedProjectId}
+          textSource={chatDraft.textSource}
+          enabled={suggestionsEnabled}
+          launchTargetKind={launchTarget.kind}
+          submitting={isPending}
+          deciding={relatedDecisionPayload !== null}
+          onStrongMatchChange={setRelatedStrongMatch}
+          onContinue={handleContinueInRelatedWorkspace}
+          onCreateNew={handleCreateNewWorkspaceInstead}
+        />
         {composer}
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}
       </NewWorkspaceLayout>
@@ -2595,7 +2797,7 @@ function NewWorkspaceLayout({
 const PROJECT_ICON_FALLBACK_FONT_SIZE = 10;
 
 const styles = StyleSheet.create((theme) => ({
-  composerSlot: { width: "100%" },
+  composerSlot: { width: "100%", flexShrink: 1, minHeight: 0 },
   // Fixed, not absolute, for the dock's reason: touch pans must reach the visual viewport.
   // React Native Web renders `fixed`; React Native's style type omits it.
   fullscreenComposer: {

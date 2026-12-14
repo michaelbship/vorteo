@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/expo-two-way-audio",
-  "version": "26.11.1601",
+  "version": "26.12.1302",
   "description": "Native module for two way audio streaming",
   "keywords": [
     "ExpoTwoWayAudio",
@@ -19,7 +19,7 @@
   "types": "build/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "clean": "expo-module clean",
+    "clean": "node ../../scripts/clean-package-dist.mjs build",
     "dev": "expo-module build",
     "lint": "expo-module lint",
     "test": "expo-module test",

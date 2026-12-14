@@ -1,5 +1,5 @@
 import { indexedDB, IDBKeyRange } from "fake-indexeddb";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { StateStorage } from "zustand/middleware";
 import {
   createWorkspaceLayoutStore,
@@ -9,7 +9,10 @@ import {
 import { deriveWorkspacePaneState } from "../screens/workspace/workspace-pane-state";
 import { selectVisibleAgentIds } from "../screens/workspace/visible-agent-ids";
 
-Object.assign(globalThis, { indexedDB, IDBKeyRange });
+// Stubbed, not assigned: the shared setup file removes stubs after this file, so later files in
+// the worker do not find a browser database.
+vi.stubGlobal("indexedDB", indexedDB);
+vi.stubGlobal("IDBKeyRange", IDBKeyRange);
 
 it("skips unchanged reconciliations and immediately saves real layout changes", async () => {
   const values = new Map<string, string>();

@@ -181,6 +181,30 @@ describe("collapsed grid height allocation", () => {
     expect(heights.get("questions")).toBe(800 - 8 - 72);
     expect(heights.get("tasks")).toBe(72);
   });
+  it("expands overflowing resized cards into unused space once other cards fit", () => {
+    const demands = new Map([
+      ["questions", { height: 280, contentHeight: 1600, fixed: true }],
+      ["context", { height: 180 }],
+      ["journal", { height: 50, row: 700 }],
+    ]);
+    const heights = allocateGridCardHeights(800, demands);
+    expect(heights.get("context")).toBe(180);
+    expect(heights.get("questions")).toBe(800 - 180 - 50 - 2 * 8);
+
+    const shortContent = new Map([
+      ["questions", { height: 280, contentHeight: 350, fixed: true }],
+      ["journal", { height: 50, row: 700 }],
+    ]);
+    expect(allocateGridCardHeights(800, shortContent).get("questions")).toBe(350);
+
+    const contending = new Map([
+      ["questions", { height: 280, contentHeight: 1600, fixed: true }],
+      ["tasks", { height: 1800 }],
+    ]);
+    const split = allocateGridCardHeights(800, contending);
+    expect(split.get("questions")).toBe(280);
+    expect(split.get("tasks")).toBe(800 - 280 - 8);
+  });
   it("counts tiles on one line once", () => {
     // The demo's Journal and nested subagents tiles, measured against the grid, share row 244.
     // Before grid-relative measurement they reported 295 and 305 and reserved a phantom row.

@@ -64,6 +64,23 @@ export class CodexAppServerRpcError extends Error {
   }
 }
 
+function sessionListingRpcError(error: NonNullable<JsonRpcResponse["error"]>) {
+  // Mixed listing responses can put private previews anywhere in the native error.
+  // Recognize the failure class without returning its text, data or string code.
+  const code =
+    typeof error.code === "number" && Number.isSafeInteger(error.code) ? error.code : undefined;
+  const detail = typeof error.message === "string" ? error.message : "";
+  let message =
+    "Codex could not list saved sessions. Check the Codex account and its session store.";
+  if (code === -32601 || code === -32602) {
+    message =
+      "This Codex app-server does not support the session listing request. Check its version.";
+  } else if (/\b(?:EACCES|EPERM|permission denied|access (?:is )?denied)\b/iu.test(detail)) {
+    message = "Codex could not read saved sessions. Check permissions on the Codex session store.";
+  }
+  return new CodexAppServerRpcError(message, code, undefined);
+}
+
 type RequestHandler = (params: unknown, requestId: number) => unknown;
 type NotificationHandler = (method: string, params: unknown) => void;
 type UnexpectedTerminationHandler = (error: Error) => void;
@@ -145,6 +162,8 @@ export function parseCodexThreadRollbackResponse(response: unknown): CodexThread
 }
 
 export interface CodexAppServerTraceContext {
+  privateAcceptance?: boolean;
+  sessionListing?: true;
   agentId?: string;
   sessionId?: string;
   turnId?: string;
@@ -204,6 +223,8 @@ export class CodexAppServerClient {
     private readonly getTraceContext: () => CodexAppServerTraceContext = () => ({}),
     private readonly settleOwnedProcess?: () => Promise<void>,
   ) {
+    if (this.getTraceContext().privateAcceptance)
+      this.logger = logger.child({}, { level: "silent" });
     // Split only on LF: U+2028/U+2029 are valid raw characters inside Codex JSON.
     const reader = new ProviderLineReader(
       CODEX_PROVIDER_LINE_BYTES,
@@ -224,6 +245,7 @@ export class CodexAppServerClient {
     };
 
     child.stderr.on("data", (chunk) => {
+      if (this.getTraceContext().privateAcceptance) return;
       this.stderrBuffer += chunk.toString();
       if (this.stderrBuffer.length > STDERR_BUFFER_LIMIT) {
         this.stderrBuffer = this.stderrBuffer.slice(-STDERR_BUFFER_LIMIT);
@@ -232,7 +254,9 @@ export class CodexAppServerClient {
 
     child.on("error", (err) => {
       this.logger.error({ err }, "Codex app-server child process error");
-      this.handleUnexpectedTermination(err);
+      this.handleUnexpectedTermination(
+        this.getTraceContext().privateAcceptance ? new Error("Codex app-server failed.") : err,
+      );
     });
 
     child.on("exit", (code, signal) => {
@@ -408,11 +432,16 @@ export class CodexAppServerClient {
         clearTimeout(pending.timer);
         this.pending.delete(id);
         if (raw.error) {
+          const { privateAcceptance, sessionListing } = this.getTraceContext();
+          if (sessionListing) {
+            pending.reject(sessionListingRpcError(raw.error));
+            return;
+          }
           pending.reject(
             new CodexAppServerRpcError(
-              raw.error.message ?? "Unknown error",
+              privateAcceptance ? "Codex request failed." : (raw.error.message ?? "Unknown error"),
               raw.error.code,
-              raw.error.data,
+              privateAcceptance ? undefined : raw.error.data,
             ),
           );
         } else {
@@ -451,6 +480,7 @@ export class CodexAppServerClient {
 
   private traceRawEvent(raw: JsonRpcRequest | JsonRpcNotification): void {
     const traceContext = this.getTraceContext();
+    if (traceContext.privateAcceptance) return;
     this.logger.trace(
       {
         provider: "codex",

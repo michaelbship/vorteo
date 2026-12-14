@@ -28,14 +28,20 @@ import type {
   CreatePaseoWorktreeWorkflowResult,
 } from "../../worktree-session.js";
 import type { AgentAttachment, FirstAgentContext } from "../../messages.js";
-import type { AgentManager, CreateAgentOptions, ManagedAgent } from "../agent-manager.js";
+import {
+  ProfileSwitchError,
+  WorkerLaunchRefusal,
+  type AgentManager,
+  type CreateAgentOptions,
+  type ManagedAgent,
+} from "../agent-manager.js";
 import type {
   AgentPromptInput,
   AgentRunOptions,
   AgentSessionConfig,
   DraftSkillCatalog,
 } from "../agent-sdk-types.js";
-import type { AgentStorage } from "../agent-storage.js";
+import type { AgentStorage, WorkerGovernance } from "../agent-storage.js";
 import type { AgentOwner } from "../agent-owner.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { startCreatedAgentInitialPrompt } from "../agent-prompt.js";
@@ -44,7 +50,17 @@ import { buildAgentPrompt } from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import { resolveCreateAgentIntent } from "./intent.js";
-import { resolveProfileLaunch } from "./profile.js";
+import { assertProfileEnvironment, ProfileLaunchError, resolveProfileLaunch } from "./profile.js";
+import { checkPresetFence } from "../lead-launch/fence.js";
+import {
+  LEAD_LAUNCH_ID_LABEL,
+  LEAD_LAUNCH_REQUESTED_BY_LABEL,
+  launchBinding,
+  sameBinding,
+  type ConfirmedLeadLaunch,
+  type LeadLaunchBinding,
+  type LeadLaunchRecord,
+} from "../lead-launch/model.js";
 import {
   readInstallationProfileConfig,
   type InstallationProfileReader,
@@ -52,10 +68,28 @@ import {
 import type { AgentProfile, MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 
+export interface TeamWorkerAccountRequest {
+  worker: AgentProfile;
+  launchModel?: string;
+  supervisorProvider: string;
+  requestedProvider?: string;
+  avoidProvider?: string;
+  settings: MutableDaemonConfig | undefined;
+}
+
+export interface TeamWorkerAccountChoice {
+  provider: string | null;
+  reason: string;
+  earliestResetAt: string | null;
+  droppedLowProviders?: string[];
+}
+
 export interface CreateAgentCommandDependencies {
+  pickTeamWorkerAccount?: (input: TeamWorkerAccountRequest) => Promise<TeamWorkerAccountChoice>;
   getAgentProfiles?: () => readonly AgentProfile[];
   getSharedProviderConfig?: () => MutableDaemonConfig;
   installationProfileReader?: InstallationProfileReader;
+  installationProfilesAdmitted?: boolean;
   installationSettingsReader?: InstallationSettingsReader;
   validateSharedConfiguration?: ProviderSnapshotManager["validateAgentConfiguration"];
   finishSubscriptions?: FinishSubscriptions;
@@ -69,6 +103,8 @@ export interface CreateAgentCommandDependencies {
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
+  /** This daemon's server ID, so the preset fence can tell a remote parent from a missing one. */
+  serverId?: string;
 }
 
 export type EnsureWorkspaceForCreate = (
@@ -103,7 +139,7 @@ export interface CreateAgentFromMcpInput {
   background?: boolean;
   kind: "mcp";
   profileId?: string;
-  provider: string;
+  provider?: string;
   title: string;
   initialPrompt?: string;
   config?: Partial<AgentSessionConfig>;
@@ -126,6 +162,12 @@ export interface CreateAgentFromMcpInput {
   }) => void | Promise<void>;
   onWorktreeCreated?: (createdWorktree: CreatePaseoWorktreeWorkflowResult) => void;
   callerAgentId?: string;
+  /**
+   * Set only by daemon code for an owner-confirmed lead launch (#360); no tool or wire schema
+   * carries it. `prepare` resolves the binding the owner will be shown without creating anything.
+   * `launch` creates the thread only if the claimed record and the fresh resolution both match.
+   */
+  leadLaunch?: { phase: "prepare" } | { phase: "launch"; confirmed: ConfirmedLeadLaunch };
   callerContext?: {
     lockedCwd?: string;
     allowCustomCwd?: boolean;
@@ -142,7 +184,10 @@ export interface CreateAgentFromMcpInput {
   };
 }
 
-export type CreateAgentCommandInput = CreateAgentFromSessionInput | CreateAgentFromMcpInput;
+export type CreateAgentCommandInput = (CreateAgentFromSessionInput | CreateAgentFromMcpInput) & {
+  /** Internal quota admission constraint, checked after authoritative profile resolution. */
+  expectedQuotaModel?: string;
+};
 export type CreateAgentPromptFailureMode = "throw" | "log" | "return-error";
 
 export interface CreateAgentCommandResult {
@@ -150,6 +195,8 @@ export interface CreateAgentCommandResult {
   liveSnapshot: ManagedAgent;
   initialPromptStarted: boolean;
   initialPromptError: unknown | null;
+  accountChoiceReason?: string;
+  accountChoiceCode?: string;
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
@@ -183,6 +230,8 @@ function resolveProviderModel(providerValue: string): ResolvedProviderModel {
 }
 
 interface ResolvedCreateAgent {
+  accountChoiceReason?: string;
+  accountChoiceCode?: string;
   config: AgentSessionConfig;
   createOptions: CreateAgentOptions;
   prompt?: AgentPromptInput;
@@ -197,15 +246,58 @@ interface ResolvedCreateAgent {
 export async function resolveProfileSwitchConfig(
   dependencies: CreateAgentCommandDependencies,
   config: AgentSessionConfig,
+  preservation?: {
+    sourceProvider: AgentSessionConfig["provider"];
+    sourceModel?: string | null;
+    settings: Pick<AgentSessionConfig, "modeId" | "thinkingOptionId" | "featureValues">;
+    frozenWorker?: AgentSessionConfig["profileLaunch"];
+  },
 ): Promise<AgentSessionConfig> {
   const bindings = observeLaunchBindings(dependencies);
   dependencies = await admitProfileDependencies(bindings.dependencies, config.profileId);
-  const resolved = resolveProfileLaunch(
-    config,
-    dependencies.getAgentProfiles?.() ?? [],
-    Date.now(),
-    dependencies.getSharedProviderConfig?.(),
-  );
+  const settings = dependencies.getSharedProviderConfig?.();
+  const frozen = preservation?.frozenWorker;
+  let resolved: AgentSessionConfig;
+  if (frozen) {
+    const { profileId: _, ...base } = config;
+    assertProfileEnvironment(
+      frozen.profile,
+      settings?.sharedProviderPreferences?.installation?.environment,
+    );
+    resolved = {
+      ...base,
+      profileLaunch: { ...frozen, profile: { ...frozen.profile, provider: config.provider } },
+    };
+  } else {
+    resolved = resolveProfileLaunch(
+      config,
+      dependencies.getAgentProfiles?.() ?? [],
+      Date.now(),
+      settings,
+      undefined,
+      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+    );
+  }
+  // Profile defaults must not replace the source settings before validation or policy capture.
+  if (preservation) {
+    if (resolved.provider !== config.provider)
+      throw new Error("The selected profile belongs to a different target account.");
+    // Account moves continue the selected execution model, even when it was previously unset.
+    // Keep this precedence local: ordinary creation and app switches retain profile defaults.
+    resolved.model = config.model ?? resolved.model ?? preservation.sourceModel ?? undefined;
+    if (!resolved.model) {
+      throw new ProfileSwitchError(
+        "Cannot establish the source model. Load the source thread to record its runtime model, or select an explicit model or a profile with a model before switching accounts.",
+        "incompatible-target",
+      );
+    }
+    Object.assign(resolved, structuredClone(preservation.settings));
+    await dependencies.agentManager.validateProfileSwitchSettings(
+      preservation.sourceProvider,
+      preservation.settings,
+      resolved,
+    );
+  }
   const created = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: resolved.cwd,
     provider: resolved.provider,
@@ -241,11 +333,20 @@ async function admitProfileDependencies(
   profileId: string | undefined,
 ): Promise<CreateAgentCommandDependencies> {
   if (profileId && dependencies.getSharedProviderConfig) {
+    const local = dependencies.getSharedProviderConfig();
     const settings = await readInstallationProfileConfig(
-      dependencies.getSharedProviderConfig(),
+      local,
       dependencies.installationProfileReader,
     );
-    dependencies = { ...dependencies, getSharedProviderConfig: () => settings };
+    const installationProfilesAdmitted = Boolean(
+      local.sharedProviderPreferences?.installation &&
+      settings.sharedProviderPreferences?.installation,
+    );
+    dependencies = {
+      ...dependencies,
+      installationProfilesAdmitted,
+      getSharedProviderConfig: () => settings,
+    };
   }
   return dependencies;
 }
@@ -282,38 +383,32 @@ export async function createAgentCommand(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
 ): Promise<CreateAgentCommandResult> {
-  const bindings = observeLaunchBindings(dependencies);
-  dependencies = await admitProfileDependencies(
-    bindings.dependencies,
-    input.kind === "session" ? input.config.profileId : input.profileId,
-  );
-  const resolved =
-    input.kind === "session"
-      ? await resolveSessionCreateAgent(dependencies, input)
-      : await resolveMcpCreateAgent(dependencies, input);
-
-  await validateSharedLaunch(dependencies, resolved.config);
-  await captureLaunchPolicy(dependencies, resolved.config, {
-    requestedProfileId: input.kind === "session" ? input.config.profileId : input.profileId,
+  const admitted = await admitAndCreateAgent(dependencies, input).catch((error: unknown) => {
+    logRefusedWorkerLaunch(dependencies, input, error);
+    throw error;
   });
-
-  if (resolved.config.quotaReserve) {
-    await dependencies.agentManager.checkQuotaReserveLaunch(resolved.config);
-  }
-
-  bindings.assertCurrent();
-
-  const snapshot = await dependencies.agentManager.createAgent(
-    resolved.config,
-    input.kind === "session" ? input.agentId : undefined,
-    resolved.createOptions,
-  );
+  const { resolved, snapshot } = admitted;
+  dependencies = admitted.dependencies;
   await input.onCreated?.({
     agentId: snapshot.id,
     createdWorktree: resolved.createdWorktree ?? null,
   });
 
   if (input.kind === "mcp") resolved.createdWorktree?.startSetup?.();
+  if (resolved.accountChoiceReason) {
+    await dependencies.agentManager
+      .appendTimelineItem(snapshot.id, {
+        type: "notification",
+        level: "info",
+        message: `Worker account ${snapshot.provider}. ${resolved.accountChoiceReason}`,
+      })
+      .catch((error: unknown) => {
+        dependencies.logger.warn(
+          { err: error, agentId: snapshot.id },
+          "Could not record worker account choice",
+        );
+      });
+  }
 
   if (input.kind === "session") await input.onAgentReady?.(snapshot);
 
@@ -346,8 +441,268 @@ export async function createAgentCommand(
     liveSnapshot,
     initialPromptStarted,
     initialPromptError,
+    ...(resolved.accountChoiceReason ? { accountChoiceReason: resolved.accountChoiceReason } : {}),
+    ...(resolved.accountChoiceCode ? { accountChoiceCode: resolved.accountChoiceCode } : {}),
     ...(resolved.createdWorktree ? { createdWorktree: resolved.createdWorktree } : {}),
   };
+}
+
+/** Everything that can refuse a launch: admission, preset resolution, policy and registration. */
+async function admitAndCreateAgent(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+) {
+  if (input.kind === "mcp" && input.leadLaunch?.phase === "prepare")
+    throw new Error("A lead launch preview never creates a thread.");
+  await fenceInheritedWorkerLaunch(dependencies, input);
+  const admitted = await admitAgent(dependencies, input);
+  if (input.kind === "mcp" && input.leadLaunch?.phase === "launch") {
+    await assertConfirmedLeadLaunch(
+      admitted.dependencies,
+      input,
+      input.leadLaunch.confirmed,
+      admitted.resolved,
+    );
+  }
+  const { resolved } = admitted;
+  dependencies = admitted.dependencies;
+  const snapshot = await dependencies.agentManager.createAgent(
+    resolved.config,
+    input.kind === "session" ? input.agentId : undefined,
+    resolved.createOptions,
+  );
+  return { dependencies, resolved, snapshot };
+}
+
+/** The input both the preview and the launch of a confirmed lead resolve, so their bindings agree. */
+export function leadLaunchCreateInput(params: {
+  callerAgentId: string;
+  launchId: string;
+  profileId: string;
+  provider: string;
+  title: string;
+  initialPrompt: string;
+  cwd: string;
+  workspaceId: string;
+  leadLaunch: NonNullable<CreateAgentFromMcpInput["leadLaunch"]>;
+}): CreateAgentFromMcpInput {
+  return {
+    kind: "mcp",
+    profileId: params.profileId,
+    provider: params.provider,
+    title: params.title,
+    initialPrompt: params.initialPrompt,
+    cwd: params.cwd,
+    workspaceId: params.workspaceId,
+    // A lead is a peer, not the coordinator's worker. The labels keep its provenance.
+    detached: true,
+    labels: {
+      [LEAD_LAUNCH_REQUESTED_BY_LABEL]: params.callerAgentId,
+      [LEAD_LAUNCH_ID_LABEL]: params.launchId,
+    },
+    notifyOnFinish: false,
+    promptFailure: "log",
+    callerAgentId: params.callerAgentId,
+    leadLaunch: params.leadLaunch,
+  };
+}
+
+/** Starts a launch the owner confirmed. The create path re-checks the record and binding. */
+export async function startConfirmedLeadLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  confirmed: ConfirmedLeadLaunch,
+  record: LeadLaunchRecord,
+): Promise<{ agentId: string }> {
+  const { binding } = confirmed.option;
+  const created = await createAgentCommand(
+    dependencies,
+    leadLaunchCreateInput({
+      callerAgentId: confirmed.callerAgentId,
+      launchId: confirmed.launchId,
+      profileId: confirmed.option.profileId,
+      provider: binding.provider,
+      title: record.title,
+      initialPrompt: record.initialPrompt,
+      cwd: binding.cwd,
+      workspaceId: binding.workspaceId,
+      leadLaunch: { phase: "launch", confirmed },
+    }),
+  );
+  return { agentId: created.snapshot.id };
+}
+
+/**
+ * Resolves and admits a lead launch exactly as the confirmed launch will, and returns its binding
+ * without creating a thread or workspace. Refusals surface now, before the owner is asked.
+ */
+export async function prepareLeadLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+): Promise<LeadLaunchBinding> {
+  if (input.leadLaunch?.phase !== "prepare" || !input.workspaceId || input.worktree)
+    throw new Error("A lead launch preview needs an existing workspace and no new worktree.");
+  const { resolved } = await admitAgent(dependencies, input);
+  return resolvedBinding(input, resolved);
+}
+
+function resolvedBinding(input: CreateAgentFromMcpInput, resolved: ResolvedCreateAgent) {
+  return launchBinding({
+    config: resolved.config,
+    workspaceId: requireResolvedWorkspaceId(resolved.createOptions.workspaceId),
+    prompt: input.initialPrompt ?? "",
+  });
+}
+
+/**
+ * The gate for a confirmed launch, checked on the create path itself: the stored record must be
+ * claimed for this exact option by the owner's answer, and the launch must resolve to the same
+ * binding the owner saw. A preset, account or setting that changed since then refuses the launch.
+ */
+async function assertConfirmedLeadLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  confirmed: ConfirmedLeadLaunch,
+  resolved: ResolvedCreateAgent,
+): Promise<void> {
+  if (input.callerAgentId !== confirmed.callerAgentId)
+    throw new WorkerLaunchRefusal("The confirmed launch belongs to another thread.", "lead-caller");
+  const record = await dependencies.agentManager.readLeadLaunch(
+    confirmed.callerAgentId,
+    confirmed.launchId,
+  );
+  const stored = record?.options.find((option) => option.optionId === confirmed.option.optionId);
+  if (
+    !record ||
+    record.status !== "starting" ||
+    record.chosenOptionId !== confirmed.option.optionId ||
+    !record.approvedBy ||
+    !stored ||
+    !sameBinding(stored.binding, confirmed.option.binding)
+  )
+    throw new WorkerLaunchRefusal(
+      "This launch has not been confirmed by the owner.",
+      "lead-unconfirmed",
+    );
+  if (!sameBinding(resolvedBinding(input, resolved), stored.binding))
+    throw new WorkerLaunchRefusal(
+      "The preset or its settings changed after the owner confirmed this launch, so nothing was started. Ask again with request_lead_launch.",
+      "lead-binding-changed",
+    );
+}
+
+/**
+ * A caller beneath a supervisor with a worker preset has no worker preset of its own, so the
+ * refusal in resolveMcpProfileInput does not reach it. The preset fence reports it instead
+ * (#360, log-only until slice C). The supervisor's own launches are refused there and skipped here.
+ */
+async function fenceInheritedWorkerLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+): Promise<void> {
+  if (input.kind !== "mcp" || !input.callerAgentId || input.leadLaunch) return;
+  await checkPresetFence(
+    {
+      logger: dependencies.logger,
+      getAgent: (id) => dependencies.agentManager.getAgent(id),
+      directLegacyPresetCheck: true,
+      getCached: (id) => dependencies.agentStorage.getLoadedRecord?.(id),
+      getStored: (id) => dependencies.agentStorage.get(id),
+      serverId: dependencies.serverId,
+    },
+    "create_agent",
+    input.callerAgentId,
+    { kind: "launch", profileId: input.profileId ?? null, detached: input.detached ?? false },
+  );
+}
+
+/** Admission, preset resolution and policy, without registering the agent. */
+async function admitAgent(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+) {
+  const bindings = observeLaunchBindings(dependencies);
+  dependencies = await admitProfileDependencies(
+    bindings.dependencies,
+    input.kind === "session" ? input.config.profileId : input.profileId,
+  );
+  const resolved =
+    input.kind === "session"
+      ? await resolveSessionCreateAgent(dependencies, input)
+      : await resolveMcpCreateAgent(dependencies, input);
+
+  if (input.expectedQuotaModel && resolved.config.model !== input.expectedQuotaModel)
+    throw new Error("The launch model changed after quota selection. Select the account again.");
+  await validateSharedLaunch(dependencies, resolved.config);
+  await captureLaunchPolicy(dependencies, resolved.config, {
+    requestedProfileId: input.kind === "session" ? input.config.profileId : input.profileId,
+  });
+
+  if (resolved.config.quotaReserve) {
+    await dependencies.agentManager.checkQuotaReserveLaunch(resolved.config);
+  }
+
+  bindings.assertCurrent();
+  return { dependencies, resolved };
+}
+
+const LOG_STRING_LIMIT = 200;
+
+function boundLogValue(value: unknown, depth = 0): unknown {
+  if (typeof value === "string") return value.slice(0, LOG_STRING_LIMIT);
+  if (value === null || typeof value !== "object") return value;
+  if (depth > 1) return "[omitted]";
+  return Object.fromEntries(
+    Object.entries(value).map(([key, entry]) => [key, boundLogValue(entry, depth + 1)]),
+  );
+}
+
+/**
+ * Records a refusal without ever replacing it: strings are cut to a fixed length and a failing
+ * logger is ignored. Callers pass codes, never error messages, which can carry paths or URLs.
+ */
+export function logRefusal(logger: Logger, message: string, fields: Record<string, unknown>): void {
+  try {
+    logger.warn(boundLogValue(fields), message);
+  } catch {
+    // The caller's own error matters more than this record.
+  }
+}
+
+/** A refusal's loggable code; null for any other failure. */
+function workerRefusalCode(error: unknown): string | null {
+  if (error instanceof WorkerLaunchRefusal || error instanceof ProfileLaunchError) {
+    return error.code;
+  }
+  return null;
+}
+
+/** A supervisor only sees the refusal text; the log keeps who asked for what. */
+function logRefusedWorkerLaunch(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentCommandInput,
+  error: unknown,
+): void {
+  const code = workerRefusalCode(error);
+  // Other failures, such as a provider that will not start, are reported where they occur.
+  if (!code || input.kind !== "mcp" || !input.callerAgentId) return;
+  try {
+    const caller = dependencies.agentManager.getAgent(input.callerAgentId);
+    const launch = caller?.config.profileLaunch;
+    const worker =
+      launch?.workers?.find((member) => member.id === input.profileId) ?? launch?.worker;
+    if (!caller || !worker) return;
+    logRefusal(dependencies.logger, "Managed worker launch refused", {
+      callerAgentId: caller.id,
+      callerProvider: caller.provider,
+      requestedProvider: input.provider,
+      requestedProfileId: input.profileId ?? null,
+      workerProfileId: worker.id,
+      workerProvider: worker.provider,
+      refusalCode: code,
+    });
+  } catch {
+    // Never let the record replace the refusal.
+  }
 }
 
 function initialPromptNotificationRequest(
@@ -408,6 +763,8 @@ async function resolveSessionCreateAgent(
     dependencies.getAgentProfiles?.() ?? [],
     Date.now(),
     dependencies.getSharedProviderConfig?.(),
+    undefined,
+    { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
   );
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: builtSessionConfig.cwd,
@@ -465,31 +822,50 @@ function inheritWorkerRevision(config: AgentSessionConfig, caller: ManagedAgent 
 
 interface McpProfileSelection {
   dependencies: CreateAgentCommandDependencies;
-  input: CreateAgentFromMcpInput;
+  input: CreateAgentFromMcpInput & { provider: string };
   worker: AgentProfile | undefined;
   caller: ManagedAgent | null;
+  selectedWorkerProvider?: string;
+}
+
+/**
+ * The account in a frozen worker preset is a default. A launch may instead ask for the account
+ * the supervisor currently runs on, when both have one provider type, and runs the same preset
+ * there; whether the supervisor ever moved is not checked. Any other account keeps the preset's
+ * own, so the caller's request is refused by the checks that follow.
+ */
+function workerOnSupervisorAccount(
+  worker: AgentProfile,
+  caller: ManagedAgent | null,
+  input: CreateAgentFromMcpInput & { provider: string },
+  settings: MutableDaemonConfig | undefined,
+): AgentProfile {
+  const current = caller?.provider;
+  const providers = settings?.providers;
+  if (!current || !providers || current === worker.provider) return worker;
+  if (resolveProviderModel(input.provider).provider !== current) return worker;
+  if (resolveProviderType(current, providers) !== resolveProviderType(worker.provider, providers)) {
+    return worker;
+  }
+  return { ...worker, provider: current };
 }
 
 function resolveMcpProfileSelection({
   dependencies,
   input,
-  worker,
+  worker: frozen,
   caller,
+  selectedWorkerProvider,
 }: McpProfileSelection): AgentSessionConfig {
   const settings = dependencies.getSharedProviderConfig?.();
-  if (worker && settings?.sharedProviderPreferences?.installation) {
-    // Frozen workers keep their values, but every new dispatch checks current exclusions.
-    resolveProfileLaunch(
-      { provider: worker.provider, cwd: input.cwd ?? "", profileId: worker.id },
-      [],
-      Date.now(),
-      settings,
-    );
-  }
+  let worker = frozen && workerOnSupervisorAccount(frozen, caller, input, settings);
+  if (frozen && selectedWorkerProvider) worker = { ...frozen, provider: selectedWorkerProvider };
+  if (frozen && worker) validateCurrentWorkerPreset(frozen, worker, settings, input.cwd);
   const profiles = worker ? [worker] : (dependencies.getAgentProfiles?.() ?? []);
   const resolved = resolveProfileLaunch(
     {
       ...input.config,
+      ...(selectedWorkerProvider ? { modeId: undefined, model: undefined } : {}),
       provider: resolveProviderModel(input.provider).provider,
       cwd: input.cwd ?? "",
       profileId: input.profileId,
@@ -498,46 +874,207 @@ function resolveMcpProfileSelection({
     Date.now(),
     worker ? undefined : dependencies.getSharedProviderConfig?.(),
     settings?.sharedProviderPreferences?.installation?.environment,
+    { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
   );
   if (worker) inheritWorkerRevision(resolved, caller);
   return resolved;
 }
 
-function resolveMcpProfileInput(
+function validateCurrentWorkerPreset(
+  frozen: AgentProfile,
+  worker: AgentProfile,
+  settings: MutableDaemonConfig | undefined,
+  cwd: string | undefined,
+): void {
+  if (!settings?.sharedProviderPreferences?.installation) return;
+  // Frozen workers keep their values, but every dispatch checks current exclusions.
+  // Canonical presets check the selected account. Older references stay bound to the preset account.
+  const account = worker.id.startsWith("shared-profile/") ? worker.provider : frozen.provider;
+  resolveProfileLaunch(
+    { provider: account, cwd: cwd ?? "", profileId: worker.id },
+    [],
+    Date.now(),
+    settings,
+  );
+}
+
+interface McpProfileInput {
+  input: CreateAgentFromMcpInput & { provider: string };
+  accountChoiceReason?: string;
+  accountChoiceCode?: string;
+  workerGovernance?: WorkerGovernance;
+}
+
+async function resolveMcpProfileInput(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromMcpInput,
-): CreateAgentFromMcpInput {
+): Promise<McpProfileInput> {
   const caller = input.callerAgentId
     ? requireParentAgent(dependencies.agentManager, input.callerAgentId)
     : null;
-  const worker = caller?.config.profileLaunch?.worker;
+  // An owner-confirmed lead is checked against its stored record instead; see
+  // assertConfirmedLeadLaunch. It resolves against every preset, not only the worker's.
+  const confirmedLead = Boolean(caller && input.leadLaunch);
+  const launch = confirmedLead ? undefined : caller?.config.profileLaunch;
+  if (caller && launch?.workers !== undefined)
+    return await resolveTeamWorkerInput(dependencies, input, launch.workers, caller);
+  if (!input.provider) throw new Error("provider/model is required outside worker team launches");
+  let selected = { ...input, provider: input.provider };
+  const worker = launch?.worker;
   if (worker && input.profileId !== worker.id) {
-    throw new Error(`This supervisor must launch its configured worker preset: ${worker.id}`);
+    throw new WorkerLaunchRefusal(
+      `This supervisor must launch its configured worker preset: ${worker.id}. To start a lead thread on another preset, use request_lead_launch; the owner confirms it.`,
+      "preset-required",
+    );
   }
+  if (confirmedLead && !input.profileId)
+    throw new WorkerLaunchRefusal("A lead launch needs a preset.", "lead-preset-required");
   if (worker && input.detached)
-    throw new Error("Managed workers cannot be detached from their supervisor.");
+    throw new WorkerLaunchRefusal(
+      "Managed workers cannot be detached from their supervisor.",
+      "detached",
+    );
   if (input.profileId) {
-    const resolved = resolveMcpProfileSelection({ dependencies, input, worker, caller });
+    const resolved = resolveMcpProfileSelection({ dependencies, input: selected, worker, caller });
     if (!resolved.model) throw new Error("MCP launches require a preset with an explicit model.");
-    if (resolveProviderModel(input.provider).provider !== resolved.provider) {
-      throw new Error("The requested provider must match the preset provider.");
+    if (resolveProviderModel(selected.provider).provider !== resolved.provider) {
+      throw new WorkerLaunchRefusal(
+        "The requested provider must match the preset provider.",
+        "provider-mismatch",
+      );
     }
-    input = {
-      ...input,
+    selected = {
+      ...selected,
       provider: `${resolved.provider}/${resolved.model}`,
       config: resolved,
       thinking: resolved.thinkingOptionId,
       features: resolved.featureValues,
     };
   }
-  return input;
+  return { input: selected };
+}
+
+function explainWorkerAccount(choice: TeamWorkerAccountChoice): string {
+  const { reason, droppedLowProviders } = choice;
+  const dropped = droppedLowProviders?.length
+    ? ` Accounts without quota headroom: ${droppedLowProviders.join(", ")}.`
+    : "";
+  switch (reason) {
+    case "known-headroom":
+      return "This eligible account has the most remaining quota above its floor.";
+    case "default-usage-unreadable":
+      return `The daemon selected the preset's eligible default account without a quota reading.${dropped}`;
+    case "alternate-usage-unreadable":
+      return `The daemon selected an eligible account without a quota reading.${dropped}`;
+    case "no-eligible-account":
+      return "No eligible account is ready for this worker preset.";
+    case "quota-below-floor":
+      return "No eligible account has measured headroom above its quota floor.";
+    case "usage-unreadable":
+      return "Usage is unreadable and the preset's default account is unavailable.";
+    case "quota-policy-unresolved":
+      return "The daemon could not resolve the owner's quota policy.";
+    default:
+      return reason;
+  }
+}
+
+async function resolveTeamWorkerInput(
+  dependencies: CreateAgentCommandDependencies,
+  input: CreateAgentFromMcpInput,
+  workers: readonly AgentProfile[],
+  caller: ManagedAgent,
+): Promise<McpProfileInput> {
+  const serverId = dependencies.serverId;
+  if (!serverId)
+    throw new WorkerLaunchRefusal(
+      "Worker team dispatch requires a local server identity.",
+      "worker-governance-unavailable",
+    );
+  const worker = workers.find((member) => member.id === input.profileId);
+  if (!worker)
+    throw new WorkerLaunchRefusal(
+      "Choose a preset from your frozen worker team.",
+      "preset-required",
+    );
+  if (input.detached)
+    throw new WorkerLaunchRefusal(
+      "Managed workers must stay attached to their supervisor.",
+      "detached",
+    );
+  const requested = input.provider ? resolveProviderModel(input.provider) : undefined;
+  if (requested?.model && requested.model !== worker.model)
+    throw new WorkerLaunchRefusal(
+      "The requested model must match the frozen worker preset.",
+      "model-mismatch",
+    );
+  if (!dependencies.pickTeamWorkerAccount)
+    throw new WorkerLaunchRefusal(
+      "Worker team account selection is unavailable.",
+      "account-selection-unavailable",
+    );
+  const settings = dependencies.getSharedProviderConfig?.();
+  const choice = await dependencies.pickTeamWorkerAccount({
+    settings,
+    worker,
+    launchModel: worker.model,
+    supervisorProvider: caller.provider,
+    requestedProvider: requested?.provider,
+  });
+  if (!choice.provider) {
+    const reset = choice.earliestResetAt ? ` Earliest reset: ${choice.earliestResetAt}.` : "";
+    throw new WorkerLaunchRefusal(
+      `${explainWorkerAccount(choice)}${reset}`,
+      "worker-account-unavailable",
+    );
+  }
+  const { provider } = choice;
+  const providers = settings?.providers ?? {};
+  const expectedType = resolveProviderType(worker.provider, providers);
+  if (
+    resolveProviderType(provider, providers) !== expectedType ||
+    (requested && provider !== requested.provider)
+  ) {
+    throw new WorkerLaunchRefusal(
+      "The chosen account does not match the worker preset.",
+      "provider-mismatch",
+    );
+  }
+  const resolved = resolveMcpProfileSelection({
+    dependencies,
+    input: { ...input, provider },
+    worker,
+    selectedWorkerProvider: provider,
+    caller,
+  });
+  if (!resolved.model) throw new Error("MCP launches require a preset with an explicit model.");
+  const accountChoiceReason = explainWorkerAccount(choice);
+  return {
+    input: {
+      ...input,
+      provider: `${provider}/${resolved.model}`,
+      config: resolved,
+      mode: resolved.modeId,
+      thinking: resolved.thinkingOptionId,
+      features: resolved.featureValues,
+    },
+    accountChoiceReason,
+    accountChoiceCode: choice.reason,
+    workerGovernance: {
+      supervisorAgentId: caller.id,
+      serverId,
+      workerProfileId: worker.id,
+      accountChoice: { provider, reason: accountChoiceReason },
+    },
+  };
 }
 
 async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   requestedInput: CreateAgentFromMcpInput,
 ): Promise<ResolvedCreateAgent> {
-  const input = resolveMcpProfileInput(dependencies, requestedInput);
+  const { input, accountChoiceReason, accountChoiceCode, workerGovernance } =
+    await resolveMcpProfileInput(dependencies, requestedInput);
   const resolvedProviderModel = resolveProviderModel(input.provider);
   const provider = resolvedProviderModel.provider;
   const parentAgent = input.callerAgentId
@@ -598,7 +1135,10 @@ async function resolveMcpCreateAgent(
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,
+      // The authenticated caller, never a label: whose prompts this thread's approvals reach.
+      ...(intent.parentAgentId ? { createdByAgentId: intent.parentAgentId } : {}),
       env: input.env,
+      workerGovernance,
     },
     prompt: trimmedPrompt ? trimmedPrompt : undefined,
     // MCP provenance does not depend on having a parent agent.
@@ -608,6 +1148,8 @@ async function resolveMcpCreateAgent(
       : undefined,
     createdWorktree,
     promptFailure: input.promptFailure ?? "log",
+    accountChoiceReason,
+    accountChoiceCode,
   };
 }
 

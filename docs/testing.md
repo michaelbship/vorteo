@@ -186,6 +186,7 @@ Codex MultiAgentV2 real tests use local Codex authentication rather than the Ope
 
 - Server: `packages/server/src/test-utils/vitest-setup.ts` loads `.env.test`, sets `PASEO_SUPERVISED=0`, and disables Git/SSH prompts. Add new global env shims here, not in individual tests.
 - App: `packages/app/vitest.setup.ts` provides `expo`/`__DEV__` shims and stubs a few native-only modules (`react-native-unistyles`, `react-native-svg`, `expo-linking`, `@xterm/addon-ligatures`). Stubbing here is for modules that have no meaningful Node behavior — not a license to mock app code.
+- App unit test files share their worker's loaded modules (`isolate: false`): a module is imported once per worker, not once per file, and module state such as a store outlives the file. A test resets the state it depends on before it runs and puts back what it changes on the page or on globals. The setup file restores timers, `vi.stubGlobal`, `vi.stubEnv`, spies, and mock call records after every file. It also clears the in-memory storage stub. A file that calls `vi.mock`, `vi.doMock`, `vi.unmock`, `vi.doUnmock` or `vi.resetModules` through `vi` or `vitest` runs in a fresh process instead. The browser automation fixture also runs in isolation because it replaces singleton persistence adapters. `packages/app/vitest.isolation.ts` reads each file and sorts it into the `unit`, `unit-page` (a `@vitest-environment` directive) or `unit-isolated` project. The three run in turn because the runner keeps a worker only while the next file needs the same environment. Restart Vitest watch mode after adding test files or changing their mock calls or environment directives because classification runs when the configuration loads. To look for order dependence, run with `--sequence.shuffle.files`.
 
 ## Running tests locally
 
@@ -206,6 +207,22 @@ Test suites in this repo are heavy. Running them in bulk freezes the machine, es
 - The app Playwright harness boots on Windows as well as POSIX. Spawn Node entrypoints through `process.execPath`, not `npx` or `node_modules/.bin` shims: Node refuses to spawn `.cmd` or `.bat` without `shell: true`, and shell mode concatenates argv without escaping and sends kill signals to `cmd.exe` instead of the real child.
 - Teardown kills the process tree, because a Windows signal reaches only the direct child and leaves forked workers holding the listening port.
 - The `asdf`-backed local Elixir relay stays POSIX-only, so the `relay-deployment` Playwright project is unavailable on Windows.
+
+## Website browser installation in CI
+
+The required `typecheck` job installs Chromium and WebKit, including their OS dependencies, before verifying website mockups and public package contents. The website Playwright configuration requires both browsers.
+
+Issue #478 traced slow successful installs to apt fetching 126 MB through a regional EC2 Ubuntu archive: 27m59s to 32m59s at 63.8 to 75.2 kB/s, followed by roughly nine seconds of browser downloads. A fast Azure comparison fetched 126 MB in five seconds. These logs establish a slow transfer route, not its underlying network cause; a browser cache would not fix it.
+
+On the disposable runner, the install step logs Ubuntu source URIs before and after replacing only an EC2 regional archive URI ending in `/ubuntu` with `https://archive.ubuntu.com/ubuntu`. It handles legacy lists and deb822 URI fields while preserving suites, components, signing options, security repositories, Azure sources and third-party sources. When a source explicitly references the local `/etc/apt/apt-mirrors.txt`, it also normalizes matching EC2 entries inside that file, retaining the reference. Entry order, healthy URIs, comments and tab-separated metadata such as priority or weighting fields remain byte-for-byte unchanged. It never fetches remote lists, follows arbitrary local paths or edits an unreferenced list. Unsupported local references, malformed lists and EC2 URIs that cannot be normalized safely fail the step. See [APT's mirror-list format](https://manpages.debian.org/bookworm/apt/apt-transport-mirror.1.en.html#Mirrorlist_format).
+
+The first hosted candidate failed after 365 seconds on AWS because its mirror-list reference selected the same slow EC2 archive indirectly. Both 180-second dependency attempts timed out; lock checks and dpkg recovery passed. The rewrite count was zero, so that run did not test the canonical archive. This evidence prompted the targeted local-list handling; timing limits remain unchanged.
+
+Installation permits two attempts total, with a five-second delay. Each dependency phase has 180 seconds and each browser phase 120 seconds, with five seconds of termination grace. Successful dependencies are reused on the second attempt. The pinned Playwright CLI runs directly from the checkout, avoiding an implicit package download. Its dependency installer runs under a root-owned timeout so termination reaches apt and dpkg in the same process group.
+
+Before retrying failed dependencies, the step allows ten seconds to acquire the apt/dpkg locks, then requires `dpkg --configure -a` to succeed within 30 seconds. Both operations have five seconds of termination grace and fail closed. Playwright 1.58.2 offers a dry-run shell command, not a structured package list or download-only interface; bounded recovery avoids parsing and executing a modified installer command. The 12-minute outer limit covers source normalization, both attempts, lock checks, recovery and diagnostics. Logs retain installer output and report phase, attempt, elapsed seconds, exit status and terminal failure.
+
+Local shell and scratch-source experiments verify control flow, not hosted throughput or browser launch dependencies. The draft PR must record its own run and job links, starting mirror, whether rewriting fired, phase durations and successful website, mockup and package checks. A fast Azure or mirror-list runner does not prove repaired AWS throughput. If the canonical archive remains slow, report its throughput for review without raising the timeout.
 
 ## Pull-request test routing
 

@@ -368,6 +368,127 @@ The supervisor rotates `daemon.log`. Persisted `log.file.rotate` settings in
 `PASEO_LOG_ROTATE_SIZE` and `PASEO_LOG_ROTATE_COUNT` env vars override the
 defaults. The default rotation is `10m` x `3` files everywhere.
 
+### Outbound traffic accounting
+
+The existing 30-second `ws_runtime_metrics` line includes `traffic`. Logical bytes
+are UTF-8 JSON or binary bytes at each recipient's send attempt, after any legacy
+serialization. Fan-out counts each recipient; publications and recipient candidates
+are separate counters. Permission or capacity exclusions before serialization are
+counted without inventing byte lengths. Attempt bytes do not establish admission,
+enqueueing, transmission or receipt. The framing promise reports fulfilled or
+rejected-or-failed; synchronous rejection is separate. Admission time is unknown. A local admission observer is a possible follow-up only
+if these measurements show that backpressure matters. Outcome counters belong to the interval when observed,
+so an outcome can describe an attempt from an earlier interval.
+
+Transport classes distinguish direct WebSockets, relay, hub, external adapters and
+routed traffic. Physical helpers report plaintext frame attempts, accepted calls, rejections and
+observable local completion/error separately. Ordinary synchronous sends do not
+request completion callbacks and report completion unknown. Chunk headers belong
+to this layer only. Routed virtual frames have their own totals; never add them to
+physical hop frames or logical payloads. Encryption, WebSocket/TLS/TCP/tailnet
+overhead, retransmissions, relay control pings and forwarding outside these helpers
+are excluded. These counters cannot reproduce a laptop network monitor's total.
+
+Connection detail retains at most 256 records, including closed records until the
+next flush. Top 12 contributors and an other bucket preserve aggregate accounting;
+capacity overflow loses individual attribution, not aggregate bytes. Type/subtype
+keys cap at 128. Client continuity uses a process-keyed opaque digest, at most 128
+records and 10 minutes of idle retention. No payload, origin, address or raw
+principal/client ID enters this traffic object. Continuity can be unknown after
+restart, expiry or eviction. An ordinal counts prior retained connections claiming
+the same authenticated principal/client key, including simultaneous connections;
+it does not identify a unique tab or person.
+
+The first 1, 5 and 10 seconds are cumulative **attempt-time** windows measured from
+connection creation, including refetch responses. They do not prove reconnect
+causality. Per-window counters reset on flush; cumulative burst counters last for the connection.
+Burst contributors are ranked only by bytes attempted within the current flush window;
+unchanged historical bursts do not displace newly reconnecting contributors.
+Current and prior UTC calendar-day aggregates include bounded type and transport
+attribution, process epoch and covered timestamps. Current-day totals repeat each
+flush; prior-day totals follow the reduced cadence described below. Preserve day snapshots outside Git before a restart or log
+rotation; join different epochs by covered interval, never sum repeated snapshots
+within one epoch/day. Missing process epochs cannot be reconstructed from a short
+surviving log. Do not extrapolate a one-minute sample into a day.
+
+Connection and burst details are compact tables: `connectionFields` and `burstFields`
+name each row's columns. `typeNames` maps numeric type indices back to message families.
+Volume counters encode zero as `0` and nonzero values as `[count, bytes]`. Connection
+rows carry the top five types plus other bytes; burst rows carry the top three types
+ranked by their ten-second contribution, with per-window other bytes. `burstWindowsMs`
+defines window order; each window contains `[cumulative bytes, this-flush bytes]`.
+Burst type rows contain `[type index, first-1s bytes, first-5s bytes, first-10s bytes]`.
+Frozen bursts are absent from ordinary connection rows and stop appearing after a
+flush with no new burst bytes. Aggregate totals retain all attribution omitted by these caps.
+
+`accountingErrors` counts observer failures over the collector's lifetime. Every public
+collector operation is isolated from application sends; a failed snapshot emits only
+that error counter. Physical observers cannot alter transport promise settlement.
+An error means diagnostic coverage may be incomplete, not that application delivery failed.
+
+Day rollover is UTC midnight: 4 PM Pacific Standard Time, including November, and
+5 PM Pacific Daylight Time. The current day appears every flush. The retained prior
+day appears at rollover and every 120 non-rollover flushes, about hourly at the normal
+30-second interval. Capture rollover and those hourly snapshots outside Git; rotating
+logs between them can lose the latest prior-day receipt. A lost process epoch still
+cannot be reconstructed. Open idle connections refresh continuity at each flush;
+closed clients retain the existing ten-minute idle expiry.
+
+#### Bounded repeat estimates
+
+`fullFrameRepeat` compares keyed whole-frame fingerprints for eligible provider
+snapshot and timeline JSON frames no larger than 64 KiB. Matching fingerprints
+indicate the same serialized bytes within retained coverage, subject to hash
+collisions; they say nothing about receipt. `contentRepeatEstimate` uses provider
+snapshot revisions when supplied, or a deterministic content sample that includes
+timeline epoch/sequence fields. Matching revisions and samples do not establish
+semantic equality. Both populations classify attempted bytes as sampled unseen,
+sampled repeat or unknown. Unseen means absent from retained fingerprints, not new
+to the person or client forever. Delivery to another client has independent history.
+
+Content signatures exclude request/subscription IDs and generation/fetch timestamps.
+They visit at most 256 values, with depth at most eight, using a fixed schema-field
+allowlist rather than enumerating arbitrary objects. Arrays sample first, middle and
+last positions; strings longer than 384 UTF-16 units sample 128 units at those
+positions. Unsampled edits and fields outside that allowlist are invisible. Provider
+revision signatures include scope and snapshot hash; a revision may describe content
+that a not-modified reply omits. These are estimates of repeated content, not exact
+avoidable-byte counts.
+
+Before reading content, each signature reserves 4 KiB from a collector-instance 1 MiB per
+second input budget; full-frame hashing reserves its exact eligible length. The
+conservative reservation is not refunded. Budget, traversal or retention exhaustion,
+unsupported families and binary frames remain unknown, never new. At most 128 keyed
+fingerprints per client and 16,384 per collector instance are retained, with eviction counts.
+Client expiry, capacity eviction and server disposal release fingerprints. Only
+fingerprints, numeric counters and timestamps persist, never sampled text. Set
+`TRAFFIC_NOVELTY_ENABLED` in `runtime-metrics.ts` to false to disable sampling while
+keeping byte accounting. This adds no setting or wire capability.
+
+Coverage and the sent-to-estimated-new ratio use only the comparable sampled
+**attempt** population. The ratio has an explicit infinite state when all comparable
+bytes repeat and an undefined state when no comparable bytes exist. Unknown bytes
+are excluded from the ratio. Flush/day totals retain the populations needed to
+recompute it without extrapolation; day objects omit the redundant derived ratios.
+
+#### Capture and interpretation
+
+The diagnostic owner should preserve representative active-work and idle captures
+outside Git, recording duration, connection changes, type/transport bytes, burst
+windows, sample coverage, fan-out and the existing event-loop/heap observations.
+Keep the final day snapshot for every process epoch and UTC date, plus its coverage
+interval. Record missing intervals rather than filling them from a brief sample.
+Confirm the laptop monitor's interval, inbound/outbound directions and process/network
+attribution before comparing its totals with these narrower outbound layers. Rank
+traffic-reduction follow-ups only from avoidable-byte and latency evidence.
+
+Log output is measured separately from send-path overhead. The scratch comparison
+uses 18 open connections and 13 reconnects, twelve message families and full-length
+connection IDs, including active bursts, a steady flush and a prior-day repeat.
+Preserve the workload and before/after sizes with review evidence. Compact output
+reduces repetition; it is not a guarantee that every possible capped workload fits
+under 10 KB. Include log volume and snapshot/serialization cost in live acceptance.
+
 ### Git process pressure
 
 If Git refreshes consume too much CPU, disk, or antivirus capacity, especially on Windows, reduce
@@ -556,13 +677,15 @@ Package imports resolve through package exports to compiled `dist/` output, not 
 Use the named root build targets instead of remembering workspace dependency chains:
 
 ```bash
-npm run build:client       # protocol -> client
-npm run build:server-deps  # highlight -> relay -> protocol -> client
+npm run build:client       # protocol, Relay, then client
+npm run build:server-deps  # client build, then highlight and plugin
 npm run build:server       # server-deps -> server -> cli
-npm run build:app-deps     # highlight -> protocol -> client -> expo-two-way-audio
+npm run build:app-deps     # highlight, client build, plugin, then expo-two-way-audio
 ```
 
 Use `npm run build:server` whenever you have changed any daemon/server-facing package and need clean cross-package types or runtime behavior.
+
+The Host release installer runs `build:server` before `build:app-deps:after-server` and `build:daemon-web-ui:after-app-deps`. The server build compiles protocol, Relay, client, highlight and plugin. Keep app-only dependencies in both app dependency targets. The web targets share the same Expo export. Approved Host source updates can reuse these outputs when both the configured preparer and the target snapshot support it. See [reviewed source updates](execution-installation.md#reviewed-source-updates).
 
 The app Metro config disables Watchman and uses Metro's node crawler for exports. Keep that invariant unless you have verified production app exports on machines with and without Watchman installed; distro Watchman builds can differ in capabilities and change Metro's crawl behavior.
 
@@ -846,20 +969,49 @@ Run heavy work through one machine-wide slot: server or web builds, full typeche
 
 ```sh
 node scripts/heavy-job.mjs run --label "server build" -- npm run build:server
+node scripts/heavy-job.mjs run --priority low --label "full typecheck" -- npm run typecheck
 node scripts/heavy-job.mjs status
 ```
 
 - **Foreground commands only.** Builds, typechecks and test runs must stay in the original job process group. Commands that daemonize or move descendants into another session or group, including `setsid()`, are outside this contract. The slot is released when the original group ends; escaped descendants do not retain it.
 - **Status counts commands.** Compatibility guards stay on disk for old callers, but status groups them with their originating ticket into one row. If the wrapper dies, the row shows the surviving child ownership.
-- **One at a time.** Tickets order the waiters; an atomic rename of a populated ownership directory grants the slot. Late ticket publication cannot displace a running job. Finished jobs remove their claim, and waiters recover claims whose owner process exited without a timeout that could evict a stalled live owner. Cleanup removes only the observed owner's entry, so concurrent recovery cannot remove a successor's claim. No per-thread grant from Builds is needed, and spare agent capacity is not build capacity.
+- **One at a time.** Tickets order the waiters; an atomic rename of a populated ownership directory grants the slot. Late ticket publication cannot displace a running job. Finished jobs remove their claim, and waiters recover claims whose owner process exited without a timeout that could evict a stalled live owner. Cleanup removes only the observed owner's entry, so concurrent recovery cannot remove a successor's claim. No per-thread grant from the build role is needed, and spare agent capacity is not build capacity.
+- **Priority, then arrival.** `run --priority low|normal|high`, `--priority=<value>` or `VORTEO_HEAVY_PRIORITY` sets a waiter's class; the argument wins and the default is normal. An unknown value, a repeated `--priority` or another `--priority`-like option exits 2. `urgent` is reserved and refused from either source. Waiters go by class, then arrival, then pid. A priority only reorders waiters: a running job is never displaced, and guards, the build role's live gate marker and the memory guard still come first.
+- **Use high sparingly.** Normal waiters, from old and new copies of the script alike, stay strictly first come, first served, but every declared high job goes ahead of them. A sustained stream of high jobs delays normal and low work for as long as it lasts; nothing bounds that wait.
+- **Low ages into normal.** A low waiter becomes normal after 20 minutes and keeps its arrival time, so it then sorts by arrival among normal tickets. Normal never ages, and high is reached only by declaration. Copies of the script from before priorities do not age anything; their tickets are normal already.
+- **The filename is the order.** A normal ticket keeps the name `<arrival>-<pid>.json`. High and the reserved urgent class add a `+` prefix, which sorts after the `!` guards and before any arrival time; low adds `low-`, which sorts after. Copies of the script from before priorities sort the same directory by name, so they see the same order, and their tickets count as normal. A waiter changes class with one atomic rename of its own ticket. A reader that finds a listed ticket gone lists the directory again, and a waiter checks that it is still first immediately before it claims the slot.
+- **Oldest callers keep arrival order.** A caller on the 3 November protocol takes no slot claim and may start once it has seen itself first. While such a ticket is live and unstarted, a high waiter that arrived after it waits under its normal name, and a low waiter does not age past it.
+- **Nested installs inherit the variable.** A queued dependency install reads the caller's `VORTEO_HEAVY_PRIORITY`. An invalid or `urgent` value there makes every queued install exit 2 until it is corrected or unset.
+- **Recorded, not enforced.** Each ticket records the declared `priority` and `prioritySource: "declared"`, and `status` prints the current class, whether it aged from low, and the source. Every caller runs as the same user, so nothing prevents a process from writing a ticket under any name; a live hand-written urgent ticket holds other waiters back until its process ends. `status` marks a priority this script could not have written, such as urgent or an unknown source, as unverified.
 - **Legacy rollout.** New callers publish an earliest ticket that old callers honor and wait for old jobs already marked running. An old caller paused after its final queue check can still launch after a guard appears. This window ends as old worktrees pick up `main` and their finite jobs finish; fresh CI checkouts use one version. Claims record boot and process-start identity. A child starts only after its process-group ownership is published, so killing its wrapper does not free the slot.
-- **Builds gate first.** While Vorteo :: Builds runs an install gate, it writes `~/.local/share/vorteo-host/state/builds-gate-running.json` with the gate's `tip`, `startedAt` and `pid`. A marker with a live `pid` holds the slot ahead of every ticket; Builds runs the gate's own heavy steps through the queue too.
+- **Build role gate first.** While the build role runs an install gate, it writes `~/.local/share/vorteo-host/state/builds-gate-running.json` with the gate's `tip`, `startedAt` and `pid`. A marker with a live `pid` holds the slot ahead of every ticket; the build role runs the gate's own heavy steps through the queue too.
 - **Memory guard, not load.** The holder starts only when memory allows. Critical macOS memory pressure, under 10% free memory, or swap-outs above 1 MiB/s defer the start, and the reason is printed. Load average is ignored: the Dev virtual machine, the Host daemon and indexing keep it high on an otherwise healthy machine. Routine "warn" pressure does not defer.
 - **Background priority.** The job runs under `taskpolicy -b nice -n 10` on macOS and `nice -n 10` elsewhere, so it uses efficiency cores and throttled I/O while agents, the Dev machine and the interface keep priority.
 - **Bounded tests.** The queue sets `VITEST_MAX_WORKERS=2` and `E2E_WORKERS=1` unless the caller already set them.
 - **Nested callers.** A job's commands see `VORTEO_HEAVY_JOB=1`. A dependency install that finds it runs at once instead of waiting for the slot its own job holds.
+- **Status file.** Every run keeps `heavy-job-status.v1` in the queue directory current for the Build queue card: the running job, then the waiters in grant order, each with its label, arrival and start times, process, the Vorteo thread that started it (`PASEO_AGENT_ID`, now recorded on the ticket) and why it waits, including the memory guard's reason while it holds the first waiter back. It is replaced atomically on arrival, at each waiter poll, after a job starts, at exit and when a Factory gate reservation starts, binds a container, or ends, and an idle queue leaves it with no jobs. A failed write never fails a job. The name has no `.json` suffix, so no copy of the script mistakes it for a ticket. `node scripts/heavy-job.mjs status --json` prints the same document. The daemon reads the file without running the script. It keeps a Factory recovery row while its marker holds the slot, even if the previous owner has exited. It refuses a file with a time out of range or in the future, ignores a file written before the computer last started and shows process-backed rows only when the saved UTC start time matches a live process or a verified foreground group. The Builds install gate also needs its matching marker. The gate marker producer is outside this repository. A readable marker with an interpretable start time is checked against the process identity. The PID must refer to a process that started no later than the marker's `startedAt`. Rewriting the marker hides the row until the next snapshot. A PID-only marker, an unparseable start time or an unavailable process start retains the prior PID check while that same marker is present. On Linux, the writer and reader must also share a PID namespace. A job without verifiable identity is omitted from a new snapshot. Older snapshots that contain no identity fields still use PID liveness until supported queue writers are updated. If the daemon cannot read the process table, the card shows the reason.
 
-The queue lives in `~/.local/share/vorteo-host/state/heavy-jobs` and serializes work on one computer. `VORTEO_HEAVY_QUEUE_DIR` overrides it; a Dev container has its own queue.
+- **Refresh timing.** The Build queue polls. With the card open on an active queue, readings can be about 7 seconds old. A folded card or an idle queue can be about 17 seconds behind. When there is no status file yet or the file predates the last system boot, the first job can take about 62 seconds to appear. These figures assume polling is active and reads complete promptly.
+
+On the Host, the queue defaults to `~/.local/share/vorteo-host/state/heavy-jobs`. In the managed Dev container, it defaults to `/home/paseo/.local/share/vorteo-host/state/heavy-jobs` in the Dev home. They are separate queues. `VORTEO_HEAVY_QUEUE_DIR` overrides the default within an environment.
+
+The tracked installation source-update builders run under coordinator admission and invoke npm directly. The [Host builder](../scripts/prepare-installation-update.mjs) and [Dev builder](../scripts/installation-container-runtime.mjs) do not acquire a heavy-job slot on their own. The build role can queue its separate validation commands.
+
+#### Recover a native Factory gate slot
+
+On the Host, run `node scripts/heavy-job.mjs status` from the checkout with recovery support. A Factory gate row reports the owner PID, guard PID, container ID, record age and Docker engine. Status prints the recovery command and a confirmation for that exact observation. Use the same queue directory override, if any, and substitute the absolute Docker binary and Unix socket paths from the Host's Factory gate executor configuration. Use the original engine, even if another Docker engine is available. The command only checks Docker and clears a verified marker. It does not stop or remove containers.
+
+The daemon and the operator path use Docker's successful filtered container listing as evidence of absence. Docker inspect can return an error both for an unknown container and for an unavailable engine. A successful empty list on the original engine permits recovery. An unavailable or different engine, a surviving container, active daemon ownership, or a changed record keeps the marker. Rerun status after a change to obtain a new confirmation.
+
+A damaged regular marker becomes eligible after ten seconds. First verify which engine was configured for the gate, then pass its engine ID as `--engine` along with the original socket. Recovery requires that engine to answer, no live wrapper in the slot, and an empty list of Factory gate containers. The guard stays in place until the exact marker is cleared. If a bind fails after writing the marker, the marker can exist even though the gate never started.
+
+If the original engine was retired or replaced, the automated command cannot clear even an intact marker. A nonregular marker, such as a symlink or directory, also requires manual recovery. An engine outage by itself is insufficient evidence. Wait for that engine to answer or verify that it was decommissioned.
+
+1. Coordinate with the build role so no one starts a gate or runs another recovery during these checks. Identify the exact `.factory-heavy-run` entry in the affected queue directory, including any queue directory override. Inspect the entry itself without following symlinks.
+2. Inventory all local Docker engines that can host a Factory gate. Verify that every engine answers successfully and has no Factory gate container, including stopped containers. Check for both the recorded container ID, when available, and names beginning with `vorteo-factory-gate-`. Verify that no live wrapper holds the affected slot, using process identity as well as PID. If any engine, wrapper, or marker identity remains unresolved, leave the marker in place.
+3. Once those checks pass, recheck that the marker is the same entry. Remove only that exact entry. For a symlink, remove the link itself. For a directory, remove it only if empty. If the entry changed, leave it in place and start the checks again. Verify that the guard exits on its own and status no longer reports the marker before resuming work.
+
+**Before rolling back to queue code that predates the native gate marker, verify that no `.factory-heavy-run` exists in the affected queue directory.** If one remains, finish the native gate or recover the exact marker while the current code is still available. Let its guard exit normally before rollback. Older queue code cannot use the marker as a fence.
 
 ## Testing with Playwright MCP
 
@@ -904,3 +1056,11 @@ Always run typecheck after changes:
 ```bash
 npm run typecheck
 ```
+
+## Compilers
+
+Typecheck runs the native TypeScript compiler (`tsgo`, the pinned `@typescript/native-preview`). Package builds go through `scripts/compile-typescript.mjs`, which uses the classic compiler (`tsc`) unless `VORTEO_BUILD_COMPILER=native` is set. Only the installer's Host release build sets it: a release runs the compiled JavaScript, which is the same from both compilers. The native preview writes some declarations with less precision, so published packages, CI and the commit hook keep the classic compiler.
+
+Each compile prints which compiler ran. A Host release also keeps the list in `.build-compilers.jsonl` at its root, beside the installer's stamp: compiler, version and any fallback for each project. If the native compiler is missing, is not the verified version, cannot start or fails, the classic compiler compiles the same project with the same arguments and its exit status counts. Set `VORTEO_BUILD_COMPILER=classic` in the environment of the build to turn the native compiler off.
+
+"Same JavaScript" holds for one compiler version, recorded as `VERIFIED_NATIVE` in `scripts/compile-typescript.mjs`. After changing the `@typescript/native-preview` pin or a compile setting, build the server, run `node scripts/compare-typescript-compilers.mjs`, and raise `VERIFIED_NATIVE` only when it reports the JavaScript identical. Until then release builds notice the mismatch, compile with the classic compiler and say so.

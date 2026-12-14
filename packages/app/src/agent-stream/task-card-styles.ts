@@ -1,10 +1,15 @@
+import { createContext } from "react";
 import { StyleSheet } from "react-native-unistyles";
-import { FLOATING_PANEL_RADIUS, FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import { FLOATING_PANEL_CONTROL_HEIGHT } from "@/styles/floating-panel";
+import { hoverStyle } from "@/styles/hover";
 import {
   LIST_ROW_HEIGHT,
   LIST_ROW_SPACING,
   LIST_ROW_TOUCH_HEIGHT,
 } from "@/styles/list-row-metrics";
+
+/** True when an enclosing TaskCardHeader owns the full-width hover highlight across disclosure and actions. */
+export const TaskCardHeaderHoverContext = createContext(false);
 
 // Shared leading centerline for heading icons, row handles and journal markers.
 export const TASK_CARD_ICON_CENTER = FLOATING_PANEL_CONTROL_HEIGHT / 2;
@@ -18,10 +23,10 @@ export const TASK_CARD_TOUCH_ROW_HEIGHT = LIST_ROW_TOUCH_HEIGHT;
 
 export const taskCardStyles = StyleSheet.create((theme) => {
   const surface = {
-    backgroundColor: theme.colors.surfaceSidebar,
+    backgroundColor: theme.colors.surfacePanel,
     borderColor: theme.colors.border,
     borderWidth: theme.borderWidth[1],
-    borderRadius: FLOATING_PANEL_RADIUS,
+    borderRadius: theme.shape.panelRadius,
   };
   return {
     surface,
@@ -60,7 +65,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
     rowText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
     actions: { flexDirection: "row", alignItems: "center", gap: 0, flexShrink: 0 },
     headingAction: {
-      borderRadius: FLOATING_PANEL_RADIUS,
+      borderRadius: theme.shape.panelRadius,
       height: FLOATING_PANEL_CONTROL_HEIGHT,
       minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
       paddingVertical: 0,
@@ -80,7 +85,7 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       minHeight: FLOATING_PANEL_CONTROL_HEIGHT,
       paddingHorizontal: 0,
       paddingVertical: 0,
-      borderRadius: FLOATING_PANEL_RADIUS,
+      borderRadius: theme.shape.panelRadius,
     },
     touchAction: { width: 44, height: 44, minWidth: 44, minHeight: 44 },
     // A sunken well, so an active mode toggle reads as a button held down.
@@ -95,6 +100,10 @@ export const taskCardStyles = StyleSheet.create((theme) => {
       gap: 0,
       flexShrink: 0,
     },
+    headerInteractive: {
+      borderRadius: theme.borderRadius.lg,
+    },
+    headerHoverable: hoverStyle({ backgroundColor: theme.colors.surfaceSidebarHover }),
     staticHeader: { paddingHorizontal: TASK_CARD_ICON_CENTER - 10, gap: theme.spacing[2] },
     touchStaticHeader: { paddingHorizontal: 12 },
     touchHeader: { height: 44 },

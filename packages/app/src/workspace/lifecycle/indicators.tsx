@@ -5,6 +5,7 @@ import { Factory, LockKeyhole, Repeat2, CirclePause } from "lucide-react-native"
 import { router } from "expo-router";
 import { useVortonTouch } from "@/vorton-touch";
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipText } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import { useWorkspaceScheduleState } from "./scheduled";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import type { Theme } from "@/styles/theme";
@@ -25,12 +26,12 @@ const neutral = (theme: Theme) => ({
 function useMarkColor() {
   return useSidebarRowTone() === "lit" ? litToneColor : neutral;
 }
-function FactoryIndicator({ workspaceId }: { workspaceId: string }) {
+function FactoryIndicator({ workspaceId, focusable }: { workspaceId: string; focusable: boolean }) {
   const markColor = useMarkColor();
   return (
     <IndicatorTooltip label={FACTORY_MANAGED_EXPLANATION}>
       <View
-        tabIndex={0}
+        tabIndex={focusable ? 0 : -1}
         style={styles.badgeSlot}
         accessible
         accessibilityLabel={FACTORY_MANAGED_EXPLANATION}
@@ -45,9 +46,13 @@ function FactoryIndicator({ workspaceId }: { workspaceId: string }) {
 export function WorkspaceLifecycleIndicators({
   workspace,
   hideFactory = false,
+  focusPassiveMarks = true,
+  showProtection = true,
 }: {
   workspace: SidebarWorkspaceEntry;
   hideFactory?: boolean;
+  focusPassiveMarks?: boolean;
+  showProtection?: boolean;
 }) {
   const touch = useVortonTouch();
   const markColor = useMarkColor();
@@ -57,7 +62,7 @@ export function WorkspaceLifecycleIndicators({
   const systemManaged = useSystemManaged(workspace.serverId, workspace.workspaceId);
   const protectedLabel = systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected";
   // Every Factory member is protected, so the sidebar's Factory card says it once: no lock.
-  const locked = workspace.protected && !factory;
+  const locked = showProtection && workspace.protected && !factory;
   const label = scheduled === "paused" ? "Paused" : "Scheduled";
   const openSchedules = useCallback(
     (event: GestureResponderEvent) => {
@@ -82,13 +87,15 @@ export function WorkspaceLifecycleIndicators({
             accessible
             accessibilityLabel={systemManaged ? SYSTEM_MANAGED_EXPLANATION : "Protected workspace"}
             testID={`workspace-shield-${workspace.workspaceId}`}
-            tabIndex={0}
+            tabIndex={focusPassiveMarks ? 0 : -1}
           >
             <Shield size={16} uniProps={markColor} />
           </View>
         </IndicatorTooltip>
       ) : null}
-      {factory && !hideFactory ? <FactoryIndicator workspaceId={workspace.workspaceId} /> : null}
+      {showProtection && factory && !hideFactory ? (
+        <FactoryIndicator workspaceId={workspace.workspaceId} focusable={focusPassiveMarks} />
+      ) : null}
       {scheduled ? (
         <IndicatorTooltip label={label}>
           <Pressable
@@ -110,6 +117,8 @@ export function WorkspaceLifecycleIndicators({
   );
 }
 function IndicatorTooltip({ label, children }: { label: string; children: ReactElement }) {
+  const insideHoverCard = useInsideWorkspaceHoverCard();
+  if (insideHoverCard) return children;
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>

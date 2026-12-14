@@ -21,6 +21,7 @@ import {
   factoryProjectInstructionsSet,
   factoryProjectList,
   factoryProjectPause,
+  factoryProjectRetryCleanup,
   factoryProjectPauseAll,
   factoryProjectResumeAll,
   factoryProjectResume,
@@ -63,6 +64,7 @@ import type { CharterInput } from "./charters/shared.js";
 import {
   assignmentBlock,
   claimIssue,
+  ownerOnlyChanges,
   defaultFactoryGitHub,
   installationIdentity,
   readAssignment,
@@ -111,10 +113,47 @@ import {
 } from "./issue-agent-host.js";
 import { queueDeadline, readIssueQueue, type DevQueueAgents } from "./queue.js";
 import {
+  FACTORY_FOREMAN_UNADOPTED_CODE,
+  FACTORY_ISSUE_UNTRUSTED_CODE,
+  FACTORY_OWNER_ONLY_CODE,
+  FACTORY_OWNER_ONLY_FILE_CODE,
+  FactoryRefusal,
+} from "./owner-writes.js";
+import {
+  FactoryTrustError,
+  issueBrief,
+  issueTrust,
+  readIssueFacts,
+  readTrustedAccounts,
+} from "./trust.js";
+import {
   FACTORY_HOME_LABELS,
   type FactoryHomeAnswer,
   type FactoryHomePort,
 } from "../../execution-installation/factory-home.js";
+import {
+  createLeanConversation,
+  leanConversationCharter,
+  leanConversationTitle,
+  readLeanConversation,
+  type LeanConversationKind,
+} from "../lean/conversation.js";
+
+function markLeanCleanup(project: ProjectState) {
+  project.leanPauseId ??= randomUUID();
+  project.cleanupPending = true;
+}
+
+function pendingCleanup(project?: ProjectState) {
+  return project?.cleanupPending && project.leanPauseId
+    ? { cleanupPending: { pauseId: project.leanPauseId } }
+    : {};
+}
+
+const leanRoles = [
+  { id: "factory-intake", kind: "lead" },
+  { id: "factory-mechanic", kind: "mechanic" },
+] as const;
 
 /** How many account picks the state file keeps, newest last. */
 const ACCOUNT_PICKS_KEPT = 50;
@@ -139,6 +178,9 @@ const GATED_ROLES: ReadonlySet<string> = new Set([
 export type PromptOutcome = "sent" | "busy";
 
 export interface ProjectFactoryServiceInput {
+  lean?: import("../lean/types.js").LeanModePort;
+  /** Fresh daemon authority for this active Lean project's primary and execution mode. */
+  canOpenLeanConversation?(projectId: string, repository: string): Promise<boolean>;
   paseoHome: string;
   serverId: string;
   projects: Pick<ProjectRegistry, "get">;
@@ -216,7 +258,8 @@ class ProjectFactoryError extends Error {
 /**
  * Per-project Factory: five standing role workspaces, each with one chartered agent and one
  * heartbeat. Enable is idempotent across reruns and restarts: role agents are found by the
- * state file, then by their role label, then by adoption, and only then created.
+ * state file, then by their role label (never for the Foreman), then by adoption, and only then
+ * created.
  *
  * Heartbeats are timers this service owns rather than entries in Schedules. The schedule
  * service has no precondition hook or daemon-callback target, and its quota-governed path
@@ -232,6 +275,7 @@ export class ProjectFactoryService {
   private queue: Promise<unknown> = Promise.resolve();
   private stopped = false;
   private readonly issueQueues: FactoryQueueSnapshots;
+  private readonly leanConversation: ReturnType<typeof createLeanConversation>;
 
   static supports(method: string): boolean {
     return PROJECT_FACTORY_RPCS.some((rpc) => rpc.name === method);
@@ -244,6 +288,15 @@ export class ProjectFactoryService {
       path.join(input.paseoHome, "factory", "queues"),
       this.logger,
     );
+    this.leanConversation = createLeanConversation({
+      paseoHome: input.paseoHome,
+      canOpen: ({ projectId, repository }) => this.canOpenLeanConversation(projectId, repository),
+      defaultLaunch: input.defaultLaunch,
+      createAgent: input.createAgent,
+      agents: input.agentStorage,
+      workspaces: input.workspaces,
+      createWorkspace: input.createWorkspace,
+    });
   }
 
   /** Restarts heartbeats and checks for charter drift on every enabled project. */
@@ -251,6 +304,20 @@ export class ProjectFactoryService {
     await this.serialize(async () => {
       const file = await this.store.read();
       for (const [projectId, project] of Object.entries(file.projects)) {
+        if (project.mode === "lean") {
+          const record = await this.input.projects.get(projectId);
+          if (record && !record.archivedAt && project.enabled) {
+            if (project.paused) {
+              await this.finishLeanPause(projectId).catch((error: unknown) => {
+                this.logger.warn(
+                  { err: error, projectId },
+                  "Lean Factory pause recovery is pending",
+                );
+              });
+            } else await this.startLean(record);
+          }
+          continue;
+        }
         await this.reconcileOptimizerReview(projectId, project);
         if (!project.enabled) continue;
         const record = await this.input.projects.get(projectId);
@@ -260,6 +327,73 @@ export class ProjectFactoryService {
         if (!project.paused) this.startTimers(projectId);
       }
     });
+  }
+
+  /** Called by Lean activation recovery or an authorized on-demand Mechanic event. */
+  async ensureLeanConversation(projectId: string, kind: LeanConversationKind) {
+    return this.serialize(async () => {
+      const record = await this.requireActiveProject(projectId);
+      return this.openLeanConversation(record, kind);
+    });
+  }
+
+  private async canOpenLeanConversation(projectId: string, repository: string): Promise<boolean> {
+    const [record, project] = await Promise.all([
+      this.input.projects.get(projectId),
+      this.readProject(projectId),
+    ]);
+    if (
+      this.stopped ||
+      !record ||
+      record.archivedAt ||
+      !project?.enabled ||
+      project.paused ||
+      project.mode !== "lean" ||
+      project.drain ||
+      project.repository !== repository
+    )
+      return false;
+    const local = this.input.home?.environment;
+    if (local && project.home?.environment !== local) return false;
+    return (await this.input.canOpenLeanConversation?.(projectId, repository)) === true;
+  }
+
+  private async openLeanConversation(record: PersistedProjectRecord, kind: LeanConversationKind) {
+    const project = await this.readProject(record.projectId);
+    if (!project) return null;
+    const role = await this.leanConversation.ensure(
+      {
+        projectId: record.projectId,
+        repository: project.repository,
+        cwd: record.rootPath,
+        name: projectName(record),
+      },
+      kind,
+    );
+    if (!role || !(await this.canOpenLeanConversation(record.projectId, project.repository)))
+      return null;
+    const workspaceId = await this.bindMembership(
+      record,
+      {
+        title: leanConversationTitle(kind),
+        membershipRole: "factory",
+      },
+      role.workspaceId,
+    );
+    if (workspaceId) this.input.onWorkspacesChanged?.([workspaceId]);
+    return role;
+  }
+
+  private async startLean(record: PersistedProjectRecord): Promise<void> {
+    await this.input.lean?.start(record.projectId);
+    try {
+      await this.openLeanConversation(record, "lead");
+    } catch (error) {
+      this.logger.warn(
+        { projectId: record.projectId, err: error },
+        "Lean Factory Lead conversation is unavailable",
+      );
+    }
   }
 
   stop(): void {
@@ -280,6 +414,16 @@ export class ProjectFactoryService {
         return this.enable(factoryProjectEnable.input.parse(rawInput));
       case factoryProjectPause.name:
         return this.setPaused(factoryProjectPause.input.parse(rawInput).projectId, true);
+      case factoryProjectRetryCleanup.name: {
+        const { projectId, ...recovery } = factoryProjectRetryCleanup.input.parse(rawInput);
+        return this.serialize(async () => {
+          const project = await this.readProject(projectId);
+          if (!project?.cleanupPending || project.leanPauseId !== recovery.pauseId)
+            throw new ProjectFactoryError("The requested cleanup is no longer pending.");
+          await this.finishLeanPause(projectId, recovery);
+          return this.get(projectId);
+        });
+      }
       case factoryProjectResume.name:
         return this.setPaused(factoryProjectResume.input.parse(rawInput).projectId, false);
       case factoryProjectDisable.name:
@@ -350,6 +494,7 @@ export class ProjectFactoryService {
             ),
           ),
           gh: this.input.gh ?? defaultGhRunner,
+          trusted: () => readTrustedAccounts(this.github(), project.repository),
           agents: () => this.input.agentStorage.list(),
           workspaceIds,
           devAgents: async () => {
@@ -390,7 +535,7 @@ export class ProjectFactoryService {
       return this.describe(record, undefined, error.message);
     }
     if (record.archivedAt) return this.describe(record, project, "This project is archived.");
-    const state = this.describe(record, project, null);
+    const state = await this.describe(record, project, null);
     const host = project ? await this.observedDev(project) : null;
     return host ? { ...state, issueAgentHost: host } : state;
   }
@@ -448,6 +593,8 @@ export class ProjectFactoryService {
   }
 
   async enable(request: {
+    mode?: "lean" | "crew";
+    approvedPolicy?: { branch: string; commit: string };
     projectId: string;
     repository: string;
     adopt?: Partial<Record<ProjectFactoryRoleId, string>>;
@@ -457,7 +604,16 @@ export class ProjectFactoryService {
       throw new ProjectFactoryError("Use a GitHub repository as owner/name, such as acme/app.");
     return this.serialize(async () => {
       const record = await this.requireActiveProject(request.projectId);
-      await this.validateAdoption(request.projectId, request.adopt ?? {});
+      const existing = await this.readProject(request.projectId);
+      const mode = request.mode ?? existing?.mode ?? "crew";
+      if (existing?.enabled && mode !== (existing.mode ?? "crew"))
+        throw new ProjectFactoryError("Disable the Factory before switching its mode.");
+      if (mode === "lean") {
+        await this.validateLeanEnable(request, existing, repository.data);
+      } else {
+        await this.validateAdoption(request.projectId, request.adopt ?? {});
+        await this.refuseUnadoptedForeman(request.projectId, request.adopt ?? {});
+      }
       let previous: ProjectState | undefined;
       await this.store.mutate((file) => {
         const other = Object.entries(file.projects).find(
@@ -473,6 +629,7 @@ export class ProjectFactoryService {
         const current = file.projects[request.projectId];
         previous = current ? structuredClone(current) : undefined;
         file.projects[request.projectId] = {
+          ...(mode === "lean" ? { mode } : {}),
           repository: repository.data,
           workers: current?.workers ?? {
             plannerProfileId: null,
@@ -499,6 +656,10 @@ export class ProjectFactoryService {
         };
       });
       await this.claimHome(request.projectId, repository.data, previous);
+      if (mode === "lean") {
+        await this.startLean(record);
+        return this.describe(record, await this.readProject(request.projectId), null);
+      }
       const changed: string[] = [];
       for (const role of PROJECT_FACTORY_ROLES) {
         const workspaceId = await this.ensureRole(record, role, request.adopt?.[role.id]);
@@ -515,19 +676,62 @@ export class ProjectFactoryService {
     });
   }
 
+  private async validateLeanEnable(
+    request: Parameters<ProjectFactoryService["enable"]>[0],
+    existing: ProjectState | undefined,
+    repository: string,
+  ): Promise<void> {
+    if (request.mode !== "lean")
+      throw new FactoryRefusal(
+        "Select Lean explicitly in the owner's app to enable this Factory.",
+        FACTORY_OWNER_ONLY_CODE,
+      );
+    if (this.input.home?.environment === "container")
+      throw new ProjectFactoryError("Turn on Lean Factory from the installation Host.");
+    if (existing?.mode === "lean" && !sameRepository(existing.repository, repository))
+      throw new ProjectFactoryError(
+        "Use a separate project for a different Lean Factory repository.",
+      );
+    const lean = this.input.lean;
+    if (!lean?.validateRepositoryMode)
+      throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
+    if (request.adopt && Object.keys(request.adopt).length > 0)
+      throw new ProjectFactoryError("Lean Factory creates a dedicated Lead conversation.");
+    if (lean.validateSetupActivation)
+      await lean.validateSetupActivation({ ...request, repository });
+    else await lean.validateRepositoryMode(repository);
+    if (existing?.enabled && existing.paused) await this.finishLeanPause(request.projectId);
+  }
+
   private setPaused(projectId: string, paused: boolean): Promise<ProjectFactoryState> {
     return this.serialize(async () => {
       const record = await this.requireActiveProject(projectId);
-      await this.mutateProject(projectId, (project) => {
+      if (!paused) await this.prepareLeanResume(projectId);
+      const configured = await this.mutateProject(projectId, (project) => {
         if (!project.enabled) throw new ProjectFactoryError("Factory is off for this project.");
         project.paused = paused;
-        // A manual pause or resume takes the project out of any pause_all drain.
+        if (paused && project.mode === "lean") markLeanCleanup(project);
+        else delete project.leanPauseId;
+        // Manual intent takes effect even if cleanup fails or the daemon restarts.
         delete project.drain;
       });
-      if (paused) this.stopTimers(projectId);
+      if (configured.mode === "lean") {
+        if (paused) await this.finishLeanPause(projectId);
+        else await this.startLean(record);
+      } else if (paused) this.stopTimers(projectId);
       else this.startTimers(projectId);
       return this.describe(record, await this.readProject(projectId), null);
     });
+  }
+
+  private async prepareLeanResume(projectId: string): Promise<void> {
+    const project = await this.readProject(projectId);
+    if (!project?.enabled || project.mode !== "lean" || !project.paused) return;
+    const lean = this.input.lean;
+    if (!lean?.validateRepositoryMode)
+      throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
+    await this.finishLeanPause(projectId);
+    await lean.validateRepositoryMode(project.repository);
   }
 
   private disable(projectId: string): Promise<ProjectFactoryState> {
@@ -536,9 +740,32 @@ export class ProjectFactoryService {
       this.stopTimers(projectId);
       const project = await this.readProject(projectId);
       if (!project) return this.describe(record, undefined, null);
+      if (project.mode === "lean") {
+        if (project.paused) await this.finishLeanPause(projectId);
+        await this.input.lean?.stop(projectId, "disable");
+      }
       const installationId = projectFactoryInstallationId(projectId);
       const changed: string[] = [];
-      for (const role of Object.values(project.roles)) {
+      const roles =
+        project.mode === "lean"
+          ? await Promise.all(
+              leanRoles.map(({ kind }) =>
+                readLeanConversation(
+                  this.input.paseoHome,
+                  projectId,
+                  project.repository,
+                  kind,
+                ).catch((error: unknown) => {
+                  this.logger.warn(
+                    { err: error, projectId },
+                    "Could not read a Lean workspace while disabling Factory",
+                  );
+                  return null;
+                }),
+              ),
+            )
+          : Object.values(project.roles);
+      for (const role of roles) {
         if (!role?.workspaceId || !this.input.workspaces.setProjectFactoryMember) continue;
         await this.input.workspaces.setProjectFactoryMember(role.workspaceId, null, installationId);
         changed.push(role.workspaceId);
@@ -547,6 +774,7 @@ export class ProjectFactoryService {
       await this.mutateProject(projectId, (current) => {
         current.enabled = false;
         current.paused = false;
+        delete current.leanPauseId;
         delete current.drain;
       });
       await this.reconcileOptimizerReview(projectId, await this.readProject(projectId));
@@ -569,12 +797,47 @@ export class ProjectFactoryService {
         state: unavailable ?? factoryState(project, null),
         repository: project.repository || null,
         paused: project.paused,
+        ...pendingCleanup(project),
         drain: project.drain
           ? { id: project.drain.id, reason: project.drain.reason, pausedAt: project.drain.pausedAt }
           : null,
       });
     }
     return { projects };
+  }
+
+  /**
+   * Read-only admission snapshot. Settle work already queued before reading; any later
+   * queued operation invalidates the snapshot synchronously, even before its write starts.
+   * Status-only writes bypass the queue but cannot change pause, drain or enabled state.
+   */
+  async captureWakeAuthority(): Promise<{
+    read(projectId: string): "running" | "paused" | "draining" | "unavailable";
+  }> {
+    const queue = this.queue;
+    const current = () => !this.stopped && this.queue === queue;
+    const unavailable = { read: () => "unavailable" as const };
+    await queue;
+    if (!current()) return unavailable;
+    try {
+      const snapshot = await this.list();
+      if (!current()) return unavailable;
+      const projects = new Map(snapshot.projects.map((project) => [project.projectId, project]));
+      return {
+        read: (projectId) => {
+          if (!current()) return "unavailable";
+          const project = projects.get(projectId);
+          if (!project || project.state === "unavailable" || project.state === "off")
+            return "unavailable";
+          if (project.cleanupPending) return "draining";
+          if (project.drain) return "draining";
+          if (project.paused) return "paused";
+          return project.state === "on" ? "running" : "unavailable";
+        },
+      };
+    } catch {
+      return unavailable;
+    }
   }
 
   /**
@@ -591,13 +854,18 @@ export class ProjectFactoryService {
       const pausedAt = this.now().toISOString();
       for (const entry of (await this.list()).projects) {
         if (entry.state === "on") {
-          await this.mutateProject(entry.projectId, (project) => {
+          const configured = await this.mutateProject(entry.projectId, (project) => {
             project.paused = true;
+            if (project.mode === "lean") markLeanCleanup(project);
             project.drain = { id: `drain-${randomUUID()}`, reason, pausedAt };
             const foreman = project.roles["factory-intake"];
             if (foreman) foreman.status = null;
           });
-          this.stopTimers(entry.projectId);
+          if (configured.mode === "lean") await this.stopDrainedLean(entry.projectId);
+          else this.stopTimers(entry.projectId);
+        } else if (entry.state === "paused" && (entry.drain || entry.cleanupPending)) {
+          if ((await this.readProject(entry.projectId))?.mode === "lean")
+            await this.stopDrainedLean(entry.projectId);
         }
         if (entry.state !== "unavailable") await this.sendDrainNotice(entry.projectId);
       }
@@ -605,10 +873,37 @@ export class ProjectFactoryService {
     });
   }
 
+  private async finishLeanPause(
+    projectId: string,
+    recovery?: import("../lean/types.js").PausedRunnerRecovery,
+  ): Promise<void> {
+    await this.mutateProject(projectId, (project) => {
+      if (!project.paused || !project.enabled || project.mode !== "lean")
+        throw new ProjectFactoryError("Lean cleanup requires a paused project.");
+      markLeanCleanup(project);
+    });
+    if (!this.input.lean)
+      throw new ProjectFactoryError("Lean Factory is unavailable on this daemon.");
+    if (recovery) await this.input.lean.stop(projectId, "pause", recovery);
+    else await this.input.lean.stop(projectId, "pause");
+    await this.mutateProject(projectId, (project) => {
+      delete project.cleanupPending;
+    });
+  }
+
+  private async stopDrainedLean(projectId: string): Promise<void> {
+    try {
+      await this.finishLeanPause(projectId);
+    } catch (err) {
+      this.logger.warn({ err, projectId }, "Lean Factory remains paused with cleanup pending");
+    }
+  }
+
   private async sendDrainNotice(projectId: string): Promise<void> {
     const project = await this.readProject(projectId);
     const foreman = project?.roles["factory-intake"]?.agentId;
-    if (!project?.drain || project.drain.noticeSentAt || !foreman) return;
+    if (!project?.drain || project.mode === "lean" || project.drain.noticeSentAt || !foreman)
+      return;
     if (!(await this.notifyForeman(projectId, foreman, drainNotice(project.drain.id)))) return;
     await this.mutateProject(projectId, (current) => {
       if (current.drain) current.drain.noticeSentAt = this.now().toISOString();
@@ -637,19 +932,53 @@ export class ProjectFactoryService {
         // An unavailable project keeps its drain, so restoring it leaves the record intact.
         if (!entry.drain || entry.state === "unavailable") continue;
         const resume = entry.state === "paused";
+        const pausedProject = resume ? await this.readProject(entry.projectId) : undefined;
+        if (pausedProject?.mode === "lean" && pausedProject.drain) {
+          await this.resumeDrainedLean(entry.projectId, pausedProject.drain);
+          continue;
+        }
         const drain = await this.mutateProject(entry.projectId, (project) => {
           if (resume) project.paused = false;
           delete project.drain;
         });
         if (resume) this.startTimers(entry.projectId);
-        const foreman = drain.roles["factory-intake"]?.agentId;
+        const foreman = drain.mode === "lean" ? null : drain.roles["factory-intake"]?.agentId;
         if (resume && foreman) await this.notifyForeman(entry.projectId, foreman, DRAIN_ENDED);
       }
       return this.list();
     });
   }
 
+  private async resumeDrainedLean(
+    projectId: string,
+    previousDrain: NonNullable<ProjectState["drain"]>,
+  ): Promise<void> {
+    try {
+      await this.prepareLeanResume(projectId);
+    } catch (err) {
+      this.logger.warn({ err, projectId }, "Lean Factory could not resume after drain");
+      return;
+    }
+    await this.mutateProject(projectId, (project) => {
+      project.paused = false;
+      delete project.leanPauseId;
+      delete project.drain;
+    });
+    try {
+      await this.startLean(await this.requireActiveProject(projectId));
+    } catch (err) {
+      await this.mutateProject(projectId, (project) => {
+        project.paused = true;
+        project.drain = previousDrain;
+        markLeanCleanup(project);
+      });
+      this.logger.warn({ err, projectId }, "Lean Factory start failed; restored its drain");
+      await this.stopDrainedLean(projectId);
+    }
+  }
+
   private configure(request: {
+    mode?: "lean" | "crew";
     projectId: string;
     role?: ProjectFactoryRoleId;
     provider?: string | null;
@@ -665,6 +994,11 @@ export class ProjectFactoryService {
       if (!request.role && (request.provider !== undefined || request.profileId !== undefined))
         throw new ProjectFactoryError("Name the role whose provider or profile you are setting.");
       const project = await this.mutateProject(request.projectId, (current) => {
+        if (request.mode && request.mode !== (current.mode ?? "crew")) {
+          if (current.enabled)
+            throw new ProjectFactoryError("Disable the Factory before switching its mode.");
+          current.mode = request.mode;
+        }
         if (request.plannerProfileId !== undefined)
           current.workers.plannerProfileId = request.plannerProfileId;
         if (request.planning !== undefined) current.workers.planning = request.planning;
@@ -674,6 +1008,10 @@ export class ProjectFactoryService {
           current.workers.reviewerProfileId = request.reviewerProfileId;
         if (request.issueAgents !== undefined) current.workers.issueAgents = request.issueAgents;
         if (!request.role) return;
+        if (current.mode === "lean")
+          throw new ProjectFactoryError(
+            "Lean Factory conversations use the installation primary connection.",
+          );
         const role = (current.roles[request.role] ??= emptyRoleState());
         if (request.provider !== undefined) role.launch.provider = request.provider;
         if (request.profileId !== undefined) role.launch.profileId = request.profileId;
@@ -682,7 +1020,7 @@ export class ProjectFactoryService {
       const outcome = request.role
         ? await this.applyLaunch(record, request.projectId, request.role)
         : "none";
-      return { state: this.describe(record, project, null), outcome };
+      return { state: await this.describe(record, project, null), outcome };
     }).then(({ state, outcome }) => {
       // Deliver the charter promptly after a switch instead of waiting for the next heartbeat.
       if (outcome === "switched" && request.role)
@@ -705,6 +1043,8 @@ export class ProjectFactoryService {
     return (async () => {
       const record = await this.requireProject(request.projectId);
       const project = await this.mutateProject(request.projectId, (current) => {
+        if (current.mode === "lean")
+          throw new ProjectFactoryError("Lean Factory records status through its runtime.");
         const role = (current.roles[request.role] ??= emptyRoleState());
         role.status = request.line
           ? { line: request.line, updatedAt: this.now().toISOString() }
@@ -716,18 +1056,26 @@ export class ProjectFactoryService {
 
   private sendThread(request: { projectId: string; agentId: string }): Promise<{ queued: true }> {
     return this.serialize(async () => {
-      await this.requireActiveProject(request.projectId);
+      const record = await this.requireActiveProject(request.projectId);
       const project = await this.readProject(request.projectId);
       if (!project?.enabled) throw new ProjectFactoryError("Factory is off for this project.");
       if (project.paused)
         throw new ProjectFactoryError("Factory is paused for this project. Resume it first.");
       const thread = await this.input.agentStorage.get(request.agentId);
       if (!thread) throw new ProjectFactoryError(`Thread ${request.agentId} was not found.`);
-      const triage = project.roles["factory-triage"]?.agentId;
-      if (!triage) throw new ProjectFactoryError("This project's Triage agent is not set up yet.");
+      const intake =
+        project.mode === "lean"
+          ? (await this.openLeanConversation(record, "lead"))?.agentId
+          : project.roles["factory-triage"]?.agentId;
+      if (!intake)
+        throw new ProjectFactoryError(
+          project.mode === "lean"
+            ? "This project's Lean Factory Lead is unavailable."
+            : "This project's Triage agent is not set up yet.",
+        );
       const title = thread.title?.trim() || "Untitled";
       await this.input.agents.sendPrompt(
-        triage,
+        intake,
         `Turn Vorteo thread ${request.agentId} (title: ${title}) into one Factory task issue for ${project.repository}, following your charter.`,
         { steer: true },
       );
@@ -813,6 +1161,10 @@ export class ProjectFactoryService {
     return this.serialize(async () => {
       const record = await this.requireProject(projectId);
       const configured = await this.requireConfiguredProject(projectId);
+      if (configured.mode === "lean")
+        throw new ProjectFactoryError(
+          "Record Lean Factory instructions as owner intent or standing rules.",
+        );
       const charter = this.charterText(record, configured, roleId);
       const project = await this.mutateProject(projectId, (current) => {
         const role = (current.roles[roleId] ??= emptyRoleState());
@@ -833,7 +1185,7 @@ export class ProjectFactoryService {
   async tick(projectId: string, roleId: ProjectFactoryRoleId): Promise<void> {
     await this.serialize(async () => {
       const project = await this.readProject(projectId);
-      if (!project?.enabled || project.paused) return;
+      if (!project?.enabled || project.paused || project.mode === "lean") return;
       const record = await this.input.projects.get(projectId);
       if (!record || record.archivedAt) return;
       if (roleId === "factory-mechanic") await this.reviewDrift(record);
@@ -1045,6 +1397,7 @@ export class ProjectFactoryService {
         github: this.github(),
         repository: project.repository,
         installation: this.installation(record.projectId),
+        trusted: await readTrustedAccounts(this.github(), project.repository),
         own: project.claims ?? {},
         previous: project.foreignClaims ?? {},
         now: this.now(),
@@ -1069,10 +1422,47 @@ export class ProjectFactoryService {
       const project = await this.requireConfiguredProject(request.projectId);
       if (!project.enabled)
         throw new ProjectFactoryError("Turn on Factory for this project first.");
-      return claimIssue({
-        ...this.claimContext(request.projectId, project.repository, request.issue),
-        keep: request.keep,
-      });
+      // Intake trust comes first, so an issue nobody trusted approved never gets a branch, and
+      // the Foreman's next claim on a running issue refuses once an outside edit lands. Any
+      // read that fails refuses: unreadable is never trusted.
+      const github = this.github();
+      const unverified = (error: unknown) => {
+        if (!(error instanceof FactoryTrustError)) return error;
+        return new FactoryRefusal(
+          `Factory could not verify who approved issue #${request.issue}, so it does not work on it. ${error.message}`,
+          FACTORY_ISSUE_UNTRUSTED_CODE,
+        );
+      };
+      let claim: ProjectFactoryClaim;
+      let brief: string;
+      try {
+        const trusted = await readTrustedAccounts(github, project.repository);
+        const facts = await readIssueFacts(github, project.repository, request.issue);
+        const verdict = await issueTrust(facts, trusted);
+        if (!verdict.trusted)
+          throw new FactoryRefusal(verdict.reason, FACTORY_ISSUE_UNTRUSTED_CODE);
+        brief = await issueBrief(facts, trusted);
+        claim = await claimIssue({
+          ...this.claimContext(request.projectId, project.repository, request.issue),
+          trusted,
+          keep: request.keep,
+        });
+      } catch (error) {
+        throw unverified(error);
+      }
+      if (!claim.marker) return claim;
+      // Trust lists and role assignment change only through the owner, never a Factory merge.
+      const { touched, checkedHeadSha } = await ownerOnlyChanges(
+        github,
+        project.repository,
+        request.issue,
+      );
+      if (touched.length)
+        throw new FactoryRefusal(
+          `The pull request for issue #${request.issue} changes ${touched.join(" and ")}, which only the owner may change. Label the issue factory:blocked and ask the owner to review and merge it.`,
+          FACTORY_OWNER_ONLY_FILE_CODE,
+        );
+      return { ...claim, brief, ...(checkedHeadSha ? { checkedHeadSha } : {}) };
     });
   }
 
@@ -1217,6 +1607,57 @@ export class ProjectFactoryService {
   }
 
   /** Binds or creates one role. Returns its workspace ID when its membership was set. */
+  /**
+   * With no Foreman recorded, a live thread wearing the Foreman's label means the state file was
+   * lost while that Foreman still runs. Creating another would leave two Foremen with one label,
+   * and only the daemon or the owner may name the Foreman (#360, O7), so enable stops before
+   * changing anything and asks the owner to adopt that thread from the app or archive it.
+   */
+  private async refuseUnadoptedForeman(
+    projectId: string,
+    adopt: Partial<Record<ProjectFactoryRoleId, string>>,
+  ): Promise<void> {
+    if (adopt["factory-intake"]) return;
+    if ((await this.readProject(projectId))?.roles["factory-intake"]?.agentId) return;
+    const label = roleLabelValue(projectId, "factory-intake");
+    const labelled = (await this.input.agentStorage.list()).find(
+      (agent) => agent.labels?.[PROJECT_FACTORY_ROLE_LABEL] === label && !agent.archivedAt,
+    );
+    if (!labelled) return;
+    const title = labelled.title?.trim();
+    this.logger.warn(
+      { projectId, role: "factory-intake", agentId: labelled.id },
+      "Factory refused to create a second Foreman",
+    );
+    throw new FactoryRefusal(
+      `${title ? `The thread "${title}"` : "A thread"} is already labelled as this project's Foreman. Open it and choose Make this thread the Foreman, or archive it, then turn on Factory again.`,
+      FACTORY_FOREMAN_UNADOPTED_CODE,
+    );
+  }
+
+  /**
+   * A role's agent recovered by its role label when the state file lost it. Never the Foreman:
+   * its role record is what the Factory stage rule trusts (#360, decision O7), so only the
+   * daemon's own creation or the owner's adopt may name it. The label is reserved, but that rests
+   * on the self-declared client type (#525). A labelled thread passed over is logged so the owner
+   * can archive or adopt it.
+   */
+  private findByRoleLabel(
+    agents: StoredAgentRecord[],
+    projectId: string,
+    roleId: ProjectFactoryRoleId,
+    label: string,
+  ): StoredAgentRecord | null {
+    const labelled =
+      agents.find((candidate) => candidate.labels?.[PROJECT_FACTORY_ROLE_LABEL] === label) ?? null;
+    if (!labelled || roleId !== "factory-intake") return labelled;
+    this.logger.warn(
+      { projectId, role: roleId, agentId: labelled.id },
+      "Factory did not adopt a thread by its Foreman label",
+    );
+    return null;
+  }
+
   private async ensureRole(
     record: PersistedProjectRecord,
     role: ProjectFactoryRole,
@@ -1233,9 +1674,7 @@ export class ProjectFactoryService {
     let adoptedNow = false;
     if (!agent) {
       const agents = await this.input.agentStorage.list();
-      agent =
-        agents.find((candidate) => candidate.labels?.[PROJECT_FACTORY_ROLE_LABEL] === label) ??
-        null;
+      agent = this.findByRoleLabel(agents, projectId, role.id, label);
       const adopted =
         agent ??
         (adoptId ? await this.input.agentStorage.get(adoptId) : null) ??
@@ -1331,6 +1770,7 @@ export class ProjectFactoryService {
         await this.input.createAgent({
           kind: "mcp",
           provider: attempt.provider,
+          expectedQuotaModel: attempt.expectedQuotaModel,
           ...(attempt.profileId ? { profileId: attempt.profileId } : {}),
           title: role.title,
           cwd: record.rootPath,
@@ -1380,7 +1820,7 @@ export class ProjectFactoryService {
   /** Sets membership unless the workspace is a system workspace, which keeps its own. */
   private async bindMembership(
     record: PersistedProjectRecord,
-    role: ProjectFactoryRole,
+    role: Pick<ProjectFactoryRole, "title" | "membershipRole">,
     workspaceId: string,
   ): Promise<string | null> {
     const workspace = await this.input.workspaces.get(workspaceId);
@@ -1671,14 +2111,16 @@ export class ProjectFactoryService {
     return this.timers.has(timerKey(projectId, roleId));
   }
 
-  private describe(
+  private async describe(
     record: PersistedProjectRecord,
     project: ProjectState | undefined,
     unavailable: string | null,
-  ): ProjectFactoryState {
+  ): Promise<ProjectFactoryState> {
     const state = factoryState(project, unavailable);
     return {
       schemaVersion: 1,
+      ...pendingCleanup(project),
+      ...(project?.mode ? { mode: project.mode } : {}),
       serverId: this.input.serverId,
       projectId: record.projectId,
       installation: this.installation(record.projectId),
@@ -1699,23 +2141,51 @@ export class ProjectFactoryService {
       drain: project?.drain
         ? { id: project.drain.id, reason: project.drain.reason, pausedAt: project.drain.pausedAt }
         : null,
-      roles: PROJECT_FACTORY_ROLES.map((role) => {
-        const roleState = project?.roles[role.id] ?? emptyRoleState();
+      roles:
+        project?.mode === "lean"
+          ? await this.describeLeanRoles(record.projectId, project.repository)
+          : PROJECT_FACTORY_ROLES.map((role) => {
+              const roleState = project?.roles[role.id] ?? emptyRoleState();
+              return {
+                role: role.id,
+                title: role.title,
+                workspaceId: roleState.workspaceId,
+                agentId: roleState.agentId,
+                heartbeat: project?.enabled ? { cron: role.cron, paused: project.paused } : null,
+                launch: roleState.launch,
+                status: roleState.status,
+                instructions: {
+                  revision: roleState.instructions.revision,
+                  review: roleState.instructions.review.status,
+                },
+              };
+            }),
+    };
+  }
+
+  private describeLeanRoles(
+    projectId: string,
+    repository: string,
+  ): Promise<ProjectFactoryState["roles"]> {
+    return Promise.all(
+      leanRoles.map(async ({ id, kind }) => {
+        const saved = await readLeanConversation(this.input.paseoHome, projectId, repository, kind);
+        const empty = emptyRoleState();
         return {
-          role: role.id,
-          title: role.title,
-          workspaceId: roleState.workspaceId,
-          agentId: roleState.agentId,
-          heartbeat: project?.enabled ? { cron: role.cron, paused: project.paused } : null,
-          launch: roleState.launch,
-          status: roleState.status,
+          role: id,
+          title: leanConversationTitle(kind),
+          workspaceId: saved?.workspaceId ?? null,
+          agentId: saved?.agentId ?? null,
+          heartbeat: null,
+          launch: saved?.launch ?? empty.launch,
+          status: null,
           instructions: {
-            revision: roleState.instructions.revision,
-            review: roleState.instructions.review.status,
+            revision: empty.instructions.revision,
+            review: empty.instructions.review.status,
           },
         };
       }),
-    };
+    );
   }
 
   /** Before the first answer, an enabled project's home is where it was turned on: here. */
@@ -1734,8 +2204,17 @@ export class ProjectFactoryService {
     project: ProjectState,
     roleId: ProjectFactoryRoleId,
   ): ProjectFactoryInstructions {
-    const state = project.roles[roleId]?.instructions ?? emptyRoleState().instructions;
-    const shippedCharter = this.charterText(record, project, roleId);
+    const lean = project.mode === "lean" ? leanRoles.find(({ id }) => id === roleId) : undefined;
+    if (project.mode === "lean" && !lean)
+      throw new ProjectFactoryError("This Factory role belongs to crew mode.");
+    const state =
+      (lean ? null : project.roles[roleId]?.instructions) ?? emptyRoleState().instructions;
+    const shippedCharter = lean
+      ? leanConversationCharter(lean.kind, {
+          name: projectName(record),
+          repository: project.repository,
+        })
+      : this.charterText(record, project, roleId);
     return {
       role: roleId,
       shippedCharter,

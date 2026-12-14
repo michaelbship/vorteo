@@ -1,0 +1,600 @@
+// Package daemon wires identity, profiles, scheduler, filesystem ops, transfers,
+// audit witnessing, and inbound/outbound mTLS transport into one running Node server.
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/fsops"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/transfer"
+)
+
+type ctxKeyPeer struct{}
+
+// BuildVersion is overridden via -ldflags at release build time.
+var BuildVersion = "0.1.0-dev"
+
+// NodeDaemon owns all runtime subsystems of a running vorteo-node process.
+type NodeDaemon struct {
+	Store     *identity.Store
+	Ledger    *ledger.Store
+	Audit     *audit.Logger
+	Scheduler *sched.Scheduler
+	FS        *fsops.Handler
+	Transfers *transfer.Manager
+
+	mux        *http.ServeMux
+	toolchains map[string]string
+	mu         sync.RWMutex
+	httpServer *http.Server
+}
+
+// New initializes all subsystems from an opened identity.Store.
+func New(store *identity.Store) (*NodeDaemon, error) {
+	cfg := store.Config()
+	led, err := ledger.Open(store.Path("jobs"))
+	if err != nil {
+		return nil, fmt.Errorf("open fair-share ledger: %w", err)
+	}
+	aud, err := audit.Open(store.Path("audit"), cfg.NodeID, store.FP, store.Key, cfg.AuditMode)
+	if err != nil {
+		led.Close()
+		return nil, fmt.Errorf("open audit logger: %w", err)
+	}
+	sc, err := sched.New(store.Path("jobs"), store, led, aud)
+	if err != nil {
+		aud.Close()
+		led.Close()
+		return nil, fmt.Errorf("init scheduler: %w", err)
+	}
+	xf, err := transfer.New(store.Path("transfers"), aud)
+	if err != nil {
+		aud.Close()
+		led.Close()
+		return nil, fmt.Errorf("init transfer manager: %w", err)
+	}
+	d := &NodeDaemon{
+		Store:      store,
+		Ledger:     led,
+		Audit:      aud,
+		Scheduler:  sc,
+		FS:         fsops.New(aud),
+		Transfers:  xf,
+		toolchains: sys.ProbeToolchains(),
+	}
+	d.buildRoutes()
+	d.registerPeerWitnesses()
+	return d, nil
+}
+
+// ReloadPeers forces an immediate reload of peers.json and refreshes live peer witnesses.
+func (d *NodeDaemon) ReloadPeers() error {
+	if err := d.Store.ReloadPeers(); err != nil {
+		return err
+	}
+	d.registerPeerWitnesses()
+	return nil
+}
+
+// Close shuts down background workers and flushes durable stores.
+func (d *NodeDaemon) Close() error {
+	d.Scheduler.Stop()
+	_ = d.Ledger.Close()
+	return d.Audit.Close()
+}
+
+// Handler returns the authenticated HTTP handler shared by inbound mTLS and reverse-dial tunnels.
+func (d *NodeDaemon) Handler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/health" {
+			if d.authenticateHealthRequest(r) {
+				d.handleHealth(w, r)
+				return
+			}
+			writeJSONError(w, http.StatusForbidden, "health probe requires node self-certificate or active linked peer")
+			return
+		}
+		peer, err := d.authenticateRequest(r)
+		if err != nil {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxKeyPeer{}, peer)
+		d.mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (d *NodeDaemon) authenticateHealthRequest(r *http.Request) bool {
+	if _, err := d.authenticateRequest(r); err == nil {
+		return true
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return false
+	}
+	return identity.FingerprintDER(r.TLS.PeerCertificates[0].Raw) == d.Store.FP
+}
+
+// HealthResponse describes live serving identity returned by GET /v1/health.
+type HealthResponse struct {
+	OK           bool                      `json:"ok"`
+	NodeID       string                    `json:"nodeId"`
+	Name         string                    `json:"name"`
+	Version      string                    `json:"version"`
+	WireVersion  int                       `json:"wireVersion"`
+	Profile      protocol.ExecutionProfile `json:"profile"`
+	Fingerprint  string                    `json:"fingerprint"`
+	ListenAddr   string                    `json:"listenAddr"`
+	AllowedRoots []string                  `json:"allowedRoots,omitempty"`
+	PID          int                       `json:"pid"`
+}
+
+func (d *NodeDaemon) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	cfg := d.Store.Config()
+	writeJSON(w, http.StatusOK, HealthResponse{
+		OK:           true,
+		NodeID:       cfg.NodeID,
+		Name:         cfg.Name,
+		Version:      BuildVersion,
+		WireVersion:  protocol.WireVersion,
+		Profile:      cfg.Profile,
+		Fingerprint:  d.Store.FP,
+		ListenAddr:   cfg.ListenAddr,
+		AllowedRoots: cfg.AllowedRoots,
+		PID:          os.Getpid(),
+	})
+}
+
+// Serve runs the inbound mTLS listener, local pressure hook, scheduler loop, and
+// outbound reverse-dial workers until ctx is cancelled.
+func (d *NodeDaemon) Serve(ctx context.Context) error {
+	cfg := d.Store.Config()
+	d.Scheduler.Start(ctx)
+	if cfg.PressureSocket != "" {
+		if err := d.Scheduler.StartPressureHook(ctx, cfg.PressureSocket); err != nil {
+			log.Printf("warning: pressure hook unavailable at %s: %v", cfg.PressureSocket, err)
+		}
+	}
+
+	// Start outbound reverse-dial tunnels for any peer configured with direction outbound|both.
+	for _, peer := range d.Store.ActivePeers() {
+		if peer.Endpoint != "" && (peer.Direction == "outbound" || peer.Direction == "both") {
+			go d.runReverseDialLoop(ctx, peer)
+		}
+	}
+
+	if cfg.ListenAddr == "" || cfg.ListenAddr == "none" {
+		<-ctx.Done()
+		return nil
+	}
+	return d.ServeOnAddr(ctx, cfg.ListenAddr)
+}
+
+// ServeOnAddr starts the inbound TLS 1.3 mTLS HTTP/2 server on addr.
+func (d *NodeDaemon) ServeOnAddr(ctx context.Context, addr string) error {
+	ln, err := tls.Listen("tcp", addr, d.Store.ServerTLSConfig())
+	if err != nil {
+		return err
+	}
+	return d.ServeListener(ctx, ln)
+}
+
+// ServeListener serves on a pre-created TLS listener (useful for ephemeral-port tests).
+func (d *NodeDaemon) ServeListener(ctx context.Context, ln net.Listener) error {
+	srv := &http.Server{
+		Handler:           d.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,
+	}
+	d.mu.Lock()
+	d.httpServer = srv
+	d.mu.Unlock()
+
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+	}()
+
+	err := srv.Serve(ln)
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func (d *NodeDaemon) authenticateRequest(r *http.Request) (identity.PeerGrant, error) {
+	if peer, ok := r.Context().Value(ctxKeyPeer{}).(identity.PeerGrant); ok {
+		// Re-check revocation on every request even over persistent reverse tunnels!
+		live, active := d.Store.LookupPeer(peer.Fingerprint)
+		if !active {
+			return identity.PeerGrant{}, errors.New("peer revoked")
+		}
+		return live, nil
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return identity.PeerGrant{}, errors.New("mutual TLS client certificate required")
+	}
+	fp := identity.FingerprintDER(r.TLS.PeerCertificates[0].Raw)
+	peer, ok := d.Store.LookupPeer(fp)
+	if !ok {
+		return identity.PeerGrant{}, errors.New("unknown or revoked peer")
+	}
+	return peer, nil
+}
+
+func (d *NodeDaemon) buildRoutes() {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/status", d.handleStatus)
+	mux.HandleFunc("POST /v1/exec/start", d.handleExecStart)
+	mux.HandleFunc("POST /v1/exec/wait", d.handleExecWait)
+	mux.HandleFunc("GET /v1/exec/list", d.handleExecList)
+	mux.HandleFunc("POST /v1/exec/cancel", d.handleExecCancel)
+	mux.HandleFunc("POST /v1/fs", d.handleFS)
+	mux.HandleFunc("POST /v1/transfer/init", d.handleTransferInit)
+	mux.HandleFunc("PUT /v1/transfer/", d.handleTransferWriteChunk)
+	mux.HandleFunc("POST /v1/transfer/", d.handleTransferComplete)
+	mux.HandleFunc("GET /v1/transfer/", d.handleTransferGet)
+	mux.HandleFunc("GET /v1/audit/events", d.handleAuditEvents)
+	mux.HandleFunc("POST /v1/drain", d.handleDrain)
+	d.mux = mux
+}
+
+func (d *NodeDaemon) accessFor(r *http.Request) (profile.AccessContext, error) {
+	peer, _ := r.Context().Value(ctxKeyPeer{}).(identity.PeerGrant)
+	return profile.Resolve(d.Store.Config(), peer)
+}
+
+func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	cfg := d.Store.Config()
+	tel := sys.CollectTelemetry(d.Store.Root)
+	ps := d.Scheduler.PressureStatus()
+	tel.ReservedMemMiB = ps.ReservedMemMiB
+	tel.AvailableMemMiB = ps.AvailableMemMiB
+	tel.Pressure = ps.Level
+	tel.LadderRung = ps.LadderRung
+	tel.ActiveJobs = ps.ActiveJobs
+	tel.QueuedJobs = ps.QueuedJobs
+	hostName, _ := os.Hostname()
+	seq, headID := d.Audit.Head()
+	fsView := d.Scheduler.FairShareFor(access.Peer.Tenant)
+
+	info := protocol.NodeInfo{
+		NodeID:       cfg.NodeID,
+		Name:         cfg.Name,
+		Version:      BuildVersion,
+		Channel:      cfg.UpdateChannel,
+		WireVersion:  protocol.WireVersion,
+		Fingerprint:  d.Store.FP,
+		Profile:      cfg.Profile,
+		AuditMode:    cfg.AuditMode,
+		OS:           sys.OSName(),
+		Arch:         sys.ArchName(),
+		Hostname:     hostName,
+		Capabilities: access.Peer.Capabilities,
+		AllowedRoots: access.AllowedRoots,
+		DefaultRoot:  access.DefaultRoot,
+		Telemetry:    tel,
+		Toolchains:   d.toolchains,
+		FairShare:    &fsView,
+		AuditHeadSeq: seq,
+		AuditHeadID:  headID,
+		Draining:     ps.Draining,
+		TailscaleKey: sys.ProbeTailscaleKey(),
+		ObservedAt:   time.Now().Unix(),
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (d *NodeDaemon) handleExecStart(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req protocol.ExecStartRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid exec request JSON")
+		return
+	}
+	snap, err := d.Scheduler.Submit(access, req)
+	if err != nil {
+		code := http.StatusBadRequest
+		if strings.Contains(err.Error(), "capability \"exec\"") || strings.Contains(err.Error(), "not granted") {
+			code = http.StatusForbidden
+		}
+		writeJSONError(w, code, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (d *NodeDaemon) handleExecWait(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req protocol.ExecWaitRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid wait request JSON")
+		return
+	}
+	resp, err := d.Scheduler.Wait(r.Context(), access.Peer.Tenant, req)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (d *NodeDaemon) handleExecList(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"jobs": d.Scheduler.List(access.Peer.Tenant),
+	})
+}
+
+func (d *NodeDaemon) handleExecCancel(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req struct {
+		JobID string `json:"jobId"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&req); err != nil || req.JobID == "" {
+		writeJSONError(w, http.StatusBadRequest, "jobId is required")
+		return
+	}
+	snap, err := d.Scheduler.Cancel(access.Peer.Tenant, req.JobID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (d *NodeDaemon) handleFS(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req protocol.FSRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8<<20)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid fs request JSON")
+		return
+	}
+	resp, err := d.FS.Execute(access, req)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (d *NodeDaemon) handleTransferInit(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req protocol.TransferInitRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid transfer init JSON")
+		return
+	}
+	st, err := d.Transfers.Init(access, req)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (d *NodeDaemon) handleTransferWriteChunk(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id, action := parseTransferPath(r.URL.Path)
+	if id == "" || action != "chunk" {
+		writeJSONError(w, http.StatusNotFound, "unknown transfer route")
+		return
+	}
+	offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid offset")
+		return
+	}
+	st, err := d.Transfers.WriteChunk(access.Peer.Tenant, id, offset, r.Body)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (d *NodeDaemon) handleTransferComplete(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id, action := parseTransferPath(r.URL.Path)
+	if id == "" || action != "complete" {
+		writeJSONError(w, http.StatusNotFound, "unknown transfer route")
+		return
+	}
+	st, err := d.Transfers.CompletePush(access, id)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (d *NodeDaemon) handleTransferGet(w http.ResponseWriter, r *http.Request) {
+	access, err := d.accessFor(r)
+	if err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id, action := parseTransferPath(r.URL.Path)
+	if id == "" {
+		writeJSONError(w, http.StatusNotFound, "unknown transfer route")
+		return
+	}
+	if action == "status" {
+		st, err := d.Transfers.Status(access.Peer.Tenant, id)
+		if err != nil {
+			writeJSONError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
+		return
+	}
+	if action == "chunk" {
+		offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid offset")
+			return
+		}
+		length, _ := strconv.ParseInt(r.URL.Query().Get("length"), 10, 64)
+		var buf bytes.Buffer
+		if _, err := d.Transfers.ReadChunk(access, id, offset, length, &buf); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(buf.Bytes())
+		return
+	}
+	writeJSONError(w, http.StatusNotFound, "unknown transfer route")
+}
+
+func (d *NodeDaemon) handleAuditEvents(w http.ResponseWriter, r *http.Request) {
+	if _, err := d.accessFor(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	events, err := d.Audit.ReadRange(after, limit)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	seq, headID := d.Audit.Head()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"headSeq": seq,
+		"headId":  headID,
+		"events":  events,
+	})
+}
+
+func (d *NodeDaemon) handleDrain(w http.ResponseWriter, r *http.Request) {
+	if _, err := d.accessFor(r); err != nil {
+		writeJSONError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req struct {
+		Draining bool `json:"draining"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid json")
+		return
+	}
+	d.Scheduler.SetDraining(req.Draining)
+	writeJSON(w, http.StatusOK, d.Scheduler.PressureStatus())
+}
+
+// registerPeerWitnesses attaches live mTLS receipt forwarding to linked Hosts with endpoints.
+func (d *NodeDaemon) registerPeerWitnesses() {
+	for _, peer := range d.Store.ActivePeers() {
+		if peer.Endpoint == "" {
+			continue
+		}
+		tlsCfg, err := d.Store.ClientTLSConfig(peer.Fingerprint, []byte(peer.CertPEM))
+		if err != nil {
+			continue
+		}
+		client := &http.Client{
+			Transport: &http.Transport{TLSClientConfig: tlsCfg},
+			Timeout:   5 * time.Second,
+		}
+		endpoint := strings.TrimRight(peer.Endpoint, "/")
+		if !strings.HasPrefix(endpoint, "https://") {
+			endpoint = "https://" + endpoint
+		}
+		targetURL := endpoint + "/api/nodes/v1/audit/witness"
+		d.Audit.RegisterWitness(peer.HostID, func(rc audit.Receipt) error {
+			body, err := json.Marshal(rc)
+			if err != nil {
+				return err
+			}
+			resp, err := client.Post(targetURL, "application/json", bytes.NewReader(body))
+			if err != nil {
+				return err
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return fmt.Errorf("witness returned HTTP %d", resp.StatusCode)
+			}
+			return nil
+		})
+	}
+}
+
+func parseTransferPath(p string) (id, action string) {
+	trimmed := strings.TrimPrefix(p, "/v1/transfer/")
+	parts := strings.Split(trimmed, "/")
+	if len(parts) != 2 {
+		return "", ""
+	}
+	return parts[0], parts[1]
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}

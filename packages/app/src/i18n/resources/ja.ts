@@ -1,9 +1,43 @@
+import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
-  projectFactory: en.projectFactory,
+  previewStatus: previewStatus.ja,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "プライマリマシン",
+      policyPrimaryHint:
+        "固定されたレーンを含め、設定済みのすべてのレーンのプライマリマシンを変更します。",
+      policyBuilder: "ビルダーのプロバイダー",
+      policyBuilderHint: "新しいビルドに使うプロバイダーの種類を選択します。",
+      policyScratch: "テスト用プロジェクトでは、3 つの役割すべてで同じアカウントを使います。",
+      policyChanges: "変更案",
+      policyInvalid:
+        "ポリシーの JSON を確認してください。プライマリマシンとビルダーのプロバイダーを 1 つずつ指定してください。",
+      policyStale:
+        "ポリシーが変更されたか、更新できませんでした。編集内容をコピーしてから、エディターを開き直してください。",
+      policyUnavailable: "{{name}}（ローカルでは利用不可）",
+      pendingBeta: "待機中のベータ版",
+      betaWindow: "最短の配信日時 {{time}}",
+      betaHeld: "保留中",
+      holdBeta: "ベータ版を保留",
+      holdBetaHint:
+        "保留にすると今回の実行はキャンセルされます。後続のバッチで新しいベータ版をキューに追加できます。",
+      confirmHoldBeta: "今回のベータ版の実行をキャンセル",
+      holdingBeta: "キャンセル中…",
+      betaCancelled: "今回のベータ版の実行をキャンセルしました。",
+      unlockBeta: "このベータ版を保留にするには、インストールの操作ロックを解除してください。",
+    },
+  },
+  factorySetup: en.factorySetup,
+  projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
+  // Draft English until the wording is approved, then translated.
+  codexAdoption: en.codexAdoption,
+  automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
       "このチャットを検索できませんでした。ホストへの接続を確認して再試行してください。",
@@ -73,6 +107,10 @@ export const ja: TranslationResources = {
       folderOutsideWorkspace: "{{path}} はこのワークスペースの外にあります",
       unexpectedDictationError: "音声入力処理中に予期しないエラーが発生しました。",
       hostConnectionLost: "ホストとの接続が切れました。再接続後にもう一度お試しください。",
+      hostRequestTimeout:
+        "ホストが時間内に応答しませんでした。接続を確認して、もう一度お試しください。",
+      hostRestarting:
+        "ホストが再起動中か、アップデートをインストール中です。再接続後にもう一度お試しください。",
     },
     connectionStatus: {
       online: "オンライン",
@@ -120,6 +158,28 @@ export const ja: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}}がこの会話を開いているため、Vorteo から書き込めません。メッセージは送信されず、入力欄に残っています。",
+      quitApp:
+        "そのアプリを実行しているコンピューターで終了してください。ウインドウを閉じるだけでは会話が解放されないことがあります。その後、もう一度お試しください。",
+      closeThere: "そちらで会話を閉じてから、もう一度お試しください。",
+      tryAgain: "もう一度試す",
+      continueInCopy: "コピーで続ける",
+      copyHint: "会話のコピーでこのスレッドを続けます。下書きは入力欄に残ります。",
+      reconnect: "ホストに再接続してから、もう一度お試しください。",
+      holders: {
+        chatgpt_desktop: "ChatGPT デスクトップアプリ",
+        codex_desktop: "Codex デスクトップアプリ",
+        vscode_extension: "VS Code の Codex 拡張機能",
+        cursor_extension: "Cursor の Codex 拡張機能",
+        codex_daemon: "Codex のバックグラウンドアプリサーバー",
+        codex_cli: "ターミナルの Codex セッション",
+        vorteo: "別の Vorteo セッション",
+        other: "別のプログラム（{{program}}）",
+        unknown: "別の Codex プログラム",
+      },
+    },
     placeholders: {
       desktop: "エージェントにメッセージ、@ファイル、/コマンドや/スキルを入力",
       mobile: "メッセージ、@ファイル、/コマンド",
@@ -258,6 +318,9 @@ export const ja: TranslationResources = {
       implement: "実装",
       question: "どのように続けますか？",
       proposedPlan: "提案されたプラン",
+      questionNotFound: "この質問が会話のどこで尋ねられたか見つかりませんでした。",
+      approvalNotFound: "この承認が会話のどこで求められたか見つかりませんでした。",
+      mode: "このスレッドは{{mode}}モードです。",
     },
   },
   agentPanel: {
@@ -298,6 +361,8 @@ export const ja: TranslationResources = {
     empty: "セッションがまだありません",
     noMatches: "一致するセッションはありません",
     tooManyMatches: "一致が多すぎます — 検索条件を絞ってください",
+    messageSearchPartial_one: "1 件のセッションはメッセージ本文を検索できませんでした",
+    messageSearchPartial_other: "{{count}} 件のセッションはメッセージ本文を検索できませんでした",
     hostLoadFailed: "{{host}}: 履歴を読み込めませんでした",
     searchPlaceholder: "履歴を検索",
     actions: {
@@ -307,6 +372,10 @@ export const ja: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "新しいセッション",
+    messageMatch: {
+      user: "あなた:",
+      assistant: "返信:",
+    },
     dateSections: {
       recent: "最近",
       today: "今日",
@@ -382,10 +451,53 @@ export const ja: TranslationResources = {
       start: "音声入力を開始",
       cancel: "音声入力をキャンセル",
       retry: "音声入力を再試行",
+      saveAudio: "音声を保存",
+      audioReady: "音声ファイルの準備ができました。もう一度「音声を保存」を押してください。",
+      preparingAudio: "音声ファイルを準備しています…",
+      saveFailed: "音声を保存できませんでした。もう一度お試しください。",
+      truncatedNotice: "この録音は終わりが欠けている可能性があります。",
+      unsent: {
+        title: "未送信の録音",
+        notice: "未送信の録音: {{count}}",
+        dismiss: "今は非表示",
+        overlayAction: "ほかの未送信の録音",
+        complete: "完全",
+        partial: "一部のみ",
+        mayBeTruncated: "終わりが欠けている可能性があります",
+        memoryOnly: "このデバイスに保存されていません",
+        draft: "下書き",
+        threadUnavailable: "スレッドを利用できません",
+        retryHere: "この入力欄で再試行",
+        busy: "先に現在の音声入力を終えるか破棄してください。",
+        gone: "この録音は利用できなくなりました。",
+        retryFailed: "この録音を再試行できませんでした。録音はリストに残っています。",
+        discard: "破棄",
+        discardConfirm: "{{date}} の録音（{{length}}）を破棄しますか？元に戻せません。",
+        keep: "残す",
+        empty: "未送信の録音はありません。",
+      },
+      recordingKept: "録音は保持されています。",
+      recordingNotSaved:
+        "この録音はこのデバイスに保存されていません。送信されるまでこのページを開いたままにするか、音声を保存してください。",
+      recordingEvicted: "空き容量を確保するため、未送信の古い録音を削除しました。",
+      storageUnavailable:
+        "このデバイスは現在録音を保存できません。音声入力が送信されるまでこのページを開いたままにしてください。",
       insert: "文字起こしを挿入",
       insertAndSend: "文字起こしを挿入して送信",
       failed: "音声入力に失敗しました: {{error}}",
       failedRetry: "音声入力に失敗しました。再試行をタップしてください。",
+      stillTranscribing: "ホストは長い録音をまだ文字起こし中です。失敗していません。",
+      errors: {
+        speechService: "ホストの音声サービスが応答しませんでした。もう一度お試しください。",
+        speechDecodeFailed:
+          "ホストの音声サービスがこの録音を文字起こしできませんでした。もう一度お試しください。",
+        speechNotConfigured: "ホストで音声入力が設定されていません。",
+        streamLost: "ホストがこの音声入力を見失いました。もう一度お試しください。",
+        transcriptionTimeout:
+          "ホストの文字起こしに時間がかかりすぎました。もう一度お試しください。",
+        hostRestarting:
+          "ホストが再起動中か、アップデートをインストール中です。復帰後にもう一度お試しください。",
+      },
     },
     question: {
       responseFailed: "回答を送信できませんでした。もう一度お試しください。",
@@ -1197,7 +1309,8 @@ export const ja: TranslationResources = {
       failed: "失敗",
       readyToReview: "レビュー待ち",
       working: "実行中",
-      done: "完了",
+      done: "アイドル",
+      waiting: "待機中",
     },
     display: {
       showBackground: "バックグラウンドを表示",
@@ -1288,12 +1401,6 @@ export const ja: TranslationResources = {
       sessions: "履歴",
       search: "検索",
       schedules: "スケジュール",
-    },
-    worktreeSetup: {
-      title: "ワークツリースクリプトを設定",
-      description:
-        "新しいワークツリーが依存関係をインストールして自動的に準備できるようにセットアップコマンドを追加してください。",
-      openProjectSettings: "プロジェクト設定を開く",
     },
     focus: {
       focusItem: "{{name}} にフォーカス",
@@ -2064,6 +2171,7 @@ export const ja: TranslationResources = {
     pillLabelMany: "サブエージェント {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",
     pillLabelFailed: "{{count}} 件失敗",
+    finishedCount: "{{count}} 件完了",
     pillLabelNeedsInputOne: "1 件が入力待ち",
     pillLabelNeedsInputMany: "{{count}} 件が入力待ち",
     pillLabelReadyToReview: "{{count}} 件レビュー待ち",
@@ -2072,7 +2180,36 @@ export const ja: TranslationResources = {
     archiveAction: "{{label}}をアーカイブ",
     archiveTooltip: "サブエージェントをアーカイブ",
     archiveFinishedAction: "完了済みを片付ける",
-    archiveFinishedRetry: "再試行 ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "バックグラウンド作業",
+    runningCount: "{{count}} 件実行中",
+    info: "このエージェントがターン終了後も実行したままにしているコマンドとモニターです。いずれかが終了または報告すると、エージェントに通知され、このスレッドは自動的に再開します。エージェントのランタイムが再起動すると終了します。",
+    kind: {
+      command: "バックグラウンドコマンド",
+      monitor: "モニター",
+      other: "バックグラウンドタスク",
+    },
+    status: {
+      running: "実行中",
+      completed: "完了",
+      failed: "失敗",
+      stopped: "停止",
+      lost: "消失",
+      other: "不明",
+    },
+    explain: {
+      commandRunning:
+        "実行中です。終了するとエージェントに通知され、このスレッドは自動的に再開します。",
+      monitorRunning:
+        "監視中です。新しい報告があるたびにこのスレッドが再開し、エージェントが対応できます。",
+      otherRunning: "実行中です。終了するとエージェントに通知されます。",
+      completed: "エラーなく終了しました。結果はエージェントに届いています。",
+      failed: "エラーで終了しました。エージェントに通知済みです。",
+      stopped: "意図的に終了しました。エラーではありません。",
+      lost: "エージェントのランタイムが再起動し、これも一緒に終了しました。まだ必要な場合は、エージェントにもう一度開始するよう依頼してください。",
+      other: "このバージョンのアプリでは状態を認識できません。",
+    },
   },
   panels: {
     draft: {
@@ -2134,6 +2271,33 @@ export const ja: TranslationResources = {
       subtitle: "ワークスペースのファイル",
       tooltip: "ワークスペースのファイルを参照",
       chooseFile: "ファイルを選択",
+    },
+    sharedFiles: {
+      incomplete: "一部のスレッドの履歴を読み取れませんでした。",
+      label: "共有ファイル",
+      subtitle: "このワークスペースで共有されたファイル",
+      tooltip: "このワークスペースのスレッドで共有されたファイルを参照",
+      filterLabel: "種類",
+      filterAll: "すべて",
+      filterImages: "画像",
+      filterFiles: "ファイル",
+      searchPlaceholder: "共有ファイルを検索",
+      clearSearch: "検索をクリア",
+      emptyTitle: "共有ファイルはまだありません",
+      emptyDescription:
+        "アップロードしたファイルと、エージェントが返信でリンクしたファイルがここに表示されます。",
+      noMatches: "一致するファイルがありません",
+      unsupported: "共有ファイルを表示するには、このホストを更新してください。",
+      loadFailed: "共有ファイルを読み込めませんでした。",
+      retry: "再試行",
+      fromYou: "あなた",
+      fromAgent: "エージェント",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · ホスト上に存在しません",
+      open: "{{name}} を開く",
+      openThread: "スレッド「{{thread}}」を開く",
+      untitledThread: "無題のスレッド",
+      truncated: "最新のファイルのみ表示しています。",
     },
     pullRequest: {
       label: "プルリクエスト",
@@ -2202,6 +2366,38 @@ export const ja: TranslationResources = {
   sidebarCallout: {
     dismiss: "閉じる",
   },
+  buildQueue: {
+    counts: "実行中 {{running}} · 待機中 {{waiting}}",
+    holdsUp: "{{n}} スレッドを待たせています",
+    holdsUpOne: "1 スレッドを待たせています",
+    spoken: {
+      running: "実行中",
+      position: "待ち順 {{n}} 番",
+      startedBy: "{{thread}} が開始",
+      noThread: "スレッド外から開始",
+      opens: "開始したスレッドを開きます。",
+    },
+    title: "ビルドキュー",
+    scope: "このコンピューターのすべてのスレッド",
+    scopeMany: "これらのコンピューターのすべてのスレッド",
+    idleLine: "待機なし",
+    asOf: "{{time}} 時点",
+    now: "現在",
+    minutesAgo: "−{{n}}分",
+    running: "実行中",
+    waiting: "待機中（順番どおり）",
+    next: "次",
+    yours: "あなた",
+    unknownThread: "不明なスレッド",
+    noThread: "スレッド外から",
+    legendRunning: "実行中",
+    legendWaiting: "待機開始",
+    reason: {
+      slot: "1番目は {{job}} の終了待ち",
+      starting: "1番目を開始中",
+      memory: "保留中: メモリ不足",
+    },
+  },
   contextWindow: {
     noData: "コンテキストデータがありません",
     accessibilityNoData: "コンテキストウィンドウ：コンテキストデータがありません",
@@ -2251,6 +2447,13 @@ export const ja: TranslationResources = {
     },
   },
   providerUsage: {
+    codexSignOut: {
+      action: "すべての環境でサインアウト",
+      title: "すべての環境で Codex からサインアウトしますか？",
+      message:
+        "Host をこの ChatGPT アカウントからサインアウトし、サインインを取り消します。再度接続するまで Host と Dev の両方で使えなくなります。",
+      confirm: "すべてでサインアウト",
+    },
     checkUsage: "使用状況を確認",
     checkUsageHint: "すべてのデバイスで {{host}} に適用",
     off: "{{host}} の使用状況確認はオフです。",
@@ -2697,6 +2900,20 @@ export const ja: TranslationResources = {
         contentWidthAccessibility: "コンテンツ幅 (ピクセル)",
         reset: "リセット",
         resetAccessibility: "コンテンツ幅をデフォルトに戻す",
+        browserTitleBar: "ブラウザのタイトルバー",
+        browserTitleBarHidden: "非表示",
+        browserTitleBarShown: "表示",
+        browserTitleBarUnavailable: "利用不可",
+        browserTitleBarHiddenHint:
+          "Vorteo の上部の行がこのウィンドウの最上部になっています。タイトルバーを再表示するには、右上の矢印をクリックしてください。",
+        browserTitleBarShownHint:
+          "非表示にするには、タイトルバー右側の矢印をクリックしてください。矢印がない場合は、このウィンドウを閉じて Vorteo を開き直してください。",
+        browserTitleBarTabHint:
+          "Chrome、Edge、Brave から Vorteo をアプリとしてインストールし、専用のウィンドウで開いたときに利用できます。",
+        browserTitleBarUnsupportedHint:
+          "パソコンの Chrome、Edge、Brave で、Vorteo をアプリとしてインストールすると利用できます。",
+        browserTitleBarDesktopAppHint:
+          "Vorteo デスクトップアプリは独自のタイトルバーを表示します。",
       },
       syntax: {
         title: "構文ハイライト",

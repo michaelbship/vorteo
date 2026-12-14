@@ -1,4 +1,26 @@
-import { recoverClaudeOAuthGrant } from "./accounts/claude-oauth-recovery.js";
+import {
+  FACTORY_CONFIG_PATH,
+  factoryLeanConfigPropose,
+  factoryLeanReleasesPromote,
+} from "@getpaseo/server/factory-lean";
+import { createLeanBootstrap, type LeanBootstrapDependencies } from "../factory/lean/bootstrap.js";
+import { createLeanHandlers, type LeanProjectRuntime } from "../factory/lean/handlers.js";
+import { createLeanGitHubClient } from "../factory/lean/github-client.js";
+import {
+  createLeanOwnerIngress,
+  createLeanOwnerSessionRegistry,
+  leanOwnerSocketPath,
+  listenLeanOwnerIngress,
+} from "../factory/lean/owner-ingress.js";
+import { ProjectFactoryService } from "../factory/project/service.js";
+import { ProjectFactoryStateStore, projectFactoryStatePath } from "../factory/project/state.js";
+import { createPersistedProjectRecord } from "../workspace-registry.js";
+import {
+  PreviewBrokerDeploymentJobSchema,
+  PreviewBrokerDeploymentPreparationSchema,
+} from "@getpaseo/protocol/preview-broker-deployment";
+import { requireClaudeAuthentication } from "../agent/providers/claude/authentication.js";
+import { claudeHostSignedIn, recoverClaudeOAuthGrant } from "./accounts/claude-oauth-recovery.js";
 import type { ClaudeOAuthRuntime } from "./accounts/claude-oauth-runtime.js";
 import { retainEnrollmentNativeIdentity } from "./maintenance/native-registration.js";
 import type { WorkerLaunchLookup } from "./maintenance/worker-launch-lookup.js";
@@ -37,6 +59,7 @@ import {
   chmodSync,
   mkdtempSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
   readFileSync,
@@ -380,9 +403,14 @@ test("service maintenance status and cancellation require owner access", async (
     await f.request("/api/installation/capabilities", "host-agent-test-token")
   ).json();
   expect(capabilities.maintenanceServices).toEqual({ available: false, operations: [] });
+  // #639: dismissing a failure hides it from the owner's Health count, so no agent may.
+  const dismissals = "/api/installation/owner/health-dismissals";
+  const dismissal = { queue: "maintenance-service", id: randomUUID() };
   for (const credential of [undefined, "host-agent-test-token", "guest-agent-test-token"]) {
     expect((await f.request(query, credential, {})).status).toBe(401);
     expect((await f.request(cancel, credential, {})).status).toBe(401);
+    expect((await f.request(dismissals, credential, dismissal)).status).toBe(401);
+    expect((await f.request(`${dismissals}/query`, credential, {})).status).toBe(401);
   }
   const response = await f.request(query, "owner-test-password", {});
   expect(response.status).toBe(200);
@@ -428,6 +456,19 @@ test("service maintenance status and cancellation require owner access", async (
   expect(listing.jobs[0]).toMatchObject({ id: job.id, revision: job.revision, cancelable: true });
   expect(listing.jobs[0]).not.toHaveProperty("proposal");
   expect(listing.jobs[0]).not.toHaveProperty("evidence");
+  // Progress fields are opt-in; a client that did not ask sees the same shape as before.
+  for (const field of ["startedAt", "step", "stepStartedAt", "finishedAt"]) {
+    expect(listing.jobs[0]).not.toHaveProperty(field);
+  }
+  const progress = await (
+    await f.request(`${query}?operationProgress=1`, "owner-test-password", {})
+  ).json();
+  expect(progress.jobs[0]).toMatchObject({
+    id: job.id,
+    step: "awaiting-approval",
+    stepStartedAt: job.createdAt,
+  });
+  expect(progress.jobs[0]).not.toHaveProperty("startedAt");
   const agentView = await (
     await f.request(`${agentRequests}/${job.id}`, "host-agent-test-token")
   ).json();
@@ -455,9 +496,13 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
   function unused(): never {
     throw new Error("Unexpected account operation");
   }
-  const recover = vi.fn(async () => {});
+  const expiry = 2_000_000_000_000;
+  const recover = vi.fn(async (kind: "host" | "container") =>
+    kind === "host" ? expiry : undefined,
+  );
   const runtime: ClaudeOAuthRuntime = {
     recover,
+    hostSignedIn: (id) => id === "fake-account",
     read: unused,
     start: unused,
     submit: unused,
@@ -486,7 +531,7 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
   const input = { providerId: "fake-account", configDir: "/fake/fake-account" };
   const hostResponse = await f.request(route, "host-agent-test-token", input);
   expect(hostResponse.status).toBe(200);
-  expect(await hostResponse.json()).toEqual({ completed: true });
+  expect(await hostResponse.json()).toEqual({ completed: true, hostGrantExpiresAt: expiry });
   expect(recover).toHaveBeenCalledExactlyOnceWith("host", input);
   const statuses: number[] = [];
   const request: typeof fetch = async (url, options) => {
@@ -505,14 +550,41 @@ test("authenticated account recovery reaches the runtime and propagates rejectio
     config: { origin: f.url, token: "guest-agent-test-token", kind: "container-agent" as const },
     request,
   };
+  const hostClient = {
+    ...client,
+    config: { origin: f.url, kind: "host-agent" as const, token: "host-agent-test-token" },
+  };
+  const checkHost = () =>
+    requireClaudeAuthentication({
+      executable: "claude",
+      args: [],
+      runtimeSettings: {
+        env: { CLAUDE_CONFIG_DIR: input.configDir, VORTEO_CLAUDE_SIGN_IN: "full" },
+      },
+      readGrant: async () => null,
+      recoverGrant: (dir) => recoverClaudeOAuthGrant(dir, hostClient),
+      now: () => expiry - 1,
+    });
+  await expect(checkHost()).rejects.toMatchObject({
+    code: "HOST_CREDENTIAL_UNAVAILABLE",
+    hostGrantExpiresAt: expiry,
+  });
+  // The original coordinator reply contained only { completed: true }.
+  recover.mockResolvedValueOnce(undefined);
+  await expect(checkHost()).rejects.toMatchObject({ code: "SIGN_IN_REQUIRED" });
   await expect(recoverClaudeOAuthGrant(input.configDir, client)).resolves.toBeUndefined();
   expect(recover).toHaveBeenLastCalledWith("container", input);
   recover.mockRejectedValueOnce(new Error("private runtime detail"));
   await expect(recoverClaudeOAuthGrant(input.configDir, client)).rejects.toThrow(
     "Account recovery is unavailable.",
   );
-  expect(recover).toHaveBeenCalledTimes(3);
-  expect(statuses).toEqual([200, 200, 200, 409]);
+  expect(recover).toHaveBeenCalledTimes(5);
+  expect(statuses).toEqual([200, 200, 200, 200, 200, 200, 200, 409]);
+  await expect(claudeHostSignedIn(input.providerId, hostClient)).resolves.toBe(true);
+  const guest = await request(`${f.url}${route}?providerId=fake-account`, {
+    headers: { Authorization: "Bearer guest-agent-test-token" },
+  });
+  expect(await guest.json()).not.toHaveProperty("signedIn");
 });
 
 test("enrollment status is owner-only and reading it cannot approve or dispatch maintenance", async () => {
@@ -525,6 +597,13 @@ test("enrollment status is owner-only and reading it cannot approve or dispatch 
     for (const credential of [undefined, "host-agent-test-token", "guest-agent-test-token"])
       expect(
         (await f.request(`/api/installation/owner/claude/oauth/${upgrade}`, credential, {})).status,
+      ).toBe(401);
+  // Adopting a legacy Codex account changes what signs Dev in, so only the owner may.
+  for (const operation of ["adoptions", "adopt", "unadopt"])
+    for (const credential of [undefined, "host-agent-test-token", "guest-agent-test-token"])
+      expect(
+        (await f.request(`/api/installation/owner/codex/signin/${operation}`, credential, {}))
+          .status,
       ).toBe(401);
   const recovery = "/api/installation/claude/oauth/recovery";
   expect((await f.request(recovery, undefined, {})).status).toBe(401);
@@ -791,8 +870,13 @@ test("shared settings require owner access and persist revisioned writes before 
     await createInstallationSettingsReader(clientFile).read({ ...hostAdmission, revision: 1 }),
   ).toEqual({
     ...hostAdmission,
-    // The client normalizes an older admission's absent primary choice to null.
-    settings: { ...hostAdmission.settings, primaryConnection: null },
+    // The reader negotiates primary connection, Automatic and time zone fields.
+    primaryConnectionAutomatic: true,
+    settings: {
+      ...hostAdmission.settings,
+      primaryConnection: null,
+      timeZone: { override: null, reported: null },
+    },
   });
   guest.offline = true;
   const update = {
@@ -1070,6 +1154,7 @@ async function fixture(
   startupFence?: InstallationStartupFence,
   helperExecutor?: Pick<
     RestartExecutor,
+    | "brokerDeployment"
     | "validateHelperPlan"
     | "installHelper"
     | "verifyHelperRecovery"
@@ -1644,6 +1729,36 @@ test("restart details are opt-in so existing open tabs can still decode their st
     ).json(),
   );
   expect(details[0]?.requester).toBe("Provider settings task");
+  // COMPAT(operationProgress): step and timing fields reach only clients that ask for them.
+  const progressFields = [
+    "startedAt",
+    "step",
+    "stepStartedAt",
+    "steps",
+    "holdStartedAt",
+    "holdDeadlineAt",
+    "holdReleasedAt",
+    "finishedAt",
+    "requesterNotice",
+  ];
+  for (const field of progressFields) {
+    expect(legacy[0]).not.toHaveProperty(field);
+    expect(details[0]).not.toHaveProperty(field);
+  }
+  const progress = RestartJobSchema.array().parse(
+    await (
+      await request(
+        "/api/installation/owner/restarts/query?idleRestarts=1&operationProgress=1",
+        "owner-test-password",
+        {},
+      )
+    ).json(),
+  );
+  expect(progress[0]).toMatchObject({
+    step: "awaiting-approval",
+    steps: [{ step: "awaiting-approval", finishedAt: null }],
+  });
+  expect(progress[0]?.stepStartedAt).toBe(progress[0]?.steps?.[0]?.startedAt);
 });
 
 test("legacy owner clients can read removed providers but cannot resurrect them", async () => {
@@ -1708,6 +1823,68 @@ test("legacy owner clients can read removed providers but cannot resurrect them"
   });
   expect(restored.status).toBe(200);
   expect(settings.snapshot().settings!.providerDefinitions![0].removed).toBe(false);
+});
+
+test("the Automatic switch round-trips for new readers and is hidden and protected from older ones", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  host.config.providers = { mock: { enabled: true } };
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+    "X-Vorteo-Provider-Removal": "1",
+  };
+  const aware = { ...headers, "X-Vorteo-Automatic-Primary": "1" };
+  const switchedOff = structuredClone(initial.settings!.providerDefinitions!);
+  for (const provider of switchedOff) provider.policy.automaticPrimary = false;
+  const saved = await requestWithHost(`${url}/api/installation/owner/settings`, {
+    method: "PATCH",
+    headers: aware,
+    body: JSON.stringify({
+      expectedRevision: initial.revision,
+      settings: { providerDefinitions: switchedOff },
+    }),
+  });
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).settings.providerDefinitions[0].policy.automaticPrimary).toBe(false);
+  const read = (requestHeaders: Record<string, string>) =>
+    requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers: requestHeaders,
+      body: "{}",
+    }).then((response) => response.json());
+  expect((await read(aware)).settings.providerDefinitions[0].policy.automaticPrimary).toBe(false);
+  // An older app parses definitions strictly, so it never sees the key, and cannot replace the
+  // definitions without it, which would switch the account back on.
+  const legacy = await read(headers);
+  expect(legacy.settings.providerDefinitions[0].policy).not.toHaveProperty("automaticPrimary");
+  const rejected = await requestWithHost(`${url}/api/installation/owner/settings`, {
+    method: "PATCH",
+    headers,
+    body: JSON.stringify({
+      expectedRevision: legacy.revision,
+      settings: { providerDefinitions: legacy.settings.providerDefinitions },
+    }),
+  });
+  expect(rejected.status).toBe(409);
+  expect(settings.snapshot().settings!.providerDefinitions![0].policy.automaticPrimary).toBe(false);
+  // Older daemons' admission readers are strict too; only readers that ask receive the key.
+  const admission = async (query: string) =>
+    (
+      await fetch(`${url}/api/installation/settings/admission${query}`, {
+        headers: { Authorization: "Bearer host-agent-test-token" },
+      })
+    ).json();
+  const older = await admission("?primaryConnection=1");
+  expect(older).not.toHaveProperty("primaryConnectionAutomatic");
+  expect(older.settings.providerDefinitions[0].policy).not.toHaveProperty("automaticPrimary");
+  const current = await admission("?primaryConnection=1&automaticPrimary=1");
+  expect(current.primaryConnectionAutomatic).toBe(true);
+  expect(current.settings.providerDefinitions[0].policy.automaticPrimary).toBe(false);
 });
 
 test("uploaded source stays inert until the owner approves its exact digest; legacy approval cannot install", async () => {
@@ -2554,6 +2731,171 @@ test("helper controls require owner authentication and preparation refuses guest
       })
     ).status,
   ).toBe(400);
+});
+
+function brokerDeploymentHttpPreparation() {
+  const id = randomUUID();
+  const hash = "a".repeat(64);
+  const file = { path: "/protected/file", sha256: hash };
+  const expected = { kind: "present", sha256: hash, identity: Array(9).fill("1") };
+  const consumer = { expected, candidate: file, mode: 0o600 };
+  const target = (root: string) => ({
+    root,
+    directory: [1, 2, 501, 20, 0o700],
+    preservationSha256: hash,
+    files: {
+      "https_broker.py": consumer,
+      "https-preview.py": consumer,
+      "host_config.py": consumer,
+      "channel_identity.py": { ...consumer, expected: { kind: "absent" } },
+    },
+  });
+  const input = PreviewBrokerDeploymentPreparationSchema.parse({
+    id,
+    reason: "Deploy reviewed broker consumers",
+    plan: {
+      version: 1,
+      operation: "preview-broker-consumer-deployment",
+      id,
+      installationId: randomUUID(),
+      sourceCommit: "a".repeat(40),
+      evidenceDirectory: `/evidence/${id}`,
+      evidenceDirectoryIdentity: [1, 2, 501, 20, 0o700],
+      bootUUID: randomUUID(),
+      targets: [target("/host"), target("/dev")],
+      registrations: [
+        {
+          root: "/host",
+          domain: "gui/501",
+          enabled: true,
+          override: "absent",
+          label: "host",
+          plist: file,
+          disposition: "absent",
+          process: null,
+        },
+        {
+          root: "/dev",
+          domain: "gui/501",
+          enabled: true,
+          override: "absent",
+          label: "dev",
+          plist: file,
+          disposition: "absent",
+          process: null,
+        },
+      ],
+      participantEvidence: [file],
+      manualParticipants: [],
+    },
+  });
+  return input;
+}
+
+test("broker deployment HTTP and scoped client distinguish refusal, retained failure and persistence uncertainty", async () => {
+  const compatible = vi.fn(async () => false);
+  let persistenceFails = false;
+  let fixtureRoot = "";
+  let lockBlocked = false;
+  function restoreJournalLock() {
+    if (!lockBlocked) return;
+    const lock = path.join(fixtureRoot, "coordinator-bootstrap.lock");
+    rmSync(lock, { recursive: true });
+    renameSync(`${lock}.saved`, lock);
+    lockBlocked = false;
+  }
+  const execute = vi.fn(async () => {
+    throw new Error("unexpected native deployment");
+  });
+  const validate = vi.fn(async () => {
+    if (persistenceFails) {
+      // A directory cannot be opened as the journal's writable lock, even with elevated access.
+      const lock = path.join(fixtureRoot, "coordinator-bootstrap.lock");
+      renameSync(lock, `${lock}.saved`);
+      lockBlocked = true;
+      mkdirSync(lock, { mode: 0o700 });
+    }
+    throw new Error("fixture_candidate_invalid");
+  });
+  try {
+    const f = await fixture(undefined, undefined, undefined, false, false, undefined, undefined, {
+      brokerDeployment: {
+        brokerDeploymentCompatible: compatible,
+        validateBrokerDeploymentPlan: validate,
+        executeBrokerDeployment: execute,
+        observeBrokerDeployment: async () => {
+          throw new Error("unexpected observation");
+        },
+      },
+    });
+    fixtureRoot = f.root;
+    const route = "/api/installation/broker-deployment-requests";
+    const input = brokerDeploymentHttpPreparation();
+    expect((await f.request(route, "host-agent-test-token", input)).status).toBe(409);
+    expect((await f.request(`${route}/${input.id}`, "host-agent-test-token")).status).toBe(404);
+    compatible.mockResolvedValue(true);
+    const response = await f.request(route, "host-agent-test-token", input);
+    expect(response.status).toBe(201);
+    const failed = PreviewBrokerDeploymentJobSchema.parse(await response.json());
+    expect(failed).toMatchObject({ id: input.id, status: "failed", stage: "preparing" });
+    expect(await (await f.request(route, "host-agent-test-token", input)).json()).toEqual(failed);
+    expect(await (await f.request(`${route}/${input.id}`, "host-agent-test-token")).json()).toEqual(
+      failed,
+    );
+    expect(validate).toHaveBeenCalledTimes(1);
+
+    const client = path.join(f.root, "host-client.json");
+    const requestFile = path.join(f.root, "broker-request.json");
+    writeFileSync(
+      client,
+      JSON.stringify({ origin: f.url, kind: "host-agent", token: "host-agent-test-token" }),
+      { mode: 0o600 },
+    );
+    writeFileSync(requestFile, JSON.stringify(input), { mode: 0o600 });
+    const script = path.resolve(
+      import.meta.dirname,
+      "../../../../../scripts/installation-agent.mjs",
+    );
+    const run = () =>
+      promisify(execFile)(process.execPath, [
+        script,
+        "--config",
+        client,
+        "request-broker-consumer-deployment",
+        "--request-file",
+        requestFile,
+      ]);
+    expect(JSON.parse((await run()).stdout)).toMatchObject({ id: input.id, status: "failed" });
+
+    persistenceFails = true;
+    const uncertainInput = brokerDeploymentHttpPreparation();
+    const uncertain = await f.request(route, "host-agent-test-token", uncertainInput);
+    expect(uncertain.status).toBe(503);
+    expect(await uncertain.json()).toMatchObject({
+      code: "deployment_preparation_persistence_uncertain",
+      outcome: "recorded_uncertain",
+      requestId: uncertainInput.id,
+      preparationReason: "fixture_candidate_invalid",
+      persistenceReason: expect.any(String),
+    });
+    restoreJournalLock();
+    expect(
+      await (await f.request(`${route}/${uncertainInput.id}`, "host-agent-test-token")).json(),
+    ).toMatchObject({ id: uncertainInput.id, status: "pending", stage: "preparing" });
+    const cliInput = brokerDeploymentHttpPreparation();
+    writeFileSync(requestFile, JSON.stringify(cliInput), { mode: 0o600 });
+    await expect(run()).rejects.toMatchObject({
+      stderr: expect.stringContaining("deployment_preparation_persistence_uncertain"),
+    });
+    restoreJournalLock();
+    expect(
+      await (await f.request(`${route}/${cliInput.id}`, "host-agent-test-token")).json(),
+    ).toMatchObject({ id: cliInput.id, status: "pending", stage: "preparing" });
+    expect(execute).not.toHaveBeenCalled();
+    expect(f.calls).toEqual([]);
+  } finally {
+    restoreJournalLock();
+  }
 });
 
 function helperHttpPreparation() {
@@ -4935,3 +5277,372 @@ test("full maintenance delegation implies cancellation-only management of exact 
   expect(renewed.authority.revision).not.toBe(snapshot.authority.revision);
   expect(f.calls).toEqual([]);
 });
+
+test("Lean setup owner route pins approval and preserves release and write-budget gates", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "vl-"));
+  cleanups.push(async () => rmSync(home, { recursive: true, force: true }));
+  let boundInstallationId = "";
+  const fixtureOptions = (config: InstallationConfig) => {
+    boundInstallationId = config.public.installationId;
+    config.host.startupValidation = { node: process.execPath, entrypoint: "/fixture.js", home };
+  };
+  const { request, root } = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    fixtureOptions,
+  );
+  const store = new ProjectFactoryStateStore(projectFactoryStatePath(home));
+  mkdirSync(path.join(home, "factory"));
+  await store.mutate(() => {});
+  const projectId = "prj_owner_route";
+  const repository = "fixture/app";
+  const serverId = "host-id";
+  const git = setupRouteGitHub(repository, projectId);
+  vi.stubGlobal("fetch", git.fetch);
+  cleanups.push(async () => vi.unstubAllGlobals());
+  const project = createPersistedProjectRecord({
+    projectId,
+    rootPath: home,
+    kind: "git",
+    displayName: "Fixture",
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0).toISOString(),
+  });
+  const projects = { get: async () => project };
+  const logger = pino({ level: "silent" });
+  const bootstrap = createLeanBootstrap({
+    paseoHome: home,
+    serverId,
+    logger,
+    createGitHub: (readCount) => createLeanGitHubClient(readCount, async () => "fixture-viewer"),
+    setupRepository: async () => repository,
+    workspace: { projects },
+  } as LeanBootstrapDependencies);
+  const start = vi.fn(async () => {});
+  const factory = new ProjectFactoryService({
+    paseoHome: home,
+    serverId,
+    logger,
+    projects,
+    lean: { ...bootstrap.mode, start },
+  } as ConstructorParameters<typeof ProjectFactoryService>[0]);
+  const queuePromote = vi.fn(async () => ({
+    runId: "release-fixture",
+    behind: null,
+    waitingOn: null,
+    cancelled: [],
+  }));
+  let enabled = false;
+  const handlers = createLeanHandlers(
+    () => (enabled ? ({} as LeanProjectRuntime) : null),
+    undefined,
+    {
+      ownerIngressReady: async () => true,
+      proposeSetupConfig: bootstrap.proposeSetupConfig,
+      delivery: () => ({
+        ready: async () => true,
+        executor: {
+          queuePromote,
+          snapshot: async () => ({ pendingBeta: null, active: null, needsOwner: null, queued: [] }),
+          hold: async () => ({ refused: "outside fixture" }),
+          queueRollback: async () => ({ refused: "outside fixture" }),
+          resolve: async () => ({ refused: "outside fixture" }),
+        },
+      }),
+    },
+  );
+  const socket = await listenLeanOwnerIngress(
+    leanOwnerSocketPath(home),
+    createLeanOwnerIngress({
+      installationId: boundInstallationId,
+      serverId,
+      localOrigins: new Set(),
+      sessions: createLeanOwnerSessionRegistry(path.join(root, "owner-sessions.json")),
+      handlers,
+    }),
+  );
+  cleanups.push(async () => promisify(socket.close.bind(socket))());
+
+  const route = "/api/installation/owner/factory/lean";
+  const proposal = {
+    method: factoryLeanConfigPropose.name,
+    input: {
+      projectId,
+      repository,
+      defaultBranch: "main",
+      baseCommit: git.base,
+      content: git.policy,
+    },
+  };
+  expect((await request(route, "host-agent-test-token", proposal)).status).toBe(401);
+  expect((await request(route, "owner-test-password", proposal)).status).toBe(401);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("Missing owner cookie");
+  const session = "/api/installation/owner/session";
+  const legacySession = await (await request(session, undefined, {}, undefined, cookie)).json();
+  expect(legacySession).toEqual({ authenticated: true, expiresAt: expect.any(String) });
+  await expect(
+    (await request(session, undefined, { factoryLeanRecipeGrant: true }, undefined, cookie)).json(),
+  ).resolves.toEqual({ ...legacySession, factoryLeanRecipeGrant: true });
+  const send = (action: unknown) => request(route, undefined, action, undefined, cookie);
+  expect(
+    (await request(route, undefined, proposal, "https://foreign.example.test", cookie)).status,
+  ).toBe(403);
+
+  git.branch = "renamed";
+  expect(await (await send(proposal)).json()).toMatchObject({
+    output: { refused: expect.any(String) },
+  });
+  expect(git.writes).toEqual([]);
+  git.branch = "main";
+  const registryPath = projectFactoryStatePath(home);
+  const savedRegistry = readFileSync(registryPath, "utf8");
+  git.onFinalAdmission = () => rmSync(registryPath);
+  const disappeared = await send(proposal);
+  expect(disappeared.status).toBe(503);
+  expect(git.writes).toEqual([]);
+  git.onFinalAdmission = null;
+  writeFileSync(registryPath, savedRegistry);
+  git.moveDuringAdmission = true;
+  const staleTip = await send(proposal);
+  expect(staleTip.status).toBe(200);
+  expect(await staleTip.json()).toMatchObject({
+    output: { refused: expect.stringContaining("proposal branch moved") },
+  });
+  expect(git.writes).toEqual(["/git/trees", "/git/commits", "/git/refs"]);
+  expect(git.finalRefReads).toBe(1);
+  git.moveDuringAdmission = false;
+  const opened = await send(proposal);
+  expect(opened.status).toBe(200);
+  expect(await opened.json()).toEqual({
+    output: { pullRequest: 18, url: "https://github.com/fixture/app/pull/18" },
+  });
+  expect(git.writes).toEqual(["/git/trees", "/git/commits", "/git/refs", "/pulls"]);
+  expect((await store.read()).projects[projectId]).toBeUndefined();
+
+  const assignment = {
+    source: "file" as const,
+    triage: "host-id/triage",
+    releases: null,
+    detail: null,
+    readAt: project.createdAt,
+  };
+  const workers = {
+    workerProfileId: "existing-builder",
+    reviewerProfileId: "existing-reviewer",
+    plannerProfileId: null,
+    planning: true,
+  };
+  await store.mutate((current) => {
+    current.projects[projectId] = {
+      mode: "lean",
+      repository,
+      enabled: false,
+      paused: false,
+      roles: {},
+      workers,
+      assignment,
+    };
+  });
+  git.merged = true;
+  const activation = { projectId, repository, mode: "lean" };
+  await expect(factory.invoke("factory.project.enable", activation)).rejects.toThrow(
+    "Reload Vorteo",
+  );
+  await expect(
+    factory.invoke("factory.project.enable", {
+      ...activation,
+      approvedPolicy: { branch: "main", commit: git.merge },
+    }),
+  ).resolves.toMatchObject({ state: "on", workers, assignment });
+  enabled = true;
+  git.branch = "renamed";
+  await expect(
+    factory.invoke("factory.project.enable", {
+      ...activation,
+      approvedPolicy: { branch: "main", commit: git.merge },
+    }),
+  ).rejects.toThrow("approved Factory policy changed");
+  await expect(factory.invoke("factory.project.get", { projectId })).resolves.toMatchObject({
+    state: "on",
+    workers,
+    assignment,
+  });
+  expect(start).toHaveBeenCalledExactlyOnceWith(projectId);
+
+  const promotion = {
+    method: factoryLeanReleasesPromote.name,
+    input: {
+      projectId,
+      eventId: "beta-fixture",
+      expectedProduction: null,
+      version: "1.0.0",
+      words: "Promote 1.0.0",
+    },
+  };
+  expect((await request(route, "host-agent-test-token", promotion)).status).toBe(401);
+  expect(await (await send(promotion)).json()).toMatchObject({
+    output: { queued: true, jobId: "release-fixture" },
+  });
+  expect(queuePromote).toHaveBeenCalledOnce();
+
+  await store.mutate((current) => {
+    current.projects["prj_missing"] = {
+      mode: "lean",
+      repository: "fixture/missing",
+      enabled: false,
+      paused: true,
+      roles: {},
+      workers,
+    };
+  });
+  const blocked = await send({
+    ...proposal,
+    input: {
+      ...proposal.input,
+      defaultBranch: git.branch,
+      baseCommit: git.merge,
+      content: JSON.stringify({ ...JSON.parse(git.policy), reviewer: { provider: "fixture" } }),
+    },
+  });
+  expect(blocked.status).toBe(503);
+  expect(git.writes).toHaveLength(4);
+  expect(git.reads).toContain("/repos/fixture/missing/git/trees/" + git.emptyTree);
+});
+
+function setupRouteGitHub(repository: string, projectId: string) {
+  const base = "a".repeat(40);
+  const emptyTree = "b".repeat(40);
+  const nextTree = "c".repeat(40);
+  const merge = "d".repeat(40);
+  const directory = "e".repeat(40);
+  const proposedCommit = "f".repeat(40);
+  const policy = JSON.stringify({
+    schema: "vorteo-factory",
+    version: 1,
+    mode: "lean",
+    order: [`host-id/${projectId}`],
+    runners: { placement: "host" },
+  });
+  const blob = createHash("sha1")
+    .update(`blob ${Buffer.byteLength(policy)}\0`)
+    .update(policy)
+    .digest("hex");
+  const prefix = `/repos/${repository}`;
+  let proposalRef: string | null = null;
+  const remote = {
+    base,
+    merge,
+    emptyTree,
+    policy,
+    branch: "main",
+    merged: false,
+    writes: [] as string[],
+    reads: [] as string[],
+    fetch: fakeFetch,
+    moveDuringAdmission: false,
+    onFinalAdmission: null as (() => void) | null,
+    finalRefReads: 0,
+  };
+  const objects = new Map<string, unknown>([
+    [`/git/commits/${base}`, { sha: base, tree: { sha: emptyTree } }],
+    [
+      `/git/commits/${proposedCommit}`,
+      { sha: proposedCommit, tree: { sha: nextTree }, parents: [{ sha: base }] },
+    ],
+    [`/git/commits/${merge}`, { sha: merge, tree: { sha: nextTree } }],
+    [`/git/trees/${emptyTree}`, { sha: emptyTree, truncated: false, tree: [] }],
+    [
+      `/git/trees/${nextTree}`,
+      {
+        sha: nextTree,
+        truncated: false,
+        tree: [{ path: ".github", type: "tree", mode: "040000", sha: directory }],
+      },
+    ],
+    [
+      `/git/trees/${directory}`,
+      {
+        sha: directory,
+        truncated: false,
+        tree: [{ path: "vorteo-factory.json", type: "blob", mode: "100644", sha: blob }],
+      },
+    ],
+    [
+      `/git/blobs/${blob}`,
+      { sha: blob, encoding: "base64", content: Buffer.from(policy).toString("base64") },
+    ],
+  ]);
+  function read(url: URL, uncached: boolean) {
+    const pathname = url.pathname;
+    remote.reads.push(pathname);
+    if (pathname === "/user") return Response.json({ id: 72 });
+    const missing = "/repos/fixture/missing";
+    if (pathname === missing)
+      return Response.json({ full_name: "fixture/missing", default_branch: "main" });
+    if (pathname === missing + "/git/ref/heads/main")
+      return Response.json({ ref: "refs/heads/main", object: { type: "commit", sha: base } });
+    if (pathname.startsWith(missing + "/"))
+      return Response.json(objects.get(pathname.slice(missing.length)));
+    if (!pathname.startsWith(prefix)) throw new Error(`Unexpected fake GitHub GET ${pathname}`);
+    const route = pathname.slice(prefix.length);
+    if (!route) return Response.json({ full_name: repository, default_branch: remote.branch });
+    if (route === `/git/ref/heads/${remote.branch}`)
+      return Response.json({
+        ref: `refs/heads/${remote.branch}`,
+        object: { type: "commit", sha: remote.merged ? merge : base },
+      });
+    if (route.startsWith("/git/ref/heads/vorteo/")) {
+      const ref = route.slice("/git/ref/".length);
+      if (`refs/${ref}` !== proposalRef) return Response.json({}, { status: 404 });
+      if (uncached) remote.finalRefReads += 1;
+      const sha = uncached && remote.moveDuringAdmission ? merge : proposedCommit;
+      return Response.json({ ref: proposalRef, object: { type: "commit", sha } });
+    }
+    if (route === "/pulls") return Response.json([]);
+    if (objects.has(route)) return Response.json(objects.get(route));
+    throw new Error(`Unexpected fake GitHub GET ${route}`);
+  }
+  async function fakeFetch(url: URL, init: RequestInit) {
+    if (url.origin !== "https://api.github.com")
+      throw new Error("Unexpected fixture network destination");
+    const headers = new Headers(init.headers);
+    const uncached = headers.get("Cache-Control") === "no-cache";
+    if (uncached) {
+      if (url.pathname === prefix) remote.onFinalAdmission?.();
+      expect(headers.has("If-None-Match")).toBe(false);
+      expect(headers.get("Authorization")).toBe("Bearer fixture-viewer");
+    }
+    if (init.method === "GET") return read(url, uncached);
+    const route = url.pathname.slice(prefix.length);
+    if (init.method !== "POST" || !url.pathname.startsWith(prefix + "/"))
+      throw new Error("Unexpected fixture mutation");
+    remote.writes.push(route);
+    const body = JSON.parse(String(init.body));
+    if (route === "/git/trees") {
+      expect(body.tree).toEqual([
+        { path: FACTORY_CONFIG_PATH, mode: "100644", type: "blob", content: policy },
+      ]);
+      return Response.json({ sha: nextTree }, { status: 201 });
+    }
+    if (route === "/git/commits") return Response.json({ sha: proposedCommit }, { status: 201 });
+    if (route === "/git/refs") {
+      proposalRef = body.ref;
+      return Response.json({}, { status: 201 });
+    }
+    if (route === "/pulls")
+      return Response.json(
+        { number: 18, state: "open", head: { sha: proposedCommit } },
+        { status: 201 },
+      );
+    throw new Error(`Unexpected fixture mutation ${route}`);
+  }
+  return remote;
+}

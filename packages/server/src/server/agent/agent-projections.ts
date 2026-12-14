@@ -119,17 +119,38 @@ export function toStoredAgentRecord(
       : null,
     internal: options?.internal,
     owner: agent.owner,
+    ...(agent.createdByAgentId !== undefined ? { createdByAgentId: agent.createdByAgentId } : {}),
   } satisfies StoredAgentRecord;
+}
+
+function projectNodeBinding(
+  config: StoredAgentRecord["config"],
+): Pick<AgentSnapshotPayload, "attachedNodeIds" | "primaryNodeId"> {
+  return {
+    ...(config?.attachedNodeIds !== undefined
+      ? { attachedNodeIds: [...config.attachedNodeIds] }
+      : {}),
+    ...(config?.primaryNodeId ? { primaryNodeId: config.primaryNodeId } : {}),
+  };
 }
 
 function projectLaunchMetadata(
   config: StoredAgentRecord["config"],
-): Pick<AgentSnapshotPayload, "profile" | "quotaPausedAt" | "usageLimitHold" | "toolAccess"> {
+): Pick<
+  AgentSnapshotPayload,
+  | "profile"
+  | "quotaPausedAt"
+  | "usageLimitHold"
+  | "toolAccess"
+  | "attachedNodeIds"
+  | "primaryNodeId"
+> {
   const profile = config?.profileLaunch?.profile;
   const quota = {
     ...(config?.quotaPausedAt ? { quotaPausedAt: config.quotaPausedAt } : {}),
     ...(config?.usageLimitHold ? { usageLimitHold: config.usageLimitHold } : {}),
     ...(config?.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
+    ...projectNodeBinding(config),
   };
   if (!profile) return quota;
   const modelChanged = Boolean(profile.model && profile.model !== config?.model);
@@ -154,6 +175,24 @@ function projectActiveTurn(agent: ManagedAgent): AgentSnapshotPayload["activeTur
     : null;
 }
 
+/** Who created the thread and whether it still watches it (#659), when known. */
+function creatorFields(agent: ManagedAgent) {
+  return {
+    ...(agent.createdByAgentId !== undefined ? { createdByAgentId: agent.createdByAgentId } : {}),
+    ...(agent.createdByAgentId && agent.permissionWatchedByCreator !== undefined
+      ? { permissionWatchedByCreator: agent.permissionWatchedByCreator }
+      : {}),
+  };
+}
+
+/** The carried switch whose session failed before any turn completed on it, while that holds. */
+function projectFailedCarry(
+  switches: StoredAgentRecord["profileSwitches"],
+): Pick<AgentSnapshotPayload, "failedCarrySwitchId"> {
+  const latest = switches?.at(-1);
+  return latest?.unconfirmedCarry?.failed ? { failedCarrySwitchId: latest.marker.switchId } : {};
+}
+
 export function toAgentPayload(
   agent: ManagedAgent,
   options?: ProjectionOptions,
@@ -167,14 +206,17 @@ export function toAgentPayload(
 
   const payload: AgentSnapshotPayload = {
     ...(agent.tasks === undefined ? {} : { tasks: agent.tasks }),
+    ...(agent.backgroundWork === undefined ? {} : { backgroundWork: agent.backgroundWork }),
     ...(agent.journal === undefined ? {} : { journal: agent.journal }),
     ...(agent.questions === undefined ? {} : { questions: snapshotQuestions(agent.questions) }),
     id: agent.id,
     ...projectLaunchMetadata(agent.config),
+    ...projectFailedCarry(agent.profileSwitches),
     provider: agent.provider,
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.config.model ?? null,
+    ...defaultModelField(agent.config),
     thinkingOptionId,
     effectiveThinkingOptionId,
     ...(runtimeInfo ? { runtimeInfo } : {}),
@@ -197,6 +239,7 @@ export function toAgentPayload(
     labels: agent.labels,
     archivedAt: options?.archivedAt ?? null,
     ...(agent.internal ? { internal: true } : {}),
+    ...creatorFields(agent),
   };
 
   const usage = sanitizeUsage(agent.lastUsage);
@@ -293,10 +336,12 @@ export function buildStoredAgentPayload(
     questions: snapshotQuestions(record.questions),
     id: record.id,
     ...projectLaunchMetadata(record.config),
+    ...projectFailedCarry(record.profileSwitches),
     provider: record.provider,
     cwd: record.cwd,
     ...(record.workspaceId ? { workspaceId: record.workspaceId } : {}),
     model: record.config?.model ?? null,
+    ...defaultModelField(record.config),
     thinkingOptionId: record.config?.thinkingOptionId ?? null,
     effectiveThinkingOptionId: resolveEffectiveThinkingOptionId({
       runtimeInfo,
@@ -316,11 +361,69 @@ export function buildStoredAgentPayload(
     ...projectStoredAttention(record),
     archivedAt: record.archivedAt ?? null,
     ...(record.internal ? { internal: true } : {}),
+    ...(record.createdByAgentId !== undefined ? { createdByAgentId: record.createdByAgentId } : {}),
     labels: normalizeLabels(record.labels),
     ...(typeof record.lastError === "string" ? { lastError: record.lastError } : {}),
     ...storedUsagePayload(record.lastUsage),
     ...(providerAvailable ? {} : { providerUnavailable: true }),
   };
+}
+
+function compactSummaryTask(
+  task: NonNullable<AgentSnapshotPayload["tasks"]>[number],
+): NonNullable<AgentSnapshotPayload["tasks"]>[number] {
+  return {
+    text: task.text,
+    completed: task.completed,
+    ...(task.id !== undefined ? { id: task.id } : {}),
+    ...(task.status !== undefined ? { status: task.status } : {}),
+    ...(task.owner !== undefined ? { owner: task.owner } : {}),
+    ...(task.progress !== undefined ? { progress: task.progress } : {}),
+    ...(task.source !== undefined ? { source: task.source } : {}),
+    ...(task.checks !== undefined ? { checks: task.checks } : {}),
+  };
+}
+
+function compactSummaryPersistence(
+  persistence: AgentSnapshotPayload["persistence"],
+): AgentSnapshotPayload["persistence"] {
+  if (!persistence?.metadata) {
+    return persistence;
+  }
+  const {
+    systemPrompt: _systemPrompt,
+    daemonAppendSystemPrompt: _daemonAppendSystemPrompt,
+    ...remainingMetadata
+  } = persistence.metadata;
+  const next: NonNullable<AgentSnapshotPayload["persistence"]> = {
+    provider: persistence.provider,
+    sessionId: persistence.sessionId,
+    ...(persistence.nativeHandle !== undefined ? { nativeHandle: persistence.nativeHandle } : {}),
+  };
+  if (Object.keys(remainingMetadata).length > 0) {
+    next.metadata = remainingMetadata;
+  }
+  return next;
+}
+
+/**
+ * Lightweight directory projection for sidebar and global-badge consumers.
+ * Omits thread journals, closed question history, heavy task prose/metadata,
+ * and large prompt strings stored in persistence metadata.
+ */
+export function projectAgentSnapshotSummary(snapshot: AgentSnapshotPayload): AgentSnapshotPayload {
+  const { journal: _journal, ...withoutJournal } = snapshot;
+  const projected: AgentSnapshotPayload = {
+    ...withoutJournal,
+    persistence: compactSummaryPersistence(snapshot.persistence),
+  };
+  if (snapshot.questions !== undefined) {
+    projected.questions = snapshot.questions.filter((question) => question.status === "open");
+  }
+  if (snapshot.tasks !== undefined) {
+    projected.tasks = snapshot.tasks.map(compactSummaryTask);
+  }
+  return projected;
 }
 
 export function toAgentListItemPayload(agent: AgentSnapshotPayload): AgentListItemPayload {
@@ -460,6 +563,11 @@ function buildSerializableConfig(config: AgentSessionConfig): SerializableAgentC
   return Object.keys(serializable).length ? serializable : null;
 }
 
+/** The default an imported thread was given, sent only when there is one. */
+function defaultModelField(config: { defaultModelId?: string } | null | undefined) {
+  return config?.defaultModelId ? { defaultModelId: config.defaultModelId } : {};
+}
+
 /** Launch and quota state set by the daemon rather than by the agent's provider settings. */
 function copyLaunchState(config: AgentSessionConfig, serializable: SerializableAgentConfig): void {
   if (config.profileLaunch) serializable.profileLaunch = config.profileLaunch;
@@ -471,6 +579,13 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.usageLimitHold) serializable.usageLimitHold = config.usageLimitHold;
   if (config.quotaReserve) serializable.quotaReserve = config.quotaReserve;
   if (config.toolAccess === "none") serializable.toolAccess = "none";
+  if (config.factoryCodexBoundary) serializable.factoryCodexBoundary = config.factoryCodexBoundary;
+  if (config.factoryReviewHead) serializable.factoryReviewHead = config.factoryReviewHead;
+  if (config.defaultModelId) serializable.defaultModelId = config.defaultModelId;
+  if (config.attachedNodeIds !== undefined) {
+    serializable.attachedNodeIds = [...config.attachedNodeIds];
+  }
+  if (config.primaryNodeId) serializable.primaryNodeId = config.primaryNodeId;
 }
 
 function sanitizePendingPermissions(
@@ -526,6 +641,8 @@ function projectPersistenceHandleForWire(
     return projected;
   }
   delete projected.metadata.mcpServers;
+  delete projected.metadata.systemPrompt;
+  delete projected.metadata.daemonAppendSystemPrompt;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }
@@ -620,6 +737,7 @@ function sanitizeUsage(value: unknown): AgentUsage | undefined {
   }
   const result: AgentUsage = {};
   const fields: UsageNumericField[] = [
+    "sessionTokens",
     "inputTokens",
     "cachedInputTokens",
     "outputTokens",

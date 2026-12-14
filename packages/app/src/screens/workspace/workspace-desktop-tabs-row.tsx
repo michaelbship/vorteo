@@ -1,4 +1,5 @@
 import { useSendToFactory } from "@/components/sidebar/use-send-to-factory";
+import { useMakeFactoryForeman } from "@/components/sidebar/use-make-factory-foreman";
 import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { useResponsiveSidebar } from "@/hooks/use-responsive-sidebar";
 import { useWorkspace } from "@/stores/session-store-hooks";
@@ -62,7 +63,8 @@ import {
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
-import { VORTON_HEADER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useThemeDimension } from "@/appearance/shape";
 import type { ShortcutKey } from "@/utils/format-shortcut";
 import { Shortcut } from "@/components/ui/shortcut";
 import { useWorkspaceTabLayout } from "@/screens/workspace/use-workspace-tab-layout";
@@ -131,11 +133,9 @@ const PANE_MAXIMIZE_ACTION_RESERVED_WIDTH = smallIconButtonChromeFrameSize(false
 // shape without changing them mis-measures and drops the row into the overflow-scroll fallback at
 // the wrong width. Keep them together.
 // Keep the measured horizontal chrome aligned with the rendered padding and borders.
-const TAB_CHIP_HORIZONTAL_PADDING = 12;
 const TAB_CHIP_GAP = 4;
 const TAB_ROW_PADDING_HORIZONTAL = 4;
 const TAB_ICON_WIDTH = 14;
-const TAB_CONTENT_GAP = 10;
 const TAB_DROP_INDICATOR_WIDTH = 4;
 const TAB_MODIFIED_DOT_SIZE = 8;
 const TAB_MIN_WIDTH = 120;
@@ -519,6 +519,7 @@ function workspaceTabLabelSignature(labels: WorkspaceTabLabel[]): string {
 function completeWorkspaceTabLabelWidths(
   labels: WorkspaceTabLabel[],
   measurements: Map<string, WorkspaceTabLabelMeasurement>,
+  tabContentGap: number,
 ): number[] | null {
   const widths: number[] = [];
   for (const { key, label, modified } of labels) {
@@ -528,7 +529,7 @@ function completeWorkspaceTabLabelWidths(
     }
     // The modified dot sits in the content row, so a modified tab needs that much more width
     // before its label starts truncating.
-    const modifiedAllowance = modified ? TAB_CONTENT_GAP + TAB_MODIFIED_DOT_SIZE : 0;
+    const modifiedAllowance = modified ? tabContentGap + TAB_MODIFIED_DOT_SIZE : 0;
     widths.push(measurement.width + TAB_LABEL_LAYOUT_ALLOWANCE + modifiedAllowance);
   }
   return widths;
@@ -631,6 +632,7 @@ function getFallbackTabLabel(
     changes: string;
     files: string;
     pullRequest: string;
+    sharedFiles: string;
   },
 ): string {
   if (tab.target.kind === "new_tab") {
@@ -656,6 +658,9 @@ function getFallbackTabLabel(
   }
   if (tab.target.kind === "pull_request") {
     return labels.pullRequest;
+  }
+  if (tab.target.kind === "shared_files") {
+    return labels.sharedFiles;
   }
   return labels.agent;
 }
@@ -1098,6 +1103,8 @@ function ResolvedWorkspaceDesktopTabsRow({
 
   const { headerHeight: baseHeaderHeight } = useSidebarSpacing();
   const headerHeight = baseHeaderHeight;
+  const tabContentGap = useThemeDimension("tabContentGap");
+  const tabPaddingHorizontal = useThemeDimension("tabPaddingHorizontal");
   const handleTabsContainerLayout = useCallback((event: LayoutChangeEvent) => {
     updateMeasuredWidth(setTabsContainerWidth, event);
   }, []);
@@ -1118,11 +1125,18 @@ function ResolvedWorkspaceDesktopTabsRow({
       minTabWidth: TAB_MIN_WIDTH,
       maxTabWidth: TAB_MAX_WIDTH,
       tabIconWidth: TAB_ICON_WIDTH,
-      tabContentGap: TAB_CONTENT_GAP,
-      tabHorizontalPadding: TAB_CHIP_HORIZONTAL_PADDING,
+      tabContentGap,
+      tabHorizontalPadding: tabPaddingHorizontal,
       closeButtonWidth: TAB_CLOSE_BUTTON_RESERVED_WIDTH,
     }),
-    [showPaneMaximizeAction, showPaneSplitActions, hasSidebarToggle, toolbarInset],
+    [
+      showPaneMaximizeAction,
+      showPaneSplitActions,
+      hasSidebarToggle,
+      toolbarInset,
+      tabContentGap,
+      tabPaddingHorizontal,
+    ],
   );
 
   const panePanelKinds = useMemo(() => tabs.map(({ tab }) => tab.kind), [tabs]);
@@ -1137,6 +1151,7 @@ function ResolvedWorkspaceDesktopTabsRow({
       changes: t("panels.diff.changesLabel"),
       files: t("panels.files.label"),
       pullRequest: t("panels.pullRequest.label"),
+      sharedFiles: t("panels.sharedFiles.label"),
     }),
     [t],
   );
@@ -1188,7 +1203,11 @@ function ResolvedWorkspaceDesktopTabsRow({
     if (tabsContainerWidth <= 0) {
       return;
     }
-    const labelWidths = completeWorkspaceTabLabelWidths(tabLabels, labelMeasurements);
+    const labelWidths = completeWorkspaceTabLabelWidths(
+      tabLabels,
+      labelMeasurements,
+      tabContentGap,
+    );
     if (!labelWidths) {
       return;
     }
@@ -1207,7 +1226,7 @@ function ResolvedWorkspaceDesktopTabsRow({
         labelWidths,
       };
     });
-  }, [labelMeasurements, tabLabelSignature, tabLabels, tabs, tabsContainerWidth]);
+  }, [labelMeasurements, tabContentGap, tabLabelSignature, tabLabels, tabs, tabsContainerWidth]);
 
   useLayoutEffect(() => {
     publishMeasuredTrack();
@@ -1543,6 +1562,13 @@ function ResolvedDesktopTabChip({
     workspaceId,
     item.tab.target.kind === "agent" ? item.tab.target.agentId : null,
   );
+  const makeForeman = useMakeFactoryForeman(
+    item.tab.target.kind === "agent"
+      ? (item.tab.target.environment?.serverId ?? serverId)
+      : serverId,
+    workspaceId,
+    item.tab.target.kind === "agent" ? item.tab.target.agentId : null,
+  );
   const { t } = useTranslation();
   const presentation = item.presentation;
   const resolvedTab = useMemo(
@@ -1550,6 +1576,7 @@ function ResolvedDesktopTabChip({
       buildWorkspaceDesktopTabActions({
         tab: item.tab,
         onSendToFactory: sendToFactory,
+        onMakeForeman: makeForeman,
         index,
         tabCount,
         onCopyResumeCommand,
@@ -1566,6 +1593,7 @@ function ResolvedDesktopTabChip({
       }),
     [
       sendToFactory,
+      makeForeman,
       index,
       item.tab,
       onCloseOtherTabs,
@@ -1627,10 +1655,13 @@ function ResolvedDesktopTabChip({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  workspaceMenuTarget: { minWidth: 40, minHeight: 40 },
+  workspaceMenuTarget: {
+    minWidth: theme.shape.splitButtonHeight,
+    minHeight: theme.shape.splitButtonHeight,
+  },
   tabsContainer: {
     minWidth: 0,
-    height: VORTON_HEADER_HEIGHT,
+    height: theme.shape.headerHeight,
     backgroundColor: "transparent",
     flexDirection: "row",
     alignItems: "center",
@@ -1657,7 +1688,7 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: TAB_ROW_PADDING_HORIZONTAL,
-    minHeight: VORTON_HEADER_HEIGHT,
+    minHeight: theme.shape.headerHeight,
   },
   inlineAddButton: {
     flexDirection: "row",
@@ -1673,11 +1704,11 @@ const styles = StyleSheet.create((theme) => ({
     marginRight: PANE_SPLIT_ACTIONS_OUTER_MARGIN,
   },
   tab: {
-    height: 44,
-    paddingHorizontal: TAB_CHIP_HORIZONTAL_PADDING,
+    height: theme.shape.tabHeight,
+    paddingHorizontal: theme.shape.tabPaddingHorizontal,
     borderWidth: 1,
     borderColor: "transparent",
-    borderRadius: theme.borderRadius.full,
+    borderRadius: theme.shape.tabRadius,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
@@ -1698,7 +1729,7 @@ const styles = StyleSheet.create((theme) => ({
   ),
   tabRestSurface: rowSurface(theme.colors.surface0),
   tabRestSidebar: rowSurface(theme.colors.surfaceSidebar),
-  tabActiveSurface: rowSurface(theme.colors.surface2),
+  tabActiveSurface: rowSurface(theme.colors.surfaceSelectedTab),
   tabActiveSidebar: rowSurface(theme.colors.surfaceSidebarSelected),
   tabIconHoverLift: {
     ...groupHoverStyle(
@@ -1722,6 +1753,8 @@ const styles = StyleSheet.create((theme) => ({
   ),
   tabActive: {
     ...floatingControlSurface(theme),
+    backgroundColor: theme.colors.surfaceSelectedTab,
+    borderRadius: theme.shape.tabRadius,
   },
   tabHoverFrame: {
     position: "relative",
@@ -1735,7 +1768,7 @@ const styles = StyleSheet.create((theme) => ({
   tabHandle: {
     flexDirection: "row",
     alignItems: "center",
-    gap: TAB_CONTENT_GAP,
+    gap: theme.shape.tabContentGap,
     flex: 1,
     minWidth: 0,
     userSelect: "none",
@@ -1804,8 +1837,8 @@ const styles = StyleSheet.create((theme) => ({
     right: 1,
     bottom: 1,
     width: 48,
-    borderTopRightRadius: theme.borderRadius.full,
-    borderBottomRightRadius: theme.borderRadius.full,
+    borderTopRightRadius: theme.shape.tabRadius,
+    borderBottomRightRadius: theme.shape.tabRadius,
     alignItems: "center",
     justifyContent: "center",
     zIndex: 2,

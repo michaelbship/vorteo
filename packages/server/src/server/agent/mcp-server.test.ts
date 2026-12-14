@@ -34,7 +34,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { realpathSync } from "node:fs";
 
-import { access, mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 
 import { join, resolve as resolvePath } from "node:path";
 
@@ -49,8 +49,18 @@ import {
   createAgentMcpServer,
   serveStatelessAgentMcpRequest,
 } from "./mcp-server.js";
+import { PaseoToolInputError } from "./tools/types.js";
 
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
+import { createHostResolver } from "./host-operations/index.js";
+import {
+  admitForwardedGovernance,
+  checkPresetFence,
+  governingSupervisor,
+  presetFenceReason,
+  type PresetFencePath,
+  type PresetFenceRequest,
+} from "./lead-launch/fence.js";
 
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 
@@ -142,6 +152,198 @@ import type { BrowserToolsResponsePayload } from "../browser-tools/errors.js";
 import { createWorkspaceProvisioningService } from "../session/workspace-provisioning/workspace-provisioning-service.js";
 
 const REPO_CWD = resolvePath("/tmp/repo");
+
+it("lists Factory only for an eligible caller and forwards the bound agent identity", async () => {
+  const { agentManager, agentStorage } = createTestDeps();
+  agentManager.hasFactoryOperationalRole = async (agentId) => agentId === "lead";
+  const toolAccess = vi.fn(async (): Promise<"default" | "none"> => "default");
+  agentManager.getToolAccess = toolAccess;
+  const invokeAgent = vi.fn(async () => ({ ok: true }));
+  const options = {
+    agentManager,
+    agentStorage,
+    logger: createTestLogger(),
+    providerSnapshotManager: createClaudeOnlyManager(),
+  };
+  const tool = "factory_lean_call";
+  const factoryLean = { invokeAgent };
+  const ordinary = await createNativePaseoToolCatalog(
+    { ...options, callerAgentId: "ordinary" },
+    factoryLean,
+  );
+  expect(ordinary.tools.has(tool)).toBe(false);
+  expect((await createNativePaseoToolCatalog(options, factoryLean)).tools.has(tool)).toBe(false);
+
+  const catalog = await createNativePaseoToolCatalog(
+    { ...options, callerAgentId: "lead" },
+    factoryLean,
+  );
+  const method = "factory.lean.status";
+  const input = { projectId: "project" };
+  await expect(catalog.executeTool(tool, { method, input })).resolves.toMatchObject({
+    structuredContent: { ok: true },
+  });
+  expect(invokeAgent).toHaveBeenCalledExactlyOnceWith("lead", method, input);
+  toolAccess.mockResolvedValue("none");
+  await expect(catalog.executeTool(tool, { method, input })).rejects.toThrow("unavailable");
+  expect(invokeAgent).toHaveBeenCalledTimes(1);
+});
+
+it("switch tool enforces policy, caller scope and exact batch membership", async () => {
+  const home = await mkdtemp(join(tmpdir(), "mcp-switch-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const clients = createTestAgentClients();
+  clients.codex.listFeatures = async () => [
+    { type: "toggle", id: "test_feature", label: "Test feature", value: false },
+  ];
+  const manager = new AgentManager({
+    clients,
+    registry: storage,
+    logger,
+  });
+  try {
+    const caller = await manager.createAgent(
+      { provider: "codex", cwd: home, modeId: "default" },
+      undefined,
+      {
+        workspaceId: "other",
+      },
+    );
+    const target = await manager.createAgent(
+      { provider: "codex", cwd: home, modeId: "default" },
+      undefined,
+      {
+        workspaceId: "selected",
+      },
+    );
+    const outside = await manager.createAgent({ provider: "codex", cwd: tmpdir() }, undefined, {
+      workspaceId: "selected",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId: "selected",
+      projectId: "project",
+      cwd: home,
+      kind: "local_checkout",
+      displayName: "Selected",
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const providerStub = createProviderSnapshotManagerStub();
+    providerStub.resolveCreateConfig.mockImplementation(async (input) => ({
+      modeId: input.requestedMode,
+      featureValues: input.featureValues,
+    }));
+    const options = {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      paseoHome: home,
+      callerAgentId: caller.id,
+      providerSnapshotManager: providerStub.manager,
+      resolveCallerContext: () => ({ lockedCwd: home, allowCustomCwd: true }),
+      workspaceRegistry: {
+        async list() {
+          return [workspace];
+        },
+        async get() {
+          return workspace;
+        },
+        async upsert() {},
+      },
+    };
+    expect(
+      createPaseoToolCatalog({
+        ...options,
+        paseoToolPolicy: { disabledTools: ["switch_agent_profile"] },
+      }).tools.has("switch_agent_profile"),
+    ).toBe(false);
+    const catalog = createPaseoToolCatalog(options);
+    const result = await catalog.executeTool("switch_agent_profile", {
+      workspaceId: "selected",
+      sourceProvider: "codex",
+      provider: "codex",
+      reason: "Continue approved work",
+      dryRun: true,
+    });
+    expect(result.structuredContent).toMatchObject({
+      results: [
+        {
+          agentId: target.id,
+          outcome: "refused",
+          preview: { sourceEligible: true, targetChecked: false },
+        },
+        {
+          agentId: outside.id,
+          outcome: "refused",
+          refusalCode: "out-of-scope",
+          preview: { sourceEligible: false, targetChecked: false },
+        },
+      ],
+    });
+    expect(manager.getAgent(target.id)?.provider).toBe("codex");
+    expect(manager.getAgent(caller.id)?.provider).toBe("codex");
+    // Supervisors name targets as account/model; the unsplit value once matched no account.
+    const named = await catalog.executeTool("switch_agent_profile", {
+      agentId: target.id,
+      provider: "codex/gpt-5.4-mini",
+      reason: "Continue approved work",
+      dryRun: false,
+    });
+    expect(named.structuredContent).toMatchObject({
+      results: [
+        { agentId: target.id, outcome: "switched", provider: "codex", model: "gpt-5.4-mini" },
+      ],
+    });
+    const snapshots = options.providerSnapshotManager;
+    vi.spyOn(snapshots, "resolveCreateConfig").mockImplementationOnce(async (input) => {
+      const stored = (await storage.get(target.id))!;
+      await storage.upsert({ ...stored, workspaceId: "other" });
+      return { modeId: input.requestedMode, featureValues: input.featureValues };
+    });
+    const moved = await catalog.executeTool("switch_agent_profile", {
+      agentId: target.id,
+      provider: "codex",
+      reason: "Continue approved work",
+      dryRun: false,
+    });
+    expect(moved.structuredContent).toMatchObject({
+      results: [{ agentId: target.id, outcome: "refused", refusalCode: "source-changed" }],
+    });
+    expect(manager.getAgent(target.id)?.provider).toBe("codex");
+    for (const managed of [
+      { internal: true },
+      { config: { controllerExecutionId: "controller" } },
+    ]) {
+      const stored = (await storage.get(target.id))!;
+      await storage.upsert({ ...stored, workspaceId: "selected", internal: false, ...managed });
+      const refused = await catalog.executeTool("switch_agent_profile", {
+        agentId: target.id,
+        provider: "codex",
+        reason: "Continue approved work",
+        dryRun: false,
+      });
+      expect(refused.structuredContent).toMatchObject({
+        results: [{ outcome: "refused", refusalCode: "managed" }],
+      });
+    }
+
+    await expect(
+      createPaseoToolCatalog({ ...options, callerAgentId: undefined }).executeTool(
+        "switch_agent_profile",
+        {
+          agentId: target.id,
+          provider: "codex",
+          reason: "Continue approved work",
+          dryRun: true,
+        },
+      ),
+    ).rejects.toThrow("agent-scoped");
+    for (const agent of [caller, target, outside]) await manager.closeAgent(agent.id);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
 
 it.each([false, true])(
   "records canonical MCP follow-up identity without provider echoes (caller-scoped: %s)",
@@ -507,6 +709,7 @@ function buildAgentManagerSpies() {
     hydrateTimelineFromProvider: vi.fn().mockResolvedValue(undefined),
     appendTimelineItem: vi.fn().mockResolvedValue(undefined),
     emitLiveTimelineItem: vi.fn().mockResolvedValue(undefined),
+    getToolAccess: vi.fn().mockResolvedValue("default"),
     getPluginTools: () => [],
     reloadStalePluginSession: async () => {},
     hasInFlightRun: vi.fn().mockReturnValue(false),
@@ -870,6 +1073,10 @@ class FakeBrowserToolsBroker {
 }
 
 class BoundaryAgentManagerFake {
+  public async getToolAccess(): Promise<"default"> {
+    return "default";
+  }
+
   public getPluginTools(): [] {
     return [];
   }
@@ -2829,6 +3036,249 @@ describe("create_agent MCP tool", () => {
     },
   );
 
+  it.each([
+    { name: "a folder inside the caller project's root", folder: "caller/sub", expected: "caller" },
+    { name: "a caller workspace outside its root", folder: "worktrees/task", expected: "caller" },
+    {
+      name: "the deepest project containing the folder",
+      folder: "other/inner/x",
+      expected: "inner",
+    },
+    { name: "a folder outside every project", folder: "outside", expected: "registered" },
+    {
+      name: "an explicit new project",
+      folder: "caller/sub",
+      newProject: true,
+      expected: "registered",
+    },
+    // The caller also owns a directory workspace on the parent folder, as Builds does on a
+    // Projects folder; it must not claim the folders beneath it.
+    { name: "a new repository beside the caller", folder: "newrepo", expected: "registered" },
+    {
+      name: "a new repository inside the caller's directory project",
+      folder: "caller/newrepo",
+      callerKind: "non_git" as const,
+      expected: "registered",
+    },
+    { name: "an explicit projectId", folder: "caller/sub", projectId: "other", expected: "other" },
+    // The Foreman creates issue workspaces on Dev by serverId; Dev's daemon decides ownership.
+    {
+      name: "a workspace on another host",
+      folder: "caller",
+      serverId: "srv_dev",
+      expected: "remote",
+    },
+    {
+      name: "a manual worktree of the caller's repository",
+      folder: "manual-wt",
+      expected: "caller",
+    },
+    {
+      name: "a registered repository nested in the caller",
+      folder: "caller/nested/src",
+      expected: "nested",
+    },
+    {
+      name: "an archived project's root",
+      folder: "archived",
+      expected: "refused",
+      error: "belongs to a project the owner archived",
+    },
+    {
+      name: "a new project on another host",
+      folder: "caller",
+      serverId: "srv_dev",
+      newProject: true,
+      expected: "refused",
+      error: "newProject is not supported when creating a workspace on another host",
+    },
+  ])("files a local workspace under $name", async (row) => {
+    const { folder, newProject, expected } = row;
+    const root = realpathSync(await mkdtemp(join(tmpdir(), "mcp-workspace-owner-")));
+    try {
+      for (const dir of [
+        "caller/sub",
+        "caller/newrepo",
+        "worktrees/task",
+        "other/inner/x",
+        "outside",
+        "newrepo",
+        "manual-wt",
+        "caller/nested/src",
+        "archived",
+      ]) {
+        await mkdir(join(root, dir), { recursive: true });
+      }
+      await symlink(join(root, "caller"), join(root, "alias"));
+      // Folder -> main repository root of its git checkout.
+      const gitRoots = new Map([
+        [join(root, "newrepo"), join(root, "newrepo")],
+        [join(root, "caller/newrepo"), join(root, "caller/newrepo")],
+        [join(root, "manual-wt"), join(root, "caller")],
+        [join(root, "caller/nested/src"), join(root, "caller/nested")],
+      ]);
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      const project = (projectId: string, dir: string) =>
+        createPersistedProjectRecord({
+          projectId,
+          rootPath: join(root, dir),
+          kind: projectId === "caller" && "callerKind" in row ? row.callerKind : "git",
+          displayName: projectId,
+          createdAt: "2026-11-14T00:00:00.000Z",
+          updatedAt: "2026-11-14T00:00:00.000Z",
+        });
+      // "alias" reaches the caller's folders through a symlink at the same depth and is listed
+      // first, so every caller row also checks that the tie goes to the caller.
+      const projects = [project("alias", "alias"), project("caller", "caller")];
+      projects.push(project("other", "other"), project("inner", "other/inner"));
+      projects.push(project("nested", "caller/nested"));
+      const archivedProject = project("gone", "archived");
+      archivedProject.archivedAt = "2026-11-20T00:00:00.000Z";
+      projects.push(archivedProject);
+      const parent = createPersistedWorkspaceRecord({
+        workspaceId: "parent-workspace",
+        projectId: "caller",
+        cwd: join(root, "worktrees/task"),
+        kind: "worktree",
+        displayName: "Parent task",
+        createdAt: "2026-11-14T00:00:00.000Z",
+        updatedAt: "2026-11-14T00:00:00.000Z",
+      });
+      parent.projectMembership = { key: "caller-key", name: "Caller" };
+      const parentFolderWorkspace = createPersistedWorkspaceRecord({
+        workspaceId: "builds-workspace",
+        projectId: "caller",
+        cwd: root,
+        kind: "directory",
+        displayName: "Builds",
+        createdAt: "2026-11-14T00:00:00.000Z",
+        updatedAt: "2026-11-14T00:00:00.000Z",
+      });
+      const remoteCreates: unknown[] = [];
+      const remoteClient = {
+        getLastServerInfoMessage: () => ({ features: {} }),
+        createWorkspace: async (request: unknown) => {
+          remoteCreates.push(request);
+          return {
+            workspace: {
+              id: "dev-workspace",
+              projectId: "dev-project",
+              workspaceDirectory: join(root, folder),
+              workspaceKind: "directory",
+            },
+          };
+        },
+      };
+      spies.agentManager.getAgent.mockReturnValue(
+        createManagedAgent({
+          id: "parent-agent",
+          cwd: parent.cwd,
+          workspaceId: parent.workspaceId,
+        }),
+      );
+      const registered: string[] = [];
+      const received: Array<{ projectId?: string; membership?: unknown }> = [];
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "parent-agent",
+        projectRegistry: {
+          get: async (projectId) => projects.find((entry) => entry.projectId === projectId) ?? null,
+          list: async () => projects,
+        },
+        workspaceRegistry: {
+          get: async () => parent,
+          list: async () => [parent, parentFolderWorkspace],
+          upsert: async () => {},
+        },
+        workspaceGitService: {
+          getSnapshot: async (cwd: string) => ({
+            git: gitRoots.has(cwd)
+              ? { isGit: true, repoRoot: cwd, mainRepoRoot: gitRoots.get(cwd) }
+              : { isGit: false },
+          }),
+        } as never,
+        hosts: () => ({
+          directory: async () => ({}) as never,
+          use: async (_serverId: string, action: (client: never) => unknown) =>
+            action(remoteClient as never),
+        }),
+        registerProjectForDirectory: async (cwd) => {
+          registered.push(cwd);
+          return project("registered", folder);
+        },
+        createDirectoryWorkspace: async (cwd, _title, projectId, context) => {
+          received.push({ projectId, membership: context?.projectMembership });
+          return { ...parent, workspaceId: "child", kind: "directory", projectId: projectId!, cwd };
+        },
+        logger,
+      });
+
+      const create = invokeToolWithParsedInput(registeredTool(server, "create_workspace"), {
+        isolation: "local",
+        path: join(root, folder),
+        ...(newProject ? { newProject } : {}),
+        ...("projectId" in row ? { projectId: row.projectId } : {}),
+        ...("serverId" in row ? { serverId: row.serverId } : {}),
+      });
+      if (expected === "refused") {
+        await expect(create).rejects.toThrow("error" in row ? row.error : "");
+        expect([received, registered, remoteCreates]).toEqual([[], [], []]);
+        return;
+      }
+      await create;
+
+      if (expected === "remote") {
+        // Forwarded untouched: no local ownership decision, registration or workspace.
+        expect(received).toEqual([]);
+        expect(registered).toEqual([]);
+        expect(remoteCreates).toEqual([
+          expect.objectContaining({
+            source: { kind: "directory", path: join(root, folder), projectId: undefined },
+          }),
+        ]);
+        return;
+      }
+      // Only the caller's own folders keep its sidebar membership.
+      expect(received).toEqual([
+        {
+          projectId: expected,
+          membership: expected === "caller" ? parent.projectMembership : undefined,
+        },
+      ]);
+      expect(registered).toEqual(expected === "registered" ? [join(root, folder)] : []);
+    } finally {
+      await removeTempDir(root);
+    }
+  });
+
+  it("rejects newProject combined with projectId or worktree isolation", async () => {
+    const { agentManager, agentStorage } = createTestDeps();
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger,
+    });
+    const tool = registeredTool(server, "create_workspace");
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        isolation: "local",
+        path: existingCwd,
+        newProject: true,
+        projectId: "explicit",
+      }),
+    ).rejects.toThrow("newProject cannot be combined with projectId");
+    await expect(
+      invokeToolWithParsedInput(tool, {
+        isolation: "worktree",
+        path: existingCwd,
+        newProject: true,
+      }),
+    ).rejects.toThrow("newProject requires isolation local");
+  });
+
   it("creates a worktree workspace from a project root without a path", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const project = createPersistedProjectRecord({
@@ -3434,6 +3884,8 @@ describe("create_agent MCP tool", () => {
           source: "voice",
         },
         workspaceId: "wks_voice",
+        // Vorteo (#659): the authenticated caller, recorded as the creator.
+        createdByAgentId: "voice-agent",
       },
     );
     await rm(baseDir, { recursive: true, force: true });
@@ -3688,6 +4140,8 @@ describe("create_agent MCP tool", () => {
           [PARENT_AGENT_ID_LABEL]: "parent-agent",
         },
         workspaceId: "wks_parent",
+        // Vorteo (#659): the authenticated caller, recorded as the creator.
+        createdByAgentId: "parent-agent",
       },
     );
   });
@@ -6158,6 +6612,533 @@ describe("update_agent MCP tool", () => {
   });
 });
 
+describe("preset fence (#360)", () => {
+  const workerPreset = { id: "worker-preset", name: "Worker", provider: "codex", model: "gpt-5.4" };
+  const worker = workerPreset;
+  const supervisor = {
+    id: "supervisor",
+    labels: {},
+    config: {
+      provider: "codex",
+      cwd: REPO_CWD,
+      profileLaunch: {
+        profile: { id: "team", name: "Team", provider: "codex", workerProfileId: worker.id },
+        worker,
+      },
+    },
+  } as unknown as ManagedAgent;
+  const thread = (id: string, labels: Record<string, string>) =>
+    ({ id, labels, config: { provider: "codex", cwd: REPO_CWD } }) as unknown as ManagedAgent;
+  const agents: Record<string, ManagedAgent> = {
+    supervisor,
+    child: thread("child", { "paseo.parent-agent-id": "supervisor" }),
+    lead: thread("lead", { "paseo.lead-requested-by": "supervisor" }),
+    other: thread("other", {}),
+  };
+
+  it("enforces team membership and prevents team workers from delegating", async () => {
+    const team = {
+      ...supervisor,
+      config: {
+        ...supervisor.config,
+        profileLaunch: {
+          profile: supervisor.config.profileLaunch!.profile,
+          workers: [worker, { ...worker, id: "review" }],
+        },
+      },
+    };
+    const child = agents.child!;
+    const movedWorker = {
+      ...child,
+      id: "moved-worker",
+      labels: {},
+      workerGovernance: {
+        supervisorAgentId: team.id,
+        serverId: "host",
+        workerProfileId: worker.id,
+      },
+    };
+    const lookup = {
+      getAgent: (id: string) => (id === team.id ? team : agents[id]),
+      getStored: async (id: string) => (id === movedWorker.id ? movedWorker : null),
+      logger: createTestLogger(),
+    };
+    const cases: Array<[string, PresetFencePath, PresetFenceRequest, string | null]> = [
+      [team.id, "create_agent", { kind: "launch", profileId: worker.id }, null],
+      [
+        movedWorker.id,
+        "create_agent",
+        { kind: "launch", profileId: "outside" },
+        "team-worker-launch",
+      ],
+      [team.id, "create_agent", { kind: "launch", profileId: "review" }, null],
+      [team.id, "create_agent", { kind: "launch", profileId: null }, "preset-required"],
+      [team.id, "create_agent", { kind: "launch", profileId: "outside" }, "preset-required"],
+      [
+        team.id,
+        "create_agent",
+        { kind: "launch", profileId: worker.id, detached: true },
+        "detached",
+      ],
+      [
+        team.id,
+        "remote_create_agent",
+        { kind: "launch", profileId: worker.id },
+        "team-local-dispatch",
+      ],
+      [
+        team.id,
+        "session_create_agent",
+        { kind: "launch", profileId: worker.id },
+        "team-local-dispatch",
+      ],
+      [child.id, "create_agent", { kind: "launch", profileId: "review" }, "team-worker-launch"],
+      [child.id, "create_agent", { kind: "launch", profileId: worker.id }, "team-worker-launch"],
+      [
+        child.id,
+        "set_agent_mode",
+        { kind: "change", targetAgentId: child.id, mode: true },
+        "mode-change",
+      ],
+      [
+        child.id,
+        "update_agent",
+        { kind: "change", targetAgentId: child.id, labels: { "paseo.parent-agent-id": "" } },
+        "governance-label",
+      ],
+      [
+        child.id,
+        "switch_agent_profile",
+        { kind: "change", targetAgentId: child.id, settings: true },
+        "settings-change",
+      ],
+    ];
+    for (const [callerId, path, request, code] of cases) {
+      const decision = checkPresetFence(lookup, path, callerId, request);
+      if (code) await expect(decision).rejects.toMatchObject({ code });
+      else await expect(decision).resolves.toBeUndefined();
+    }
+  });
+
+  it("refuses team launches on a governance read failure and keeps the legacy fence in report mode", async () => {
+    const empty = {
+      ...supervisor,
+      id: "empty-team",
+      config: {
+        ...supervisor.config,
+        profileLaunch: { ...supervisor.config.profileLaunch!, workers: [] },
+      },
+    };
+    const lookup = {
+      getAgent: (id: string) => (id === empty.id ? empty : agents[id]),
+      getStored: async () => {
+        throw new Error("Storage unavailable");
+      },
+      logger: createTestLogger(),
+    };
+    const launch = { kind: "launch" as const, profileId: worker.id };
+    await expect(checkPresetFence(lookup, "create_agent", empty.id, launch)).rejects.toMatchObject({
+      code: "worker-governance-unavailable",
+    });
+    await expect(
+      checkPresetFence(lookup, "create_agent", agents.child!.id, launch),
+    ).resolves.toBeUndefined();
+    const moved = thread("detached-team-worker", {});
+    const movedLookup = {
+      ...lookup,
+      getAgent: (id: string) => (id === moved.id ? moved : lookup.getAgent(id)),
+      getCached: (id: string) =>
+        id === moved.id
+          ? {
+              ...moved,
+              workerGovernance: {
+                supervisorAgentId: supervisor.id,
+                serverId: "host",
+                workerProfileId: worker.id,
+              },
+            }
+          : null,
+    };
+    await expect(
+      checkPresetFence(movedLookup, "create_agent", moved.id, launch),
+    ).rejects.toMatchObject({ code: "worker-governance-unavailable" });
+    for (const path of ["create_agent", "remote_create_agent", "session_create_agent"] as const) {
+      await expect(
+        checkPresetFence({ ...lookup, getStored: async () => null }, path, empty.id, launch),
+      ).rejects.toMatchObject({ code: "delegation-disabled" });
+    }
+  });
+
+  it("allows owner switches and refuses agent-attributed switches targeting a governed supervisor", async () => {
+    const lookup = { getAgent: (id: string) => agents[id], logger: createTestLogger() };
+    const request = { kind: "change", targetAgentId: supervisor.id, settings: true } as const;
+    for (const path of ["switch_agent_profile", "session_switch_agent_profile"] as const) {
+      for (const caller of [supervisor, agents.child!, agents.other!]) {
+        await expect(checkPresetFence(lookup, path, caller.id, request)).rejects.toMatchObject({
+          code: "supervisor-profile-switch",
+        });
+      }
+      await expect(checkPresetFence(lookup, path, undefined, request)).resolves.toBeUndefined();
+    }
+    await expect(
+      checkPresetFence(lookup, "update_agent", supervisor.id, request),
+    ).resolves.toBeUndefined();
+  });
+
+  it("traces legacy workers through the daemon-set creator before editable labels", async () => {
+    const caller = {
+      ...agents.child!,
+      createdByAgentId: supervisor.id,
+      labels: { "paseo.parent-agent-id": "other" },
+    };
+    const lookup = { getAgent: (id: string) => agents[id] };
+    expect(await governingSupervisor(caller, lookup)).toMatchObject({
+      kind: "supervisor",
+      supervisor,
+    });
+    expect(await governingSupervisor(agents.child!, lookup)).toMatchObject({
+      kind: "supervisor",
+      supervisor,
+    });
+  });
+
+  it("decides each path for a supervisor's own threads and launches", () => {
+    const cases: Array<[ManagedAgent | null, PresetFenceRequest, string | null]> = [
+      [null, { kind: "launch", profileId: worker.id }, null],
+      [null, { kind: "launch", profileId: "other-preset" }, "preset-required"],
+      [null, { kind: "launch", profileId: null }, "preset-required"],
+      [null, { kind: "launch", profileId: worker.id, detached: true }, "detached"],
+      [
+        agents.child!,
+        { kind: "change", targetAgentId: "child", settings: true },
+        "settings-change",
+      ],
+      [
+        agents.child!,
+        { kind: "change", targetAgentId: "child", labels: { "paseo.parent-agent-id": "" } },
+        "governance-label",
+      ],
+      [agents.lead!, { kind: "change", targetAgentId: "lead", settings: true }, "settings-change"],
+      [agents.child!, { kind: "change", targetAgentId: "child", labels: { role: "x" } }, null],
+      [agents.other!, { kind: "change", targetAgentId: "other", settings: true }, null],
+    ];
+    for (const [target, request, reason] of cases)
+      expect(presetFenceReason(supervisor, target, request)).toBe(reason);
+    // The supervisor's worker is held to the same preset (the worker hop, #360 review B1).
+    const workerThread = agents.child!;
+    const governed = { kind: "supervisor" as const, supervisor };
+    const launchOther = { kind: "launch" as const, profileId: "other-preset" };
+    expect(presetFenceReason(workerThread, null, launchOther, governed)).toBe("preset-required");
+    expect(
+      presetFenceReason(
+        workerThread,
+        null,
+        { kind: "launch", profileId: workerPreset.id },
+        governed,
+      ),
+    ).toBeNull();
+    // A parent chain that cannot be followed is reported, never treated as ungoverned.
+    const unknown = { kind: "unknown" as const, why: "parent-unresolved" as const };
+    expect(presetFenceReason(workerThread, null, launchOther, unknown)).toBe("parent-unresolved");
+    expect(presetFenceReason(workerThread, null, launchOther, { kind: "none" })).toBeNull();
+    expect(presetFenceReason(agents.other!, null, { kind: "launch", profileId: "x" })).toBeNull();
+    // A mode change alone stays its own reason, report-only until #518.
+    expect(
+      presetFenceReason(supervisor, agents.child!, {
+        kind: "change",
+        targetAgentId: "child",
+        mode: true,
+      }),
+    ).toBe("mode-change");
+  });
+
+  it("tells a parent on another host from a missing one", async () => {
+    const remoteChild = thread("remote-child", {
+      "paseo.parent-agent-id": "host-coordinator",
+      "paseo.parent-server-id": "srv_host",
+    });
+    const lookup = { getAgent: () => null, serverId: "srv_dev" };
+    expect(await governingSupervisor(remoteChild, lookup)).toEqual({
+      kind: "unknown",
+      why: "parent-remote",
+    });
+    expect(await governingSupervisor(remoteChild, { ...lookup, serverId: "srv_host" })).toEqual({
+      kind: "unknown",
+      why: "parent-unresolved",
+    });
+  });
+
+  it("uses governance the Host forwarded for a Dev thread, and logs a worker's off-preset launch as preset-required (C2)", async () => {
+    const forwarded = {
+      supervisorAgentId: "host-coordinator",
+      serverId: "srv_host",
+      workerProfileId: worker.id,
+    };
+    // Created by a forwarded create: its parent is on the Host, and the daemon stored governance.
+    const devLead = thread("dev-lead", {
+      "paseo.parent-agent-id": "host-worker",
+      "paseo.parent-server-id": "srv_host",
+    });
+    const devWorker = thread("dev-worker", { "paseo.parent-agent-id": "dev-lead" });
+    const stored: Record<string, unknown> = {
+      "dev-lead": { ...devLead, forwardedGovernance: forwarded },
+      "dev-worker": devWorker,
+    };
+    const loaded: Record<string, ManagedAgent> = { "dev-lead": devLead, "dev-worker": devWorker };
+    const warnings: Array<{ fields: unknown; message: unknown }> = [];
+    const logger = Object.assign(Object.create(createTestLogger()), {
+      warn: (fields: unknown, message: unknown) => warnings.push({ fields, message }),
+    }) as ReturnType<typeof createTestLogger>;
+    const lookup = {
+      logger,
+      getAgent: (id: string) => loaded[id] ?? null,
+      getStored: async (id: string) => (stored[id] ?? null) as ManagedAgent | null,
+      serverId: "srv_dev",
+    };
+    await checkPresetFence(lookup, "create_agent", "dev-worker", {
+      kind: "launch",
+      profileId: "other-preset",
+    });
+    await checkPresetFence(lookup, "create_agent", "dev-worker", {
+      kind: "launch",
+      profileId: worker.id,
+    });
+    expect(warnings).toEqual([
+      {
+        message: "Preset fence would refuse",
+        fields: expect.objectContaining({
+          reason: "preset-required",
+          supervisorAgentId: "host-coordinator",
+          supervisorServerId: "srv_host",
+          governance: "forwarded",
+          workerProfileId: worker.id,
+        }),
+      },
+    ]);
+    // Clearing the parent label does not shed it: the stored field is read before the label.
+    loaded["dev-lead"] = thread("dev-lead", {});
+    expect(await governingSupervisor(loaded["dev-lead"]!, lookup)).toMatchObject({
+      kind: "supervisor",
+      serverId: "srv_host",
+    });
+    // Without the stored field the same chain stays parent-remote, and the log says so.
+    delete stored["dev-lead"];
+    loaded["dev-lead"] = devLead;
+    expect(await governingSupervisor(devWorker, lookup)).toEqual({
+      kind: "unknown",
+      why: "parent-remote",
+    });
+  });
+
+  it("forwards governance only to a destination that advertises it (C2)", async () => {
+    const governance = {
+      supervisorAgentId: "host-coordinator",
+      serverId: "srv_host",
+      workerProfileId: worker.id,
+    };
+    const forwardedTo = async (features: Record<string, boolean>) => {
+      const createAgent = vi.fn(async () => ({ id: "dev-thread", provider: "codex" }));
+      const client = {
+        getLastServerInfoMessage: () => ({ features }),
+        fetchWorkspaces: async () => ({
+          entries: [{ id: "ws-dev", workspaceDirectory: "/dev/work" }],
+        }),
+        createAgent,
+      };
+      const resolver = createHostResolver({
+        serverId: "srv_host",
+        callerAgentId: "host-worker",
+        local: {} as never,
+        governance: async () => governance,
+        hosts: () => ({
+          directory: async () => ({}) as never,
+          use: async (_serverId, action) => action(client as never),
+        }),
+      });
+      await resolver.use("srv_dev", (host) =>
+        host.createAgent(
+          {
+            provider: "codex/gpt-5.4",
+            title: "Dev thread",
+            initialPrompt: "Work",
+            workspaceId: "ws-dev",
+          },
+          {} as never,
+        ),
+      );
+      return (createAgent.mock.calls[0] as unknown as [{ forwardedGovernance?: unknown }])[0]
+        .forwardedGovernance;
+    };
+    expect(await forwardedTo({ forwardedGovernance: true })).toEqual(governance);
+    expect(await forwardedTo({})).toBeUndefined();
+  });
+
+  it("admits forwarded governance only from a host link that names the parent's other server (C2)", () => {
+    const governance = {
+      supervisorAgentId: "host-coordinator",
+      serverId: "srv_host",
+      workerProfileId: worker.id,
+    };
+    const labels = { "paseo.parent-agent-id": "host-worker", "paseo.parent-server-id": "srv_host" };
+    const base = {
+      governance,
+      hostLink: { producerServerId: "srv_host" },
+      callerAgentId: undefined as string | undefined,
+      labels,
+      serverId: "srv_dev",
+    };
+    expect(admitForwardedGovernance(base)).toEqual({ admitted: governance });
+    expect(admitForwardedGovernance({ ...base, governance: undefined })).toBeNull();
+    const refusals: Array<[Partial<typeof base>, string]> = [
+      // The CLI, the owner's app or any direct client: not a host link.
+      [{ hostLink: null }, "not-host-link"],
+      // An agent naming itself as the caller is never the Host's forwarder.
+      [{ callerAgentId: "dev-worker" }, "agent-caller"],
+      [{ governance: { ...governance, serverId: "srv_dev" } }, "own-server"],
+      [{ hostLink: { producerServerId: "srv_other" } }, "producer-mismatch"],
+      [{ labels: { "paseo.parent-agent-id": "host-worker" } }, "parent-mismatch"],
+      [{ governance: { ...governance, workerProfileId: "" } }, "malformed"],
+    ];
+    for (const [change, reason] of refusals)
+      expect(admitForwardedGovernance({ ...base, ...change })).toEqual({ refused: reason });
+  });
+
+  it("refuses only enforceable reasons under enforce, with no exemption for a role label", async () => {
+    const warnings: unknown[] = [];
+    const logger = Object.assign(Object.create(createTestLogger()), {
+      warn: (fields: unknown) => warnings.push(fields),
+    }) as ReturnType<typeof createTestLogger>;
+    const foreman = {
+      ...supervisor,
+      id: "foreman",
+      labels: { "vorteo.factory-role": "prj:factory-intake" },
+    } as unknown as ManagedAgent;
+    const all: Record<string, ManagedAgent> = { ...agents, foreman };
+    const check = (
+      caller: string,
+      request: PresetFenceRequest,
+      policy: { mode: "report" | "enforce"; report?: string[] },
+      path: "create_agent" | "set_agent_mode" = "create_agent",
+    ) =>
+      checkPresetFence(
+        { logger, getAgent: (id) => all[id] ?? null, policy: () => policy },
+        path,
+        caller,
+        request,
+      );
+    const enforce = { mode: "enforce" as const };
+    const launchOther = { kind: "launch" as const, profileId: "other-preset" };
+    await expect(check("child", launchOther, enforce)).rejects.toThrow("request_lead_launch");
+    await expect(check("child", launchOther, { mode: "report" })).resolves.toBeUndefined();
+    await expect(
+      check("child", launchOther, { mode: "enforce", report: ["create_agent"] }),
+    ).resolves.toBeUndefined();
+    await expect(
+      check(
+        "supervisor",
+        { kind: "change", targetAgentId: "child", mode: true },
+        enforce,
+        "set_agent_mode",
+      ),
+    ).resolves.toBeUndefined();
+    // A Factory role label is never an exemption: a forged label is no better than none.
+    await expect(check("foreman", launchOther, enforce)).rejects.toThrow("request_lead_launch");
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        callerAgentId: "foreman",
+        factoryRoleStatus: "factory-role-unverified",
+      }),
+    );
+  });
+
+  it("refuses an agent setting a daemon-only label on itself", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: createTestLogger(),
+      callerAgentId: "child",
+    });
+    for (const label of ["vorteo.factory-role", "paseo.lead-launch-id"])
+      await expect(
+        registeredTool(server, "update_agent").handler({
+          agentId: "child",
+          labels: { [label]: "prj:factory-intake" },
+        }),
+      ).rejects.toThrow("set only by the daemon");
+    expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
+  });
+
+  it("logs a would-refuse decision from update_agent and still applies the change", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);
+    const warnings: Array<{ fields: unknown; message: unknown }> = [];
+    const recording: ReturnType<typeof createTestLogger> = Object.assign(
+      Object.create(createTestLogger()),
+      {
+        warn: (fields: unknown, message: unknown) => warnings.push({ fields, message }),
+        child: () => recording,
+      },
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: recording,
+      callerAgentId: "supervisor",
+    });
+    await registeredTool(server, "update_agent").handler({
+      agentId: "child",
+      labels: { "paseo.parent-agent-id": "" },
+    });
+    expect(spies.agentManager.updateAgentMetadata).toHaveBeenCalled();
+    expect(warnings).toContainEqual({
+      message: "Preset fence would refuse",
+      fields: expect.objectContaining({
+        path: "update_agent",
+        reason: "governance-label",
+        enforced: false,
+        targetAgentId: "child",
+      }),
+    });
+  });
+
+  it("logs a worker clearing its own parent label, which would otherwise end the walk", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockImplementation((id: string) => agents[id] ?? null);
+    const warnings: Array<{ fields: unknown; message: unknown }> = [];
+    const recording: ReturnType<typeof createTestLogger> = Object.assign(
+      Object.create(createTestLogger()),
+      {
+        warn: (fields: unknown, message: unknown) => warnings.push({ fields, message }),
+        child: () => recording,
+      },
+    );
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger: recording,
+      callerAgentId: "child",
+    });
+    await registeredTool(server, "update_agent").handler({
+      agentId: "child",
+      labels: { "paseo.parent-agent-id": "" },
+    });
+    expect(warnings).toContainEqual({
+      message: "Preset fence would refuse",
+      fields: expect.objectContaining({
+        path: "update_agent",
+        reason: "governance-label",
+        callerAgentId: "child",
+        supervisorAgentId: "supervisor",
+      }),
+    });
+  });
+});
+
 describe("rename_workspace MCP tool", () => {
   const logger = createTestLogger();
 
@@ -8441,7 +9422,11 @@ describe("local durable finish subscription MCP wiring", () => {
 import { TaskOwnerEvidenceStore } from "../authorization/task-owner-evidence.js";
 
 import { createAgentCommand } from "./create-agent/create.js";
-import { createPaseoToolCatalog, createPaseoAgentToolManifest } from "./tools/paseo-tools.js";
+import {
+  createNativePaseoToolCatalog,
+  createPaseoToolCatalog,
+  createPaseoAgentToolManifest,
+} from "./tools/paseo-tools.js";
 import { createJournalTools } from "./journal/tools.js";
 import { createChecklistTools } from "./task-checklist/tools.js";
 import { createQuestionTools } from "./questions/tools.js";
@@ -8458,6 +9443,7 @@ describe("thread checklist MCP tools", () => {
       registry: storage,
       logger,
     });
+    agentManager.setChecklistWakeConditionsReadiness(() => true);
     const agent = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
@@ -8470,10 +9456,81 @@ describe("thread checklist MCP tools", () => {
     });
     const client = await connectInMemoryMcpClient(server);
     try {
+      const assertOnlyNullableAnyOf = (node: unknown) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const item of node) assertOnlyNullableAnyOf(item);
+          return;
+        }
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+          if (key === "anyOf") {
+            expect(Array.isArray(value)).toBe(true);
+            const branches = value as unknown[];
+            expect(branches).toHaveLength(2);
+            expect(
+              branches.some(
+                (branch) =>
+                  typeof branch === "object" &&
+                  branch !== null &&
+                  (branch as { type?: unknown }).type === "null",
+              ),
+            ).toBe(true);
+          }
+          assertOnlyNullableAnyOf(value);
+        }
+      };
       const { tools } = await client.listTools();
-      expect(tools.find((tool) => tool.name === "update_checklist")?.inputSchema.type).toBe(
-        "object",
-      );
+      for (const toolName of ["update_checklist", "update_questions"]) {
+        const schema = tools.find((tool) => tool.name === toolName)?.inputSchema;
+        expect(schema?.type).toBe("object");
+        const serialized = JSON.stringify(schema);
+        expect(serialized).not.toContain('"oneOf"');
+        expect(Buffer.byteLength(serialized, "utf8")).toBeLessThan(4096);
+        assertOnlyNullableAnyOf(schema);
+      }
+      const catalog = await createPaseoToolCatalog({
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: agent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      await expect(
+        catalog.executeTool("update_checklist", { mutation: { operation: "create" } }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      await expect(
+        catalog.executeTool("update_checklist", { mutations: [{ operation: "create" }] }),
+      ).rejects.toMatchObject({
+        name: "PaseoToolInputError",
+        message: expect.stringContaining("Mutation 1 of 1 is invalid"),
+        issues: expect.arrayContaining([expect.objectContaining({ path: ["text"] })]),
+      });
+      await expect(
+        catalog.executeTool("update_questions", {
+          mutation: { operation: "ask", id: "55555555-5555-4555-8555-555555555555" },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      await expect(
+        catalog.executeTool("update_questions", {
+          mutation: {
+            operation: "ask",
+            id: "88888888-8888-4888-8888-888888888888",
+            question: "Prototype key?",
+            why: "Verify inherited property names fail as input errors.",
+            recommendedDefault: "No",
+            input: { kind: "toString" },
+          },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      await expect(
+        catalog.executeTool("update_checklist", {
+          mutation: {
+            operation: "create",
+            text: "Prototype wake key",
+            wakeCondition: { kind: "toString" },
+          },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
       const created = await client.callTool({
         name: "update_checklist",
         arguments: {
@@ -8488,16 +9545,71 @@ describe("thread checklist MCP tools", () => {
       expect(created.isError).not.toBe(true);
       const blocked = await client.callTool({
         name: "update_checklist",
-        arguments: { mutation: { operation: "update", id: "verify", status: "blocked" } },
+        arguments: {
+          mutation: {
+            operation: "update",
+            id: "verify",
+            status: "blocked",
+            wakeCondition: {
+              kind: "deadline",
+              at: "2027-01-01T00:00:00Z",
+              number: null,
+              extraNestedKey: "stripped",
+            },
+          },
+        },
       });
       expect(blocked.isError).not.toBe(true);
       expect(agentManager.readChecklist(agent.id)[0]).toMatchObject({
         status: "blocked",
         completed: false,
+        wakeCondition: { kind: "deadline", at: "2027-01-01T00:00:00Z" },
+      });
+      const textQuestionWithOtherVariantField = await catalog.executeTool("update_questions", {
+        mutation: {
+          operation: "ask",
+          id: "77777777-7777-4777-8777-777777777777",
+          question: "Notes?",
+          why: "Verify cross-variant field stripping on text input.",
+          recommendedDefault: "None",
+          input: {
+            kind: "text",
+            options: null,
+            extraInputKey: "stripped",
+          },
+        },
+      });
+      expect(textQuestionWithOtherVariantField.isError).not.toBe(true);
+      await catalog.executeTool("update_questions", {
+        mutation: { operation: "withdraw", id: "77777777-7777-4777-8777-777777777777" },
+      });
+      const questionWithExtraNestedKey = await catalog.executeTool("update_questions", {
+        mutation: {
+          operation: "ask",
+          id: "66666666-6666-4666-8666-666666666666",
+          question: "Ship?",
+          why: "Verify nested option extra key stripping.",
+          recommendedDefault: "Yes",
+          recommendedOptionIds: ["yes"],
+          input: {
+            kind: "choice",
+            extraInputKey: "stripped",
+            options: [
+              { id: "yes", label: "Yes", extraOptionKey: "stripped" },
+              { id: "no", label: "No" },
+            ],
+          },
+        },
+      });
+      expect(questionWithExtraNestedKey.isError).not.toBe(true);
+      await catalog.executeTool("update_questions", {
+        mutation: { operation: "withdraw", id: "66666666-6666-4666-8666-666666666666" },
       });
       const completed = await client.callTool({
         name: "update_checklist",
-        arguments: { mutation: { operation: "update", id: "verify", status: "completed" } },
+        arguments: {
+          mutation: { operation: "update", id: "verify", status: "completed", wakeCondition: null },
+        },
       });
       expect(completed.isError).not.toBe(true);
       const read = await client.callTool({ name: "get_checklist", arguments: { id: "verify" } });
@@ -8517,7 +9629,204 @@ describe("thread checklist MCP tools", () => {
       });
       expect(invalid.isError).toBe(true);
       expect(agentManager.readChecklist(agent.id)).toEqual([task]);
+      // A batch commits as one write and reaches clients as one checklist update.
+      const updates: unknown[] = [];
+      const unsubscribe = agentManager.subscribe(
+        (event) => {
+          if (event.type === "agent_stream" && event.event.type === "timeline") {
+            if (event.event.item.type === "todo") updates.push(event.event.item);
+          }
+        },
+        { agentId: agent.id, replayState: false },
+      );
+      const batch = await client.callTool({
+        name: "update_checklist",
+        arguments: {
+          mutations: [
+            { operation: "create", id: "one", text: "One" },
+            { operation: "create", id: "two", text: "Two", blockedBy: ["one"] },
+            { operation: "update", id: "one", status: "in_progress" },
+          ],
+        },
+      });
+      unsubscribe();
+      expect(batch.isError).not.toBe(true);
+      expect(updates).toHaveLength(1);
+      // Some providers send null for an omitted optional field; it must count as absent.
+      const withNull = await client.callTool({
+        name: "update_checklist",
+        arguments: { mutation: { operation: "update", id: "two", text: "Two" }, mutations: null },
+      });
+      expect(withNull.isError).not.toBe(true);
+      const withNullMutation = await client.callTool({
+        name: "update_checklist",
+        arguments: {
+          mutation: null,
+          mutations: [{ operation: "update", id: "two", text: "Two updated" }],
+        },
+      });
+      expect(withNullMutation.isError).not.toBe(true);
+      await expect(
+        catalog.executeTool("update_checklist", {
+          mutation: { operation: "update", id: "two", text: "Extra" },
+          unexpectedTopKey: true,
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      expect((await storage.get(agent.id))?.tasks?.map((item) => item.id)).toEqual([
+        "verify",
+        "one",
+        "two",
+      ]);
     } finally {
+      await client.close();
+      await server.close();
+      await agentManager.closeAgent(agent.id);
+      await agentManager.flush();
+      await rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps every advertised MCP tool compact and union-free, including respond_to_permission", async () => {
+    const logger = createTestLogger();
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-catalog-compact-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const agent = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const respondSpy = vi
+      .spyOn(agentManager, "respondToPermission")
+      .mockImplementation(async () => undefined);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage: storage,
+      callerAgentId: agent.id,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      browserToolsEnabled: true,
+      browserToolsBroker: new FakeBrowserToolsBroker({
+        requestId: "req-compact",
+        ok: true,
+        result: { command: "list_tabs", tabs: [] },
+      }) as BrowserToolsBroker,
+      paseoHome: workdir,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const assertOnlyNullableAnyOf = (node: unknown) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const item of node) assertOnlyNullableAnyOf(item);
+          return;
+        }
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+          if (key === "anyOf") {
+            expect(Array.isArray(value)).toBe(true);
+            const branches = value as unknown[];
+            expect(branches).toHaveLength(2);
+            expect(
+              branches.some(
+                (branch) =>
+                  typeof branch === "object" &&
+                  branch !== null &&
+                  (branch as { type?: unknown }).type === "null",
+              ),
+            ).toBe(true);
+          }
+          assertOnlyNullableAnyOf(value);
+        }
+      };
+
+      const { tools } = await client.listTools();
+      expect(tools.length).toBeGreaterThanOrEqual(70);
+      for (const tool of tools) {
+        expect(tool.inputSchema.type, `${tool.name} root schema must be object`).toBe("object");
+        const serializedSchema = JSON.stringify(tool.inputSchema);
+        expect(serializedSchema, `${tool.name} must not emit oneOf`).not.toContain('"oneOf"');
+        assertOnlyNullableAnyOf(tool.inputSchema);
+        const totalBytes = Buffer.byteLength(
+          JSON.stringify({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.inputSchema,
+          }),
+          "utf8",
+        );
+        expect(totalBytes, `${tool.name} exceeds 4096 bytes (${totalBytes})`).toBeLessThan(4096);
+      }
+
+      const checklistSchema = tools.find((tool) => tool.name === "update_checklist")?.inputSchema
+        .properties as Record<string, { type?: unknown; anyOf?: unknown }> | undefined;
+      expect(checklistSchema?.mutation?.type).toBe("object");
+      expect(checklistSchema?.mutation?.anyOf).toBeUndefined();
+      expect(checklistSchema?.mutations?.type).toBe("array");
+      expect(checklistSchema?.mutations?.anyOf).toBeUndefined();
+
+      const permissionSchema = tools.find((tool) => tool.name === "respond_to_permission")
+        ?.inputSchema.properties?.response as
+        | { type?: unknown; properties?: Record<string, unknown> }
+        | undefined;
+      expect(permissionSchema?.type).toBe("object");
+      expect(Object.keys(permissionSchema?.properties ?? {}).sort()).toEqual([
+        "behavior",
+        "interrupt",
+        "message",
+        "selectedActionId",
+        "updatedInput",
+        "updatedPermissions",
+      ]);
+
+      const catalog = await createPaseoToolCatalog({
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: agent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      await expect(
+        catalog.executeTool("respond_to_permission", {
+          agentId: agent.id,
+          requestId: "req-proto",
+          response: { behavior: "toString" },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+
+      await catalog.executeTool("respond_to_permission", {
+        agentId: agent.id,
+        requestId: "req-allow",
+        response: {
+          behavior: "allow",
+          updatedInput: { ok: true },
+          message: "stripped-from-allow",
+          interrupt: true,
+        },
+      });
+      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-allow", {
+        behavior: "allow",
+        updatedInput: { ok: true },
+      });
+
+      await catalog.executeTool("respond_to_permission", {
+        agentId: agent.id,
+        requestId: "req-deny",
+        response: {
+          behavior: "deny",
+          message: "No",
+          interrupt: false,
+          updatedInput: { stripped: true },
+        },
+      });
+      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-deny", {
+        behavior: "deny",
+        message: "No",
+        interrupt: false,
+      });
+    } finally {
+      respondSpy.mockRestore();
       await client.close();
       await server.close();
       await agentManager.closeAgent(agent.id);

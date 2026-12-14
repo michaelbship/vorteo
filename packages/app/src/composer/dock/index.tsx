@@ -18,20 +18,29 @@ interface ComposerDockProps {
   centered?: boolean;
   /** See the native dock: the same mounted composer fills the visible surface. */
   fullscreen?: boolean;
+  /** Keep room above the composer for conversation messages on compact viewports. */
+  reserveConversationSpace?: boolean;
 }
 
 export function ComposerDock({
   children: [content, composer, overlay],
   centered = false,
   fullscreen = false,
+  reserveConversationSpace = true,
 }: ComposerDockProps) {
   const compact = useIsCompactFormFactor();
   const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>();
   const surfaceRef = useRef<View>(null);
   const fullscreenFrame = useFullscreenSlotFrame(fullscreen, surfaceRef, surfaceSize);
   const constraint = useMemo(
-    () => ({ maxHeight: resolveInlineComposerCapacity(surfaceSize?.height, compact) }),
-    [surfaceSize?.height, compact],
+    () => ({
+      maxHeight: resolveInlineComposerCapacity(
+        surfaceSize?.height,
+        compact,
+        reserveConversationSpace,
+      ),
+    }),
+    [surfaceSize?.height, compact, reserveConversationSpace],
   );
   const measureViewport = useCallback((event: import("react-native").LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -82,7 +91,7 @@ export function ComposerDock({
 const styles = StyleSheet.create((theme) => ({
   surface: { flex: 1, overflow: "hidden" },
   content: { flex: 1, justifyContent: "flex-end" },
-  composer: { width: "100%", flexShrink: 1 },
+  composer: { width: "100%", flexShrink: 1, minHeight: 0 },
   // Fixed, not absolute: a touch pan that starts inside an overflow-hidden ancestor
   // never reaches the zoomed visual viewport, while a fixed box chains to the viewport
   // directly. React Native Web renders `fixed`; React Native's style type omits it.

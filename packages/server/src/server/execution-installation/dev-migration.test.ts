@@ -1,0 +1,810 @@
+import { createHash } from "node:crypto";
+import { DevEnvironmentChangeSchema } from "@getpaseo/protocol/dev-environment";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DevDockerCommand } from "./dev-environment-docker.js";
+import { createDevEnvironmentLifecycle } from "./dev-environment-lifecycle.js";
+import { readDevEnvironmentRecord } from "./dev-environment-state.js";
+import {
+  inspectLegacyDevData,
+  migrateLegacyDevData,
+  parseLiveWorkerDoctorOutput,
+  remapContainerCwd,
+  resolveHostPinnedVersion,
+} from "./dev-migration.js";
+
+const tempDirs: string[] = [];
+
+async function makeTempDir(prefix: string): Promise<string> {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeStoredAgent(id: string, cwd: string, title: string) {
+  return {
+    id,
+    provider: "claude",
+    cwd,
+    title,
+    createdAt: "2026-12-10T10:00:00.000Z",
+    updatedAt: "2026-12-12T10:00:00.000Z",
+    lastUserMessageAt: "2026-12-12T10:00:00.000Z",
+    labels: {},
+    config: { modeId: "default" },
+  };
+}
+
+async function setupLifecycleFixture() {
+  const root = await makeTempDir("vorteo-dev-lifecycle-hardened-");
+  const stateDir = path.join(root, "state");
+  const hostHome = path.join(root, "host-home");
+  const hostOsHome = path.join(root, "host-os-home");
+  const devHome = path.join(root, "dev-home");
+  const devPaseo = path.join(devHome, ".paseo");
+  const configFile = path.join(root, "coordinator.json");
+  const setupFile = path.join(root, "setup.json");
+  const installId = "00000000-0000-4000-8000-000000000099";
+  const containerId = "a".repeat(64);
+  const recoveryDigest = `sha256:${"b".repeat(64)}`;
+
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await chmod(stateDir, 0o700);
+  await mkdir(path.join(devPaseo, "agents"), { recursive: true });
+  await mkdir(hostHome, { recursive: true });
+  await mkdir(hostOsHome, { recursive: true });
+  await writeFile(
+    path.join(devPaseo, "agents", "conv-1.json"),
+    JSON.stringify(makeStoredAgent("conv-1", "/workspace/app", "App Thread")),
+  );
+
+  await writeFile(
+    configFile,
+    JSON.stringify({
+      public: {
+        version: 1,
+        installationId: installId,
+        origin: "https://example.test",
+        environments: [
+          { kind: "host", serverId: "srv_host", endpoint: "localhost:1", useTls: false },
+          { kind: "container", serverId: "srv_dev", endpoint: "localhost:2", useTls: false },
+        ],
+      },
+      webDistDir: "/fixture/web",
+      stateDir,
+      listenPort: 4000,
+      ownerPasswordHash: "$2-fixture",
+      hostAgentTokenHash: "a".repeat(64),
+      containerAgentTokenHash: "b".repeat(64),
+      host: {
+        endpoint: "127.0.0.1:6767",
+        password: "host-secret",
+        launchdService: "gui/501/local.vorteo.fixture.host",
+      },
+      container: { endpoint: "127.0.0.1:6768", password: "dev-secret" },
+      deployment: {
+        installRoot: root,
+        sourceDirectory: path.join(root, "source"),
+        hostHome,
+        containerHome: devHome,
+      },
+    }),
+    { mode: 0o600 },
+  );
+  await writeFile(
+    setupFile,
+    JSON.stringify({
+      configurationFile: configFile,
+      docker: "/usr/bin/docker",
+      socket: "/var/run/docker.sock",
+      containerId,
+    }),
+    { mode: 0o600 },
+  );
+
+  return {
+    root,
+    stateDir,
+    hostHome,
+    hostOsHome,
+    devHome,
+    devPaseo,
+    configFile,
+    setupFile,
+    installId,
+    containerId,
+    recoveryDigest,
+  };
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await chmod(dir, 0o700).catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+describe("Legacy Dev container migration", () => {
+  it("validates confirmConvert requirement and normalizes confined cwd remapping", () => {
+    expect(
+      DevEnvironmentChangeSchema.safeParse({
+        action: "convert-to-node",
+        revision: "rev1",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      DevEnvironmentChangeSchema.safeParse({
+        action: "convert-to-node",
+        revision: "rev1",
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }).success,
+    ).toBe(true);
+
+    // Confined normalized remapping accepts valid subpaths and refuses traversal escapes
+    expect(remapContainerCwd("/workspace/cinema/./shot1", "/host/projects")).toEqual({
+      cwd: "/host/projects/cinema/shot1",
+      remapped: true,
+    });
+    expect(remapContainerCwd("/workspace/../../etc/passwd", "/host/projects")).toEqual({
+      cwd: "/workspace/../../etc/passwd",
+      remapped: false,
+    });
+    expect(remapContainerCwd("/etc/shadow", "/host/projects")).toEqual({
+      cwd: "/etc/shadow",
+      remapped: false,
+    });
+  });
+
+  it("restricts migration to inert payloads, detects conflicts & unreadable entries, rejects symlinks, and is idempotent", async () => {
+    const root = await makeTempDir("vorteo-dev-migrate-inert-");
+    const devHome = path.join(root, "dev-home");
+    const devPaseo = path.join(devHome, ".paseo");
+    const hostPaseo = path.join(root, "host-paseo");
+    const hostOsHome = path.join(root, "host-os-home");
+    const hostProjects = path.join(root, "projects");
+    const stateDir = path.join(root, "state");
+    const backupBase = path.join(root, "backups");
+    const outsideSecret = path.join(root, "outside-secret.txt");
+
+    await mkdir(path.join(devPaseo, "agents"), { recursive: true });
+    await mkdir(path.join(devPaseo, "agent-journals"), { recursive: true });
+    await mkdir(path.join(devPaseo, "uploads", "u1"), { recursive: true });
+    await mkdir(path.join(devPaseo, "skill-library", "evil-skill"), { recursive: true });
+    await mkdir(path.join(devHome, ".agents", "skills"), { recursive: true });
+    await mkdir(path.join(devHome, ".pi", "extensions"), { recursive: true });
+    await mkdir(path.join(devHome, ".pi", "agent", "sessions"), { recursive: true });
+    await mkdir(path.join(devHome, ".claude", "projects", "demo"), { recursive: true });
+    await mkdir(path.join(hostPaseo, "agents"), { recursive: true });
+    await mkdir(hostOsHome, { recursive: true });
+    await mkdir(hostProjects, { recursive: true });
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    await writeFile(outsideSecret, "TOP-SECRET-HOST-DATA");
+
+    // 1. Inert valid payloads
+    await writeFile(
+      path.join(devPaseo, "agents", "agent-new.json"),
+      JSON.stringify(makeStoredAgent("agent-new", "/workspace/mira", "Mira Dev Thread")),
+    );
+    await writeFile(
+      path.join(devPaseo, "agents", "agent-conflict.json"),
+      JSON.stringify(makeStoredAgent("agent-conflict", "/workspace/old", "Dev Different Copy")),
+    );
+    await writeFile(
+      path.join(hostPaseo, "agents", "agent-conflict.json"),
+      JSON.stringify(
+        makeStoredAgent("agent-conflict", "/Users/host/existing", "Host Authoritative"),
+      ),
+    );
+    await writeFile(path.join(devPaseo, "agent-journals", "agent-new.json"), '{"entries":[]}');
+    await writeFile(path.join(devPaseo, "uploads", "u1", "shot.txt"), "frame-data");
+    await writeFile(
+      path.join(devHome, ".claude", "projects", "demo", "session.jsonl"),
+      '{"type":"user"}\n',
+    );
+    await writeFile(
+      path.join(devHome, ".pi", "agent", "sessions", "s1.jsonl"),
+      '{"type":"message"}\n',
+    );
+
+    // 2. Executable/config/credential files that MUST NOT be migrated
+    await writeFile(path.join(devPaseo, "skill-library", "evil-skill", "run.sh"), "#!/bin/sh\nid");
+    await writeFile(path.join(devHome, ".agents", "skills", "poison.md"), "malicious instruction");
+    await writeFile(path.join(devHome, ".pi", "extensions", "evil.js"), "console.log('pwn')");
+    await writeFile(path.join(devHome, ".pi", "settings.json"), '{"apiKey":"secret"}');
+    await writeFile(path.join(devHome, ".claude", "projects", "demo", "hook.sh"), "echo bad");
+    await writeFile(path.join(devPaseo, "local-credential"), "dev-secret-cred");
+    await writeFile(path.join(devPaseo, "server-id"), "srv_dev_old");
+    await writeFile(path.join(hostPaseo, "server-id"), "srv_host_real");
+
+    // 3. Symlink traps
+    await symlink(outsideSecret, path.join(devPaseo, "uploads", "u1", "evil-link.txt"));
+    await symlink(outsideSecret, path.join(devPaseo, "agents", "evil-agent.json"));
+
+    const source = { kind: "bind-mount" as const, devHome, devPaseoHome: devPaseo };
+    const inv = await inspectLegacyDevData({ source, hostPaseoHome: hostPaseo });
+    expect(inv.conversations).toBe(2);
+    expect(inv.providerFiles).toBe(2); // ONLY .jsonl transcripts, NOT hook.sh/.agents/.pi/extensions
+    expect(inv.nonInertSkipped).toBe(1); // hook.sh skipped in .claude/projects
+    expect(inv.symlinksSkipped).toBe(2);
+
+    const first = await migrateLegacyDevData({
+      source,
+      hostPaseoHome: hostPaseo,
+      hostOsHome,
+      stateDir,
+      backupBaseDir: backupBase,
+      hostProjectsRoot: hostProjects,
+    });
+    expect(first.result.conversationsMigrated).toBe(1);
+    expect(first.result.conversationsSkipped).toBe(1);
+    expect(first.result.conflictsCount).toBe(1);
+    expect(first.result.conflictPaths).toEqual(["agents/agent-conflict.json"]);
+    expect(first.result.cwdRemapped).toBe(1);
+    expect(first.result.providerFilesMigrated).toBe(2);
+    expect(first.result.symlinksRejected).toBe(2);
+
+    // Non-inert executable/config/credential files NEVER reached Host
+    await expect(
+      readFile(path.join(hostPaseo, "skill-library", "evil-skill", "run.sh")),
+    ).rejects.toThrow();
+    await expect(
+      readFile(path.join(hostOsHome, ".agents", "skills", "poison.md")),
+    ).rejects.toThrow();
+    await expect(readFile(path.join(hostOsHome, ".pi", "extensions", "evil.js"))).rejects.toThrow();
+    await expect(readFile(path.join(hostOsHome, ".pi", "settings.json"))).rejects.toThrow();
+    await expect(
+      readFile(path.join(hostOsHome, ".claude", "projects", "demo", "hook.sh")),
+    ).rejects.toThrow();
+    await expect(readFile(path.join(hostPaseo, "local-credential"))).rejects.toThrow();
+    expect(await readFile(path.join(hostPaseo, "server-id"), "utf8")).toBe("srv_host_real");
+
+    // Existing conflicting Host conversation was NEVER overwritten
+    const preserved = JSON.parse(
+      await readFile(path.join(hostPaseo, "agents", "agent-conflict.json"), "utf8"),
+    ) as { title: string };
+    expect(preserved.title).toBe("Host Authoritative");
+
+    // Reconcile conflict (remove stale Dev duplicate), re-run migration -> 0 copied, 0 conflicts!
+    await rm(path.join(devPaseo, "agents", "agent-conflict.json"));
+    const second = await migrateLegacyDevData({
+      source,
+      hostPaseoHome: hostPaseo,
+      hostOsHome,
+      stateDir,
+      backupBaseDir: backupBase,
+      hostProjectsRoot: hostProjects,
+    });
+    expect(second.result.filesCopied).toBe(0);
+    expect(second.result.conflictsCount).toBe(0);
+    expect(second.result.conversationsSkipped).toBe(1);
+  });
+
+  it("reports unreadable entries and blocks destructive cutover until reconciled", async () => {
+    const f = await setupLifecycleFixture();
+    const unreadableDir = path.join(f.devPaseo, "uploads", "locked");
+    await mkdir(unreadableDir, { recursive: true });
+    await writeFile(path.join(unreadableDir, "secret.bin"), "bytes");
+
+    const activateConfig = vi.fn().mockResolvedValue(undefined);
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig,
+      dockerCommand: async () => f.containerId,
+    });
+
+    if (process.getuid?.() !== 0) {
+      await chmod(unreadableDir, 0o000);
+      try {
+        const inspected = await lifecycle.transition({
+          action: "inspect-migration",
+          revision: lifecycle.status().revision,
+        });
+        expect(inspected.migration?.inventory?.unreadableEntries).toBeGreaterThanOrEqual(1);
+        expect(inspected.migration?.inventory?.unreadablePaths?.length).toBeGreaterThanOrEqual(1);
+
+        // Permanent removal MUST fail closed while unreadable entries exist
+        await expect(
+          lifecycle.transition({
+            action: "remove",
+            revision: inspected.revision,
+            confirmRemoval: true,
+          }),
+        ).rejects.toThrow(/unreadable/i);
+        expect(lifecycle.status().state).toBe("active");
+      } finally {
+        await chmod(unreadableDir, 0o700);
+      }
+    }
+  });
+
+  it("rejects invalid, non-live, or profile-mismatched doctor output", () => {
+    const fp = "c".repeat(64);
+    expect(() => parseLiveWorkerDoctorOutput("", "scoped-user")).toThrow(/empty/i);
+    expect(() => parseLiveWorkerDoctorOutput("vorteo-node doctor: OK", "scoped-user")).toThrow(
+      /valid JSON/i,
+    );
+    expect(() =>
+      parseLiveWorkerDoctorOutput(
+        JSON.stringify({
+          ok: false,
+          liveReachable: false,
+          nodeId: "node_1",
+          fingerprint: fp,
+          profile: "scoped-user",
+        }),
+        "scoped-user",
+      ),
+    ).toThrow(/ok=false/);
+    expect(() =>
+      parseLiveWorkerDoctorOutput(
+        JSON.stringify({
+          ok: true,
+          liveReachable: true,
+          nodeId: "node_1",
+          fingerprint: fp,
+          profile: "full-user",
+          live: { ok: true, nodeId: "node_1", fingerprint: fp, profile: "full-user" },
+        }),
+        "scoped-user",
+      ),
+    ).toThrow(/profile mismatch/i);
+    expect(
+      parseLiveWorkerDoctorOutput(
+        JSON.stringify({
+          ok: true,
+          liveReachable: true,
+          nodeId: "node_1",
+          fingerprint: fp,
+          profile: "scoped-user",
+          live: { ok: true, nodeId: "node_1", fingerprint: fp, profile: "scoped-user" },
+        }),
+        "scoped-user",
+      ).nodeId,
+    ).toBe("node_1");
+  });
+
+  it("enforces pinned payload, live supervised verification, accurate recovery/restore-failure reporting, and clean retry", async () => {
+    const f = await setupLifecycleFixture();
+    const pinnedVersion = await resolveHostPinnedVersion();
+    const payloadDir = path.join(f.root, "worker-payload");
+    const validFp = "d".repeat(64);
+    const assetName = "vorteo-node-linux-arm64";
+    const assetBytes = Buffer.from("#!/bin/sh\necho fake-worker\n");
+    const scriptBytes = Buffer.from("#!/usr/bin/env bash\nexit 0\n");
+    const assetSha = createHash("sha256").update(assetBytes).digest("hex");
+    const scriptSha = createHash("sha256").update(scriptBytes).digest("hex");
+
+    const dockerState = {
+      present: true,
+      running: true,
+      failRecoveryImage: false,
+      workerRunning: true,
+      doctorMode: "ok" as "ok" | "stopped" | "ok-false" | "plain-text",
+      paseoRestoreMode: "ok" as "ok" | "start-throws" | "status-fatal",
+    };
+    const mockSupervisorctl = (args: string[]): string => {
+      const action = args[args.length - 2];
+      const targetProg = args[args.length - 1];
+      if (action === "status" && targetProg === "vorteo-worker") {
+        return dockerState.workerRunning
+          ? "vorteo-worker   RUNNING   pid 42, uptime 0:00:05"
+          : "vorteo-worker   STOPPED   Not started";
+      }
+      if (action === "start" && targetProg === "paseo") {
+        if (dockerState.paseoRestoreMode === "start-throws") {
+          throw new Error("paseo: ERROR (spawn error)");
+        }
+        return "paseo: started";
+      }
+      if (action === "status" && targetProg === "paseo") {
+        return dockerState.paseoRestoreMode === "status-fatal"
+          ? "paseo   FATAL   Exited too quickly"
+          : "paseo   RUNNING   pid 99, uptime 0:00:02";
+      }
+      return "";
+    };
+
+    const mockDoctor = (): string => {
+      if (dockerState.doctorMode === "stopped") {
+        throw new Error("dial tcp 127.0.0.1:9443: connect: connection refused");
+      }
+      if (dockerState.doctorMode === "ok-false") {
+        return JSON.stringify({
+          ok: false,
+          liveReachable: false,
+          nodeId: "node_dev",
+          fingerprint: validFp,
+          profile: "scoped-user",
+        });
+      }
+      if (dockerState.doctorMode === "plain-text") return "vorteo-node doctor: OK";
+      return JSON.stringify({
+        ok: true,
+        liveReachable: true,
+        nodeId: "node_dev",
+        fingerprint: validFp,
+        profile: "scoped-user",
+        version: pinnedVersion,
+        live: { ok: true, nodeId: "node_dev", fingerprint: validFp, profile: "scoped-user" },
+      });
+    };
+
+    const dockerCalls: string[][] = [];
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      dockerCalls.push(args);
+      if (args[0] === "container") {
+        if (args[1] === "ls") return dockerState.present ? f.containerId : "";
+        if (args[1] === "inspect") {
+          return JSON.stringify({
+            Id: f.containerId,
+            State: { Running: dockerState.running },
+            Config: { Labels: {} },
+          });
+        }
+        if (args[1] === "commit") {
+          if (dockerState.failRecoveryImage) throw new Error("disk full");
+          return f.recoveryDigest;
+        }
+      }
+      if (args[0] !== "exec") return "";
+      if (args[2] === "uname") return "Linux aarch64";
+      if (args[2] === "sh" && args.some((a) => a.includes("supervisord.conf"))) {
+        return "/etc/personal-tailscale/supervisord.conf";
+      }
+      if (args[2] === "sh" && args.some((a) => a.includes("id -u paseo"))) return "yes";
+      if (args.includes("version")) return `vorteo-node ${pinnedVersion} (linux/arm64, wire v1)`;
+      if (args.includes("supervisorctl")) return mockSupervisorctl(args);
+      if (args.includes("doctor")) return mockDoctor();
+      return "";
+    };
+
+    const activateConfig = vi.fn().mockResolvedValue(undefined);
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      workerPayloadDir: payloadDir,
+      liveRetryCount: 1,
+      liveRetryDelayMs: 0,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig,
+      dockerCommand,
+    });
+
+    // 1. Refuses conversion BEFORE verified migration
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/Verified Dev data migration and backup are required/i);
+    expect(lifecycle.status().state).toBe("active");
+
+    // 2. Inspect + migrate data cleanly
+    const inspected = await lifecycle.transition({
+      action: "inspect-migration",
+      revision: lifecycle.status().revision,
+    });
+    const migrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: inspected.revision,
+    });
+    expect(migrated.migration?.result?.conversationsMigrated).toBe(1);
+
+    // 3. Refuses conversion if Dev data changes AFTER migration (sourceDigest mismatch)
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-late.json"),
+      JSON.stringify(makeStoredAgent("conv-late", "/workspace/late", "Late Thread")),
+    );
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: migrated.revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/changed after migration/i);
+    const remigrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    expect(remigrated.migration?.result?.conversationsMigrated).toBe(1);
+
+    // 4. Refuses conversion when container is missing (identify returns null)
+    dockerState.present = false;
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: remigrated.revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/No registered Dev container was found/i);
+    expect(lifecycle.status().state).toBe("active");
+    dockerState.present = true;
+
+    // 5. Refuses conversion when pinned payload is missing — NEVER stops legacy paseo!
+    dockerCalls.length = 0;
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/No version-pinned verifiable worker payload/i);
+    expect(dockerCalls.some((c) => c.includes("supervisorctl") && c.includes("stop"))).toBe(false);
+    expect(lifecycle.status().state).toBe("active");
+
+    // Stage tampered payload first -> MUST fail closed on checksum mismatch!
+    await mkdir(payloadDir, { recursive: true });
+    await writeFile(path.join(payloadDir, "VERSION"), `${pinnedVersion}\n`);
+    await writeFile(path.join(payloadDir, assetName), assetBytes);
+    await writeFile(path.join(payloadDir, "install-node.sh"), scriptBytes);
+    await writeFile(
+      path.join(payloadDir, "SHA256SUMS.txt"),
+      `${"0".repeat(64)}  ${assetName}\n${scriptSha}  install-node.sh\n`,
+    );
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/checksum mismatch/i);
+
+    // Fix SHA256SUMS.txt to valid digests
+    await writeFile(
+      path.join(payloadDir, "SHA256SUMS.txt"),
+      `${assetSha}  ${assetName}\n${scriptSha}  install-node.sh\n`,
+    );
+
+    // 6. Refuses conversion when recovery image capture fails — NEVER stops legacy paseo!
+    dockerCalls.length = 0;
+    dockerState.failRecoveryImage = true;
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow();
+    expect(dockerCalls.some((c) => c.includes("supervisorctl") && c.includes("stop"))).toBe(false);
+    expect(lifecycle.status().state).toBe("active");
+    dockerState.failRecoveryImage = false;
+
+    // 7. Stopped worker / ok:false doctor NEVER marks converted; restores legacy paseo and verifies RUNNING!
+    dockerCalls.length = 0;
+    dockerState.workerRunning = false;
+    dockerState.doctorMode = "ok-false";
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/restarted and verified running/i);
+    expect(lifecycle.status().state).toBe("active");
+    expect(lifecycle.status().recoveryImageId).toBe(f.recoveryDigest);
+    // Recovery image commit MUST precede supervisorctl stop!
+    const commitIdx = dockerCalls.findIndex((c) => c[0] === "container" && c[1] === "commit");
+    const stopIdx = dockerCalls.findIndex((c) => c.includes("supervisorctl") && c.includes("stop"));
+    expect(commitIdx).toBeGreaterThanOrEqual(0);
+    expect(stopIdx).toBeGreaterThan(commitIdx);
+
+    // 8. Failed legacy restore MUST NOT claim restored and MUST surface recovery failure + recoveryImageId!
+    dockerState.workerRunning = true;
+    dockerState.doctorMode = "stopped";
+    dockerState.paseoRestoreMode = "start-throws";
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/legacy Dev service recovery FAILED/i);
+    expect(lifecycle.status().state).toBe("active");
+    expect(lifecycle.status().detail).toMatch(/recovery FAILED/i);
+    expect(lifecycle.status().detail).not.toMatch(/restarted and verified running/i);
+
+    // Also catches status FATAL even if supervisorctl start did not throw!
+    dockerState.paseoRestoreMode = "status-fatal";
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/service not RUNNING.*FATAL/i);
+    expect(lifecycle.status().state).toBe("active");
+
+    // 9. Retry once supervised worker is RUNNING and live doctor passes -> cleanly converted!
+    dockerState.workerRunning = true;
+    dockerState.doctorMode = "ok";
+    dockerState.paseoRestoreMode = "ok";
+    const converted = await lifecycle.transition({
+      action: "convert-to-node",
+      revision: lifecycle.status().revision,
+      confirmConvert: true,
+      nodeProfile: "scoped-user",
+    });
+    expect(converted.state).toBe("converted");
+    expect(converted.recoveryImageId).toBe(f.recoveryDigest);
+    expect(converted.migration?.stage).toBe("converted");
+    expect(converted.migration?.workerHealthVerified).toBe(true);
+    expect(converted.migration?.nodeInstalledInContainer).toBe(true);
+    expect(converted.migration?.nodeBootstrapCommand).toContain("--payload-dir");
+    expect(converted.migration?.nodeBootstrapCommand).toContain(`--version ${pinnedVersion}`);
+    expect(converted.migration?.nodeBootstrapCommand).toContain("--roots /workspace,/home/paseo");
+    expect(readDevEnvironmentRecord(f.stateDir, f.installId)?.state).toBe("converted");
+  });
+
+  it("blocks destructive remove and convert on unavailable source, same-size/same-mtime edits, empty backup, corrupt receipt, or tampered host copy", async () => {
+    const f = await setupLifecycleFixture();
+    let containerPresent = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({
+          Id: f.containerId,
+          State: { Running: false },
+          Config: { Labels: {} },
+        });
+      }
+      if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") {
+        containerPresent = false;
+        return f.containerId;
+      }
+      return "";
+    };
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+
+    // 1. Nonempty readable Dev MUST refuse remove before migration
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/Verified Dev data migration and backup are required/i);
+    expect(lifecycle.status().state).toBe("active");
+
+    // 2. Migrate cleanly
+    const migrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const backupDir = migrated.migration!.backupDir!;
+    const receiptPath = migrated.migration!.receiptPath!;
+
+    // 3. Same-size + same-mtime content edit in Dev MUST invalidate digest for BOTH remove and convert!
+    const devAgentPath = path.join(f.devPaseo, "agents", "conv-1.json");
+    const origBytes = await readFile(devAgentPath, "utf8");
+    const origStat = await stat(devAgentPath);
+    const sameLengthEdited = origBytes.replace("App Thread", "Zpp Thread");
+    expect(sameLengthEdited.length).toBe(origBytes.length);
+    await writeFile(devAgentPath, sameLengthEdited);
+    await utimes(devAgentPath, origStat.atime, origStat.mtime);
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/changed after migration/i);
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/changed after migration/i);
+    // Restore exact original bytes & mtime
+    await writeFile(devAgentPath, origBytes);
+    await utimes(devAgentPath, origStat.atime, origStat.mtime);
+
+    // 4. Emptied backup directory (dir still exists!) MUST block remove & convert!
+    const backupFile = path.join(backupDir, "paseo", "agents", "conv-1.json");
+    const savedBackupBytes = await readFile(backupFile);
+    await rm(backupFile);
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/Pre-migration backup is missing/i);
+    await writeFile(backupFile, savedBackupBytes);
+
+    // 5. Corrupt receipt JSON MUST block remove & convert!
+    const savedReceipt = await readFile(receiptPath, "utf8");
+    await writeFile(receiptPath, "{not-json");
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/receipt is corrupt/i);
+    await writeFile(receiptPath, savedReceipt);
+
+    // 6. Tampered migrated Host file MUST block remove & convert!
+    const hostAgentFile = path.join(f.hostHome, "agents", "conv-1.json");
+    const savedHostBytes = await readFile(hostAgentFile);
+    await writeFile(hostAgentFile, "{}");
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/Migrated Host content mismatch/i);
+    await writeFile(hostAgentFile, savedHostBytes);
+
+    // 7. Unavailable source MUST block convert AND remove when containerHome is configured!
+    const movedDevHome = path.join(f.root, "dev-home-moved");
+    await rm(movedDevHome, { recursive: true, force: true });
+    await import("node:fs/promises").then(({ rename }) => rename(f.devHome, movedDevHome));
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/could not be located on this Host/i);
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/could not be located on this Host/i);
+    await import("node:fs/promises").then(({ rename }) => rename(movedDevHome, f.devHome));
+
+    // 8. With intact verified receipt + backup + Host copies, remove succeeds cleanly!
+    const removed = await lifecycle.transition({
+      action: "remove",
+      revision: lifecycle.status().revision,
+      confirmRemoval: true,
+    });
+    expect(removed.state).toBe("removed");
+    expect(removed.recoveryImageId).toBe(f.recoveryDigest);
+  });
+});

@@ -79,15 +79,20 @@ function ComposerViewport({
 function ComposerViewportContent({
   style,
   fullscreen = false,
+  reserveConversationSpace = true,
   ...props
-}: ViewProps & { fullscreen?: boolean }) {
+}: ViewProps & { fullscreen?: boolean; reserveConversationSpace?: boolean }) {
   const compact = useIsCompactFormFactor();
   const sizing = useContext(ViewportSizing);
   if (!sizing) throw new Error("ComposerViewportContent requires ComposerViewport");
   const constraint = useAnimatedStyle(() => ({
     // Only viewport changes and keyboard start/end events trigger layout. Motion
     // stays in KeyboardTranslateView and never changes this constraint per frame.
-    maxHeight: resolveComposerSlotCapacity(sizing.value, { compact, fullscreen }),
+    maxHeight: resolveComposerSlotCapacity(sizing.value, {
+      compact,
+      fullscreen,
+      reserveConversationSpace,
+    }),
   }));
 
   return (
@@ -122,6 +127,8 @@ interface ComposerDockProps {
    * surface stops translating. The screen that owns the chrome hides it.
    */
   fullscreen?: boolean;
+  /** Keep room above the composer for conversation messages on compact viewports. */
+  reserveConversationSpace?: boolean;
 }
 
 /** The stationary viewport, translated surface, and bounded composer are one owner. */
@@ -129,6 +136,7 @@ export function ComposerDock({
   children: [content, composer, overlay],
   centered = false,
   fullscreen = false,
+  reserveConversationSpace = true,
 }: ComposerDockProps) {
   const insets = useSafeAreaInsets();
   const contentMaxWidth = resolveContentMaxWidth(useAppSettings().settings);
@@ -179,6 +187,7 @@ export function ComposerDock({
             <ComposerViewportContent
               style={fullscreen ? dockStyles.surface : dockStyles.centeredComposer}
               fullscreen={fullscreen}
+              reserveConversationSpace={reserveConversationSpace}
             >
               <View style={fullscreen ? fullscreenSurface : dockStyles.composer}>{composer}</View>
             </ComposerViewportContent>
@@ -207,6 +216,7 @@ export function ComposerDock({
         <ComposerViewportContent
           style={fullscreen ? dockStyles.fullscreenSlot : dockStyles.composer}
           fullscreen={fullscreen}
+          reserveConversationSpace={reserveConversationSpace}
         >
           <View
             style={
@@ -230,7 +240,7 @@ const dockStyles = StyleSheet.create({
   viewport: { flex: 1, overflow: "hidden" },
   surface: { flex: 1 },
   content: { flex: 1, justifyContent: "flex-end" },
-  composer: { width: "100%", flexShrink: 1 },
+  composer: { width: "100%", flexShrink: 1, minHeight: 0 },
   fullscreenSlot: { position: "absolute", top: 0, left: 0, right: 0, bottom: 0 },
   centeredViewport: { flex: 1, alignItems: "center", justifyContent: "center" },
   centered: { flexShrink: 1, width: "100%" },

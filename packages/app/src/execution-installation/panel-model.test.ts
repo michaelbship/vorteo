@@ -18,6 +18,7 @@ import {
   passwordCopyCommand,
 } from "./panel-model";
 import type { RestartJob } from "@getpaseo/protocol/execution-installation";
+import { maintenanceProgress, messageHold } from "./maintenance-progress";
 
 function enrollmentStatusModel(
   read: () => Promise<InstallationEnrollmentStatus | null>,
@@ -25,7 +26,15 @@ function enrollmentStatusModel(
   services: Partial<
     Pick<
       InstallationClient,
-      "maintenanceServices" | "cancelMaintenanceService" | "recoveryAccess" | "restoreSession"
+      | "maintenanceServices"
+      | "cancelMaintenanceService"
+      | "recoveryAccess"
+      | "restoreSession"
+      | "decide"
+      | "lock"
+      | "unlock"
+      | "dismissHealthFailure"
+      | "listHealthDismissals"
     >
   > = {},
 ) {
@@ -444,14 +453,32 @@ test("owner expiry during session restoration does not navigate away from an ope
 });
 
 test("restart explanations lead with the authored change and keep technical detail separate", () => {
-  expect(
-    restartExplanation(
-      "(AI Generated).\n\nRestart Host to activate protected workspaces.\n\nValidation passed.\n\nRollback is prepared.",
-    ),
-  ).toEqual({
-    summary: "Restart Host to activate protected workspaces.",
-    details: "Validation passed.\n\nRollback is prepared.",
-  });
+  for (const header of ["(AI Generated)", "(AI Generated)."]) {
+    for (const newline of ["\n", "\r\n"]) {
+      expect(
+        restartExplanation(
+          `${header}${newline}${newline}Restart Host to activate protected workspaces.\n\nValidation passed.\n\nRollback is prepared.`,
+        ),
+      ).toEqual({
+        summary: "Restart Host to activate protected workspaces.",
+        details: "Validation passed.\n\nRollback is prepared.",
+      });
+    }
+  }
+  for (const prefix of [
+    "(AI Generated) prose\n\n",
+    "(AI Generated).extra\n\n",
+    "(ai generated)\n\n",
+    " (AI Generated)\n\n",
+    "(AI Generated) \n\n",
+    "(AI Generated).\n",
+    "(AI Generated)\n \n",
+    "Quoted later:\n\n(AI Generated).\n\n",
+  ]) {
+    const reason = `${prefix}Restart Host to activate protected workspaces.`;
+    const explanation = restartExplanation(reason);
+    expect(`${explanation.summary}\n\n${explanation.details}`).toContain(prefix.trim());
+  }
   expect(restartExplanation("Restart Dev to activate shared profiles.")).toEqual({
     summary: "Restart Dev to activate shared profiles.",
     details: "",
@@ -690,6 +717,8 @@ test("restart summaries identify Dev requests and durable Host automatic approva
 
 test("helper model observes without approving and refuses stale decisions", async () => {
   let decisions = 0;
+  let helper = helperReviewFixture;
+  const failureReason = "Decision unconfirmed; refresh before retrying";
   const model = new InstallationPanelModel({
     restartSummary: async () => null,
     restoreSession: async () => false,
@@ -703,10 +732,14 @@ test("helper model observes without approving and refuses stale decisions", asyn
     decide: async () => {
       throw new Error("Unexpected restart");
     },
-    listHelpers: async () => [helperReviewFixture],
-    decideHelper: async () => {
+    listHelpers: async () => [helper],
+    decideHelper: async (job, action) => {
       decisions++;
-      throw new Error("Decision unconfirmed; refresh before retrying");
+      if (action === "verify-installed") {
+        helper = { ...job, stage: "recovered" };
+        return helper;
+      }
+      throw new Error(`${failureReason}\nAdditional diagnostic detail`);
     },
   });
   await model.unlock();
@@ -722,13 +755,19 @@ test("helper model observes without approving and refuses stale decisions", asyn
   expect(model.getState()).toMatchObject({
     busy: false,
     error: null,
-    helperError: "Decision unconfirmed; refresh before retrying",
+    helperError: failureReason,
     helperJobs: [helperReviewFixture],
   });
   await model.refresh();
-  expect(model.getState().helperError).toBe("Decision unconfirmed; refresh before retrying");
+  expect(model.getState().helperError).toBe(failureReason);
   model.dismissHelperError();
   expect(model.getState().helperError).toBeNull();
+  expect(decisions).toBe(1);
+  helper = { ...helperReviewFixture, status: "failed", stage: "recovery_required" };
+  await model.refresh();
+  await model.decideHelper(helper, "verify-installed");
+  expect(decisions).toBe(2);
+  expect(model.getState().helperJobs[0].stage).toBe("recovered");
   await model.lock();
   expect(model.getState().helperJobs).toEqual([]);
 });
@@ -1318,4 +1357,307 @@ test("Dev Force uses the same delayed approval guard as Host", () => {
   expect(restartForceDeadline(update)).toBe(deadline);
   // The server acts on it only while the update waits for idle.
   expect(restartForceDeadline({ ...update, whenIdle: false })).toBeNull();
+});
+
+// Maintenance progress (#720): one model for the sidebar, phone entry, Settings and composer.
+const PROGRESS_NOW = Date.parse("2026-11-28T04:00:00.000Z");
+function progressJob(overrides: Partial<RestartJob> & Record<string, unknown> = {}): RestartJob {
+  return {
+    id: "10000000-0000-4000-8000-000000000001",
+    revision: "10000000-0000-4000-8000-000000000002",
+    target: "host",
+    reason: "Install the reviewed update",
+    requestedBy: "host-agent",
+    createdAt: "2026-11-28T03:50:00.000Z",
+    expiresAt: "2026-11-28T05:50:00.000Z",
+    status: "approved",
+    detail: "Waiting for current turns",
+    approvedAt: "2026-11-28T03:51:00.000Z",
+    finishCurrentTurns: true,
+    update: {
+      sourceCommit: "a".repeat(40),
+      baseCommit: "b".repeat(40),
+      sha256: "c".repeat(64),
+      bytes: 10,
+    },
+    impact: {
+      target: "host",
+      checkedAt: "2026-11-28T03:59:50.000Z",
+      agents: [
+        { id: "agent-visible", title: "private title from coordinator", status: "running" },
+        { id: "agent-hidden", title: "another workspace", status: "running" },
+      ],
+      pendingStarts: 0,
+      idleRestartSupported: true,
+      error: null,
+    },
+    ...overrides,
+  } as RestartJob;
+}
+function progressOf(
+  input: Partial<Parameters<typeof maintenanceProgress>[0]> = {},
+): ReturnType<typeof maintenanceProgress> {
+  return maintenanceProgress({
+    unlocked: true,
+    jobs: [progressJob()],
+    serviceJobs: [],
+    summary: null,
+    lastUpdatedAt: "2026-11-28T03:59:58.000Z",
+    now: PROGRESS_NOW,
+    visibleThread: (_target, agentId) => (agentId === "agent-visible" ? "Fix room reset" : null),
+    ...input,
+  });
+}
+
+test("a turn hold holds messages, names only threads the owner can open, and marks overdue", () => {
+  const [operation] = progressOf().operations;
+  expect(operation).toMatchObject({
+    target: "host",
+    kind: "update",
+    phase: "holding-turns",
+    holdsMessages: true,
+    overdue: false,
+    since: { at: "2026-11-28T03:51:00.000Z", from: "approved" },
+    // Approval is not the step's start; no step time until the coordinator reports one.
+    stepSince: null,
+    estimate: null,
+  });
+  expect(operation!.blockers.map((blocker) => blocker.title)).toEqual(["Fix room reset", null]);
+  const overdue = progressOf({
+    jobs: [progressJob({ holdDeadlineExceeded: true, requesterNotice: "not-notified" })],
+  });
+  expect(overdue.operations[0]).toMatchObject({ overdue: true, requesterNotNotified: true });
+  // Rebuilt at coordinator startup: start times are unknown, never the startup time.
+  const rebuilt = progressOf({ jobs: [progressJob({ progressReconstructed: true })] });
+  expect(rebuilt.operations[0]).toMatchObject({ startUnknown: true, since: null, stepSince: null });
+  expect(messageHold(overdue, "host")?.id).toBe(progressJob().id);
+  expect(messageHold(overdue, "dev")).toBeNull();
+});
+
+test("concurrent Host and Dev work stays separate; finished, failed and owner-waiting work is not progress", () => {
+  const dev = progressJob({
+    id: "10000000-0000-4000-8000-000000000003",
+    target: "container-daemon",
+    status: "running",
+    finishCurrentTurns: false,
+  });
+  const done = progressJob({ id: "10000000-0000-4000-8000-000000000004", status: "succeeded" });
+  const failed = progressJob({ id: "10000000-0000-4000-8000-000000000005", status: "failed" });
+  const awaitingOwner = progressJob({
+    id: "10000000-0000-4000-8000-000000000006",
+    status: "pending",
+    approvedAt: undefined,
+  });
+  const service = { ...serviceViewFixture(), status: "running" as const };
+  const progress = progressOf({
+    jobs: [dev, progressJob(), done, failed, awaitingOwner],
+    serviceJobs: [service],
+  });
+  expect(progress.operations.map((operation) => [operation.target, operation.phase])).toEqual([
+    ["host", "holding-turns"],
+    ["dev", "installing"],
+    ["system", "running"],
+  ]);
+  expect(progress.operations[1]!.holdsMessages).toBe(false);
+});
+
+test("locked controls report only that maintenance runs, and a silent coordinator goes stale", () => {
+  const locked = progressOf({
+    unlocked: false,
+    summary: { requested: 0, queued: 1, running: 1 },
+  });
+  expect(locked).toEqual({ operations: [], locked: { running: 1, queued: 1 }, staleSince: null });
+  const stale = progressOf({ lastUpdatedAt: "2026-11-28T03:59:00.000Z" });
+  expect(stale.staleSince).toBe("2026-11-28T03:59:00.000Z");
+  expect(stale.operations).toHaveLength(1);
+});
+
+test("estimates come only from measured history of the same target and kind", () => {
+  const finished = (index: number, minutes: number, target: RestartJob["target"] = "host") =>
+    progressJob({
+      id: `20000000-0000-4000-8000-00000000000${index}`,
+      target,
+      status: "succeeded",
+      createdAt: `2026-11-2${index}T00:00:00.000Z`,
+      startedAt: `2026-11-2${index}T00:00:00.000Z`,
+      finishedAt: `2026-11-2${index}T00:${String(minutes).padStart(2, "0")}:00.000Z`,
+    });
+  const withSteps = progressJob({
+    startedAt: "2026-11-28T03:52:00.000Z",
+    stepStartedAt: "2026-11-28T03:55:00.000Z",
+  });
+  const twoSamples = progressOf({ jobs: [withSteps, finished(1, 4), finished(2, 8)] });
+  expect(twoSamples.operations[0]).toMatchObject({
+    since: { at: "2026-11-28T03:52:00.000Z", from: "started" },
+    stepSince: "2026-11-28T03:55:00.000Z",
+    estimate: null,
+  });
+  const measured = progressOf({
+    jobs: [
+      withSteps,
+      finished(1, 4),
+      finished(2, 8),
+      finished(3, 6),
+      finished(4, 30, "container-daemon"),
+    ],
+  });
+  expect(measured.operations[0]!.estimate).toEqual({
+    medianMs: 6 * 60_000,
+    minMs: 4 * 60_000,
+    maxMs: 8 * 60_000,
+    samples: 3,
+  });
+});
+
+test("an expiry seen outside the panel locks at once, even while an owner action is busy", async () => {
+  const job = serviceViewFixture();
+  let finishCancel: () => void = () => {};
+  const model = enrollmentStatusModel(async () => enrollmentStatusFixture, undefined, {
+    maintenanceServices: async () => ({
+      installationId: enrollmentStatusFixture.installationId,
+      available: true,
+      jobs: [job],
+    }),
+    cancelMaintenanceService: () =>
+      new Promise((resolve) => {
+        finishCancel = () => resolve({ ...job, status: "rejected", cancelable: false });
+      }),
+  });
+  await model.initialize();
+  expect(model.getState().unlocked).toBe(true);
+  const cancel = model.cancelMaintenanceService(job);
+  expect(model.getState().busy).toBe(true);
+  // lock() would return early here because the panel is busy; expiry does not.
+  model.expireSession();
+  expect(model.getState().unlocked).toBe(false);
+  finishCancel();
+  await cancel;
+  // The cancel began under the expired session, so its completion cannot restore access.
+  expect(model.getState().unlocked).toBe(false);
+  expect(model.getState().notice).toBeNull();
+  // A new unlock creates a new session and unlocks again.
+  model.setPassword("owner-password");
+  await model.unlock();
+  expect(model.getState().unlocked).toBe(true);
+});
+
+test("a session check still in flight when the session expires cannot restore access", async () => {
+  let answer: (authenticated: boolean) => void = () => {};
+  const model = enrollmentStatusModel(async () => enrollmentStatusFixture, undefined, {
+    restoreSession: () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  });
+  const starting = model.initialize();
+  model.expireSession();
+  answer(true);
+  await starting;
+  expect(model.getState().unlocked).toBe(false);
+});
+
+/** A promise the test settles by hand, standing in for a request still on the wire. */
+function held<T>() {
+  let resolve: (value: T) => void = () => {};
+  let reject: (error: unknown) => void = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function expireAndUnlockAgain(model: InstallationPanelModel) {
+  model.expireSession();
+  expect(model.getState().unlocked).toBe(false);
+  model.setPassword("owner-password");
+  await model.unlock();
+  expect(model.getState().unlocked).toBe(true);
+}
+
+test("an old decision's expired answer after a new unlock leaves the new session unlocked", async () => {
+  const answer = held<void>();
+  const model = enrollmentStatusModel(async () => enrollmentStatusFixture, undefined, {
+    decide: () => answer.promise,
+  });
+  await model.initialize();
+  const decision = model.decide(progressJob({ id: "restart-1" }), "approve");
+  expect(model.getState().busy).toBe(true);
+  await expireAndUnlockAgain(model);
+  answer.reject(new OwnerAccessExpired("old session"));
+  await decision;
+  expect(model.getState().unlocked).toBe(true);
+  expect(model.getState().error).toBeNull();
+  expect(model.getState().busy).toBe(false);
+});
+
+test("an old decision's late success after a new unlock publishes nothing into the new session", async () => {
+  const answer = held<void>();
+  const model = enrollmentStatusModel(async () => enrollmentStatusFixture, undefined, {
+    decide: () => answer.promise,
+  });
+  await model.initialize();
+  const decision = model.decide(progressJob({ id: "restart-1" }), "approve");
+  await expireAndUnlockAgain(model);
+  answer.resolve();
+  await decision;
+  expect(model.getState().unlocked).toBe(true);
+  expect(model.getState().notice).toBeNull();
+});
+
+test("an old refresh's expired answer after a new unlock leaves the new session unlocked", async () => {
+  let summary: Promise<null> = Promise.resolve(null);
+  const model = enrollmentStatusModel(
+    async () => enrollmentStatusFixture,
+    () => summary,
+  );
+  await model.initialize();
+  const answer = held<null>();
+  summary = answer.promise;
+  const refresh = model.refresh();
+  await expireAndUnlockAgain(model);
+  answer.reject(new OwnerAccessExpired("old session"));
+  await refresh;
+  expect(model.getState().unlocked).toBe(true);
+  expect(model.getState().error).toBeNull();
+});
+
+test("an old lock that settles after a new unlock does not lock the new session", async () => {
+  const locking = held<void>();
+  let lockCalls = 0;
+  const model = enrollmentStatusModel(async () => enrollmentStatusFixture, undefined, {
+    lock: () => {
+      lockCalls++;
+      return lockCalls === 1 ? locking.promise : Promise.resolve();
+    },
+  });
+  await model.initialize();
+  const lock = model.lock();
+  expect(model.getState().busy).toBe(true);
+  await expireAndUnlockAgain(model);
+  locking.resolve();
+  await lock;
+  expect(model.getState().unlocked).toBe(true);
+  expect(model.getState().busy).toBe(false);
+  // A lock the owner starts now still locks.
+  await model.lock();
+  expect(model.getState().unlocked).toBe(false);
+});
+
+test("an old dismissal that settles after a new unlock does not publish its data", async () => {
+  const answer = held<{ dismissals: { queue: string; id: string; dismissedAt: string }[] }>();
+  const current = { dismissals: [] };
+  const model = enrollmentStatusModel(async () => enrollmentStatusFixture, undefined, {
+    listHealthDismissals: async () => current,
+    dismissHealthFailure: () => answer.promise,
+  });
+  await model.initialize();
+  expect(model.getState().healthDismissals).toEqual(current);
+  const dismiss = model.dismissHealthFailure("restart", "restart-1");
+  await expireAndUnlockAgain(model);
+  answer.resolve({
+    dismissals: [{ queue: "restart", id: "restart-1", dismissedAt: "2026-11-29T10:00:00.000Z" }],
+  });
+  await dismiss;
+  expect(model.getState().healthDismissals).toEqual(current);
 });

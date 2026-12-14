@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import {
+  CreateAgentRequestMessageSchema,
   MutableDaemonConfigSchema,
   MutableDaemonConfigPatchSchema,
   UsageReportEntrySchema,
@@ -13,7 +14,101 @@ import {
   WorkspaceSetupSnapshotSchema,
   WorkspaceSetupProgressMessageSchema,
   AgentTimelineEntryPayloadSchema,
+  WorkspaceScriptPayloadSchema,
+  WorkspaceScriptRestartPreviewRequestSchema,
+  ProfileSwitchTimelineItemSchema,
 } from "./messages.js";
+
+test("profile switches retain legacy replies and optional preview results", () => {
+  const request = {
+    type: "agent.profile.switch.request",
+    requestId: "switch",
+    agentId: "thread",
+    provider: "secondary",
+  };
+  expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const preview = {
+    ...request,
+    dryRun: true,
+    explanation: "Move paused work",
+    sourceScope: { provider: "primary", cwd: "/work" },
+  };
+  expect(SessionInboundMessageSchema.parse(preview)).toEqual(preview);
+  const response = {
+    type: "agent.profile.switch.response",
+    payload: { requestId: "switch", agentId: "thread", accepted: true, error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
+  const modern = {
+    ...response,
+    payload: {
+      ...response.payload,
+      result: {
+        agentId: "thread",
+        outcome: "refused",
+        error: "Wait for the current turn",
+        refusalCode: "busy",
+        preview: { sourceEligible: false, targetChecked: false },
+      },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(modern)).toEqual(modern);
+  const legacy = z.object({
+    type: z.literal("agent.profile.switch.response"),
+    payload: z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      error: z.string().nullable(),
+    }),
+  });
+  expect(legacy.parse(modern)).toEqual(response);
+});
+
+test("a send refused for a busy native session stays readable by older clients", () => {
+  const refused = {
+    type: "send_agent_message_response",
+    payload: {
+      requestId: "send",
+      agentId: "thread",
+      accepted: false,
+      error: "The ChatGPT desktop app has this conversation open, so Vorteo cannot write to it.",
+      refusal: {
+        kind: "native_session_busy",
+        sessionId: "native-1",
+        holder: { kind: "a-holder-added-later" },
+        canContinueInCopy: true,
+      },
+    },
+  };
+  expect(SessionOutboundMessageSchema.parse(refused)).toEqual(refused);
+  // The shape released clients validate: `errorCode` is one literal, so the refusal travels in
+  // its own field, which they strip, and they show `error`.
+  const released = z.object({
+    type: z.literal("send_agent_message_response"),
+    payload: z.object({
+      requestId: z.string(),
+      agentId: z.string(),
+      accepted: z.boolean(),
+      error: z.string().nullable(),
+      errorCode: z.literal("restart_hold").optional(),
+    }),
+  });
+  const { refusal: _refusal, ...legacyPayload } = refused.payload;
+  expect(released.parse(refused)).toEqual({ ...refused, payload: legacyPayload });
+  const copy = {
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy",
+    agentId: "thread",
+    expectedSessionId: "native-1",
+  };
+  expect(SessionInboundMessageSchema.parse(copy)).toEqual(copy);
+  const copied = {
+    type: "agent.native_session.continue_in_copy.response",
+    payload: { requestId: "copy", agentId: "thread", accepted: true, error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(copied)).toEqual(copied);
+});
 
 test("terminal listings accept older rows and retain new per-terminal directories", () => {
   const response = {
@@ -167,6 +262,38 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("a reply's reported model is optional and older clients ignore it", () => {
+    const modern = {
+      type: "assistant_message",
+      text: "reply",
+      messageId: "msg-1",
+      model: "claude-opus-4-7",
+    };
+    expect(AgentTimelineItemPayloadSchema.parse(modern)).toEqual(modern);
+    // An older daemon sends no model; this client still parses the reply unchanged.
+    expect(
+      AgentTimelineItemPayloadSchema.parse({ type: "assistant_message", text: "reply" }),
+    ).toEqual({ type: "assistant_message", text: "reply" });
+    // An older client's schema reads the same reply without error.
+    const older = z.object({
+      type: z.literal("assistant_message"),
+      text: z.string(),
+      messageId: z.string().optional(),
+    });
+    expect(older.parse(modern)).toEqual({
+      type: "assistant_message",
+      text: "reply",
+      messageId: "msg-1",
+    });
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server",
+        features: { agentReplyModel: true },
+      }).features,
+    ).toEqual({ agentReplyModel: true });
+  });
+
   test("task progress fields are optional on the wire", () => {
     expect(
       AgentTimelineItemPayloadSchema.parse({
@@ -199,6 +326,73 @@ describe("wire schema compatibility", () => {
         },
       ],
     });
+  });
+
+  test("a preview's origin is optional on the wire", () => {
+    const script = {
+      scriptName: "web",
+      type: "service",
+      hostname: "web",
+      port: null,
+      lifecycle: "stopped",
+      health: null,
+    };
+    expect(
+      WorkspaceScriptPayloadSchema.parse({ ...script, preview: { state: "stopped" } }).preview,
+    ).toEqual({ state: "stopped" });
+    const origin = "https://preview.example.ts.net:32780";
+    expect(
+      WorkspaceScriptPayloadSchema.parse({ ...script, preview: { state: "stopped", origin } })
+        .preview?.origin,
+    ).toBe(origin);
+  });
+
+  test("a restart outcome's mode is optional, so an older outcome still parses", () => {
+    const script = {
+      scriptName: "web",
+      type: "service",
+      hostname: "web",
+      port: null,
+      lifecycle: "stopped",
+      health: null,
+    };
+    const at = "2026-11-23T12:00:00.000Z";
+    const older = { state: "stopped", restart: { status: "failed", error: null, at } };
+    expect(WorkspaceScriptPayloadSchema.parse({ ...script, preview: older }).preview).toEqual(
+      older,
+    );
+    const stop = { state: "ready", restart: { status: "failed", error: null, at, mode: "stop" } };
+    expect(
+      WorkspaceScriptPayloadSchema.parse({ ...script, preview: stop }).preview?.restart?.mode,
+    ).toBe("stop");
+  });
+
+  test("a preview stop request parses, and a request without a mode still does", () => {
+    const base = {
+      type: "workspace.script.restart_preview.request",
+      workspaceId: "wks_a",
+      scriptName: "web",
+      requestId: "r1",
+    };
+    expect(WorkspaceScriptRestartPreviewRequestSchema.parse({ ...base, mode: "stop" }).mode).toBe(
+      "stop",
+    );
+    expect(WorkspaceScriptRestartPreviewRequestSchema.parse(base).mode).toBeUndefined();
+  });
+
+  test("workspace script preview state is optional and accepts later values", () => {
+    const script = {
+      scriptName: "web",
+      type: "service",
+      hostname: "web",
+      port: 3000,
+      lifecycle: "stopped",
+      health: null,
+    };
+    expect(WorkspaceScriptPayloadSchema.parse(script).preview).toBeUndefined();
+    // A state or reason added later must not fail an older client's validation.
+    const preview = { state: "paused", stopReason: "later_reason", restart: null };
+    expect(WorkspaceScriptPayloadSchema.parse({ ...script, preview }).preview).toEqual(preview);
   });
 
   test("checklist progress and checks cross versions in both directions", () => {
@@ -344,6 +538,52 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
   });
 
+  test("background work on an agent snapshot is optional and accepts later kinds", () => {
+    const snapshot = {
+      id: "agent-1",
+      provider: "claude",
+      cwd: "/tmp/project",
+      model: null,
+      createdAt: "2026-12-05T00:00:00.000Z",
+      updatedAt: "2026-12-05T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle",
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+      },
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+    };
+    // An older daemon sends no list at all.
+    expect(AgentSnapshotPayloadSchema.parse(snapshot).backgroundWork).toBeUndefined();
+
+    // A newer daemon may report a kind or status this client has never heard of, and may leave
+    // out every optional detail. One such row must not fail the whole snapshot.
+    const backgroundWork = [
+      { id: "b1", kind: "command", status: "running", title: "Dev server", startedAt: "t" },
+      { id: "b2", kind: "later-kind", status: "later-status", title: null, startedAt: "t" },
+    ];
+    expect(
+      AgentSnapshotPayloadSchema.parse({ ...snapshot, backgroundWork }).backgroundWork,
+    ).toEqual(backgroundWork);
+
+    const info = { status: "server_info", serverId: "srv_test" };
+    expect(ServerInfoStatusPayloadSchema.parse(info).features?.agentBackgroundWork).toBeUndefined();
+    expect(
+      ServerInfoStatusPayloadSchema.parse({ ...info, features: { agentBackgroundWork: true } })
+        .features?.agentBackgroundWork,
+    ).toBe(true);
+  });
+
   test("notification timeline items parse their level and message", () => {
     expect(
       AgentTimelineItemPayloadSchema.parse({
@@ -357,6 +597,63 @@ describe("wire schema compatibility", () => {
       message: "Command blocked by user",
     });
   });
+});
+
+test("owner commands add only optional fields and reuse the shell tool call", () => {
+  // An older daemon says nothing about owner commands; a newer one adds optional fields.
+  const legacy = { status: "server_info", serverId: "srv" };
+  expect(ServerInfoStatusPayloadSchema.parse(legacy)).not.toHaveProperty("ownerCommandAccount");
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...legacy,
+      ownerCommandAccount: "sample-operator",
+      features: { ownerCommand: true },
+    }),
+  ).toMatchObject({ ownerCommandAccount: "sample-operator", features: { ownerCommand: true } });
+  // The thread entry is the tool call older clients already parse: no new item type.
+  const entry = {
+    type: "tool_call",
+    callId: "paseo-owner-command:1",
+    name: "owner_command",
+    status: "failed",
+    error: { message: "The command exited with code 1" },
+    detail: { type: "shell", command: "false", cwd: "/work", output: "", exitCode: 1 },
+    metadata: { ownerCommand: true },
+  } as const;
+  expect(AgentTimelineItemPayloadSchema.parse(entry)).toMatchObject(entry);
+  const submissionKey = "53ad9fdb-b04b-47fa-b790-cff6a923327f";
+  const run = {
+    type: "agent.owner_command.run.request",
+    requestId: "r1",
+    agentId: "a1",
+    command: "echo hi",
+  };
+  expect(SessionInboundMessageSchema.parse(run)).not.toHaveProperty("submissionKey");
+  expect(SessionInboundMessageSchema.parse({ ...run, submissionKey })).toHaveProperty(
+    "submissionKey",
+    submissionKey,
+  );
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...legacy,
+      features: { ownerCommand: true, ownerCommandSubmissionKey: true },
+    }).features?.ownerCommandSubmissionKey,
+  ).toBe(true);
+  // Requests are new messages, so an older daemon rejects them instead of misreading them.
+  expect(
+    SessionInboundMessageSchema.parse({
+      type: "agent.owner_command.run.request",
+      requestId: "r1",
+      agentId: "a1",
+      command: "echo hi",
+    }),
+  ).toMatchObject({ command: "echo hi" });
+  expect(
+    SessionOutboundMessageSchema.parse({
+      type: "agent.owner_command.run.response",
+      payload: { requestId: "r1", agentId: "a1", accepted: false, commandId: null, error: "no" },
+    }),
+  ).toMatchObject({ payload: { accepted: false } });
 });
 
 test("0.8 timeline and setup capabilities remain optional in the hello", () => {
@@ -417,6 +714,28 @@ test("profile switch markers parse and stay optional in requests and server feat
     carriedContextChars: 1200,
   };
   expect(AgentTimelineItemPayloadSchema.parse(item)).toEqual(item);
+  const abandoned = { ...item, carryAbandoned: true };
+  expect(AgentTimelineItemPayloadSchema.parse(abandoned)).toEqual(abandoned);
+  const counts = {
+    userMessages: 2,
+    assistantMessages: 2,
+    agentMessages: 0,
+    toolCalls: 3,
+    compactionSummaries: 0,
+  };
+  const reported = {
+    ...item,
+    handoff: {
+      budgetChars: 50_000,
+      usedChars: 1200,
+      included: counts,
+      omitted: counts,
+      shortened: 1,
+    },
+  };
+  expect(AgentTimelineItemPayloadSchema.parse(reported)).toEqual(reported);
+  // A reader from before the report drops it and keeps the rest of the marker.
+  expect(ProfileSwitchTimelineItemSchema.omit({ handoff: true }).parse(reported)).toEqual(item);
   const request = {
     type: "agent.profile.switch.request",
     agentId: "agent",
@@ -424,6 +743,8 @@ test("profile switch markers parse and stay optional in requests and server feat
     requestId: "request",
   };
   expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const withoutCarry = { ...request, recordedContext: true, expectedSwitchId: "switch-1" };
+  expect(SessionInboundMessageSchema.parse(withoutCarry)).toEqual(withoutCarry);
   expect(
     WSHelloMessageSchema.parse({
       type: "hello",
@@ -651,4 +972,110 @@ test("speech config reads remain compatible with clients before features and fut
       features: { voiceMode: { stt: { provider: "future", region: "eu" } } },
     }).features?.voiceMode?.stt,
   ).toEqual({ provider: "future", region: "eu" });
+});
+
+test("account quota policy is optional and later shapes stay readable", () => {
+  const base = MutableDaemonConfigSchema.parse({
+    providers: {},
+    mcp: { enabled: true, injectIntoAgents: true },
+  });
+  expect(base.accountQuotaPolicy).toBeUndefined();
+  const current = {
+    version: 1,
+    ladder: { low: 50, someday: 5 },
+    accounts: { "installation-account/a": { pool: false, floors: { someday: 1 } } },
+  };
+  // A later daemon may store a new version or non-number entries; clients still read the config.
+  for (const accountQuotaPolicy of [
+    current,
+    { version: 2, tiers: [{ name: "normal", keep: "25%" }] },
+    { ...current, ladder: { normal: "25" } },
+  ]) {
+    const read = { ...base, accountQuotaPolicy };
+    expect(MutableDaemonConfigSchema.parse(JSON.parse(JSON.stringify(read)))).toEqual(read);
+  }
+  // An older client without the key still reads the new config.
+  const oldSchema = MutableDaemonConfigSchema.omit({ accountQuotaPolicy: true });
+  expect(oldSchema.parse({ ...base, accountQuotaPolicy: current })).toMatchObject(base);
+  expect(MutableDaemonConfigPatchSchema.parse({ accountQuotaPolicy: current })).toEqual({
+    accountQuotaPolicy: current,
+  });
+  expect(MutableDaemonConfigPatchSchema.parse({ accountQuotaPolicy: null })).toEqual({
+    accountQuotaPolicy: null,
+  });
+});
+
+test("forwarded governance on a create is optional, and an older Dev drops it (#360 C2)", () => {
+  const create = {
+    type: "create_agent_request",
+    requestId: "forwarded",
+    config: { provider: "codex", cwd: "/work" },
+    labels: { "paseo.parent-agent-id": "host-worker", "paseo.parent-server-id": "srv_host" },
+  };
+  const forwardedGovernance = {
+    supervisorAgentId: "host-coordinator",
+    serverId: "srv_host",
+    workerProfileId: "shared-profile/worker",
+  };
+  expect(SessionInboundMessageSchema.parse({ ...create, forwardedGovernance })).toMatchObject({
+    forwardedGovernance,
+  });
+  expect(SessionInboundMessageSchema.parse(create)).not.toHaveProperty("forwardedGovernance");
+  // An older receiver's schema strips the field and creates the thread unchanged.
+  const older = CreateAgentRequestMessageSchema.omit({ forwardedGovernance: true });
+  const parsed = older.parse({ ...create, forwardedGovernance });
+  expect(parsed).not.toHaveProperty("forwardedGovernance");
+  expect(parsed.labels).toEqual(create.labels);
+  // Dev advertises the capability; a Host sends the field only when it is present.
+  const info = { status: "server_info", serverId: "srv_dev", features: {} };
+  expect(
+    ServerInfoStatusPayloadSchema.parse({ ...info, features: { forwardedGovernance: true } })
+      .features?.forwardedGovernance,
+  ).toBe(true);
+  expect(ServerInfoStatusPayloadSchema.parse(info).features?.forwardedGovernance).toBeUndefined();
+});
+
+test("heavy-job status reads documents from queues that know more than this schema", () => {
+  // A newer queue's document, with a kind, a state, a reason and fields this version does not know.
+  const status = {
+    version: 1,
+    kind: "pool",
+    observedAt: 1_796_680_415_658,
+    slots: 2,
+    jobs: [
+      { id: "a", label: "app tests", state: "running", pid: 9, lane: "fast" },
+      {
+        id: "b",
+        label: "server build",
+        state: "paused",
+        wait: { reason: "cooling", text: "A reason added later.", until: 1_796_680_475_658 },
+        attempts: 2,
+      },
+    ],
+  };
+  const response = {
+    type: "heavy_jobs.get_status.response",
+    payload: { requestId: "r1", status, source: "file", error: null, readAt: 1_796_680_416_000 },
+  };
+  const parsed = SessionOutboundMessageSchema.parse(response);
+  expect(parsed).toMatchObject({
+    payload: { status: { jobs: [{ id: "a" }, { id: "b", state: "paused" }] } },
+  });
+  // An environment without a status file answers with no status, which every app accepts.
+  expect(
+    SessionOutboundMessageSchema.parse({
+      ...response,
+      payload: { requestId: "r2", status: null, source: "none", error: null },
+    }).type,
+  ).toBe("heavy_jobs.get_status.response");
+  expect(
+    SessionInboundMessageSchema.parse({ type: "heavy_jobs.get_status.request", requestId: "r3" }),
+  ).toEqual({ type: "heavy_jobs.get_status.request", requestId: "r3" });
+  // Older daemons do not advertise the request; the app reads the missing flag as unsupported.
+  const info = { status: "server_info", serverId: "srv_host", features: {} };
+  expect(ServerInfoStatusPayloadSchema.parse(info).features?.heavyJobStatus).toBeUndefined();
+  expect(
+    ServerInfoStatusPayloadSchema.parse({ ...info, features: { heavyJobStatus: true } }).features
+      ?.heavyJobStatus,
+  ).toBe(true);
 });

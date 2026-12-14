@@ -11,6 +11,7 @@ import { ScheduledWorkspaceProvider } from "@/workspace/lifecycle/scheduled";
 import { ProjectMoveModalHost } from "@/workspace/project-move/modal";
 import { SidebarFolderDialogHost } from "@/sidebar-folders/dialogs";
 import { InstallationSessionHost } from "@/execution-installation/panel";
+import { MaintenancePhoneEntry } from "@/execution-installation/maintenance-status";
 import { BrowserTimeZoneReporter } from "@/execution-installation/time-zone";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
@@ -27,7 +28,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AppState, View } from "react-native";
+import { AppState, View, type LayoutChangeEvent } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
@@ -39,7 +40,6 @@ import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
-import { WorktreeSetupCalloutSource } from "@/components/worktree-setup-callout-source";
 import { DownloadToast } from "@/components/download-toast";
 import { QuittingOverlay } from "@/components/quitting-overlay";
 import { KeyboardShortcutsDialog } from "@/components/keyboard-shortcuts-dialog";
@@ -72,6 +72,7 @@ import { HorizontalScrollProvider } from "@/contexts/horizontal-scroll-context";
 import { SessionProvider } from "@/contexts/session-context";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { InstallationUpdateToasts } from "@/components/installation-update-toasts";
+import { DictationStorageNotices } from "@/dictation/storage-notices";
 import { FloatingNoticeLayoutProvider } from "@/contexts/floating-notice-layout";
 import { ToastProvider } from "@/contexts/toast-context";
 import { VoiceProvider } from "@/contexts/voice-context";
@@ -131,9 +132,11 @@ import { installWebScrollbarStyles } from "@/styles/install-web-scrollbar-styles
 import type { HostProfile } from "@/types/host-connection";
 import {
   useHasWindowChromeObstruction,
+  useWindowChromeSource,
   WindowChromeProvider,
   WindowChromeRegion,
   WindowChromeSafeArea,
+  WindowLeadingControlsWidthProvider,
 } from "@/utils/desktop-window";
 import { buildOpenProjectRoute, parseServerIdFromPathname } from "@/utils/host-routes";
 
@@ -352,6 +355,47 @@ interface AppContainerProps {
 
 const WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING = 12;
 
+/**
+ * The workspace and, when shown, the window-level sidebar toggle floating beside the window's
+ * buttons. The toggle's measured width tells a content row that owns the top-left corner how far
+ * to keep clear.
+ */
+function WindowSidebarToggleLayer({
+  shown,
+  workspaceCorners,
+  children,
+}: {
+  shown: boolean;
+  workspaceCorners: "none" | "both";
+  children: ReactNode;
+}) {
+  const [width, setWidth] = useState(0);
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const next = Math.ceil(event.nativeEvent.layout.width);
+    setWidth((current) => (current === next ? current : next));
+  }, []);
+  return (
+    <>
+      <WindowLeadingControlsWidthProvider value={shown ? width : 0}>
+        <WindowChromeRegion corners={workspaceCorners}>{children}</WindowChromeRegion>
+      </WindowLeadingControlsWidthProvider>
+      {shown ? (
+        <WindowChromeRegion corners="top-left">
+          <WindowChromeSafeArea
+            placement="inline"
+            horizontalPadding={WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING}
+            pointerEvents="box-none"
+            style={layoutStyles.windowSidebarToggle}
+            onLayout={handleLayout}
+          >
+            <WindowSidebarMenuToggle />
+          </WindowChromeSafeArea>
+        </WindowChromeRegion>
+      ) : null}
+    </>
+  );
+}
+
 function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppContainerProps) {
   const keyboardActionDispatcher = useKeyboardActionDispatcher();
   const daemons = useHosts();
@@ -421,8 +465,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
   });
   const desktopSidebarMounted = hasMountedDesktopSidebar;
   const hasTopLeftObstruction = useHasWindowChromeObstruction("top-left");
-  // Reserve window chrome once above the columns so every toolbar shares a baseline.
-  const sharedWindowChrome = chromeEnabled && !isCompactLayout;
+  // Reserve window chrome once above the columns so every toolbar shares a baseline. A browser
+  // app window with its title bar hidden is the exception: its top row is the top of the window,
+  // so each column's toolbar makes room for the browser's buttons in its own corner.
+  const windowChromeSource = useWindowChromeSource();
+  const sharedWindowChrome = chromeEnabled && !isCompactLayout && windowChromeSource !== "browser";
   const compactGesturesEnabled = chromeEnabled && isCompactLayout;
   const hasTopLeftWindowControls = hasTopLeftObstruction && !sharedWindowChrome;
   const desktopSidebarVisible = resolveDesktopSidebarVisibility({
@@ -470,7 +517,14 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WindowChromeRegion
           corners={compactGesturesEnabled ? "both" : appChromeLayout.contentCorners}
         >
-          <View style={flexStyle}>{children}</View>
+          <View style={flexStyle}>
+            {/* On phones the sidebar is closed, so running maintenance shows beneath each screen's
+                mobile toolbar. The context provider stays mounted so toggling never remounts the
+                page (#720). */}
+            <MaintenancePhoneEntry enabled={isCompactLayout && chromeEnabled}>
+              {children}
+            </MaintenancePhoneEntry>
+          </View>
         </WindowChromeRegion>
       </CompactExplorerSidebarHost>
     </View>
@@ -485,21 +539,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
           <TitlebarDragRegion />
         </WindowChromeSafeArea>
       ) : null}
-      <WindowChromeRegion corners={sharedWindowChrome ? "none" : "both"}>
+      <WindowSidebarToggleLayer
+        shown={!isCompactLayout && appChromeLayout.sidebarToggleOwner === "window"}
+        workspaceCorners={sharedWindowChrome ? "none" : "both"}
+      >
         {workspaceChrome}
-      </WindowChromeRegion>
-      {!isCompactLayout && appChromeLayout.sidebarToggleOwner === "window" ? (
-        <WindowChromeRegion corners="top-left">
-          <WindowChromeSafeArea
-            placement="inline"
-            horizontalPadding={WINDOW_SIDEBAR_TOGGLE_HORIZONTAL_PADDING}
-            pointerEvents="box-none"
-            style={layoutStyles.windowSidebarToggle}
-          >
-            <WindowSidebarMenuToggle />
-          </WindowChromeSafeArea>
-        </WindowChromeRegion>
-      ) : null}
+      </WindowSidebarToggleLayer>
       <DesktopWindowControls />
       <FloatingPanelPortalHost />
       {isCompactLayout ? sidebarChrome : null}
@@ -507,7 +552,6 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
       <RosettaCalloutSource />
       <UpdateCalloutSource />
       <LegacyAgentSkillsMigration />
-      <WorktreeSetupCalloutSource />
       <CommandCenterRootActions />
       <CommandCenterWorkspaceActions />
       <PluginCommandCenterActions />
@@ -807,6 +851,7 @@ function AppWithSidebar({ children }: { children: ReactNode }) {
       pathname === "/new" ||
       pathname === "/sessions" ||
       pathname === "/schedules" ||
+      pathname === "/dashboard" ||
       pathname === "/usage" ||
       routeHasHostShell);
 
@@ -840,6 +885,7 @@ function RootStack() {
         <Stack.Screen name="usage" />
         <Stack.Screen name="pair-scan" />
       </Stack.Protected>
+      <Stack.Screen name="dashboard" />
       <Stack.Screen name="h/[serverId]" />
       <Stack.Screen name="settings/hosts/[serverId]/index" />
       <Stack.Screen name="settings/hosts/[serverId]/[hostSection]" />
@@ -893,6 +939,7 @@ function RuntimeProviders({ children }: { children: ReactNode }) {
           <ProjectMoveModalHost />
           <SidebarFolderDialogHost />
           <InstallationUpdateToasts />
+          <DictationStorageNotices />
         </ProvidersWrapper>
       </SidebarCalloutProvider>
     </HostRuntimeBootstrapProvider>

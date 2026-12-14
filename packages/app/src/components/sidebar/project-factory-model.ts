@@ -11,6 +11,41 @@ export function factoryActions(
   if (state === "paused") return ["resume", "disable"];
   return [];
 }
+/**
+ * Turn-on actions for a project whose Factory is off, given whether its daemon offers Lean. A
+ * project saved off in Lean offers only the explicit Lean action, since a generic enable sends no
+ * mode and the daemon refuses it; crew and unset modes keep the generic action.
+ */
+export function factoryOffActions(
+  mode: string | undefined,
+  leanEligible: boolean,
+): ("enable" | "enableLean")[] {
+  if (mode === "lean") return leanEligible ? ["enableLean"] : [];
+  return leanEligible ? ["enable", "enableLean"] : ["enable"];
+}
+
+/**
+ * Where Lean may be turned on from `serverId`. Enabling claims the repository's Factory home for
+ * the enabling environment, so in an installation only its verified Host may do it: a Dev claim
+ * would keep the Host from turning Lean on later. Outside the installation descriptor, a daemon
+ * the desktop app manages is a verified standalone daemon with no home to claim. Anything else is
+ * `unverified`: nothing proves it is standalone, so it offers no enable.
+ */
+export type LeanEnablePlacement = "host" | "standalone" | "unverified" | "not-host";
+export function leanEnablePlacement(
+  installation: { environments: readonly { kind: string; serverId: string }[] } | null,
+  serverId: string | undefined,
+  desktopManaged: boolean,
+): LeanEnablePlacement {
+  if (!serverId) return "not-host";
+  if (!installation) return desktopManaged ? "standalone" : "unverified";
+  return installation.environments.some(
+    (environment) => environment.kind === "host" && environment.serverId === serverId,
+  )
+    ? "host"
+    : "not-host";
+}
+
 export function factoryRepositoryFromRemote(remote: string | null | undefined) {
   return remote ? (parseGitHubRemoteUrl(remote)?.repo ?? "") : "";
 }
@@ -46,12 +81,52 @@ export function factoryModelConfiguration(
   return { projectId, [field]: profileId };
 }
 
+/** Where the Foreman starts issue agents. Absent on daemons too old to report it. */
+export type FactoryIssueAgents = NonNullable<ProjectFactoryState["workers"]["issueAgents"]>;
+
+/**
+ * Moves issue agents to `next`. Moving them to this host runs the project's code here, so the
+ * owner confirms that first; a declined confirmation changes nothing. Resolves to the new state,
+ * or null when nothing was sent.
+ */
+export async function chooseFactoryIssueAgents(input: {
+  projectId: string;
+  current: FactoryIssueAgents;
+  next: FactoryIssueAgents;
+  confirmHost: () => Promise<boolean>;
+  invoke: (method: string, input: unknown) => Promise<unknown>;
+}): Promise<unknown> {
+  if (input.next === input.current) return null;
+  if (input.next === "host" && !(await input.confirmHost())) return null;
+  return input.invoke("factory.project.configure", {
+    projectId: input.projectId,
+    issueAgents: input.next,
+  });
+}
+
+/**
+ * Whether the owner may make this thread the project's Foreman (#360). Offered only where the
+ * daemon accepts the adoption: the thread wears this project's Foreman label, is not archived,
+ * and no Foreman is recorded, which is what a lost Factory state file leaves behind. Enable then
+ * refuses to create a second Foreman until the owner adopts the labelled one or archives it.
+ */
+export function canMakeFactoryForeman(input: {
+  projectId: string;
+  labels: Readonly<Record<string, string>> | undefined;
+  archived: boolean;
+  factory: Pick<ProjectFactoryState, "state" | "roles"> | undefined;
+}): boolean {
+  const { factory } = input;
+  if (!factory || factory.state === "unavailable" || input.archived) return false;
+  if (input.labels?.["vorteo.factory-role"] !== `${input.projectId}:factory-intake`) return false;
+  return !factory.roles.find((role) => role.role === "factory-intake")?.agentId;
+}
+
 /** The installation prefix the daemon gives per-project Factory members. */
 const PROJECT_FACTORY_INSTALLATION_PREFIX = "project-factory:";
 
 /**
- * Hosts whose part of the project already has a per-project Factory member. Only these read
- * Factory state in the sidebar; an ordinary project makes no Factory requests at all.
+ * Hosts with a per-project Factory member can supply state before the host Factory list arrives.
  */
 export function projectFactoryTargets<Host extends { serverId: string; projectId: string }>(
   hosts: readonly Host[],

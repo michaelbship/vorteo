@@ -1,5 +1,6 @@
+import { DisclosureCaret } from "./disclosure";
 import { PasswordFileHint } from "@/execution-installation/panel";
-import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   Pressable,
   Text,
@@ -100,8 +101,18 @@ export function OwnerUnlockDialog({ visible, onClose }: { visible: boolean; onCl
 }
 
 /** Keep error space stable while allowing larger text and full screen reader output. */
-function OwnerErrorSlot({ message, testID }: { message: string | null; testID: string }) {
+function OwnerErrorSlot({
+  message,
+  testID,
+  reserve = true,
+}: {
+  message: string | null;
+  testID: string;
+  /** Keep two lines of room even with no error, so nothing below moves when one appears. */
+  reserve?: boolean;
+}) {
   const { fontScale } = useWindowDimensions();
+  if (!reserve && !message) return null;
   return (
     <View style={styles.errorSlot(fontScale)} testID={`${testID}-slot`}>
       <Text
@@ -134,7 +145,17 @@ const statusAnnouncements = {
  * chosen and both are disabled. Arrow keys move between the two options and choose, as in any
  * radio group; only the chosen option is a Tab stop.
  */
-export function OwnerLockBadge({ testIDPrefix = "owner-access" }: { testIDPrefix?: string } = {}) {
+export function OwnerLockBadge({
+  testIDPrefix = "owner-access",
+  reserveErrorSpace = true,
+}: {
+  testIDPrefix?: string;
+  /**
+   * Whether the empty space for an unlock error is kept below the control. The settings sidebar
+   * turns it off: there the empty two lines read as a gap above its first group (#671).
+   */
+  reserveErrorSpace?: boolean;
+} = {}) {
   const access = useOwnerAccess();
   const compact = useIsCompactFormFactor();
   const [open, setOpen] = useState(false);
@@ -243,7 +264,7 @@ export function OwnerLockBadge({ testIDPrefix = "owner-access" }: { testIDPrefix
       <Text accessibilityLiveRegion="polite" style={styles.visuallyHidden}>
         {announcement}
       </Text>
-      <OwnerErrorSlot message={error} testID="owner-lock-error" />
+      <OwnerErrorSlot message={error} testID="owner-lock-error" reserve={reserveErrorSpace} />
       <OwnerUnlockDialog visible={open} onClose={closeDialog} />
     </View>
   );
@@ -409,11 +430,12 @@ export function OwnerLockedGroup({ title, children }: OwnerLockedGroupProps) {
     setExpanded(false);
   }, [access.status]);
   const toggle = useCallback(() => setExpanded((value) => !value), []);
+  const previewId = useId();
   const checking = access.status === "checking";
   const disclosureState = useMemo(() => ({ expanded, disabled: checking }), [expanded, checking]);
   const webDisclosureProps = useMemo(
-    () => (isWeb ? ({ "aria-expanded": expanded } as const) : null),
-    [expanded],
+    () => (isWeb ? ({ "aria-expanded": expanded, "aria-controls": previewId } as const) : null),
+    [expanded, previewId],
   );
   if (access.status === "none" || access.status === "unlocked")
     return children({ disabled: false });
@@ -446,12 +468,17 @@ export function OwnerLockedGroup({ title, children }: OwnerLockedGroupProps) {
             <Text style={settingsStyles.rowHint}>
               {expanded ? "Hide settings" : "Peek at settings"}
             </Text>
+            <DisclosureCaret expanded={expanded} />
           </Pressable>
         </View>
+        <View nativeID={previewId}>
+          {!checking && expanded ? (
+            <View style={styles.previewBody}>
+              <PeekPreview title={title}>{children({ disabled: true })}</PeekPreview>
+            </View>
+          ) : null}
+        </View>
       </SettingsCard>
-      {!checking && expanded ? (
-        <PeekPreview title={title}>{children({ disabled: true })}</PeekPreview>
-      ) : null}
       <OwnerUnlockDialog visible={open} onClose={closeDialog} />
     </View>
   );
@@ -520,7 +547,16 @@ const styles = StyleSheet.create((theme) => ({
     opacity: 0,
   },
   lockedRow: { minHeight: 112 },
+  previewBody: {
+    marginLeft: theme.spacing[2],
+    padding: theme.spacing[2],
+    borderLeftWidth: 2,
+    borderColor: theme.colors.border,
+  },
   disclosure: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[4],
     paddingBottom: theme.spacing[3],
   },

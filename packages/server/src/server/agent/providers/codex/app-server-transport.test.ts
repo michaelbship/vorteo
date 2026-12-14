@@ -1,4 +1,5 @@
 import { describe, expect, test, vi } from "vitest";
+import pino from "pino";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import {
@@ -8,6 +9,40 @@ import {
 import { CodexAppServerClient } from "./app-server-transport.js";
 
 describe("Codex app-server transport", () => {
+  test("keeps private pre-ID stdout, stderr and RPC error text off shared logs and errors", async () => {
+    const lines: string[] = [];
+    const logger = pino({ level: "trace" }, { write: (line) => lines.push(line) });
+    const secret = "private-acceptance-transport-fixture";
+    const privateChild = createCodexAppServerChildProcess();
+    const ordinaryChild = createCodexAppServerChildProcess();
+    const ordinaryClient = new CodexAppServerClient(ordinaryChild, logger);
+    let sessionId: string | undefined;
+    const privateClient = new CodexAppServerClient(privateChild, logger, () => ({
+      sessionId,
+      privateAcceptance: true,
+    }));
+    const pending = privateClient.request("thread/read", {});
+    privateChild.stdout.write(`${secret}-invalid\n`);
+    privateChild.stdout.write(
+      JSON.stringify({ id: 1, error: { code: -32000, message: secret, data: { text: secret } } }) +
+        "\n",
+    );
+    await expect(pending).rejects.toThrow("Codex request failed.");
+    sessionId = "native-session";
+    privateChild.stdout.write(
+      JSON.stringify({ method: "item/completed", params: { message: secret } }) + "\n",
+    );
+    const exited = privateClient.request("thread/read", {});
+    privateChild.stderr.write(secret);
+    privateChild.kill();
+    await expect(exited).rejects.toThrow(/^Codex app-server exited[^\n]*$/);
+    ordinaryChild.stdout.write("ordinary-session-control\n");
+    expect(lines.join("")).not.toContain(secret);
+    expect(lines.join("")).toContain("ordinary-session-control");
+    await privateClient.dispose();
+    await ordinaryClient.dispose();
+  });
+
   test("governed disposal retains custody until descendant settlement succeeds", async () => {
     const child = createCodexAppServerChildProcess();
     const kill = vi.spyOn(child, "kill");

@@ -16,6 +16,7 @@ import {
   type SnapshotRestoreStatus,
 } from "@getpaseo/protocol/installation-upgrades";
 import { writePrivateFileAtomicSync } from "../private-files.js";
+import { readLabInstallerConflict } from "./lab-installer-conflict.js";
 import { ManagedServicesSchema, type ServiceControl } from "./service-control.js";
 import {
   executeRestore,
@@ -37,6 +38,8 @@ const HealthSchema = z.strictObject({
   installationId: z.string().uuid(),
   /** The coordinator that wrote the plan. Ready means a different process answered. */
   previousPid: z.number().int().positive(),
+  /** When supplied, verify the effective startup topology of the new process. */
+  devEnabled: z.boolean().optional(),
 });
 
 export const CoordinatorSwapPlanSchema = z.strictObject({
@@ -49,6 +52,7 @@ export const CoordinatorSwapPlanSchema = z.strictObject({
   health: HealthSchema,
   outcomeFile: z.string().startsWith("/"),
   timeoutMs: z.number().int().positive(),
+  labInstallRoot: z.string().startsWith("/").optional(),
 });
 export type CoordinatorSwapPlan = z.infer<typeof CoordinatorSwapPlanSchema>;
 
@@ -81,9 +85,22 @@ export const CoordinatorConfigPlanSchema = z.strictObject({
 });
 export type CoordinatorConfigPlan = z.infer<typeof CoordinatorConfigPlanSchema>;
 
+/** Re-read the approved Dev policy without changing the Host, Dev or the selected release. */
+export const DevEnvironmentHandoffPlanSchema = z.strictObject({
+  kind: z.literal("dev-environment"),
+  id: z.string().uuid(),
+  services: ManagedServicesSchema,
+  health: HealthSchema.extend({ devEnabled: z.boolean() }),
+  dispatchBy: z.number().int().positive(),
+  outcomeFile: z.string().startsWith("/"),
+  timeoutMs: z.number().int().positive(),
+});
+export type DevEnvironmentHandoffPlan = z.infer<typeof DevEnvironmentHandoffPlanSchema>;
+
 export const HandoffPlanSchema = z.discriminatedUnion("kind", [
   CoordinatorSwapPlanSchema,
   CoordinatorConfigPlanSchema,
+  DevEnvironmentHandoffPlanSchema,
   RestorePlanSchema,
 ]);
 export type HandoffPlan = z.infer<typeof HandoffPlanSchema>;
@@ -104,6 +121,7 @@ export function readHandoffOutcome(file: string): HandoffOutcome | null {
 const HealthReplySchema = z.object({
   installationId: z.string(),
   pid: z.number().int().optional(),
+  devEnabled: z.boolean().optional(),
   bootstrap: z.object({ fenced: z.boolean().optional() }).optional(),
 });
 
@@ -129,7 +147,8 @@ export async function waitForCoordinator(
         reply.installationId === health.installationId &&
         !reply.bootstrap?.fenced &&
         reply.pid !== undefined &&
-        reply.pid !== previousPid
+        reply.pid !== previousPid &&
+        (health.devEnabled === undefined || reply.devEnabled === health.devEnabled)
       )
         return;
     } catch {
@@ -153,6 +172,17 @@ export interface SwapPorts extends HandoffPorts {
   pointLink(link: string, target: string): void;
 }
 
+async function waitForLabRestoreWindow(root: string, ports: SwapPorts): Promise<boolean> {
+  // An installer may hold the lock just long enough to discover the active Lab handoff.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const conflict = await readLabInstallerConflict(root);
+    if (!conflict) return true;
+    if (conflict.kind !== "starting" && conflict.kind !== "running") return false;
+    await ports.sleep(500);
+  }
+  return !(await readLabInstallerConflict(root));
+}
+
 /**
  * Selects the new coordinator release and restarts the service. If the new
  * coordinator does not answer in time, selects the previous release again and
@@ -168,6 +198,8 @@ export async function runCoordinatorSwap(
     detail,
     finishedAt: ports.now().toISOString(),
   });
+  if (plan.labInstallRoot && (await readLabInstallerConflict(plan.labInstallRoot)))
+    return finish("failed", "Installer or Dev environment work prevented the coordinator switch.");
   const current = ports.readLink(plan.releaseLink);
   if (current !== plan.previous && current !== plan.next)
     return finish("failed", "The coordinator release link changed. Nothing was replaced.");
@@ -178,8 +210,18 @@ export async function runCoordinatorSwap(
     return finish("succeeded", `The coordinator now runs ${plan.next}.`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    ports.pointLink(plan.releaseLink, plan.previous);
     try {
+      if (plan.labInstallRoot && !(await waitForLabRestoreWindow(plan.labInstallRoot, ports)))
+        return finish(
+          "failed",
+          `The new coordinator failed (${reason}). Installer or Dev environment work prevented restoring the coordinator release.`,
+        );
+      if (ports.readLink(plan.releaseLink) !== plan.next)
+        return finish(
+          "failed",
+          `The new coordinator failed (${reason}). The coordinator selection changed and was left in place.`,
+        );
+      ports.pointLink(plan.releaseLink, plan.previous);
       await ports.services.restart("coordinator");
       await waitForCoordinator(plan.health, plan.timeoutMs, ports, null);
       return finish(
@@ -193,6 +235,40 @@ export async function runCoordinatorSwap(
         `The new coordinator failed (${reason}), and the previous one did not come back (${detail}). Start it with the vorteo repair command.`,
       );
     }
+  }
+}
+
+/** Do not roll back the owner's Dev exclusion or restart a process that replaced the requester. */
+export async function runDevEnvironmentHandoff(
+  plan: DevEnvironmentHandoffPlan,
+  ports: HandoffPorts,
+): Promise<HandoffOutcome> {
+  const finish = (status: "succeeded" | "failed", detail: string): HandoffOutcome => ({
+    id: plan.id,
+    status,
+    detail,
+    finishedAt: ports.now().toISOString(),
+  });
+  try {
+    const before = HealthReplySchema.parse(await ports.fetchHealth(plan.health.url));
+    if (
+      before.installationId !== plan.health.installationId ||
+      before.bootstrap?.fenced ||
+      !before.pid ||
+      before.devEnabled === undefined
+    )
+      throw new Error("The current coordinator could not verify its identity and Dev environment.");
+    if (before.devEnabled === plan.health.devEnabled)
+      return finish("succeeded", "The coordinator already uses the selected Dev setting.");
+    if (before.pid !== plan.health.previousPid || ports.now().getTime() > plan.dispatchBy)
+      throw new Error(
+        "The coordinator or activation request changed before restart. Retry from Installation settings.",
+      );
+    await ports.services.restart("coordinator");
+    await waitForCoordinator(plan.health, plan.timeoutMs, ports);
+    return finish("succeeded", "The coordinator restarted and verified the selected Dev setting.");
+  } catch (error) {
+    return finish("failed", error instanceof Error ? error.message : String(error));
   }
 }
 

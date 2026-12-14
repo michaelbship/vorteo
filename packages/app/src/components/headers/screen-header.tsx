@@ -10,6 +10,7 @@ import {
 } from "@/constants/layout";
 import { WindowChromeSafeArea } from "@/utils/desktop-window";
 import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { MaintenancePhoneBar } from "@/execution-installation/maintenance-status";
 import { useSidebarSpacing } from "@/styles/sidebar-spacing";
 
 interface ScreenHeaderProps {
@@ -70,6 +71,7 @@ export function ScreenHeader({
           <View style={rightCombinedStyle}>{right}</View>
         </WindowChromeSafeArea>
       </View>
+      {isMobile ? <MaintenancePhoneBar topBorder={Boolean(borderless)} /> : null}
     </HeaderBackground>
   );
 }

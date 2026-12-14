@@ -1,4 +1,9 @@
+import type { FactoryBuilderSession } from "./providers/codex/factory-boundary.js";
 import type { Logger } from "pino";
+import type { FactoryHomePort } from "../execution-installation/factory-home.js";
+import type { DaemonConfigStore } from "../daemon-config-store.js";
+import { resolveFactoryCodexAccount } from "../execution-installation/accounts/codex-signin-consumer.js";
+import { findDefaultCodexBinary } from "./providers/codex-app-server-agent.js";
 
 import {
   ProviderSnapshotManager,
@@ -16,7 +21,35 @@ export interface AgentProviderRuntime {
 interface CreateAgentProviderRuntimeOptions {
   paseoHome: string;
   logger: Logger;
-  snapshotManager: Omit<ProviderSnapshotManagerOptions, "logger" | "openCodeBridge">;
+  snapshotManager: Omit<ProviderSnapshotManagerOptions, "logger" | "openCodeBridge" | "paseoHome">;
+}
+
+export function factoryAccountRouting(
+  installation: Pick<FactoryHomePort, "environment"> | null,
+  store: DaemonConfigStore,
+  paseoHome: string,
+  serverId: string,
+  selectBuilderBinary?: (
+    session: FactoryBuilderSession,
+    providerId: string,
+    accountKey: string,
+  ) => Promise<string | null>,
+) {
+  const resolveAccount: NonNullable<
+    ProviderSnapshotManagerOptions["resolveFactoryManagedCodexAccount"]
+  > = async (providerId, builder) =>
+    installation?.environment === "host"
+      ? resolveFactoryCodexAccount(store, paseoHome, serverId, providerId, async (key) => {
+          const selected = builder && (await selectBuilderBinary?.(builder, providerId, key));
+          return selected ?? findDefaultCodexBinary();
+        })
+      : null;
+  return {
+    snapshotOptions: { resolveFactoryManagedCodexAccount: resolveAccount },
+    async managedBuilderAccount(provider: string) {
+      return (await resolveAccount(provider))?.accountKey ?? null;
+    },
+  };
 }
 
 export async function createAgentProviderRuntime(
@@ -34,6 +67,7 @@ export async function createAgentProviderRuntime(
       ...options.snapshotManager,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
       openCodeBridge: bridge,
+      paseoHome: options.paseoHome,
     });
     let shutdownPromise: Promise<void> | null = null;
     return {

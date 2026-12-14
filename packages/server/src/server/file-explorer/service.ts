@@ -1,3 +1,5 @@
+import { mediaIdentity } from "../file-download/media.js";
+import { clipMimeTypes } from "@getpaseo/protocol/agent-questions";
 import { constants, promises as fs, type BigIntStats, type Stats } from "fs";
 import type { FileHandle } from "fs/promises";
 import path from "path";
@@ -100,8 +102,7 @@ const BINARY_MIME_TYPES: Record<string, string> = {
   ".pdf": "application/pdf",
   ".zip": "application/zip",
   ".gz": "application/gzip",
-  ".mp3": "audio/mpeg",
-  ".mp4": "video/mp4",
+  ...clipMimeTypes,
   ".woff2": "font/woff2",
 };
 
@@ -557,6 +558,7 @@ export async function writeExplorerFile({
 }
 
 export async function getDownloadableFileInfo({ root, relativePath }: ReadFileParams): Promise<{
+  identity: string;
   path: string;
   absolutePath: string;
   fileName: string;
@@ -580,6 +582,7 @@ export async function getDownloadableFileInfo({ root, relativePath }: ReadFilePa
 
     return {
       path: normalizeRelativePath({ root, targetPath: filePath.requestedPath }),
+      identity: mediaIdentity(stats),
       absolutePath: filePath.resolvedPath,
       fileName: path.basename(filePath.requestedPath),
       mimeType,

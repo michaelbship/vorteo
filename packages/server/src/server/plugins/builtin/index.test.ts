@@ -4,7 +4,9 @@ import { realpathSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
+import { hashDaemonPassword } from "../../auth.js";
+import { createLeanGitHubClient } from "../../factory/lean/github-client.js";
 import { compilePlugin } from "../compiler.js";
 import { readPluginManifest } from "../manifest.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
@@ -214,5 +216,87 @@ test("bundled Factory serves per-project state without the retired controller RP
   } finally {
     await client.close();
     await daemon.close();
+  }
+}, 60_000);
+
+test("Lean setup capability and approval reach the real authenticated Host WebSocket", async () => {
+  const root = await mkdtemp(path.join(TMP_ROOT, "factory-setup-ws-"));
+  roots.push(root);
+  const repo = path.join(root, "checkout");
+  execFileSync("git", ["init", "-q", repo]);
+  execFileSync("git", [
+    "-C",
+    repo,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/fixture/app.git",
+  ]);
+  const token = "fixture-token";
+  const commit = "a".repeat(40);
+  const tree = "b".repeat(40);
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
+    const url = new URL(input);
+    if (url.origin !== "https://api.github.com" || !url.pathname.startsWith("/repos/fixture/app"))
+      throw new Error(`Unexpected setup fixture request ${url.pathname}`);
+    expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${token}`);
+    if (url.pathname === "/repos/fixture/app")
+      return Response.json({ full_name: "fixture/app", default_branch: "main" });
+    if (url.pathname.endsWith("/git/ref/heads/main"))
+      return Response.json({ ref: "refs/heads/main", object: { type: "commit", sha: commit } });
+    if (url.pathname.endsWith("/git/commits/" + commit))
+      return Response.json({ sha: commit, tree: { sha: tree } });
+    if (url.pathname.endsWith("/git/trees/" + tree))
+      return Response.json({ sha: tree, truncated: false, tree: [] });
+    throw new Error(`Unexpected setup fixture request ${url.pathname}`);
+  });
+  const daemon = await createTestPaseoDaemon({
+    daemonVersion: "26.11.2800",
+    pluginsEnabled: false,
+    auth: { password: hashDaemonPassword("fixture-password") },
+    builtinPlugins: new BuiltinPluginLoader(resolveBuiltinPluginsRoot(), ["factory"]),
+    createLeanGitHub: (readMachineCount) =>
+      createLeanGitHubClient(readMachineCount, async () => token),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "26.11.2800",
+    clientType: "browser",
+    password: "fixture-password",
+  });
+  try {
+    await client.connect();
+    expect(client.getLastServerInfoMessage()?.features?.factoryLeanSetup).toBe(true);
+    const result = await client.addProject(repo);
+    if (!result.project) throw new Error(result.error ?? "Fixture project registration failed");
+    const { projectId } = result.project;
+    expect(
+      await client.invokePluginRpc("factory", "factory.lean.config.read", { projectId }),
+    ).toMatchObject({
+      repository: "fixture/app",
+      defaultBranch: "main",
+      commit,
+      proposalMode: "github",
+    });
+    await expect(
+      client.invokePluginRpc("factory", "factory.lean.config.propose", {
+        projectId,
+        repository: "fixture/app",
+        defaultBranch: "main",
+        baseCommit: commit,
+        content: "{}",
+      }),
+    ).rejects.toThrow("Unlock installation owner controls");
+    await expect(
+      client.invokePluginRpc("factory", "factory.project.enable", {
+        projectId,
+        repository: "fixture/app",
+        mode: "lean",
+      }),
+    ).rejects.toThrow("Reload Vorteo");
+  } finally {
+    await client.close();
+    await daemon.close();
+    vi.unstubAllGlobals();
   }
 }, 60_000);

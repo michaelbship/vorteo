@@ -3,12 +3,15 @@ import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { findQueueAcceptanceEvidence } from "./evidence.js";
+import { answeredQuestionId } from "../agent/questions/model.js";
+import { classifyQueueAcceptance } from "./evidence.js";
 import {
   QueueAcceptedMessageSchema,
   QueueIdSchema as IdSchema,
   QueueSnapshotSchema as SnapshotSchema,
   QueueOperationSchema as OperationSchema,
+  QUEUE_EDIT_HOLD_EXPIRED_CODE,
+  type QueueEditHoldOperation,
   type QueueOperation,
   type QueueSnapshot,
   type QueueItem,
@@ -33,20 +36,33 @@ const RecordSchema = z.object({
     z.object({ messageId: IdSchema, attemptId: IdSchema, turnId: z.string().nullable() }),
   ),
   submissions: z.array(
-    QueueAcceptedMessageSchema.extend({ restoreMissing: z.boolean().optional() }),
+    QueueAcceptedMessageSchema.extend({
+      restoreMissing: z.boolean().optional(),
+      clientMessageId: z.string().optional(),
+    }),
   ),
   providerMessageIds: z.array(z.object({ messageId: IdSchema, providerMessageId: z.string() })),
+  dispatchClientMessageIds: z
+    .array(
+      z.object({
+        messageId: IdSchema,
+        clientMessageId: z.string(),
+        retryCount: z.number().int().nonnegative(),
+      }),
+    )
+    .optional(),
 });
 const OutcomeSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("accepted"), turnId: z.string().nullable() }),
   z.object({ status: z.literal("failed"), reason: z.string().max(4000) }),
   z.object({ status: z.literal("uncertain"), reason: z.string().max(4000) }),
 ]);
+export type QueueSettlementOutcome = z.infer<typeof OutcomeSchema>;
 interface Settlement {
   agentId: string;
   messageId: string;
   attemptId: string;
-  outcome: z.infer<typeof OutcomeSchema>;
+  outcome: QueueSettlementOutcome;
 }
 type QueueRecord = z.infer<typeof RecordSchema>;
 
@@ -58,6 +74,7 @@ export class QueueStoreError extends Error {
       | "revision_conflict"
       | "missing"
       | "delivery_conflict"
+      | typeof QUEUE_EDIT_HOLD_EXPIRED_CODE
       | "full",
     message: string,
   ) {
@@ -73,13 +90,76 @@ interface RestartContinuationRelease {
   keepContinuation: boolean;
 }
 
+export interface QueueMutationOptions {
+  /** Place an enqueued item ahead of ordinary queued messages while preserving in-flight and earlier prioritized items. */
+  insertAtFront?: boolean;
+}
+
 // The daemon is the single writer. Each task's read/modify/commit belongs in this
 // lane, including reads, so no caller can observe an uncommitted mutation.
+/** Shown when more than one provider message could be this delivery: it may already have arrived. */
+export const AMBIGUOUS_DELIVERY_REASON =
+  "Delivery could not be confirmed: this message appears more than once in the thread's history, so the host cannot tell which copy is this delivery. Check the thread before retrying, because a retry may send it again; otherwise discard it.";
+
+/**
+ * Shown on an uncertain message that its history never confirmed. It may have been received
+ * without evidence the host can match, so the text says unconfirmed, not failed, and warns
+ * that a retry may send it twice.
+ */
+export const UNCONFIRMED_DELIVERY_REASON =
+  "Delivery could not be confirmed: this message is not in the thread's history. It may not have reached the agent, or it may have arrived without a record the host can match. Check the thread before retrying, because a retry may send it again; otherwise discard it.";
+
+/** An edit hold lasts this long after its last renewal, so a closed or silent editor cannot block delivery. */
+export const EDIT_HOLD_MS = 2 * 60 * 1000;
+
+/** Shown when another editor holds the message, so its edit is never lost. */
+export const EDIT_HELD_MESSAGE = "This message is being edited in another window.";
+
+/** A backward daemon clock step this small leaves a fresh hold active. */
+const EDIT_HOLD_CLOCK_SLACK_MS = 10_000;
+
+/** Renewals stop this long after a holder first held the message, so an abandoned edit still sends. */
+export const EDIT_HOLD_MAX_MS = 30 * 60 * 1000;
+
+/** Shown when renewal reaches the cap; the message sends as written once the current hold ends. */
+export const EDIT_HOLD_EXPIRED_MESSAGE =
+  "This message has been held for editing for 30 minutes, so it will send as written in about 2 minutes. Save your edit now to change it.";
+
+/**
+ * The item's hold while it is unexpired. An expired hold counts as absent everywhere, and so
+ * does one ending further ahead than a fresh hold could, which bounds a backward clock step or
+ * a corrupted queue file to one hold period.
+ */
+export function activeEditHold(item: QueueItem, now: number): QueueItem["editHold"] | undefined {
+  const hold = item.editHold;
+  if (!hold) return undefined;
+  const expiresAt = Date.parse(hold.expiresAt);
+  return expiresAt > now && expiresAt <= now + EDIT_HOLD_MS + EDIT_HOLD_CLOCK_SLACK_MS
+    ? hold
+    : undefined;
+}
+
+/**
+ * When this holder first held the item. The start survives a renewal gap or reload shorter than
+ * one hold period; a hold lapsed longer than that left the message free to deliver, so holding it
+ * again starts fresh. An unreadable or future time counts as now.
+ */
+function editHeldSince(item: QueueItem, holderId: string, now: number): number {
+  const hold = item.editHold;
+  if (hold?.holderId !== holderId || !hold.heldSince) return now;
+  if (!(Date.parse(hold.expiresAt) > now - EDIT_HOLD_MS)) return now;
+  const since = Date.parse(hold.heldSince);
+  return Number.isFinite(since) && since <= now ? since : now;
+}
+
 export class MessageQueueStore {
   private readonly tails = new Map<string, Promise<void>>();
   /** Called after an acceptance commits, whether by delivery, steering or history repair. */
   onAccepted?: (agentId: string, item: QueueItem) => void;
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   private notifyAccepted(agentId: string, items: readonly QueueItem[]): void {
     for (const item of items) this.onAccepted?.(agentId, item);
@@ -290,6 +370,9 @@ export class MessageQueueStore {
       // A pause holds back ordinary delivery, not a named item steered into an active turn.
       const paused = record.snapshot.paused && !head?.sendNow && !messageId;
       if (!head || paused || head.delivery.status !== "queued") return null;
+      // A message open for editing waits, and so does everything behind it, until the hold ends.
+      if (activeEditHold(head, this.now())) return null;
+      delete head.editHold;
       head.delivery = {
         status: "dispatching",
         attemptId: randomUUID(),
@@ -347,37 +430,143 @@ export class MessageQueueStore {
     });
   }
 
+  /**
+   * Accepts uncertain items that the agent's history shows were received. With `unconfirmedBefore`,
+   * an uncertain item whose attempt started earlier and that this complete history read does not
+   * show is marked failed with an honest reason, so it stops prompting history reads and the owner
+   * decides whether to retry or discard it. Nothing is delivered or dropped.
+   */
   reconcileHistory(
     agentId: string,
     history: readonly AgentStreamEvent[],
+    options?: { unconfirmedBefore?: number },
   ): Promise<{ snapshot: QueueSnapshot; changed: boolean }> {
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
       const accepted: QueueItem[] = [];
+      let unconfirmed = false;
       for (const item of record.snapshot.items) {
         if (item.delivery.status !== "uncertain") continue;
         const nativeId = record.providerMessageIds.find(
           (entry) => entry.messageId === item.id,
         )?.providerMessageId;
-        const evidence = findQueueAcceptanceEvidence(item, nativeId, history);
-        if (!evidence) continue;
+        const expectedClientMessageId = record.dispatchClientMessageIds?.find(
+          (entry) => entry.messageId === item.id,
+        )?.clientMessageId;
+        const acceptance = classifyQueueAcceptance(
+          item,
+          nativeId,
+          history,
+          expectedClientMessageId,
+        );
+        if (acceptance.kind !== "accepted") {
+          const startedAt = Date.parse(item.delivery.startedAt);
+          if (
+            options?.unconfirmedBefore !== undefined &&
+            Number.isFinite(startedAt) &&
+            startedAt < options.unconfirmedBefore
+          ) {
+            item.delivery = {
+              status: "failed",
+              attemptId: item.delivery.attemptId,
+              reason:
+                acceptance.kind === "ambiguous"
+                  ? AMBIGUOUS_DELIVERY_REASON
+                  : UNCONFIRMED_DELIVERY_REASON,
+            };
+            unconfirmed = true;
+          }
+          continue;
+        }
+        const { evidence } = acceptance;
         record.accepted.push({
           messageId: item.id,
           attemptId: item.delivery.attemptId,
           turnId: evidence.turnId,
         });
-        record.submissions.push({ item, ...evidence });
+        record.submissions.push({
+          item,
+          ...evidence,
+          ...(expectedClientMessageId && expectedClientMessageId !== item.id
+            ? { clientMessageId: expectedClientMessageId }
+            : {}),
+        });
         accepted.push(item);
       }
-      const changed = accepted.length > 0;
+      const changed = accepted.length > 0 || unconfirmed;
       if (changed) {
         const ids = new Set(accepted.map((item) => item.id));
         record.snapshot.items = record.snapshot.items.filter((entry) => !ids.has(entry.id));
         record.snapshot.revision += 1;
         await this.commit(record);
-        this.notifyAccepted(agentId, accepted);
+        if (accepted.length > 0) this.notifyAccepted(agentId, accepted);
       }
       return { snapshot: record.snapshot, changed };
+    });
+  }
+
+  dispatchClientMessageId(agentId: string, messageId: string): Promise<string> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      return (
+        record.dispatchClientMessageIds?.find((entry) => entry.messageId === messageId)
+          ?.clientMessageId ?? messageId
+      );
+    });
+  }
+
+  /**
+   * Returns a freshly-accepted prompt back to the head of the queue when the provider
+   * immediately stops at `quota_exhausted` without making progress, allocating a fresh
+   * retry clientMessageId so subsequent reconciliation never collides with the rejected attempt.
+   */
+  requeueQuotaRejected(input: {
+    agentId: string;
+    messageId: string;
+    attemptId: string;
+  }): Promise<QueueSnapshot | null> {
+    return this.serial(input.agentId, async () => {
+      const record = await this.load(input.agentId);
+      const acceptedIndex = record.accepted.findIndex(
+        (receipt) => receipt.messageId === input.messageId && receipt.attemptId === input.attemptId,
+      );
+      if (acceptedIndex < 0) return null;
+      const submissionIndex = record.submissions.findIndex(
+        (entry) => entry.item.id === input.messageId,
+      );
+      if (submissionIndex < 0) return null;
+      const submission = record.submissions[submissionIndex];
+      const restItems = record.snapshot.items.filter(
+        (candidate) => candidate.id !== submission.item.id,
+      );
+      if (restItems.length >= 100) return null;
+      record.submissions.splice(submissionIndex, 1);
+      record.accepted.splice(acceptedIndex, 1);
+      record.providerMessageIds = record.providerMessageIds.filter(
+        (entry) => entry.messageId !== input.messageId,
+      );
+      const entries = (record.dispatchClientMessageIds ??= []);
+      const existingDispatch = entries.find((entry) => entry.messageId === input.messageId);
+      const nextRetryCount = (existingDispatch?.retryCount ?? 0) + 1;
+      const nextClientMessageId = `${input.messageId}:retry:${nextRetryCount}`;
+      if (existingDispatch) {
+        existingDispatch.retryCount = nextRetryCount;
+        existingDispatch.clientMessageId = nextClientMessageId;
+      } else {
+        entries.push({
+          messageId: input.messageId,
+          clientMessageId: nextClientMessageId,
+          retryCount: nextRetryCount,
+        });
+      }
+      const restored: QueueItem = { ...submission.item };
+      delete restored.sendNow;
+      restored.delivery = { status: "queued" };
+      restored.revision = submission.item.revision + 1;
+      record.snapshot.items = [restored, ...restItems];
+      record.snapshot.revision += 1;
+      await this.commit(record);
+      return record.snapshot;
     });
   }
 
@@ -388,18 +577,19 @@ export class MessageQueueStore {
   }): Promise<void> {
     return this.serial(input.agentId, async () => {
       const record = await this.load(input.agentId);
-      if (!record.messageIds.includes(input.messageId)) return;
-      const existing = record.providerMessageIds.find(
-        (entry) => entry.messageId === input.messageId,
-      );
+      const resolvedId =
+        record.dispatchClientMessageIds?.find((entry) => entry.clientMessageId === input.messageId)
+          ?.messageId ?? input.messageId;
+      if (!record.messageIds.includes(resolvedId)) return;
+      const existing = record.providerMessageIds.find((entry) => entry.messageId === resolvedId);
       if (existing?.providerMessageId === input.providerMessageId) return;
       if (existing) existing.providerMessageId = input.providerMessageId;
       else
         record.providerMessageIds.push({
-          messageId: input.messageId,
+          messageId: resolvedId,
           providerMessageId: input.providerMessageId,
         });
-      const submission = record.submissions.find((entry) => entry.item.id === input.messageId);
+      const submission = record.submissions.find((entry) => entry.item.id === resolvedId);
       if (submission) submission.providerMessageId = input.providerMessageId;
       await this.commit(record);
     });
@@ -442,11 +632,17 @@ export class MessageQueueStore {
         const providerMessageId = record.providerMessageIds.find(
           (entry) => entry.messageId === item.id,
         )?.providerMessageId;
+        const dispatchClientMessageId = record.dispatchClientMessageIds?.find(
+          (entry) => entry.messageId === item.id,
+        )?.clientMessageId;
         record.submissions.push({
           item,
           turnId: outcome.turnId,
           acceptedAt: new Date().toISOString(),
           ...(providerMessageId ? { providerMessageId } : {}),
+          ...(dispatchClientMessageId && dispatchClientMessageId !== item.id
+            ? { clientMessageId: dispatchClientMessageId }
+            : {}),
         });
         record.snapshot.items = record.snapshot.items.filter(
           (candidate) => candidate.id !== item.id,
@@ -496,10 +692,13 @@ export class MessageQueueStore {
     agentId: string,
     input: QueueOperation,
     beforeCommit?: () => Promise<void>,
+    options?: QueueMutationOptions,
   ): Promise<QueueSnapshot> {
     const operation = OperationSchema.parse(input);
     if (JSON.stringify(operation).length > 1_000_000)
       throw new QueueStoreError("full", "The queued message exceeds the content limit.");
+    if (operation.kind === "hold_edit" || operation.kind === "release_edit")
+      return this.changeEditHold(agentId, operation);
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
       const fingerprint = createHash("sha256").update(JSON.stringify(operation)).digest("hex");
@@ -524,7 +723,7 @@ export class MessageQueueStore {
         (restart.phase !== "held" || restart.abandoned || record.snapshot.paused)
       )
         return record.snapshot;
-      apply(record, operation);
+      apply(record, operation, this.now(), options);
       record.snapshot.revision += 1;
       record.receipts.push({
         operationId: operation.operationId,
@@ -538,29 +737,68 @@ export class MessageQueueStore {
       return record.snapshot;
     });
   }
+
+  /**
+   * Holds keep no operation receipt and record no ingress evidence: they change no content,
+   * renewing is idempotent, and a renewal every 30 seconds would otherwise grow both without bound.
+   * Neither the item nor the snapshot revision changes: the editor's eventual edit still matches
+   * the item, and pause or reorder from another client is not refused while an editor is open.
+   * Clients accept a snapshot at an equal revision, so the new hold still reaches them.
+   */
+  private changeEditHold(
+    agentId: string,
+    operation: QueueEditHoldOperation,
+  ): Promise<QueueSnapshot> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const item = record.snapshot.items.find((candidate) => candidate.id === operation.messageId);
+      if (operation.kind === "release_edit") {
+        if (item?.editHold?.holderId !== operation.holderId) return record.snapshot;
+        delete item.editHold;
+      } else {
+        if (!item) throw new QueueStoreError("missing", "The queued message no longer exists.");
+        if (item.revision !== operation.expectedRevision)
+          throw new QueueStoreError(
+            "revision_conflict",
+            "The queued message changed. Review the current version.",
+          );
+        if (item.delivery.status !== "queued")
+          throw new QueueStoreError(
+            "delivery_conflict",
+            "Delivery has already been attempted. Resolve its outcome before changing the message.",
+          );
+        const now = this.now();
+        const held = activeEditHold(item, now);
+        if (held && held.holderId !== operation.holderId)
+          throw new QueueStoreError("delivery_conflict", EDIT_HELD_MESSAGE);
+        const heldSince = editHeldSince(item, operation.holderId, now);
+        if (now - heldSince >= EDIT_HOLD_MAX_MS)
+          throw new QueueStoreError(QUEUE_EDIT_HOLD_EXPIRED_CODE, EDIT_HOLD_EXPIRED_MESSAGE);
+        item.editHold = {
+          holderId: operation.holderId,
+          heldSince: new Date(heldSince).toISOString(),
+          expiresAt: new Date(now + EDIT_HOLD_MS).toISOString(),
+        };
+      }
+      await this.commit(record);
+      return record.snapshot;
+    });
+  }
 }
 
-function apply(record: QueueRecord, operation: QueueOperation): void {
+function apply(
+  record: QueueRecord,
+  operation: Exclude<QueueOperation, QueueEditHoldOperation>,
+  now: number,
+  options?: QueueMutationOptions,
+): void {
   const snapshot = record.snapshot;
   if (operation.kind === "reorder") {
     reorder(snapshot, operation);
     return;
   }
   if (operation.kind === "enqueue") {
-    if (record.messageIds.includes(operation.messageId))
-      throw new QueueStoreError("message_conflict", "This message ID has already been used.");
-    if (snapshot.items.length >= 100) throw new QueueStoreError("full", "The queue is full.");
-    assertContent(operation);
-    snapshot.items.push({
-      id: operation.messageId,
-      text: operation.text,
-      attachments: operation.attachments,
-      ...(operation.context ? { context: operation.context } : {}),
-      revision: 0,
-      createdAt: new Date().toISOString(),
-      delivery: { status: "queued" },
-    });
-    record.messageIds.push(operation.messageId);
+    enqueue(record, operation, options);
     return;
   }
   if (operation.kind === "pause") {
@@ -606,6 +844,9 @@ function apply(record: QueueRecord, operation: QueueOperation): void {
     return;
   }
   if (operation.kind === "send_now") {
+    // Sending the unedited text would lose the edit. The editor saves first, which releases it.
+    if (activeEditHold(item, now))
+      throw new QueueStoreError("delivery_conflict", EDIT_HELD_MESSAGE);
     if (snapshot.items.some((entry) => entry.delivery.status !== "queued" || entry.sendNow))
       throw new QueueStoreError(
         "delivery_conflict",
@@ -620,7 +861,50 @@ function apply(record: QueueRecord, operation: QueueOperation): void {
   item.text = operation.text;
   item.attachments = operation.attachments;
   item.context = operation.context;
+  // Submitting the edit releases its hold in the same commit.
+  delete item.editHold;
   item.revision += 1;
+}
+
+function enqueue(
+  record: QueueRecord,
+  operation: Extract<QueueOperation, { kind: "enqueue" }>,
+  options?: QueueMutationOptions,
+): void {
+  const snapshot = record.snapshot;
+  if (record.messageIds.includes(operation.messageId))
+    throw new QueueStoreError("message_conflict", "This message ID has already been used.");
+  if (snapshot.items.length >= 100) throw new QueueStoreError("full", "The queue is full.");
+  assertContent(operation);
+  const created: QueueItem = {
+    id: operation.messageId,
+    text: operation.text,
+    attachments: operation.attachments,
+    ...(operation.context ? { context: operation.context } : {}),
+    revision: 0,
+    createdAt: new Date().toISOString(),
+    delivery: { status: "queued" },
+  };
+  if (options?.insertAtFront) {
+    snapshot.items.splice(frontInsertIndex(snapshot.items), 0, created);
+  } else {
+    snapshot.items.push(created);
+  }
+  record.messageIds.push(operation.messageId);
+}
+
+function frontInsertIndex(items: readonly QueueItem[]): number {
+  let index = 0;
+  while (index < items.length) {
+    const existing = items[index]!;
+    const staysAhead =
+      existing.delivery.status !== "queued" ||
+      Boolean(existing.sendNow) ||
+      answeredQuestionId(existing.id) !== null;
+    if (!staysAhead) break;
+    index += 1;
+  }
+  return index;
 }
 
 function clearImmediateRequests(snapshot: QueueSnapshot): void {

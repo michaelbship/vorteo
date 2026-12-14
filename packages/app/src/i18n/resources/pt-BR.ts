@@ -1,9 +1,71 @@
+import { previewStatus } from "./preview-status";
 import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
-  projectFactory: en.projectFactory,
+  previewStatus: previewStatus["pt-BR"],
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "Máquina principal",
+      policyPrimaryHint:
+        "Altera a máquina principal de todas as filas configuradas, inclusive as fixadas.",
+      policyBuilder: "Provedor do Builder",
+      policyBuilderHint: "Escolha um tipo de provedor para as próximas compilações.",
+      policyScratch: "Projetos de teste usam uma única conta para as três funções.",
+      policyChanges: "Alterações propostas",
+      policyInvalid:
+        "Confira o JSON da política. Use uma única máquina principal e um único provedor do Builder.",
+      policyStale:
+        "A política mudou ou não pôde ser atualizada. Copie as alterações, feche o editor e abra-o novamente.",
+      policyUnavailable: "{{name}} (indisponível localmente)",
+      pendingBeta: "Versão beta pendente",
+      betaWindow: "Entrega a partir de {{time}}",
+      betaHeld: "Em espera",
+      holdBeta: "Reter versão beta",
+      holdBetaHint:
+        "Reter a versão cancela esta execução. Um lote posterior pode adicionar outra versão beta à fila.",
+      confirmHoldBeta: "Cancelar esta execução da versão beta",
+      holdingBeta: "Cancelando…",
+      betaCancelled: "Execução da versão beta cancelada.",
+      unlockBeta: "Desbloqueie os controles de instalação para reter esta versão beta.",
+    },
+    releases: {
+      ...en.projectFactory.releases,
+      recipeGrant: {
+        title: "Receita de entrega",
+        hint: "Factory só entrega uma receita que o proprietário aprovou em um commit exato.",
+        review: "Revisar a receita de entrega",
+        reading: "Lendo a receita…",
+        enrollTitle: "Aprovar a receita de entrega",
+        rebaselineTitle: "Aprovar a receita de entrega alterada",
+        replaces: "Substitui a receita aprovada {{id}}",
+        repository: "{{repository}} em {{branch}}",
+        commit: "Commit {{sha}}",
+        primary: "Entrega a partir de {{primary}}",
+        recipeDigest: "Resumo da receita {{digest}}",
+        checkoutDigest: "Resumo do checkout {{digest}}",
+        files: "Arquivos protegidos",
+        noFiles:
+          "Esta receita não declara arquivos. A aprovação cobre apenas a receita em linha acima; os scripts que ela executa não ficam fixados.",
+        file: "{{path}} · modo {{mode}} · {{sha}}",
+        recipe: "Receita executável",
+        approve: "Aprovar esta receita",
+        approving: "Aprovando…",
+        approved: "Receita de entrega aprovada.",
+        expired: "O acesso de proprietário expirou. Desbloqueie e revise a receita novamente.",
+        unavailable: "Factory não confirmou esta receita. Revise-a novamente antes de aprovar.",
+        unsupported: "Atualize o coordenador para revisar receitas de entrega aqui.",
+      },
+    },
+  },
+  factorySetup: en.factorySetup,
+  projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
+  // Draft English until the wording is approved, then translated.
+  codexAdoption: en.codexAdoption,
+  automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
       "Não foi possível pesquisar nesta conversa. Verifique a conexão com o host e tente novamente.",
@@ -73,6 +135,9 @@ export const ptBR: TranslationResources = {
       folderOutsideWorkspace: "{{path}} está fora deste workspace",
       unexpectedDictationError: "Ocorreu um erro inesperado ao processar o ditado.",
       hostConnectionLost: "Conexão com o host perdida. Tente novamente quando reconectar.",
+      hostRequestTimeout: "O host não respondeu a tempo. Verifique a conexão e tente novamente.",
+      hostRestarting:
+        "O host está reiniciando ou instalando uma atualização. Tente novamente quando ele reconectar.",
     },
     connectionStatus: {
       online: "Online",
@@ -120,6 +185,29 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} está com esta conversa aberta, então o Vorteo não pode escrever nela. Sua mensagem não foi enviada e continua na caixa.",
+      quitApp:
+        "Encerre esse aplicativo no computador em que ele é executado; fechar só a janela pode não liberar a conversa. Depois, tente novamente.",
+      closeThere: "Feche a conversa lá e tente novamente.",
+      tryAgain: "Tentar novamente",
+      continueInCopy: "Continuar em uma cópia",
+      copyHint:
+        "Continue este tópico em uma cópia da conversa. Seu rascunho fica na caixa de texto.",
+      reconnect: "Reconecte-se ao host e tente novamente.",
+      holders: {
+        chatgpt_desktop: "O aplicativo ChatGPT para desktop",
+        codex_desktop: "O aplicativo Codex para desktop",
+        vscode_extension: "A extensão do Codex no VS Code",
+        cursor_extension: "A extensão do Codex no Cursor",
+        codex_daemon: "O servidor de apps do Codex em segundo plano",
+        codex_cli: "Uma sessão do Codex em um terminal",
+        vorteo: "Outra sessão do Vorteo",
+        other: "Outro programa ({{program}})",
+        unknown: "Outro programa do Codex",
+      },
+    },
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
       mobile: "Mensagem, @files, /commands",
@@ -257,6 +345,10 @@ export const ptBR: TranslationResources = {
       implement: "Implementar",
       question: "Como você quer prosseguir?",
       proposedPlan: "Plano proposto",
+      questionNotFound: "Não foi possível encontrar onde esta pergunta foi feita na conversa.",
+      approvalNotFound:
+        "Não foi possível encontrar onde esta aprovação foi solicitada na conversa.",
+      mode: "Esta conversa está no modo {{mode}}.",
     },
   },
   agentPanel: {
@@ -297,6 +389,8 @@ export const ptBR: TranslationResources = {
     empty: "Nenhuma sessão ainda",
     noMatches: "Nenhuma sessão corresponde",
     tooManyMatches: "Muitos resultados — refine a busca",
+    messageSearchPartial_one: "Não foi possível buscar no texto de 1 sessão",
+    messageSearchPartial_other: "Não foi possível buscar no texto de {{count}} sessões",
     hostLoadFailed: "{{host}}: Não foi possível carregar o histórico",
     searchPlaceholder: "Buscar no histórico",
     actions: {
@@ -306,6 +400,10 @@ export const ptBR: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "Nova sessão",
+    messageMatch: {
+      user: "Você:",
+      assistant: "Resposta:",
+    },
     dateSections: {
       recent: "Recentes",
       today: "Hoje",
@@ -381,10 +479,53 @@ export const ptBR: TranslationResources = {
       start: "Iniciar ditado por voz",
       cancel: "Cancelar ditado",
       retry: "Tentar ditado novamente",
+      saveAudio: "Salvar áudio",
+      audioReady: "O arquivo de áudio está pronto. Toque em Salvar áudio de novo.",
+      preparingAudio: "Preparando o arquivo de áudio…",
+      saveFailed: "Não foi possível salvar o áudio. Tente novamente.",
+      truncatedNotice: "O final desta gravação pode estar faltando.",
+      unsent: {
+        title: "Gravações não enviadas",
+        notice: "Gravações não enviadas: {{count}}",
+        dismiss: "Ocultar por enquanto",
+        overlayAction: "Outras gravações não enviadas",
+        complete: "Completa",
+        partial: "Parcial",
+        mayBeTruncated: "O final pode estar faltando",
+        memoryOnly: "Não salva neste dispositivo",
+        draft: "Rascunho",
+        threadUnavailable: "Conversa indisponível",
+        retryHere: "Tentar de novo neste editor",
+        busy: "Conclua ou descarte primeiro o ditado atual.",
+        gone: "Esta gravação não está mais disponível.",
+        retryFailed: "Não foi possível tentar esta gravação novamente. Ela continua na lista.",
+        discard: "Descartar",
+        discardConfirm:
+          "Descartar a gravação de {{date}} ({{length}})? Ela não poderá ser recuperada.",
+        keep: "Manter",
+        empty: "Nenhuma gravação não enviada.",
+      },
+      recordingKept: "Sua gravação foi mantida.",
+      recordingNotSaved:
+        "Esta gravação não está salva neste dispositivo. Mantenha esta página aberta até ela ser enviada, ou salve o áudio.",
+      recordingEvicted: "Uma gravação antiga não enviada foi removida para liberar espaço.",
+      storageUnavailable:
+        "Este dispositivo não consegue salvar gravações agora. Mantenha esta página aberta até o ditado ser enviado.",
       insert: "Inserir transcrição",
       insertAndSend: "Inserir transcrição e enviar",
       failed: "Falha no ditado: {{error}}",
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      stillTranscribing: "O host ainda está transcrevendo uma gravação longa. Não houve falha.",
+      errors: {
+        speechService: "O serviço de voz do host não respondeu. Tente novamente.",
+        speechDecodeFailed:
+          "O serviço de voz do host não conseguiu transcrever esta gravação. Tente novamente.",
+        speechNotConfigured: "O ditado não está configurado no host.",
+        streamLost: "O host perdeu este ditado. Tente novamente.",
+        transcriptionTimeout: "O host demorou demais para transcrever. Tente novamente.",
+        hostRestarting:
+          "O host está reiniciando ou instalando uma atualização. Tente novamente quando ele voltar.",
+      },
     },
     question: {
       responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",
@@ -1207,7 +1348,8 @@ export const ptBR: TranslationResources = {
       failed: "Com falha",
       readyToReview: "Para revisar",
       working: "Em execução",
-      done: "Concluído",
+      done: "Ocioso",
+      waiting: "Aguardando",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
@@ -1297,12 +1439,6 @@ export const ptBR: TranslationResources = {
       sessions: "Histórico",
       search: "Buscar",
       schedules: "Agendamentos",
-    },
-    worktreeSetup: {
-      title: "Configurar scripts de worktree",
-      description:
-        "Adicione comandos de configuração para que novos worktrees instalem dependências e se preparem automaticamente.",
-      openProjectSettings: "Abrir configurações do projeto",
     },
     focus: {
       focusItem: "Focar em {{name}}",
@@ -2074,6 +2210,7 @@ export const ptBR: TranslationResources = {
     pillLabelMany: "{{count}} subagentes",
     pillLabelWorking: "{{count}} em execução",
     pillLabelFailed: "{{count}} com falha",
+    finishedCount: "{{count}} concluídos",
     pillLabelNeedsInputOne: "1 precisa de resposta",
     pillLabelNeedsInputMany: "{{count}} precisam de resposta",
     pillLabelReadyToReview: "{{count}} para revisar",
@@ -2082,7 +2219,36 @@ export const ptBR: TranslationResources = {
     archiveAction: "Arquivar {{label}}",
     archiveTooltip: "Arquivar subagente",
     archiveFinishedAction: "Limpar concluídos",
-    archiveFinishedRetry: "Tentar novamente ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Trabalho em segundo plano",
+    runningCount: "{{count}} em execução",
+    info: "Comandos e monitores que este agente deixou em execução depois que seu turno terminou. Quando um termina ou relata algo, o agente é avisado e esta conversa acorda sozinha. Eles são encerrados se o ambiente de execução do agente reiniciar.",
+    kind: {
+      command: "Comando em segundo plano",
+      monitor: "Monitor",
+      other: "Tarefa em segundo plano",
+    },
+    status: {
+      running: "Em execução",
+      completed: "Concluído",
+      failed: "Falhou",
+      stopped: "Interrompido",
+      lost: "Perdido",
+      other: "Desconhecido",
+    },
+    explain: {
+      commandRunning:
+        "Ainda em execução. Quando terminar, o agente será avisado e esta conversa acordará sozinha.",
+      monitorRunning:
+        "Monitorando. Cada novo relato acorda esta conversa para que o agente possa reagir.",
+      otherRunning: "Ainda em execução. O agente será avisado quando terminar.",
+      completed: "Terminou sem erro. O agente tem o resultado.",
+      failed: "Terminou com erro. O agente foi avisado.",
+      stopped: "Encerrado de propósito. Não é um erro.",
+      lost: "O ambiente de execução do agente reiniciou e isto terminou junto. Peça ao agente para iniciá-lo de novo se ainda precisar.",
+      other: "Esta versão do aplicativo não reconhece o estado.",
+    },
   },
   panels: {
     draft: {
@@ -2144,6 +2310,33 @@ export const ptBR: TranslationResources = {
       subtitle: "Arquivos do espaço de trabalho",
       tooltip: "Explorar arquivos do espaço de trabalho",
       chooseFile: "Escolha um arquivo",
+    },
+    sharedFiles: {
+      incomplete: "Não foi possível ler o histórico de algumas conversas.",
+      label: "Arquivos compartilhados",
+      subtitle: "Arquivos compartilhados neste espaço de trabalho",
+      tooltip: "Explorar os arquivos compartilhados nas conversas deste espaço de trabalho",
+      filterLabel: "Tipo",
+      filterAll: "Todos",
+      filterImages: "Imagens",
+      filterFiles: "Arquivos",
+      searchPlaceholder: "Buscar arquivos compartilhados",
+      clearSearch: "Limpar busca",
+      emptyTitle: "Nenhum arquivo compartilhado ainda",
+      emptyDescription:
+        "Os arquivos que você envia e os que os agentes vinculam nas respostas aparecem aqui.",
+      noMatches: "Nenhum arquivo corresponde",
+      unsupported: "Atualize este host para listar os arquivos compartilhados.",
+      loadFailed: "Não foi possível carregar os arquivos compartilhados.",
+      retry: "Tentar novamente",
+      fromYou: "Você",
+      fromAgent: "Agente",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · não está mais no host",
+      open: "Abrir {{name}}",
+      openThread: "Abrir a conversa {{thread}}",
+      untitledThread: "Conversa sem título",
+      truncated: "Apenas os arquivos mais recentes são exibidos.",
     },
     pullRequest: {
       label: "Pull request",
@@ -2211,6 +2404,38 @@ export const ptBR: TranslationResources = {
   sidebarCallout: {
     dismiss: "Dispensar",
   },
+  buildQueue: {
+    counts: "{{running}} em execução · {{waiting}} aguardando",
+    holdsUp: "segura {{n}} conversas",
+    holdsUpOne: "segura 1 conversa",
+    spoken: {
+      running: "em execução",
+      position: "nº {{n}} na fila",
+      startedBy: "iniciado por {{thread}}",
+      noThread: "não iniciado por uma conversa",
+      opens: "Abre a conversa que o iniciou.",
+    },
+    title: "Fila de builds",
+    scope: "Todas as conversas deste computador",
+    scopeMany: "Todas as conversas destes computadores",
+    idleLine: "ociosa",
+    asOf: "às {{time}}",
+    now: "agora",
+    minutesAgo: "−{{n}} min",
+    running: "Em execução",
+    waiting: "Aguardando, na ordem",
+    next: "próximo",
+    yours: "seu",
+    unknownThread: "Conversa desconhecida",
+    noThread: "Não veio de uma conversa",
+    legendRunning: "em execução",
+    legendWaiting: "aguardando desde",
+    reason: {
+      slot: "O nº 1 espera {{job}}",
+      starting: "O nº 1 está começando",
+      memory: "Em espera: pouca memória",
+    },
+  },
   contextWindow: {
     noData: "Sem dados de contexto",
     accessibilityNoData: "Janela de contexto: sem dados de contexto",
@@ -2259,6 +2484,13 @@ export const ptBR: TranslationResources = {
     },
   },
   providerUsage: {
+    codexSignOut: {
+      action: "Sair em todos os ambientes",
+      title: "Sair do Codex em todos os ambientes?",
+      message:
+        "Isso desconecta o Host desta conta do ChatGPT e revoga o login, então Host e Dev perdem o acesso até você conectar de novo.",
+      confirm: "Sair em todos",
+    },
     checkUsage: "Consultar uso",
     checkUsageHint: "Aplica-se a {{host}} em todos os dispositivos",
     off: "O uso está desativado em {{host}}.",
@@ -2709,6 +2941,20 @@ export const ptBR: TranslationResources = {
         contentWidthAccessibility: "Largura do conteúdo em pixels",
         reset: "Redefinir",
         resetAccessibility: "Redefinir a largura do conteúdo",
+        browserTitleBar: "Barra de título do navegador",
+        browserTitleBarHidden: "Oculta",
+        browserTitleBarShown: "Visível",
+        browserTitleBarUnavailable: "Indisponível",
+        browserTitleBarHiddenHint:
+          "A linha superior do Vorteo é o topo desta janela. Para mostrar a barra de título de novo, clique na seta no canto superior direito.",
+        browserTitleBarShownHint:
+          "Para ocultá-la, clique na seta à direita da barra de título. Sem seta? Feche esta janela e abra o Vorteo de novo.",
+        browserTitleBarTabHint:
+          "Disponível quando o Vorteo está instalado como app pelo Chrome, Edge ou Brave e aberto na própria janela.",
+        browserTitleBarUnsupportedHint:
+          "Disponível no Chrome, Edge e Brave em um computador, com o Vorteo instalado como app.",
+        browserTitleBarDesktopAppHint:
+          "O app de desktop do Vorteo desenha a própria barra de título.",
       },
       syntax: {
         title: "Sintaxe",

@@ -11,7 +11,8 @@ export const MaintenanceNoticePlacement = createContext<"floating" | "sidebar" |
   "floating",
 );
 const Spinner = withUnistyles(LoadingSpinner);
-const spinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const spinnerColor = (theme: Theme) => ({ color: theme.colors.foreground });
+const SIDEBAR_SPINNER_SIZE = 28;
 
 /** Dismissal hides this notice only. Request decisions remain in Installation controls. */
 export function MaintenanceNotice({
@@ -83,7 +84,6 @@ export function MaintenanceNotice({
         onPress={onReview}
         testID={testID}
       >
-        <Spinner uniProps={spinnerColor} size={16} />
         <View style={styles.copy}>
           <Text style={styles.title} numberOfLines={1}>
             {title}
@@ -92,17 +92,37 @@ export function MaintenanceNotice({
             {description}
           </Text>
         </View>
+        {!onCancel ? (
+          <View
+            style={styles.spinner}
+            aria-hidden
+            importantForAccessibility="no-hide-descendants"
+            testID={testID ? `${testID}-spinner` : undefined}
+          >
+            <Spinner uniProps={spinnerColor} size={SIDEBAR_SPINNER_SIZE} prominent />
+          </View>
+        ) : null}
       </Pressable>
       {onCancel ? (
-        <Button
-          variant="ghost"
-          size="sm"
-          onPress={onCancel}
-          accessibilityLabel={`Cancel: ${title}`}
-          testID={testID ? `${testID}-cancel` : undefined}
-        >
-          Cancel
-        </Button>
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            onPress={onCancel}
+            accessibilityLabel={`Cancel: ${title}`}
+            testID={testID ? `${testID}-cancel` : undefined}
+          >
+            Cancel
+          </Button>
+          <View
+            style={styles.spinner}
+            aria-hidden
+            importantForAccessibility="no-hide-descendants"
+            testID={testID ? `${testID}-spinner` : undefined}
+          >
+            <Spinner uniProps={spinnerColor} size={SIDEBAR_SPINNER_SIZE} prominent />
+          </View>
+        </>
       ) : null}
     </View>
   );
@@ -127,6 +147,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   review: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 },
   copy: { flex: 1, minWidth: 0 },
+  spinner: { flexShrink: 0, alignItems: "center", justifyContent: "center" },
   title: { fontSize: theme.fontSize.sm, lineHeight: 16, color: theme.colors.foreground },
   description: { fontSize: theme.fontSize.sm, lineHeight: 16, color: theme.colors.foregroundMuted },
 }));

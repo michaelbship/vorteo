@@ -144,12 +144,32 @@ export const PASEO_TOOL_CATALOG = {
   update_checklist: { label: "Update checklist", completedLabel: "Updated checklist" },
   get_questions: { label: "Read questions", completedLabel: "Read questions" },
   update_questions: { label: "Update questions", completedLabel: "Updated questions" },
-  publish_preview: { label: "Publish preview", completedLabel: "Published preview" },
-  get_preview_feedback: { label: "Read preview feedback", completedLabel: "Read preview feedback" },
+  publish_artifact: { label: "Publish artifact", completedLabel: "Published artifact" },
+  remove_artifact: { label: "Remove artifact", completedLabel: "Removed artifact" },
+  clear_artifacts: { label: "Clear artifacts", completedLabel: "Cleared artifacts" },
+  get_artifact_feedback: {
+    label: "Read artifact feedback",
+    completedLabel: "Read artifact feedback",
+  },
+  publish_preview: { label: "Publish artifact", completedLabel: "Published artifact" },
+  get_preview_feedback: {
+    label: "Read artifact feedback",
+    completedLabel: "Read artifact feedback",
+  },
   get_thread_goal: { label: "Read thread goal", completedLabel: "Read thread goal" },
   update_thread_goal: { label: "Update thread goal", completedLabel: "Updated thread goal" },
   pause_goal: { label: "Pause goal", completedLabel: "Paused goal" },
   // Agents
+  request_lead_launch: {
+    label: "Request lead launch",
+    completedLabel: "Asked the owner to confirm a lead launch",
+    context: field("title", "initialPrompt"),
+    detail: {
+      promptField: "initialPrompt",
+      inputOrder: ["workspaceId", "profileId", "provider", "title", "reason"],
+      outputFields: ["status", "questionId"],
+    },
+  },
   create_agent: {
     label: "Create agent",
     completedLabel: "Created agent",
@@ -198,6 +218,29 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Set agent mode",
     context: field("modeId"),
     detail: { inputOrder: ["agentId", "modeId"] },
+  },
+  reopen_worker_after_usage_limit: {
+    label: "Reopen quota-stopped worker",
+    completedLabel: "Checked worker recovery",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId"] },
+  },
+  switch_agent_profile: {
+    label: "Switch thread account",
+    completedLabel: "Switched thread account",
+    context: targetAgent(),
+    detail: {
+      inputOrder: [
+        "agentId",
+        "workspaceId",
+        "projectId",
+        "sourceProvider",
+        "provider",
+        "profileId",
+        "reason",
+        "dryRun",
+      ],
+    },
   },
   cancel_agent: {
     label: "Cancel agent",

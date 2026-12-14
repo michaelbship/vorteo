@@ -1,5 +1,5 @@
 import { TaskCardRow } from "@/agent-stream/task-card-row";
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -13,13 +13,11 @@ import {
   type MenuPageDefinition,
   type MenuTriggerState,
 } from "@/components/ui/menu";
-import { StatusRing } from "@/components/status-ring";
+import { STATUS_MARK_GLYPH_INSET, StatusMark } from "@/components/status-mark";
 import { STATUS_RING_HALO_INSET } from "@/components/status-ring/geometry";
 import { isWeb } from "@/constants/platform";
 import { hoverGroup, hoverStyle, hoverSurface, rowSurface } from "@/styles/hover";
-import { getStatusDotColor } from "@/utils/status-dot-color";
-import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { agentStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
 
 /**
@@ -222,7 +220,14 @@ export interface ComposerTrackRowProps {
    * panel stays open: Back returns to the list.
    */
   opensPage?: string;
+  /**
+   * Trailing interactive controls rendered as siblings beside the row's Pressable inside the same
+   * row frame and hover group, so action buttons never nest inside a `<button>` element.
+   */
+  trailing?: ReactNode;
   disabled?: boolean;
+  /** Set on a row that folds other rows, so assistive technology hears whether they are shown. */
+  expanded?: boolean;
   accessibilityLabel?: string;
   testID?: string;
 }
@@ -265,36 +270,101 @@ function MenuTrackRow(props: ComposerTrackRowProps): ReactElement {
 
 function TrackRowContent({
   children,
+  trailing,
   onPress,
   inline,
   opensPage,
   disabled = false,
+  expanded,
   accessibilityLabel,
   accessibilityHint,
   testID,
 }: ComposerTrackRowProps): ReactElement {
+  const [trailingPressed, setTrailingPressed] = useState(false);
+  const handlePressIn = useCallback(() => setTrailingPressed(true), []);
+  const handlePressOut = useCallback(() => setTrailingPressed(false), []);
+
   const renderRow = useCallback(
     (pressed: boolean, hoverable: boolean) => {
       const content = typeof children === "function" ? children({ pressed }) : children;
-      if (inline) return <TaskCardRow>{content}</TaskCardRow>;
+      if (inline) {
+        return (
+          <TaskCardRow>
+            {content}
+            {trailing}
+          </TaskCardRow>
+        );
+      }
       let rowStyle: StyleProp<ViewStyle> = styles.row;
       if (pressed) rowStyle = [styles.rowActive, styles.rowPressedSurface];
       else if (hoverable) rowStyle = [styles.row, styles.rowHoverable];
-      return <View style={rowStyle}>{content}</View>;
+      return (
+        <View style={rowStyle}>
+          {content}
+          {trailing}
+        </View>
+      );
     },
-    [children, inline],
+    [children, inline, trailing],
   );
   const renderPressed = useCallback(
     ({ pressed }: { pressed: boolean }) => renderRow(pressed, true),
     [renderRow],
   );
 
+  // Native reads the state object; web needs the attribute, as on the pill's trigger.
+  const accessibilityState = useMemo(
+    () => (expanded === undefined ? undefined : { expanded }),
+    [expanded],
+  );
   const menuDataSet = useMemo(
     () => (inline ? undefined : { menuItem: "true", menuDisabled: disabled ? "true" : "false" }),
     [inline, disabled],
   );
   if (!onPress && !opensPage) {
     return <View accessibilityLabel={accessibilityLabel}>{renderRow(false, false)}</View>;
+  }
+
+  if (trailing) {
+    const content =
+      typeof children === "function" ? children({ pressed: trailingPressed }) : children;
+    const trigger = (
+      <Pressable
+        accessibilityRole={inline ? "button" : "menuitem"}
+        dataSet={menuDataSet}
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={accessibilityHint}
+        testID={testID}
+        disabled={disabled}
+        onPress={onPress}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        style={styles.rowPressTarget}
+      >
+        {content}
+      </Pressable>
+    );
+    if (inline) {
+      return (
+        <View style={styles.rowHoverGroup}>
+          <TaskCardRow>
+            {trigger}
+            {trailing}
+          </TaskCardRow>
+        </View>
+      );
+    }
+    const rowStyle: StyleProp<ViewStyle> = trailingPressed
+      ? [styles.rowActive, styles.rowPressedSurface]
+      : [styles.row, styles.rowHoverable];
+    return (
+      <View style={styles.rowHoverGroup}>
+        <View style={rowStyle}>
+          {trigger}
+          {trailing}
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -304,6 +374,8 @@ function TrackRowContent({
         dataSet={menuDataSet}
         accessibilityLabel={accessibilityLabel}
         accessibilityHint={accessibilityHint}
+        accessibilityState={accessibilityState}
+        aria-expanded={expanded}
         testID={testID}
         disabled={disabled}
         onPress={onPress}
@@ -315,8 +387,7 @@ function TrackRowContent({
 }
 
 /**
- * A segment's state mark. Running is the ring every other running indicator in the app uses; the
- * rest are the dot it grows from.
+ * A segment's state mark: the shared mark for its state, as the sidebar and tabs draw it.
  *
  * Each one is sized to the glyph you can see rather than to a slot wide enough for the largest of
  * them. The mark leads the pill, so a box wider than its glyph is padding on both sides at once:
@@ -333,39 +404,15 @@ export function ComposerTrackMark({
   if (!bucket) {
     return null;
   }
-  if (bucket === "running") {
-    return (
-      <View style={styles.ringMark}>
-        <StatusRing />
-      </View>
-    );
-  }
-  return <View style={dotColorStyle(bucket)} />;
-}
-
-function dotColorStyle(bucket: Exclude<SidebarStateBucket, "running">) {
-  switch (bucket) {
-    case "needs_input":
-      return styles.dotNeedsInput;
-    case "failed":
-      return styles.dotFailed;
-    case "attention":
-      return styles.dotAttention;
-    case "done":
-      return styles.dotDone;
-  }
+  // The pill sits on surface1; the alert and the cross cut their strokes through to it.
+  const mark = <StatusMark state={bucket} surface="surface1" />;
+  const { shape } = agentStateMark(bucket);
+  if (shape === "ring") return <View style={styles.ringMark}>{mark}</View>;
+  if (shape === "alert" || shape === "cross") return <View style={styles.glyphMark}>{mark}</View>;
+  return mark;
 }
 
 const styles = StyleSheet.create((theme) => {
-  // Colours come from the one bucket-to-colour map so the pill cannot drift from the status dots
-  // everywhere else, and are baked into each variant so the style prop stays a stable object.
-  const statusDot = (bucket: Exclude<SidebarStateBucket, "running">) => ({
-    width: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    height: STATUS_INDICATOR_FILLED_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: getStatusDotColor({ theme, bucket, showDoneAsInactive: true }) ?? undefined,
-  });
-
   // The rail every panel row sits on: inset from the panel edge so the fill is a rounded block
   // inside it, and tall enough that revealing an action button cannot resize the row.
   //
@@ -408,6 +455,15 @@ const styles = StyleSheet.create((theme) => {
     rowHoverable: hoverSurface(theme.colors.surface1, theme.colors.surface2),
     rowPressedSurface: rowSurface(theme.colors.surface2),
     rowHoverGroup: hoverGroup(COMPOSER_TRACK_ROW_HOVER_GROUP),
+    rowPressTarget: {
+      flexGrow: 1,
+      flexShrink: 1,
+      flexBasis: "auto",
+      minWidth: 0,
+      flexDirection: "row",
+      alignItems: "center",
+      alignSelf: "stretch",
+    },
     // Matches `composerPillStyles.bodyActive`; browser-owned so it clears when the pill moves.
     pillHoverable: hoverStyle({ backgroundColor: theme.colors.surface2 }),
     // Segments sit twice as far apart as a mark sits from its own text, so a count reads as
@@ -430,9 +486,9 @@ const styles = StyleSheet.create((theme) => {
     ringMark: {
       margin: -STATUS_RING_HALO_INSET,
     },
-    dotNeedsInput: statusDot("needs_input"),
-    dotFailed: statusDot("failed"),
-    dotAttention: statusDot("attention"),
-    dotDone: statusDot("done"),
+    // Likewise trims the alert's and the cross's knockout ring, which nothing here needs.
+    glyphMark: {
+      margin: -STATUS_MARK_GLYPH_INSET,
+    },
   };
 });

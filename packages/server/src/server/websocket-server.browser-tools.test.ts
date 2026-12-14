@@ -283,7 +283,9 @@ function createVoiceAssistantWebSocketServer(params: {
   const { httpServer, broker } = params;
   const agentManager = {
     supportsRestartContinuation: () => false,
+    supportsChecklistWakeConditions: () => false,
     setAgentAttentionCallback() {},
+    setOwnerCommandRecords() {},
     subscribe: () => () => {},
     getMetricsSnapshot: () => ({
       total: 0,
@@ -320,7 +322,7 @@ function createVoiceAssistantWebSocketServer(params: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({ onChange: vi.fn(() => () => {}) }),
     createStub<CheckoutDiffManager>({
       subscribe: () => {},
       scheduleRefreshForCwd: () => {},

@@ -13,23 +13,50 @@ interface ComposerSurfaceState {
 
 export interface ComposerSurfacePresentation {
   input: ComposerSurfaceState;
+  toolbar: ComposerSurfaceState;
   overlay: ComposerSurfaceState;
 }
 
 const INPUT_PRESENTATION: ComposerSurfacePresentation = {
   input: { opacity: 1, pointerEvents: "auto" },
+  toolbar: { opacity: 1, pointerEvents: "auto" },
   overlay: { opacity: 0, pointerEvents: "none" },
 };
 
 const OVERLAY_PRESENTATION: ComposerSurfacePresentation = {
   input: { opacity: 0, pointerEvents: "none" },
+  toolbar: { opacity: 0, pointerEvents: "none" },
   overlay: { opacity: 1, pointerEvents: "auto" },
 };
 
+// Mobile dictation sits over the bottom toolbar; keep existing draft text visible above it.
+const OVERLAY_WITH_VISIBLE_DRAFT_PRESENTATION: ComposerSurfacePresentation = {
+  input: { opacity: 1, pointerEvents: "none" },
+  toolbar: { opacity: 0, pointerEvents: "none" },
+  overlay: { opacity: 1, pointerEvents: "auto" },
+};
+
+export function shouldKeepDraftVisibleDuringOverlay(input: {
+  mobileComposerEnabled: boolean;
+  showDictationOverlay: boolean;
+  isFullscreen: boolean;
+  hasLiveText: boolean;
+  attachmentCount: number;
+}): boolean {
+  return (
+    input.mobileComposerEnabled &&
+    input.showDictationOverlay &&
+    !input.isFullscreen &&
+    (input.hasLiveText || input.attachmentCount > 0)
+  );
+}
+
 export function resolveComposerSurfacePresentation(
   showOverlay: boolean,
+  options?: { keepDraftVisible?: boolean },
 ): ComposerSurfacePresentation {
-  return showOverlay ? OVERLAY_PRESENTATION : INPUT_PRESENTATION;
+  if (!showOverlay) return INPUT_PRESENTATION;
+  return options?.keepDraftVisible ? OVERLAY_WITH_VISIBLE_DRAFT_PRESENTATION : OVERLAY_PRESENTATION;
 }
 
 interface StopRealtimeVoiceContext {

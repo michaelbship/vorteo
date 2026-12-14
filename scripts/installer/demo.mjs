@@ -39,8 +39,8 @@ export async function runDemo({
   line("\nQuestions");
   const dev = await question(
     "dev-container",
-    "Provision a Dev container where agents work? It needs Docker.",
-    "yes",
+    "Provision an optional Docker Dev container? (Default: no — Host-only, link remote Nodes anytime)",
+    "no",
     (v) => ["yes", "no"].includes(v),
   );
   const name = await question("name", "Installation name?", "Vorteo", (v) => v.length <= 64);

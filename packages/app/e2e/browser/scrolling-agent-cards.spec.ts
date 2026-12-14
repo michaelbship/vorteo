@@ -14,9 +14,13 @@ import { expect, test, type Page } from "../support/fixtures";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { expectAgentTabActive } from "../support/helpers/launcher";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
-
-// This spec handles the "Set up worktree scripts" notice itself.
-test.use({ dismissWorktreeSetupCallout: false });
+import { getServerId } from "../support/helpers/server-id";
+import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
+import {
+  heavyQueueLabels,
+  showRunningHeavyJob,
+  startHeavyJob,
+} from "../support/helpers/heavy-jobs";
 
 async function verifyGoalPauseHelp(page: Page, goalCard: Locator, width: number) {
   const pauseGoal = goalCard.getByRole("button", {
@@ -279,6 +283,7 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     version: "1.0.0",
   });
   const previous = await client.getDaemonConfig();
+  let heavyJob: { stop(): Promise<void> } | null = null;
   try {
     const childIds: string[] = [];
     for (let i = 0; i < 5; i++) {
@@ -334,6 +339,8 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
       },
     };
     await mockGoalObservation(page, agent.agentId, goalState);
+    // A running job, so the Build queue card takes part in the shared card checks.
+    heavyJob = showRunningHeavyJob({ label: "card layout build", agentId: agent.agentId });
     await writeFile(
       path.join(pluginDirectory, "paseo-plugin.json"),
       JSON.stringify({ id: pluginId, requirements: pluginRequirements }),
@@ -358,9 +365,6 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(pluginDirectory);
     await openAgentRoute(page, agent);
-    // This fixture has no setup scripts. Dismiss its actionable notice before
-    // exercising the cards beneath the floating notification stack.
-    await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
     // Supporting cards are portaled into the workspace dock, outside the message panel.
     const stack = page.locator("body");
     await expect(stack.getByTestId("agent-journal-card")).toHaveCount(0);
@@ -415,6 +419,7 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
       "agent-goal-bar",
       "agent-task-progress-card",
       "agent-journal-card",
+      "build-queue-card",
       "subagents-card",
       "shared-message-queue",
     ];
@@ -595,6 +600,7 @@ test("agents, tasks, plugin pills, queue and goals share the scrolling footer", 
     });
     await client.close();
     await journal.close();
+    await heavyJob?.stop();
     await agent.cleanup();
     await rm(pluginDirectory, { recursive: true, force: true });
   }
@@ -605,6 +611,7 @@ async function checkCollapsedGrid(page: Page) {
     "agent-goal-toggle",
     "checklist-toggle",
     "agent-journal-toggle",
+    "build-queue-toggle",
     "subagents-group-paseo-toggle",
   ];
   for (const width of [1800, 390, 320]) {
@@ -777,7 +784,6 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
   });
   try {
     await openAgentRoute(page, agent);
-    await page.getByTestId(/^worktree-setup-callout-.*-dismiss$/).click();
     await revealSupportingCards(page, 1400);
     await expect(page.getByTestId("agent-task-progress-card")).not.toBeAttached();
     await client.mutateAgentChecklist(agent.agentId, {
@@ -1118,6 +1124,15 @@ async function checkDisclosures(stack: Locator) {
     await expect(disclosure).toHaveAttribute("aria-expanded", "true");
     await expect(body).toBeVisible();
   }
+  // Cards without heading actions fold and unfold the same way.
+  const buildQueue = stack.getByTestId("build-queue-toggle");
+  await buildQueue.scrollIntoViewIfNeeded();
+  await buildQueue.click();
+  await expect(buildQueue).toHaveAttribute("aria-expanded", "false");
+  await expect(stack.getByTestId("build-queue-timeline")).toBeHidden();
+  await buildQueue.click();
+  await expect(buildQueue).toHaveAttribute("aria-expanded", "true");
+  await expect(stack.getByTestId("build-queue-timeline")).toBeVisible();
 }
 
 test("shared card group and thread resize independently and preserve saved widths", async ({
@@ -1311,6 +1326,94 @@ test("shared card group and thread resize independently and preserve saved width
   }
 });
 
+test.describe("Background work", () => {
+  test.use({ hasTouch: true });
+
+  test("background work card lists what the agent left running at desktop and compact widths", async ({
+    page,
+  }, info) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1700, height: 900 });
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "background-work-",
+      title: "Background work",
+    });
+    try {
+      await openAgentRoute(page, agent);
+      await agent.client.sendAgentMessage(agent.agentId, "Emit synthetic background work.");
+      for (const width of [1700, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        await revealSupportingCards(page, width);
+        const card = page.getByTestId("background-work-card").filter({ visible: true });
+        await expect(card).toBeVisible({ timeout: 30_000 });
+        await card.scrollIntoViewIfNeeded();
+
+        // Running work leads in the order it started; what ended follows, most recent first.
+        const rows = card.locator('[data-testid^="background-work-row-"]');
+        await expect(rows).toHaveCount(6);
+        expect(
+          await rows.evaluateAll((elements) => {
+            const ids = [];
+            for (const element of elements) ids.push(element.getAttribute("data-testid"));
+            return ids;
+          }),
+        ).toEqual(
+          [
+            "mock-dev",
+            "mock-ci",
+            "mock-lost",
+            "mock-old-watch",
+            "mock-tests",
+            "mock-typecheck",
+          ].map((id) => `background-work-row-${id}`),
+        );
+
+        await page.screenshot({ path: info.outputPath(`background-work-${width}.png`) });
+
+        // The row explains itself: its command is one hover or tap away.
+        const details = card.getByTestId("background-work-details-mock-dev");
+        if (width > 600) {
+          await details.hover();
+        } else {
+          await details.evaluate((trigger) => {
+            // Chromium emits compatibility mouse hover events before the touch click.
+            const compatibilityHover = new AbortController();
+            const suppressHover = (event: Event) => {
+              if (event.target instanceof Node && trigger.contains(event.target)) {
+                event.stopImmediatePropagation();
+              }
+            };
+            for (const type of ["mouseover", "mouseenter"]) {
+              document.addEventListener(type, suppressHover, {
+                capture: true,
+                signal: compatibilityHover.signal,
+              });
+            }
+            trigger.addEventListener("click", compatibilityHover.abort.bind(compatibilityHover), {
+              once: true,
+            });
+          });
+          await details.tap();
+        }
+        await expect(page.getByTestId("background-work-tooltip-mock-dev")).toContainText(
+          "npm run dev -- --port 4100",
+        );
+        await page.screenshot({ path: info.outputPath(`background-work-details-${width}.png`) });
+        await page.mouse.move(0, 0);
+        await page.keyboard.press("Escape");
+
+        // Collapsing keeps the heading and hides the rows.
+        await card.getByTestId("background-work-toggle").click();
+        await expect(rows).toHaveCount(0);
+        await card.getByTestId("background-work-toggle").click();
+        await expect(rows).toHaveCount(6);
+      }
+    } finally {
+      await agent.cleanup();
+    }
+  });
+});
+
 // Product regression, reported to Builds on 2026-10-25: card explanations still open on hover,
 // but no longer on keyboard focus or on a press at phone width (commit not identified). The
 // keyboard and tap variants were removed; add them back once those paths work again.
@@ -1375,5 +1478,89 @@ test("blocked task explanation is accessible by hover at 1400px", async ({ page 
   } finally {
     await client.close();
     await agent.cleanup();
+  }
+});
+
+// One width: the shared card checks above cover the card's place at phone widths.
+const BUILD_QUEUE_WIDTH = 1400;
+
+test("build queue card appears for real queued jobs and opens the thread that started one", async ({
+  page,
+}, testInfo) => {
+  const width = BUILD_QUEUE_WIDTH;
+  test.setTimeout(300_000);
+  await page.setViewportSize({ width, height: 900 });
+  await page.emulateMedia({ colorScheme: "dark" });
+  const viewer = await seedMockAgentWorkspace({
+    repoPrefix: "build-queue-viewer-",
+    title: "Build queue viewer",
+  });
+  const builder = await seedMockAgentWorkspace({
+    repoPrefix: "build-queue-builder-",
+    title: "Build queue builder",
+  });
+  // Count the daemon's answers, so "no card" is checked after one arrived, not after a sleep.
+  let answers = 0;
+  page.on("websocket", (socket) =>
+    socket.on("framereceived", ({ payload }) => {
+      if (String(payload).includes("heavy_jobs.get_status.response")) answers += 1;
+    }),
+  );
+  const jobs: { stop(): Promise<void> }[] = [];
+  try {
+    await openAgentRoute(page, viewer);
+    await revealSupportingCards(page, width);
+    await expect.poll(() => answers, { timeout: 30_000 }).toBeGreaterThan(0);
+    // No queue has written a status file, so the card stays out of the way.
+    await expect(page.getByTestId("build-queue-card")).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`build-queue-before-${width}.png`) });
+
+    // The builder's job takes the slot; the viewer's waits behind it. Labels name this attempt,
+    // so a status file left by an earlier one cannot satisfy the checks, and the queue's memory
+    // guard may hold a start back for a while on a busy machine.
+    const run = `#${testInfo.retry + 1}`;
+    jobs.push(startHeavyJob({ label: `server build ${run}`, agentId: builder.agentId }));
+    await expect
+      .poll(() => heavyQueueLabels()?.running ?? [], { timeout: 90_000 })
+      .toEqual([`server build ${run}`]);
+    jobs.push(startHeavyJob({ label: `app tests ${run}`, agentId: viewer.agentId }));
+    await expect
+      .poll(() => heavyQueueLabels()?.waiting ?? [], { timeout: 30_000 })
+      .toEqual([`app tests ${run}`]);
+    // And one started outside any thread, which has no thread to open.
+    jobs.push(startHeavyJob({ label: `typecheck ${run}` }));
+    await expect
+      .poll(() => heavyQueueLabels()?.waiting ?? [], { timeout: 30_000 })
+      .toEqual([`app tests ${run}`, `typecheck ${run}`]);
+    // A host without a status file is read rarely; reloading reads it now.
+    await page.reload();
+    await revealSupportingCards(page, width);
+
+    const card = page.getByTestId("build-queue-card").filter({ visible: true }).first();
+    await expect(async () => {
+      await card.scrollIntoViewIfNeeded();
+      await expect(card).toBeVisible();
+    }).toPass({ timeout: 30_000 });
+    const running = card.getByTestId("build-queue-running");
+    const waiting = card.getByTestId("build-queue-waiting");
+    const rows = "[data-testid^='build-queue-row-']";
+    await expect(running.locator(rows)).toHaveCount(1);
+    await expect(waiting.locator(rows)).toHaveCount(2);
+    // The viewer's own job is marked, the first in line says why it waits, and the line
+    // reports the thread it holds up.
+    await expect(waiting.locator("[data-testid^='build-queue-mine-']")).toHaveCount(1);
+    await expect(running.locator("[data-testid^='build-queue-mine-']")).toHaveCount(0);
+    await expect(card.getByTestId("build-queue-first-reason")).not.toBeEmpty();
+    await expect(card.getByTestId("build-queue-held")).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath(`build-queue-after-${width}.png`) });
+
+    await running.locator(rows).first().click();
+    const builderWorkspace = buildHostWorkspaceRoute(getServerId(), builder.workspaceId);
+    await page.waitForURL((url) => url.pathname.startsWith(builderWorkspace));
+    await expectAgentTabActive(page, builder.agentId);
+  } finally {
+    await Promise.all(jobs.map((job) => job.stop()));
+    await viewer.cleanup();
+    await builder.cleanup();
   }
 });

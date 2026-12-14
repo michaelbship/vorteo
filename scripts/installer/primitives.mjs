@@ -8,11 +8,13 @@ import {
   mkdirSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isInsideFolder } from "../lib/projects-folder.mjs";
+import { collectContainerInventory, collectWritableBindRoots } from "./container-inventory.mjs";
 
 const execute = promisify(execFile);
 
@@ -36,15 +38,21 @@ export function xml(value) {
 }
 
 /** Writes atomically with mode 600, creating private parents. */
-export function privateWrite(file, data) {
+export function privateWrite(file, data, beforeRename) {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${randomUUID()}.tmp`;
   writeFileSync(temporary, data, { mode: 0o600, flag: "wx" });
-  renameSync(temporary, file);
+  try {
+    beforeRename?.();
+    renameSync(temporary, file);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
-export function writeJson(file, data) {
-  privateWrite(file, JSON.stringify(data, null, 2) + "\n");
+export function writeJson(file, data, beforeRename) {
+  privateWrite(file, JSON.stringify(data, null, 2) + "\n", beforeRename);
 }
 
 // Commands still running, so a stopped installer never leaves a build or Docker step behind.
@@ -146,14 +154,11 @@ export async function build(command, args, cwd, log, environment = {}, runComman
 
 /** Host paths that any container, running or stopped, can write through a bind mount. */
 export async function writableBindRoots(docker, runCommand = run) {
-  const ids = (await runCommand(docker, ["ps", "-aq"])).split(/\s+/).filter(Boolean);
-  if (!ids.length) return [];
-  const containers = JSON.parse(await runCommand(docker, ["inspect", ...ids]));
-  return containers.flatMap((container) =>
-    container.Mounts.filter((mount) => mount.Type === "bind" && mount.RW).map(
-      (mount) => mount.Source,
-    ),
-  );
+  return collectWritableBindRoots(docker, runCommand);
+}
+
+export function readContainerInventory(docker, options = {}, runCommand = run) {
+  return collectContainerInventory(docker, options, runCommand, canonicalFuturePath, within);
 }
 
 export function canonicalFuturePath(file) {

@@ -1,3 +1,4 @@
+import { SettingsDisclosure } from "@/components/settings/disclosure";
 import { ServiceAccessSection } from "../service-access-section";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Text, View } from "react-native";
@@ -28,6 +29,7 @@ import { HostRestartControls } from "./host-restart-controls";
 import { useSystemAdapter } from "./use-system-adapter";
 import type { SystemAction } from "./system-status-model";
 import { currentSystemRestarts, type SystemTarget } from "./system-adapter-model";
+import { useOnHealthCardReveal } from "@/execution-installation/health-cards";
 type Adapter = ReturnType<typeof useSystemAdapter>;
 const snaps = ["90%"];
 const fullStatusHeader = { title: "Full status" };
@@ -65,6 +67,16 @@ function RestartMenu({
     if (linkedActiveId) setVisible(true);
     else if (linkedFinishedId) setVisible(false);
   }, [linkedActiveId, linkedFinishedId]);
+  // A Health row's Fix for a restart waiting on the owner opens this sheet, where it is approved.
+  // Consumed on delivery: with no restart to show, nothing opens now or later.
+  const hasJobs = jobs.length > 0;
+  const reveal = useCallback(
+    (card: string) => {
+      if (card === "restarts" && hasJobs) setVisible(true);
+    },
+    [hasJobs],
+  );
+  useOnHealthCardReveal(target, reveal);
   return (
     <>
       <DropdownMenu>
@@ -103,22 +115,20 @@ function RestartMenu({
 function EnvironmentDetails({
   serverId,
   target,
-  label,
   sourceCommit,
   requestId,
 }: {
   serverId: string;
   target: SystemTarget;
-  label: "Host" | "Dev";
   sourceCommit?: string | null;
   requestId?: string | null;
 }) {
   const [fullStatus, setFullStatus] = useState(false);
+  const [diagnostics, setDiagnostics] = useState(false);
   const openStatus = useCallback(() => setFullStatus(true), []);
   const closeStatus = useCallback(() => setFullStatus(false), []);
   const snapshot = useHostRuntimeSnapshot(serverId);
   const info = useSessionStore((store) => store.sessions[serverId]?.serverInfo);
-  const local = useIsLocalDaemon(serverId);
   const client = snapshot?.client;
   const status = useFetchQuery({
     dataShape: "value",
@@ -141,28 +151,66 @@ function EnvironmentDetails({
       toast.error(toErrorMessage(status.error)),
     );
   }, [serverId, status.error, toast]);
+  const toggleDiagnostics = useCallback(() => setDiagnostics((value) => !value), []);
   return (
     <View style={styles.detailsBody}>
-      <Text style={settingsStyles.rowTitle}>{label} details</Text>
-      <Text
-        selectable
-        style={settingsStyles.rowHint}
-      >{`Transport: ${snapshot?.activeConnection?.display ?? "Unknown"}`}</Text>
+      <SettingsDisclosure
+        label="Diagnostics"
+        expanded={diagnostics}
+        onToggle={toggleDiagnostics}
+        testID={`system-diagnostics-${target}`}
+      >
+        <EnvironmentDiagnostics
+          serverId={serverId}
+          sourceCommit={sourceCommit}
+          status={status.data}
+          fullStatus={fullStatus}
+          openStatus={openStatus}
+          closeStatus={closeStatus}
+        />
+      </SettingsDisclosure>
+      <InstallationSystemDetails target={target} requestId={requestId} />
+      <ServiceAccessSection serverId={serverId} />
+      <InstallationConnectionCheck embedded />
+    </View>
+  );
+}
+/** Transport, version, process and commits for one environment, folded until asked for. */
+function EnvironmentDiagnostics({
+  serverId,
+  sourceCommit,
+  status,
+  fullStatus,
+  openStatus,
+  closeStatus,
+}: {
+  serverId: string;
+  sourceCommit?: string | null;
+  status: { pid?: number } | undefined;
+  fullStatus: boolean;
+  openStatus: () => void;
+  closeStatus: () => void;
+}) {
+  const snapshot = useHostRuntimeSnapshot(serverId);
+  const info = useSessionStore((store) => store.sessions[serverId]?.serverInfo);
+  const local = useIsLocalDaemon(serverId);
+  const endpoint = snapshot?.activeConnection?.endpoint;
+  return (
+    <View style={styles.diagnostics}>
       <Text selectable style={settingsStyles.rowHint}>
-        {snapshot?.activeConnection?.endpoint ?? ""}
+        {`Transport: ${snapshot?.activeConnection?.display ?? "Unknown"}${
+          endpoint ? ` (${endpoint})` : ""
+        }`}
       </Text>
       <Text
         selectable
         style={settingsStyles.rowHint}
       >{`Version: ${info?.version ?? "Unknown"}`}</Text>
-      <Text
-        selectable
-        style={settingsStyles.rowHint}
-      >{`PID: ${status.data?.pid ?? "Unknown"}`}</Text>
-      <Text
-        selectable
-        style={settingsStyles.rowHint}
-      >{`Commit: ${sourceCommit ?? "Unknown"}`}</Text>
+      <Text selectable style={settingsStyles.rowHint}>{`PID: ${status?.pid ?? "Unknown"}`}</Text>
+      {/* No commit is reported for Dev without unattended maintenance; say nothing then. */}
+      {sourceCommit ? (
+        <Text selectable style={settingsStyles.rowHint}>{`Commit: ${sourceCommit}`}</Text>
+      ) : null}
       <Text
         selectable
         style={settingsStyles.rowHint}
@@ -171,23 +219,31 @@ function EnvironmentDetails({
         <LocalDaemonSection />
       ) : (
         <>
-          <Button variant="outline" onPress={openStatus} disabled={!status.data}>
+          <Button variant="outline" onPress={openStatus} disabled={!status}>
             Full status
           </Button>
           <SettingsStatusLine message="Logs are available on the computer running this environment." />
           <AdaptiveModalSheet visible={fullStatus} header={fullStatusHeader} onClose={closeStatus}>
             <Text selectable style={settingsStyles.rowHint}>
-              {JSON.stringify(status.data, null, 2)}
+              {JSON.stringify(status, null, 2)}
             </Text>
           </AdaptiveModalSheet>
         </>
       )}
-      <InstallationSystemDetails target={target} requestId={requestId} />
-      <ServiceAccessSection serverId={serverId} />
-      <InstallationConnectionCheck embedded />
     </View>
   );
 }
+
+/** Host's installed commit: from unattended maintenance, or from the upgrade status. */
+function hostSourceCommit(adapter: Adapter): string | undefined {
+  return (
+    adapter.state?.enrollmentStatus?.services.find((service) => service.target === "host")
+      ?.selectedSource ??
+    adapter.upgrades?.data?.current?.sourceCommit ??
+    undefined
+  );
+}
+
 /** Catalog entry point. An explicit serverId selects the standalone Host when no installation exists. */
 export function SystemPane({
   serverId,
@@ -248,12 +304,7 @@ export function SystemPane({
                   serverId={adapter.hostId}
                   requestId={linkedTarget === "host" ? restartRequestId : null}
                   target="host"
-                  label="Host"
-                  sourceCommit={
-                    adapter.state?.enrollmentStatus?.services.find(
-                      (service) => service.target === "host",
-                    )?.selectedSource
-                  }
+                  sourceCommit={hostSourceCommit(adapter)}
                 />
               ),
             },
@@ -285,7 +336,6 @@ export function SystemPane({
                   serverId={adapter.devId}
                   requestId={linkedTarget === "container-daemon" ? restartRequestId : null}
                   target="container-daemon"
-                  label="Dev"
                   sourceCommit={
                     adapter.state?.enrollmentStatus?.services.find(
                       (service) => service.target === "container-daemon",
@@ -323,4 +373,5 @@ export function SystemPane({
 }
 const styles = StyleSheet.create((theme) => ({
   detailsBody: { padding: theme.spacing[4], gap: theme.spacing[3] },
+  diagnostics: { gap: theme.spacing[2] },
 }));

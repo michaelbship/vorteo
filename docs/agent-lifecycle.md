@@ -71,7 +71,8 @@ processes and subscriptions while retaining its Vorteo identity, persistence han
 workspace, labels, title, usage, attention, timestamps, and parent relationship. Opening or prompting
 the agent runs through `ensureAgentLoaded()`, which resumes the durable provider session under the
 same Vorteo agent ID. Provider history is not appended again when the canonical timeline is already
-primed.
+primed. Clearing a closed agent's attention when its thread is viewed updates its record
+and does not load it.
 
 Reload releases the old runtime before resuming its durable session: an idle provider process can
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
@@ -187,20 +188,28 @@ left in progress.
   message), and items in review or pending. A thread whose only reviewable items are in
   progress is skipped while a subagent of it runs, or while its already loaded runtime
   reports live background work through the provider's `canStopRuntime`. Providers without
-  that check are reviewed.
+  that check are reviewed. Such a thread is also skipped while an active heartbeat or
+  schedule targets it with a run due within a day, since that run wakes it. A schedule held
+  for quota does not count. A thread with a blocked item is still
+  reviewed, because a blocker can clear long before the next scheduled run.
 - **Paused Factory projects.** Role threads of a Factory project the owner has paused or
   drained are not reviewed. Issue leads, workers and reviewers are subagents and are never
   reviewed.
 - **Burst handling.** Due threads are reviewed three at a time.
 - **Caps.** At most 6 reviews per thread per day and 12 per hour for the installation,
-  counted in memory since the daemon started.
+  counted in memory since the daemon started. Only reviews whose prompt was sent count; a
+  skipped review, or one that failed while loading the thread, gives its slot back. The
+  skip line `Blocked-work review skipped at its cap` logs both counts.
 - **Measured.** Each review logs `Blocked-work review finished` with the thread, account,
-  model, the token counts the provider reported, the change in session cost and whether the
-  review changed anything. Providers do not report cache writes in that line; the cost
-  difference includes them.
+  model, the token counts the provider reported and whether the review changed anything.
+  Providers do not report cache writes in that line; read them from the session transcript.
 
 Each review uses the same retained thread and does not create a worker. Manual goal pauses,
-usage limits, queue and restart holds prevent these reviews. A review cannot replace a wake
+usage limits, account quota holds, queue and restart holds prevent these reviews. Blocked-work
+reviews check the account quota gate per account and model before claiming or starting a turn,
+returning the cap slot and skipping unchanged-review ladder spend when a started turn stops with
+`quota_exhausted`.
+A review cannot replace a wake
 source: an agent that waits on a build or job should start a watcher, and
 [hosted sessions](#runtime-residency) keep live background work alive.
 Confirmed blocked goals also enter this review path without a checklist item. A durable
@@ -209,9 +218,61 @@ native goal and rejects paused, completed, limited or uncertain state. The flag 
 without changing activity timestamps or the review cooldown. Older records acquire it
 when their native goal is next observed.
 
+### Condition wakes and Phase 1 limitation
+
+Condition monitoring handles deadlines and explicit GitHub PR states, workflow attempts
+and named terminal checks on a pinned PR head. A PR `closed` condition accepts either
+closure or merge; `merged` requires a merge. A PR closed without merge makes a
+`merged` condition unavailable, restoring existing opt-in review eligibility. Readiness and capability advertisement
+follow the live monitor lifecycle. Only blocked items with an exact current unspent generation and live monitoring
+availability are excluded from timed reviews. The service uses shared admission without
+spending review slots, consulting the account quota gate before loading a runtime so
+held accounts leave the condition armed and unspent. Monitoring itself uses no model; an admitted
+wake resumes the existing full thread. Local Factory authority is captured only after queued
+operations settle. Another queued operation, service stop or parent-chain change invalidates
+that authority before wake reservation; refused claims remain unspent.
+
+Healthy GitHub monitoring stays available through the next aligned poll and its two
+30-second command budgets. Routine refresh invalidates satisfaction, not monitoring
+availability; failed or missed polls still expire. Source checks refresh before
+expiry even when wake admission is backed off.
+
+Attach conditions to managed blocked items for external prerequisites. Use finish
+subscriptions when waiting for another agent and Review for owner decisions. A condition
+that is already satisfied can wake the thread on its first observation. Replacing or
+explicitly attaching a condition rearms it; leaving blocked status or deleting the item
+cancels it. Refused admission leaves the condition unspent.
+
+Required checks must all be present and terminal on the pinned current PR head; failure
+counts as terminal. Missing checks, a changed head, unknown state and API errors remain
+unresolved. A valid unsatisfied observation still counts as available monitoring; a subscription
+alone does not. If the workspace has no GitHub adapter, the CLI or authentication is missing,
+or a pinned target no longer matches or observations fail or expire, the condition stays armed and unspent but loses its review
+exemption. A separate daemon-owned receipt records the first concrete unavailable reason
+once per generation and logs it; later recovery restores monitoring without erasing that
+history. Fallback only restores eligibility under the existing opt-in review setting and
+ladder. It does not turn reviews on, reset a ladder or promise another review after its slots
+are exhausted. Condition wakes do not spend timed-review rungs or update review timestamps.
+Phase 1 includes no model pre-check; that work is tracked in
+[issue #479](https://github.com/terran-labs/vorteo/issues/479).
+
+Phase 1 cannot resolve Factory pause or drain authority through a parent on another
+server. Factory work with remote, missing, cyclic or unreadable local authority stays armed and unspent
+but does not wake. A daemon-owned suppression receipt records the first reason and authority
+identity once per condition generation, survives reload and produces a structured log
+when first recorded. The receipt never authorizes a wake or consumes its firing claim.
+Ordinary threads and Factory children with resolved local authority remain eligible.
+A cross-server child without local Factory labels is treated as ordinary: it may wake
+while its remote Factory parent is paused because the local daemon cannot identify that
+remote authority.
+Cross-host authority lookup is tracked separately in
+[issue #483](https://github.com/terran-labs/vorteo/issues/483).
+
 ## Relationships
 
 Agents can launch other agents via the agent-scoped `create_agent` MCP tool. Agent-scoped creation is always asynchronous and always stamps `paseo.parent-agent-id`, pointing back at the caller. Omit `workspaceId` to use the caller's workspace, or pass an existing workspace ID returned by `create_workspace`. Placement never changes parentage.
+
+`create_workspace` files a workspace under `projectId` when you pass one. Without it, a worktree belongs to its source repository's project, and a local workspace joins the deepest registered project whose root contains its folder, which may be the caller's. Two cases stay with the caller: a checkout whose main repository root is the caller's own root, such as a manual worktree, and a folder inside one of the caller's worktree workspaces when no project contains it. Projects of equal depth reached through different paths, such as a symlink, resolve to the caller, then to the earliest created. Directory workspaces never claim the folders beneath them, so a thread opened on a parent folder such as the Projects folder does not swallow its siblings. A folder that is itself a git repository root inside a plain directory project, the caller's included, becomes its own project, as does any folder no project contains, under the same Projects folder rule as adding a project from the interface. Registration never restores a project the owner archived, never takes the daemon's own home or a folder containing it, and every refusal tells the agent to pass `projectId`. `newProject` cannot be sent to another host. `newProject: true` registers the folder as its own project explicitly, which suits a repository nested inside another project. Only workspaces that stay in the caller's project keep its sidebar membership. Ownership logic lives in [workspace-ownership.ts](../packages/server/src/server/agent/tools/workspace-ownership.ts).
 
 - **Subagents** — exist as part of the creating agent's work, appear in that agent's subagent track, and are archived with it.
 - **Detached agents** — stand on their own after an explicit detach transition, do not appear in the former parent's subagent track, and are not archived with it.
@@ -254,7 +315,26 @@ Bootstrap restores these watches after repairing stale running records to `close
 ingress. Reading a closed child's result does not load its provider. A finish notification reports that
 the child's run has settled; the parent decides whether its task is complete. A child chosen for restart
 recovery is observed only after its resume was sent, so the parent never hears that it was closed
-in between. Archived or deleted parents suppress delivery;
+in between.
+
+A `closed` notification means the child is gone for the parent's purposes: it was archived, or a
+person or agent closed it explicitly while the subscription was watching. Other closes are not the
+child's outcome and do not consume the subscription. Shutdown stores every loaded child as `closed`;
+a hosted child whose turn is still running at startup is adopted and reported live, so the parent
+hears its real outcome. A turn that finished while the daemon was down arrives in the adopted
+history, so the child is reported finished once its load completes. If the adoption is abandoned
+and the child cannot be reopened, the parent gets one `errored` notice that it could not be
+reopened and the subscription ends. Idle release, the hosted upgrade release and the runtime collector close a
+runtime that reopens on demand, and the watch keeps waiting. A child found closed at rest after a
+restart, and not being adopted, produces one `errored` notice that it is not running; its
+subscription stays armed and reports the child's real outcome once its session reopens, and later
+restarts do not repeat the notice. A parent paused by a quota latch keeps its notifications until the
+latch clears; once an outcome is captured the child's runtime is no longer protected from cleanup.
+An outcome whose delivery is deferred, by a paused parent or a refused dispatch such as a restart
+hold, is stored with the subscription, so a restart delivers that outcome rather than observing the
+child again. An outcome dispatched without acknowledgment is observed again after a restart.
+
+Archived or deleted parents suppress delivery;
 parent-owned creation watches also stop
 reporting after detachment.
 
@@ -428,7 +508,9 @@ Claude Code announces subagent lifecycle on the SDK stream (`task_started` / `ta
 
 Archived Vorteo subagents disappear from the track, by design. To remove one from the track without closing its tab, use the **archive button** on the row — it opens a confirm dialog and archives the subagent on confirm. Provider-owned rows have no individual Vorteo lifecycle controls.
 
-The **Archive finished** row at the foot of the panel covers every finished row. It archives idle or errored managed Vorteo subagents one at a time, and hides completed, failed, or canceled provider-owned rows in the current app session. Native sessions and timelines are untouched. Running and initializing children remain in the track. If a hidden provider child starts running again, the app brings it back to the track.
+The **Clear finished** action in the card header archives the managed workers the card counts as finished. The app and the daemon's guarded archive decide this with one rule (`workerHold` in the protocol package): the worker stopped without an error, no permission prompt, async question or open question waits for the owner, nothing on its record will wake it (a blocked or review checklist item, an answer not yet delivered, a usage or quota hold, an active goal), and every worker it started that the archive would take is finished too. A worker whose idle session the daemon released after 30 minutes and saved as `closed` is finished like any other. A worker below in another workspace or with an open tab is detached rather than archived, so it does not keep its parent. The heading badge, the folded line, the button and the confirmation all count this one group. Workers that need input or failed stay visible for inspection, including one released after a failed turn, and can still be archived individually. When multiple workers qualify, the app asks for confirmation. A row leaves only once its host has archived it. When Clear keeps or cannot archive anything, one line under the heading says how many were cleared and names each worker it kept or could not archive, with the reason. It covers every worker you confirmed, including one that changed while the confirmation was open, and it stays until you dismiss it, press Clear again or leave the thread, even if no rows remain. A worker the card would keep, or no longer has, is read again from its host first; one whose host cannot be asked is reported as unconfirmed, never counted as cleared. The daemon checks the worker’s current parent, the rule and the workers below it before archiving. The separate provider action hides completed or canceled provider rows in the current app session; failed ones stay. Native sessions and timelines are untouched. If a hidden provider child starts running again, the app brings it back to the track.
+
+Compatibility exception: all of this needs a daemon that advertises `finishedWorkerArchive`. Against an older daemon, the card groups workers as main does: a worker is finished once its turn ended, a released one included. Clear finished takes exactly that finished group, so every count agrees and a worker in `error` stays, and archives each worker with main's plain archive. Main's grouping does not read `lastError`, so there a worker released after a failed turn reads as finished, as on main. While the app is connecting or reconnecting to a host, Clear finished is disabled and sends nothing: until the handshake arrives it is not known which archive the host takes. Each request sends only the archive it was selected under, checked against the handshake of the connection open when it runs. If the daemon was updated or rolled back meanwhile, for example while a request was paused offline, it sends nothing and Clear can be pressed again.
 
 To keep the agent alive but remove it from the parent's track, use **detach**. The daemon clears the relationship lifecycle labels, emits the normal agent update, and every client reclassifies the agent from subagent to root/sibling from that updated snapshot.
 
@@ -448,7 +530,7 @@ We considered universal decoupling (no tab close ever archives, archive is alway
 
 ### Subagent accumulation under long-lived parents
 
-A parent that spawns many subagents will see the panel's list grow; the pill only counts them. Managed Vorteo subagents can be archived individually or with **Archive finished**. That action hides finished provider-owned rows locally; this presentation state resets when the app restarts.
+The pill counts subagents as the list grows. Managed workers can be archived individually or with **Clear finished** when eligible. Dismissing a provider row hides it until the app restarts.
 
 ### Cross-client tab dismissal
 

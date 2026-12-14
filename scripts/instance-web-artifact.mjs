@@ -58,9 +58,26 @@ export function assertIntegratedSource(repository, integrationRef, previousCommi
 
 export async function hashFiles(directory, { allowSourceLinks = false } = {}) {
   const files = {};
+  const buffers = Array.from({ length: 4 }, () => Buffer.allocUnsafe(256 * 1024));
+  async function hashFile(name, index) {
+    const handle = await fs.open(path.join(directory, name), "r");
+    const hash = crypto.createHash("sha256");
+    const buffer = buffers[index];
+    try {
+      for (;;) {
+        const { bytesRead } = await handle.read(buffer);
+        if (bytesRead === 0) return hash.digest("hex");
+        hash.update(buffer.subarray(0, bytesRead));
+      }
+    } finally {
+      await handle.close();
+    }
+  }
   async function visit(relative) {
     const entries = await fs.readdir(path.join(directory, relative), { withFileTypes: true });
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
       const name = path.posix.join(relative, entry.name);
       if (name === manifestName) continue;
       if (entry.isSymbolicLink()) {
@@ -74,8 +91,17 @@ export async function hashFiles(directory, { allowSourceLinks = false } = {}) {
         continue;
       }
       if (entry.isDirectory()) await visit(name);
-      else if (entry.isFile()) files[name] = digest(await fs.readFile(path.join(directory, name)));
-      else throw new Error(`Unsupported artifact entry: ${name}`);
+      else if (entry.isFile()) {
+        const batch = [name];
+        while (batch.length < buffers.length && entries[i + 1]?.isFile()) {
+          const next = path.posix.join(relative, entries[++i].name);
+          if (next !== manifestName) batch.push(next);
+        }
+        const hashes = await Promise.all(batch.map(hashFile));
+        batch.forEach((file, index) => {
+          files[file] = hashes[index];
+        });
+      } else throw new Error(`Unsupported artifact entry: ${name}`);
     }
   }
   await visit("");

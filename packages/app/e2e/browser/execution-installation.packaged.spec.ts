@@ -1,4 +1,8 @@
+import { groupInstallationProviders } from "../../src/screens/settings/shared-providers-model";
+import { waitForSettingsConvergence } from "../support/helpers/settings-convergence";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { openSettings } from "../support/helpers/app";
+import { completeInstallationSetupGuide } from "../support/helpers/installation-setup-guide";
 import {
   openSettingsEnvironmentExceptions,
   revealSettingsLocation,
@@ -71,6 +75,15 @@ import { RestartJobSchema } from "@getpaseo/protocol/execution-installation";
 // Measure the first document load in each fresh test context, including failures.
 // This is browser load latency, not application readiness or later reload latency.
 const test = base.extend<{ firstLoadTiming: void }>({
+  // Seed the completed setup guide before any page exists, so the first load, reloads
+  // and context.newPage() recovery pages all open without the guide covering Settings.
+  context: async ({ context }, provideContext) => {
+    await completeInstallationSetupGuide(context, {
+      installationId: config.public.installationId,
+      origin,
+    });
+    await provideContext(context);
+  },
   firstLoadTiming: [
     async ({ page }, runTest, info) => {
       let startedAt: number | null = null;
@@ -125,7 +138,7 @@ async function openSystemRestart(page: Page, environment: "Host" | "Dev") {
 async function openSystemDetails(page: Page, environment: "Host" | "Dev") {
   const pane = await openSystemPane(page);
   if (!(await pane.getByText(`${environment} details`, { exact: true }).isVisible()))
-    await pane.getByRole("button", { name: `${environment} Details`, exact: true }).click();
+    await pane.getByRole("button", { name: environment, exact: true }).click();
   return pane.getByTestId(
     `system-installation-details-${environment === "Host" ? "host" : "container-daemon"}`,
   );
@@ -150,22 +163,36 @@ const ownerPassword = "installation-browser-owner-password";
 const guestToken = "installation-browser-guest-request-token";
 const hostToken = "installation-browser-host-request-token";
 
+function phoneUnlockButton(page: Page) {
+  return page
+    .getByRole("button", { name: /^Unlock / })
+    .filter({ visible: true })
+    .first();
+}
+
 async function openOwnerUnlock(page: Page) {
   await expect(
     page
       .getByTestId("installation-password")
       .or(page.getByTestId("installation-owner-unlock"))
       .or(page.getByTestId("owner-access-owner-unlock"))
+      .or(phoneUnlockButton(page))
       .filter({ visible: true })
       .first(),
   ).toBeVisible();
   if (await page.getByTestId("installation-password").isVisible()) return;
-  await page
+  const lockControl = page
     .getByTestId("installation-owner-unlock")
     .or(page.getByTestId("owner-access-owner-unlock"))
     .filter({ visible: true })
-    .first()
-    .click();
+    .first();
+  if (await lockControl.isVisible()) {
+    await lockControl.click();
+    return;
+  }
+  // Phone Settings opens on a detail page without the sidebar lock control. There an owner
+  // taps a locked card's Unlock button ("Unlock <section>"), which opens the same password sheet.
+  await phoneUnlockButton(page).click();
 }
 
 async function connectReadyInstallationDaemon(kind: "host" | "container") {
@@ -967,7 +994,7 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   await page.goto(`${origin}/settings/system`);
   await page
     .getByTestId("system-updates-row")
-    .getByRole("button", { name: "Details", exact: true })
+    .getByRole("button", { name: "Updates", exact: true })
     .click();
   await page.getByTestId("vorton-help-update").click();
   await expect(page).toHaveURL(new RegExp(`serverId=${daemons[1]!.serverId}`));
@@ -1089,7 +1116,7 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   expect(await banner.count()).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath("restart-queued-system.png"), fullPage: true });
   await page.reload();
-  await page.getByRole("button", { name: "Dev Details", exact: true }).click();
+  await page.getByRole("button", { name: "Dev", exact: true }).click();
   await expect(page.getByTestId(`restart-request-${job.id}`)).toContainText("Queued until idle");
   await activity.cancelAgent(blocker.id);
   await activity.close();
@@ -2113,7 +2140,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
     ).toBeVisible();
     await capture("explicit-incompatible");
     await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Explicit incompatible");
-    await dialog.getByTestId("agent-profile-save-button").click();
+    await page.getByTestId("agent-profile-save-button").click();
     await expect(dialog).not.toBeVisible();
     const saved = await readProfiles();
     const incompatible = saved.providers.claude.workflows.find(
@@ -2127,7 +2154,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
       modelField.getByText("Dev container does not support this model.", { exact: true }),
     ).toBeVisible();
     await capture("saved-incompatible");
-    await dialog.getByTestId("agent-profile-back-button").click();
+    await page.getByTestId("agent-profile-cancel-button").click();
     await expect(dialog).not.toBeVisible();
 
     await settings.getByTestId(`agent-profile-edit-${savedAliasId}`).click();
@@ -2136,7 +2163,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
     await expect(dialog).not.toContainText("compatibility is unknown");
     await capture("saved-alias");
     await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Saved alias reviewed");
-    await dialog.getByTestId("agent-profile-save-button").click();
+    await page.getByTestId("agent-profile-save-button").click();
     await expect(dialog).not.toBeVisible();
     const aliasSaved = await readProfiles();
     expect(
@@ -2392,6 +2419,8 @@ test("profile edits remain shared while environment exclusions change availabili
 test("shared instructions save once while daemons reject divergent edits and retain local paths", async ({
   page,
 }) => {
+  test.setTimeout(300_000);
+  const savedInstructions = "Shared instructions from the installation editor";
   await page.goto(origin);
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
@@ -2399,17 +2428,40 @@ test("shared instructions save once while daemons reject divergent edits and ret
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/agents`);
   await page.getByTestId("host-page-append-system-prompt-edit").click();
-  await page
-    .getByTestId("host-page-append-system-prompt-input")
-    .fill("Shared instructions from the installation editor");
+  await page.getByTestId("host-page-append-system-prompt-input").fill(savedInstructions);
+  const saveResponse = page.waitForResponse(
+    (response) =>
+      response.url() === `${origin}/api/installation/owner/settings` &&
+      response.request().method() === "PATCH" &&
+      response.request().postDataJSON()?.settings?.appendSystemPrompt === savedInstructions,
+  );
   await page.getByTestId("host-page-append-system-prompt-save").click();
+  const response = await saveResponse;
+  expect(response.ok()).toBe(true);
+  const saved = InstallationSettingsSnapshotSchema.parse(await response.json());
   await expect(page.getByTestId("host-page-append-system-prompt-sheet")).not.toBeVisible();
+  await waitForSettingsConvergence({
+    read: async () =>
+      InstallationSettingsSnapshotSchema.parse(
+        await (
+          await page.request.post(`${origin}/api/installation/owner/settings/read`, {
+            headers: { Origin: origin },
+            data: {},
+          })
+        ).json(),
+      ),
+    poll: expect.poll,
+    minimumRevision: saved.revision,
+    appendSystemPrompt: savedInstructions,
+    serverIds: config.public.environments.map((environment) => environment.serverId),
+    timeout: 120_000,
+  });
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
       await expect
         .poll(async () => (await client.getDaemonConfig()).config.appendSystemPrompt)
-        .toContain("Shared instructions from the installation editor");
+        .toContain(savedInstructions);
       const before = (await client.getDaemonConfig()).config;
       await expect(
         client.patchDaemonConfig({ appendSystemPrompt: "Divergent local policy" }),
@@ -2433,7 +2485,7 @@ test("shared instructions save once while daemons reject divergent edits and ret
   await page.reload();
   await page.getByTestId("host-page-append-system-prompt-edit").click();
   await expect(page.getByTestId("host-page-append-system-prompt-input")).toHaveValue(
-    "Shared instructions from the installation editor",
+    savedInstructions,
   );
 });
 
@@ -2447,10 +2499,11 @@ test("shared skill selection reviews both environments and preserves the draft w
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/agents`);
   await page.getByRole("button", { name: "Choose skills", exact: true }).click();
-  await page.getByTestId("skill-selection-all").click();
-  const skill = page.getByTestId("skill-selection-list-card").getByRole("checkbox").first();
-  const name = await skill.getAttribute("aria-label");
-  if (!name) throw new Error("Missing bundled skill");
+  const sheet = page.getByRole("dialog", { name: "Choose skills", exact: true });
+  await expect(sheet).toBeVisible();
+  await sheet.getByTestId("skill-selection-all").click();
+  const name = "paseo";
+  const skill = sheet.getByRole("switch", { name, exact: true });
   await skill.click();
   const cancelled = page.waitForEvent("dialog").then(async (dialog) => {
     const message = dialog.message();
@@ -2459,14 +2512,14 @@ test("shared skill selection reviews both environments and preserves the draft w
     expect(message).toContain(`Dev container: ${name}`);
     return message;
   });
-  await Promise.all([page.getByTestId("skill-selection-save").click(), cancelled]);
+  await Promise.all([sheet.getByTestId("skill-selection-save").click(), cancelled]);
   await expect(page.getByTestId("skill-selection-sheet")).toBeVisible();
   for (const daemon of daemons) {
     const file = path.join(daemon.paseoHome, ".agents", "skills", name, "SKILL.md");
     expect((await readFile(file, "utf8")).length).toBeGreaterThan(0);
   }
   const accepted = page.waitForEvent("dialog").then((dialog) => dialog.accept());
-  await Promise.all([page.getByTestId("skill-selection-save").click(), accepted]);
+  await Promise.all([sheet.getByTestId("skill-selection-save").click(), accepted]);
   await expect(page.getByTestId("skill-selection-sheet")).not.toBeVisible();
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
@@ -2496,7 +2549,7 @@ test("shared skill selection reviews both environments and preserves the draft w
     headers: { Origin: origin },
   });
   expect(lock.ok()).toBe(true);
-  await page.getByTestId("skill-selection-save").click();
+  await sheet.getByTestId("skill-selection-save").click();
   await expect(
     page
       .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
@@ -2639,7 +2692,8 @@ test("shared plugins preserve source review on failure and project one catalog t
   ).toBeVisible();
   await expect(page.getByTestId("shared-plugin-source")).toHaveValue(source);
   const unlock = await context.newPage();
-  await unlock.goto(origin);
+  await unlock.goto(`${origin}/settings/general`);
+  await openOwnerUnlock(unlock);
   await unlock.getByTestId("installation-password").fill(ownerPassword);
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
@@ -2802,7 +2856,10 @@ test("directory bindings stay local and preserve an excluded plugin through vali
   await page.getByTestId("installation-unlock").click();
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/environments`);
-  const row = page.getByTestId(`plugin-directory-binding-${dev.serverId}-host-authority-test`);
+  const devExceptions = await openSettingsEnvironmentExceptions(page, dev.serverId);
+  const row = devExceptions.getByTestId(
+    `plugin-directory-binding-${dev.serverId}-host-authority-test`,
+  );
   await row.getByRole("button", { name: "Edit directory", exact: true }).click();
   const input = page.getByTestId("plugin-directory-binding-path");
   await input.fill(path.join(root, "missing-directory"));
@@ -2847,8 +2904,11 @@ test("directory bindings stay local and preserve an excluded plugin through vali
       (await hostClient.listPlugins()).find((plugin) => plugin.id === "host-authority-test")?.path,
     ).toBe(path.join(root, "host-plugin"));
     await expect(
-      page.getByTestId(`plugin-directory-binding-${host.serverId}-host-authority-test`),
+      (await openSettingsEnvironmentExceptions(page, host.serverId)).getByTestId(
+        `plugin-directory-binding-${host.serverId}-host-authority-test`,
+      ),
     ).toContainText(path.join(root, "host-plugin"));
+    await openSettingsEnvironmentExceptions(page, dev.serverId);
     await row.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("local-directory-binding.png"), fullPage: true });
   } finally {
@@ -2861,6 +2921,7 @@ test("a directory plugin is created once with separate environment paths", async
   page,
 }, info) => {
   const pluginId = "shared-directory";
+  const hostServerId = daemons[1]!.serverId;
   await page.goto(origin);
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
@@ -2868,32 +2929,69 @@ test("a directory plugin is created once with separate environment paths", async
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/plugins`);
   await page.getByTestId("shared-plugin-add").click();
-  await page.getByRole("radio", { name: "Local directories", exact: true }).click();
-  await page.getByTestId("shared-plugin-source").fill("invalid directory");
-  await page.getByTestId("shared-plugin-prepare").click();
-  await expect(page.getByRole("alert").filter({ hasText: "Enter a plugin ID" })).toBeVisible();
-  await page.getByTestId("shared-plugin-source").fill(pluginId);
-  await page.getByTestId("shared-plugin-prepare").click();
-  await page.getByTestId("shared-plugin-save").click();
-  await expect(page.getByTestId("shared-plugin-form")).not.toBeVisible();
-  await expect(page.getByTestId(`shared-plugin-${pluginId}`)).toHaveCount(1);
+  const form = page
+    .getByRole("dialog", { name: "Add shared plugin", exact: true })
+    .filter({ visible: true });
+  await expect(form).toBeVisible();
+  await form.getByRole("radio", { name: "Local directories", exact: true }).click();
+  await form.getByRole("textbox", { name: "Plugin ID", exact: true }).fill("invalid directory");
+  await form.getByRole("button", { name: "Review plugin", exact: true }).click();
+  await expect(
+    form.getByText(
+      "Enter a plugin ID starting with a lowercase letter, followed by lowercase letters, numbers or hyphens.",
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    form.getByRole("button", { name: "Save shared plugin", exact: true }),
+  ).toBeDisabled();
+  await form.getByRole("textbox", { name: "Plugin ID", exact: true }).fill(pluginId);
+  await form.getByRole("button", { name: "Review plugin", exact: true }).click();
+  await expect(form.getByRole("button", { name: "Save shared plugin", exact: true })).toBeEnabled();
+  await form.getByRole("button", { name: "Save shared plugin", exact: true }).click();
+  await expect(form).not.toBeVisible();
+  await page.goto(`${origin}/settings/plugins`);
   await page
-    .getByTestId(`shared-plugin-${pluginId}`)
-    .getByRole("button", { name: "Directories", exact: true })
+    .getByTestId("shared-plugins-list")
+    .filter({ visible: true })
+    .getByRole("button", { name: "Manage plugins", exact: true })
     .click();
-  await expect(page).toHaveURL(`${origin}/settings/environments`);
+  const pluginsDialog = page
+    .getByRole("dialog", { name: "Plugins", exact: true })
+    .filter({ visible: true });
+  await expect(pluginsDialog).toBeVisible();
+  await expect(pluginsDialog.getByTestId(`shared-plugin-${pluginId}`)).toHaveCount(1);
+  await pluginsDialog
+    .getByTestId(`shared-plugin-${pluginId}`)
+    .filter({ visible: true })
+    .getByRole("button", { name: "Directories for shared-directory", exact: true })
+    .click();
+  await expect(page).toHaveURL(`${origin}/settings/hosts/${encodeURIComponent(hostServerId)}/host`);
+  await expect(
+    page
+      .getByRole("dialog")
+      .filter({ has: page.getByTestId(`settings-environment-${hostServerId}`) })
+      .filter({ visible: true }),
+  ).toBeVisible();
   const paths: string[] = [];
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     const directory = path.join(root, `${kind}-shared-directory`);
     paths.push(directory);
     await cp(path.join(root, `${kind}-plugin`), directory, { recursive: true });
-    const serverId = kind === "host" ? daemons[1]!.serverId : daemons[0]!.serverId;
-    const row = page.getByTestId(`plugin-directory-binding-${serverId}-${pluginId}`);
+    const serverId = kind === "host" ? hostServerId : daemons[0]!.serverId;
+    const environment = await openSettingsEnvironmentExceptions(page, serverId);
+    const row = environment.getByTestId(`plugin-directory-binding-${serverId}-${pluginId}`);
     await row.getByRole("button", { name: "Edit directory", exact: true }).click();
-    await page.getByTestId("plugin-directory-binding-path").fill(directory);
-    await page.getByTestId("plugin-directory-binding-save").click();
-    await expect(page.getByTestId("plugin-directory-binding-form")).not.toBeVisible();
+    const bindingForm = page
+      .getByRole("dialog", { name: "Directory for shared-directory", exact: true })
+      .filter({ visible: true });
+    await expect(bindingForm).toBeVisible();
+    await bindingForm
+      .getByRole("textbox", { name: "Plugin directory", exact: true })
+      .fill(directory);
+    await bindingForm.getByRole("button", { name: "Save directory", exact: true }).click();
+    await expect(bindingForm).not.toBeVisible();
     await expect(row).toContainText(directory);
     try {
       await expect
@@ -2914,13 +3012,19 @@ test("a directory plugin is created once with separate environment paths", async
   ).toEqual([{ id: pluginId, enabled: true, source: { kind: "directory" } }]);
   for (const directory of paths) expect(JSON.stringify(snapshot)).not.toContain(directory);
   await page.goto(`${origin}/settings/plugins`);
+  await page
+    .getByTestId("shared-plugins-list")
+    .filter({ visible: true })
+    .getByRole("button", { name: "Manage plugins", exact: true })
+    .click();
+  await expect(pluginsDialog).toBeVisible();
   for (const daemon of daemons)
     await expect(
-      page
+      pluginsDialog
         .getByTestId(`shared-plugin-environment-${pluginId}-${daemon.serverId}`)
         .getByText("running", { exact: true }),
     ).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId(`shared-plugin-${pluginId}`).scrollIntoViewIfNeeded();
+  await pluginsDialog.getByTestId(`shared-plugin-${pluginId}`).scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath("shared-directory-plugin.png"), fullPage: true });
 });
 
@@ -3015,7 +3119,7 @@ test("personal skill exclusions retain files and recover from expired owner acce
   const host = config.public.environments.find((environment) => environment.kind === "host");
   if (!skill || !dev || !host) throw new Error("Missing shared skill fixture");
   await page.goto(`${origin}/settings/environments`);
-  const available = page.getByTestId(
+  const available = (await openSettingsEnvironmentExceptions(page, dev.serverId)).getByTestId(
     `resource-availability-${dev.serverId}-skillIdentities-${skill.identity}`,
   );
   await expect(available).toBeChecked();
@@ -3029,13 +3133,14 @@ test("personal skill exclusions retain files and recover from expired owner acce
       .getByText("Unlock Installation controls in General settings to continue.", { exact: true })
       .last(),
   ).toBeVisible();
-  await expect(available).toBeChecked();
   const unlock = await context.newPage();
-  await unlock.goto(origin);
+  await unlock.goto(`${origin}/settings/general`);
+  await openOwnerUnlock(unlock);
   await unlock.getByTestId("installation-password").fill(ownerPassword);
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
   await unlock.close();
+  await expect(available).toBeChecked();
   await available.click();
   await expect(available).not.toBeChecked();
   const response = await page.request.post(`${origin}/api/installation/owner/settings/read`, {
@@ -3129,7 +3234,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await expect(page.getByTestId("shared-skill-save")).toBeEnabled();
   await page
     .getByTestId("shared-skill-file-run.sh")
-    .getByRole("button", { name: "Inspect file", exact: true })
+    .getByRole("button", { name: "run.sh", exact: true })
     .click();
   await expect(page.getByText("After: 14 bytes, executable", { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("shared-skill-review.png"), fullPage: true });
@@ -3147,7 +3252,8 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
     source.revision,
   );
   const unlock = await context.newPage();
-  await unlock.goto(origin);
+  await unlock.goto(`${origin}/settings/general`);
+  await openOwnerUnlock(unlock);
   await unlock.getByTestId("installation-password").fill(ownerPassword);
   await unlock.getByTestId("installation-unlock").click();
   await expect(unlock.getByTestId("installation-password")).not.toBeVisible();
@@ -3234,7 +3340,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await expect(page.getByTestId("shared-skill-package-review")).toBeVisible();
   await page
     .getByTestId("shared-skill-file-SKILL.md")
-    .getByRole("button", { name: "Inspect file", exact: true })
+    .getByRole("button", { name: "SKILL.md", exact: true })
     .click();
   await expect(
     page.getByText("Reviewed shared instructions", { exact: false }).last(),
@@ -3306,15 +3412,13 @@ test("shared provider policy projects through authenticated admission without mo
   });
   expect(response.ok()).toBe(true);
   const saved = InstallationSettingsSnapshotSchema.parse(await response.json());
-  await expect
-    .poll(
-      async () =>
-        Object.values((await read()).sources).every(
-          (status) => status.appliedRevision === saved.revision && status.pendingRevision === null,
-        ),
-      { timeout: 60_000 },
-    )
-    .toBe(true);
+  await waitForSettingsConvergence({
+    read,
+    poll: expect.poll,
+    minimumRevision: saved.revision,
+    providerDefinitions,
+    serverIds: config.public.environments.map((environment) => environment.serverId),
+  });
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
@@ -3344,53 +3448,68 @@ test("shared account setup preserves the catalog through retries and local remov
   page,
 }, testInfo) => {
   await page.goto(origin);
-  await openOwnerUnlock(page);
-  await page.getByTestId("installation-password").fill(ownerPassword);
-  await page.getByTestId("installation-unlock").click();
-  await expect(page.getByTestId("installation-password")).not.toBeVisible();
-  const read = async () =>
-    InstallationSettingsSnapshotSchema.parse(
+  const unlock = page.getByTestId("installation-welcome").filter({ visible: true });
+  await expect(unlock).toBeVisible();
+  const password = unlock.getByLabel("Owner password", { exact: true });
+  await password.fill(ownerPassword);
+  await unlock.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(password).not.toBeVisible();
+  const headers = {
+    Origin: origin,
+    "X-Vorteo-Provider-Removal": "1",
+    "X-Vorteo-Primary-Connection": "1",
+  };
+  async function read() {
+    const snapshot = InstallationSettingsSnapshotSchema.parse(
       await (
         await page.request.post(`${origin}/api/installation/owner/settings/read`, {
-          headers: { Origin: origin },
+          headers,
           data: {},
         })
       ).json(),
     );
+    const settings = snapshot.settings;
+    const catalog = settings?.providerDefinitions;
+    if (!settings || !catalog) throw new Error("Provider catalog is not initialized");
+    return { ...snapshot, settings: { ...settings, providerDefinitions: catalog } };
+  }
   const initial = await read();
   const creationId = randomUUID();
   const providerId = `codex-account-${creationId}`;
-  const definitions = initial.settings?.providerDefinitions;
-  if (!definitions) throw new Error("Provider catalog is not initialized");
-  const response = await page.request.patch(`${origin}/api/installation/owner/settings`, {
-    headers: { Origin: origin },
+  const definitions = initial.settings.providerDefinitions;
+  const baselineCodex = groupInstallationProviders(definitions).find(
+    (family) => family.id === "codex",
+  );
+  if (!baselineCodex) throw new Error("Missing baseline Codex connections");
+  expect(baselineCodex.accounts.map((account) => account.id)).toContain("default/codex");
+  const providerDefinitions: InstallationProvider[] = [
+    ...definitions,
+    {
+      id: `managed/${creationId}`,
+      providerType: "codex",
+      accountSetup: { provider: "codex", creationId },
+      bindings: Object.fromEntries(daemons.map((daemon) => [daemon.serverId, providerId])),
+      policy: { label: "Shared empty account", enabled: true },
+    },
+  ];
+  const creation = await page.request.patch(`${origin}/api/installation/owner/settings`, {
+    headers,
     data: {
       expectedRevision: initial.revision,
       settings: {
-        providerDefinitions: [
-          ...definitions,
-          {
-            id: `managed/${creationId}`,
-            providerType: "codex",
-            accountSetup: { provider: "codex", creationId },
-            bindings: Object.fromEntries(daemons.map((daemon) => [daemon.serverId, providerId])),
-            policy: { label: "Shared empty account", enabled: true },
-          },
-        ],
+        providerDefinitions,
       },
     },
   });
-  expect(response.ok()).toBe(true);
-  const saved = InstallationSettingsSnapshotSchema.parse(await response.json());
-  await expect
-    .poll(
-      async () =>
-        Object.values((await read()).sources).every(
-          (status) => status.appliedRevision === saved.revision && status.pendingRevision === null,
-        ),
-      { timeout: 60_000 },
-    )
-    .toBe(true);
+  expect(creation.ok()).toBe(true);
+  const saved = InstallationSettingsSnapshotSchema.parse(await creation.json());
+  await waitForSettingsConvergence({
+    read,
+    poll: expect.poll,
+    minimumRevision: saved.revision,
+    providerDefinitions,
+    serverIds: config.public.environments.map((environment) => environment.serverId),
+  });
   const homes: unknown[] = [];
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
@@ -3420,9 +3539,49 @@ test("shared account setup preserves the catalog through retries and local remov
   }
   expect(homes[0]).not.toEqual(homes[1]);
   expect(JSON.stringify(await read())).not.toContain("CODEX_HOME");
-  const host = await connectReadyInstallationDaemon("host");
-  const container = await connectReadyInstallationDaemon("container");
+  const afterRetries = await read();
+  expect(afterRetries.settings.providerDefinitions).toEqual(providerDefinitions);
+  expect(
+    afterRetries.settings.providerDefinitions.filter(
+      (entry) => entry.id === `managed/${creationId}`,
+    ),
+  ).toHaveLength(1);
+  const clients: Awaited<ReturnType<typeof connectReadyInstallationDaemon>>[] = [];
+  const originals: { client: (typeof clients)[number]; command: string[] }[] = [];
+  const failures: unknown[] = [];
+  const fixtureCommand = [
+    process.execPath,
+    path.resolve(__dirname, "../fixtures/catalog-codex.mjs"),
+  ];
   try {
+    const host = await connectReadyInstallationDaemon("host");
+    clients.push(host);
+    const container = await connectReadyInstallationDaemon("container");
+    clients.push(container);
+    for (const client of clients) {
+      const localConfig = (await client.getDaemonConfig()).config;
+      const binding = ProviderOverrideSchema.parse(localConfig.providers[providerId]);
+      const baseProvider = ProviderOverrideSchema.parse(localConfig.providers.codex ?? {});
+      const command = [...(binding.command ?? baseProvider.command ?? ["codex"])];
+      // Record before patching: even a rejected response can follow an applied write.
+      originals.push({ client, command });
+      await client.patchDaemonConfig({ providers: { [providerId]: { command: fixtureCommand } } });
+      await client.refreshProvidersSnapshot({ providers: [providerId] });
+      await expect
+        .poll(
+          async () =>
+            (await client.getProvidersSnapshot()).entries?.find(
+              (entry) => entry.provider === providerId,
+            ),
+          { timeout: 60_000 },
+        )
+        .toMatchObject({
+          provider: providerId,
+          source: "custom",
+          enabled: true,
+          status: "ready",
+        });
+    }
     await expect
       .poll(
         async () => {
@@ -3446,16 +3605,58 @@ test("shared account setup preserves the catalog through retries and local remov
     await writeFile(auth, "fixture credential", { mode: 0o600 });
     await expect(host.removeProvider(providerId, preview.plan.revision)).rejects.toThrow("Exclude");
     expect(await readFile(auth, "utf8")).toBe("fixture credential");
+    const containerConfig = (await container.getDaemonConfig()).config;
     const current = await read();
+    const primary = current.settings.primaryConnection;
+    expect(
+      current.settings.providerDefinitions?.find((entry) => entry.id === primary?.providerId)
+        ?.providerType,
+    ).toBe("mock");
     const hostServerId = config.public.environments.find(
       (entry) => entry.kind === "host",
     )!.serverId;
     await page.goto(`${origin}/settings/providers`);
-    await openProviderPage(page, "codex");
-    await openConnectionAction(page, `managed/${creationId}`, "access");
-    // Per-environment Remove and Restore sit under the sheet's Advanced group.
-    await page.getByTestId("provider-manage-advanced-toggle").click();
-    const remove = page.getByTestId(`shared-provider-remove-managed/${creationId}-${hostServerId}`);
+    const settings = page.getByTestId("settings-scroll-page").filter({ visible: true });
+    const family = settings.getByTestId("provider-family-codex").filter({ visible: true });
+    const codex = groupInstallationProviders(current.settings.providerDefinitions).find(
+      (entry) => entry.id === "codex",
+    );
+    if (!codex) throw new Error("Missing shared Codex connections");
+    expect(codex.accounts.map((account) => account.id)).toEqual([
+      ...baselineCodex.accounts.map((account) => account.id),
+      `managed/${creationId}`,
+    ]);
+    expect(codex.accounts).toHaveLength(baselineCodex.accounts.length + 1);
+    await family.getByRole("button", { name: /^Codex details, / }).click();
+    let connections = family;
+    if (codex.accounts.length > 5) {
+      await family
+        .getByRole("button", {
+          name: `Show all ${codex.accounts.length} Codex connections`,
+          exact: true,
+        })
+        .click();
+      connections = page.getByRole("dialog", { name: "Codex connections", exact: true });
+      await expect(connections).toBeVisible();
+    }
+    await connections
+      .getByRole("button", { name: "Shared empty account actions", exact: true })
+      .click();
+    await page
+      .getByRole("menuitem", { name: "Environment access", exact: true })
+      .filter({ visible: true })
+      .click();
+    const access = page.getByRole("dialog", {
+      name: "Shared empty account: environment access",
+      exact: true,
+    });
+    await expect(access).toBeVisible();
+    await access.getByRole("button", { name: "Advanced", exact: true }).click();
+    const repair = access.getByTestId(
+      `shared-provider-repair-managed/${creationId}-${hostServerId}`,
+    );
+    const remove = repair.getByRole("button", { name: "Remove from Host", exact: true });
+    const restore = repair.getByRole("button", { name: "Restore in Host", exact: true });
     await expect(remove).toBeEnabled({ timeout: 60_000 });
     let dialog = page.waitForEvent("dialog");
     let click = remove.click();
@@ -3464,34 +3665,68 @@ test("shared account setup preserves the catalog through retries and local remov
     expect(cancelled.message()).toContain("stays available in other environments");
     await cancelled.dismiss();
     await click;
-    expect((await read()).settings?.resourceExclusions).toEqual(
-      current.settings?.resourceExclusions,
-    );
+    expect((await read()).settings.resourceExclusions).toEqual(current.settings.resourceExclusions);
     expect(await readFile(auth, "utf8")).toBe("fixture credential");
     await expect(remove).toBeEnabled();
+    const removalReads: Awaited<ReturnType<Page["waitForResponse"]>>[] = [];
+    function recordRemovalRead(response: (typeof removalReads)[number]) {
+      if (
+        response.url() === `${origin}/api/installation/owner/settings/read` &&
+        response.request().method() === "POST" &&
+        response.ok()
+      )
+        removalReads.push(response);
+    }
+    page.on("response", recordRemovalRead);
     dialog = page.waitForEvent("dialog");
     click = remove.click();
-    const stale = await dialog;
+    const stale = await dialog.finally(() => page.off("response", recordRemovalRead));
+    // The normal settings poll may overlap the action, but every candidate must use one revision.
+    expect(removalReads.length).toBeGreaterThan(0);
+    const removalSnapshots = await Promise.all(
+      removalReads.map(async (response) =>
+        InstallationSettingsSnapshotSchema.parse(await response.json()),
+      ),
+    );
+    const removalRevisions = new Set(removalSnapshots.map((snapshot) => snapshot.revision));
+    expect(removalRevisions.size).toBe(1);
+    const [removalRevision] = removalRevisions;
+    const beforeCompetingWrite = await read();
+    expect(beforeCompetingWrite.revision).toBe(removalRevision);
     const concurrent = await page.request.patch(`${origin}/api/installation/owner/settings`, {
-      headers: { Origin: origin },
+      headers,
       data: {
-        expectedRevision: current.revision,
-        settings: { autoArchiveAfterMerge: !current.settings!.autoArchiveAfterMerge },
+        expectedRevision: removalRevision,
+        settings: { autoArchiveAfterMerge: !beforeCompetingWrite.settings!.autoArchiveAfterMerge },
       },
     });
     expect(concurrent.ok()).toBe(true);
+    const competingSnapshot = InstallationSettingsSnapshotSchema.parse(await concurrent.json());
+    expect(competingSnapshot.revision).toBe(removalRevision + 1);
+    const refusedPatch = page.waitForResponse(
+      (response) =>
+        response.url() === `${origin}/api/installation/owner/settings` &&
+        response.request().method() === "PATCH" &&
+        response.request().postDataJSON().settings.resourceExclusions !== undefined,
+    );
     await stale.accept();
     await click;
+    const refusal = await refusedPatch;
+    expect(refusal.request().postDataJSON().expectedRevision).toBe(removalRevision);
+    expect(refusal.status()).toBe(409);
+    expect((await read()).settings.resourceExclusions).toEqual(current.settings.resourceExclusions);
     await expect(
-      page.getByTestId(`shared-provider-remove-error-managed/${creationId}-${hostServerId}`),
+      repair.getByTestId(`shared-provider-remove-error-managed/${creationId}-${hostServerId}`),
     ).toContainText("Shared settings changed");
     expect(await readFile(auth, "utf8")).toBe("fixture credential");
-    await page
-      .getByTestId("provider-manage-sheet")
-      .screenshot({ path: testInfo.outputPath("removal-conflict.png") });
-    await expect
-      .poll(async () => (await read()).sources[hostServerId].pendingRevision, { timeout: 60_000 })
-      .toBeNull();
+    await access.screenshot({ path: testInfo.outputPath("removal-conflict.png") });
+    await waitForSettingsConvergence({
+      read,
+      poll: expect.poll,
+      minimumRevision: competingSnapshot.revision,
+      providerDefinitions,
+      serverIds: config.public.environments.map((environment) => environment.serverId),
+    });
     await expect
       .poll(
         async () => {
@@ -3512,56 +3747,150 @@ test("shared account setup preserves the catalog through retries and local remov
     click = remove.click();
     await (await dialog).accept();
     await click;
-    await expect(remove).not.toBeVisible({ timeout: 60_000 });
-    await page
-      .getByTestId("provider-manage-sheet")
-      .screenshot({ path: testInfo.outputPath("removal-complete.png") });
+    await expect(restore).toBeVisible({ timeout: 60_000 });
+    await access.screenshot({ path: testInfo.outputPath("removal-complete.png") });
+    await expect
+      .poll(async () => (await host.getDaemonConfig()).config.providers[providerId], {
+        timeout: 60_000,
+      })
+      .toMatchObject({
+        removed: true,
+        enabled: false,
+        env: hostConfig.providers[providerId].env,
+      });
+    await host.refreshProvidersSnapshot({ providers: [providerId] });
+    await expect
+      .poll(
+        async () =>
+          (await host.getProvidersSnapshot()).entries?.some(
+            (entry) => entry.provider === providerId,
+          ),
+        { timeout: 60_000 },
+      )
+      .toBe(false);
     await expect(readFile(auth, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    await read();
     expect((await host.getDaemonConfig()).config.providers[providerId]).toMatchObject({
       removed: true,
       enabled: false,
       env: hostConfig.providers[providerId].env,
     });
-    expect((await container.getDaemonConfig()).config.providers[providerId].enabled).toBe(true);
-    expect((await read()).settings?.providerDefinitions).toEqual(
+    await expect
+      .poll(async () => (await container.getDaemonConfig()).config.providers[providerId], {
+        timeout: 60_000,
+      })
+      .toEqual(containerConfig.providers[providerId]);
+    expect(containerConfig.providers[providerId]).toMatchObject({
+      extends: "codex",
+      enabled: true,
+      env: homes[1],
+    });
+    expect(containerConfig.providers[providerId].removed).not.toBe(true);
+    expect((await read()).settings.providerDefinitions).toEqual(
       saved.settings?.providerDefinitions,
     );
     await expect(host.createCodexAccount(creationId, "Shared empty account")).rejects.toThrow(
       "removed",
     );
-    const restore = page.getByTestId(
-      `shared-provider-restore-managed/${creationId}-${hostServerId}`,
-    );
     await expect(restore).toBeVisible();
     await restore.click();
-    await expect(restore).not.toBeVisible({ timeout: 60_000 });
     await expect(
-      page.getByText("Connection restored. Sign in if needed", { exact: false }),
-    ).toBeVisible();
-    const restored = (await host.getDaemonConfig()).config.providers[providerId];
-    expect(restored).toMatchObject({
-      removed: false,
-      enabled: false,
-      env: hostConfig.providers[providerId].env,
-    });
-    await expect(readFile(auth, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    expect((await read()).settings?.resourceExclusions[hostServerId].providerIds).toContain(
-      `managed/${creationId}`,
-    );
-    expect((await container.getDaemonConfig()).config.providers[providerId].enabled).toBe(true);
+      repair.getByTestId(`shared-provider-restore-managed/${creationId}-${hostServerId}`),
+    ).not.toBeVisible({ timeout: 60_000 });
     await expect(
       page
-        .getByTestId(`shared-provider-environment-managed/${creationId}-${hostServerId}`)
-        .getByTestId(`provider-connect-${providerId}`),
+        .getByRole("alert")
+        .filter({ visible: true })
+        .getByText("Connection restored", { exact: false }),
     ).toBeVisible();
-    await page
-      .getByTestId("provider-manage-sheet")
-      .screenshot({ path: testInfo.outputPath("restored-binding.png") });
+    await expect
+      .poll(async () => (await host.getDaemonConfig()).config.providers[providerId], {
+        timeout: 60_000,
+      })
+      .toMatchObject({
+        removed: false,
+        enabled: false,
+        extends: "codex",
+        env: hostConfig.providers[providerId].env,
+      });
+    await host.refreshProvidersSnapshot({ providers: [providerId] });
+    await expect
+      .poll(
+        async () =>
+          (await host.getProvidersSnapshot()).entries?.find(
+            (entry) => entry.provider === providerId,
+          ),
+        { timeout: 60_000 },
+      )
+      .toMatchObject({ provider: providerId, source: "custom", enabled: false });
+    const restored = (await host.getDaemonConfig()).config.providers[providerId];
+    expect(restored).toEqual({
+      ...hostConfig.providers[providerId],
+      removed: false,
+      enabled: false,
+    });
+    await expect(readFile(auth, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await read()).settings.resourceExclusions[hostServerId].providerIds).toContain(
+      `managed/${creationId}`,
+    );
+    await expect
+      .poll(async () => (await container.getDaemonConfig()).config.providers[providerId], {
+        timeout: 60_000,
+      })
+      .toEqual(containerConfig.providers[providerId]);
+    expect(containerConfig.providers[providerId]).toMatchObject({
+      extends: "codex",
+      enabled: true,
+      env: homes[1],
+    });
+    expect(containerConfig.providers[providerId].removed).not.toBe(true);
+    expect((await read()).settings.providerDefinitions).toEqual(providerDefinitions);
+    await expect(
+      access.getByRole("switch", { name: "Use Shared empty account in Host", exact: true }),
+    ).not.toBeChecked();
+    await expect(
+      access.getByRole("switch", {
+        name: "Use Shared empty account in Dev container",
+        exact: true,
+      }),
+    ).toBeChecked();
+    await access.screenshot({ path: testInfo.outputPath("restored-binding.png") });
+  } catch (error) {
+    failures.push(error);
   } finally {
-    await host.close();
-    await container.close();
+    // Attempt every restore even if setup stopped midway or another restore fails.
+    const restorations = await Promise.allSettled(
+      originals.map(async ({ client, command }) => {
+        await client.patchDaemonConfig({ providers: { [providerId]: { command } } });
+        await client.refreshProvidersSnapshot({ providers: [providerId] });
+        const restored = (await client.getDaemonConfig()).config.providers[providerId];
+        expect(restored.command).toEqual(command);
+        expect(restored.command).not.toEqual(fixtureCommand);
+        // Enabled definitions start at loading; only terminal states prove discovery settled.
+        await expect
+          .poll(
+            async () => {
+              const snapshot = await client.getProvidersSnapshot();
+              if (!snapshot.entries) return false;
+              for (const entry of snapshot.entries) {
+                if (entry.provider !== providerId) continue;
+                if (restored.removed === true) return false;
+                return entry.status === "unavailable" || entry.status === "error";
+              }
+              return restored.removed === true;
+            },
+            { timeout: 60_000 },
+          )
+          .toBe(true);
+      }),
+    );
+    const closures = await Promise.allSettled(clients.map((client) => client.close()));
+    for (const result of [...restorations, ...closures]) {
+      if (result.status === "rejected") failures.push(result.reason);
+    }
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1)
+    throw new AggregateError(failures, "Account case and runtime cleanup failures");
 });
 
 test("Add Account saves one shared definition and opens local sign-in", async ({
@@ -3638,10 +3967,14 @@ test("provider environment exceptions disable Host access while retaining Dev an
   const host = config.public.environments.find((environment) => environment.kind === "host");
   if (!host) throw new Error("Missing host fixture");
   await page.goto(`${origin}/settings/environments`);
-  const toggle = page.getByTestId(
-    `resource-availability-${host.serverId}-providerIds-${definition.id}`,
-  );
+  const hostExceptions = await openSettingsEnvironmentExceptions(page, host.serverId);
+  const toggle = hostExceptions.getByRole("switch", {
+    name: `Provider: ${definition.policy.label ?? definition.providerType} availability`,
+    exact: true,
+  });
+  await expect(toggle).toBeChecked();
   await toggle.click();
+  await expect(toggle).not.toBeChecked();
   await expect
     .poll(async () => (await read()).settings?.resourceExclusions[host.serverId]?.providerIds)
     .toContain(definition.id);
@@ -3762,150 +4095,424 @@ for (const width of [1280, 390]) {
       InstallationSettingsSnapshotSchema.parse(
         await (
           await page.request.post(`${origin}/api/installation/owner/settings/read`, {
-            headers: { Origin: origin, "X-Vorteo-Provider-Removal": "1" },
+            headers: {
+              Origin: origin,
+              "X-Vorteo-Provider-Removal": "1",
+              "X-Vorteo-Primary-Connection": "1",
+            },
             data: {},
           })
         ).json(),
       );
     const before = await read();
-    const originals = before.settings?.providerDefinitions;
-    if (!originals) throw new Error("Missing provider definitions");
-    const reorderClient = await connectReadyInstallationDaemon("host");
-    const originalCodex = (await reorderClient.getDaemonConfig()).config.providers.codex;
+    const originalDefinitions = before.settings?.providerDefinitions;
+    const originalPrimary = before.settings?.primaryConnection;
+    if (originalPrimary === undefined) throw new Error("Missing primary connection capability");
+    if (!originalDefinitions) throw new Error("Missing provider definitions");
+    const originals = originalDefinitions;
+    const mockDefinitions = originals.filter((entry) => entry.providerType === "mock");
+    expect(mockDefinitions).toHaveLength(1);
+    const [mockDefinition] = mockDefinitions;
+    if (!mockDefinition?.accountId) throw new Error("Missing shared Mock account fixture");
+    const clients: Awaited<ReturnType<typeof connectReadyInstallationDaemon>>[] = [];
+    const runtimeOriginals: {
+      client: (typeof clients)[number];
+      providerId: string;
+      mockProviderId: string;
+      command: string[];
+      status: string;
+    }[] = [];
+    const fixtureCommand = [
+      process.execPath,
+      path.resolve(__dirname, "../fixtures/catalog-codex.mjs"),
+    ];
+    const serverIds = config.public.environments.map((environment) => environment.serverId);
+    const failures: unknown[] = [];
+    async function collectFailure(operation: () => Promise<void>) {
+      try {
+        await operation();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
     try {
-      // Give the disabled group a second installed CLI instead of dragging between groups.
-      await reorderClient.patchDaemonConfig({
-        providers: {
-          codex: {
-            command: [process.execPath, path.resolve(__dirname, "../fixtures/catalog-codex.mjs")],
-          },
-        },
-      });
-      await reorderClient.refreshProvidersSnapshot({ providers: ["codex"] });
-      const prepared = await read();
-      const setup = await page.request.patch(`${origin}/api/installation/owner/settings`, {
-        headers: { Origin: origin, "X-Vorteo-Provider-Removal": "1" },
-        data: {
-          expectedRevision: prepared.revision,
-          settings: {
-            providerDefinitions: originals.map((entry, index) => ({
-              ...entry,
-              policy: {
-                ...entry.policy,
-                order:
-                  ({ mock: 0, codex: 1 } as Record<string, number>)[entry.providerType] ??
-                  index + 2,
-                ...(entry.providerType === "codex" ? { enabled: false } : {}),
-              },
-            })),
-          },
-        },
-      });
-      expect(setup.ok()).toBe(true);
-      await page.goto(`${origin}/settings/providers`);
-      const family = page.getByTestId("provider-family-mock");
-      await expect(family).toHaveCount(1);
-      await expect(page.locator('[data-testid^="shared-provider-environment-"]')).toHaveCount(0);
-      await expect(page.getByTestId("host-page-add-provider-card")).toHaveCount(0);
-      const enabled = family.getByRole("switch", { name: "Enable mock everywhere", exact: true });
-      await expect(enabled).toBeChecked();
-      await enabled.click();
-      await expect(enabled).not.toBeChecked();
-      await expect
-        .poll(async () =>
-          (await read()).settings?.providerDefinitions
-            ?.filter((entry) => entry.providerType === "mock")
-            .every((entry) => entry.policy.enabled === false),
-        )
-        .toBe(true);
-      await expect
-        .poll(
-          async () =>
-            Object.values((await read()).sources).every(
-              (source) => source.pendingRevision === null,
-            ),
-          { timeout: 60000 },
-        )
-        .toBe(true);
-      for (const kind of ["host", "container"] as const) {
-        const client = await connectReadyInstallationDaemon(kind);
-        try {
-          expect((await client.getDaemonConfig()).config.providers.mock.enabled).toBe(false);
-        } finally {
-          await client.close();
+      async function captureCodexBindings() {
+        for (const environment of config.public.environments) {
+          const client = await connectReadyInstallationDaemon(environment.kind);
+          clients.push(client);
+          const localConfig = (await client.getDaemonConfig()).config;
+          const definitions = originals.filter(
+            (entry) =>
+              entry.providerType === "codex" && entry.bindings[environment.serverId] === "codex",
+          );
+          expect(definitions).toHaveLength(1);
+          const providerId = definitions[0]?.bindings[environment.serverId];
+          if (!providerId) throw new Error("Missing environment Codex binding");
+          const binding = ProviderOverrideSchema.parse(localConfig.providers[providerId] ?? {});
+          await expect
+            .poll(async () => {
+              const observed = (await client.getProvidersSnapshot()).entries?.find(
+                (entry) => entry.provider === providerId,
+              );
+              return observed !== undefined && observed.status !== "loading";
+            })
+            .toBe(true);
+          const discovery = (await client.getProvidersSnapshot()).entries?.find(
+            (entry) => entry.provider === providerId,
+          );
+          if (!discovery) throw new Error("Missing original Codex binding discovery");
+          // Guard against a fixture runtime override leaking from an earlier case.
+          expect(discovery.status).not.toBe("ready");
+          const mockProviderId = mockDefinition.bindings[environment.serverId];
+          if (!mockProviderId) throw new Error("Missing environment Mock binding");
+          runtimeOriginals.push({
+            client,
+            providerId,
+            mockProviderId,
+            command: [...(binding.command ?? ["codex"])],
+            status: discovery.status,
+          });
         }
       }
-      if (width === 1280) {
-        const handle = family.getByTestId("provider-family-drag-mock");
-        await handle.focus();
-        await page.keyboard.press("Space");
-        await expect(handle).toHaveAttribute("aria-pressed", "true");
-        await page.keyboard.press("ArrowDown");
-        await expect(page.locator('[id^="DndLiveRegion-"]')).toContainText(
-          "over droppable area codex",
-        );
-        await page.keyboard.press("Space");
-        await expect
-          .poll(
-            async () =>
-              (await read()).settings?.providerDefinitions?.find(
-                (entry) => entry.providerType === "mock",
-              )?.policy.order,
-          )
-          .toBe(1);
+      async function prepareCodexBindings() {
+        for (const { client, providerId } of runtimeOriginals) {
+          await client.patchDaemonConfig({
+            providers: { [providerId]: { command: fixtureCommand } },
+          });
+          await client.refreshProvidersSnapshot({ providers: [providerId] });
+          await expect
+            .poll(async () =>
+              (await client.getProvidersSnapshot()).entries?.find(
+                (entry) => entry.provider === providerId,
+              ),
+            )
+            .toMatchObject({ provider: providerId, enabled: true, status: "ready" });
+        }
       }
-      await openProviderPage(page, "mock");
-      await openConnectionAction(page, null, "rename");
-      await page.getByTestId("shared-provider-rename-dialog-input").fill("Renamed fixture account");
-      await page.getByTestId("shared-provider-rename-dialog-submit").click();
-      await expect(page.getByTestId("shared-provider-rename-dialog")).not.toBeVisible();
-      await expect(
-        page
+      async function expectMockRuntime(enabled: boolean) {
+        for (const { client, mockProviderId } of runtimeOriginals) {
+          expect((await client.getDaemonConfig()).config.providers[mockProviderId].enabled).toBe(
+            enabled,
+          );
+          await expect
+            .poll(async () =>
+              (await client.getProvidersSnapshot()).entries?.find(
+                (entry) => entry.provider === mockProviderId,
+              ),
+            )
+            .toMatchObject({
+              provider: mockProviderId,
+              enabled,
+              status: enabled ? "ready" : "unavailable",
+            });
+        }
+      }
+      async function exerciseFamily() {
+        // Keyboard reordering requires installed families in the same enabled group.
+        await captureCodexBindings();
+        const prepared = await read();
+        const setup = await page.request.patch(`${origin}/api/installation/owner/settings`, {
+          headers: {
+            Origin: origin,
+            "X-Vorteo-Provider-Removal": "1",
+            "X-Vorteo-Primary-Connection": "1",
+          },
+          data: {
+            expectedRevision: prepared.revision,
+            settings: {
+              providerDefinitions: originals.map((entry, index) => ({
+                ...entry,
+                policy: {
+                  ...entry.policy,
+                  order:
+                    ({ mock: 0, codex: 1 } as Record<string, number>)[entry.providerType] ??
+                    index + 2,
+                  ...(entry.providerType === "codex" &&
+                  Object.values(entry.bindings).every((id) => id === "codex")
+                    ? { enabled: true }
+                    : {}),
+                },
+              })),
+            },
+          },
+        });
+        expect(setup.ok()).toBe(true);
+        const setupSnapshot = InstallationSettingsSnapshotSchema.parse(await setup.json());
+        const setupDefinitions = setupSnapshot.settings?.providerDefinitions;
+        if (!setupDefinitions) throw new Error("Missing provider definitions in setup response");
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: setupSnapshot.revision,
+          providerDefinitions: setupDefinitions,
+          serverIds,
+        });
+        await prepareCodexBindings();
+
+        await page.goto(`${origin}/settings/providers`);
+        const family = page.getByTestId("provider-family-mock").filter({ visible: true });
+        await expect(family).toHaveCount(1);
+        await expect(page.locator('[data-testid^="shared-provider-environment-"]')).toHaveCount(0);
+        await expect(page.getByTestId("host-page-add-provider-card")).toHaveCount(0);
+        const enabled = family.getByRole("switch", { name: "Enable Mock everywhere", exact: true });
+        await expect(enabled).toBeChecked();
+        const codexFamily = page.getByTestId("provider-family-codex").filter({ visible: true });
+        await expect(
+          codexFamily.getByRole("switch", { name: "Enable Codex everywhere", exact: true }),
+        ).toBeChecked();
+        if (width === 1280) {
+          const handle = family.getByTestId("provider-family-drag-mock");
+          await handle.focus();
+          await page.keyboard.press("Space");
+          await expect(handle).toHaveAttribute("aria-pressed", "true");
+          await page.keyboard.press("ArrowDown");
+          // Wait for this sortable context's accessible target state before dropping.
+          await expect(
+            family.locator("xpath=../..").locator(':scope > [id^="DndLiveRegion-"]'),
+          ).toContainText("over droppable area codex");
+          await page.keyboard.press("Space");
+          await expect
+            .poll(
+              async () =>
+                (await read()).settings?.providerDefinitions?.find(
+                  (entry) => entry.providerType === "mock",
+                )?.policy.order,
+            )
+            .toBe(1);
+        }
+        const beforeDisable = await read();
+        const beforeDisableDefinitions = beforeDisable.settings?.providerDefinitions;
+        if (!beforeDisableDefinitions)
+          throw new Error("Missing provider definitions before Mock disable");
+        const disableResponse = page.waitForResponse(
+          (response) =>
+            response.url() === `${origin}/api/installation/owner/settings` &&
+            response.request().method() === "PATCH",
+        );
+        const mockIsPrimary = mockDefinitions.some(
+          (definition) => definition.id === beforeDisable.settings?.primaryConnection?.providerId,
+        );
+        if (mockIsPrimary) {
+          const confirmation = page.waitForEvent("dialog");
+          const disabling = enabled.click();
+          const dialog = await confirmation;
+          expect(dialog.message()).toMatch(/^Turn off Mock\?/);
+          await dialog.accept();
+          await disabling;
+        } else {
+          await enabled.click();
+        }
+        const disabled = await disableResponse;
+        expect(disabled.ok()).toBe(true);
+        const disabledSnapshot = InstallationSettingsSnapshotSchema.parse(await disabled.json());
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: disabledSnapshot.revision,
+          providerDefinitions: beforeDisableDefinitions.map((entry) =>
+            entry.providerType === "mock"
+              ? Object.assign({}, entry, {
+                  policy: Object.assign({}, entry.policy, { enabled: false }),
+                })
+              : entry,
+          ),
+          serverIds,
+        });
+        await expectMockRuntime(false);
+        await expect(enabled).toBeVisible();
+        await expect(enabled).not.toBeChecked();
+        const enableResponse = page.waitForResponse(
+          (response) =>
+            response.url() === `${origin}/api/installation/owner/settings` &&
+            response.request().method() === "PATCH",
+        );
+        await enabled.click();
+        const reenabled = await enableResponse;
+        expect(reenabled.ok()).toBe(true);
+        const enabledSnapshot = InstallationSettingsSnapshotSchema.parse(await reenabled.json());
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: enabledSnapshot.revision,
+          providerDefinitions: beforeDisableDefinitions.map((entry) =>
+            entry.providerType === "mock"
+              ? Object.assign({}, entry, {
+                  policy: Object.assign({}, entry.policy, { enabled: true }),
+                })
+              : entry,
+          ),
+          serverIds,
+        });
+        await expectMockRuntime(true);
+        await expect(enabled).toBeChecked();
+        await family.getByTestId("provider-family-open-mock").click();
+        const connections = family
           .getByTestId("provider-detail-connections")
-          .getByText("Renamed fixture account", { exact: true }),
-      ).toBeVisible();
-      // Removing the provider is a quiet row at the bottom of its details; the row leaves the list.
-      const dialog = page.waitForEvent("dialog");
-      const click = page.getByTestId("provider-detail-remove-mock").click();
-      await (await dialog).accept();
-      await click;
-      await expect(page.getByTestId("shared-provider-order-list")).toBeVisible();
-      await expect(family).toHaveCount(0);
-      const removed = (await read()).settings?.providerDefinitions?.filter(
-        (entry) => entry.providerType === "mock",
-      );
-      expect(removed?.map((entry) => entry.id)).toEqual(
-        originals.filter((entry) => entry.providerType === "mock").map((entry) => entry.id),
-      );
-      expect(removed?.every((entry) => entry.removed && entry.policy.enabled === false)).toBe(true);
-      await page.getByRole("button", { name: "Add provider", exact: true }).click();
-      await page.getByRole("button", { name: "Restore provider", exact: true }).click();
-      await expect(page.getByRole("button", { name: "Restore provider", exact: true })).toHaveCount(
-        0,
-      );
-      await page
-        .getByTestId("provider-add-sheet")
-        .getByRole("button", { name: "Close", exact: true })
-        .click();
-      await expect(page.getByTestId("provider-add-sheet")).not.toBeVisible();
-      await family.scrollIntoViewIfNeeded();
-      await expect(family).toBeVisible();
-      await expect(
-        family.getByRole("switch", { name: "Enable mock everywhere", exact: true }),
-      ).not.toBeChecked();
-      await page.screenshot({ path: testInfo.outputPath("provider-families.png"), fullPage: true });
+          .filter({ visible: true });
+        await expect(connections).toBeVisible();
+        await connections.getByTestId(`provider-connection-menu-${mockDefinition.id}`).click();
+        await page
+          .getByRole("menuitem", { name: "Rename", exact: true })
+          .filter({ visible: true })
+          .click();
+        await page
+          .getByTestId("shared-provider-rename-dialog-input")
+          .filter({ visible: true })
+          .fill("Renamed fixture account");
+        await page
+          .getByTestId("shared-provider-rename-dialog-submit")
+          .filter({ visible: true })
+          .click();
+        await expect(page.getByTestId("shared-provider-rename-dialog")).not.toBeVisible();
+        await expect(
+          connections.getByText("Renamed fixture account", { exact: true }),
+        ).toBeVisible();
+        const beforeRemoval = await read();
+        expect(
+          beforeRemoval.settings?.providerDefinitions?.find(
+            (entry) => entry.id === mockDefinition.id,
+          )?.policy.label,
+        ).toBe("Renamed fixture account");
+        const beforeRemovalDefinitions = beforeRemoval.settings?.providerDefinitions;
+        if (!beforeRemovalDefinitions)
+          throw new Error("Missing provider definitions before removal");
+        const expectedRemoved = beforeRemovalDefinitions.map((entry) =>
+          entry.providerType === "mock"
+            ? Object.assign({}, entry, {
+                removed: true,
+                policy: Object.assign({}, entry.policy, { enabled: false }),
+              })
+            : entry,
+        );
+        const removalResponse = page.waitForResponse(
+          (response) =>
+            response.url() === `${origin}/api/installation/owner/settings` &&
+            response.request().method() === "PATCH",
+        );
+        const dialog = page.waitForEvent("dialog");
+        const click = family.getByTestId("provider-detail-remove-mock").click();
+        const removalDialog = await dialog;
+        expect(removalDialog.message()).toMatch(/^Remove Mock from Vorteo\?/);
+        await removalDialog.accept();
+        await click;
+        const removal = await removalResponse;
+        expect(removal.ok()).toBe(true);
+        const removedSnapshot = InstallationSettingsSnapshotSchema.parse(await removal.json());
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: removedSnapshot.revision,
+          providerDefinitions: expectedRemoved,
+          serverIds,
+        });
+        await expect(family).toHaveCount(0);
+        const removed = (await read()).settings?.providerDefinitions?.filter(
+          (entry) => entry.providerType === "mock",
+        );
+        expect(removed?.map((entry) => entry.id)).toEqual(
+          originals.filter((entry) => entry.providerType === "mock").map((entry) => entry.id),
+        );
+        expect(removed?.every((entry) => entry.removed && entry.policy.enabled === false)).toBe(
+          true,
+        );
+        await page
+          .getByRole("button", { name: "Add provider", exact: true })
+          .filter({ visible: true })
+          .click();
+        const addSheet = page
+          .getByRole("dialog", { name: "Add provider", exact: true })
+          .filter({ visible: true });
+        const restoreResponse = page.waitForResponse(
+          (response) =>
+            response.url() === `${origin}/api/installation/owner/settings` &&
+            response.request().method() === "PATCH",
+        );
+        await addSheet
+          .getByText("Mock", { exact: true })
+          .locator("..")
+          .getByRole("button", { name: "Restore provider", exact: true })
+          .click();
+        const restoration = await restoreResponse;
+        expect(restoration.ok()).toBe(true);
+        const restoredSnapshot = InstallationSettingsSnapshotSchema.parse(await restoration.json());
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: restoredSnapshot.revision,
+          providerDefinitions: expectedRemoved.map((entry) =>
+            entry.providerType === "mock" ? Object.assign({}, entry, { removed: false }) : entry,
+          ),
+          serverIds,
+        });
+        await addSheet.getByRole("button", { name: "Close", exact: true }).click();
+        await expect(addSheet).not.toBeVisible();
+        await expectMockRuntime(false);
+        await expect(enabled).toBeVisible();
+        await expect(enabled).not.toBeChecked();
+        await page.screenshot({
+          path: testInfo.outputPath("provider-families.png"),
+          fullPage: true,
+        });
+      }
+      await collectFailure(exerciseFamily);
+      async function restoreDefinitions() {
+        const latest = await read();
+        const cleanup = await page.request.patch(`${origin}/api/installation/owner/settings`, {
+          headers: {
+            Origin: origin,
+            "X-Vorteo-Provider-Removal": "1",
+            "X-Vorteo-Primary-Connection": "1",
+          },
+          data: {
+            expectedRevision: latest.revision,
+            settings: { providerDefinitions: originals, primaryConnection: originalPrimary },
+          },
+        });
+        expect(cleanup.ok()).toBe(true);
+        const cleaned = InstallationSettingsSnapshotSchema.parse(await cleanup.json());
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: cleaned.revision,
+          providerDefinitions: originals,
+          serverIds,
+        });
+        expect((await read()).settings?.primaryConnection).toEqual(originalPrimary);
+      }
+      await collectFailure(restoreDefinitions);
+      for (const original of runtimeOriginals) {
+        async function restoreCodexCommand() {
+          const { client, providerId, command } = original;
+          await client.patchDaemonConfig({ providers: { [providerId]: { command } } });
+          await expect
+            .poll(
+              async () => (await client.getDaemonConfig()).config.providers[providerId]?.command,
+            )
+            .toEqual(command);
+        }
+        await collectFailure(restoreCodexCommand);
+        async function restoreCodexDiscovery() {
+          const { client, providerId, status } = original;
+          await client.refreshProvidersSnapshot({ providers: [providerId] });
+          await expect
+            .poll(
+              async () =>
+                (await client.getProvidersSnapshot()).entries?.find(
+                  (entry) => entry.provider === providerId,
+                )?.status,
+            )
+            .toBe(status);
+        }
+        await collectFailure(restoreCodexDiscovery);
+      }
+    } catch (error) {
+      failures.push(error);
     } finally {
-      const latest = await read();
-      await page.request.patch(`${origin}/api/installation/owner/settings`, {
-        headers: { Origin: origin, "X-Vorteo-Provider-Removal": "1" },
-        data: { expectedRevision: latest.revision, settings: { providerDefinitions: originals } },
-      });
-      await reorderClient.patchDaemonConfig({
-        providers: { codex: { command: originalCodex?.command ?? ["codex"] } },
-      });
-      await reorderClient.refreshProvidersSnapshot({ providers: ["codex"] });
-      await reorderClient.close();
+      for (const client of clients) await collectFailure(() => client.close());
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1)
+      throw new AggregateError(failures, "Provider family case and cleanup failures");
   });
 }
 
@@ -4000,8 +4607,9 @@ test("catalog runtime enrollment reuses one disabled shared provider across both
   });
   expect(created.ok()).toBe(true);
   await page.goto(`${origin}/settings/providers`);
-  await page.getByTestId("shared-providers-available-toggle").click();
-  await expect(page.getByTestId("provider-family-auggie")).toBeVisible();
+  await expect(
+    page.getByTestId("shared-provider-off-list").getByTestId("provider-family-auggie"),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Add provider", exact: true }).click();
   for (const kind of ["host", "container"] as const) {
     // Installs run on Host by default; the Dev container is the explicit exception.
@@ -4950,63 +5558,173 @@ for (const width of [1280, 390]) {
     await page.getByTestId("installation-password").fill(ownerPassword);
     await page.getByTestId("installation-unlock").click();
     await expect(page.getByTestId("installation-password")).not.toBeVisible();
-    const read = async () =>
-      InstallationSettingsSnapshotSchema.parse(
-        await (
-          await page.request.post(`${origin}/api/installation/owner/settings/read`, {
-            headers: { Origin: origin },
-            data: {},
-          })
-        ).json(),
-      );
+    const headers = {
+      Origin: origin,
+      "X-Vorteo-Provider-Removal": "1",
+      "X-Vorteo-Primary-Connection": "1",
+    };
+    const read = async () => {
+      const response = await page.request.post(`${origin}/api/installation/owner/settings/read`, {
+        headers,
+        data: {},
+      });
+      expect(response.ok()).toBe(true);
+      return InstallationSettingsSnapshotSchema.parse(await response.json());
+    };
     const before = await read();
     const definitions = before.settings?.providerDefinitions;
+    const originalPrimary = before.settings?.primaryConnection;
     if (!definitions) throw new Error("Missing shared provider catalog");
+    if (originalPrimary === undefined) throw new Error("Missing primary connection capability");
     const creationId = randomUUID();
     const id = `claude-browser-${creationId}`;
     const providerId = `claude-account-${creationId}`;
-    const response = await page.request.patch(`${origin}/api/installation/owner/settings`, {
-      headers: { Origin: origin },
-      data: {
-        expectedRevision: before.revision,
-        settings: {
-          providerDefinitions: [
-            ...definitions,
-            {
-              id,
-              providerType: "claude",
-              accountSetup: { provider: "claude", creationId },
-              bindings: Object.fromEntries(daemons.map((daemon) => [daemon.serverId, providerId])),
-              policy: { label: "Shared Claude fixture", enabled: true },
-            },
-          ],
+    const serverIds = config.public.environments.map((environment) => environment.serverId);
+    const failures: unknown[] = [];
+    async function collectFailure(operation: () => Promise<void>) {
+      try {
+        await operation();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    const fixture: InstallationProvider = {
+      id,
+      providerType: "claude",
+      accountSetup: { provider: "claude", creationId },
+      bindings: Object.fromEntries(daemons.map((daemon) => [daemon.serverId, providerId])),
+      policy: { label: "Shared Claude fixture", enabled: true },
+    };
+    let restoredDefinitions = definitions;
+    let restoredPrimary = originalPrimary;
+    let restoredRevision = before.revision;
+    async function patchFixture(
+      current: Awaited<ReturnType<typeof read>>,
+      operation: "add" | "remove",
+      attempt: "initial" | "conflict-retry" = "initial",
+    ): Promise<Awaited<ReturnType<typeof read>>> {
+      const currentDefinitions = current.settings?.providerDefinitions;
+      const primaryConnection = current.settings?.primaryConnection;
+      if (!currentDefinitions) throw new Error("Missing provider catalog during fixture update");
+      if (primaryConnection === undefined) throw new Error("Missing primary connection capability");
+      const providerDefinitions = currentDefinitions.filter((entry) => entry.id !== id);
+      if (operation === "add") providerDefinitions.push(fixture);
+      else {
+        // Preserve concurrent catalog and primary choices, removing only this case's fixture.
+        restoredDefinitions = providerDefinitions;
+        restoredPrimary = primaryConnection;
+        restoredRevision = current.revision;
+      }
+      const response = await page.request.patch(`${origin}/api/installation/owner/settings`, {
+        headers,
+        data: {
+          expectedRevision: current.revision,
+          settings: { providerDefinitions, primaryConnection },
         },
-      },
-    });
-    expect(response.ok()).toBe(true);
+      });
+      // First-load browser settings can win the revision race after our read.
+      if (response.status() === 409 && attempt === "initial")
+        return patchFixture(await read(), operation, "conflict-retry");
+      let diagnostic = `Fixture ${operation} PATCH: HTTP ${response.status()}, expectedRevision ${current.revision}`;
+      if (!response.ok()) {
+        const body = await response.json().catch(() => null);
+        const knownErrors = [
+          "Invalid request",
+          "Shared settings reference an unknown environment or resource.",
+          "A project must stay available in at least one environment, keyed by its absolute root path.",
+          "That connection is no longer available.",
+          "Choose a time zone from the list.",
+          "Reload shared settings and explicitly resolve every initial policy difference.",
+          "Read every installation environment before editing shared settings.",
+          "Installation request failed",
+        ];
+        const text = await response.text();
+        const accessRefusal = text === "Unauthorized" || text === "Forbidden";
+        // Settings errors are fixed messages; never print arbitrary response fields or catalogs.
+        const safeBody = {
+          error: knownErrors.includes(body?.error) ? body.error : "Unrecognized error omitted",
+          reason:
+            typeof body?.reason === "string" &&
+            /^(environment|provider|provider-binding|plugin|skill|terminal-profile|metadata-provider|installation-instructions|project-policy|primary-connection|primary-connection-unavailable|time-zone)$/.test(
+              body.reason,
+            )
+              ? body.reason
+              : null,
+          access: accessRefusal ? text : null,
+          revision: typeof body?.revision === "number" ? body.revision : null,
+        };
+        diagnostic += `, body ${JSON.stringify(safeBody)}`;
+      }
+      expect(response.ok(), diagnostic).toBe(true);
+      const accepted = InstallationSettingsSnapshotSchema.parse(await response.json());
+      if (operation === "remove") restoredRevision = accepted.revision;
+      return accepted;
+    }
     try {
+      const created = await patchFixture(before, "add");
+      const createdDefinitions = created.settings?.providerDefinitions;
+      if (!createdDefinitions) throw new Error("Missing fixture provider catalog");
+      expect(createdDefinitions.find((entry) => entry.id === id)).toMatchObject({
+        accountSetup: { provider: "claude", creationId },
+        policy: { label: "Shared Claude fixture", enabled: true },
+      });
+      await waitForSettingsConvergence({
+        read,
+        poll: expect.poll,
+        minimumRevision: created.revision,
+        providerDefinitions: createdDefinitions,
+        serverIds,
+      });
+      expect((await read()).settings?.primaryConnection).toEqual(originalPrimary);
       await page.goto(`${origin}/settings/providers`);
-      await openProviderPage(page, "claude");
-      await openConnectionAction(page, id, "access");
-      const sheet =
-        width === 390
-          ? page.getByRole("slider", { name: "Bottom Sheet", exact: true })
-          : page.getByTestId("provider-manage-sheet");
-      await expect(sheet.getByText("Connect Claude once.", { exact: false })).toBeVisible();
-      await expect(sheet.getByRole("button", { name: "Connect Claude", exact: true })).toHaveCount(
-        1,
+      const settings = page.getByTestId("settings-scroll-page").filter({ visible: true });
+      const family = settings.getByTestId("provider-family-claude").filter({ visible: true });
+      await family.getByTestId("provider-family-open-claude").click();
+      const claude = groupInstallationProviders(createdDefinitions).find(
+        (entry) => entry.id === "claude",
       );
+      const account = claude?.accounts.find((entry) =>
+        entry.definitions.some((definition) => definition.id === id),
+      );
+      if (!claude || !account) throw new Error("Missing fixture Claude account");
+      let connections = family;
+      if (claude.accounts.length > 5) {
+        await family
+          .getByRole("button", {
+            name: `Show all ${claude.accounts.length} Claude connections`,
+            exact: true,
+          })
+          .click();
+        connections = page
+          .getByRole("dialog", { name: "Claude connections", exact: true })
+          .filter({ visible: true });
+        await expect(connections).toBeVisible();
+      }
+      await connections
+        .getByTestId(`provider-account-${account.id}`)
+        .getByRole("button", { name: "Shared Claude fixture: Connect account", exact: true })
+        .click();
+      // On phone the modal test ID marks only its header, not the sibling scroll body.
+      const dialog = page
+        .getByRole("dialog", { name: "Connect Shared Claude fixture", exact: true })
+        .filter({ visible: true });
+      await expect(dialog).toBeVisible();
+      const panel = dialog.getByTestId("provider-login-panel");
       await expect(
-        sheet.getByRole("button", { name: "Connect Claude", exact: true }),
-      ).toBeEnabled();
-      await expect(sheet.getByRole("tab")).toHaveCount(0);
-      await expect(sheet.getByText("Not connected.", { exact: true })).toBeVisible();
-      await sheet
-        .getByRole("button", { name: "Connect Claude", exact: true })
-        .scrollIntoViewIfNeeded();
-      await expect(
-        sheet.getByRole("button", { name: "Connect Claude", exact: true }),
-      ).toBeInViewport();
+        panel.getByText(
+          "Sign in once. Every environment in this installation uses this connection.",
+          {
+            exact: true,
+          },
+        ),
+      ).toBeVisible();
+      const connect = panel.getByRole("button", { name: "Connect Claude", exact: true });
+      await expect(connect).toHaveCount(1);
+      await expect(connect).toBeEnabled();
+      await expect(dialog.getByRole("tab")).toHaveCount(0);
+      await expect(panel.getByText("Not connected", { exact: true })).toBeVisible();
+      await connect.scrollIntoViewIfNeeded();
+      await expect(connect).toBeInViewport();
       await page.screenshot({ path: info.outputPath(`claude-shared-${width}.png`) });
       // Rendering the connection must not initiate provider authorization.
       const status = await page.request.post(
@@ -5017,23 +5735,33 @@ for (const width of [1280, 390]) {
         },
       );
       expect(status.ok()).toBe(true);
-      expect((await status.json()).login.status).toBe("idle");
+      const connection = await status.json();
+      expect(connection.login.status).toBe("idle");
+      expect(connection.connection.connected).toBe(false);
       expect(claudeAuthorizationStarts).toBe(0);
+    } catch (error) {
+      failures.push(error);
     } finally {
-      const current = await read();
-      const currentDefinitions = current.settings?.providerDefinitions;
-      expect(currentDefinitions).toBeDefined();
-      const restored = await page.request.patch(`${origin}/api/installation/owner/settings`, {
-        headers: { Origin: origin },
-        data: {
-          expectedRevision: current.revision,
-          settings: {
-            providerDefinitions: currentDefinitions!.filter((entry) => entry.id !== id),
-          },
-        },
+      // Protect partial setup too, and observe restoration even if its PATCH fails.
+      await collectFailure(async () => {
+        await patchFixture(await read(), "remove");
       });
-      expect(restored.ok()).toBe(true);
+      await collectFailure(async () => {
+        await waitForSettingsConvergence({
+          read,
+          poll: expect.poll,
+          minimumRevision: restoredRevision,
+          providerDefinitions: restoredDefinitions,
+          serverIds,
+        });
+      });
+      await collectFailure(async () => {
+        expect((await read()).settings?.primaryConnection).toEqual(restoredPrimary);
+      });
     }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1)
+      throw new AggregateError(failures, "Claude management case and cleanup failures");
   });
 }
 

@@ -19,14 +19,12 @@ export function createPushNotifications(options: {
   logger: pino.Logger;
   filePath: string;
   now?: () => number;
-  deliver?: (tokens: string[], payload: PushPayload) => Promise<void>;
+  /** An injected sender returns true when it can verify acceptance. */
+  deliver?: (tokens: string[], payload: PushPayload) => Promise<void | boolean>;
 }): PushNotifications {
   const now = options.now ?? Date.now;
   const store = new PushTokenStore(options.logger, options.filePath, now, PUSH_TOKEN_LEASE_MS);
   const service = new PushService(options.logger, (token) => store.revokeToken(token));
-  const deliver =
-    options.deliver ??
-    ((tokens: string[], payload: PushPayload) => service.sendPush(tokens, payload));
 
   return {
     renew(token) {
@@ -38,8 +36,10 @@ export function createPushNotifications(options: {
     async send(payload) {
       const tokens = store.getActiveTokens();
       options.logger.info({ tokenCount: tokens.length }, "Sending push notification");
-      if (tokens.length === 0) return;
-      await deliver(tokens, payload);
+      if (!options.deliver || tokens.length === 0) return service.sendPush(tokens, payload);
+      const accepted = await options.deliver(tokens, payload);
+      if (payload.requireAcceptance && accepted !== true)
+        throw new Error("The push sender did not confirm acceptance.");
     },
   };
 }

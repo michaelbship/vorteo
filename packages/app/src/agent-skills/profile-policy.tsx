@@ -1,3 +1,4 @@
+import { disclosureProps } from "@/components/settings/disclosure";
 import { profileSkillChoices, savedSkillIdentities } from "./profile-selection";
 import { useCallback, useState } from "react";
 import { useFetchQuery } from "@/data/query";
@@ -129,7 +130,7 @@ export function ProfileSkillPolicy({
       </Text>
       {query.error ? <Text style={styles.hint}>{toErrorMessage(query.error)}</Text> : null}
       {policy.mode === "inherit" ? (
-        <Button variant="outline" onPress={toggleExpanded} aria-expanded={expanded}>
+        <Button variant="outline" onPress={toggleExpanded} {...disclosureProps(expanded)}>
           {expanded ? "Hide skill choices" : "Customize skill choices"}
         </Button>
       ) : null}

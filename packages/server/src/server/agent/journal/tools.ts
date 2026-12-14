@@ -2,7 +2,6 @@ import { z } from "zod";
 import { AppendJournalSchema } from "@getpaseo/protocol/agent-journal";
 import type { AgentManager } from "../agent-manager.js";
 import type { PaseoToolDefinition, PaseoToolResult } from "../tools/types.js";
-import { JOURNAL_ENTRY_GUIDANCE } from "./model.js";
 
 const ReadJournalSchema = z.object({}).strict();
 function result(value: unknown): PaseoToolResult {
@@ -32,8 +31,7 @@ export function createJournalTools(
       name: "append_journal",
       title: "Append to your thread journal",
       description:
-        "Append a critical decision, its rationale, or significant verified progress to this thread's persistent journal card. Supply a fresh UUID as entryId for each new entry; reuse the same entryId, text and machineContext when retrying a lost response to avoid duplicates. The server assigns timestamp and append sequence. Entries cannot be edited, deleted, backdated, or reordered. Append a correction if needed. An entry does not authorize additional work, deployment or restarts. " +
-        JOURNAL_ENTRY_GUIDANCE,
+        "Append a critical decision, rationale, or verified progress to this thread's append-only journal. Pass a fresh UUID entryId (reuse the same entryId, text, and machineContext when retrying a lost response). Keep text <=3 short sentences (<60 words) for the owner; put IDs, hashes, paths, and logs in machineContext. No secrets; entries grant no authority.",
       inputSchema: AppendJournalSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

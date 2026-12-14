@@ -21,6 +21,22 @@ import {
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import type { AgentGrant } from "@getpaseo/protocol/messages";
 import { APPLICATION_SOCKET_LEASE_MS } from "./websocket/physical-socket.js";
+import { admitPreviewRestart } from "./preview-broker-restart.js";
+import type { SessionCredentialKind } from "./authorization/index.js";
+
+function gateCode(credential: SessionCredentialKind | null) {
+  return admitPreviewRestart({
+    credential,
+    restarter: { inFlight: () => false, atCapacity: () => false },
+    brokerAvailable: true,
+    workspace: { archivedAt: null },
+    hasReservation: true,
+    broker: { workspaceId: "wks_a", service: "web" },
+    workspaceId: "wks_a",
+    scriptName: "web",
+    requester: "mock-session-id",
+  })?.code;
+}
 
 type SocketListener = (...args: unknown[]) => void;
 
@@ -82,6 +98,25 @@ const sessionMock = vi.hoisted(() => {
     setAgentGrants = (grants: readonly AgentGrant[] | undefined) => {
       this.args.agentGrants = grants;
     };
+    readonly sourceCredentials = new Map<object, string | null>();
+    setSourceCredential = (source: object, credential: string | null) => {
+      this.sourceCredentials.set(source, credential);
+    };
+    credentialFor = (source: object | undefined) =>
+      (source ? this.sourceCredentials.get(source) : null) ?? null;
+    readonly sourceHostLinks = new Map<object, { producerServerId: string | null } | null>();
+    setSourceHostLink = (source: object, link: { producerServerId: string | null } | null) => {
+      this.sourceHostLinks.set(source, link);
+    };
+    hostLinkFor = (source: object | undefined) =>
+      (source ? this.sourceHostLinks.get(source) : null) ?? null;
+    // As the real session decides: only the owner's app, by password, on a direct connection.
+    ownerCommandRefusal = (source: object | undefined) =>
+      this.args.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null
+        ? null
+        : { code: "owner_app_only" };
     private routed = false;
     setRouted = (routed: boolean) => {
       this.routed = routed;
@@ -92,11 +127,15 @@ const sessionMock = vi.hoisted(() => {
     };
     getHostSourceId = () => this.args.sourceId as string;
     allowsInbound = vi.fn(() => true);
-    allowsPermission = vi.fn(() => true);
+    allowsPermission = (permission: string) => this.getPermissions().includes(permission);
     publish = vi.fn((message: unknown) => {
       const onMessage = this.args.onMessage as ((message: unknown) => void) | undefined;
       onMessage?.(message);
     });
+    publishToSource = (source: object, message: unknown) => {
+      const send = this.args.onMessageToSource as (source: object, message: unknown) => void;
+      send(source, message);
+    };
     resetPeakInflight = vi.fn(() => {});
     getRuntimeMetrics = vi.fn(() => ({
       checkoutDiffTargetCount: 0,
@@ -137,6 +176,7 @@ vi.mock("./push/index.js", () => ({
 
 import { z } from "zod";
 import { VoiceAssistantWebSocketServer, WS_SHUTDOWN_CLOSE_TIMEOUT_MS } from "./websocket-server";
+import { VirtualHostSocket } from "./connected-hosts/index.js";
 import { DAEMON_PERMISSIONS, parseServerInfoStatusPayload } from "./messages.js";
 import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
 
@@ -279,8 +319,10 @@ function createServer(options?: {
     "srv_test",
     createStub<AgentManager>({
       supportsRestartContinuation: vi.fn(() => false),
+      supportsChecklistWakeConditions: vi.fn(() => false),
       subscribe: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
+      setOwnerCommandRecords: vi.fn(),
       getAgent: vi.fn(() => null),
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
@@ -320,7 +362,7 @@ function createServer(options?: {
     undefined,
     undefined,
     undefined,
-    createStub<ScheduleService>({}),
+    createStub<ScheduleService>({ onChange: vi.fn(() => () => {}) }),
     createStub<CheckoutDiffManager>({
       subscribe: vi.fn(),
       scheduleRefreshForCwd: vi.fn(),
@@ -552,6 +594,172 @@ describe("relay external socket reconnect behavior", () => {
       await server.close();
     }
   });
+  test("a weaker credential that reuses the owner app's clientId cannot restart previews", async () => {
+    const server = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+        localCredential: () => "local-token",
+      },
+    });
+    try {
+      const app = new MockSocket();
+      await server.attachExternalSocket(app, { transport: "relay" });
+      app.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("owner-app"),
+          auth: { kind: "password", password: "correct-password" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(app)).toHaveLength(1));
+      // The clientId is not secret: owner answers record it as answeredBy.
+      const agent = new MockSocket();
+      await server.attachExternalSocket(agent, { transport: "relay" });
+      agent.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("owner-app"),
+          auth: { kind: "localCredential", token: "local-token" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(agent)).toHaveLength(1));
+      expect(sessionMock.instances).toHaveLength(1);
+      const session = sessionMock.instances[0];
+      expect(gateCode(session.credentialFor(agent) as SessionCredentialKind | null)).toBe(
+        "owner_app_only",
+      );
+      expect(gateCode(session.credentialFor(app) as SessionCredentialKind | null)).toBeUndefined();
+
+      // A capability refresh must keep the command offer on the password socket.
+      server.publishSpeechReadiness(createReadySpeechReadinessSnapshot());
+      const refreshed = (socket: MockSocket) =>
+        parseServerInfoStatusPayload(sentServerInfoEnvelopes(socket)[1]?.message?.payload);
+      expect(refreshed(app)?.features?.ownerCommand).toBe(true);
+      expect(refreshed(agent)).not.toBeNull();
+      expect(refreshed(agent)?.features?.ownerCommand).toBeUndefined();
+      expect(refreshed(agent)?.ownerCommandAccount).toBeUndefined();
+
+      const readOnly = new MockSocket();
+      await server.attachExternalSocket(readOnly, { transport: "relay" });
+      readOnly.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("owner-app"),
+          auth: { kind: "password", password: "correct-password" },
+          sessionPermissions: ["daemon.read", "workspace.read"],
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(readOnly)).toHaveLength(1));
+      const info = parseServerInfoStatusPayload(
+        sentServerInfoEnvelopes(readOnly)[0].message?.payload,
+      );
+      expect(info?.features?.ownerCommand).toBeUndefined();
+      expect(info?.ownerCommandAccount).toBeUndefined();
+      // A restricted hello must not downgrade the app or acquire write on a later resume.
+      server.publishSpeechReadiness(createDownloadInProgressSpeechReadinessSnapshot());
+      const latest = (socket: MockSocket) =>
+        parseServerInfoStatusPayload(sentServerInfoEnvelopes(socket).at(-1)?.message?.payload);
+      expect(latest(app)?.features?.ownerCommand).toBe(true);
+      const resumed = new MockSocket();
+      await server.attachExternalSocket(resumed, { transport: "relay" });
+      resumed.emit(
+        "message",
+        JSON.stringify({
+          ...createHelloMessage("owner-app"),
+          auth: { kind: "password", password: "correct-password" },
+        }),
+      );
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(resumed)).toHaveLength(1));
+      server.publishSpeechReadiness(createReadySpeechReadinessSnapshot());
+      expect(sentServerInfoEnvelopes(readOnly)).toHaveLength(3);
+      expect(latest(readOnly)?.permissions).not.toContain("workspace.write");
+      expect(latest(readOnly)?.features?.ownerCommand).toBeUndefined();
+      expect(latest(readOnly)?.ownerCommandAccount).toBeUndefined();
+      expect(latest(resumed)?.features?.ownerCommand).toBe(true);
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("an agent socket left on the owner app's session stays refused after the app reconnects", async () => {
+    const server = createServer({
+      auth: {
+        password: "$2b$12$OLxyuuP9uLK30Uzc4wQX0O6liuU/Q1t5P2b0Ebf36mULvpVK3DRZW",
+        localCredential: () => "local-token",
+      },
+    });
+    const hello = async (auth: Record<string, string>) => {
+      const socket = new MockSocket();
+      await server.attachExternalSocket(socket, { transport: "relay" });
+      socket.emit("message", JSON.stringify({ ...createHelloMessage("owner-app"), auth }));
+      await vi.waitFor(() => expect(sentServerInfoEnvelopes(socket)).toHaveLength(1));
+      return socket;
+    };
+    try {
+      await hello({ kind: "password", password: "correct-password" });
+      const agent = await hello({ kind: "localCredential", token: "local-token" });
+      const owner = await hello({ kind: "password", password: "correct-password" });
+      expect(sessionMock.instances).toHaveLength(1);
+      const session = sessionMock.instances[0];
+      // The agent's socket is still attached; it must keep the kind its own hello proved.
+      expect(agent.readyState).not.toBe(3);
+      expect(gateCode(session.credentialFor(agent) as SessionCredentialKind | null)).toBe(
+        "owner_app_only",
+      );
+      expect(
+        gateCode(session.credentialFor(owner) as SessionCredentialKind | null),
+      ).toBeUndefined();
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("a host-link socket and an ordinary socket on one session keep their own host-link fact (#360 C2)", async () => {
+    const server = createServer();
+    const link = (output: unknown[]) =>
+      new VirtualHostSocket(
+        async (data) => {
+          output.push(data);
+        },
+        () => {},
+        () => 0,
+        (hello) => hello,
+      );
+    const helloFrom = async (socket: VirtualHostSocket | MockSocket, sent: () => number) => {
+      await asInternals<WebSocketServerInternals>(server).attachSocket(
+        socket,
+        createDirectRequest(),
+      );
+      const hello = JSON.stringify({
+        ...createHelloMessage("shared-client"),
+        routed: true,
+        producer: { serverId: "srv_host", sourceId: "mcp" },
+      });
+      if (socket instanceof VirtualHostSocket) socket.feed(hello);
+      else socket.emit("message", hello);
+      await vi.waitFor(() => expect(sent()).toBeGreaterThan(0));
+    };
+    try {
+      const firstOutput: unknown[] = [];
+      const first = link(firstOutput);
+      await helloFrom(first, () => firstOutput.length);
+      // An ordinary socket resumes the same session, even claiming `routed` and a producer.
+      const ordinary = new MockSocket();
+      await helloFrom(ordinary, () => ordinary.sent.length);
+      const lastOutput: unknown[] = [];
+      const last = link(lastOutput);
+      await helloFrom(last, () => lastOutput.length);
+      expect(sessionMock.instances).toHaveLength(1);
+      const session = sessionMock.instances[0];
+      expect(session.hostLinkFor(first)).toEqual({ producerServerId: "srv_host" });
+      // The later host-link hello must not lend its fact to the ordinary socket.
+      expect(session.hostLinkFor(ordinary)).toBeNull();
+      expect(session.hostLinkFor(last)).toEqual({ producerServerId: "srv_host" });
+    } finally {
+      await server.close();
+    }
+  });
+
   test("admits a relay hello password, but rejects a wrong or missing password", async () => {
     const server = createServer({
       auth: {

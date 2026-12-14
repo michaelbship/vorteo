@@ -2,19 +2,27 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactNode } from "react";
+const noAutomatic = { supported: false, current: undefined as object | null | undefined };
 const state = vi.hoisted(() => ({
   serverId: "host" as string | undefined,
   installation: {} as object | null,
   data: undefined as object | undefined,
   error: null as Error | null,
   isLoading: false,
-  primary: { loaded: false, supported: false, primary: undefined as object | null | undefined },
+  primary: {
+    loaded: false,
+    supported: false,
+    primary: undefined as object | null | undefined,
+    automatic: { supported: false, current: undefined as object | null | undefined },
+  },
   standalone: { loaded: false, supported: false, primary: undefined as object | null | undefined },
+  standaloneAutomatic: { supported: false, current: undefined as object | null | undefined },
   availability: "available" as string,
   hosts: [] as { serverId: string }[],
   system: null as object | null,
   owner: "none" as string,
   providerItems: [] as object[],
+  dialog: { visible: false, onClose: () => {} } as { visible: boolean; onClose: () => void },
 }));
 vi.mock("@/components/settings", () => ({
   SettingsCard: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -24,7 +32,19 @@ vi.mock("@/components/settings", () => ({
   ),
 }));
 vi.mock("@/components/ui/button", () => ({
-  Button: ({ children }: { children: ReactNode }) => <button type="button">{children}</button>,
+  Button: ({
+    children,
+    onPress,
+    testID,
+  }: {
+    children: ReactNode;
+    onPress?: () => void;
+    testID?: string;
+  }) => (
+    <button type="button" onClick={onPress} data-testid={testID}>
+      {children}
+    </button>
+  ),
 }));
 vi.mock("react-native", () => ({
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
@@ -39,6 +59,7 @@ vi.mock("@/provider-usage/use-provider-usage", () => ({
 vi.mock("@/execution-installation/primary-connection", () => ({
   primaryConnectionAvailability: () => state.availability,
   usePrimaryConnection: () => state.primary,
+  useAutomaticPrimary: () => state.standaloneAutomatic,
 }));
 vi.mock("@/execution-installation/panel", () => ({
   useInstallationSystemModel: () =>
@@ -48,7 +69,12 @@ vi.mock("@/execution-installation/panel", () => ({
 vi.mock("@/execution-installation/owner-access", () => ({
   useOwnerAccess: () => ({ status: state.owner }),
 }));
-vi.mock("@/components/settings/owner-lock", () => ({ OwnerUnlockDialog: () => null }));
+vi.mock("@/components/settings/owner-lock", () => ({
+  OwnerUnlockDialog: (props: { visible: boolean; onClose: () => void }) => {
+    state.dialog = props;
+    return null;
+  },
+}));
 vi.mock("@/execution-installation/use-installation-upgrades", () => ({
   useInstallationUpgradeStatus: () => ({ data: null }),
 }));
@@ -78,8 +104,9 @@ beforeEach(() => {
   state.data = undefined;
   state.error = null;
   state.isLoading = false;
-  state.primary = { loaded: false, supported: false, primary: undefined };
+  state.primary = { loaded: false, supported: false, primary: undefined, automatic: noAutomatic };
   state.standalone = { loaded: false, supported: false, primary: undefined };
+  state.standaloneAutomatic = noAutomatic;
   state.availability = "available";
   state.hosts = [];
   state.system = null;
@@ -110,21 +137,43 @@ it.each([
 });
 it("asks for a primary connection once shared settings load without one", () => {
   state.installation = null;
-  state.primary = { loaded: true, supported: true, primary: null };
+  state.primary = { loaded: true, supported: true, primary: null, automatic: noAutomatic };
   expect(rows(render())).toEqual(["primary-connection"]);
-  state.primary = { loaded: true, supported: true, primary: { providerId: "claude" } };
+  state.primary = {
+    loaded: true,
+    supported: true,
+    primary: { providerId: "claude" },
+    automatic: noAutomatic,
+  };
   expect(rows(render())).toEqual(["clear"]);
   // Not loaded yet, or unsupported: never asks.
-  state.primary = { loaded: false, supported: false, primary: undefined };
+  state.primary = { loaded: false, supported: false, primary: undefined, automatic: noAutomatic };
   expect(rows(render())).toEqual(["clear"]);
 });
 it("asks for another primary connection when the chosen one cannot run anywhere", () => {
   state.installation = null;
-  state.primary = { loaded: true, supported: true, primary: { providerId: "claude" } };
+  const automatic = { supported: true, current: { providerId: "codex", label: "Codex 1" } };
+  state.primary = { loaded: true, supported: true, primary: { providerId: "claude" }, automatic };
   state.availability = "unavailable";
   expect(rows(render())).toEqual(["primary-connection"]);
   // Still checking: say nothing rather than flicker.
   state.availability = "unknown";
+  expect(rows(render())).toEqual(["clear"]);
+});
+it("with Automatic, says only when no account can run system threads", () => {
+  state.installation = null;
+  const automatic = { supported: true, current: { providerId: "codex", label: "Codex 1" } };
+  state.primary = { loaded: true, supported: true, primary: null, automatic };
+  expect(rows(render())).toEqual(["clear"]);
+  // Still reading usage: nothing to say yet.
+  state.primary = { ...state.primary, automatic: { supported: true, current: undefined } };
+  expect(rows(render())).toEqual(["clear"]);
+  state.primary = { ...state.primary, automatic: { supported: true, current: null } };
+  expect(rows(render())).toEqual(["automatic-primary"]);
+  state.hosts = [{ serverId: "local" }];
+  state.primary = { loaded: false, supported: false, primary: undefined, automatic: noAutomatic };
+  state.standalone = { loaded: true, supported: true, primary: null };
+  state.standaloneAutomatic = automatic;
   expect(rows(render())).toEqual(["clear"]);
 });
 it("asks a standalone daemon's owner the same way", () => {
@@ -197,4 +246,48 @@ it("never stays on Checking while settings are locked", () => {
   // Shared settings never load while locked.
   state.data = undefined;
   expect(rows(render())).toEqual(["locked"]);
+});
+
+// #639: a locked card asks to unlock first; cancelling leaves the page where it was.
+it("asks to unlock before a Fix whose card needs owner access, and drops it on cancel", () => {
+  state.owner = "locked";
+  state.system = {
+    unlocked: false,
+    restartSummary: { requested: 0, queued: 0, running: 0, previewBroker: { requested: 1 } },
+  };
+  onFix.mockClear();
+  const view = mount(withClient(<SystemHealthSection onFix={onFix} />));
+  const fix = () =>
+    act(() => {
+      view.getByTestId("settings-attention-service-previewBroker-fix").click();
+    });
+  fix();
+  expect(state.dialog.visible).toBe(true);
+  expect(onFix).not.toHaveBeenCalled();
+  act(() => state.dialog.onClose());
+  expect(state.dialog.visible).toBe(false);
+  expect(onFix).not.toHaveBeenCalled();
+  // Unlocking closes the dialog. The Fix waits for the unlocked rows, then follows the row for
+  // the same card there, not the locked one.
+  fix();
+  state.owner = "unlocked";
+  act(() => state.dialog.onClose());
+  expect(onFix).not.toHaveBeenCalled();
+  // Access reports unlocked before the queues load; the Fix keeps waiting for its row.
+  const empty = { unlocked: true, jobs: [], pendingJobs: [], helperJobs: [], monitorJobs: [] };
+  state.system = { ...empty, brokerJobs: [] };
+  view.rerender(withClient(<SystemHealthSection onFix={onFix} />));
+  expect(onFix).not.toHaveBeenCalled();
+  state.system = {
+    ...empty,
+    brokerJobs: [{ status: "failed", target: "preview-broker", createdAt: "2026-11-14T00:00:00Z" }],
+  };
+  view.rerender(withClient(<SystemHealthSection onFix={onFix} />));
+  expect(onFix).toHaveBeenCalledTimes(1);
+  expect(onFix.mock.calls[0][0]).toMatchObject({
+    pane: "system.overview",
+    anchorId: "system-health-card-host-broker",
+    focus: true,
+  });
+  cleanup();
 });

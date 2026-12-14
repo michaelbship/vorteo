@@ -1,6 +1,6 @@
 import { ChevronRight } from "lucide-react-native";
-import { useCallback, useMemo, type ReactNode } from "react";
-import { Text, View, type AccessibilityState, type PressableStateCallbackType } from "react-native";
+import { useCallback, type ReactNode } from "react";
+import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { EXTERNAL_LINK_HOVER_GROUP, ExternalLinkLabel } from "@/components/ui/external-link";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -23,20 +23,14 @@ export interface SettingsRowHeaderProps {
   summary?: string;
   onPress: () => void;
   disabled?: boolean;
-  /** Turns the chevron down, for a row whose children are revealed in place. */
-  expanded?: boolean;
   /** The row leaves the app, such as to a docs page: the summary and an outward arrow are drawn as an external link in place of the chevron. */
   external?: boolean;
-  accessibilityState?: AccessibilityState;
-  /** Props React Native Web does not derive from `accessibilityState`, such as `aria-expanded`. */
-  webAccessibilityProps?: Record<string, unknown> | null;
   testID?: string;
 }
 
 /**
  * The pressable line shared by settings rows that lead somewhere: a label, an optional summary and
- * a trailing chevron. A collapsible row turns the chevron down; a row that opens a sheet keeps it
- * pointing right.
+ * a trailing navigation chevron.
  */
 export function SettingsRowHeader({
   label,
@@ -45,10 +39,7 @@ export function SettingsRowHeader({
   summary,
   onPress,
   disabled,
-  expanded = false,
   external = false,
-  accessibilityState,
-  webAccessibilityProps,
   testID,
 }: SettingsRowHeaderProps) {
   const layout = useSettingsRowLayout();
@@ -61,18 +52,12 @@ export function SettingsRowHeader({
     ],
     [disabled, layout],
   );
-  const chevronStyle = useMemo(
-    () => [styles.chevron, expanded && styles.chevronExpanded],
-    [expanded],
-  );
   return (
     <PressHighlight
-      {...webAccessibilityProps}
       accessibilityRole={external ? "link" : "button"}
       accessibilityLabel={summary ? `${label}, ${summary}` : label}
       // The label replaces the row's text, so the hint is read as its description.
       accessibilityHint={hint}
-      accessibilityState={accessibilityState}
       disabled={disabled}
       onPress={onPress}
       style={rowStyle}
@@ -102,7 +87,7 @@ export function SettingsRowHeader({
               </Text>
             ) : null}
             {disabled ? null : (
-              <View style={chevronStyle}>
+              <View style={styles.chevron}>
                 {/* On web the chevron strokes with its box's CSS color, so group hover recolors it. */}
                 {isWeb ? (
                   <ChevronRight size={ICON_SIZE.sm} color="currentColor" />
@@ -141,8 +126,5 @@ const styles = StyleSheet.create((theme) => ({
       { color: theme.colors.foreground },
       { color: theme.colors.foregroundMuted },
     ),
-  },
-  chevronExpanded: {
-    transform: [{ rotate: "90deg" }],
   },
 }));

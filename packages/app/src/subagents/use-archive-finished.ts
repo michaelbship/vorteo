@@ -1,17 +1,21 @@
-import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "@/hooks/agent-history-query-key";
+import { applyArchivedAgentCloseResults, readPendingState } from "@/hooks/use-archive-agent";
+import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { toErrorMessage } from "@/utils/error-messages";
 import {
+  clearArchiveMutationFn,
   createArchiveFinishedSubagents,
-  type ArchiveFinishedOutcome,
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
 } from "./archive-finished";
 import { useProviderSubagentStore } from "./provider-store";
-import type { SubagentRow } from "./select";
+import { selectManagedSubagentLookup, type SubagentRow } from "./select";
 
-export type { ArchiveFinishedStatus } from "./archive-finished";
+export type { ArchiveFinishedResult, ArchiveFinishedStatus } from "./archive-finished";
 
 export interface UseArchiveFinishedSubagentsInput {
   serverId: string;
@@ -20,7 +24,10 @@ export interface UseArchiveFinishedSubagentsInput {
 }
 
 export interface ArchiveFinishedSubagentsCapability extends ArchiveFinishedState {
-  archiveFinished: () => Promise<ArchiveFinishedOutcome>;
+  archiveFinished: ArchiveFinishedSubagents["archiveFinished"];
+  /** The host's handshake is in, so it is known which archive Clear may use. */
+  ready: boolean;
+  dismissResult: ArchiveFinishedSubagents["dismissResult"];
 }
 
 export function useArchiveFinishedSubagents({
@@ -28,26 +35,71 @@ export function useArchiveFinishedSubagents({
   parentAgentId,
   rows,
 }: UseArchiveFinishedSubagentsInput): ArchiveFinishedSubagentsCapability {
-  const { archiveAgent } = useArchiveAgent();
+  const queryClient = useQueryClient();
+  // The archive kind is chosen when the mutation runs, from the handshake of the connection then
+  // open, so a request paused offline cannot resume with a kind chosen before a reconnect.
+  const { mutateAsync: clearArchive } = useMutation({
+    mutationFn: clearArchiveMutationFn((workerServerId) => {
+      const client = useSessionStore.getState().sessions[workerServerId]?.client;
+      if (!client) return null;
+      return {
+        serverInfo: () => client.getLastServerInfoMessage(),
+        archivePlain: (address) => client.archiveAgent(address.agentId),
+        archiveGuarded: (address) =>
+          client.archiveFinishedWorker(address.agentId, { serverId, agentId: parentAgentId }),
+      };
+    }),
+  });
   const archiveFinished = useMemo<ArchiveFinishedSubagents>(
     () =>
       createArchiveFinishedSubagents([], {
-        parentAgentId,
-        getManagedSubagent: (address) => {
-          const agent = useSessionStore
-            .getState()
-            .sessions[address.serverId]?.agents.get(address.agentId);
-          if (!agent) return undefined;
-          const parent = getParentAddressFromLabels(agent.labels, address.serverId);
-          if (parent?.serverId !== serverId || parent.agentId !== parentAgentId) return undefined;
-          return { ...agent, parentAgentId: parent.agentId };
+        getManagedSubagent: (address) =>
+          selectManagedSubagentLookup(
+            useSessionStore.getState(),
+            address,
+            { serverId, agentId: parentAgentId },
+            readPendingState(queryClient),
+          ),
+        archiveManagedSubagent: async (address, { guarded }) => {
+          // The row stays where it is until the host has archived the worker.
+          const result = await clearArchive({ ...address, guarded });
+          if ("refused" in result) return { refused: result.refused };
+          // Each archive reaches the store at once; the lists refresh once per host after Clear.
+          applyArchivedAgentCloseResults({
+            queryClient,
+            serverId: address.serverId,
+            results: [{ agentId: address.agentId, archivedAt: result.archivedAt }],
+            invalidateQueries: false,
+          });
+          return { archived: true };
         },
-        archiveManagedSubagent: archiveAgent,
+        refreshManagedSubagent: async (address) => {
+          const client = useSessionStore.getState().sessions[address.serverId]?.client;
+          if (!client) throw new Error("this app lost its connection");
+          const snapshot = (await client.fetchAgent(address.agentId))?.agent;
+          const agent = snapshot ? normalizeAgentSnapshot(snapshot, address.serverId) : undefined;
+          // No such thread on its host: the row goes. Otherwise the card takes the host's copy.
+          getHostRuntimeStore().restoreAgentSnapshot(address.serverId, address.agentId, agent);
+          return Boolean(agent && !agent.archivedAt);
+        },
+        onArchivedOn: (serverIds) => {
+          for (const workerServerId of serverIds) {
+            for (const queryKey of [
+              ["sidebarAgentsList", workerServerId],
+              ["allAgents", workerServerId],
+              agentHistoryQueryKey(workerServerId),
+              allAgentHistoryQueryRootKey(),
+            ]) {
+              void queryClient.invalidateQueries({ queryKey });
+            }
+          }
+        },
+        describeError: toErrorMessage,
         dismissProviderSubagents: (ids) => {
           useProviderSubagentStore.getState().hideFromTrack(serverId, parentAgentId, ids);
         },
       }),
-    [archiveAgent, parentAgentId, serverId],
+    [clearArchive, parentAgentId, queryClient, serverId],
   );
   const state = useSyncExternalStore(
     archiveFinished.subscribe,
@@ -59,5 +111,11 @@ export function useArchiveFinishedSubagents({
     archiveFinished.setRows(rows);
   }, [archiveFinished, rows]);
 
-  return { ...state, archiveFinished: archiveFinished.archiveFinished };
+  const ready = useHostRuntimeIsConnected(serverId);
+  return {
+    ...state,
+    archiveFinished: archiveFinished.archiveFinished,
+    dismissResult: archiveFinished.dismissResult,
+    ready,
+  };
 }

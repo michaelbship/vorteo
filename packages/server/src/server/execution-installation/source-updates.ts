@@ -1,3 +1,9 @@
+import {
+  describeTerminalOutcome,
+  installMayKeepTerminals,
+  NOT_RELINKING_RELEASE,
+  type KeepTerminalsOutcome,
+} from "./host-install-terminals.js";
 import { inspectStandingSourceProvenance } from "./maintenance/source-provenance.js";
 import {
   assertBootstrapPathsProtected,
@@ -20,6 +26,7 @@ import {
   renameSync,
   lstatSync,
 } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -40,6 +47,7 @@ import {
   releaseAdmissionReceipt,
   releaseSealsEnabled,
 } from "./coordinator-bootstrap-release-seal.js";
+import { readOptionalPrivateBootstrapConfiguration } from "./coordinator-bootstrap-private-configuration.js";
 import { writeLifecycleReceipt } from "./lifecycle-journal.js";
 import {
   installContainerSource,
@@ -49,7 +57,24 @@ import {
 import { prepareSourceBatch } from "./source-batches.js";
 import { prepareDevRepairBundle } from "./dev-source-repair.js";
 import { assertReleaseSelectionAllowed } from "./release-selection-guard.js";
-import { startHostReleaseRetention } from "./host-release-retention.js";
+import {
+  assertHostReleaseCleanupSupported,
+  KEEP_NEWEST,
+  pruneHostReleases,
+  recordLinkTargets,
+  startHostReleaseRetention,
+  type HostReleaseCleanupPlan,
+  type ReleaseReference,
+} from "./host-release-retention.js";
+import {
+  jobFoldersNamedInFiles,
+  persistentReferenceFiles,
+  releaseProcessPaths,
+} from "./host-release-processes.js";
+import { readSessionHostRelease } from "../session-host/host-files.js";
+import { FileBootstrapRequestJournal } from "./coordinator-bootstrap-journal.js";
+import { isCompletedBootstrap, openBootstrapRequests } from "./coordinator-bootstrap.js";
+import { realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { StandingInterruption } from "@getpaseo/protocol/maintenance-interruption";
 
@@ -88,6 +113,32 @@ function receiptDigest(buffers: Buffer[]): string {
     .digest("hex");
 }
 
+export function hostPhaseState(directory: string) {
+  const canonical = realpathSync(directory);
+  const file = (key: string) => {
+    const stat = lstatSync(canonical);
+    if (
+      realpathSync(directory) !== canonical ||
+      !stat.isDirectory() ||
+      stat.uid !== process.getuid?.() ||
+      (stat.mode & 0o077) !== 0
+    )
+      throw new RestartRequestError(
+        "Host dispatch receipts require the original private state directory.",
+      );
+    return path.join(canonical, `host-phase-${key}.json`);
+  };
+  return {
+    read: (key: string): unknown =>
+      readOptionalPrivateBootstrapConfiguration(file(key), process.getuid?.()),
+    write: (key: string, receipt: unknown) => {
+      const target = file(key);
+      readOptionalPrivateBootstrapConfiguration(target, process.getuid?.());
+      writeLifecycleReceipt(target, receipt);
+    },
+  };
+}
+
 interface PublishedInterruption {
   exported: string;
   destination: string;
@@ -118,6 +169,7 @@ function publicationFileIdentity(file: string) {
 
 async function verifyPublishedInterruption(input: PublishedInterruption) {
   const deadline = Date.now() + 30_000;
+  await assertBootstrapPathsProtected([input.destination], input.writableMountRoots);
   const destination = realpathSync(input.destination);
   const manifestFile = path.join(input.exported, ".build-manifest.json");
   const receiptFile = path.join(destination, "release.json");
@@ -179,20 +231,34 @@ async function verifyPublishedInterruption(input: PublishedInterruption) {
  * update tooling the live configuration runs. Reviewed tooling selection points
  * `sourceUpdates.toolingDirectory` into a release's scripts folder, so removing that
  * release would break every later install at its first step. The running session host's
- * release stays too: the host outlives installs and still loads code from it.
+ * release stays too: the host outlives installs and still loads code from it. So does every
+ * path the preview broker configuration names and every path in a preview broker deployment
+ * plan that has not succeeded or been rejected: those plans pin candidate files inside the
+ * release that prepared them, and removing it left previews down with nothing to deploy.
+ * The served interface stays as well: `sourceUpdates.webDirectory` and `webDistDir` point
+ * outside the release root today, but publication pointing either into a job folder must
+ * never let cleanup delete the live interface.
  */
 export function hostRetentionReferences(input: {
-  config: Pick<InstallationConfig, "sourceUpdates" | "containerSourceUpdates" | "deployment">;
+  config: Pick<InstallationConfig, "sourceUpdates" | "containerSourceUpdates" | "deployment"> &
+    Partial<Pick<InstallationConfig, "previewBroker" | "previewBrokerDeployment" | "webDistDir">>;
   previous: string;
   plans: readonly CoordinatorBootstrapPlan[];
   unfinished: readonly string[];
   sessionHostRelease?: string | null;
+  /** Lifecycle jobs; only preview broker deployments are read. */
+  lifecycle?: readonly { target?: unknown; status?: unknown; plan?: unknown }[];
 }): string[] {
   const { config } = input;
   return [
     ...(config.sourceUpdates
-      ? [config.sourceUpdates.currentReleaseLink, config.sourceUpdates.toolingDirectory]
+      ? [
+          config.sourceUpdates.currentReleaseLink,
+          config.sourceUpdates.toolingDirectory,
+          config.sourceUpdates.webDirectory,
+        ].filter((reference) => reference !== undefined)
       : []),
+    ...(config.webDistDir ? [path.resolve(config.webDistDir)] : []),
     ...(config.containerSourceUpdates ? [config.containerSourceUpdates.toolingDirectory] : []),
     // In the installer layout the coordinator runs a release inside this root through its own
     // link; pruning it would leave the next coordinator start nothing to run or roll back to.
@@ -207,7 +273,79 @@ export function hostRetentionReferences(input: {
     ),
     ...input.unfinished,
     ...(input.sessionHostRelease ? [input.sessionHostRelease] : []),
+    ...absolutePaths([config.previewBroker, config.previewBrokerDeployment]),
+    ...absolutePaths(
+      (input.lifecycle ?? [])
+        .filter(
+          (job) =>
+            job.target === "preview-broker-deployment" &&
+            job.status !== "succeeded" &&
+            job.status !== "rejected",
+        )
+        .map((job) => job.plan),
+    ),
   ];
+}
+
+/** The configured Host release cleanup mode. Absent means a dry run: nothing is removed. */
+export function hostReleaseCleanupMode(
+  config: Pick<InstallationConfig, "hostReleaseCleanup">,
+): "off" | "dry-run" | "on" {
+  return config.hostReleaseCleanup ?? "dry-run";
+}
+
+function cleanupSentence(mode: "off" | "dry-run" | "on"): string {
+  if (mode === "off")
+    return "Host release cleanup is off; old releases remain on disk, as recorded in retention.json in this job's folder.";
+  if (mode === "dry-run")
+    return "Host release cleanup runs as a dry run in the background and removes nothing; the releases it would remove, and each reason every other release is kept, are recorded in retention.json in this job's folder.";
+  return "Old Host releases that nothing uses are removed in the background; the result, including every release kept or skipped and why, is recorded in retention.json in this job's folder.";
+}
+
+/** The retention note of a dry run. */
+function dryRunNote(plan: HostReleaseCleanupPlan | null, linkTargets: readonly string[]): string {
+  const would = plan?.remove ?? [];
+  return [
+    ` Dry run: would remove ${would.length} old Host releases${would.length ? `: ${would.join(", ")}` : ""}. Nothing was removed.`,
+    linkTargets.length ? ` Recorded recent release link targets: ${linkTargets.join(", ")}.` : "",
+    " The plan, with each reason a release is kept, is in this file; set hostReleaseCleanup to on to remove them.",
+  ].join("");
+}
+
+/** The retention note of a real run. */
+function realRunNote(run: {
+  removed: readonly string[];
+  restored: readonly string[];
+  linkTargets: readonly string[];
+  inUse: readonly string[];
+  leftovers: readonly string[];
+  failures: readonly string[];
+}): string {
+  const { removed, restored, linkTargets, inUse, leftovers, failures } = run;
+  return [
+    removed.length ? ` Removed ${removed.length} old Host releases.` : "",
+    restored.length
+      ? ` Put back ${restored.length} releases an earlier cleanup left set aside: ${restored.join(", ")}.`
+      : "",
+    linkTargets.length ? ` Kept recent release link targets: ${linkTargets.join(", ")}.` : "",
+    inUse.length
+      ? ` Kept ${inUse.length} old releases that came into use during cleanup: ${inUse.join(", ")}.`
+      : "",
+    leftovers.length
+      ? ` Removed ${leftovers.length} set-aside copies an earlier cleanup left beside their job folders: ${leftovers.join(", ")}.`
+      : "",
+    failures.length
+      ? ` Could not remove ${failures.length} old releases: ${failures.join(", ")}. They are set aside or kept, and the next cleanup tries again.`
+      : "",
+  ].join("");
+}
+
+/** Every absolute path string anywhere inside a plan or configuration value. */
+function absolutePaths(value: unknown): string[] {
+  if (typeof value === "string") return path.isAbsolute(value) ? [value] : [];
+  if (Array.isArray(value)) return value.flatMap(absolutePaths);
+  if (value && typeof value === "object") return Object.values(value).flatMap(absolutePaths);
+  return [];
 }
 
 /** The publisher's sentence about the `vorteo` command, led by a space, or "" without one. */
@@ -419,45 +557,104 @@ export class InstallationSourceUpdates {
 
   /** Observation only. Never retries installation or publication after a lost reply. */
   async verifyInstalledInterruption({ job, expected, writableMountRoots }: InstalledInterruption) {
+    return this.verifyInstalledHostUpdate(job, writableMountRoots, expected);
+  }
+
+  async verifyLateHostUpdate(
+    job: RestartJob,
+    writableMountRoots: readonly string[],
+    observe: () => Promise<{ release: string; sourceCommit: string; version: string | null }>,
+  ): Promise<"installed" | "published"> {
+    const verifyCurrent = await this.verifyInstalledHostUpdate(
+      job,
+      writableMountRoots,
+      undefined,
+      true,
+    );
+    const release = realpathSync(this.hostSettings().currentReleaseLink);
+    const expected = releaseServerVersion(release);
+    const running = await observe();
+    if (
+      !expected ||
+      running.version !== expected ||
+      running.release !== release ||
+      running.sourceCommit !== job.update?.sourceCommit
+    )
+      throw new Error(
+        "The running Host release could not be verified after the readiness deadline.",
+      );
+    return verifyCurrent();
+  }
+
+  private async verifyInstalledHostUpdate(
+    job: RestartJob,
+    writableMountRoots: readonly string[],
+    expected?: InstalledInterruption["expected"],
+    allowPartial = false,
+  ) {
     if (this.target !== "host" || job.target !== "host" || !job.update)
       throw new Error("Installed interruption source verification is unavailable for this target");
     const verified = await this.verifiedHostPreparation(job);
     if (
-      expected.release !== verified.prepared.release ||
-      expected.sourceCommit !== job.update.sourceCommit ||
-      expected.artifactSha256 !== verified.admission.candidateArtifactSha256
+      !verified.admission.candidateArtifactSha256 ||
+      !verified.admission.exportedArtifactSha256 ||
+      (expected &&
+        (expected.release !== verified.prepared.release ||
+          expected.sourceCommit !== job.update.sourceCommit ||
+          expected.artifactSha256 !== verified.admission.candidateArtifactSha256))
     )
       throw new Error("Installed candidate differs from the retained interruption");
     const settings = this.hostSettings();
     const activationFile = path.join(settings.releaseRoot, job.id, "activation.json");
     await assertBootstrapPathsProtected(
-      [activationFile, verified.prepared.release, settings.webDirectory],
+      [activationFile, verified.prepared.release],
       writableMountRoots,
     );
+    const activationBytes = await readProtectedDocument(activationFile);
     const activation = z
-      .object({ candidate: z.string(), update: SourceUpdateSchema, status: z.literal("succeeded") })
-      .parse(JSON.parse((await readProtectedDocument(activationFile)).toString("utf8")));
+      .object({
+        candidate: z.string(),
+        update: SourceUpdateSchema,
+        status: z.enum(["activating", "daemon-ready", "interface-failed", "succeeded"]),
+      })
+      .parse(JSON.parse(activationBytes.toString("utf8")));
     if (
-      activation.candidate !== expected.release ||
+      activation.candidate !== verified.prepared.release ||
       !isDeepStrictEqual(activation.update, job.update) ||
-      realpathSync(settings.currentReleaseLink) !== expected.release
+      realpathSync(settings.currentReleaseLink) !== verified.prepared.release
     )
       throw new Error("Retained activation or selected source differs from the reviewed candidate");
-    const assertPublication = await verifyPublishedInterruption({
+    if (!allowPartial && activation.status !== "succeeded")
+      throw new Error("Host publication is incomplete.");
+    const publication = {
       exported: verified.prepared.exported,
       destination: settings.webDirectory,
-      sourceCommit: expected.sourceCommit,
+      sourceCommit: job.update.sourceCommit,
       writableMountRoots,
-    });
-    const files = [...verified.files, activationFile];
-    const selectedReceipts = receiptDigest(files.map((file) => readFileSync(file)));
+    };
+    const assertPublication =
+      activation.status === "succeeded"
+        ? await verifyPublishedInterruption(publication).catch((error: unknown) => {
+            if (!allowPartial) throw error;
+            return undefined;
+          })
+        : undefined;
     return () => {
       if (
-        realpathSync(settings.currentReleaseLink) !== expected.release ||
-        receiptDigest(files.map((file) => readFileSync(file))) !== selectedReceipts
+        realpathSync(settings.currentReleaseLink) !== verified.prepared.release ||
+        !readFileSync(activationFile).equals(activationBytes) ||
+        receiptDigest(verified.files.map((file) => readFileSync(file))) !== verified.receiptSha256
       )
         throw new Error("Installed interruption receipts changed during observation");
-      assertPublication();
+      if (assertPublication) {
+        try {
+          assertPublication();
+          return "published" as const;
+        } catch (error) {
+          if (!allowPartial) throw error;
+        }
+      }
+      return "installed" as const;
     };
   }
 
@@ -661,6 +858,7 @@ export class InstallationSourceUpdates {
     beforeSelection?: () => Promise<void>,
     // Reports the version of the Host daemon that answered after the restart.
     loadedHostVersion?: () => Promise<string | null | undefined>,
+    onPhase?: (phase: "readiness" | "publication") => (() => void) | void,
   ): Promise<string> {
     if (job.target !== this.target) throw new Error("Source update target changed");
     const activationDirectory =
@@ -682,6 +880,17 @@ export class InstallationSourceUpdates {
         restart,
         beforeSelection,
       });
+    return this.installHost(job, update, restart, beforeSelection, loadedHostVersion, onPhase);
+  }
+
+  private async installHost(
+    job: RestartJob,
+    update: SourceUpdate,
+    restart: RestartExecutor["restart"],
+    beforeSelection?: () => Promise<void>,
+    loadedHostVersion?: () => Promise<string | null | undefined>,
+    onPhase?: (phase: "readiness" | "publication") => (() => void) | void,
+  ): Promise<string> {
     const settings = this.hostSettings();
     const work = path.join(settings.releaseRoot, job.id);
     const activationFile = path.join(work, "activation.json");
@@ -711,16 +920,30 @@ export class InstallationSourceUpdates {
       link: settings.currentReleaseLink,
       candidate: prepared.release,
     });
+    const keepTerminals = await installMayKeepTerminals(prepared.release, previous);
     await beforeSelection?.();
+    onPhase?.("readiness");
     writeLifecycleReceipt(activationFile, {
       previous,
       candidate: prepared.release,
       update,
       status: "activating",
     });
+    // Keep terminals only if whichever release starts next re-links the services that
+    // survive: the candidate, or the previous one a failed readiness check falls back to.
+    // Read from the releases' own files, before the selection moves (#587).
     this.selectRelease(prepared.release);
+    let terminals: KeepTerminalsOutcome = {
+      terminals: "not-attempted",
+      reason: NOT_RELINKING_RELEASE,
+    };
     try {
-      await restart("host");
+      await restart("host", {
+        keepTerminals,
+        onTerminals: (outcome) => {
+          terminals = outcome;
+        },
+      });
     } catch (error) {
       // A failed reply is not proof that the supervisor refused dispatch. Moving
       // the selector now can race a replacement already starting this candidate.
@@ -731,12 +954,14 @@ export class InstallationSourceUpdates {
       );
     }
     await assertLoadedHostRelease(prepared.release, loadedHostVersion);
+    const assertPublicationPhase = onPhase?.("publication");
     const ready = {
       previous,
       candidate: prepared.release,
       exported: prepared.exported,
       update,
       status: "daemon-ready",
+      ...terminalReceipt(terminals),
     };
     try {
       writeLifecycleReceipt(activationFile, ready);
@@ -753,6 +978,7 @@ export class InstallationSourceUpdates {
       // Only the Host account can write this release; it already controls the running
       // daemon. The child reopening these files does not isolate that same account.
       await this.verifiedHostPublication({ job, receiptSha256 });
+      assertPublicationPhase?.();
       const published = await execute(
         validation.node,
         [
@@ -783,15 +1009,148 @@ export class InstallationSourceUpdates {
       candidate: prepared.release,
       update,
       status: "succeeded",
+      ...terminalReceipt(terminals),
     });
-    // Record the cleanup decision outside the installation readiness deadline.
-    startHostReleaseRetention(() => this.retainHostReleases(), path.join(work, "retention.json"));
-    return `Installed source ${update.sourceCommit}. Host replacement identity and readiness verified; interface published. Previous release retained at ${previous}. Background Host release cleanup is suspended; old releases remain on disk. The reason is recorded in retention.json in this job's folder.${commandMessage}`;
+    // Cleanup runs after this result, outside the readiness deadline: a first prune of a
+    // large backlog once took longer than the whole install window.
+    startHostReleaseRetention(
+      (record) => this.retainHostReleases(previous, record),
+      path.join(work, "retention.json"),
+    );
+    return `Installed source ${update.sourceCommit}. Host replacement identity and readiness verified; interface published. ${describeTerminalOutcome(terminals)} Previous release retained at ${previous}. ${cleanupSentence(hostReleaseCleanupMode(this.config))}${commandMessage}`;
   }
 
-  /** Receipt snapshots do not exclude a new host starting during asynchronous deletion. */
-  private async retainHostReleases(): Promise<string> {
-    return " Old Host releases were not pruned this time: Background managed Host release cleanup is suspended because session-host startup and pruning do not share exclusive lifetime protection. Releases remain on disk until separately authorized safe cleanup is available.";
+  /**
+   * After a verified install, remove old Host release folders. Keeps the selected and
+   * previous releases, every release an open or the latest completed coordinator plan
+   * names, folders of unfinished jobs, every release a preview broker plan or the broker
+   * configuration names, the running session host's release, and every release a running
+   * process executes from. The same evidence is read again after the candidates are set
+   * aside, so a host or daemon that started meanwhile gets its release back. Any evidence
+   * that cannot be read skips the cleanup with the reason. Never fails the install.
+   */
+  private async retainHostReleases(
+    previous: string,
+    record: (details: Record<string, unknown>) => void = () => {},
+  ): Promise<string> {
+    const mode = hostReleaseCleanupMode(this.config);
+    const keepNewest = this.config.hostReleaseKeepNewest ?? KEEP_NEWEST;
+    // Recorded first, so the receipt shows the settings in force even if reading fails.
+    record({ mode, keepNewest });
+    if (mode === "off")
+      return " Host release cleanup is off (hostReleaseCleanup); nothing was checked or removed.";
+    const dryRun = mode === "dry-run";
+    const failures: string[] = [];
+    const inUse: string[] = [];
+    const leftovers: string[] = [];
+    const restored: string[] = [];
+    let linkTargets: string[] = [];
+    try {
+      // Before anything is read or written, link history included.
+      assertHostReleaseCleanupSupported();
+      const home = this.config.host.startupValidation?.home;
+      if (!home) throw new Error("Session host home is unknown; retaining old Host releases");
+      const releaseRoot = await realpath(this.hostSettings().releaseRoot);
+      const aliases = [this.hostSettings().releaseRoot];
+      const deployment = this.config.deployment;
+      // Recent link targets stay too: see LINK_HISTORY_LENGTH.
+      linkTargets = await recordLinkTargets({
+        releaseRoot,
+        links: [
+          this.hostSettings().currentReleaseLink,
+          ...(deployment?.hostReleaseLink ? [deployment.hostReleaseLink] : []),
+          ...(deployment?.coordinator?.releaseLink ? [deployment.coordinator.releaseLink] : []),
+        ],
+        historyFile: path.join(this.directory, "release-link-history.json"),
+      });
+      const references = async () => {
+        const journal = new FileBootstrapRequestJournal(this.config.stateDir);
+        const requests = journal.read();
+        const latest = requests.findLast((request) => isCompletedBootstrap(request));
+        const plans = [...openBootstrapRequests(requests), ...(latest ? [latest] : [])].map(
+          (request) => request.plan,
+        );
+        const lifecycle = journal.readLifecycle();
+        const unfinished = lifecycle
+          .filter((job) => ["pending", "approved", "running"].includes(job.status))
+          .map((job) => path.join(releaseRoot, job.id));
+        const sessionHostRelease = await readSessionHostRelease(home);
+        const labeled = (reason: string, paths: readonly string[]): ReleaseReference[] =>
+          paths.map((reference) => ({ path: reference, reason }));
+        return [
+          ...labeled(
+            "named by the installation configuration or a coordinator or broker plan",
+            hostRetentionReferences({
+              config: this.config,
+              previous,
+              plans,
+              unfinished,
+              sessionHostRelease,
+              lifecycle,
+            }),
+          ),
+          ...labeled("selected release (current)", [this.hostSettings().currentReleaseLink]),
+          ...labeled("previous release (rollback)", [previous]),
+          ...labeled("an unfinished job", unfinished),
+          ...labeled(
+            "the running session host's release",
+            sessionHostRelease ? [sessionHostRelease] : [],
+          ),
+          ...labeled(
+            "a recent release link target",
+            linkTargets.map((target) => path.join(releaseRoot, target)),
+          ),
+          // Listed again on every read, so a file added after the first read is still seen.
+          ...labeled(
+            "named by a LaunchAgent or Chrome native host wrapper",
+            await jobFoldersNamedInFiles(
+              releaseRoot,
+              aliases,
+              await persistentReferenceFiles({
+                hostHome: home,
+                launchAgents:
+                  process.platform === "darwin"
+                    ? path.join(os.homedir(), "Library", "LaunchAgents")
+                    : null,
+              }),
+            ),
+          ),
+          ...labeled("a running process uses it", await releaseProcessPaths(releaseRoot)),
+        ];
+      };
+      const startedAt = new Map<string, number>();
+      for (const job of new FileBootstrapRequestJournal(this.config.stateDir).readLifecycle()) {
+        const time = Date.parse(String((job as { createdAt?: unknown }).createdAt));
+        if (Number.isFinite(time)) startedAt.set(job.id, time);
+      }
+      let plan: HostReleaseCleanupPlan | null = null;
+      const removed = await pruneHostReleases({
+        releaseRoot,
+        referenced: await references(),
+        inUse: references,
+        keepNewest,
+        startedAt,
+        dryRun,
+        // Written before anything is deleted, so every real run leaves what it removes and why.
+        onPlan: (computed) => {
+          plan = computed;
+          record({ plan: computed });
+        },
+        onRestored: (folder) => restored.push(path.basename(folder)),
+        onError: (folder) => failures.push(path.basename(folder)),
+        onInUse: (folder) => inUse.push(path.basename(folder)),
+        onLeftover: (folder) => leftovers.push(path.basename(folder)),
+      });
+      return dryRun
+        ? dryRunNote(plan, linkTargets)
+        : realRunNote({ removed, restored, linkTargets, inUse, leftovers, failures });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message.split("\n")[0] : String(error);
+      record({ error: reason });
+      return dryRun
+        ? ` Dry run could not finish, so a real run would have been skipped: ${reason}`
+        : ` Old Host releases were not pruned this time: ${reason}`;
+    }
   }
 
   private selectRelease(release: string) {
@@ -845,4 +1204,12 @@ function releaseServerVersion(release: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** What happened to terminals, recorded in the activation receipt (#587). */
+function terminalReceipt(outcome: KeepTerminalsOutcome): Record<string, string> {
+  return {
+    terminals: outcome.terminals,
+    ...(outcome.terminals === "kept" ? {} : { terminalsReason: outcome.reason }),
+  };
 }

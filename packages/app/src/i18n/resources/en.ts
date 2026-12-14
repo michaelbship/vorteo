@@ -1,18 +1,190 @@
+import { previewStatus } from "./preview-status";
 export const en = {
+  previewStatus: previewStatus.en,
+  projectHostTarget: {
+    settingsOfflineOne:
+      "{{project}} can't be edited right now because {{environments}} is offline. Bring it back online, then open these settings again.",
+    settingsOfflineMany:
+      "{{project}} can't be edited right now because {{environments}} are offline. Bring one of them back online, then open these settings again.",
+    settingsNoFolder:
+      "{{project}} has no folder on any environment that is online, so its settings can't be edited here.",
+    factoryOfflineOne: "Factory unavailable: {{environments}} is offline",
+    factoryOfflineMany: "Factory unavailable: {{environments}} are offline",
+    factoryMissingPlugin: "Factory isn't available on {{environment}}.",
+    listPair: "{{first}} and {{last}}",
+    listMany: "{{rest}}, and {{last}}",
+  },
+  factorySetup: {
+    reading: "Checking merged Factory policy…",
+    policyUnavailable: "This daemon could not verify the repository policy.",
+    policyReady: "{{repository}} has approved Lean Factory policy.",
+    policyNeeded:
+      "Propose setting mode to Lean in the repository policy, then review and merge the pull request.",
+    manualPolicy:
+      "Use GitHub to propose this draft on a new branch. Check the base commit first, then open and merge the pull request.",
+    policyBase: "{{repository}} at {{commit}}. Policy file {{path}}",
+    unlockOwner: "Unlock installation owner controls on the managed Host to propose this policy.",
+    openGitHubEditor: "Open GitHub editor",
+    reviewProposal: "Review policy pull request #{{number}}",
+    proposing: "Opening policy pull request…",
+    propose: "Propose Lean mode",
+    checkPolicy: "Check merged policy",
+  },
   projectFactory: {
+    lean: {
+      prsPerBeta: "Pull requests per beta",
+      capacity: "Maximum simultaneous Builders",
+      capacityHint: "Applies to new issue work in this project on this Host (1–32).",
+      capacityReadOnly: "This Host does not offer capacity editing.",
+
+      policyPrimary: "Primary machine",
+      policyPrimaryHint: "Changes the primary for every configured lane, including pinned lanes.",
+      policyBuilder: "Builder provider",
+      policyBuilderHint: "Choose a provider type for new builds.",
+      policyScratch: "Scratch projects use one account for all three roles.",
+      policyChanges: "Proposed changes",
+      policyInvalid: "Check the policy JSON. Use one primary machine and one Builder provider.",
+      policyStale:
+        "The policy changed or could not be refreshed. Copy your edits, then close and reopen the editor.",
+      policyUnavailable: "{{name}} (unavailable locally)",
+      pendingBeta: "Pending beta",
+      betaWindow: "Earliest delivery {{time}}",
+      betaHeld: "On hold",
+      holdBeta: "Hold beta",
+      holdBetaHint: "Holding cancels this run. A later batch can queue a new beta.",
+      confirmHoldBeta: "Cancel this beta run",
+      holdingBeta: "Canceling…",
+      betaCancelled: "Beta run canceled.",
+      unlockBeta: "Unlock installation controls to hold this beta.",
+
+      editPolicy: "Edit Factory policy",
+      proposePolicy: "Propose policy change",
+      policyScope:
+        "Changes apply to every enrolled Host after the pull request merges into {{branch}}.",
+
+      privateFollowUps: {
+        title: "Private follow-ups",
+        locked: "Unlock installation owner controls to see findings reviewers kept private.",
+        unlock: "Unlock",
+        empty: "No private follow-ups.",
+        finding: "Issue #{{issue}} · {{commit}}",
+        older: "Show older",
+        expired: "Owner access expired. Unlock to see private follow-ups again.",
+        unavailable: "Private follow-ups could not be read.",
+      },
+      issues: "Issues",
+      deliveries: "Deliveries",
+      activity: "Activity",
+      health: "Health",
+      machine: "{{freshness}} · {{open}} of {{max}} runners",
+      freshness: { fresh: "Online", stale: "Last seen earlier", offline: "Offline" },
+      deliveryKinds: { beta: "Beta", promote: "Promotion", rollback: "Rollback" },
+      deliveryStates: {
+        pending: "Pending",
+        running: "Running",
+        "awaiting-approval": "Awaiting approval",
+        verifying: "Verifying",
+        failed: "Failed",
+      },
+      stages: {
+        queued: "Queued",
+        claimed: "Claimed",
+        planning: "Planning",
+        "plan-ready": "Ready to build",
+        deferred: "Deferred",
+        building: "Building",
+        checks: "Checking",
+        review: "In review",
+        repair: "Needs repair",
+        accepting: "Awaiting acceptance",
+        "sent-back": "Sent back",
+        approved: "Approved",
+        merged: "Merged",
+        parked: "Parked",
+        blocked: "Blocked",
+        foreign: "Claimed by another machine",
+      },
+      policy: "Repository policy",
+      policyHint: "Lean Factory reads its policy from the default branch.",
+      defaultBranch: "Default branch",
+    },
+    releases: {
+      title: "Releases",
+      recipeGrant: {
+        title: "Delivery recipe",
+        hint: "Factory delivers only a recipe the owner approved at an exact commit.",
+        review: "Review delivery recipe",
+        reading: "Reading recipe…",
+        enrollTitle: "Approve delivery recipe",
+        rebaselineTitle: "Approve changed delivery recipe",
+        replaces: "Replaces approved recipe {{id}}",
+        repository: "{{repository}} on {{branch}}",
+        commit: "Commit {{sha}}",
+        primary: "Delivers from {{primary}}",
+        recipeDigest: "Recipe digest {{digest}}",
+        checkoutDigest: "Checkout digest {{digest}}",
+        files: "Protected files",
+        noFiles:
+          "This recipe declares no files. Approval covers only the inline recipe above; script files it runs are not pinned.",
+        file: "{{path}} · {{mode}} · {{sha}}",
+        recipe: "Executable recipe",
+        approve: "Approve this recipe",
+        approving: "Approving…",
+        approved: "Delivery recipe approved.",
+        expired: "Owner access expired. Unlock and review the recipe again.",
+        unavailable: "Factory did not confirm this recipe. Review it again before approving.",
+        unsupported: "Update the coordinator to review delivery recipes here.",
+      },
+      production: "Production",
+      noProduction: "Nothing in production yet",
+      empty: "No releases recorded",
+      previews: "Open previews",
+      noPreviews: "No open previews",
+      open: "Open",
+      evidence: "Evidence",
+      unlock: "Unlock installation controls to change production.",
+      unavailable: "Release actions are unavailable on this installation.",
+      submitting: "Queuing…",
+      stopped: {
+        title: "Delivery stopped",
+        rerun: "Retry delivery",
+        verify: "Verify only",
+        abandon: "Abandon",
+        confirmAbandon: "Confirm abandon",
+        none: "No action is available for this run yet. Factory is still checking it.",
+        expired: "Owner access expired. Unlock to choose again.",
+        unavailable:
+          "Factory did not confirm this. Refresh and check the delivery before trying again.",
+      },
+      deliveryRecovery: {
+        title: "{{action}} delivery needs verification",
+        creation:
+          "Factory cannot confirm what happened after it authorized Delivery session creation.",
+        "first-turn":
+          "Factory cannot confirm what happened after it authorized the first Delivery prompt.",
+        run: "Run {{id}}",
+        commit: "Commit {{sha}}",
+      },
+      kinds: { beta: "Beta", promote: "Promoted", rollback: "Rollback", failed: "Failed" },
+      promote: {
+        label: "Promote",
+        confirm: "Promote {{version}} to production",
+        queued: "Promotion of {{version}} queued",
+      },
+      rollback: {
+        label: "Roll back",
+        confirm: "Roll back production to {{version}}",
+        queued: "Rollback to {{version}} queued",
+      },
+    },
     overview: "Factory Overview",
-    projectHeading: "{{project}} Factory",
+    projectHeading: "Factory: {{project}}",
     overviewHost: "Factory Overview ({{host}})",
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",
     agentStatuses: {
-      initializing: "Starting",
-      running: "Running",
-      idle: "Idle",
-      error: "Error",
       stopped: "Stopped",
       completed: "Completed",
-      failed: "Failed",
       canceled: "Canceled",
       unknown: "Status unavailable",
     },
@@ -74,6 +246,20 @@ export const en = {
     reviewerModel: "Reviewer model",
     defaultModel: "Default",
     nextTurn: "Model changes apply on the next turn.",
+    issueAgents: "Issue agents run on",
+    issueAgentsDev: "Dev",
+    issueAgentsHost: "This host",
+    issueAgentsDevUnavailable:
+      "Dev is unavailable: {{reason}}. The Foreman starts no new issues until Dev is back.",
+    issueAgentsHostConfirmTitle: "Run issue agents on this host?",
+    issueAgentsHostConfirmMessage:
+      "New leads, workers and reviewers will run this project's code on this host, with this host's files, accounts and access, instead of in the Dev container. Agents already running on Dev finish there.",
+    issueAgentsHostConfirm: "Run on this host",
+    makeForeman: "Make this thread the Foreman",
+    makeForemanTitle: "Make this thread the Foreman?",
+    makeForemanMessage:
+      "Factory has no Foreman on record for this project, and this thread is labelled as its Foreman. It becomes the Foreman: Factory sends it the Foreman's charter and starts its heartbeat. The other roles keep their threads.",
+    makeForemanConfirm: "Make Foreman",
     send: "Send to Factory",
     sent: "Sent to Triage. It will open an issue.",
     instructions: "Instructions",
@@ -109,21 +295,29 @@ export const en = {
     repository: "GitHub repository",
     invalid: "Enter a GitHub repository as owner/name.",
     retained: "Factory heartbeats will be removed. Workspaces, agents and history stay.",
+    enableLeanMenu: "Turn on Lean Factory…",
+    enableLean: "Turn on Lean Factory",
+    leanWhereHost:
+      "This turns on Lean Factory on {{server}}, this installation's Host, for {{repository}}. Builders start only when the repository's Factory settings set runners.placement to host; then they run repository code on the Host Mac as the user its daemon runs as, not on the device showing this page. Until then Lean Factory waits and starts none.",
+    leanWhereStandalone:
+      "This turns on Lean Factory on {{server}}, the daemon this desktop app runs, for {{repository}}. Builders that start run repository code on that computer as the user its daemon runs as, not on another device.",
+    leanUnverified: "Lean Factory: open this app from your installation to turn it on",
+    leanProject: "Project: {{project}}",
+    leanOn: "Lean Factory: on",
+    leanPaused: "Lean Factory: paused",
     design: {
       floor: "Floor",
       mission: "Mission",
       ledger: "Ledger",
-      live: "Live",
-      sample: "Sample factory",
-      sampleNotice: "Showing a sample queue. Controls still change this project's real Factory.",
-      sampleNoticeAll:
-        "Showing three sample Factories. Stop and resume stay off while sample data shows.",
+      sampleNotice:
+        "Sample data to preview the Factory overview. Its controls are off and change nothing.",
     },
     scope: {
       all: "All Factories",
       allTitle: "All Factories",
-      pipelineSummary: "{{queued}} queued · {{active}} active · {{review}} review",
-      snapshotAt: "Queue snapshot: {{time}} ({{minutes}} min ago)",
+      sample: "Sample Factory",
+      pipelineSummary:
+        "{{queued}} queued · {{active}} active · {{stalled}} stalled · {{review}} review",
       queueRetry: "Queue unavailable. Retry",
       sidebarSummary_one:
         "{{count}} Factory · {{running}} on · {{paused}} paused · {{held}} held/draining",
@@ -184,8 +378,12 @@ export const en = {
       heldDetail:
         "{{reason}} · {{age}}. Held by another process, for example Builds before a restart or update, which resumes them when it finishes.",
     },
+    settings: {
+      open: "Factory settings",
+      title: "{{project}} settings",
+      titleFallback: "Factory settings",
+    },
     controls: {
-      modelsAndRoles: "Models & roles",
       stageSummary: "Plan · Build · Review",
       noStatus: "No recent status",
       thread: "Thread",
@@ -352,6 +550,9 @@ export const en = {
       folderOutsideWorkspace: "{{path}} is outside this workspace",
       unexpectedDictationError: "An unexpected error occurred while handling dictation.",
       hostConnectionLost: "Lost connection to the host. Try again once it reconnects.",
+      hostRequestTimeout: "The Host did not answer in time. Check the connection and try again.",
+      hostRestarting:
+        "The Host is restarting or installing an update. Try again once it reconnects.",
     },
     connectionStatus: {
       online: "Online",
@@ -399,6 +600,29 @@ export const en = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} has this conversation open, so Vorteo can't write to it. Your message was not sent and is still in the box.",
+      quitApp:
+        "Quit that app on the computer it runs on; closing only its window may not let go of the conversation. Then try again.",
+      closeThere: "Close the conversation there, then try again.",
+      tryAgain: "Try again",
+      continueInCopy: "Continue in a copy",
+      copyHint:
+        "Continue this thread on a copy of the conversation. Your draft stays in the composer.",
+      reconnect: "Reconnect to the host, then try again.",
+      holders: {
+        chatgpt_desktop: "The ChatGPT desktop app",
+        codex_desktop: "The Codex desktop app",
+        vscode_extension: "The Codex extension in VS Code",
+        cursor_extension: "The Codex extension in Cursor",
+        codex_daemon: "Codex's background app server",
+        codex_cli: "A Codex session in a terminal",
+        vorteo: "Another Vorteo session",
+        other: "Another program ({{program}})",
+        unknown: "Another Codex program",
+      },
+    },
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",
@@ -535,7 +759,10 @@ export const en = {
       accept: "Accept",
       implement: "Implement",
       question: "How would you like to proceed?",
+      mode: "This thread is in {{mode}} mode.",
       proposedPlan: "Proposed plan",
+      questionNotFound: "Couldn't find where this question was asked in the conversation.",
+      approvalNotFound: "Couldn't find where this approval was requested in the conversation.",
     },
   },
   agentPanel: {
@@ -575,6 +802,8 @@ export const en = {
     empty: "No sessions yet",
     noMatches: "No sessions match",
     tooManyMatches: "Too many matches — narrow your search",
+    messageSearchPartial_one: "1 session could not be searched by message text",
+    messageSearchPartial_other: "{{count}} sessions could not be searched by message text",
     hostLoadFailed: "{{host}}: Could not load history",
     searchPlaceholder: "Search history",
     actions: {
@@ -584,6 +813,10 @@ export const en = {
   },
   agentList: {
     fallbackTitle: "New session",
+    messageMatch: {
+      user: "You:",
+      assistant: "Reply:",
+    },
     dateSections: {
       recent: "Recent",
       today: "Today",
@@ -659,10 +892,52 @@ export const en = {
       start: "Start voice dictation",
       cancel: "Cancel dictation",
       retry: "Retry dictation",
+      saveAudio: "Save audio",
+      audioReady: "The audio file is ready. Press Save audio again.",
+      preparingAudio: "Preparing the audio file…",
+      saveFailed: "The audio could not be saved. Try again.",
+      truncatedNotice: "This recording may be missing its end.",
+      unsent: {
+        title: "Unsent recordings",
+        notice: "Unsent recordings: {{count}}",
+        dismiss: "Hide for now",
+        overlayAction: "Other unsent recordings",
+        complete: "Complete",
+        partial: "Partial",
+        mayBeTruncated: "May be missing its end",
+        memoryOnly: "Not saved on this device",
+        draft: "Draft",
+        threadUnavailable: "Thread not available",
+        retryHere: "Retry in this composer",
+        busy: "Finish or discard the current dictation first.",
+        gone: "This recording is no longer available.",
+        retryFailed: "Could not retry this recording. It is still in the list.",
+        discard: "Discard",
+        discardConfirm: "Discard the recording from {{date}} ({{length}})? It cannot be recovered.",
+        keep: "Keep",
+        empty: "No unsent recordings.",
+      },
+      recordingKept: "Your recording is kept.",
+      recordingNotSaved:
+        "This recording is not saved on this device. Keep this page open until it is sent, or save the audio.",
+      recordingEvicted: "An older unsent recording was removed to free space.",
+      storageUnavailable:
+        "This device cannot save recordings right now. Keep this page open until the dictation is sent.",
       insert: "Insert transcription",
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      stillTranscribing: "The Host is still transcribing a long recording. It has not failed.",
+      errors: {
+        speechService: "The Host's speech service did not respond. Try again.",
+        speechDecodeFailed:
+          "The Host's speech service could not transcribe this recording. Try again.",
+        speechNotConfigured: "Dictation is not set up on the Host.",
+        streamLost: "The Host lost track of this dictation. Try again.",
+        transcriptionTimeout: "The Host took too long to transcribe. Try again.",
+        hostRestarting:
+          "The Host is restarting or installing an update. Try again once it is back.",
+      },
     },
     question: {
       responseFailed: "Could not send your response. Try again.",
@@ -716,13 +991,16 @@ export const en = {
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
+      captionCarryAbandoned:
+        "Continued on {{to}} from recorded context in place of the carried conversation",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
+      carriedSession: "Carried the whole session, including tool results and earlier context.",
       confirm: {
         title: "Switch to {{name}}",
         warning:
-          "Switching moves this thread to the selected account and starts a new session there. The new model receives up to 30 recent messages as context, which uses extra tokens and loses tool results and other provider-private state, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise it starts a new session there with a limited record of recent messages, the latest summary if available, and tool activity. Tool entries show only the type and status, plus the exit code for shell commands. Messages and summaries may still contain sensitive text. Attachments and provider-private state stay behind. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",
@@ -730,11 +1008,12 @@ export const en = {
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
       },
-      quota: {
+      recordedContext: {
         message:
-          "Account usage limit reached. Switch to another account to continue in this thread, or open the preset picker to reset utilization and send your next message here.",
-        action: "Switch account",
+          "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
+        action: "Continue with recorded context instead",
       },
+      quota: { action: "Switch account" },
     },
   },
   importSession: {
@@ -1512,6 +1791,10 @@ export const en = {
       titleWithProject: "Factory · {{project}}",
       overview: "Overview",
       crew: "Crew",
+      leanTiles: { lead: "Lead", mechanic: "Mechanic" },
+      leanRoles: { builder: "Builder", reviewer: "Reviewer" },
+      needsYou: "Needs You",
+      needsYouOpen: "Open Factory overview for {{summary}}",
       factories: "Factories",
       talk: "Talk to the Factory",
       talkLabel: "Talk to the Factory: open {{role}}",
@@ -1541,7 +1824,6 @@ export const en = {
       moreIssues: "+{{count}} more",
       issue: "#{{number}} {{title}}",
       runners: "Runners",
-      runnersActive: "{{count}} active",
       steps: { plan: "Plan", build: "Build", review: "Review", merge: "Merge", deploy: "Deploy" },
       trackCurrent: "{{step}} · {{stage}}",
       trackDanger: "{{step}} needs attention · {{stage}}",
@@ -1550,6 +1832,13 @@ export const en = {
       statusAge: "{{line}} · {{age}}",
       openRole: "Open {{role}}",
       openRunner: "Open #{{number}} {{title}}",
+      archiveFinished: "Archive finished issue workspaces",
+      archiveFinishedTitle_one: "Archive {{count}} finished issue workspace?",
+      archiveFinishedTitle_other: "Archive {{count}} finished issue workspaces?",
+      archiveFinishedBody:
+        "These issues are closed and their pull requests are merged. Each workspace is checked for uncommitted work first, and any that has some is skipped.",
+      archiveFinishedConfirm: "Archive",
+      archiveFinishedResult: "Archived {{archived}}. Skipped {{skipped}} with uncommitted work.",
       agentStatus: "{{role}}: {{status}}",
       pullRequestChecks: "PR #{{number}} · {{checks}}",
       pullRequest: "PR #{{number}}",
@@ -1566,7 +1855,8 @@ export const en = {
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
-      done: "Done",
+      done: "Idle",
+      waiting: "Waiting",
     },
     display: {
       showBackground: "Show background",
@@ -1656,12 +1946,6 @@ export const en = {
       sessions: "History",
       search: "Search",
       schedules: "Schedules",
-    },
-    worktreeSetup: {
-      title: "Set up worktree scripts",
-      description:
-        "Add setup commands so new worktrees can install dependencies and prepare themselves automatically.",
-      openProjectSettings: "Open project settings",
     },
     focus: {
       focusItem: "Focus {{name}}",
@@ -2442,6 +2726,7 @@ export const en = {
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
     pillLabelFailed: "{{count}} failed",
+    finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
     pillLabelReadyToReview: "{{count}} ready to review",
@@ -2458,20 +2743,41 @@ export const en = {
       "Created inside the coding provider’s session, outside Vorteo’s worker profile and concurrency controls. Model not reported means model metadata is missing. Dismiss hides finished children until this app reloads; it does not archive their sessions. Clear finished dismisses finished children in this section.",
     dismissAction: "Dismiss {{label}}",
     dismissTooltip: "Dismiss until the app reloads",
-    rowStatus: {
-      running: "Working",
-      needs_input: "Needs input",
-      failed: "Failed",
-      attention: "Ready to review",
-      done: "Idle",
-    },
     providerStatus: {
       running: "Working",
       completed: "Completed",
       failed: "Failed",
       canceled: "Canceled",
     },
-    archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Background work",
+    runningCount: "{{count}} running",
+    info: "Commands and monitors this agent left running after its turn ended. When one finishes or reports something, the agent is told and this thread wakes by itself. They end if the agent’s runtime restarts.",
+    kind: {
+      command: "Background command",
+      monitor: "Monitor",
+      other: "Background task",
+    },
+    status: {
+      running: "Running",
+      completed: "Finished",
+      failed: "Failed",
+      stopped: "Stopped",
+      lost: "Lost",
+      other: "Unknown",
+    },
+    explain: {
+      commandRunning:
+        "Still running. When it exits, the agent is told and this thread wakes by itself.",
+      monitorRunning: "Watching. Each new report wakes this thread so the agent can react.",
+      otherRunning: "Still running. The agent is told when it ends.",
+      completed: "Ended without an error. The agent has the result.",
+      failed: "Ended with an error. The agent was told.",
+      stopped: "Ended on purpose. This is not an error.",
+      lost: "The agent’s runtime restarted and this ended with it. Ask the agent to start it again if you still need it.",
+      other: "This version of the app does not recognize its state.",
+    },
   },
   panels: {
     draft: {
@@ -2533,6 +2839,32 @@ export const en = {
       subtitle: "Workspace files",
       tooltip: "Browse workspace files",
       chooseFile: "Choose a file",
+    },
+    sharedFiles: {
+      incomplete: "Some thread histories could not be read.",
+      label: "Shared files",
+      subtitle: "Files shared in this workspace",
+      tooltip: "Browse files shared in this workspace's threads",
+      filterLabel: "Kind",
+      filterAll: "All",
+      filterImages: "Images",
+      filterFiles: "Files",
+      searchPlaceholder: "Search shared files",
+      clearSearch: "Clear search",
+      emptyTitle: "No shared files yet",
+      emptyDescription: "Files you upload and files agents link in their replies appear here.",
+      noMatches: "No files match",
+      unsupported: "Update this host to list shared files.",
+      loadFailed: "Shared files could not be loaded.",
+      retry: "Try again",
+      fromYou: "You",
+      fromAgent: "Agent",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · no longer on the host",
+      open: "Open {{name}}",
+      openThread: "Open thread {{thread}}",
+      untitledThread: "Untitled thread",
+      truncated: "Only the newest files are shown.",
     },
     pullRequest: {
       label: "Pull request",
@@ -2600,6 +2932,38 @@ export const en = {
   sidebarCallout: {
     dismiss: "Dismiss",
   },
+  buildQueue: {
+    counts: "{{running}} running · {{waiting}} waiting",
+    holdsUp: "holds up {{n}} threads",
+    holdsUpOne: "holds up 1 thread",
+    spoken: {
+      running: "running",
+      position: "number {{n}} in line",
+      startedBy: "started by {{thread}}",
+      noThread: "not started from a thread",
+      opens: "Opens the thread that started it.",
+    },
+    title: "Build queue",
+    scope: "All threads on this computer",
+    scopeMany: "All threads on these computers",
+    idleLine: "idle",
+    asOf: "as of {{time}}",
+    now: "now",
+    minutesAgo: "−{{n}}m",
+    running: "Running",
+    waiting: "Waiting, in turn order",
+    next: "next",
+    yours: "yours",
+    unknownThread: "Unknown thread",
+    noThread: "Not from a thread",
+    legendRunning: "running",
+    legendWaiting: "waiting since",
+    reason: {
+      slot: "#1 waits for {{job}}",
+      starting: "#1 is starting",
+      memory: "Held: memory is low",
+    },
+  },
   contextWindow: {
     noData: "No context data",
     accessibilityNoData: "Context window: No context data",
@@ -2648,6 +3012,13 @@ export const en = {
     },
   },
   providerUsage: {
+    codexSignOut: {
+      action: "Sign out on every environment",
+      title: "Sign out of Codex on every environment?",
+      message:
+        "This signs the Host out of this ChatGPT account and revokes its sign-in, so Host and Dev both lose it until you connect again.",
+      confirm: "Sign out everywhere",
+    },
     checkUsage: "Check usage",
     checkUsageHint: "Applies to {{host}} on every device",
     off: "Usage is off on {{host}}.",
@@ -3241,6 +3612,19 @@ export const en = {
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
+        browserTitleBar: "Browser title bar",
+        browserTitleBarHidden: "Hidden",
+        browserTitleBarShown: "Shown",
+        browserTitleBarUnavailable: "Not available",
+        browserTitleBarHiddenHint:
+          "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
+        browserTitleBarShownHint:
+          "To hide it, click the arrow at the right of the title bar (Hide title bar). No arrow? Close this window and open Vorteo again.",
+        browserTitleBarTabHint:
+          "Available when Vorteo is installed as an app from Chrome, Edge or Brave and opened in its own window.",
+        browserTitleBarUnsupportedHint:
+          "Available in Chrome, Edge and Brave on a computer, with Vorteo installed as an app.",
+        browserTitleBarDesktopAppHint: "The Vorteo desktop app draws its own title bar.",
       },
       syntax: {
         title: "Syntax",
@@ -3794,6 +4178,72 @@ export const en = {
         saving: "Saving...",
         cancel: "Cancel",
       },
+    },
+  },
+  // DRAFT wording for adopting a legacy Codex account; awaiting approval.
+  automaticPrimary: {
+    title: "Primary connection",
+    option: "Automatic",
+    current: "Automatic: currently {{account}}",
+    none: "Automatic: no account can run system threads right now",
+    use: "Use Automatic",
+    confirmTitle: "Use Automatic for system threads?",
+    confirmMessage:
+      "Automatic starts system threads, such as the Optimizer and Factory, on the ready account with the most usage left, and stays on it while it can run them. Threads that are running keep their current connection.",
+    saved: "System threads now use Automatic.",
+    eligible: "Automatic may use this account",
+  },
+  codexAdoption: {
+    title: "Use the Host's sign-in on Dev",
+    description:
+      "Dev keeps this account's history and settings and uses the Host's sign-in instead of its own. The Host keeps it renewed.",
+    unavailable: "This account cannot use the Host's sign-in yet: {{reason}}",
+    checking: "Checking this account...",
+    status: {
+      inProgress: "Checking the Host and Dev...",
+      pending: "Synchronization pending. Waiting for Dev to confirm.",
+      adopted: "Dev uses the Host's sign-in for this account.",
+      failed: "Could not switch Dev to the Host's sign-in: {{reason}}",
+      failedUnknown: "Could not switch Dev to the Host's sign-in.",
+      needsConfirmation:
+        "Needs your confirmation: {{reason}} Until then, Dev will need the Host's sign-in again once its current one expires.",
+      cancelled:
+        "Stopped because this account's Dev connection changed. Dev's files for this account were left as they were. Dev will need the Host's sign-in again once its current one expires.",
+      unadopting: "Stopping...",
+      unadopted: "Dev no longer uses the Host's sign-in.",
+      restored:
+        "Dev's earlier sign-in was put back. If Dev shows Needs sign-in, use the Host's sign-in again.",
+      restoreSkipped:
+        "Dev's earlier sign-in was not put back. Any copy of the Host's sign-in left on Dev stops working once it expires. Use the Host's sign-in again to reconnect Dev.",
+      signedOut:
+        "Dev had no saved sign-in to put back. Use the Host's sign-in again to reconnect Dev.",
+      requestFailed: "Could not reach the installation. Try again.",
+      hostSignedIn: "The Host is signed in. Try again to use its sign-in on Dev.",
+    },
+    actions: {
+      adopt: "Use the Host's sign-in",
+      retry: "Try again",
+      hostSignIn: "Sign in on the Host",
+      confirm: "Confirm and try again",
+      unadopt: "Stop using the Host's sign-in",
+    },
+    devOnly: {
+      text: "Or sign in on Dev only, without the Host.",
+      action: "Sign in on Dev",
+    },
+    unadoptNote: "Stopping never signs the Host out.",
+    copyDeleteBlocked: "The saved sign-in on Dev could not be deleted. {{reason}}",
+    adoptConfirm: {
+      title: "Use the Host's sign-in on Dev?",
+      message:
+        "Dev's own sign-in for this account is replaced by the Host's. A backup is kept for up to 30 days so you can undo this. After this, Sign out on every environment signs this account out on the Host and Dev.",
+      confirm: "Use the Host's sign-in",
+    },
+    unadoptConfirm: {
+      title: "Stop using the Host's sign-in on Dev?",
+      message:
+        "This never signs the Host out. Dev stops receiving the Host's sign-in, and its earlier sign-in is put back if one was saved.",
+      confirm: "Stop using it",
     },
   },
   vorteoSetup: {

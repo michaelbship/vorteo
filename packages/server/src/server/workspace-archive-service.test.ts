@@ -1,6 +1,14 @@
 import { execFileSync } from "node:child_process";
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 
 import { tmpdir } from "node:os";
 
@@ -26,6 +34,10 @@ import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 
+import { PreviewBrokerRestarter } from "./preview-broker-restart.js";
+import type { PreviewBrokerStatus } from "./preview-broker-status.js";
+import { PreviewsService } from "./previews/service.js";
+import { PreviewStore } from "./previews/store.js";
 import {
   archiveByScope,
   type ActiveWorkspaceRef,
@@ -1290,5 +1302,313 @@ describe("resolveWorkspaceIdAtPath", () => {
     );
 
     expect(result).toBe("ws-nested");
+  });
+});
+
+function makeDisposableBrokerChannel(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "archive-preview-broker-"));
+  cleanupPaths.push(dir);
+  mkdirSync(path.join(dir, "inbox"), { recursive: true });
+  mkdirSync(path.join(dir, "receipts"), { recursive: true });
+  writeFileSync(path.join(dir, "installed.json"), "{}");
+  return dir;
+}
+
+function findArchiveInboxJson(channelDir: string): string | undefined {
+  return readdirSync(path.join(channelDir, "inbox")).find((name) => name.endsWith(".json"));
+}
+
+async function seedArchivePreviewFixture(workspaceId: string) {
+  const { tempDir, repoDir } = createGitRepo();
+  const paseoHome = path.join(tempDir, ".paseo");
+  const previews = new PreviewsService({
+    store: new PreviewStore(path.join(paseoHome, "previews")),
+    describeAgent: (id) => (id === "agent-1" ? { workspaceId } : null),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const htmlPath = path.join(tempDir, "snap.html");
+  writeFileSync(htmlPath, "<p>snapshot</p>");
+  const brokerUrl = await previews.publish(
+    {
+      title: "Broker App",
+      kind: "url",
+      lineage: "broker",
+      url: "https://lab.example.ts.net:32790/",
+    },
+    "agent-1",
+  );
+  const standaloneUrl = await previews.publish(
+    { title: "External Demo", kind: "url", lineage: "standalone", url: "https://example.com/demo" },
+    "agent-1",
+  );
+  const snapshot = await previews.publish(
+    { title: "Frozen Snap", kind: "web", lineage: "snap", path: htmlPath },
+    "agent-1",
+  );
+  const deps = createArchiveDeps({
+    paseoHome,
+    activeWorkspaces: [
+      { workspaceId, cwd: repoDir, kind: "local_checkout", mainRepoRoot: repoDir },
+    ],
+  });
+  deps.agentManager.previews = previews;
+  return { previews, deps, brokerUrl, standaloneUrl, snapshot };
+}
+
+describe("archiveByScope preview broker cleanup", () => {
+  test("preserves broker-backed URLs when broker channel is unavailable while removing demonstrably standalone URLs", async () => {
+    const workspaceId = "wks_unavailable";
+    const { previews, deps, brokerUrl, snapshot } = await seedArchivePreviewFixture(workspaceId);
+    const unavailableDir = mkdtempSync(path.join(tmpdir(), "archive-broker-missing-"));
+    cleanupPaths.push(unavailableDir);
+    const restarter = new PreviewBrokerRestarter({
+      channel: unavailableDir,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    deps.previewBroker = {
+      restarter,
+      readStatus: async () => null,
+      readWorkspaceOrigins: async () => new Map(),
+      nowSeconds: () => 2_000,
+    };
+
+    await archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "archive-unavailable",
+    });
+
+    const remaining = (await previews.galleryFor("agent-1")).versions.map((v) => v.id).sort();
+    expect(remaining).toEqual([brokerUrl.id, snapshot.id].sort());
+  });
+
+  test("preserves broker-backed URLs when broker status snapshot is stale even with empty services", async () => {
+    const workspaceId = "wks_stale";
+    const { previews, deps, brokerUrl, snapshot } = await seedArchivePreviewFixture(workspaceId);
+    const channelDir = makeDisposableBrokerChannel();
+    const restarter = new PreviewBrokerRestarter({
+      channel: channelDir,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    const staleStatus: PreviewBrokerStatus = {
+      publishedAt: 1_000,
+      lastVisitAt: 1_000,
+      supportsRetire: true,
+      services: new Map(),
+    };
+    deps.previewBroker = {
+      restarter,
+      readStatus: async () => staleStatus,
+      readWorkspaceOrigins: async () => new Map(),
+      nowSeconds: () => 1_500,
+    };
+
+    await archiveByScope(deps, {
+      scope: { kind: "workspace", workspaceId },
+      requestId: "archive-stale",
+    });
+
+    expect(findArchiveInboxJson(channelDir)).toBeUndefined();
+    const remaining = (await previews.galleryFor("agent-1")).versions.map((v) => v.id).sort();
+    expect(remaining).toEqual([brokerUrl.id, snapshot.id].sort());
+  });
+
+  test("preserves broker-backed URLs when retire receipt fails and cleans up after terminal retired confirmation", async () => {
+    const failedWorkspace = "wks_retire_fail";
+    const failedFixture = await seedArchivePreviewFixture(failedWorkspace);
+    const failChannel = makeDisposableBrokerChannel();
+    const failRestarter = new PreviewBrokerRestarter({
+      channel: failChannel,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    failedFixture.deps.previewBroker = {
+      restarter: failRestarter,
+      readStatus: async () => ({
+        publishedAt: 2_000,
+        lastVisitAt: 2_000,
+        supportsRetire: true,
+        services: new Map([
+          [
+            `${failedWorkspace}.web`,
+            { workspaceId: failedWorkspace, service: "web", desired: "stopped", checkedAt: 2_000 },
+          ],
+        ]),
+      }),
+      readWorkspaceOrigins: async () => new Map([["web", "https://lab.example.ts.net:32790"]]),
+      nowSeconds: () => 2_005,
+    };
+
+    const failArchive = archiveByScope(failedFixture.deps, {
+      scope: { kind: "workspace", workspaceId: failedWorkspace },
+      requestId: "archive-fail-retire",
+    });
+    let failReqFile: string | undefined;
+    await vi.waitFor(() => {
+      failReqFile = findArchiveInboxJson(failChannel);
+      expect(failReqFile).toBeDefined();
+    });
+    const failReq = JSON.parse(readFileSync(path.join(failChannel, "inbox", failReqFile!), "utf8"));
+    expect(failReq).toMatchObject({
+      operation: "retire",
+      workspaceId: failedWorkspace,
+      service: "web",
+    });
+    writeFileSync(
+      path.join(failChannel, "receipts", `${failReq.id}.json`),
+      '{"status":"failed","error":"Mapping removal requires administrator review"}',
+    );
+    await failArchive;
+    expect(
+      (await failedFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id).sort(),
+    ).toEqual([failedFixture.brokerUrl.id, failedFixture.snapshot.id].sort());
+
+    const okWorkspace = "wks_retire_ok";
+    const okFixture = await seedArchivePreviewFixture(okWorkspace);
+    const okChannel = makeDisposableBrokerChannel();
+    const okRestarter = new PreviewBrokerRestarter({
+      channel: okChannel,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    okFixture.deps.previewBroker = {
+      restarter: okRestarter,
+      readStatus: async () => ({
+        publishedAt: 2_000,
+        lastVisitAt: 2_000,
+        supportsRetire: true,
+        services: new Map([
+          [
+            `${okWorkspace}.web`,
+            { workspaceId: okWorkspace, service: "web", desired: "stopped", checkedAt: 2_000 },
+          ],
+        ]),
+      }),
+      readWorkspaceOrigins: async () => new Map([["web", "https://lab.example.ts.net:32790"]]),
+      nowSeconds: () => 2_005,
+    };
+
+    const okArchive = archiveByScope(okFixture.deps, {
+      scope: { kind: "workspace", workspaceId: okWorkspace },
+      requestId: "archive-ok-retire",
+    });
+    let okReqFile: string | undefined;
+    await vi.waitFor(() => {
+      okReqFile = findArchiveInboxJson(okChannel);
+      expect(okReqFile).toBeDefined();
+    });
+    const okReq = JSON.parse(readFileSync(path.join(okChannel, "inbox", okReqFile!), "utf8"));
+    expect(okReq).toMatchObject({ operation: "retire", workspaceId: okWorkspace, service: "web" });
+    writeFileSync(path.join(okChannel, "receipts", `${okReq.id}.json`), '{"status":"retired"}');
+    await okArchive;
+    expect((await okFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id)).toEqual([
+      okFixture.snapshot.id,
+    ]);
+  });
+
+  test("preserves unretired newly reserved URLs when origin registry and fresh status disagree, and preserves broker URLs on unreadable origin inventory", async () => {
+    // Mixed disagreement: fresh status lists only `web`, while origin registry has `web` and newly reserved `api`.
+    const mixedWorkspace = "wks_mixed";
+    const mixedFixture = await seedArchivePreviewFixture(mixedWorkspace);
+    const secondBrokerUrl = await mixedFixture.previews.publish(
+      {
+        title: "Second Broker App",
+        kind: "url",
+        lineage: "broker-api",
+        url: "https://lab.example.ts.net:32791/",
+      },
+      "agent-1",
+    );
+    const mixedChannel = makeDisposableBrokerChannel();
+    const mixedRestarter = new PreviewBrokerRestarter({
+      channel: mixedChannel,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    mixedFixture.deps.previewBroker = {
+      restarter: mixedRestarter,
+      readStatus: async () => ({
+        publishedAt: 2_000,
+        lastVisitAt: 2_000,
+        supportsRetire: true,
+        services: new Map([
+          [
+            `${mixedWorkspace}.web`,
+            { workspaceId: mixedWorkspace, service: "web", desired: "stopped", checkedAt: 2_000 },
+          ],
+        ]),
+      }),
+      readWorkspaceOrigins: async () =>
+        new Map([
+          ["web", "https://lab.example.ts.net:32790"],
+          ["api", "https://lab.example.ts.net:32791"],
+        ]),
+      nowSeconds: () => 2_005,
+    };
+
+    const mixedArchive = archiveByScope(mixedFixture.deps, {
+      scope: { kind: "workspace", workspaceId: mixedWorkspace },
+      requestId: "archive-mixed-disagreement",
+    });
+    let mixedReqFile: string | undefined;
+    await vi.waitFor(() => {
+      mixedReqFile = findArchiveInboxJson(mixedChannel);
+      expect(mixedReqFile).toBeDefined();
+    });
+    const mixedReq = JSON.parse(
+      readFileSync(path.join(mixedChannel, "inbox", mixedReqFile!), "utf8"),
+    );
+    expect(mixedReq).toMatchObject({
+      operation: "retire",
+      workspaceId: mixedWorkspace,
+      service: "web",
+    });
+    writeFileSync(
+      path.join(mixedChannel, "receipts", `${mixedReq.id}.json`),
+      '{"status":"retired"}',
+    );
+    await mixedArchive;
+    // Positively retired `web` and standalone external URL are removed; unretired `api` and frozen snapshot survive.
+    expect(
+      (await mixedFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id).sort(),
+    ).toEqual([secondBrokerUrl.id, mixedFixture.snapshot.id].sort());
+
+    // Unreadable origin inventory (`null` from checked origin read) preserves broker-backed URLs even when status has 0 entries.
+    const unreadableWorkspace = "wks_unreadable_origins";
+    const unreadableFixture = await seedArchivePreviewFixture(unreadableWorkspace);
+    const unreadableChannel = makeDisposableBrokerChannel();
+    const unreadableRestarter = new PreviewBrokerRestarter({
+      channel: unreadableChannel,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    unreadableFixture.deps.previewBroker = {
+      restarter: unreadableRestarter,
+      readStatus: async () => ({
+        publishedAt: 2_000,
+        lastVisitAt: 2_000,
+        supportsRetire: true,
+        services: new Map(),
+      }),
+      readWorkspaceOrigins: async () => null,
+      nowSeconds: () => 2_005,
+    };
+
+    await archiveByScope(unreadableFixture.deps, {
+      scope: { kind: "workspace", workspaceId: unreadableWorkspace },
+      requestId: "archive-unreadable-origins",
+    });
+    expect(
+      (await unreadableFixture.previews.galleryFor("agent-1")).versions.map((v) => v.id).sort(),
+    ).toEqual([unreadableFixture.brokerUrl.id, unreadableFixture.snapshot.id].sort());
   });
 });

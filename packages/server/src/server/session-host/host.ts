@@ -1,14 +1,18 @@
+import { isDeepStrictEqual } from "node:util";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { chmod } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { withTimeout } from "../../utils/promise-timeout.js";
+import { findNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { readFrames } from "./frame-reader.js";
 import {
   acquireHostLock,
   claimSocketPath,
   preparePrivateDirectory,
+  writeFactoryCloseReceipt,
+  writeFactoryCloseIntent,
   type SessionHostAuditSink,
 } from "./host-files.js";
 import {
@@ -17,7 +21,14 @@ import {
   MAX_FRAME_BYTES,
   MAX_HELLO_FRAME_BYTES,
   SELF_PROBE_RELEASE,
+  NATIVE_SESSION_BUSY_HELLO_PREFIX,
   SESSION_HOST_PROTOCOL_VERSION,
+  FACTORY_CODEX_HELLO_SUFFIX,
+  FACTORY_CLOSE_HELLO_SUFFIX,
+  CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
+  FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+  type FactoryOrphanClose,
+  type FactoryManagedCodexBinding,
   SessionHostRequestSchema,
   type AttachResult,
   type DroppedEvent,
@@ -62,6 +73,7 @@ export type HostedSessionFactory = (input: {
   sessionId: string;
   provider: string;
   config: JsonValue;
+  factoryManagedCodex?: FactoryManagedCodexBinding;
 }) => Promise<HostedSessionPort>;
 
 export interface SessionHostLimits {
@@ -148,6 +160,10 @@ export interface SessionHostOptions {
   /** Given to every worker at hello; see the hello reply in the protocol. */
   mcpToken: string;
   openSession: HostedSessionFactory;
+  factoryManagedCodex?: true;
+  /** Set only when this Host uses provider code with private Acceptance handling. */
+  factoryPrivateAcceptance?: true;
+  claudeMemoryPool?: true;
   /** Records authentication, attach and detach outcomes. */
   audit?: SessionHostAuditSink;
   /** Reported to workers and the audit log. */
@@ -179,6 +195,7 @@ interface LoggedEvent {
 
 interface HostedSessionState {
   provider: string;
+  factoryManagedCodex?: FactoryManagedCodexBinding;
   port: HostedSessionPort;
   log: LoggedEvent[];
   retainedBytes: number;
@@ -190,6 +207,11 @@ interface HostedSessionState {
   attached: Connection | null;
   /** Set while the provider session closes; it stays attachable so a failed close can retry. */
   closing: boolean;
+  factoryClose?: {
+    close: FactoryOrphanClose;
+    providerClosed: boolean;
+    pending?: Promise<void>;
+  };
   activeCalls: number;
   unsubscribe: () => void;
 }
@@ -262,6 +284,15 @@ function createOutbox(input: {
   };
 }
 
+function parseNativeSessionBusyHello(release?: string) {
+  if (release?.startsWith(NATIVE_SESSION_BUSY_HELLO_PREFIX))
+    return {
+      acceptsRefusal: true,
+      release: release.slice(NATIVE_SESSION_BUSY_HELLO_PREFIX.length),
+    };
+  return { acceptsRefusal: false, release };
+}
+
 class HostError extends Error {
   constructor(
     readonly code: SessionHostErrorCode,
@@ -301,6 +332,19 @@ function dropped(reason: DroppedEvent["reason"], bytes?: number): string {
   return JSON.stringify(marker);
 }
 
+function parseHelloRelease(release: string | undefined) {
+  const suffix = [
+    CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
+    FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX,
+    FACTORY_CLOSE_HELLO_SUFFIX,
+    FACTORY_CODEX_HELLO_SUFFIX,
+  ].find((candidate) => release?.endsWith(candidate));
+  return {
+    clientRelease: suffix ? release?.slice(0, -suffix.length) || undefined : release,
+    requestsMemoryPool: suffix === CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
+  };
+}
+
 /**
  * Owns provider sessions independently of any worker. Sessions keep running when
  * their worker disconnects; a later worker attaches and replays what it missed.
@@ -319,6 +363,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
   const sessions = new Map<string, HostedSessionState>();
   /** Session ids whose open is in flight, so a concurrent open cannot leak a second port. */
   const opening = new Set<string>();
+  const recoveredFactorySessions = new Set<string>();
   const sockets = new Set<net.Socket>();
   let closing = false;
   /** Set after the lock is held and before the first connection can arrive. */
@@ -386,7 +431,11 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
     connection: Connection,
     request: Extract<SessionHostRequest, { type: "open" }>,
   ): Promise<AttachResult> {
-    if (sessions.has(request.sessionId) || opening.has(request.sessionId))
+    if (
+      sessions.has(request.sessionId) ||
+      opening.has(request.sessionId) ||
+      recoveredFactorySessions.has(request.sessionId)
+    )
       throw new HostError("conflict", "This session is already hosted.");
     opening.add(request.sessionId);
     let port: HostedSessionPort;
@@ -395,6 +444,9 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         sessionId: request.sessionId,
         provider: request.provider,
         config: request.config,
+        ...(request.factoryManagedCodex
+          ? { factoryManagedCodex: request.factoryManagedCodex }
+          : {}),
       });
     } finally {
       opening.delete(request.sessionId);
@@ -405,6 +457,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
     }
     const state: HostedSessionState = {
       provider: request.provider,
+      factoryManagedCodex: request.factoryManagedCodex,
       port,
       log: [],
       retainedBytes: 0,
@@ -424,7 +477,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
       sessionId: request.sessionId,
       provider: request.provider,
     });
-    return attachTo(connection, request.sessionId, 0).result;
+    return attachTo(connection, request.sessionId, 0, request.factoryManagedCodex).result;
   }
 
   /**
@@ -435,8 +488,13 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
     connection: Connection,
     sessionId: string,
     requestedAfterSeq: number | null,
+    factoryManagedCodex?: FactoryManagedCodexBinding,
   ): { result: AttachResult; afterSeq: number } {
     const state = requireSession(sessionId);
+    if (state.factoryClose)
+      throw new HostError("conflict", "The Factory runner is in close recovery.");
+    if (!isDeepStrictEqual(state.factoryManagedCodex, factoryManagedCodex))
+      throw new HostError("unauthorized", "The hosted Factory account binding changed.");
     const lastSeq = state.nextSeq - 1;
     // Null attaches at the newest event: no replay, so nothing missed can be refused.
     const afterSeq = requestedAfterSeq ?? lastSeq;
@@ -534,7 +592,12 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
       // Count before entering provider code: startTurn may await before publishing its turn id.
       state.activeCalls++;
       try {
-        const value = await state.port.call(request);
+        // The background-work port samples the provider synchronously. Return its event cutoff
+        // so replay before the sample and reports after it cannot be mistaken for each other.
+        const throughSeq = state.nextSeq - 1;
+        const result = await state.port.call(request);
+        const value =
+          request.method === "getBackgroundWork" ? { items: result, throughSeq } : result;
         const checked = parseCallResult(request.method, value);
         // An accepted steer has already reached the provider. Reporting it as failed makes the
         // client offer the message again, and every retry delivers another copy.
@@ -571,6 +634,49 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         audit({ event: "session_closed", connectionId: connection.id, sessionId });
         return null;
     }
+  }
+
+  async function closeFactoryOrphan(connection: Connection, close: FactoryOrphanClose) {
+    const { hostId, sessionId, pauseId, binding } = close;
+    if (hostId !== identity.id)
+      throw new HostError("unauthorized", "The Factory close names a different session Host.");
+    const state = requireSession(sessionId);
+    if (state.provider !== "codex" || !isDeepStrictEqual(state.factoryManagedCodex, binding))
+      throw new HostError("unauthorized", "The hosted Factory account binding changed.");
+    if (state.attached || state.closing || state.activeCalls || closing)
+      throw new HostError("conflict", "The Factory runner is attached or busy closing.");
+    const recovery = (state.factoryClose ??= { close, providerClosed: false });
+    if (recovery.close.pauseId !== pauseId)
+      throw new HostError("conflict", "The runner is closing for another Factory pause.");
+    state.closing = true;
+    recovery.pending = completeFactoryClose(state, recovery, connection.id);
+    try {
+      await recovery.pending;
+      return null;
+    } finally {
+      state.closing = false;
+      delete recovery.pending;
+    }
+  }
+
+  async function completeFactoryClose(
+    state: HostedSessionState,
+    recovery: NonNullable<HostedSessionState["factoryClose"]>,
+    connectionId?: string,
+  ) {
+    const { close } = recovery;
+    const { sessionId } = close;
+    const directory = path.dirname(options.socketPath);
+    if (!recovery.providerClosed) {
+      await writeFactoryCloseIntent(directory, close);
+      await state.port.close();
+      recovery.providerClosed = true;
+    }
+    // Keep the stopped runner reserved until the receipt is safely published.
+    await writeFactoryCloseReceipt(directory, close);
+    recoveredFactorySessions.add(sessionId);
+    removeSession(sessionId, state);
+    audit({ event: "session_closed", connectionId, sessionId });
   }
 
   function acknowledge(connection: Connection, sessionId: string, seq: number): void {
@@ -618,7 +724,7 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
    * frame are left out; the worker then attaches those sessions and gets their state from the
    * attach result.
    */
-  function list(): SessionList {
+  function list(factoryManagedCodex: boolean): SessionList {
     let budget = limits.maxFrameBytes / 2;
     return {
       sessions: [...sessions].map(([sessionId, state]) => {
@@ -631,6 +737,13 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
           provider: state.provider,
           lastSeq: state.nextSeq - 1,
           attached: state.attached !== null && !state.attached.destroyed(),
+          factoryCodexPlacement:
+            factoryManagedCodex && state.factoryManagedCodex
+              ? {
+                  providerId: state.factoryManagedCodex.providerId,
+                  boundary: state.factoryManagedCodex.boundary,
+                }
+              : undefined,
           snapshot,
         };
       }),
@@ -680,12 +793,24 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
       destroyed: () => socket.destroyed,
     };
 
+    let nativeSessionBusyReplies = false;
     function fail(requestId: string | null, error: unknown): void {
+      const busy = nativeSessionBusyReplies && requestId ? findNativeSessionBusyError(error) : null;
       connection.send({
         type: "error",
         requestId,
         code: error instanceof HostError ? error.code : "failed",
         message: errorMessage(error),
+        ...(busy
+          ? {
+              nativeSessionBusy: {
+                kind: "native_session_busy" as const,
+                sessionId: busy.sessionId,
+                holder: busy.holder,
+                canContinueInCopy: busy.canContinueInCopy,
+              },
+            }
+          : {}),
       });
     }
 
@@ -720,6 +845,8 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
     }, limits.helloTimeoutMs);
     helloTimer.unref();
 
+    let factoryManagedCodex = false;
+    let factoryOrphanClose = false;
     function greet(frame: unknown): void {
       const envelope = HelloEnvelopeSchema.safeParse(frame);
       if (!envelope.success) {
@@ -742,6 +869,19 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         reject("invalid_frame", "Malformed session host hello.", "invalid_frame");
         return;
       }
+      const workerRelease = parseNativeSessionBusyHello(hello.data.client.release);
+      const release = workerRelease.release;
+      nativeSessionBusyReplies = workerRelease.acceptsRefusal;
+      const requestedFactoryCodex = release?.endsWith(FACTORY_CODEX_HELLO_SUFFIX) === true;
+      factoryManagedCodex = requestedFactoryCodex && options.factoryManagedCodex === true;
+      const requestedFactoryClose = release?.endsWith(FACTORY_CLOSE_HELLO_SUFFIX) === true;
+      factoryOrphanClose = factoryManagedCodex && requestedFactoryClose;
+      const requestedPrivateAcceptance =
+        release?.endsWith(FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX) === true;
+      const factoryPrivateAcceptance =
+        factoryManagedCodex && requestedPrivateAcceptance && options.factoryPrivateAcceptance;
+      const { clientRelease, requestsMemoryPool } = parseHelloRelease(release);
+      const claudeMemoryPool = options.claudeMemoryPool && requestsMemoryPool;
       phase = "ready";
       clearTimeout(helloTimer);
       reader.setMaxFrameBytes(limits.maxFrameBytes);
@@ -754,13 +894,17 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
           event: "hello_accepted",
           connectionId,
           clientPid: hello.data.client.pid,
-          clientRelease: hello.data.client.release,
+          clientRelease,
         });
       connection.send({
         type: "hello",
         protocolVersion: SESSION_HOST_PROTOCOL_VERSION,
         host: identity,
         mcpToken: options.mcpToken,
+        ...(factoryManagedCodex ? { factoryManagedCodex: true as const } : {}),
+        ...(factoryOrphanClose ? { factoryOrphanClose: true as const } : {}),
+        ...(factoryPrivateAcceptance ? { factoryPrivateAcceptance } : {}),
+        ...(claudeMemoryPool ? { claudeMemoryPool: true as const } : {}),
       });
     }
 
@@ -797,6 +941,14 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
     }
 
     function dispatch(request: SessionHostRequest): void {
+      if (
+        (request.type === "open" || request.type === "attach") &&
+        request.factoryManagedCodex &&
+        !factoryManagedCodex
+      ) {
+        fail(request.requestId, new HostError("unauthorized", "Managed Codex was not negotiated."));
+        return;
+      }
       switch (request.type) {
         case "ack":
           acknowledge(connection, request.sessionId, request.seq);
@@ -812,13 +964,18 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         case "history":
         case "list":
           answer(request.requestId, () =>
-            request.type === "list" ? list() : history(connection, request),
+            request.type === "list" ? list(factoryManagedCodex) : history(connection, request),
           );
           return;
         case "attach": {
           let attached: { result: AttachResult; afterSeq: number };
           try {
-            attached = attachTo(connection, request.sessionId, request.afterSeq);
+            attached = attachTo(
+              connection,
+              request.sessionId,
+              request.afterSeq,
+              request.factoryManagedCodex,
+            );
           } catch (error) {
             if (error instanceof HostError && error.code === "not_found")
               audit({
@@ -836,6 +993,19 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
         }
         case "open":
           void openAndAttach(request);
+          return;
+        case "closeFactoryOrphan":
+          if (!factoryOrphanClose) {
+            fail(
+              request.requestId,
+              new HostError("unauthorized", "Factory close was not negotiated."),
+            );
+            return;
+          }
+          void closeFactoryOrphan(connection, request).then(
+            (value) => connection.send({ type: "result", requestId: request.requestId, value }),
+            (error: unknown) => fail(request.requestId, error),
+          );
           return;
         case "call":
           void call(connection, request.sessionId, request.call).then(
@@ -928,6 +1098,20 @@ export async function startSessionHost(options: SessionHostOptions): Promise<Ses
       // A provider that cannot exit must not keep the host from exiting.
       await Promise.all(
         [...sessions].map(async ([sessionId, state]) => {
+          const recovery = state.factoryClose;
+          if (recovery?.pending) {
+            const outcome = await settleWithin(recovery.pending, limits.closeTimeoutMs);
+            if (outcome !== "failed") {
+              if (outcome === "timeout") audit({ event: "close_timeout", sessionId });
+              return;
+            }
+          }
+          if (recovery) {
+            const completion = completeFactoryClose(state, recovery);
+            const outcome = await settleWithin(completion, limits.closeTimeoutMs);
+            if (outcome !== "closed") audit({ event: `close_${outcome}`, sessionId });
+            return;
+          }
           removeSession(sessionId, state);
           const outcome = await settleWithin(state.port.close(), limits.closeTimeoutMs);
           if (outcome !== "closed") audit({ event: `close_${outcome}`, sessionId });

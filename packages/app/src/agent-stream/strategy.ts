@@ -3,7 +3,7 @@ import type { ComponentType, ReactElement, ReactNode, RefObject } from "react";
 import type { StyleProp, ViewStyle } from "react-native";
 import type { StreamItem } from "@/types/stream";
 import type { ReadingRowReplacements } from "./reading-anchor";
-import { continuesResponse } from "./turn-membership";
+import { continuesResponse, isAssistantErrorNotice } from "./turn-membership";
 import type { StreamHistoryBoundary, StreamRenderSegments } from "./model";
 import type {
   BottomAnchorLocalRequest,
@@ -89,6 +89,8 @@ export interface StreamRenderInput {
   routeBottomAnchorRequest: BottomAnchorRouteRequest | null;
   isAuthoritativeHistoryReady: boolean;
   onNearBottomChange: (value: boolean) => void;
+  /** Native drag intent arrives before the viewport position changes. */
+  onUserScrollBegin?: () => void;
   // The history row under the top of the viewport, for surfaces that mark where the reader
   // is in the transcript. Only the web viewport measures it today.
   onReadingPositionChange?: (rowId: string | null) => void;
@@ -186,6 +188,10 @@ export function createStreamStrategy(config: StreamStrategyConfig): StreamStrate
       return items[neighborIndex];
     },
     collectAssistantResponseContent: (items, startIndex) => {
+      const startItem = items[startIndex];
+      if (startItem && isAssistantErrorNotice(startItem)) {
+        return startItem.kind === "assistant_message" ? startItem.text : "";
+      }
       const messages: string[] = [];
       let laterItem: StreamItem | null = null;
       for (
@@ -194,9 +200,9 @@ export function createStreamStrategy(config: StreamStrategyConfig): StreamStrate
         index += config.assistantTurnTraversalStep
       ) {
         const currentItem = items[index];
-        if (!currentItem || (laterItem && !continuesResponse(currentItem, laterItem))) {
-          break;
-        }
+        if (!currentItem) break;
+        if (isAssistantErrorNotice(currentItem)) continue;
+        if (laterItem && !continuesResponse(currentItem, laterItem)) break;
         if (currentItem.kind === "assistant_message") {
           messages.push(currentItem.text);
         }

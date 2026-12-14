@@ -9,6 +9,7 @@ import { z } from "zod";
 import {
   DaemonClient,
   DaemonConnectionError,
+  DictationStreamError,
   supportsUsageReports,
   type DaemonClientTrace,
   type CreateAgentRequestOptions,
@@ -201,6 +202,45 @@ afterEach(async () => {
   clients.length = 0;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+test("guarded worker archive sends the parent and returns the daemon's refusal reason", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "guarded-archive-test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: { guardedWorkerArchive: true } });
+  await connecting;
+
+  const parent = { serverId: "srv_test_1", agentId: "parent" };
+  const archiving = client.archiveFinishedWorker("worker", parent);
+  await expect.poll(() => mock.sent.length).toBe(1);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "archive_agent_request",
+    agentId: "worker",
+    ifFinishedWorkerOf: parent,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "rpc_error",
+      payload: {
+        requestId: request.requestId,
+        requestType: "archive_agent_request",
+        code: "archive_worker_failed",
+        error: "Not archived: this worker failed.",
+      },
+    }),
+  );
+  await expect(archiving).resolves.toEqual({
+    refused: "failed",
+    message: "Not archived: this worker failed.",
+  });
 });
 
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {
@@ -433,6 +473,35 @@ test.each([
   },
 );
 
+test("keeps aggregate dashboard metrics working when a host has no scoped capability", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "legacy-dashboard",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { dashboardMetrics: true } });
+  await connecting;
+
+  await expect(
+    client.getDashboardScopedMetrics({ scope: { kind: "workspace", id: "workspace" } }),
+  ).rejects.toThrow(/does not support scoped dashboard metrics/);
+  expect(transport.sent).toEqual([]);
+  const aggregate = client.getDashboardMetrics();
+  const request = parseSentFrame(transport.sent[0]);
+  expect(request).toMatchObject({ type: "dashboard.get_metrics.request" });
+  transport.triggerMessage(
+    wrapSessionMessage({
+      type: "dashboard.get_metrics.response",
+      payload: { requestId: request.requestId, samples: [], error: null },
+    }),
+  );
+  await expect(aggregate).resolves.toMatchObject({ samples: [], error: null });
+});
+
 test.each([{ git: { createWorktree: true } }, { worktreeName: "legacy-worktree" }])(
   "legacy agent creation preserves placement %j",
   async (placement) => {
@@ -562,6 +631,26 @@ test("connection errors preserve legacy outcome flags and upstream context", () 
   expect(isRequestOutcomeUnknown(error)).toBe(true);
   expect(error.serverId).toBe("server-1");
   expect(error.cause).toBe(cause);
+});
+
+test("closing a client with a submitted owner command preserves the unknown outcome", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "owner-command-transport-replaced",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { ownerCommand: true, ownerCommandSubmissionKey: true } });
+  await connecting;
+  const request = client
+    .runOwnerCommand("sample", "printf sample", "in-flight")
+    .catch((error: unknown) => error);
+  expect(parseSentFrame(transport.sent[0])).toMatchObject({ requestId: "in-flight" });
+  await client.close();
+  expect(isRequestOutcomeUnknown(await request)).toBe(true);
 });
 
 test("a message whose reply is lost to a dropped connection has an unknown outcome", async () => {
@@ -800,6 +889,15 @@ class FakeDaemon {
 
   daemonClosesWith(reason: string): void {
     this.onClose({ reason });
+  }
+
+  daemonSendsFrame(): void {
+    this.onMessage(
+      wrapSessionMessage({
+        type: "pong",
+        payload: { requestId: "unrelated", clientSentAt: 0, serverReceivedAt: 0, serverSentAt: 0 },
+      }),
+    );
   }
 
   triggerError(event?: unknown): void {
@@ -2993,6 +3091,42 @@ test("foreground verification preserves a healthy socket and deduplicates simult
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   expect(daemon.pingTimestamps()).toEqual(["0s"]);
   expect(daemon.closesFromClient()).toEqual([]);
+});
+
+test("foreground verification keeps a socket that delivers frames while its pong is late", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "busy-resume",
+    logger: noopLogger,
+    transportFactory: () => {
+      attempts += 1;
+      return daemon.transport;
+    },
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  daemon.daemonSendsFrame();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts).toBe(1);
+  expect(daemon.closesFromClient()).toEqual([]);
+
+  // The check was inconclusive, so the next one runs, and a silent socket is still replaced.
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(attempts).toBe(2);
+  expect(daemon.closesFromClient()).toEqual([
+    { code: 1001, reason: "Connection verification failed" },
+  ]);
 });
 
 test("an obsolete foreground probe cannot close a replacement connection", async () => {
@@ -6562,6 +6696,45 @@ test("uses server-provided dictation finish timeout budget", async () => {
   vi.useRealTimers();
 });
 
+test("extends the dictation finish deadline while the daemon reports progress", async () => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const accepted = () =>
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_finish_accepted",
+        payload: { dictationId: "dict-long", timeoutMs: 1000 },
+      }),
+    );
+  const finishPromise = client.finishDictationStream("dict-long", 0);
+  accepted();
+  // Each repeat arrives before the previous 6 second deadline would have expired.
+  for (let elapsed = 0; elapsed < 60_000; elapsed += 4000) {
+    await vi.advanceTimersByTimeAsync(4000);
+    accepted();
+  }
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_final",
+      payload: { dictationId: "dict-long", text: "done" },
+    }),
+  );
+  await expect(finishPromise).resolves.toEqual({ dictationId: "dict-long", text: "done" });
+  vi.useRealTimers();
+});
+
 test("resolves dictation finish when final arrives after finish accepted", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
@@ -6605,6 +6778,58 @@ test("resolves dictation finish when final arrives after finish accepted", async
     dictationId: "dict-2",
     text: "hello",
   });
+});
+
+test.each([
+  {
+    name: "the daemon's typed error arrives before the client's own timer",
+    fail: (mock: ReturnType<typeof createMockTransport>) =>
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "dictation_stream_error",
+          payload: {
+            dictationId: "dict-typed",
+            error: "Speech service did not start in time",
+            retryable: true,
+            reasonCode: "speech_start_timeout",
+          },
+        }),
+      ),
+    elapseMs: 25_000,
+    reasonCode: "speech_start_timeout",
+  },
+  {
+    name: "the daemon announces its shutdown",
+    fail: (mock: ReturnType<typeof createMockTransport>) =>
+      mock.triggerClose({ code: 1001, reason: "Server shutting down" }),
+    elapseMs: 1_000,
+    reasonCode: "host_restarting",
+  },
+])("dictation start reports a typed reason when $name", async ({ fail, elapseMs, reasonCode }) => {
+  useHeartbeatClock();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const outcome = client.startDictationStream("dict-typed", "pcm").then(
+    () => null,
+    (error: unknown) => error,
+  );
+  await vi.advanceTimersByTimeAsync(elapseMs);
+  fail(mock);
+  const error = await outcome;
+  expect(error).toBeInstanceOf(DictationStreamError);
+  expect((error as DictationStreamError).reasonCode).toBe(reasonCode);
+  vi.useRealTimers();
 });
 
 test("cancels waiters when send fails (no leaked timeouts)", async () => {
@@ -8599,6 +8824,99 @@ test("schedule revision protection transmits the exact revision on supported hos
   await expect(pending).resolves.toEqual(payload);
 });
 
+test.each([
+  { provider: "secondary", dryRun: true },
+  { provider: "secondary", sourceScope: { provider: "primary", cwd: "/work" } },
+])(
+  "profile switch dry runs never reach a host without safe switch capability (%j)",
+  async (target) => {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "profile-switch-dry-run-test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { agentProfileSwitch: true } });
+    await connected;
+    const outcome = client.switchAgentProfile("thread", target).catch((error: unknown) => error);
+    expect(mock.sent).toEqual([]);
+    expect(await outcome).toEqual(
+      expect.objectContaining({ message: expect.stringContaining("Update the host") }),
+    );
+  },
+);
+
+test.each(["legacy", "preview", "refused", "legacy-refused"] as const)(
+  "profile switch replies retain optional results (%s)",
+  async (kind) => {
+    const modern = kind === "preview" || kind === "refused";
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "profile-switch-results",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connected = client.connect();
+    mock.triggerOpen({ features: { agentProfileSwitch: true, agentProfileSwitchPreview: modern } });
+    await connected;
+    const target = modern
+      ? { provider: "secondary", dryRun: true, explanation: "Move paused work" }
+      : { provider: "secondary" };
+    const pending = client.switchAgentProfile("thread", target);
+    const sent = JSON.parse(assertStr(mock.sent[0]));
+    expect(sent.message).toEqual({
+      type: "agent.profile.switch.request",
+      agentId: "thread",
+      ...target,
+      requestId: expect.any(String),
+    });
+    // A dry run comes back refused: it checks the source thread only, never the target account.
+    const results = {
+      legacy: undefined,
+      preview: {
+        agentId: "thread",
+        outcome: "refused",
+        error: "The target account was not checked",
+        preview: { sourceEligible: true, targetChecked: false },
+      },
+      refused: {
+        agentId: "thread",
+        outcome: "refused",
+        provider: "secondary",
+        modeId: "bypassPermissions",
+        status: "idle",
+        error: "Target cannot preserve thinking settings",
+        refusalCode: "incompatible-target",
+      },
+    };
+    const result = kind === "legacy-refused" ? results.refused : results[kind];
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.profile.switch.response",
+        payload: {
+          requestId: sent.message.requestId,
+          agentId: "thread",
+          accepted: result === undefined,
+          error: result?.error ?? null,
+          ...(result ? { result } : {}),
+        },
+      }),
+    );
+    if (kind === "legacy-refused") {
+      await expect(pending).rejects.toThrow("Target cannot preserve thinking settings");
+    } else {
+      expect(await pending).toEqual(result);
+    }
+  },
+);
+
 const scheduleQuotaPolicy = {
   version: 1 as const,
   account: { issuer: "test", accountId: "account" },
@@ -10295,6 +10613,79 @@ test("blocked checklist writes never reach an older daemon", async () => {
     }),
   ).rejects.toThrow("Update the daemon before using blocked");
   expect(mock.sent).toEqual([]);
+  const wakeCondition = { kind: "deadline", at: "2026-11-18T20:00:00Z" } as const;
+  for (const condition of [wakeCondition, null]) {
+    await expect(
+      client.mutateAgentChecklist("agent", {
+        operation: "create",
+        text: "Wait",
+        wakeCondition: condition,
+      }),
+    ).rejects.toThrow("Update the daemon before using checklist wake conditions");
+    await expect(
+      client.mutateAgentChecklist("agent", {
+        operation: "update",
+        id: "task",
+        wakeCondition: condition,
+      }),
+    ).rejects.toThrow("Update the daemon before using checklist wake conditions");
+  }
+  for (const operation of ["update", "delete"] as const) {
+    await expect(
+      client.mutateAgentChecklist("agent", {
+        operation,
+        id: "task",
+        expectedTask: { text: "Wait", completed: false, wakeCondition },
+      }),
+    ).rejects.toThrow("Update the daemon before using checklist wake conditions");
+  }
+  expect(mock.sent).toEqual([]);
+  const ordinary = client.mutateAgentChecklist("agent", {
+    operation: "update",
+    id: "task",
+    text: "Rename",
+  });
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "agent.checklist.mutate.request",
+    mutation: {
+      operation: "update",
+      id: "task",
+      text: "Rename",
+    },
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.checklist.mutate.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "agent",
+        tasks: [],
+        error: null,
+      },
+    }),
+  );
+  await expect(ordinary).resolves.toEqual([]);
+  mock.triggerOpen({ features: { agentChecklistMutations: true, checklistWakeConditions: true } });
+  const supported = client.mutateAgentChecklist("agent", {
+    operation: "update",
+    id: "task",
+    wakeCondition,
+  });
+  const supportedRequest = parseSentFrame(mock.sent[0]);
+  expect(supportedRequest).toMatchObject({ mutation: { wakeCondition } });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.checklist.mutate.response",
+      payload: {
+        requestId: supportedRequest.requestId,
+        agentId: "agent",
+        tasks: [],
+        error: null,
+      },
+    }),
+  );
+  await expect(supported).resolves.toEqual([]);
 });
 
 test("guarded workspace recovery sends nothing without capability or matching host", async () => {

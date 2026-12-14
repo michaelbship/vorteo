@@ -28,7 +28,11 @@ import type { AgentMetadata, AgentSessionConfig } from "../agent/agent-sdk-types
 import { stripInternalPaseoMcpServer } from "../agent/runtime-mcp-config.js";
 import { StaleProviderSessionError } from "../agent/stale-provider-session-error.js";
 import type { AppliedSeqStore } from "./applied-store.js";
-import type { HostedSession, HostedSessionDetachReason } from "./client.js";
+import {
+  serializeSessionHostFrame,
+  type HostedSession,
+  type HostedSessionDetachReason,
+} from "./client.js";
 import { DroppedEventSchema } from "./protocol.js";
 import {
   HostedPortEventSchema,
@@ -170,7 +174,7 @@ export interface HostedAgentSessionOptions {
    * Called once when the host no longer runs the session, with what the end of its provider
    * process interrupted, so the agent continues only when it had work in progress.
    */
-  onLost?(loss: HostedSessionLoss): void;
+  onLost?(loss: HostedSessionLoss, reason: HostedSessionLossReason): void;
   logger: Logger;
 }
 
@@ -185,6 +189,14 @@ interface HeldEntry {
 /** Plain JSON for a call argument; the host validates its shape. */
 function asJson<T>(value: unknown): T {
   return (value === undefined ? null : JSON.parse(JSON.stringify(value))) as T;
+}
+
+function startTurnCall(prompt: AgentPromptInput, options?: AgentRunOptions): CallOf<"startTurn"> {
+  return {
+    method: "startTurn",
+    prompt: asJson<CallOf<"startTurn">["prompt"]>(prompt),
+    ...(options ? { options: asJson<CallOf<"startTurn">["options"]>(options) } : {}),
+  };
 }
 
 /** Saved history carries rows, not lifecycle: the snapshot restores turn and permission state. */
@@ -231,6 +243,15 @@ function goalIntent(args: string): "goal" | undefined {
  * the agent) that died with it, or idle with nothing to continue.
  */
 export type HostedSessionLoss = "turn" | "background" | "idle";
+
+/** Why a loss was classified as it was, for the log line that reports the agent's recovery. */
+export type HostedSessionLossReason =
+  | "turn_in_flight"
+  | "permission_pending"
+  | "turn_call_cut"
+  | "background_work"
+  | "no_cached_answer"
+  | "nothing_in_progress";
 
 /**
  * How long after a turn ends the provider is asked whether it holds background work. A provider
@@ -296,6 +317,10 @@ export class HostedAgentSession implements AgentSession {
    */
   private turnCallCut = false;
   private backgroundCheckTimer: NodeJS.Timeout | null = null;
+  /** Sequence of the newest background report accepted on this attachment. */
+  private lastBackgroundWorkSeq = 0;
+  private backgroundWorkReadRequested = false;
+  private backgroundWorkReadRunning = false;
 
   constructor(private readonly options: HostedAgentSessionOptions) {
     this.provider = options.provider;
@@ -490,12 +515,20 @@ export class HostedAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
   ): Promise<{ turnId: string }> {
-    const call: CallOf<"startTurn"> = {
-      method: "startTurn",
-      prompt: asJson<CallOf<"startTurn">["prompt"]>(prompt),
-      ...(options ? { options: asJson<CallOf<"startTurn">["options"]>(options) } : {}),
-    };
-    return this.invoke(call);
+    return this.invoke(startTurnCall(prompt, options));
+  }
+
+  /**
+   * Measures the turn call this prompt would send, so the manager can refuse it before it
+   * replaces or steers a running turn. The client refuses the actual frame as well.
+   */
+  assertPromptFits(prompt: AgentPromptInput, options?: AgentRunOptions): void {
+    serializeSessionHostFrame({
+      type: "call",
+      requestId: randomUUID(),
+      sessionId: this.channel.sessionId,
+      call: startTurnCall(prompt, options),
+    });
   }
 
   async steerActiveTurn(
@@ -750,6 +783,7 @@ export class HostedAgentSession implements AgentSession {
   }
 
   private historyNotice(): AgentStreamEvent {
+    this.requestBackgroundWorkList();
     return {
       type: "timeline",
       provider: this.provider,
@@ -788,12 +822,60 @@ export class HostedAgentSession implements AgentSession {
     this.unsubscribeChannel();
     this.channel = channel;
     this.lossyNoticeShown = false;
+    this.lastBackgroundWorkSeq = 0;
     this.unsubscribeChannel = channel.subscribe((value, seq) => this.accept(value, seq));
     channel.onDetached((reason) => this.handleDetached(channel, reason));
+    this.requestBackgroundWorkList();
+  }
+
+  private requestBackgroundWorkList(): void {
+    // COMPAT(hostedBackgroundWorkList): added December 2026. Older hosts still send stream events.
+    if (this.status !== "attached" || this.snapshot.capabilities?.backgroundWorkList !== true)
+      return;
+    this.backgroundWorkReadRequested = true;
+    if (this.backgroundWorkReadRunning) return;
+    this.backgroundWorkReadRunning = true;
+    queueMicrotask(() => void this.readBackgroundWorkList());
+  }
+
+  private async readBackgroundWorkList(): Promise<void> {
+    try {
+      while (this.backgroundWorkReadRequested) {
+        this.backgroundWorkReadRequested = false;
+        if (this.status !== "attached" || this.snapshot.capabilities?.backgroundWorkList !== true)
+          continue;
+
+        const channel = this.channel;
+        const stillCurrent = () => this.status === "attached" && this.channel === channel;
+        try {
+          const value = await channel.call({ method: "getBackgroundWork" });
+          if (!stillCurrent() || this.backgroundWorkReadRequested) continue;
+          const result = parseCallResult("getBackgroundWork", value);
+          if (!result.success) throw new HostedSessionResultError("getBackgroundWork");
+          if (result.data.throughSeq < this.lastBackgroundWorkSeq) continue;
+          this.emit(
+            {
+              type: "background_work",
+              provider: this.provider,
+              items: result.data.items,
+              fromHostSnapshot: true,
+            },
+            null,
+          );
+        } catch (error) {
+          // Keep the most recent report if the read fails. The next attach or gap can retry.
+          if (stillCurrent())
+            this.options.logger.warn({ err: error }, "Could not read hosted background work");
+        }
+      }
+    } finally {
+      this.backgroundWorkReadRunning = false;
+    }
   }
 
   private accept(value: JsonValue, seq: number): void {
     const event = this.interpret(value, seq);
+    if (event?.type === "background_work") this.lastBackgroundWorkSeq = seq;
     if (event?.type === "turn_started") {
       this.turnSeen = true;
       // The turn may start background work, so the answer from before it no longer holds.
@@ -843,16 +925,15 @@ export class HostedAgentSession implements AgentSession {
    * the host never answered for counts as having background work only if this worker saw it run
    * a turn, so sessions merely loaded for reading are released without a prompt.
    */
-  private lossKind(): HostedSessionLoss {
-    if (
-      this.snapshot.activeTurnId ||
-      this.snapshot.pendingPermissions.length > 0 ||
-      this.turnCallCut
-    )
-      return "turn";
-    if (this.backgroundWork === true) return "background";
-    if (this.backgroundWork === null && this.turnSeen) return "background";
-    return "idle";
+  private lossKind(): { loss: HostedSessionLoss; reason: HostedSessionLossReason } {
+    if (this.snapshot.activeTurnId) return { loss: "turn", reason: "turn_in_flight" };
+    if (this.snapshot.pendingPermissions.length > 0)
+      return { loss: "turn", reason: "permission_pending" };
+    if (this.turnCallCut) return { loss: "turn", reason: "turn_call_cut" };
+    if (this.backgroundWork === true) return { loss: "background", reason: "background_work" };
+    if (this.backgroundWork === null && this.turnSeen)
+      return { loss: "background", reason: "no_cached_answer" };
+    return { loss: "idle", reason: "nothing_in_progress" };
   }
 
   /** Applies state entries to the mirror and turns everything else into an event, or nothing. */
@@ -936,6 +1017,7 @@ export class HostedAgentSession implements AgentSession {
   }
 
   private lossyNotice(): AgentStreamEvent | null {
+    this.requestBackgroundWorkList();
     if (this.lossyNoticeShown) return null;
     this.lossyNoticeShown = true;
     return {
@@ -1146,7 +1228,7 @@ export class HostedAgentSession implements AgentSession {
    */
   private markLost(): void {
     // Read before releaseTurn clears the turn and permissions it reports.
-    const loss = this.lossKind();
+    const { loss, reason } = this.lossKind();
     this.status = "lost";
     this.clearBackgroundCheck();
     this.releaseTurn({
@@ -1155,7 +1237,7 @@ export class HostedAgentSession implements AgentSession {
       reason: "The session host stopped. This task continues from a queued continuation.",
     });
     try {
-      this.options.onLost?.(loss);
+      this.options.onLost?.(loss, reason);
     } catch (error) {
       this.options.logger.warn({ err: error }, "Hosted session loss handler threw");
     }

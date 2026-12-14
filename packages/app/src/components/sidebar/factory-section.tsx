@@ -21,18 +21,26 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import type { ToggleSidebarWorkspacePin } from "@/hooks/use-sidebar-workspace-pin";
 import { useInstalledPlugins } from "@/plugins/registry";
 import {
+  installationHostServerId,
+  readExecutionInstallation,
+} from "@/execution-installation/policy";
+import {
   factoryQueueRefreshInterval,
   loadFactoryQueue,
   type FactoryInvoke,
   type FactoryQueue,
 } from "@/screens/factory/queue";
 import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useIsLeanFactory, useLeanFactoryReads } from "@/screens/factory/lean/lean-factory-queries";
+import { leanRunnerGroups, leanStageBarIssues, leanTiles } from "@/screens/factory/lean/lean-model";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { useProjectFactory } from "./factory-instructions";
 import {
   factoryOverviewPathTarget,
+  factoryIssueRows,
   factoryRunners,
   factoryStatePill,
+  groupFactoryMembers,
   factoryStateReason,
   type FactoryCardModel,
   type FactoryStatePill,
@@ -43,11 +51,12 @@ import {
   factoryChips,
   splitForeman,
 } from "./factory-card-roles";
-import { FactoryRunners } from "./factory-card-runners";
+import { FactoryIdleWorkspaces, FactoryRunners } from "./factory-card-runners";
+import { FactoryLeanRunners, FactoryNeedsYou } from "./factory-card-lean-runners";
 import { FactoryStageBar, type StageBarIssue } from "./factory-card-stage-bar";
 import { useFactoryCardStore } from "./factory-card-store";
 import type { ProjectFactoryState } from "./factory-state";
-import { FactorySubheading } from "./factory-subheading";
+import { FactoryGroup } from "./factory-group";
 import { SidebarSectionRow } from "./container-row";
 import { SidebarFactoryIcon } from "./leading-slot";
 import { factoryOverviewRoute } from "./project-factory-model";
@@ -96,17 +105,43 @@ export const FactorySection = memo(function FactorySection({
   const { plugin, route, openOverview } = useFactoryOverview(card, onWorkspacePress);
   const routeTarget = factoryOverviewPathTarget(usePathname());
   const state = useProjectFactory(card.serverId, card.projectId, true).data;
-  const issues = useFactoryQueueIssues({ card, plugin, state, collapsed });
+  const lean = useIsLeanFactory(card.serverId, state?.mode);
+  const crewIssues = useFactoryQueueIssues({ card, plugin, state, collapsed, enabled: !lean });
+  const leanCard = useLeanSidebar({ card, plugin, lean, state, collapsed });
+  const { runnerGroups, question } = leanCard;
+  const issues = lean ? leanCard.issues : crewIssues;
 
   const members = useMemo(
     () => card.members.flatMap((member) => entries.get(member.workspaceKey) ?? []),
     [card.members, entries],
   );
+  // Issue workers are not crew: a running issue's row opens its newest workspace, and every
+  // other issue workspace lists as Idle.
+  const { crew: crewMembers, byIssue } = useMemo(() => groupFactoryMembers(members), [members]);
   const { foreman, crew } = useMemo(
-    () => splitForeman(factoryChips(state?.roles, members)),
-    [state?.roles, members],
+    () => splitForeman(factoryChips(state?.roles, crewMembers)),
+    [state?.roles, crewMembers],
   );
-  const runners = useMemo(() => (issues ? factoryRunners(issues) : []), [issues]);
+  const runners = useMemo(() => (!lean && issues ? factoryRunners(issues) : []), [issues, lean]);
+  const { opened: issueWorkspaces, idle } = useMemo(
+    () =>
+      factoryIssueRows(
+        byIssue,
+        new Set(
+          lean ? runnerGroups.map((group) => group.issue) : runners.map((issue) => issue.number),
+        ),
+      ),
+    [byIssue, lean, runnerGroups, runners],
+  );
+  // Finished: the issue has left the open queue and the workspace's pull request merged.
+  const finished = useMemo(() => {
+    if (!issues) return [];
+    const open = new Set(issues.map((issue) => issue.number));
+    return idle.filter(
+      (workspace) =>
+        workspace.prHint?.state === "merged" && !open.has(workspace.factoryIssue?.issue ?? 0),
+    );
+  }, [idle, issues]);
   const pill = useMemo(
     () =>
       state ? { pill: factoryStatePill(state), description: factoryStateReason(state, t) } : null,
@@ -135,22 +170,91 @@ export const FactorySection = memo(function FactorySection({
       selected={routeTarget?.serverId === card.serverId && routeTarget.projectId === card.projectId}
       pinnable
     >
-      {foreman ? <FactoryForemanTile chip={foreman} level={level + 1} {...selection} /> : null}
-      {crew.length > 0 ? (
+      {lean ? (
         <>
-          <FactorySubheading label={t("sidebar.factoryCard.crew")} level={level + 1} />
-          <FactoryRoleChips chips={crew} level={level + 2} {...selection} />
+          <FactoryRoleChips
+            chips={leanTiles(foreman ? [foreman, ...crew] : crew, t)}
+            level={level + 1}
+            {...selection}
+          />
+          {route ? (
+            <FactoryNeedsYou summary={question} level={level + 1} onPress={openOverview} />
+          ) : null}
         </>
       ) : null}
-      <FactoryRunners
-        serverId={card.serverId}
-        runners={runners}
+      {!lean && foreman ? (
+        <FactoryForemanTile chip={foreman} level={level + 1} {...selection} />
+      ) : null}
+      {!lean && crew.length > 0 ? (
+        <FactoryGroup
+          groupKey={`factory-crew:${card.key}`}
+          title={t("sidebar.factoryCard.crew")}
+          count={crew.length}
+          level={level + 1}
+          testID={`factory-card-crew-${card.key}`}
+        >
+          <FactoryRoleChips chips={crew} level={level + 2} {...selection} />
+        </FactoryGroup>
+      ) : null}
+      {lean ? (
+        <FactoryLeanRunners
+          groupKey={`factory-runners:${card.key}`}
+          groups={runnerGroups}
+          level={level + 1}
+          onBeforeNavigate={onWorkspacePress}
+        />
+      ) : (
+        <FactoryRunners
+          groupKey={`factory-runners:${card.key}`}
+          serverId={card.serverId}
+          runners={runners}
+          workspaces={issueWorkspaces}
+          level={level + 1}
+          onBeforeNavigate={onWorkspacePress}
+        />
+      )}
+      <FactoryIdleWorkspaces
+        groupKey={`factory-idle-open:${card.key}`}
+        workspaces={idle}
+        finished={finished}
         level={level + 1}
         onBeforeNavigate={onWorkspacePress}
       />
     </FactorySectionRow>
   );
 });
+
+function useLeanSidebar({
+  card,
+  plugin,
+  lean,
+  state,
+  collapsed,
+}: {
+  card: FactoryCardModel;
+  plugin: { invoke: FactoryInvoke } | undefined;
+  lean: boolean;
+  state: ProjectFactoryState | undefined;
+  collapsed: boolean;
+}) {
+  const active = useRetainedPanelActive();
+  const { status, view } = useLeanFactoryReads({
+    serverId: card.serverId,
+    projectId: card.projectId,
+    invoke: plugin?.invoke,
+    enabled: lean && active && state?.state !== "off",
+    polling: factoryCardReadsQueue({ active, collapsed, state }),
+  });
+  const lines = status.data?.issues ?? view.data?.inFlight;
+  const issues = useMemo(() => (lines ? leanStageBarIssues(lines) : null), [lines]);
+  const runnerGroups = useMemo(
+    () => (lean ? leanRunnerGroups(status.data ?? null, view.data ?? null, card.serverId) : []),
+    [lean, status.data, view.data, card.serverId],
+  );
+  const ownerHost = lean && installationHostServerId(readExecutionInstallation()) === card.serverId;
+  const question = ownerHost && !status.error ? status.data?.escalations[0]?.question : undefined;
+  return { issues, runnerGroups, question };
+}
 
 export interface FactorySectionPill {
   pill: FactoryStatePill;
@@ -201,7 +305,7 @@ export function FactorySectionRow({
         {issues ? <FactoryStageBar issues={issues} onPress={toggleCollapsed} /> : null}
         {onOpenOverview ? (
           <Button
-            variant="outline"
+            variant="secondary"
             size="sm"
             onPress={onOpenOverview}
             accessibilityLabel={t("sidebar.factoryCard.openOverview")}
@@ -289,8 +393,9 @@ function useFactoryQueueIssues(input: {
   plugin: { invoke: FactoryInvoke } | undefined;
   state: ProjectFactoryState | undefined;
   collapsed: boolean;
+  enabled: boolean;
 }) {
-  const { card, plugin, state, collapsed } = input;
+  const { card, plugin, state, collapsed, enabled } = input;
   const active = useRetainedPanelActive();
   const queryKey = ["factoryQueue", card.serverId, card.projectId];
   // A card with nothing read yet reads once, so a collapsed or paused card still has a stage bar.
@@ -298,17 +403,17 @@ function useFactoryQueueIssues(input: {
   const queryClient = useQueryClient();
   const read = queryClient.getQueryState(queryKey) !== undefined;
   const refreshing = queryClient.getQueryData<FactoryQueue | null>(queryKey)?.refreshing === true;
-  const readable = active && !!plugin && !!state && state.state !== "off";
-  const polling = !!plugin && factoryCardReadsQueue({ active, collapsed, state });
+  const readable = enabled && active && !!plugin && !!state && state.state !== "off";
+  const polling = enabled && !!plugin && factoryCardReadsQueue({ active, collapsed, state });
   const queue = useFetchQuery({
     dataShape: "value",
     queryKey,
     staleTimeMs: 30_000,
-    enabled: polling || (readable && !read) || (active && refreshing),
+    enabled: polling || (readable && !read) || (enabled && active && refreshing),
     retry: polling ? undefined : false,
     // A daemon without the queue answers null; never poll it again.
     refetchInterval: (query) =>
-      factoryQueueRefreshInterval({ queue: query.state.data, enabled: active, polling }),
+      factoryQueueRefreshInterval({ queue: query.state.data, enabled: enabled && active, polling }),
     queryFn: () => loadFactoryQueue(plugin!.invoke, card.projectId),
   });
   return queue.data?.issues ?? null;

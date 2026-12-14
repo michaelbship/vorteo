@@ -2,6 +2,7 @@ import { useCallback, type RefObject } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentJournalEntry } from "@getpaseo/protocol/agent-journal";
+import { LinkedText } from "@/components/ui/linked-text";
 import { useVortonTouch } from "@/vorton-touch";
 import {
   taskCardStyles,
@@ -71,9 +72,9 @@ export function JournalRow({
             {timestamp.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
           </Text>
         </View>
-        <Text testID="journal-text" selectable style={styles.text}>
+        <LinkedText testID="journal-text" selectable style={styles.text}>
           {entry.text}
-        </Text>
+        </LinkedText>
       </View>
     </View>
   );

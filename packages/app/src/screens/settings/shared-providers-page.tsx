@@ -1,11 +1,13 @@
+import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
-import { ChevronRight, GripVertical } from "lucide-react-native";
+import { GripVertical } from "lucide-react-native";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import {
   awaitingFirstConnection,
   connectionsNeedingSignIn,
   groupInstallationProviders,
+  providerFamilyGroup,
   providerInstallHint,
   providerInstallCommand,
   type ConnectionSignIn,
@@ -21,7 +23,9 @@ import {
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { CAN_HOVER, hoverGroup, hoverStyle } from "@/styles/hover";
+import { CAN_HOVER, hoverGroup } from "@/styles/hover";
+import type { TFunction } from "i18next";
+import { useTranslation } from "react-i18next";
 import { useMutation } from "@tanstack/react-query";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
@@ -44,6 +48,7 @@ import {
   isPrimaryConnection,
   usePrimaryConnection,
 } from "@/execution-installation/primary-connection";
+import { PrimaryConnectionRow } from "./automatic-primary";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isWeb } from "@/constants/platform";
 import { useInstallationSettings } from "@/execution-installation/settings";
@@ -55,12 +60,14 @@ import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
 
 const ThemedGrip = withUnistyles(GripVertical);
-const ThemedChevron = withUnistyles(ChevronRight);
+
 const gripColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /** "2 connections", or what is wrong when nothing is enabled. */
-function familySummary(family: ProviderFamily, awaitingConnection: boolean): string {
-  if (family.installed === false) return "Not installed";
+function familySummary(family: ProviderFamily, awaitingConnection: boolean, t: TFunction): string {
+  if (family.controllable && !family.enabled && family.installed !== true)
+    return t("settings.providers.statuses.disabled");
+  if (family.installed === false) return t("settings.providers.statuses.notInstalled");
   if (family.installed === null) return "Checking";
   if (awaitingConnection) return "Not connected";
   const count = family.accounts.length;
@@ -85,6 +92,7 @@ function ProviderFamilyCard({
   dragHandleProps,
   showDrag = false,
   primary = false,
+  automaticSupported = false,
   firstConnection = null,
   onMove,
   canMoveUp = false,
@@ -92,6 +100,8 @@ function ProviderFamilyCard({
 }: {
   /** The family holds the installation's primary connection. */
   primary?: boolean;
+  /** Clearing the primary connection leaves system threads on Automatic. */
+  automaticSupported?: boolean;
   family: ProviderFamily;
   snapshot: InstallationSettingsSnapshot;
   busy: boolean;
@@ -109,9 +119,15 @@ function ProviderFamilyCard({
   canMoveUp?: boolean;
   canMoveDown?: boolean;
 }) {
+  const { t } = useTranslation();
   const toggle = useCallback(
     async (enabled: boolean) => {
-      if (!enabled && primary && !(await confirmDisablePrimary(family.name, confirmDialog))) return;
+      if (
+        !enabled &&
+        primary &&
+        !(await confirmDisablePrimary(family.name, confirmDialog, automaticSupported))
+      )
+        return;
       save({
         expectedRevision: snapshot.revision,
         settings: {
@@ -123,7 +139,7 @@ function ProviderFamilyCard({
         },
       });
     },
-    [save, snapshot, family.id, family.name, primary],
+    [save, snapshot, family.id, family.name, primary, automaticSupported],
   );
   const toggleExpanded = useCallback(
     () => onToggleExpanded(family.id),
@@ -136,7 +152,7 @@ function ProviderFamilyCard({
     () => (isWeb ? ({ "aria-expanded": open } as const) : null),
     [open],
   );
-  const chevronStyle = useMemo(() => [open && styles.chevronExpanded], [open]);
+
   const titleStyle = useCallback(
     ({ pressed }: PressableStateCallbackType) => [
       styles.title,
@@ -146,12 +162,19 @@ function ProviderFamilyCard({
     [],
   );
   const cardStyle = useMemo(
-    () => [family.installed !== false && settingsStyles.card, styles.item],
-    [family.installed],
+    () => [providerFamilyGroup(family) !== "available" && settingsStyles.card, styles.item],
+    [family],
   );
-  const summary = familySummary(family, Boolean(firstConnection));
+  const summary = familySummary(family, Boolean(firstConnection), t);
+  const showInstall = family.installed === false && (!family.controllable || family.enabled);
   const nameBlock = (
-    <FamilyName id={family.id} name={family.name} primary={primary} summary={summary} />
+    <FamilyName
+      expanded={open}
+      id={family.id}
+      name={family.name}
+      primary={primary}
+      summary={summary}
+    />
   );
   return (
     <View
@@ -179,9 +202,6 @@ function ProviderFamilyCard({
           accessibilityState={accessibilityState}
           testID={`provider-family-open-${family.id}`}
         >
-          <View style={chevronStyle}>
-            <ThemedChevron size={16} uniProps={gripColor} />
-          </View>
           {nameBlock}
         </Pressable>
         <View style={styles.trailing}>
@@ -193,8 +213,7 @@ function ProviderFamilyCard({
               usage={firstConnection.usage}
             />
           ) : null}
-          {/* A switch for a CLI that is installed nowhere would change nothing. */}
-          {family.installed ? (
+          {family.controllable ? (
             <Switch
               value={family.enabled}
               onValueChange={toggle}
@@ -202,25 +221,24 @@ function ProviderFamilyCard({
               accessibilityLabel={`Enable ${family.name} everywhere`}
             />
           ) : null}
-          {family.installed === false ? (
+          {showInstall ? (
             <Button
-              {...webExpandedProps}
+              {...disclosureProps(open)}
               variant="outline"
               size="sm"
               onPress={toggleExpanded}
               accessibilityState={accessibilityState}
-              accessibilityLabel={`Show ${family.name} install command`}
+              accessibilityLabel={`Show ${family.name} setup instructions`}
             >
-              Show install command
+              Setup instructions
             </Button>
           ) : null}
         </View>
       </View>
       {open ? (
-        <View testID={`provider-family-detail-${family.id}`}>
-          {family.installed === false ? (
-            <InstallCommand providerType={family.id} name={family.name} />
-          ) : (
+        <View style={styles.detailBody} testID={`provider-family-detail-${family.id}`}>
+          {showInstall ? <InstallCommand providerType={family.id} name={family.name} /> : null}
+          {providerFamilyGroup(family) !== "available" ? (
             <>
               {canMoveUp || canMoveDown ? (
                 <FamilyOrder
@@ -234,7 +252,7 @@ function ProviderFamilyCard({
               ) : null}
               <ProviderDetail providerType={family.id} />
             </>
-          )}
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -296,10 +314,12 @@ function FamilyDragHandle({
 /** A provider that is installed nowhere: its install command, with a confirmed copy. */
 function InstallCommand({ providerType, name }: { providerType: string; name: string }) {
   const [copied, setCopied] = useState(false);
-  const command = providerInstallCommand(providerType) ?? providerInstallHint(providerType);
+  const command = providerInstallCommand(providerType);
   const copy = useCallback(() => {
-    void Clipboard.setStringAsync(command).then(() => setCopied(true));
+    if (command) void Clipboard.setStringAsync(command).then((success) => setCopied(success));
   }, [command]);
+  if (!command)
+    return <Text style={settingsStyles.rowHint}>{providerInstallHint(providerType)}</Text>;
   return (
     <View style={styles.command}>
       <Text selectable style={styles.commandText}>
@@ -366,11 +386,13 @@ function FamilyOrder({
 }
 
 function FamilyName({
+  expanded,
   id,
   name,
   primary,
   summary,
 }: {
+  expanded: boolean;
   id: string;
   name: string;
   primary: boolean;
@@ -382,6 +404,7 @@ function FamilyName({
         <Text style={settingsStyles.rowTitle} numberOfLines={1}>
           {name}
         </Text>
+        <DisclosureCaret expanded={expanded} />
         {primary ? (
           <View testID={`provider-family-primary-${id}`}>
             <StatusBadge label="Primary" size="xs" variant="success" />
@@ -482,9 +505,7 @@ function ProviderCatalog({
   const [useDev, setUseDev] = useState(false);
   const reportActionError = useReportActionError();
   const change = useMutation({ mutationFn: save, onError: reportActionError });
-  const { primary } = usePrimaryConnection();
-  const [showAvailable, setShowAvailable] = useState(false);
-  const toggleAvailable = useCallback(() => setShowAvailable((value) => !value), []);
+  const { primary, automatic } = usePrimaryConnection();
   // One provider open at a time; a provider address opens with it expanded.
   const focus = useSettingsFocus();
   const focusedType = focus?.kind === "provider" ? focus.providerType : null;
@@ -573,11 +594,11 @@ function ProviderCatalog({
   const movePosition = useCallback(
     (item: ProviderFamily) => {
       const list = families.filter(
-        (family) => family.installed === true && family.enabled === item.enabled,
+        (family) => providerFamilyGroup(family) === providerFamilyGroup(item),
       );
       const index = list.indexOf(item);
       return {
-        showDrag: item.installed === true && list.length > 1,
+        showDrag: item.controllable && list.length > 1,
         canMoveUp: index > 0,
         canMoveDown: index >= 0 && index < list.length - 1,
       };
@@ -590,11 +611,11 @@ function ProviderCatalog({
       const item = families.find((family) => family.id === providerType);
       if (!item) return;
       const list = families.filter(
-        (family) => family.installed === true && family.enabled === item.enabled,
+        (family) => providerFamilyGroup(family) === providerFamilyGroup(item),
       );
       const from = list.indexOf(item);
       const to = from + offset;
-      if (to < 0 || to >= list.length) return;
+      if (from < 0 || to < 0 || to >= list.length) return;
       const ordered = [...list];
       [ordered[from], ordered[to]] = [ordered[to]!, ordered[from]!];
       void reorder(ordered).catch(() => undefined);
@@ -611,6 +632,7 @@ function ProviderCatalog({
         expanded={item.id === expanded}
         onToggleExpanded={toggleExpanded}
         primary={item.accounts.some((account) => isPrimaryConnection(primary, account.definitions))}
+        automaticSupported={automatic.supported}
         firstConnection={awaitingFirstConnection(item, signInSources)}
         onMove={move}
         {...movePosition(item)}
@@ -618,10 +640,20 @@ function ProviderCatalog({
         dragHandleProps={dragHandleProps}
       />
     ),
-    [data, change, expanded, toggleExpanded, primary, signInSources, move, movePosition],
+    [
+      data,
+      change,
+      expanded,
+      toggleExpanded,
+      primary,
+      automatic.supported,
+      signInSources,
+      move,
+      movePosition,
+    ],
   );
   const availableFamilies = useMemo(
-    () => families.filter((family) => family.installed === false),
+    () => families.filter((family) => providerFamilyGroup(family) === "available"),
     [families],
   );
   const openedFocus = useRef<string | null>(null);
@@ -633,14 +665,9 @@ function ProviderCatalog({
       availableFamilies.some((family) => family.id === focusedType)
     ) {
       openedFocus.current = focusedType;
-      setShowAvailable(true);
+      setAdding(true);
     }
   }, [focusedType, availableFamilies]);
-  const availableState = useMemo(() => ({ expanded: showAvailable }), [showAvailable]);
-  const availableWebProps = useMemo(
-    () => (isWeb ? ({ "aria-expanded": showAvailable } as const) : null),
-    [showAvailable],
-  );
   const noDrag = useCallback(() => undefined, []);
   // Providers with nothing connected yet show their own Connect button, so the walkthrough
   // only covers connections that were working and have since expired or signed out.
@@ -668,11 +695,12 @@ function ProviderCatalog({
           Add provider
         </Button>
       </View>
+      <PrimaryConnectionRow definitions={definitions} environments={environments} />
       {[true, false].map((enabled) => (
         <DraggableList
           key={String(enabled)}
           data={families.filter(
-            (family) => family.installed !== false && family.enabled === enabled,
+            (family) => providerFamilyGroup(family) === (enabled ? "on" : "off"),
           )}
           keyExtractor={familyKey}
           renderItem={renderFamily}
@@ -682,41 +710,6 @@ function ProviderCatalog({
           testID={enabled ? "shared-provider-order-list" : "shared-provider-off-list"}
         />
       ))}
-      {availableFamilies.length > 0 ? (
-        <View>
-          <Pressable
-            {...availableWebProps}
-            onPress={toggleAvailable}
-            accessibilityRole="button"
-            accessibilityState={availableState}
-            accessibilityLabel={`Available to install, ${availableFamilies.length}`}
-            style={styles.availableToggle}
-            testID="shared-providers-available-toggle"
-          >
-            <ThemedChevron
-              size={16}
-              uniProps={gripColor}
-              style={showAvailable ? styles.chevronExpanded : undefined}
-            />
-            <Text style={settingsStyles.rowTitle}>
-              {`Available to install (${availableFamilies.length})`}
-            </Text>
-          </Pressable>
-          {showAvailable &&
-            availableFamilies.map((family) => (
-              <ProviderFamilyCard
-                key={family.id}
-                family={family}
-                snapshot={data}
-                busy={change.isPending}
-                save={change.mutate}
-                expanded={expanded === family.id}
-                onToggleExpanded={toggleExpanded}
-                drag={noDrag}
-              />
-            ))}
-        </View>
-      ) : null}
       <AdaptiveModalSheet
         testID="provider-add-sheet"
         visible={adding}
@@ -726,6 +719,18 @@ function ProviderCatalog({
         <Text style={settingsStyles.rowHint}>
           Install or sign in once. Vorteo shares providers with every environment.
         </Text>
+        {availableFamilies.map((family) => (
+          <ProviderFamilyCard
+            key={family.id}
+            family={family}
+            snapshot={data}
+            busy={change.isPending}
+            save={change.mutate}
+            expanded={expanded === family.id}
+            onToggleExpanded={toggleExpanded}
+            drag={noDrag}
+          />
+        ))}
         {removedFamilies.map((family) => (
           <RestoreProviderRow
             key={family.id}
@@ -948,16 +953,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   orderLabel: { flex: 1, marginTop: 0 },
   copied: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  chevronExpanded: { transform: [{ rotate: "90deg" }] },
+
   trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  availableToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    minHeight: 44,
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    ...hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
+  detailBody: {
+    borderLeftWidth: 2,
+    borderColor: theme.colors.border,
+    marginLeft: theme.spacing[2],
   },
   skeleton: { height: 96, padding: theme.spacing[3], justifyContent: "center" },
   command: {

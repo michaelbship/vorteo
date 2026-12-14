@@ -1,5 +1,5 @@
 import { expect, test, vi } from "vitest";
-import { postCoordinatorRequest } from "./installation-agent.mjs";
+import { postCoordinatorRequest, restartReplyCapabilities } from "./installation-agent.mjs";
 import {
   enableDurableSessions,
   writeDurableSessionsSettingIfMissing,
@@ -36,6 +36,7 @@ import {
   writeContainerSystemSource,
 } from "./install-execution-host.mjs";
 import { formatWorktreeLinkReport } from "./lib/worktree-links.mjs";
+import { readContainerInventory, writableBindRoots } from "./installer/primitives.mjs";
 import {
   mergeProjectsFolderSettings,
   mountsFolderAtIdenticalPath,
@@ -53,6 +54,200 @@ import {
 } from "./instance-web-artifact.mjs";
 // These tests run the installation client's request commands, which only Vorteo :: Builds may run.
 process.env.VORTEO_BUILDS = "1";
+
+const inventoryDocker = "/fixture/bin/docker";
+const inventoryId = "a".repeat(64);
+const siblingId = "b".repeat(64);
+const inventorySocket = "/fixture-host/engine.sock";
+const boundOptions = {
+  installationId: "aa72d8bf-f3c7-46c5-87a4-b500da0aeae1",
+  boundContainerId: inventoryId,
+  engineSocketPaths: [inventorySocket],
+};
+
+function inspectFixture(overrides = {}) {
+  return {
+    Id: inventoryId,
+    Name: "/fixture-dev",
+    Image: `sha256:${"c".repeat(64)}`,
+    State: { Status: "running" },
+    HostConfig: { NetworkMode: "bridge", PortBindings: {} },
+    NetworkSettings: { Ports: {}, Networks: {} },
+    Mounts: [],
+    ...overrides,
+  };
+}
+
+function bindFixture(source, destination, readWrite) {
+  return { Type: "bind", Source: source, Destination: destination, RW: readWrite };
+}
+
+function inventoryCommand(rows, ids = rows.map(({ Id }) => Id), output = JSON.stringify(rows)) {
+  const listed = ids.map((id) => id.slice(0, 12));
+  return vi.fn().mockResolvedValueOnce(listed.join("\n")).mockResolvedValueOnce(output);
+}
+
+test("container inventory classifies mounts, socket aliases, stopped siblings and ports", async () => {
+  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "inventory-socket-")));
+  try {
+    const socket = path.join(root, "engine.sock");
+    const alias = path.join(root, "alias");
+    writeFileSync(socket, "");
+    symlinkSync(socket, alias);
+    const configured = { "8080/tcp": [{ HostIp: "127.0.0.1", HostPort: "18080" }] };
+    const active = { "8090/tcp": [{ HostIp: "0.0.0.0", HostPort: "18090" }] };
+    const dev = inspectFixture({
+      Mounts: [
+        bindFixture(alias, "/guest/socket", false),
+        bindFixture("/fixture-host/checkout", "/worktree", false),
+        {
+          Type: "volume",
+          Name: "cache",
+          Source: "/fixture-host/cache",
+          Destination: "/cache",
+          RW: true,
+        },
+      ],
+      HostConfig: {
+        NetworkMode: "bridge",
+        PortBindings: configured,
+        Mounts: [
+          { Type: "tmpfs", Target: "/scratch", TmpfsOptions: { SizeBytes: 4096 } },
+          {
+            Type: "volume",
+            Source: "cache",
+            Target: "/cache",
+            VolumeOptions: {
+              Subpath: "stage/cache",
+              DriverConfig: { Options: { device: "private-volume-option" } },
+            },
+          },
+        ],
+      },
+      NetworkSettings: { Networks: {}, Ports: { ...configured, ...active } },
+    });
+    const stopped = inspectFixture({
+      Id: siblingId,
+      Name: "/fixture-stopped",
+      State: { Status: "exited" },
+      HostConfig: { NetworkMode: `container:${dev.Id}`, PortBindings: {} },
+      NetworkSettings: { Ports: null, Networks: null },
+      Mounts: [
+        bindFixture("/fixture-host/old", "/old", true),
+        bindFixture(alias, "/socket", false),
+      ],
+    });
+    const host = inspectFixture({
+      Id: "e".repeat(64),
+      Name: "/fixture-host-net",
+      HostConfig: { NetworkMode: "host", PortBindings: {} },
+    });
+    const run = inventoryCommand([dev, stopped, host]);
+    const result = await readContainerInventory(
+      inventoryDocker,
+      { engineSocketPaths: [socket] },
+      run,
+    );
+    const [current, sibling, hostNetwork] = result.containers;
+    expect(current).toMatchObject({
+      imageId: dev.Image,
+      imageDigest: null,
+      engineSocket: true,
+      mounts: expect.arrayContaining([
+        expect.objectContaining({ source: socket, readWrite: false, engineSocket: true }),
+        expect.objectContaining({ destination: "/worktree", readWrite: false }),
+        expect.objectContaining({ type: "volume", name: "cache", readWrite: true }),
+      ]),
+      tmpfs: [{ destination: "/scratch", options: { SizeBytes: 4096 } }],
+    });
+    expect(
+      current.publishedPorts.map(({ hostPort, nonLoopback }) => [hostPort, nonLoopback]),
+    ).toEqual([
+      ["18080", false],
+      ["18090", true],
+    ]);
+    expect(current.declaredMounts.find(({ Type }) => Type === "volume")).toMatchObject({
+      Source: "cache",
+      Target: "/cache",
+      VolumeSubpath: "stage/cache",
+    });
+    expect(JSON.stringify(result)).not.toContain("private-volume-option");
+    expect(sibling).toMatchObject({
+      id: siblingId,
+      state: "exited",
+      networkOwnerId: dev.Id,
+      effectivePublishedPorts: current.publishedPorts,
+      engineSocket: true,
+      activePorts: [],
+      nonLoopbackPorts: true,
+    });
+    expect(hostNetwork.hostNetwork).toBe(true);
+    expect(run.mock.calls.map(([, args]) => args)).toEqual([
+      ["ps", "-aq"],
+      ["inspect", ...[dev, stopped, host].map(({ Id }) => Id.slice(0, 12))],
+    ]);
+    expect(
+      await writableBindRoots(inventoryDocker, inventoryCommand([dev, stopped, host])),
+    ).toEqual(["/fixture-host/old"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("container inventory binds digest to the installation and bound container", async () => {
+  const dev = inspectFixture();
+  const sibling = inspectFixture({ Id: siblingId });
+  const attachment = {
+    NetworkSettings: { Ports: {}, Networks: { fixture: { NetworkID: "new" } } },
+  };
+  const read = async (bound, peer, options = boundOptions) =>
+    (await readContainerInventory(inventoryDocker, options, inventoryCommand([bound, peer])))
+      .boundDigest;
+  const inventoryDigest = await read(dev, sibling);
+  expect(inventoryDigest).toMatch(/^[a-f0-9]{64}$/);
+  const observedAfterRestart = {
+    ...dev,
+    State: { ...dev.State, StartedAt: "2026-11-29T12:00:00Z" },
+    Config: { ...dev.Config, Labels: { "com.docker.compose.service": "paseo" } },
+    HostConfig: { ...dev.HostConfig, Privileged: false, CapDrop: ["ALL"], Binds: [] },
+  };
+  expect(await read(observedAfterRestart, sibling)).toBe(inventoryDigest);
+  expect(await read(dev, { ...sibling, ...attachment })).toBe(inventoryDigest);
+  const replacementId = "d".repeat(64);
+  expect(
+    await read({ ...dev, Id: replacementId }, sibling, {
+      ...boundOptions,
+      boundContainerId: replacementId,
+    }),
+  ).not.toBe(inventoryDigest);
+  expect(await read({ ...dev, ...attachment }, sibling)).not.toBe(inventoryDigest);
+  expect(
+    await read(dev, sibling, { ...boundOptions, installationId: "different-installation" }),
+  ).not.toBe(inventoryDigest);
+});
+
+const wrongContainer = inspectFixture({ Id: siblingId });
+const failedInspect = (status) =>
+  vi
+    .fn()
+    .mockResolvedValueOnce(inventoryId.slice(0, 12))
+    .mockRejectedValueOnce(Object.assign(new Error("private diagnostic"), status));
+test.each([
+  ["truncated inspect JSON", inventoryCommand([], [inventoryId], "["), "inspect failed"],
+  ["partial inspect row", inventoryCommand([{ Id: inventoryId, Mounts: [] }]), "Incomplete Docker"],
+  ["mismatched inspect ID", inventoryCommand([wrongContainer], [inventoryId]), "Incomplete Docker"],
+  ["absent bound container", inventoryCommand([wrongContainer]), "Bound container is absent"],
+  ["inspect timeout signal", failedInspect({ signal: "SIGTERM" }), "inspect failed (SIGTERM)"],
+  ["inspect exit code", failedInspect({ code: 1 }), "inspect failed (exit 1)"],
+])("container inventory refuses %s", async (_name, run, reason) => {
+  await expect(readContainerInventory(inventoryDocker, boundOptions, run)).rejects.toThrow(reason);
+});
+
+test("writable bind checks refuse incomplete inventory", async () => {
+  await expect(writableBindRoots(inventoryDocker, failedInspect({ code: 1 }))).rejects.toThrow(
+    "inspect failed (exit 1)",
+  );
+});
 
 test("Dev bootstrap requires the fixed profile client in both supervisor and worker", () => {
   const expected = "/fixture/.local/share/vorteo-installation-client/client.json";
@@ -159,15 +354,19 @@ test("installed agent commands return a public approval link without authorizing
         approvalUrl: `https://installation.example.test/settings/general?installation=1&restart=${id}`,
       });
     }
+    const restartQuery = new URLSearchParams({
+      requireOwnerApproval: "1",
+      ...restartReplyCapabilities,
+    });
     expect(calls).toEqual([
       {
         method: "POST",
-        url: "/api/installation/restart-requests?requireOwnerApproval=1",
+        url: `/api/installation/restart-requests?${restartQuery}`,
         token: "Bearer scoped-test-token",
       },
       {
         method: "GET",
-        url: `/api/installation/restart-requests/${id}?sourceBatches=1&requireOwnerApproval=1`,
+        url: `/api/installation/restart-requests/${id}?sourceBatches=1&${restartQuery}`,
         token: "Bearer scoped-test-token",
       },
     ]);
@@ -177,9 +376,14 @@ test("installed agent commands return a public approval link without authorizing
   }
 });
 
-test.each(["host", "container-daemon"])(
-  "Dev command uploads source for %s without changing the live interface",
-  async (target) => {
+// build:server compiles the shared packages, so the Host build follows it with the
+// after-server script when the source has one. Older source has only build:app-deps.
+test.each([
+  { target: "host", appDependencies: "build:app-deps:after-server" },
+  { target: "container-daemon", appDependencies: "build:app-deps" },
+])(
+  "Dev command uploads source for $target without changing the live interface",
+  async ({ target, appDependencies }) => {
     const root = mkdtempSync(path.join(os.tmpdir(), "installation-source-test-"));
     const run = promisify(execFile);
     const repository = path.join(root, "repository");
@@ -205,11 +409,17 @@ test.each(["host", "container-daemon"])(
           scripts: {
             postinstall: "node build.cjs",
             "build:server": "node build.cjs",
-            "build:app-deps": "node build.cjs",
+            "build:app-deps": "node build.cjs app-dependencies",
+            ...(appDependencies === "build:app-deps:after-server"
+              ? { [appDependencies]: "node build.cjs app-dependencies" }
+              : {}),
           },
         }),
       );
-      put("build.cjs", "require('fs').writeFileSync('built', 'yes')");
+      put(
+        "build.cjs",
+        "const fs=require('fs'); fs.writeFileSync('built', 'yes'); if (process.argv[2]) fs.appendFileSync(process.argv[2], process.env.npm_lifecycle_event + '\\n');",
+      );
       put("packages/app/package.json", JSON.stringify({ name: "fixture-app", version: "1.0.0" }));
       put(
         "packages/expo/package.json",
@@ -351,10 +561,15 @@ test.each(["host", "container-daemon"])(
         JSON.parse(readFileSync(path.join(prepared.release, ".installation-source.json"), "utf8"))
           .sourceCommit,
       ).toBe(sourceCommit);
-      expect(
-        JSON.parse(readFileSync(path.join(prepared.exported, ".build-manifest.json"), "utf8"))
-          .deployment.expectedRelease,
-      ).toEqual(expect.any(String));
+      const manifest = JSON.parse(
+        readFileSync(path.join(prepared.exported, ".build-manifest.json"), "utf8"),
+      );
+      expect(manifest.sourceCommit).toBe(sourceCommit);
+      expect(manifest.deployment.expectedRelease).toEqual(expect.any(String));
+      for (const file of ["index.html", "_expo/static/js/web/entry-abc123.js"]) {
+        const bytes = readFileSync(path.join(prepared.exported, file));
+        expect(manifest.files[file]).toBe(createHash("sha256").update(bytes).digest("hex"));
+      }
       // Installs publish the same entry preloads and build metadata as guarded web builds.
       const entry = readFileSync(path.join(prepared.exported, "index.html"), "utf8");
       expect(entry).toContain(
@@ -368,6 +583,9 @@ test.each(["host", "container-daemon"])(
       );
       expect(readFileSync(path.join(prepared.release, "packages/expo/native-built"), "utf8")).toBe(
         `${process.platform}/${process.arch}`,
+      );
+      expect(readFileSync(path.join(prepared.release, "app-dependencies"), "utf8")).toBe(
+        `${appDependencies}\n`,
       );
       expect(readFileSync(path.join(web, "index.html"), "utf8")).toBe(html);
       put("dirty.txt", "uncommitted");
@@ -591,9 +809,11 @@ async function webSourceFixture() {
     docker,
     `#!${process.execPath}\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(
       calls,
-    )}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif(process.argv[2] === 'ps') console.log('fixture');\nelse if(process.argv[2] === 'inspect') console.log(JSON.stringify([{Mounts: JSON.parse(fs.readFileSync(${JSON.stringify(
-      mounts,
-    )}, 'utf8'))}]));\nelse process.exit(91);\n`,
+    )}, JSON.stringify(process.argv.slice(2)) + '\\n');\nif(process.argv[2] === 'ps') console.log(${JSON.stringify(inventoryId.slice(0, 12))});\nelse if(process.argv[2] === 'inspect') {
+      const row = ${JSON.stringify(inspectFixture())};
+      row.Mounts = JSON.parse(fs.readFileSync(${JSON.stringify(mounts)}, 'utf8'));
+      console.log(JSON.stringify([row]));
+    } else process.exit(91);\n`,
     { mode: 0o700 },
   );
   const config = {
@@ -664,9 +884,9 @@ test("web source setup reads actual config, seeds live history and preserves con
     );
     expect(readFileSync(f.calls, "utf8").trim().split("\n").map(JSON.parse)).toEqual([
       ["ps", "-aq"],
-      ["inspect", "fixture"],
+      ["inspect", inventoryId.slice(0, 12)],
       ["ps", "-aq"],
-      ["inspect", "fixture"],
+      ["inspect", inventoryId.slice(0, 12)],
     ]);
   } finally {
     rmSync(f.root, { recursive: true, force: true });
@@ -747,7 +967,7 @@ test.each(["repository", "config", "binding-parent", "writable-parent"])(
         mkdirSync(source);
       }
       if (mode === "writable-parent") chmodSync(f.root, 0o777);
-      else writeFileSync(f.mounts, JSON.stringify([{ Type: "bind", RW: true, Source: source }]));
+      else writeFileSync(f.mounts, JSON.stringify([bindFixture(source, "/guest/fixture", true)]));
       await expect(configureWebSource(f.plan)).rejects.toThrow(
         /writable container bind|protected and Host-owned/,
       );
@@ -2047,6 +2267,33 @@ test("guest client writes private files as Dev without exposing its token in arg
     expect(readFileSync(protectedFile, "utf8")).toBe("keep");
     expect(JSON.parse(readFileSync(config, "utf8")).token).toBe(token);
     expect(statSync(config).mode & 0o777).toBe(0o600);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("legacy Host service environment includes ~/.local/bin so claude resolves from it", async () => {
+  const { legacyHostServiceEnv } = await import("./install-execution-host.mjs");
+  const root = mkdtempSync(path.join(os.tmpdir(), "legacy-host-env-"));
+  const localBin = path.join(root, ".local", "bin");
+  try {
+    mkdirSync(localBin, { recursive: true, mode: 0o755 });
+    const claude = path.join(localBin, "claude");
+    writeFileSync(claude, "#!/bin/sh\necho '2.1.321 (Claude Code)'\n", { mode: 0o755 });
+    const env = legacyHostServiceEnv({
+      platform: "darwin",
+      home: root,
+      nodeDirectory: "/opt/node/bin",
+      envPath: "/usr/bin:/bin",
+      hostHome: path.join(root, ".paseo"),
+      hostClientFile: path.join(root, "host-agent.json"),
+    });
+    expect(env.PATH.split(":")).toContain(localBin);
+    const resolved = execFileSync("/usr/bin/which", ["claude"], {
+      env: { ...process.env, PATH: env.PATH },
+      encoding: "utf8",
+    }).trim();
+    expect(resolved).toBe(claude);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

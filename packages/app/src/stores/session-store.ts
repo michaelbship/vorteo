@@ -73,12 +73,20 @@ export interface Agent {
   tasks?: TodoEntry[];
   journal?: import("@getpaseo/protocol/agent-journal").AgentJournalEntry[];
   questions?: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
+  /** Background commands and monitors the provider reports; runtime state, never cached. */
+  backgroundWork?: import("@getpaseo/protocol/agent-background-work").AgentBackgroundWorkItem[];
   goalState?: import("@getpaseo/protocol/agent-goals").AgentGoalState;
   profile?: { id: string; name: string };
   quotaPausedAt?: string;
   usageLimitHold?: import("@getpaseo/protocol/usage-limit").UsageLimitHold;
+  /** The carried switch whose session had a turn fail before any turn completed on it. */
+  failedCarrySwitchId?: string;
   /** The provider session runs in the durable session host, so a daemon restart will not cut it. */
   hosted?: boolean;
+  /** The agent that created this thread, recorded by the daemon; null for the owner's own. */
+  createdByAgentId?: string | null;
+  /** The creator still holds a finish subscription for this thread, so it hears its approvals. */
+  permissionWatchedByCreator?: boolean;
   serverId: string;
   id: string;
   provider: AgentProvider;
@@ -110,6 +118,10 @@ export interface Agent {
   parentAgentId: string | null;
   labels: Record<string, string>;
   projectPlacement?: ProjectPlacementPayload | null;
+  /** True when the latest snapshot came from a directory summary projection rather than a full agent read. */
+  isSummary?: boolean;
+  /** Monotonic client-local revision bumped on summary updates so open views hydrate fresh detail. */
+  summaryRevision?: number;
 }
 
 export interface WorkspaceDescriptor {
@@ -300,6 +312,8 @@ export interface DaemonServerInfo {
   desktopManaged?: boolean;
   // COMPAT(projectsRoot): absent on daemons without a Projects folder.
   projectsRoot?: string;
+  // COMPAT(ownerCommand): absent on daemons that offer no owner commands.
+  ownerCommandAccount?: string;
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
   permissions?: ServerInfoStatusPayload["permissions"];
@@ -314,6 +328,9 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       ? { desktopManaged: serverInfo.desktopManaged }
       : {}),
     ...(serverInfo.projectsRoot ? { projectsRoot: serverInfo.projectsRoot } : {}),
+    ...(serverInfo.ownerCommandAccount
+      ? { ownerCommandAccount: serverInfo.ownerCommandAccount }
+      : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -733,6 +750,7 @@ function isSessionServerInfoUnchanged(input: {
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
   nextProjectsRoot: string | undefined;
+  nextOwnerCommandAccount: string | undefined;
   nextServerId: string;
 }): boolean {
   const {
@@ -752,6 +770,7 @@ function isSessionServerInfoUnchanged(input: {
     prevVersion === nextVersion &&
     currentServerInfo.desktopManaged === nextDesktopManaged &&
     currentServerInfo.projectsRoot === input.nextProjectsRoot &&
+    currentServerInfo.ownerCommandAccount === input.nextOwnerCommandAccount &&
     areServerCapabilitiesEqual(currentServerInfo.capabilities, nextCapabilities) &&
     areServerInfoFeaturesEqual(currentServerInfo.features, nextFeatures) &&
     JSON.stringify(currentServerInfo.permissions ?? null) ===
@@ -904,6 +923,7 @@ export const useSessionStore = create<SessionStore>()(
               nextFeatures,
               nextPermissions: info.permissions,
               nextProjectsRoot: info.projectsRoot,
+              nextOwnerCommandAccount: info.ownerCommandAccount,
               nextServerId: info.serverId,
             })
           ) {
@@ -926,6 +946,9 @@ export const useSessionStore = create<SessionStore>()(
                   ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
                   ...(nextFeatures ? { features: nextFeatures } : {}),
                   ...(info.projectsRoot ? { projectsRoot: info.projectsRoot } : {}),
+                  ...(info.ownerCommandAccount
+                    ? { ownerCommandAccount: info.ownerCommandAccount }
+                    : {}),
                   permissions: info.permissions,
                 },
               },

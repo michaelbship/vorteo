@@ -4,8 +4,8 @@ import { lockedMaintenanceSummary } from "./helper-review";
 import { expect, test } from "vitest";
 import { helperActionDisabledReason, helperReviewSummary } from "./helper-review";
 
-const unlocked = { busy: false, unlocked: true };
-const pending = { status: "pending", stage: "prepared" } as const;
+const unlocked = { busy: false, unlocked: true, helperJobs: [] };
+const pending = { id: helperReviewFixture.id, status: "pending", stage: "prepared" } as const;
 
 test("helper approval explains locked controls and in-flight actions", () => {
   expect(helperActionDisabledReason(pending, "approve", { ...unlocked, unlocked: false })).toBe(
@@ -18,7 +18,7 @@ test("helper approval explains locked controls and in-flight actions", () => {
 });
 
 test("preparation blocks approval but keeps cancellation available", () => {
-  const preparing = { status: "pending", stage: "preparing" } as const;
+  const preparing = { ...pending, stage: "preparing" } as const;
   expect(helperActionDisabledReason(preparing, "approve", unlocked)).toBe(
     "Artifact checks are still running. Approval becomes available when they pass.",
   );
@@ -30,9 +30,13 @@ test("preparation blocks approval but keeps cancellation available", () => {
 
 test("dispatch prevents cancellation and failure does not become an install approval", () => {
   expect(
-    helperActionDisabledReason({ status: "running", stage: "installing" }, "cancel", unlocked),
+    helperActionDisabledReason(
+      { ...pending, status: "running", stage: "installing" },
+      "cancel",
+      unlocked,
+    ),
   ).toBe("This request has dispatched or finished. Inspect its result before preparing recovery.");
-  const failed = { status: "failed", stage: "recovery_required" } as const;
+  const failed = { ...pending, status: "failed", stage: "recovery_required" } as const;
   expect(helperActionDisabledReason(failed, "approve", unlocked)).toBe(
     "This request is no longer awaiting approval. Refresh its status and review any replacement request.",
   );
@@ -103,4 +107,21 @@ test("locked controls count session host requests, queued and running jobs", () 
   ).toBe(
     "0 requested · 0 queued · 0 restarting. 3 session host requests need attention. Unlock controls to review details.",
   );
+});
+
+test("verification is disabled on the older record of a recovery chain", () => {
+  const failed = { ...helperReviewFixture, status: "failed", stage: "recovery_required" } as const;
+  const rollback = {
+    ...failed,
+    id: "00000000-0000-4000-8000-000000000005",
+    operation: "native-helper-rollback",
+    plan: {
+      ...failed.plan,
+      operation: "native-helper-rollback",
+      recoveryOf: { id: failed.id, revision: failed.revision, planSha256: failed.planSha256 },
+    },
+  } as const;
+  const state = { ...unlocked, helperJobs: [failed, rollback] };
+  expect(helperActionDisabledReason(failed, "verify-installed", state)).not.toBeNull();
+  expect(helperActionDisabledReason(rollback, "verify-installed", state)).toBeNull();
 });

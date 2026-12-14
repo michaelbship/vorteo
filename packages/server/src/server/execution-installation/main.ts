@@ -1,3 +1,4 @@
+import { effectiveInstallationConfig } from "./effective-installation-config.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createPreviewBrokerDeploymentExecutor } from "./preview-broker-deployment-executor.js";
@@ -8,7 +9,6 @@ import { createNativeMaintenanceServiceExecutor } from "./coordinator-bootstrap-
 import { observeNativeMaintenanceServices } from "./coordinator-bootstrap-maintenance-health.js";
 import { observeNativeRecoveryAccess } from "./coordinator-bootstrap-maintenance-recovery-native-ports.js";
 import { createNativeMaintenanceServiceRouter } from "./coordinator-bootstrap-maintenance-service-routing.js";
-import { initializePackagedClaudeCli } from "../agent/providers/claude/packaged-cli.js";
 import { createPreviewMonitorExecutor } from "./preview-monitor-executor.js";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +36,12 @@ import {
   codexHostRefreshEnabled,
   parseInstallationConfig,
 } from "./config.js";
-import { createInstallationServer, RESTART_HOLDS_FILE } from "./server.js";
+import {
+  createInstallationServer,
+  RESTART_HOLDS_FILE,
+  RESTART_PROGRESS_UNREADABLE,
+} from "./server.js";
+import { RESTART_PROGRESS_FILE } from "./restart-progress.js";
 import {
   connectInstallationDaemon,
   createInstallationRegistrationAdmission,
@@ -50,7 +55,8 @@ const configFile = process.argv[2];
 if (!configFile) throw new Error("Usage: installation-entrypoint <private-config-file>");
 // The exact bytes this coordinator runs; settings changes judge a silent restart against them.
 const configText = readFileSync(configFile, "utf8");
-const config = parseInstallationConfig(configText);
+const installedConfig = parseInstallationConfig(configText);
+const { config } = effectiveInstallationConfig(installedConfig);
 const logger = pino({ name: "vorteo-installation" });
 const startupFence = loadCoordinatorStartupFence({
   installationId: config.public.installationId,
@@ -59,8 +65,6 @@ const startupFence = loadCoordinatorStartupFence({
   entrypoint: realpathSync(process.argv[1]!),
   configuration: realpathSync(configFile),
 });
-// This installation entrypoint uses its release CLI, independent of daemon worker markers.
-initializePackagedClaudeCli(true);
 function assertRegistrationReadiness(target: "host" | "container-daemon"): void {
   app.assertRegistrationReadiness(target);
 }
@@ -327,6 +331,21 @@ function readRestartHolds(): unknown {
     return undefined;
   }
 }
+/** The coordinator-private restart step history; missing means none, damaged starts fresh. */
+function readRestartProgress(): unknown {
+  let text: string;
+  try {
+    text = readFileSync(join(config.stateDir, RESTART_PROGRESS_FILE), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return RESTART_PROGRESS_UNREADABLE;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return RESTART_PROGRESS_UNREADABLE;
+  }
+}
 const app = createInstallationServer(
   config,
   executor,
@@ -346,6 +365,7 @@ const app = createInstallationServer(
   codexSignIn,
   undefined,
   readRestartHolds(),
+  readRestartProgress(),
 );
 const telemetry = createOperationalTelemetry({
   enabled: config.operationalTelemetryEnabled === true,

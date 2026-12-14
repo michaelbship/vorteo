@@ -190,6 +190,11 @@ export function useDropListeners({
         return;
       }
 
+      function resetDragState() {
+        isDragging.value = false;
+        dragCounter.current = 0;
+      }
+
       function handleDragEnter(e: DragEvent) {
         e.preventDefault();
         e.stopPropagation();
@@ -227,7 +232,7 @@ export function useDropListeners({
 
         if (disabledRef.current) return;
 
-        dragCounter.current--;
+        dragCounter.current = Math.max(0, dragCounter.current - 1);
         if (dragCounter.current === 0) {
           isDragging.value = false;
         }
@@ -237,8 +242,7 @@ export function useDropListeners({
         e.preventDefault();
         e.stopPropagation();
 
-        isDragging.value = false;
-        dragCounter.current = 0;
+        resetDragState();
 
         if (disabledRef.current || suppressed.value) return;
 
@@ -283,12 +287,19 @@ export function useDropListeners({
       element.addEventListener("dragover", handleDragOver);
       element.addEventListener("dragleave", handleDragLeave);
       element.addEventListener("drop", handleDrop);
+      // Clear drag state in the capture phase whenever a drop or dragend completes anywhere in
+      // the window so nested drop boundaries (such as QueueEditMediaInput stopping propagation to
+      // keep drops out of the main composer) never leave the drop backdrop stuck open.
+      window.addEventListener("drop", resetDragState, true);
+      window.addEventListener("dragend", resetDragState, true);
 
       cleanup = () => {
         element.removeEventListener("dragenter", handleDragEnter);
         element.removeEventListener("dragover", handleDragOver);
         element.removeEventListener("dragleave", handleDragLeave);
         element.removeEventListener("drop", handleDrop);
+        window.removeEventListener("drop", resetDragState, true);
+        window.removeEventListener("dragend", resetDragState, true);
       };
     }
 

@@ -1,6 +1,10 @@
 import type { AgentProfile, ProviderPreferences } from "@getpaseo/protocol/messages";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import { filterSelectableModels, findModelByReference } from "@/provider-selection/model-catalog";
+import {
+  filterSelectableModels,
+  findModelByReference,
+  impliedThinkingOptionId,
+} from "@/provider-selection/model-catalog";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 
 export interface LaunchChoices {
@@ -167,6 +171,7 @@ export function effectiveReasoning(input: {
   const model = effectiveModel(input.entry, input.model);
   const id =
     input.thinkingOptionId?.trim() ||
+    impliedThinkingOptionId(model, input.model) ||
     model?.defaultThinkingOptionId ||
     model?.thinkingOptions?.find((option) => option.isDefault)?.id;
   if (!id) return null;
@@ -189,4 +194,19 @@ export function profileLaunchSummary(input: {
   return [model?.label ?? (modelId || "Provider default model"), reasoning?.label]
     .filter(Boolean)
     .join(" · ");
+}
+
+/** Compare resolved choices, including provider aliases and implicit reasoning defaults. */
+export function profileModelDiffers(
+  entry: Pick<ProviderSnapshotEntry, "models"> | undefined,
+  saved: Pick<AgentProfile, "model" | "thinkingOptionId">,
+  current: { model?: string | null; thinkingOptionId?: string | null },
+) {
+  if (!current.model || !entry?.models?.length) return false;
+  const expected = effectiveModel(entry, saved.model);
+  if (!expected) return false;
+  return (
+    expected.id !== effectiveModel(entry, current.model)?.id ||
+    effectiveReasoning({ entry, ...saved })?.id !== effectiveReasoning({ entry, ...current })?.id
+  );
 }

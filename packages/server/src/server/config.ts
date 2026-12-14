@@ -551,6 +551,7 @@ function resolveProfileLists(persisted: ReturnType<typeof loadPersistedConfig>) 
     terminalProfiles: persisted.daemon?.terminalProfiles,
     agentProfiles: persisted.daemon?.agentProfiles,
     sharedProviderPreferences: persisted.daemon?.sharedProviderPreferences,
+    accountQuotaPolicy: persisted.daemon?.accountQuotaPolicy,
     installationResourceBindings: persisted.daemon?.installationResourceBindings,
     // Present even when empty: the coordinator reads the key as support for project policies.
     installationProjectPolicies: persisted.daemon?.installationProjectPolicies ?? {},
@@ -560,6 +561,9 @@ function resolveProfileLists(persisted: ReturnType<typeof loadPersistedConfig>) 
     installationPrimaryConnection: persisted.daemon?.installationPrimaryConnection ?? null,
     installationPrimaryConnectionSupported:
       persisted.daemon?.installationPrimaryConnectionSupported,
+    // Present even when unset: the coordinator reads the key as support for Automatic.
+    installationPrimaryConnectionAutomatic:
+      persisted.daemon?.installationPrimaryConnectionAutomatic ?? false,
     // Present even when unset: the coordinator reads the key as support for the time zone.
     timeZone: persisted.daemon?.timeZone ?? { override: null, reported: null },
   };
@@ -612,11 +616,13 @@ export type ResolvedDaemonSettings = Pick<
   | "terminalProfiles"
   | "agentProfiles"
   | "sharedProviderPreferences"
+  | "accountQuotaPolicy"
   | "installationResourceBindings"
   | "installationProjectPolicies"
   | "primaryConnection"
   | "installationPrimaryConnection"
   | "installationPrimaryConnectionSupported"
+  | "installationPrimaryConnectionAutomatic"
   | "timeZone"
   | "skillSelection"
   | "pluginsEnabled"

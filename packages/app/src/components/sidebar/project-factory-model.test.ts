@@ -8,6 +8,8 @@ import {
 } from "./project-factory-model";
 import { describe, expect, it, vi } from "vitest";
 import {
+  canMakeFactoryForeman,
+  chooseFactoryIssueAgents,
   factoryActions,
   factoryRepositoryFromRemote,
   validFactoryRepository,
@@ -18,7 +20,11 @@ import {
   writeInstructions,
   type Instructions,
 } from "./factory-instructions-model";
-import { factoryRunnerTrack, factoryStageCounts } from "./factory-card-model";
+import {
+  factoryPipelineCounts,
+  factoryRunnerTrack,
+  factoryStageCounts,
+} from "./factory-card-model";
 import { aggregateFactories, factorySummaryState } from "./factory-global-model";
 describe("Factory menu and repository dialog", () => {
   it("offers the actions appropriate to each state", () => {
@@ -148,6 +154,47 @@ describe("Factory model, status and thread routing", () => {
     invoke.mockRejectedValue(new Error("Factory is off"));
     await expect(sendThreadToFactory(invoke, "p", "a")).rejects.toThrow("Factory is off");
   });
+  it("moves issue agents to this host only after the owner confirms (#360)", async () => {
+    const invoke = vi.fn().mockResolvedValue({ moved: true });
+    const choose = (next: "dev" | "host", confirmed: boolean) =>
+      chooseFactoryIssueAgents({
+        projectId: "p",
+        current: next === "host" ? "dev" : "host",
+        next,
+        invoke,
+        confirmHost: async () => confirmed,
+      });
+    expect(await choose("host", false)).toBeNull();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await choose("host", true)).toEqual({ moved: true });
+    expect(await choose("dev", false)).toEqual({ moved: true });
+    expect(invoke.mock.calls).toEqual([
+      ["factory.project.configure", { projectId: "p", issueAgents: "host" }],
+      ["factory.project.configure", { projectId: "p", issueAgents: "dev" }],
+    ]);
+  });
+  const foremanRoles = (agentId: string | null) => [{ role: "factory-intake", agentId }];
+  it.each([
+    ["no Foreman recorded and Factory off", "p:factory-intake", false, "off", null, true],
+    ["no Foreman recorded and Factory on", "p:factory-intake", false, "on", null, true],
+    ["a Foreman already recorded", "p:factory-intake", false, "on", "other", false],
+    ["another role's label", "p:factory-builds", false, "off", null, false],
+    ["another project's Foreman label", "q:factory-intake", false, "off", null, false],
+    ["an archived thread", "p:factory-intake", true, "off", null, false],
+    ["an unreadable Factory", "p:factory-intake", false, "unavailable", null, false],
+  ] as const)(
+    "offers Make this thread the Foreman with %s (#360)",
+    (_name, label, archived, state, recorded, offered) => {
+      expect(
+        canMakeFactoryForeman({
+          projectId: "p",
+          labels: { "vorteo.factory-role": label },
+          archived,
+          factory: { state, roles: foremanRoles(recorded) } as never,
+        }),
+      ).toBe(offered);
+    },
+  );
 });
 
 it("uses the existing LCS diff and collapses unchanged charter runs", () => {
@@ -230,15 +277,25 @@ it("counts queue stages for the card's bar and places each runner on its five-st
   expect(factoryRunnerTrack(issue("queued", 8))).toMatchObject({ step: null });
 });
 
-it("sums every Factory for the All Factories card", () => {
-  const issue = (number: number, stage: "queued" | "building" | "blocked", label = "running") => ({
+it("counts only issues with a running or starting agent as active runners (#683)", () => {
+  interface Agent {
+    role: "lead" | "worker" | "reviewer";
+    agentId: string;
+    status: string;
+  }
+  const issue = (
+    number: number,
+    stage: "queued" | "building" | "blocked" | "review",
+    agents: Agent[] = [],
+    label = "running",
+  ) => ({
     number,
     title: `Issue ${number}`,
     url: "",
     label: label as "running" | "human-review",
     stage,
     pr: null,
-    agents: [],
+    agents,
   });
   const factory = (
     projectId: string,
@@ -252,17 +309,26 @@ it("sums every Factory for the All Factories card", () => {
     listed: { state, drain: null },
     issues,
   });
-  const on = factory("a", "on", [issue(1, "building"), issue(2, "queued", "human-review")]);
+  const worker = (status: string): Agent => ({ role: "worker", agentId: status, status });
+  // A running worker, a thread that finished weeks ago, a queued issue and a blocked one.
+  const on = factory("a", "on", [
+    issue(1, "building", [worker("running")]),
+    issue(2, "building", [worker("completed")]),
+    issue(3, "queued", [], "human-review"),
+  ]);
   const aggregate = aggregateFactories([on, factory("b", "on", [issue(1, "blocked")])]);
   expect(aggregate.pill.label).toBe("on");
-  expect(aggregate.runners.map((runner) => `${runner.tag}#${runner.number}`)).toEqual([
-    "a#1",
-    "b#1",
-  ]);
+  expect(aggregate.runners.map((runner) => `${runner.tag}#${runner.number}`)).toEqual(["a#1"]);
   expect(aggregate.chips.map((chip) => [chip.name, chip.inFlight])).toEqual([
     ["a", 1],
-    ["b", 1],
+    ["b", 0],
   ]);
+  expect(factoryPipelineCounts(aggregate.issues)).toEqual({
+    queued: 1,
+    active: 1,
+    stalled: 2,
+    review: 0,
+  });
   expect(aggregateFactories([on, factory("b", "paused", [])]).pill.label).toBe("paused");
 });
 

@@ -391,10 +391,28 @@ it("offers Send to Factory only when a running Factory provides a handler", () =
   expect(buildWorkspaceTabMenuEntries(input).some((entry) => entry.key === "send-to-factory")).toBe(
     false,
   );
-  const entry = buildWorkspaceTabMenuEntries({ ...input, onSendToFactory: send }).find(
-    (candidate) => candidate.key === "send-to-factory",
-  );
+  const withSend = buildWorkspaceTabMenuEntries({ ...input, onSendToFactory: send });
+  expect(withSend.filter((candidate) => candidate.key === "send-to-factory")).toHaveLength(1);
+  expect(new Set(withSend.map((candidate) => candidate.key)).size).toBe(withSend.length);
+  const entry = withSend.find((candidate) => candidate.key === "send-to-factory");
   expect(entry?.kind).toBe("item");
   if (entry?.kind === "item") entry.onSelect();
   expect(send).toHaveBeenCalledOnce();
+
+  // Make this thread the Foreman appears only when the hook offers it (#360).
+  const makeForeman = vi.fn();
+  expect(buildWorkspaceTabMenuEntries(input).some((item) => item.key === "make-foreman")).toBe(
+    false,
+  );
+  const withBoth = buildWorkspaceTabMenuEntries({
+    ...input,
+    onSendToFactory: send,
+    onMakeForeman: makeForeman,
+  });
+  expect(withBoth.filter((candidate) => candidate.key === "send-to-factory")).toHaveLength(1);
+  expect(withBoth.filter((candidate) => candidate.key === "make-foreman")).toHaveLength(1);
+  expect(new Set(withBoth.map((candidate) => candidate.key)).size).toBe(withBoth.length);
+  const adopt = withBoth.find((candidate) => candidate.key === "make-foreman");
+  if (adopt?.kind === "item") adopt.onSelect();
+  expect(makeForeman).toHaveBeenCalledOnce();
 });

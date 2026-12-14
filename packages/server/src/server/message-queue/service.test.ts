@@ -564,3 +564,67 @@ it("allows lifetime-owned cancellation but fences conflicting and stale restart 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("places answered open questions at the front of the queue and delivers them before ordinary follow-ups when steering is unavailable", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-question-front-"));
+  const service = new MessageQueueService(
+    new MessageQueueStore(root),
+    new QueueAttachmentStore(root),
+  );
+  try {
+    await service.mutate("agent", {
+      kind: "enqueue",
+      operationId: "follow-up-1",
+      messageId: "follow-up-1",
+      text: "Regular follow-up 1",
+      attachments: [],
+    });
+    await service.mutate("agent", {
+      kind: "enqueue",
+      operationId: "follow-up-2",
+      messageId: "follow-up-2",
+      text: "Regular follow-up 2",
+      attachments: [],
+    });
+
+    await service.queueQuestionAnswer("agent", "q-1", "Answer to question 1");
+    const steerResult = await service.steerQueuedMessage(
+      "agent",
+      "question-answer-q-1",
+      async () => null,
+    );
+    expect(steerResult).toBe("queued");
+
+    await service.queueQuestionAnswer("agent", "q-2", "Answer to question 2");
+    expect((await service.read("agent")).items.map((item) => item.id)).toEqual([
+      "question-answer-q-1",
+      "question-answer-q-2",
+      "follow-up-1",
+      "follow-up-2",
+    ]);
+
+    const delivered: string[] = [];
+    await service.startDelivery({
+      prepare: async () => true,
+      load: async (item) => item.text,
+      start: (_agentId, item) =>
+        (async function* () {
+          delivered.push(item.text);
+          yield { type: "turn_started", provider: "codex", turnId: `turn-${delivered.length}` };
+        })(),
+      failed: (error) => {
+        throw error;
+      },
+    });
+    await expect.poll(() => delivered.length).toBe(4);
+    expect(delivered).toEqual([
+      "Answer to question 1",
+      "Answer to question 2",
+      "Regular follow-up 1",
+      "Regular follow-up 2",
+    ]);
+  } finally {
+    service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

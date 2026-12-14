@@ -23,13 +23,21 @@ import {
   type AnsweredQuestions,
   type OwnerAnswerInput,
 } from "./questions/model.js";
-import { AgentTaskItemSchema } from "@getpaseo/protocol/messages";
+import { ChecklistWakeConditionSchema } from "@getpaseo/protocol/task-checklist";
+import {
+  AgentTaskItemSchema,
+  ForwardedGovernanceSchema,
+  type ForwardedGovernance,
+} from "@getpaseo/protocol/messages";
 import type { AgentTaskItem } from "@getpaseo/protocol/agent-types";
 import {
   mutateChecklist,
   mergeProviderChecklist,
   ChecklistError,
+  batchChecklistError,
+  isChecklistBatch,
   type ChecklistMutation,
+  type ChecklistMutationInput,
 } from "./task-checklist/model.js";
 import { SkillSnapshotSchema } from "@getpaseo/protocol/skill-library";
 import { randomUUID } from "node:crypto";
@@ -40,6 +48,15 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import { QueueGoalHoldSchema, type QueueGoalHold } from "../message-queue/goal-hold.js";
 import { ProfileSwitchRecordSchema } from "./profile-switch/history.js";
+import {
+  LEAD_LAUNCH_EXPIRED_ANSWER,
+  LEAD_LAUNCH_EXPIRY_ACTOR,
+  leadLaunchExpired,
+  claimLeadLaunch,
+  LeadLaunchError,
+  LeadLaunchRecordSchema,
+  type LeadLaunchRecord,
+} from "./lead-launch/model.js";
 import { SwitchHistoryStore } from "./profile-switch/history-store.js";
 
 import { writeJsonFileAtomic } from "../atomic-file.js";
@@ -61,6 +78,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     controllerExecutionId: z.string().uuid().optional(),
     modeId: z.string().nullable().optional(),
     model: z.string().nullable().optional(),
+    defaultModelId: z.string().optional(),
     thinkingOptionId: z.string().nullable().optional(),
     featureValues: z.record(z.string(), z.unknown()).nullable().optional(),
     providerOptions: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -82,6 +100,13 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     quotaReserve: QuotaReserveConfigSchema.optional(),
     mcpServers: z.record(z.string(), z.any()).nullable().optional(),
     toolAccess: z.literal("none").optional(),
+    factoryCodexBoundary: z.enum(["checkout-write", "no-tool-effects"]).optional(),
+    factoryReviewHead: z
+      .string()
+      .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
+      .optional(),
+    attachedNodeIds: z.array(z.string().min(1)).optional(),
+    primaryNodeId: z.string().min(1).optional(),
   })
   .nullable()
   .optional();
@@ -104,10 +129,47 @@ export const GoalSubmissionSchema = z.object({
 });
 export type GoalSubmission = z.infer<typeof GoalSubmissionSchema>;
 
+/** Daemon-owned generation and admission receipt, never editable task metadata. */
+const ChecklistWakeGenerationSchema = z.object({
+  taskId: z.string(),
+  generation: z.string().uuid(),
+  condition: ChecklistWakeConditionSchema,
+  armedAt: z.string().datetime(),
+  claim: z.object({ id: z.string().uuid(), at: z.string().datetime() }).optional(),
+  unavailable: z
+    .object({ reason: z.string(), at: z.string().datetime(), cwd: z.string() })
+    .optional(),
+  suppression: z
+    .object({
+      reason: z.string(),
+      at: z.string().datetime(),
+      serverId: z.string(),
+      agentId: z.string(),
+    })
+    .optional(),
+});
+export type ChecklistWakeGeneration = z.infer<typeof ChecklistWakeGenerationSchema>;
+
+const WorkerGovernanceSchema = ForwardedGovernanceSchema.extend({
+  accountChoice: z.object({ provider: z.string(), reason: z.string() }).optional(),
+});
+export type WorkerGovernance = z.infer<typeof WorkerGovernanceSchema>;
+
 const STORED_AGENT_SCHEMA = z.object({
   journal: z.array(AgentJournalEntrySchema).optional(),
   questions: z.array(AgentQuestionSchema).optional(),
+  // Daemon-owned launch records behind confirmation questions; written only with questions.
+  leadLaunches: z.array(LeadLaunchRecordSchema).optional(),
+  // Daemon-owned and write-once (#360 C2): the governance a Host forwarded with this thread's
+  // creation. Only recordForwardedGovernance sets it; every other write keeps the stored value.
+  forwardedGovernance: ForwardedGovernanceSchema.optional(),
+  factoryRunnerProjectId: z.string().min(1).optional(),
+  factoryPrivateAcceptance: z.literal(true).optional(),
+  factoryAcceptanceReply: z.string().max(65536).optional(),
+  factoryAcceptanceReplySeq: z.number().int().nonnegative().optional(),
+  workerGovernance: WorkerGovernanceSchema.optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
+  checklistWakeGenerations: z.array(ChecklistWakeGenerationSchema).optional(),
   goalSubmissions: z.array(GoalSubmissionSchema).optional(),
   profileSwitches: z.array(ProfileSwitchRecordSchema).optional(),
   // Discovery hint only. Admission always re-reads the native goal.
@@ -120,6 +182,7 @@ const STORED_AGENT_SCHEMA = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   lastActivityAt: z.string().optional(),
+  providerLimitReviewAt: z.string().datetime().optional(),
   lastBlockedReviewAt: z.string().datetime().optional(),
   // Reviews spent in the current blocked stretch; see blockedReviewsUsed.
   blockedReviewCount: z.number().int().nonnegative().optional(),
@@ -155,6 +218,9 @@ const STORED_AGENT_SCHEMA = z.object({
   internal: z.boolean().optional(),
   archivedAt: z.string().nullable().optional(),
   owner: AgentOwnerSchema.optional(),
+  // The creating agent, set by the daemon at creation. Absent for a thread nobody created and
+  // for threads created before it existed; their approvals go to the owner.
+  createdByAgentId: z.string().nullable().optional(),
 });
 
 export type SerializableAgentConfig = Pick<
@@ -162,6 +228,7 @@ export type SerializableAgentConfig = Pick<
   | "controllerExecutionId"
   | "modeId"
   | "model"
+  | "defaultModelId"
   | "thinkingOptionId"
   | "featureValues"
   | "providerOptions"
@@ -175,6 +242,10 @@ export type SerializableAgentConfig = Pick<
   | "quotaReserve"
   | "mcpServers"
   | "toolAccess"
+  | "factoryReviewHead"
+  | "factoryCodexBoundary"
+  | "attachedNodeIds"
+  | "primaryNodeId"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -400,6 +471,25 @@ export class AgentStorage {
     return committed ? structuredClone(committed) : null;
   }
 
+  /**
+   * Points the thread at a copied native session, only while it still uses `expectedSessionId`.
+   * Only the saved session changes, so anything saved while the copy was made is kept.
+   */
+  async replaceNativeSession(
+    agentId: string,
+    expectedSessionId: string,
+    persistence: NonNullable<StoredAgentRecord["persistence"]>,
+  ): Promise<boolean> {
+    await this.load();
+    let replaced = false;
+    await this.queueRecordMutation(agentId, (current) => {
+      if (!current || current.persistence?.sessionId !== expectedSessionId) return null;
+      replaced = true;
+      return { ...current, persistence, updatedAt: new Date().toISOString() };
+    });
+    return replaced;
+  }
+
   async updateQueueGoalHold(
     agentId: string,
     queueGoalHold: QueueGoalHold | undefined,
@@ -451,6 +541,18 @@ export class AgentStorage {
     return this.queueRecordMutation(record.id, () => record);
   }
 
+  async setProviderLimitReviewAt(agentId: string, at: string | undefined): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) =>
+        record && record.providerLimitReviewAt !== at
+          ? { ...record, providerLimitReviewAt: at }
+          : null,
+      { blockedReviewWrite: true },
+    );
+  }
+
   async claimBlockedReview(agentId: string, now: number): Promise<boolean> {
     await this.load();
     let claimed = false;
@@ -461,6 +563,7 @@ export class AgentStorage {
         claimed = true;
         return {
           ...record,
+          providerLimitReviewAt: undefined,
           lastBlockedReviewAt: new Date(now).toISOString(),
           blockedReviewCount: blockedReviewsUsed(record) + 1,
         };
@@ -541,7 +644,11 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
-  async mutateQuestions(agentId: string, mutation: QuestionMutation): Promise<AgentQuestion[]> {
+  async mutateQuestions(
+    agentId: string,
+    mutation: QuestionMutation,
+    position: { askedSeq?: number; askedEpoch?: string } = {},
+  ): Promise<AgentQuestion[]> {
     await this.load();
     let committed: AgentQuestion[] | null = null;
     await this.queueRecordMutation(
@@ -559,8 +666,19 @@ export class AgentStorage {
           askedBy: agentId,
           now: new Date().toISOString(),
           taskIds,
+          ...position,
         });
-        return committed === questions ? null : { ...record, questions: committed };
+        if (committed === questions) return null;
+        // Withdrawing a confirmation question cancels its launch in the same write.
+        const leadLaunches =
+          mutation.operation === "withdraw"
+            ? record.leadLaunches?.map((launch) =>
+                launch.id === mutation.id && launch.status === "pending"
+                  ? { ...launch, status: "cancelled" as const }
+                  : launch,
+              )
+            : record.leadLaunches;
+        return { ...record, questions: committed, ...(leadLaunches ? { leadLaunches } : {}) };
       },
       { questionsWrite: true },
     );
@@ -590,6 +708,265 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
+  /**
+   * Records the governance a Host forwarded with this thread's creation (#360 C2). Write-once:
+   * returns false, changing nothing, when the thread is gone or already has a value.
+   */
+  async recordForwardedGovernance(
+    agentId: string,
+    governance: ForwardedGovernance,
+  ): Promise<boolean> {
+    await this.load();
+    let recorded = false;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.forwardedGovernance) return null;
+        recorded = true;
+        return { ...record, forwardedGovernance: { ...governance } };
+      },
+      { forwardedGovernanceWrite: true },
+    );
+    return recorded;
+  }
+
+  async recordFactoryRunnerProject(
+    agentId: string,
+    projectId: string,
+    initial?: { agent: ManagedAgent; title: string | null },
+    privateAcceptance?: true,
+  ): Promise<void> {
+    await this.load();
+    if (!projectId || (initial && initial.agent.id !== agentId))
+      throw new Error("Invalid Factory runner registration.");
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (
+          record?.factoryRunnerProjectId === projectId &&
+          (!privateAcceptance || record.factoryPrivateAcceptance)
+        )
+          return null;
+        if (record?.factoryRunnerProjectId && record.factoryRunnerProjectId !== projectId)
+          throw new Error("Factory runner project cannot change.");
+        const current =
+          record ?? (initial && toStoredAgentRecord(initial.agent, { title: initial.title }));
+        if (!current) return null;
+        return {
+          ...current,
+          factoryRunnerProjectId: projectId,
+          ...(privateAcceptance && { factoryPrivateAcceptance: true }),
+        };
+      },
+      { factoryRunnerWrite: true },
+    );
+  }
+
+  async recordFactoryAcceptanceReply(agentId: string, reply: string | undefined): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record?.factoryPrivateAcceptance || record.archivedAt)
+          throw new Error("Private Acceptance reply has no active sealed registration.");
+        if (reply === undefined) {
+          if (record.factoryAcceptanceReply === undefined) return null;
+          return { ...record, factoryAcceptanceReply: undefined };
+        }
+        return {
+          ...record,
+          factoryAcceptanceReply: reply,
+          factoryAcceptanceReplySeq: (record.factoryAcceptanceReplySeq ?? 0) + 1,
+        };
+      },
+      { factoryAcceptanceReplyWrite: true },
+    );
+  }
+
+  /** Saves local team authority once. Generic snapshots and imports cannot set this field. */
+  async recordWorkerGovernance(
+    agentId: string,
+    governance: WorkerGovernance,
+    initial?: { agent: ManagedAgent; title: string | null },
+  ): Promise<boolean> {
+    await this.load();
+    if (initial && initial.agent.id !== agentId)
+      throw new Error("Worker snapshot ID does not match.");
+    let recorded = false;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (record?.workerGovernance) return null;
+        const current =
+          record ?? (initial && toStoredAgentRecord(initial.agent, { title: initial.title }));
+        if (!current) return null;
+        recorded = true;
+        return { ...current, workerGovernance: WorkerGovernanceSchema.parse(governance) };
+      },
+      { workerGovernanceWrite: true },
+    );
+    return recorded;
+  }
+
+  /** Stores a launch record and its daemon-owned question in one write. */
+  async requestLeadLaunch(
+    agentId: string,
+    launch: LeadLaunchRecord,
+    question: AgentQuestion,
+  ): Promise<AgentQuestion[]> {
+    await this.load();
+    let committed: AgentQuestion[] | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.archivedAt)
+          throw new QuestionError("not_found", "Only an active thread can request a launch.");
+        const questions = record.questions ?? [];
+        if (questions.some((item) => item.id === question.id))
+          throw new QuestionError("conflict", "This launch ID is already in use.");
+        committed = [...questions, question];
+        const launches = record.leadLaunches ?? [];
+        const isOpen = (item: LeadLaunchRecord) =>
+          item.status === "pending" || item.status === "starting";
+        const finished = launches.filter((item) => !isOpen(item));
+        return {
+          ...record,
+          questions: committed,
+          leadLaunches: [
+            ...finished.slice(-RETAINED_LEAD_LAUNCHES),
+            ...launches.filter(isOpen),
+            launch,
+          ],
+        };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null)
+      throw new QuestionError("not_found", "The thread was deleted before the launch was saved.");
+    return structuredClone(committed);
+  }
+
+  /**
+   * Closes an unanswered confirmation after its time limit, in one write: the record becomes
+   * cancelled with code `expired`, and the card is closed with a plain outcome line recorded as
+   * the daemon's, never the owner's. Returns the closed question, or null when the owner answered,
+   * the agent withdrew, or the request has not expired.
+   */
+  async expireLeadLaunch(
+    agentId: string,
+    launchId: string,
+    now: number,
+  ): Promise<AgentQuestion | null> {
+    await this.load();
+    let closed: AgentQuestion | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const launch = record?.leadLaunches?.find((item) => item.id === launchId);
+        const question = record?.questions?.find((item) => item.id === launchId);
+        if (!record || !launch || !leadLaunchExpired(launch, now) || question?.status !== "open")
+          return null;
+        const at = new Date(now).toISOString();
+        const expired: LeadLaunchRecord = {
+          ...launch,
+          status: "cancelled",
+          failureCode: "expired",
+          decidedAt: at,
+        };
+        closed = {
+          ...question,
+          status: "answered",
+          answer: LEAD_LAUNCH_EXPIRED_ANSWER,
+          answeredAt: at,
+          answeredBy: LEAD_LAUNCH_EXPIRY_ACTOR,
+        };
+        return {
+          ...record,
+          questions: record.questions!.map((item) => (item.id === launchId ? closed! : item)),
+          leadLaunches: record.leadLaunches!.map((item) => (item.id === launchId ? expired : item)),
+        };
+      },
+      { questionsWrite: true },
+    );
+    return closed ? structuredClone(closed) : null;
+  }
+
+  /** Pending launches whose time limit has passed, by coordinator thread. */
+  async listExpiredLeadLaunches(
+    now: number,
+  ): Promise<Array<{ agentId: string; launchId: string }>> {
+    const records = await this.list();
+    return records.flatMap((record) =>
+      (record.leadLaunches ?? [])
+        .filter((launch) => leadLaunchExpired(launch, now))
+        .map((launch) => ({ agentId: record.id, launchId: launch.id })),
+    );
+  }
+
+  async readLeadLaunch(agentId: string, launchId: string): Promise<LeadLaunchRecord | null> {
+    const record = await this.get(agentId);
+    const launch = record?.leadLaunches?.find((item) => item.id === launchId);
+    return launch ? structuredClone(launch) : null;
+  }
+
+  /**
+   * Moves a launch to its next state in one serialized write. `claim` admits only a pending
+   * record whose question the owner answered with this option, so a launch starts at most once.
+   */
+  async updateLeadLaunch(
+    agentId: string,
+    launchId: string,
+    change:
+      | { kind: "claim"; optionId: string; approvedBy: string }
+      | {
+          kind: "finish";
+          status: "launched" | "failed" | "interrupted";
+          agentId?: string;
+          failureCode?: string;
+        },
+  ): Promise<LeadLaunchRecord> {
+    await this.load();
+    let committed: LeadLaunchRecord | null = null;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        const launch = record?.leadLaunches?.find((item) => item.id === launchId);
+        if (!record || !launch) throw new LeadLaunchError("not_found", "Launch record not found.");
+        let next: LeadLaunchRecord;
+        if (change.kind === "claim") {
+          const question = record.questions?.find((item) => item.id === launchId);
+          if (
+            question?.status !== "answered" ||
+            question.answerOptionIds?.length !== 1 ||
+            question.answerOptionIds[0] !== change.optionId
+          )
+            throw new LeadLaunchError("not_pending", "The owner has not confirmed this option.");
+          next = claimLeadLaunch(launch, { ...change, now: new Date().toISOString() });
+        } else {
+          if (
+            launch.status !== "starting" &&
+            !(change.status === "interrupted" && launch.status === "pending")
+          )
+            throw new LeadLaunchError("not_pending", `This launch is already ${launch.status}.`);
+          next = {
+            ...launch,
+            status: change.status,
+            ...(change.agentId ? { launchedAgentId: change.agentId } : {}),
+            ...(change.failureCode ? { failureCode: change.failureCode } : {}),
+          };
+        }
+        committed = next;
+        return {
+          ...record,
+          leadLaunches: record.leadLaunches!.map((item) => (item.id === launchId ? next : item)),
+        };
+      },
+      { questionsWrite: true },
+    );
+    if (committed === null) throw new LeadLaunchError("not_found", "Launch record not found.");
+    return structuredClone(committed);
+  }
+
   async markAnswerDelivered(agentId: string, questionId: string): Promise<AgentQuestion[]> {
     await this.load();
     let committed: AgentQuestion[] | null = null;
@@ -608,7 +985,11 @@ export class AgentStorage {
     return structuredClone(committed);
   }
 
-  async mutateChecklist(agentId: string, mutation: ChecklistMutation): Promise<AgentTaskItem[]> {
+  async mutateChecklist(
+    agentId: string,
+    input: ChecklistMutationInput,
+    canMonitorWakeConditions: () => boolean = () => false,
+  ): Promise<AgentTaskItem[]> {
     await this.load();
     let committed: AgentTaskItem[] | null = null;
     await this.queueRecordMutation(
@@ -616,10 +997,25 @@ export class AgentStorage {
       (record) => {
         if (!record || record.archivedAt)
           throw new ChecklistError("not_found", "Only an active thread can edit its checklist.");
-        committed = mutateChecklist(record.tasks ?? [], mutation);
-        return { ...record, tasks: committed, updatedAt: new Date().toISOString() };
+        if (!isChecklistBatch(input)) {
+          const next = applyChecklistMutation(record, input, canMonitorWakeConditions);
+          committed = next.tasks ?? [];
+          return next;
+        }
+        // A batch applies in order against a working copy. Any failure throws before this
+        // callback returns, so nothing is written and the stored checklist stays as it was.
+        let next = record;
+        input.forEach((mutation, index) => {
+          try {
+            next = applyChecklistMutation(next, mutation, canMonitorWakeConditions);
+          } catch (error) {
+            throw batchChecklistError(error, index, input);
+          }
+        });
+        committed = next.tasks ?? [];
+        return next;
       },
-      { checklistWrite: true },
+      { checklistWrite: true, checklistWakeWrite: true },
     );
     if (committed === null)
       throw new ChecklistError(
@@ -627,6 +1023,142 @@ export class AgentStorage {
         "The thread was deleted before the checklist could be saved.",
       );
     return committed;
+  }
+
+  /** Recheck captured observations against committed task state before claiming a wake. */
+  currentChecklistWakeGenerations(
+    agentId: string,
+    observed: readonly ChecklistWakeGeneration[],
+  ): ChecklistWakeGeneration[] {
+    const record = this.getLoadedRecord(agentId);
+    return record ? currentChecklistWakeGenerations(record, observed) : [];
+  }
+
+  /** Match our durable receipts after preparation without treating them as fresh observations. */
+  currentChecklistWakeClaims(
+    agentId: string,
+    claims: readonly ChecklistWakeGeneration[],
+  ): ChecklistWakeGeneration[] {
+    const record = this.getLoadedRecord(agentId);
+    return record ? currentChecklistWakeGenerations(record, claims, true) : [];
+  }
+
+  /** Advisory evidence only: recording suppression never spends or authorizes a wake. */
+  async recordChecklistWakeSuppression(
+    agentId: string,
+    observed: readonly ChecklistWakeGeneration[],
+    suppression: NonNullable<ChecklistWakeGeneration["suppression"]>,
+  ): Promise<ChecklistWakeGeneration[]> {
+    const captured = structuredClone(observed);
+    const receipt = structuredClone(suppression);
+    await this.load();
+    let recorded: ChecklistWakeGeneration[] = [];
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record) return null;
+        recorded = currentChecklistWakeGenerations(record, captured)
+          .filter((entry) => !entry.suppression)
+          .map((entry) => Object.assign({}, entry, { suppression: receipt }));
+        if (!recorded.length) return null;
+        const byGeneration = new Map(recorded.map((entry) => [entry.generation, entry]));
+        return {
+          ...record,
+          checklistWakeGenerations: record.checklistWakeGenerations?.map(
+            (entry) => byGeneration.get(entry.generation) ?? entry,
+          ),
+        };
+      },
+      { checklistWakeWrite: true },
+    );
+    return structuredClone(recorded);
+  }
+
+  /** First unavailable evidence is advisory and cannot claim or rearm a generation. */
+  async recordChecklistWakeUnavailable(
+    agentId: string,
+    observed: ChecklistWakeGeneration,
+    unavailable: NonNullable<ChecklistWakeGeneration["unavailable"]>,
+  ): Promise<boolean> {
+    const captured = structuredClone(observed);
+    const receipt = structuredClone(unavailable);
+    await this.load();
+    let recorded = false;
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || record.cwd !== receipt.cwd) return null;
+        const current = currentChecklistWakeGenerations(record, [captured])[0];
+        if (!current || current.unavailable) return null;
+        recorded = true;
+        return {
+          ...record,
+          checklistWakeGenerations: record.checklistWakeGenerations?.map((entry) =>
+            entry.generation === current.generation ? { ...entry, unavailable: receipt } : entry,
+          ),
+        };
+      },
+      { checklistWakeWrite: true },
+    );
+    return recorded;
+  }
+
+  /** Claim only after admission permits a wake. A receipt is not proof of provider delivery. */
+  async claimChecklistWakeGenerations(
+    agentId: string,
+    observed: readonly ChecklistWakeGeneration[],
+    now: number,
+    canClaim: () => boolean,
+  ): Promise<ChecklistWakeGeneration[]> {
+    const captured = structuredClone(observed);
+    await this.load();
+    let claimed: ChecklistWakeGeneration[] = [];
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record || !canClaim()) return null;
+        const current = currentChecklistWakeGenerations(record, captured);
+        if (current.length === 0) return null;
+        const claimedAt = new Date(now).toISOString();
+        claimed = current.map((entry) =>
+          Object.assign({}, entry, {
+            claim: { id: randomUUID(), at: claimedAt },
+          }),
+        );
+        const byGeneration = new Map(claimed.map((entry) => [entry.generation, entry]));
+        const checklistWakeGenerations = (record.checklistWakeGenerations ?? []).map(
+          (entry) => byGeneration.get(entry.generation) ?? entry,
+        );
+        return { ...record, checklistWakeGenerations };
+      },
+      { checklistWakeWrite: true },
+    );
+    return structuredClone(claimed);
+  }
+
+  /** A hold that wins after durable preparation returns only its exact unspent claims. */
+  async releaseChecklistWakeClaims(
+    agentId: string,
+    claims: readonly ChecklistWakeGeneration[],
+  ): Promise<void> {
+    const captured = structuredClone(claims);
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) => {
+        if (!record) return null;
+        let changed = false;
+        const checklistWakeGenerations = (record.checklistWakeGenerations ?? []).map((entry) => {
+          if (!entry.claim || !captured.some((claim) => sameChecklistWakeGeneration(claim, entry)))
+            return entry;
+          changed = true;
+          const { claim: _claim, ...armed } = entry;
+          return armed;
+        });
+        return changed ? { ...record, checklistWakeGenerations } : null;
+      },
+      { checklistWakeWrite: true },
+    );
   }
 
   private queueRecordMutation(
@@ -645,6 +1177,7 @@ export class AgentStorage {
       if (!record) return undefined;
       preserveOwnedRecordFields({ record, existing, options });
       preserveToolAccess(record, existing);
+      preserveCopiedNativeSession(record, existing);
       // Loading sessions and metadata writers can hold snapshots from before
       // a reserve transition. All writes preserve the newest durable revision.
       const reserve = existing?.config?.quotaReserve;
@@ -971,6 +1504,100 @@ export function projectDirNameFromCwd(cwd: string): string {
   return prefix + withoutRoot.replace(/[\\/]+/g, "-");
 }
 
+/**
+ * Apply one checklist mutation to a record, with every rule a standalone call enforces. Batches
+ * call this once per mutation so wake generations reconcile against each intermediate state.
+ */
+function applyChecklistMutation(
+  record: StoredAgentRecord,
+  mutation: ChecklistMutation,
+  canMonitorWakeConditions: () => boolean,
+): StoredAgentRecord {
+  // Evaluate readiness inside the serialized write, including after asynchronous loading.
+  const attachesCondition = "wakeCondition" in mutation && mutation.wakeCondition != null;
+  if (attachesCondition && !canMonitorWakeConditions()) {
+    throw new ChecklistError("invalid", "Checklist wake-condition monitoring is unavailable.");
+  }
+  const tasks = mutateChecklist(record.tasks ?? [], mutation);
+  const updatedAt = new Date().toISOString();
+  const checklistWakeGenerations = reconcileChecklistWakeGenerations(
+    record,
+    tasks,
+    mutation,
+    updatedAt,
+  );
+  return { ...record, tasks, checklistWakeGenerations, updatedAt };
+}
+
+function reconcileChecklistWakeGenerations(
+  record: StoredAgentRecord,
+  tasks: readonly AgentTaskItem[],
+  mutation: ChecklistMutation,
+  now: string,
+): ChecklistWakeGeneration[] | undefined {
+  const previous = new Map(
+    (record.checklistWakeGenerations ?? []).map((entry) => [entry.taskId, entry]),
+  );
+  const generations: ChecklistWakeGeneration[] = [];
+  for (const task of tasks) {
+    if (
+      task.source !== "vorteo" ||
+      task.status !== "blocked" ||
+      task.completed ||
+      !task.id ||
+      !task.wakeCondition
+    )
+      continue;
+    const prior = previous.get(task.id);
+    const explicitlyRearmed =
+      mutation.operation === "update" && mutation.id === task.id && mutation.wakeCondition != null;
+    const unchanged = prior && isDeepStrictEqual(prior.condition, task.wakeCondition);
+    if (unchanged && !explicitlyRearmed) generations.push(prior);
+    else
+      generations.push({
+        taskId: task.id,
+        generation: randomUUID(),
+        condition: structuredClone(task.wakeCondition),
+        armedAt: now,
+      });
+  }
+  return generations.length > 0 ? generations : undefined;
+}
+
+/** Advisory receipts may arrive after capture; generation and firing receipt must still match. */
+function sameChecklistWakeGeneration(
+  a: ChecklistWakeGeneration,
+  b: ChecklistWakeGeneration,
+): boolean {
+  const { suppression: _a, unavailable: _ua, ...first } = a;
+  const { suppression: _b, unavailable: _ub, ...second } = b;
+  return isDeepStrictEqual(first, second);
+}
+
+function currentChecklistWakeGenerations(
+  record: StoredAgentRecord,
+  observed: readonly ChecklistWakeGeneration[],
+  claimed = false,
+): ChecklistWakeGeneration[] {
+  if (record.archivedAt) return [];
+  const current = (record.checklistWakeGenerations ?? []).filter((entry) => {
+    if (
+      Boolean(entry.claim) !== claimed ||
+      !observed.some((candidate) => sameChecklistWakeGeneration(candidate, entry))
+    )
+      return false;
+    return (record.tasks ?? []).some(
+      (task) =>
+        task.id === entry.taskId &&
+        task.source === "vorteo" &&
+        task.status === "blocked" &&
+        !task.completed &&
+        isDeepStrictEqual(task.wakeCondition, entry.condition),
+    );
+  });
+  return structuredClone(current);
+}
+
 /** Background snapshots preserve the checklist's latest committed mutation. */
 function preserveManagedChecklist(
   record: StoredAgentRecord,
@@ -982,11 +1609,16 @@ function preserveManagedChecklist(
 }
 
 interface RecordMutationOptions {
+  factoryAcceptanceReplyWrite?: boolean;
   goalReviewWrite?: boolean;
   checklistWrite?: boolean;
+  checklistWakeWrite?: boolean;
   journalWrite?: boolean;
   questionsWrite?: boolean;
   blockedReviewWrite?: boolean;
+  forwardedGovernanceWrite?: boolean;
+  factoryRunnerWrite?: boolean;
+  workerGovernanceWrite?: boolean;
 }
 
 interface OwnedRecordFields {
@@ -995,25 +1627,81 @@ interface OwnedRecordFields {
   options: RecordMutationOptions;
 }
 
+function preserveLaunchProvenance({ record, existing, options }: OwnedRecordFields): void {
+  // Never set by a snapshot, an import or a full-record write, and never cleared or replaced.
+  if (!options.forwardedGovernanceWrite || existing?.forwardedGovernance)
+    record.forwardedGovernance = existing?.forwardedGovernance;
+  if (!options.factoryRunnerWrite || existing?.factoryRunnerProjectId)
+    record.factoryRunnerProjectId = existing?.factoryRunnerProjectId;
+  if (!options.factoryRunnerWrite || existing?.factoryPrivateAcceptance)
+    record.factoryPrivateAcceptance = existing?.factoryPrivateAcceptance;
+  if (!options.factoryAcceptanceReplyWrite) {
+    record.factoryAcceptanceReply = existing?.factoryAcceptanceReply;
+    record.factoryAcceptanceReplySeq = existing?.factoryAcceptanceReplySeq;
+  }
+  if (!options.workerGovernanceWrite || existing?.workerGovernance)
+    record.workerGovernance = existing?.workerGovernance;
+}
+
 // Snapshot writers cannot rewrite state owned by dedicated serialized mutations.
 function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFields): void {
-  if (!options.goalReviewWrite && existing)
-    record.blockedGoalReviewNeeded = existing.blockedGoalReviewNeeded;
-  if (!options.journalWrite && existing) record.journal = existing.journal;
-  if (!options.questionsWrite && existing) record.questions = existing.questions;
   if (!options.checklistWrite) preserveManagedChecklist(record, existing);
-  if (!options.blockedReviewWrite && existing) {
+  preserveLaunchProvenance({ record, existing, options });
+  if (!options.checklistWakeWrite)
+    record.checklistWakeGenerations = existing?.checklistWakeGenerations;
+  if (!existing) return;
+  if (!options.goalReviewWrite) record.blockedGoalReviewNeeded = existing.blockedGoalReviewNeeded;
+  if (!options.journalWrite) record.journal = existing.journal;
+  if (!options.questionsWrite) {
+    record.questions = existing.questions;
+    record.leadLaunches = existing.leadLaunches;
+  }
+  // The creator is recorded with the thread's first write and never changes afterwards (#659).
+  if (existing.createdByAgentId !== undefined) record.createdByAgentId = existing.createdByAgentId;
+  if (!options.blockedReviewWrite) {
+    record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
   }
 }
 
+/**
+ * A write still holding the session a native copy replaced (read before the copy, written after)
+ * keeps the copy, so it never points the thread back at the original another program holds.
+ */
+function preserveCopiedNativeSession(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  const copy = existing?.persistence;
+  const forkedFrom = copy?.metadata?.forkedFrom;
+  if (!copy || typeof forkedFrom !== "string" || !record.persistence) return;
+  if (record.persistence.provider !== copy.provider) return;
+  if (record.persistence.sessionId === copy.sessionId) {
+    record.persistence.metadata = { ...record.persistence.metadata, forkedFrom };
+  } else if (record.persistence.sessionId === forkedFrom) {
+    record.persistence = copy;
+  }
+}
+
 /** Tool access is fixed at creation. No later snapshot or update can widen it. */
 function preserveToolAccess(record: StoredAgentRecord, existing: StoredAgentRecord | null): void {
+  if (existing?.config?.factoryCodexBoundary) {
+    record.config = {
+      ...record.config,
+      factoryCodexBoundary: existing.config.factoryCodexBoundary,
+    };
+  }
+  if (existing?.config?.factoryReviewHead) {
+    record.config = { ...record.config, factoryReviewHead: existing.config.factoryReviewHead };
+  }
   if (existing?.config?.toolAccess === "none" && record.config?.toolAccess !== "none") {
     record.config = { ...record.config, toolAccess: "none" };
   }
 }
+
+/** Finished launch records kept for audit beyond the open ones. */
+const RETAINED_LEAD_LAUNCHES = 20;
 
 class CorruptJournalError extends Error {
   constructor(cause: unknown) {
