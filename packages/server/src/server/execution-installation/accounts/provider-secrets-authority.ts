@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  GATEWAY_API_KEY_FIELD,
+  GatewaySecretValueSchema,
   isProviderSecretName,
   isInstallationSecretName,
   isSpeechSecretField,
@@ -25,6 +27,7 @@ const TargetSchema = z.strictObject({
   providerId: z.string().min(1),
   excluded: z.boolean(),
   applied: z.boolean(),
+  gatewayWithdrawal: z.literal(true).optional(),
   conflicts: z.array(NameSchema),
 });
 const RecordSchema = z.strictObject({
@@ -35,6 +38,13 @@ const RecordSchema = z.strictObject({
   scanned: z.boolean(),
   cleared: z.array(NameSchema).optional(),
   secrets: z.record(NameSchema, SecretSchema),
+  gateway: z
+    .strictObject({
+      address: z.string().nullable(),
+      keyRevision: RevisionSchema.optional(),
+      fenceRevision: RevisionSchema.optional(),
+    })
+    .optional(),
   conflicts: z.array(z.strictObject({ name: NameSchema, serverIds: z.array(z.string()) })),
   targets: z.array(TargetSchema),
 });
@@ -45,6 +55,7 @@ type EnvironmentProviders = Record<string, Record<string, string> | undefined>;
 
 export interface ProviderSecretsPolicy {
   revision: number;
+  gatewayAddress?: string;
   /** Removed, or no longer in the shared catalog. Values are withdrawn and discarded. */
   removed: boolean;
   targets: Array<{ serverId: string; providerId: string; excluded: boolean }>;
@@ -58,7 +69,7 @@ export class ProviderSecretsUnsupportedError extends Error {
 }
 
 interface AuthorityPorts {
-  kind?: "speech";
+  kind?: "speech" | "gateway";
   installationId: string;
   read(): unknown;
   persist(state: ProviderSecretsState): void;
@@ -69,7 +80,25 @@ interface AuthorityPorts {
   /** Every provider env in one environment, for one-time import. Throws when unreachable. */
   readEnvironment(serverId: string): Promise<EnvironmentProviders>;
   deliver(delivery: ProviderSecretsDelivery): Promise<ProviderSecretsReceipt>;
+  gatewayKeyMissing?(serverId: string, providerId: string): Promise<boolean>;
   now(): Date;
+}
+
+function matchesDeliveryReceipt(
+  delivery: ProviderSecretsDelivery,
+  receipt: ProviderSecretsReceipt,
+): boolean {
+  return (
+    receipt.kind === delivery.kind &&
+    receipt.installationId === delivery.installationId &&
+    receipt.serverId === delivery.serverId &&
+    receipt.definitionId === delivery.definitionId &&
+    receipt.providerId === delivery.providerId &&
+    receipt.revision === delivery.revision &&
+    receipt.policyRevision === delivery.policyRevision &&
+    receipt.digest === providerSecretsDeliveryDigest(delivery) &&
+    (delivery.kind !== "gateway" || receipt.conflicts.length === 0)
+  );
 }
 
 function last4(value: string): string | null {
@@ -92,6 +121,8 @@ export class ProviderSecretsAuthority {
     const parsed = ProviderSecretsStateSchema.safeParse(ports.read());
     if (!parsed.success) throw new ProviderSecretsDeliveryError();
     this.records = parsed.data;
+    if (this.records.some((record) => Boolean(record.gateway) !== (ports.kind === "gateway")))
+      throw new ProviderSecretsDeliveryError();
     if (
       this.records.some((record) =>
         Object.keys(record.secrets).some((name) => !this.validName(name)),
@@ -102,10 +133,15 @@ export class ProviderSecretsAuthority {
       throw new ProviderSecretsDeliveryError();
   }
 
+  private record(definitionId: string) {
+    return this.records.find((item) => item.definitionId === definitionId);
+  }
+
   status(definitionId: string): ProviderSecretsStatus {
     if (this.persistenceFailed) throw new ProviderSecretsDeliveryError();
     const policy = this.ports.policy(definitionId);
     const record = this.records.find((item) => item.definitionId === definitionId);
+    if (this.ports.kind === "gateway") return this.gatewayStatus(definitionId, policy, record);
     const current = this.currentPolicy(record, policy);
     const environments: ProviderSecretEnvironmentStatus[] = [];
     for (const target of policy.targets) {
@@ -156,6 +192,62 @@ export class ProviderSecretsAuthority {
     );
   }
 
+  private gatewayStatus(
+    definitionId: string,
+    policy: ProviderSecretsPolicy,
+    record: SecretsRecord | undefined,
+  ): ProviderSecretsStatus {
+    const address = record?.gateway?.address;
+    const key =
+      address && address === policy.gatewayAddress
+        ? record?.secrets[GATEWAY_API_KEY_FIELD]
+        : undefined;
+    const current = this.currentPolicy(record, policy);
+    const environments: ProviderSecretEnvironmentStatus[] = [];
+    for (const target of policy.targets) {
+      const environment = this.ports.environment(target.serverId);
+      if (!environment) continue;
+      const entry: ProviderSecretEnvironmentStatus = {
+        serverId: target.serverId,
+        kind: environment.kind,
+        status: "pending",
+      };
+      const saved = record?.targets.find(
+        (item) => item.serverId === target.serverId && item.providerId === target.providerId,
+      );
+      const failure = this.failures.get(`${definitionId}\0${target.serverId}`);
+      if (target.excluded) {
+        entry.status = "excluded";
+        entry.message = failure;
+      } else if (failure) {
+        entry.status = "failed";
+        entry.message = failure;
+      } else if (saved?.gatewayWithdrawal) entry.message = "Withdrawing the previous gateway key";
+      else if (!key) entry.message = "Enter a key for this model gateway";
+      else if (current && saved?.applied) entry.status = "delivered";
+      environments.push(entry);
+    }
+    return {
+      definitionId,
+      secrets: key
+        ? [
+            {
+              name: GATEWAY_API_KEY_FIELD,
+              updatedAt: key.updatedAt,
+              source: key.source,
+              last4: null,
+            },
+          ]
+        : [],
+      environments,
+      conflicts: [],
+      ready:
+        key !== undefined &&
+        environments.some((entry) => entry.status === "delivered") &&
+        environments.every((entry) => entry.status === "delivered" || entry.status === "excluded"),
+    };
+  }
+
   private currentPolicy(record: SecretsRecord | undefined, policy: ProviderSecretsPolicy) {
     return this.ports.kind === "speech" || record?.policyRevision === policy.revision;
   }
@@ -193,6 +285,86 @@ export class ProviderSecretsAuthority {
     return this.records.find((record) => record.definitionId === definitionId)?.revision ?? 0;
   }
 
+  setGateway(definitionId: string, expectedSettingsRevision: number, value: string): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.ports.kind !== "gateway" || !GatewaySecretValueSchema.safeParse(value).success)
+        throw new ProviderSecretsDeliveryError();
+      const policy = this.ports.policy(definitionId);
+      if (expectedSettingsRevision !== policy.revision) throw new ProviderSecretsConflictError();
+      if (policy.removed || !policy.gatewayAddress) throw new ProviderSecretsDeliveryError();
+      const previous = this.record(definitionId);
+      const sameAddress = previous?.gateway?.address === policy.gatewayAddress;
+      const sameKey = previous?.secrets[GATEWAY_API_KEY_FIELD]?.value === value;
+      if (sameAddress && sameKey && previous?.policyRevision === policy.revision) {
+        // An explicit write at a newer settings revision is authoritative across an earlier edit.
+        const binding = previous.gateway;
+        const keyRevision =
+          binding && binding.keyRevision !== expectedSettingsRevision
+            ? expectedSettingsRevision
+            : binding?.keyRevision;
+        // Saving the same key again delivers the same generation again. A daemon restored
+        // without its key file writes it back; one that still holds it changes nothing.
+        const targets = previous.targets.map((target) =>
+          target.applied && !target.excluded && !target.gatewayWithdrawal
+            ? { ...target, applied: false }
+            : target,
+        );
+        const updated = {
+          ...previous,
+          targets,
+          ...(binding ? { gateway: { ...binding, keyRevision } } : {}),
+        };
+        this.commit(this.records.map((record) => (record === previous ? updated : record)));
+        return;
+      }
+      const key = { value, updatedAt: this.ports.now().toISOString(), source: "owner" as const };
+      const addressChanged = previous !== undefined && !sameAddress;
+      this.replaceGatewayRecord(definitionId, policy, {
+        key,
+        keyRevision: expectedSettingsRevision,
+        fenceRevision: addressChanged ? policy.revision : undefined,
+      });
+    });
+  }
+
+  /** A committed edit revokes even an old key for an address the owner has since reopened. */
+  invalidateGatewayAddress(definitionId: string, committedSettingsRevision: number): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.ports.kind !== "gateway") throw new ProviderSecretsDeliveryError();
+      const policy = this.ports.policy(definitionId);
+      if (committedSettingsRevision > policy.revision) throw new ProviderSecretsConflictError();
+      const previous = this.record(definitionId);
+      const sameSettingsEpoch = !previous || previous.policyRevision <= policy.revision;
+      if (sameSettingsEpoch && (previous?.gateway?.fenceRevision ?? 0) >= committedSettingsRevision)
+        return;
+      const held = previous?.gateway;
+      const keyRevision = held?.keyRevision;
+      const key =
+        sameSettingsEpoch &&
+        held?.address === policy.gatewayAddress &&
+        keyRevision !== undefined &&
+        keyRevision >= committedSettingsRevision
+          ? previous?.secrets[GATEWAY_API_KEY_FIELD]
+          : undefined;
+      this.replaceGatewayRecord(definitionId, policy, {
+        key,
+        keyRevision,
+        fenceRevision: committedSettingsRevision,
+      });
+    });
+  }
+
+  gatewayAddressWithdrawalComplete(definitionId: string, serverId: string, providerId: string) {
+    const record = this.record(definitionId);
+    if (this.ports.kind !== "gateway" || !record?.gateway?.fenceRevision || this.persistenceFailed)
+      return false;
+    if (record.policyRevision !== this.ports.policy(definitionId).revision) return false;
+    const target = record.targets.find(
+      (item) => item.serverId === serverId && item.providerId === providerId,
+    );
+    return target !== undefined && !target.gatewayWithdrawal;
+  }
+
   /** Validate all expected revisions before one durable commit of all changed sites. */
   updateMany(
     updates: Array<{
@@ -202,6 +374,7 @@ export class ProviderSecretsAuthority {
     }>,
   ): Promise<void> {
     return this.enqueue(async () => {
+      if (this.ports.kind === "gateway") throw new ProviderSecretsDeliveryError();
       if (new Set(updates.map((update) => update.definitionId)).size !== updates.length)
         throw new ProviderSecretsDeliveryError();
       const replacements = updates.map(({ definitionId, changes, expectedRevision }) => {
@@ -247,6 +420,10 @@ export class ProviderSecretsAuthority {
       await this.enqueue(async () => {
         for (const original of this.records) {
           const policy = this.ports.policy(original.definitionId);
+          if (this.ports.kind === "gateway") {
+            this.reconcileGatewayRecord(original, policy);
+            continue;
+          }
           if (
             (this.ports.kind !== "speech" && policy.revision !== original.policyRevision) ||
             (policy.removed && Object.keys(original.secrets).length > 0) ||
@@ -269,8 +446,7 @@ export class ProviderSecretsAuthority {
         }
       });
       for (const record of this.records)
-        for (const target of record.targets)
-          if (!target.applied) await this.deliverTarget(record, target);
+        for (const target of record.targets) await this.synchronizeTarget(record, target);
     })();
     this.reconciliation = task.finally(() => {
       this.reconciliation = null;
@@ -279,14 +455,59 @@ export class ProviderSecretsAuthority {
   }
 
   private validName(name: string): boolean {
+    if (this.ports.kind === "gateway") return name === GATEWAY_API_KEY_FIELD;
     return this.ports.kind === "speech" ? isSpeechSecretField(name) : isProviderSecretName(name);
   }
 
-  private async deliverTarget(record: SecretsRecord, target: SecretsRecord["targets"][number]) {
-    // A key must never be paired with an unresolved endpoint in another environment.
-    if (this.ports.kind === "speech" && record.conflicts.length > 0 && !target.excluded) return;
-    const key = `${record.definitionId}\0${target.serverId}`;
-    const label = this.ports.environment(target.serverId)?.label ?? "the environment";
+  private async synchronizeTarget(record: SecretsRecord, target: SecretsRecord["targets"][number]) {
+    const gateway = record.gateway !== undefined;
+    const hasKey = !target.excluded && record.secrets[GATEWAY_API_KEY_FIELD] !== undefined;
+    // Recheck an applied active generation. A restored daemon may have kept its receipt but lost
+    // the private key file. The receiver only writes it when the exact record is missing.
+    if (target.applied) {
+      if (!gateway || !hasKey || !this.ports.gatewayKeyMissing) return;
+      try {
+        if (!(await this.ports.gatewayKeyMissing(target.serverId, target.providerId))) return;
+      } catch {
+        // An unreachable daemon has not reported a lost key. Its next observation can retry.
+        return;
+      }
+    }
+    await this.deliverTarget(record, target);
+    if (!gateway || !hasKey || !target.gatewayWithdrawal) return;
+    const latest = this.record(record.definitionId);
+    const saved = latest?.targets.find(
+      (item) => item.serverId === target.serverId && item.providerId === target.providerId,
+    );
+    if (latest?.revision === record.revision && saved && !saved.gatewayWithdrawal && !saved.applied)
+      await this.deliverTarget(latest, saved);
+  }
+
+  private deliveryFor(
+    record: SecretsRecord,
+    target: SecretsRecord["targets"][number],
+  ): ProviderSecretsDelivery {
+    const scope = {
+      installationId: this.ports.installationId,
+      serverId: target.serverId,
+      definitionId: record.definitionId,
+      providerId: target.providerId,
+      revision: record.revision,
+      policyRevision: record.policyRevision,
+    };
+    if (this.ports.kind === "gateway") {
+      const address = record.gateway?.address;
+      const key = record.secrets[GATEWAY_API_KEY_FIELD]?.value;
+      const deliversKey = !target.excluded && address && key;
+      const beforeReplacement = Boolean(deliversKey && target.gatewayWithdrawal);
+      return {
+        ...scope,
+        kind: "gateway",
+        revision: beforeReplacement ? record.revision - 1 : record.revision,
+        values: address && key && !target.excluded && !beforeReplacement ? { address, key } : {},
+        overwrite: [],
+      };
+    }
     const values = target.excluded
       ? {}
       : Object.fromEntries(
@@ -299,29 +520,18 @@ export class ProviderSecretsAuthority {
           .map(([name]) => name)
           .concat(record.cleared ?? [])
           .sort();
-    const delivery: ProviderSecretsDelivery = {
-      ...(this.ports.kind ? { kind: this.ports.kind } : {}),
-      installationId: this.ports.installationId,
-      serverId: target.serverId,
-      definitionId: record.definitionId,
-      providerId: target.providerId,
-      revision: record.revision,
-      policyRevision: record.policyRevision,
-      values,
-      overwrite,
-    };
+    return { ...scope, ...(this.ports.kind ? { kind: this.ports.kind } : {}), values, overwrite };
+  }
+
+  private async deliverTarget(record: SecretsRecord, target: SecretsRecord["targets"][number]) {
+    // A key must never be paired with an unresolved endpoint in another environment.
+    if (this.ports.kind === "speech" && record.conflicts.length > 0 && !target.excluded) return;
+    const key = `${record.definitionId}\0${target.serverId}`;
+    const label = this.ports.environment(target.serverId)?.label ?? "the environment";
+    const delivery = this.deliveryFor(record, target);
     try {
       const receipt = await this.ports.deliver(delivery);
-      const matching =
-        receipt.kind === delivery.kind &&
-        receipt.installationId === delivery.installationId &&
-        receipt.serverId === delivery.serverId &&
-        receipt.definitionId === delivery.definitionId &&
-        receipt.providerId === delivery.providerId &&
-        receipt.revision === delivery.revision &&
-        receipt.policyRevision === delivery.policyRevision &&
-        receipt.digest === providerSecretsDeliveryDigest(delivery);
-      if (!matching) throw new ProviderSecretsDeliveryError();
+      if (!matchesDeliveryReceipt(delivery, receipt)) throw new ProviderSecretsDeliveryError();
       await this.enqueue(async () => {
         if (
           this.ports.kind !== "speech" &&
@@ -335,12 +545,29 @@ export class ProviderSecretsAuthority {
         );
         // A save during delivery starts a new generation that still needs its own delivery.
         if (!updated || !saved || updated.revision !== record.revision) return;
-        saved.applied = true;
-        saved.conflicts = receipt.conflicts.filter((name) => Object.hasOwn(values, name));
-        this.commit(next);
+        if (delivery.kind === "gateway") {
+          const intermediate = delivery.revision !== record.revision;
+          // Reconciliation of an already applied gateway does not rewrite the private state.
+          if (saved.gatewayWithdrawal || !saved.applied) {
+            delete saved.gatewayWithdrawal;
+            saved.applied = !intermediate;
+            this.commit(next);
+          }
+        } else {
+          saved.applied = true;
+          saved.conflicts = receipt.conflicts.filter((name) =>
+            Object.hasOwn(delivery.values, name),
+          );
+          this.commit(next);
+        }
         this.failures.delete(key);
       });
     } catch (error) {
+      if (
+        delivery.kind === "gateway" &&
+        this.record(record.definitionId)?.revision !== record.revision
+      )
+        return;
       // Offline environments retain pending delivery and retry the identical generation.
       this.failures.set(
         key,
@@ -353,6 +580,7 @@ export class ProviderSecretsAuthority {
 
   /** Adopt values that exist in exactly one form across bound environments; report the rest. */
   private async importExisting() {
+    if (this.ports.kind === "gateway") return;
     const pending = this.ports.definitions().filter((definitionId) => {
       const record = this.records.find((item) => item.definitionId === definitionId);
       return !record?.scanned;
@@ -423,6 +651,67 @@ export class ProviderSecretsAuthority {
     return observed;
   }
 
+  private reconcileGatewayRecord(previous: SecretsRecord, policy: ProviderSecretsPolicy) {
+    const addressChanged = previous.gateway?.address !== (policy.gatewayAddress ?? null);
+    const existing = previous.secrets[GATEWAY_API_KEY_FIELD];
+    if (
+      !addressChanged &&
+      previous.policyRevision === policy.revision &&
+      !(policy.removed && existing)
+    )
+      return;
+    const keyRevision = previous.gateway?.keyRevision;
+    this.replaceGatewayRecord(previous.definitionId, policy, {
+      key: addressChanged || policy.removed ? undefined : existing,
+      keyRevision: keyRevision === undefined ? undefined : Math.min(keyRevision, policy.revision),
+      fenceRevision: addressChanged ? policy.revision : undefined,
+    });
+  }
+
+  private replaceGatewayRecord(
+    definitionId: string,
+    policy: ProviderSecretsPolicy,
+    change: { key?: z.infer<typeof SecretSchema>; keyRevision?: number; fenceRevision?: number },
+  ) {
+    const previous = this.record(definitionId);
+    const secrets: SecretsRecord["secrets"] = {};
+    if (change.key) secrets[GATEWAY_API_KEY_FIELD] = change.key;
+    const next = this.nextRecord(definitionId, policy, { secrets, conflicts: [], scanned: true });
+    // A migrated coordinator can lack this private file while the daemon retains a snapshot's
+    // receipt. Start a fresh gateway generation above receipts from an older wall-clock epoch.
+    if (!previous) next.revision = Math.max(next.revision, this.ports.now().getTime());
+    if (!Number.isSafeInteger(next.revision)) throw new ProviderSecretsDeliveryError();
+    // Snapshot restore can roll back shared settings revisions without rolling back this state.
+    const priorFence =
+      previous && previous.policyRevision <= policy.revision
+        ? previous.gateway?.fenceRevision
+        : undefined;
+    const fenceRevision = change.fenceRevision ?? priorFence;
+    next.gateway = {
+      address: policy.gatewayAddress ?? null,
+      ...(change.key && change.keyRevision !== undefined
+        ? { keyRevision: change.keyRevision }
+        : {}),
+      ...(fenceRevision !== undefined ? { fenceRevision } : {}),
+    };
+    for (const target of next.targets) {
+      const saved = previous?.targets.find(
+        (item) => item.serverId === target.serverId && item.providerId === target.providerId,
+      );
+      if (change.fenceRevision !== undefined || saved?.gatewayWithdrawal) {
+        target.gatewayWithdrawal = true;
+        target.applied = false;
+      }
+    }
+    // A receiver binds one payload to each revision. Reserve separate revisions for an empty
+    // withdrawal followed by a new key on the same binding.
+    if (change.key && next.targets.some((target) => target.gatewayWithdrawal && !target.excluded)) {
+      next.revision += 1;
+      if (!Number.isSafeInteger(next.revision)) throw new ProviderSecretsDeliveryError();
+    }
+    this.commit([...this.records.filter((item) => item.definitionId !== definitionId), next]);
+  }
+
   private nextRecord(
     definitionId: string,
     policy: ProviderSecretsPolicy,
@@ -430,7 +719,7 @@ export class ProviderSecretsAuthority {
       scanned?: boolean;
       cleared?: string[];
     },
-  ) {
+  ): SecretsRecord {
     const previous = this.records.find((item) => item.definitionId === definitionId);
     const revision = (previous?.revision ?? 0) + 1;
     if (!Number.isSafeInteger(revision)) throw new ProviderSecretsDeliveryError();

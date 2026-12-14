@@ -81,6 +81,17 @@ describe("SessionAuthorization", () => {
     }
   });
 
+  test("gateway connection testing requires daemon management", () => {
+    const request = inboundMessage("provider.gateway.test.request");
+    const response = outboundMessage("provider.gateway.test.response");
+    const reader = new SessionAuthorization(["daemon.read"]);
+    const manager = new SessionAuthorization(["daemon.manage"]);
+    expect(reader.allowsInbound(request)).toBe(false);
+    expect(reader.allowsOutbound(response)).toBe(false);
+    expect(manager.allowsInbound(request)).toBe(true);
+    expect(manager.allowsOutbound(response)).toBe(true);
+  });
+
   test("origin inspection is read-only while admission requires daemon management", () => {
     const inspect: SessionInboundMessage = {
       type: "daemon.config.get_origin_admission.request",

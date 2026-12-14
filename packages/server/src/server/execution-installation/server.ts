@@ -129,7 +129,12 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-progress.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import path from "node:path";
-import express, { type Request, type Response, type NextFunction } from "express";
+import express, {
+  type ErrorRequestHandler,
+  type NextFunction,
+  type Request,
+  type Response,
+} from "express";
 import type { Logger } from "pino";
 import { z } from "zod";
 import {
@@ -164,6 +169,7 @@ import {
   inspectInstallationCoordinator,
 } from "./daemon.js";
 import { CoordinatorBootstrapPreparationSchema } from "@getpaseo/protocol/coordinator-bootstrap";
+import { ProviderGatewayTestRequestSchema } from "@getpaseo/protocol/provider-gateway-test";
 import {
   ContainerAdmissionRefused,
   delegateToContainer,
@@ -237,6 +243,7 @@ function ownerSettingsSnapshot(
     timeZoneAware: boolean;
     automaticPrimaryAware: boolean;
     accountOrderMovesAware: boolean;
+    gatewayAccountsAware: boolean;
   },
 ) {
   const catalogs = [snapshot.settings, ...Object.values(snapshot.conflicts?.candidates ?? {})];
@@ -262,6 +269,7 @@ function ownerSettingsSnapshot(
       catalog.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
     else delete catalog.accountOrderMoves;
     if (!client.automaticPrimaryAware) withoutAutomaticPolicy(catalog);
+    if (!client.gatewayAccountsAware) withoutGatewayAccounts(catalog);
   }
   return snapshot;
 }
@@ -272,6 +280,13 @@ function withoutAutomaticPolicy(catalog: InstallationSettings) {
   for (const provider of catalog.providerDefinitions ?? []) delete provider.policy.automaticPrimary;
 }
 
+function withoutGatewayAccounts(catalog: InstallationSettings) {
+  if (catalog.providerDefinitions)
+    catalog.providerDefinitions = catalog.providerDefinitions.filter(
+      (provider) => provider.accountSetup?.provider !== "gateway",
+    );
+}
+
 function ownerSettingsClient(req: Request) {
   return {
     removalAware: req.get("X-Vorteo-Provider-Removal") === "1",
@@ -280,6 +295,7 @@ function ownerSettingsClient(req: Request) {
     timeZoneAware: req.get("X-Vorteo-Time-Zone") === "1",
     automaticPrimaryAware: req.get("X-Vorteo-Automatic-Primary") === "1",
     accountOrderMovesAware: req.get("X-Vorteo-Account-Order-Moves") === "1",
+    gatewayAccountsAware: req.get("X-Vorteo-Gateway-Accounts") === "1",
   };
 }
 
@@ -1940,6 +1956,7 @@ export function createInstallationServer(
     else snapshot.settings.accountOrderMoves ??= { ...UNSET_ACCOUNT_ORDER_MOVES };
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
+    if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
       serverId: environment.serverId,
@@ -2887,8 +2904,64 @@ export function createInstallationServer(
     sendConnections(req, res);
   });
   app.post("/api/installation/owner/profiles/query", (_req, res) => res.json(profiles.status()));
+  const ownerGatewayTestInput = ProviderGatewayTestRequestSchema.pick({
+    address: true,
+    key: true,
+    plainHttp: true,
+  }).strict();
+  /** Answers once and never rejects: every failure becomes "unreachable". */
+  async function testOwnerGateway(
+    input: z.infer<typeof ownerGatewayTestInput>,
+    res: Response,
+  ): Promise<void> {
+    try {
+      const host = await connectInstallationDaemon(config, "host");
+      try {
+        if (host.getLastServerInfoMessage()?.features?.gatewayTest !== true) {
+          res.status(409).json({ outcome: "update_required" });
+          return;
+        }
+        res.json(await host.testGateway(input));
+      } finally {
+        await host.close();
+      }
+    } catch {
+      if (!res.headersSent) res.json({ outcome: "unreachable" });
+    }
+  }
+  app.post("/api/installation/owner/gateway/test", (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const input = ownerGatewayTestInput.safeParse(req.body);
+    if (!input.success) {
+      res.status(400).json({ outcome: "refused" });
+      return;
+    }
+    void testOwnerGateway(input.data, res);
+  });
+  // A body that is not valid JSON can carry the typed key, and the parser keeps its raw text on the
+  // error. Answer here, before the final handler logs the error, as the key routes do.
+  const gatewayTestParseFailure: ErrorRequestHandler = (_error, _req, res, _next) => {
+    res.status(400).json({ outcome: "refused" });
+  };
+  app.use("/api/installation/owner/gateway/test", gatewayTestParseFailure);
+  /**
+   * The gateway headers of an owner settings answer, read or save alike, so a save's answer never
+   * drops the paused notice. COMPAT(gatewayDefinitionsPaused): added 2026-12-10. A header, never a
+   * body field, so a strict older reader is unaffected; only aware clients get it.
+   */
+  const setGatewaySettingsHeaders = (
+    res: Response,
+    client: ReturnType<typeof ownerSettingsClient>,
+  ) => {
+    if (!client.gatewayAccountsAware) return;
+    res.setHeader("X-Vorteo-Gateway-Accounts", "1");
+    if (settings.gatewayDefinitionsUnavailable())
+      res.setHeader("X-Vorteo-Gateway-Definitions-Unavailable", "1");
+  };
   app.post("/api/installation/owner/settings/read", (req, res) => {
-    res.json(ownerSettingsSnapshot(settings.snapshot(), ownerSettingsClient(req)));
+    const client = ownerSettingsClient(req);
+    setGatewaySettingsHeaders(res, client);
+    res.json(ownerSettingsSnapshot(settings.snapshot(), client));
   });
   app.post("/api/installation/owner/factory/lean", (req, res, next) => {
     // The common owner middleware also accepts the installation password. This route
@@ -3042,11 +3115,16 @@ export function createInstallationServer(
     const input = InstallationSettingsUpdateSchema.parse(req.body);
     const client = ownerSettingsClient(req);
     const current = settings.snapshot();
+    // The guards below judge the catalog this client could see: a gateway-unaware client never
+    // saw gateway entries, and its save puts them back as they are, markers included.
+    const visible = (current.settings?.providerDefinitions ?? []).filter(
+      (provider) => client.gatewayAccountsAware || provider.accountSetup?.provider !== "gateway",
+    );
     if (
       !client.removalAware &&
       input.settings.providerDefinitions &&
       (input.settings.providerDefinitions.some((provider) => provider.removed !== undefined) ||
-        current.settings?.providerDefinitions?.some((provider) => provider.removed))
+        visible.some((provider) => provider.removed))
     )
       throw new InstallationSettingsConflict(current.revision);
     // COMPAT(primaryConnectionAutomatic): added 2026-11-25, remove after 2027-05-25. An older
@@ -3054,14 +3132,17 @@ export function createInstallationServer(
     if (
       !client.automaticPrimaryAware &&
       input.settings.providerDefinitions &&
-      current.settings?.providerDefinitions?.some(
-        (provider) => provider.policy.automaticPrimary !== undefined,
-      )
+      visible.some((provider) => provider.policy.automaticPrimary !== undefined)
     )
       throw new InstallationSettingsConflict(current.revision);
+    // COMPAT(gatewayAccounts): added 2026-12-09. Older clients read the catalog without gateway
+    // entries; their saves keep the hidden entries in place instead of deleting them.
     void settings
-      .update(input)
-      .then((snapshot) => res.json(ownerSettingsSnapshot(snapshot, client)), next);
+      .update(input, { gatewayAccountsHidden: !client.gatewayAccountsAware })
+      .then((snapshot) => {
+        setGatewaySettingsHeaders(res, client);
+        return res.json(ownerSettingsSnapshot(snapshot, client));
+      }, next);
   });
   const readProfiles = (_req: Request, res: Response) => {
     const snapshot = profiles.snapshot();

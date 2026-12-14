@@ -42,6 +42,15 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
     return structuredClone(this.config);
   }
 
+  /** Unset means the fake does not implement the gateway support check. */
+  gatewaySupported: boolean | undefined = undefined;
+  gatewaySupportChecks = 0;
+  supportsGatewayAccounts?: () => Promise<boolean> = async () => {
+    this.gatewaySupportChecks += 1;
+    if (this.offline) throw new Error("environment offline");
+    return this.gatewaySupported === true;
+  };
+
   accountCreations: string[] = [];
   loseAccountReply = false;
   rejectAccountSetup = false;
@@ -57,7 +66,7 @@ export class SettingsEnvironmentFake implements SettingsEnvironment {
       if (!id || !definition.accountSetup || this.config.providers[id]) continue;
       this.accountCreations.push(id);
       this.config.providers[id] = {
-        extends: definition.accountSetup.provider,
+        extends: definition.providerType,
         ...definition.policy,
         env: { LOCAL_ACCOUNT_HOME: `/private/${this.serverId}/${id}` },
       };

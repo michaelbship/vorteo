@@ -19,6 +19,13 @@ import { installationProviderReference } from "@getpaseo/protocol/installation-s
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { isConnectionError, toErrorMessage } from "@/utils/error-messages";
 import { useReportActionError } from "@/hooks/use-action-error";
+import { useFormPreferences } from "@/hooks/use-form-preferences";
+import type { NewThreadProvider } from "@/create-agent-preferences/preferences";
+
+const NEW_THREAD_PROVIDER_OPTIONS: { value: NewThreadProvider; label: string }[] = [
+  { value: "overall", label: "Last used overall" },
+  { value: "subscription", label: "Last used subscription" },
+];
 
 export function WorkspaceDefaultsSection() {
   const { settings, updateSettings } = useAppSettings();
@@ -75,6 +82,16 @@ export function WorkspaceDefaultsSection() {
     (value: string) => void save({ account: value || null }),
     [save],
   );
+  const { preferences, updatePreferences } = useFormPreferences();
+  const changeNewThreadProvider = useCallback(
+    (newThreadProvider: NewThreadProvider) => {
+      setProblem(null);
+      updatePreferences((current) => ({ ...current, newThreadProvider })).catch((error) =>
+        setProblem(toErrorMessage(error)),
+      );
+    },
+    [updatePreferences],
+  );
   const changeSuggestRelated = useCallback(
     async (value: boolean) => {
       setPending(true);
@@ -110,6 +127,13 @@ export function WorkspaceDefaultsSection() {
           options={[{ value: "", label: "Automatic" }, ...accounts]}
           onValueChange={changeAccount}
           disabled={pending}
+        />
+        <SettingsSelect
+          label="New threads open on"
+          hint="A model gateway is paid per use. Choose Last used subscription to skip it when opening new threads."
+          value={preferences.newThreadProvider ?? "overall"}
+          options={NEW_THREAD_PROVIDER_OPTIONS}
+          onValueChange={changeNewThreadProvider}
         />
         <SettingsSwitch
           label="Suggest an existing workspace"

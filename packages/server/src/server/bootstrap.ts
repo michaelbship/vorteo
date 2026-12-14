@@ -275,6 +275,11 @@ import {
 import { createGovernedPlacementValidator } from "./schedule/governed-placement.js";
 import { QuotaGovernorStore } from "./agent/quota-reserve/governor-store.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
+import { accountIsConfigured, attachHostKeyCleanup } from "./host-keys/host-key-cleanup.js";
+import { createHostKeyStore } from "./host-keys/host-key-store.js";
+import { createGatewayClient, gatewaySender } from "./gateway/gateway-client.js";
+import { createGatewaySource } from "./gateway/gateway-source.js";
+import { gatewayAccountsDirectory } from "./gateway/gateway-entry.js";
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import {
   resolveReloadableConfig,
@@ -910,6 +915,18 @@ export async function createPaseoDaemon(
     },
   });
   migrateLegacyProviderPreferences(daemonConfigStore, logger);
+  // Removes the key of every account that is no longer configured, now and after each change.
+  // The daemon's one host key store: created once here and passed on, so its lock covers every
+  // save, removal and cleanup.
+  const hostKeys = createHostKeyStore(config.paseoHome, {
+    logger,
+    isConfigured: (accountId) => accountIsConfigured(daemonConfigStore.get().providers, accountId),
+  });
+  attachHostKeyCleanup({ store: daemonConfigStore, keys: hostKeys, logger });
+  const gatewaySource = createGatewaySource({
+    client: createGatewayClient({ fetch: gatewaySender(fetch) }),
+    keys: hostKeys,
+  });
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
   void orchestrationSkills.autoUpdate().catch((error) => {
     logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
@@ -1187,6 +1204,7 @@ export async function createPaseoDaemon(
   const accountSessionHooks = mountInstallationAccountConsumers(app, {
     paseoHome: config.paseoHome,
     store: daemonConfigStore,
+    hostKeys,
     providerSessionActivity: (providerId) => agentManager.providerSessionActivity(providerId),
     providerBusyTitles: (providerId) => agentManager.providerBusyTitles(providerId),
     providerInUse,
@@ -1198,6 +1216,8 @@ export async function createPaseoDaemon(
           logger.warn({ providerId }, "Installation account provider catalog refresh is pending");
         });
     },
+    // A key delivered again, such as the owner saving it again, reopens a cached rejection here.
+    onGatewayKeyDelivered: (providerId) => providerSnapshotManager.gatewayKeyDelivered(providerId),
   });
 
   // Serve static files from public directory
@@ -1422,6 +1442,10 @@ export async function createPaseoDaemon(
     snapshotManager: {
       ...accountRouting.snapshotOptions,
       sessionHost: sessionHostRouting,
+      hostKeys,
+      gatewaySource,
+      gatewayAccountsRoot: gatewayAccountsDirectory(config.paseoHome),
+      paseoHome: config.paseoHome,
       refreshTimeoutMs: config.providerCatalogRefreshTimeoutMs,
       runtimeSettings: config.agentProviderSettings,
       providerOverrides: config.providerOverrides,

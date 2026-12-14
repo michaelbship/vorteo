@@ -739,6 +739,8 @@ export function createHostedAgentClient(input: {
     readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
+    // Gateway accounts, the only clients with a reason, never run in the session host.
+    unavailableReason: undefined,
     getDiagnostic: inner.getDiagnostic?.bind(inner),
     openResetCreditSession: inner.openResetCreditSession?.bind(inner),
     openQuotaObservationSession: inner.openQuotaObservationSession?.bind(inner),

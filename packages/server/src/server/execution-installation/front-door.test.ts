@@ -102,6 +102,7 @@ const PINNED_EXCLUSIONS = [
   "/api/installation/owner/connections",
   "/api/installation/owner/dev-environment/change",
   "/api/installation/owner/factory/lean",
+  "/api/installation/owner/gateway/test",
   "/api/installation/owner/health-dismissals",
   "/api/installation/owner/instruction-requests/decision",
   "/api/installation/owner/preview-reservations/release",

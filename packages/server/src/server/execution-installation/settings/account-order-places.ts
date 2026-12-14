@@ -25,7 +25,9 @@ function familyAccounts(definitions: readonly InstallationProvider[]) {
   );
   const families = new Map<string, Map<string, InstallationProvider[]>>();
   for (const definition of sorted) {
-    if (definition.removed) continue;
+    // A model gateway is not in the account order: threads never move onto it, Settings' Order
+    // section does not list it, and it keeps the place the Providers page gives it.
+    if (definition.removed || definition.accountSetup?.provider === "gateway") continue;
     const type = definition.providerType;
     const isDefault =
       !definition.accountId && Object.values(definition.bindings).every((id) => id === type);

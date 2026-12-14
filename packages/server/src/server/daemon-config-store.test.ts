@@ -121,6 +121,87 @@ describe("DaemonConfigStore", () => {
     }
   });
 
+  test("concurrent creations of one account binding commit once; the later one sees the first", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+    const binding = (address: string) => ({
+      extends: "claude",
+      label: "Gateway",
+      gateway: {},
+      env: { ANTHROPIC_BASE_URL: address },
+    });
+    const sameAddress = (address: string) => (existing: { env?: Record<string, string> }) => {
+      if (existing.env?.ANTHROPIC_BASE_URL !== address) throw new Error("already in use");
+    };
+    const results = await Promise.allSettled([
+      store.createProviderAccountBinding(
+        "gateway-a",
+        binding("https://one.example.test"),
+        sameAddress("https://one.example.test"),
+      ),
+      store.createProviderAccountBinding(
+        "gateway-a",
+        binding("https://two.example.test"),
+        sameAddress("https://two.example.test"),
+      ),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(store.get().providers["gateway-a"]?.env).toEqual({
+      ANTHROPIC_BASE_URL: "https://one.example.test",
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["gateway-a"]?.env).toEqual({
+      ANTHROPIC_BASE_URL: "https://one.example.test",
+    });
+  });
+
+  test("a client settings write cannot add the gateway mark or move a gateway's address or folder", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const env = {
+      ANTHROPIC_BASE_URL: "https://gw.example.test",
+      CLAUDE_CONFIG_DIR: path.join(paseoHome, "gateway-acme"),
+    };
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {
+        "gateway-acme": { extends: "claude", label: "Acme gateway", gateway: {}, env },
+        zai: { extends: "claude", label: "ZAI" },
+      },
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+    await expect(
+      store.patchFromClient({
+        providers: {
+          "gateway-acme": { env: { ...env, ANTHROPIC_BASE_URL: "http://gw.example.test" } },
+        },
+      }),
+    ).rejects.toThrow(/gateway/);
+    await expect(
+      store.patchFromClient({ providers: { "gateway-acme": { command: ["/elsewhere/claude"] } } }),
+    ).rejects.toThrow(/gateway/);
+    await expect(store.patchFromClient({ providers: { zai: { gateway: {} } } })).rejects.toThrow(
+      /gateway/,
+    );
+    // Other edits still go through.
+    await store.patchFromClient({ providers: { "gateway-acme": { label: "Renamed" } } });
+    expect(store.get().providers["gateway-acme"]).toMatchObject({ label: "Renamed", env });
+  });
+
   test("patch persists relay state and emits its field change", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);

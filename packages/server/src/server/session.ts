@@ -1,3 +1,4 @@
+import { answerGatewayTest } from "./gateway/gateway-test.js";
 import { readDashboardHistory } from "./dashboard-history.js";
 import { readDashboardScopeHistory } from "./dashboard-scope-history.js";
 import type { DashboardGetScopedRequest, DashboardSample } from "@getpaseo/protocol/messages";
@@ -51,6 +52,7 @@ import { setAgentGoalWithContext } from "./agent/agent-goal.js";
 import {
   createCodexAccount,
   createClaudeAccount,
+  createGatewayAccount,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
@@ -3821,6 +3823,20 @@ export class Session {
           });
         });
       }
+      case "provider.gateway.create_account.request":
+        return createGatewayAccount({
+          paseoHome: this.paseoHome,
+          store: this.daemonConfigStore,
+          creationId: msg.creationId,
+          name: msg.name,
+          address: msg.address,
+          ...(msg.plainHttp ? { plainHttp: true } : {}),
+        }).then((account) =>
+          this.emit({
+            type: "provider.gateway.create_account.response",
+            payload: { requestId: msg.requestId, ...account },
+          }),
+        );
       case "provider.claude.upgrade_account.request":
         return upgradeClaudeAccount({
           paseoHome: this.paseoHome,
@@ -4204,6 +4220,18 @@ export class Session {
       case "provider.reset.prepare.request":
       case "provider.reset.confirm.request":
         return this.providerCatalogSession.handleProviderResetRequest(msg);
+      case "provider.gateway.test.request":
+        return answerGatewayTest(msg).then((response) => {
+          // A confirmed owner Test reopens a cached rejection of the same key.
+          if (response.payload.outcome === "ok")
+            this.providerSnapshotManager.gatewayKeyAccepted({
+              key: msg.key,
+              address: msg.address,
+              plainHttp: msg.plainHttp === true,
+            });
+          this.emit(response);
+          return undefined;
+        });
       default:
         return undefined;
     }

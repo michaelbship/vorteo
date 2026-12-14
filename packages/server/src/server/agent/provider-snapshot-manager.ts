@@ -58,6 +58,9 @@ import {
 } from "./agent-configuration-validator.js";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import type { HostKeyStore } from "../host-keys/host-key-store.js";
+import { providerFailureDetail } from "../gateway/gateway-provider.js";
+import type { GatewaySource } from "../gateway/gateway-source.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
@@ -132,6 +135,14 @@ export interface ProviderSnapshotManagerOptions {
   /** Routes eligible sessions through the durable session host. */
   sessionHost?: HostedSessionRouting;
   resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  /** The daemon's one host key store, for model gateway accounts. */
+  hostKeys?: HostKeyStore;
+  /** Where gateway accounts' models come from. */
+  gatewaySource?: GatewaySource;
+  /** Where gateway accounts' own Claude folders live. */
+  gatewayAccountsRoot?: string;
+  /** The daemon's home folder, which holds the host key store a gateway's key helper reads. */
+  paseoHome?: string;
 }
 
 interface ProviderSnapshotRefreshOptions {
@@ -259,6 +270,10 @@ export class ProviderSnapshotManager {
   private readonly openCodeBridge?: OpenCodeBridge;
   private readonly sessionHost?: HostedSessionRouting;
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  private readonly hostKeys?: HostKeyStore;
+  private readonly gatewaySource?: GatewaySource;
+  private readonly gatewayAccountsRoot?: string;
+  private readonly paseoHome?: string;
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -280,6 +295,10 @@ export class ProviderSnapshotManager {
     this.openCodeBridge = options.openCodeBridge;
     this.sessionHost = options.sessionHost;
     this.resolveFactoryManagedCodexAccount = options.resolveFactoryManagedCodexAccount;
+    this.hostKeys = options.hostKeys;
+    this.gatewaySource = options.gatewaySource;
+    this.gatewayAccountsRoot = options.gatewayAccountsRoot;
+    this.paseoHome = options.paseoHome;
     if (this.sessionHost && this.resolveFactoryManagedCodexAccount) {
       this.sessionHost.resolveFactoryManagedCodexAccount = this.resolveFactoryManagedCodexAccount;
     }
@@ -322,6 +341,26 @@ export class ProviderSnapshotManager {
     const providers = this.resolveRefreshProviders(options.providers);
     const providersToRefresh = providers ?? this.getProviderIds();
     await this.refreshProviders(target, providersToRefresh);
+  }
+
+  /**
+   * The owner's Test succeeded with this key: gateway accounts latched on rejecting it ask their
+   * gateway again now, so their status follows the Test instead of waiting for a restart.
+   */
+  gatewayKeyAccepted(test: { key: string; address: string; plainHttp: boolean }): void {
+    this.refreshReopenedGateways(this.gatewaySource?.keyAccepted(test) ?? []);
+  }
+
+  /** The coordinator delivered this gateway account's key again: a cached rejection may retry. */
+  gatewayKeyDelivered(accountId: string): void {
+    if (this.gatewaySource?.keyDelivered(accountId)) this.refreshReopenedGateways([accountId]);
+  }
+
+  private refreshReopenedGateways(reopened: string[]): void {
+    if (!reopened.length) return;
+    void this.refreshSettingsSnapshot({ providers: reopened }).catch((error: unknown) => {
+      this.logger.warn({ err: error }, "Failed to refresh gateway accounts after an accepted key");
+    });
   }
 
   async refreshSettingsSnapshot(
@@ -796,6 +835,10 @@ export class ProviderSnapshotManager {
       openCodeBridge: this.openCodeBridge,
       sessionHost: this.sessionHost,
       resolveFactoryManagedCodexAccount: this.resolveFactoryManagedCodexAccount,
+      hostKeys: this.hostKeys,
+      gatewayAccountsRoot: this.gatewayAccountsRoot,
+      gatewaySource: this.gatewaySource,
+      paseoHome: this.paseoHome,
       isDev: this.isDev,
     });
 
@@ -1129,6 +1172,9 @@ export class ProviderSnapshotManager {
             ),
           );
           if (!available) {
+            // A reason with a code (a gateway key missing on this host) is the entry's error.
+            const reason = await client.unavailableReason?.();
+            if (reason) throw reason;
             return null;
           }
 
@@ -1168,6 +1214,7 @@ export class ProviderSnapshotManager {
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
+        ...providerFailureDetail(error),
         ...(hostGrantExpiresAt !== undefined
           ? {
               hostCredentialUnavailable: true,

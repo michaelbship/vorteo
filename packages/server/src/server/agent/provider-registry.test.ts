@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createHostKeyStore } from "../host-keys/host-key-store.js";
 import type {
   AgentClient,
   AgentFeature,
@@ -26,6 +27,7 @@ const mockState = vi.hoisted(() => {
     runtimeSettings?: unknown;
 
     commandsRpcType?: unknown;
+    gateway?: unknown;
   }
 
   return {
@@ -94,10 +96,11 @@ vi.mock("./providers/claude/agent.js", async () => {
       readonly provider = "claude";
       readonly runtimeSettings?: unknown;
 
-      constructor(options: { runtimeSettings?: unknown }) {
+      constructor(options: { runtimeSettings?: unknown; gateway?: unknown }) {
         this.runtimeSettings = options.runtimeSettings;
         mockState.constructorArgs.claude.push({
           runtimeSettings: options.runtimeSettings,
+          gateway: options.gateway,
         });
       }
 
@@ -1049,6 +1052,49 @@ test("derived provider inherits and merges disallowedTools from base", () => {
       ? Reflect.get(zaiArgs!.runtimeSettings, "disallowedTools")
       : [];
   expect(zaiDisallowedTools).toEqual(["WebSearch", "ComputerUse"]);
+});
+
+test("a gateway account takes no settings from the built-in Claude entry and never runs in the session host", () => {
+  const keys = createHostKeyStore("/nonexistent-daemon-home");
+  // The session host wrapper asks its routing logger for a child logger when it is created.
+  const routingLogger = createTestLogger();
+  const hostedWrappers = vi.spyOn(routingLogger, "child");
+  const registry = buildProviderRegistry(logger, {
+    hostKeys: keys,
+    gatewayAccountsRoot: "/daemon-home/gateway-accounts",
+    sessionHost: { connector: {} as never, isEnabled: () => true, logger: routingLogger },
+    providerOverrides: {
+      claude: {
+        env: { ANTHROPIC_API_KEY: "sk-ant-api-synthetic", CLAUDE_CONFIG_DIR: "/shared" },
+        options: { extraArgs: { settings: "/shared/settings-with-a-credential.json" } },
+      },
+      "gateway-acme": {
+        extends: "claude",
+        label: "Acme gateway",
+        gateway: {},
+        env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/own" },
+      },
+    },
+  });
+  const wrappedBefore = hostedWrappers.mock.calls.length;
+  registry["gateway-acme"].createClient(logger);
+  const entry = mockState.constructorArgs.claude.find((args) => args.gateway !== undefined);
+  expect(entry?.gateway).toEqual({
+    accountId: "gateway-acme",
+    keys,
+    plainHttp: false,
+    folder: "/daemon-home/gateway-accounts/gateway-acme",
+  });
+  // Nor the built-in entry's provider options, whose settings file could carry a credential.
+  expect(registry["gateway-acme"].configuration?.providerOptions).toBeUndefined();
+  expect(entry?.runtimeSettings).toMatchObject({
+    env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/own" },
+  });
+  expect(Reflect.get(Object(entry?.runtimeSettings), "env")).not.toHaveProperty(
+    "ANTHROPIC_API_KEY",
+  );
+  // The gateway's client is not wrapped for the session host.
+  expect(hostedWrappers.mock.calls.length).toBe(wrappedBefore);
 });
 
 test("extension inherits base override — override claude command, zai extends claude gets overridden command", () => {
