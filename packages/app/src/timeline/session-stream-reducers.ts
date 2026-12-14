@@ -1656,6 +1656,8 @@ function overlayReservedItemIds(
   const lastHead = currentHead.at(-1);
   if (
     lastHead?.kind === "assistant_message" &&
+    !isSystemErrorRow(lastHead) &&
+    !isSystemErrorRow(event.item) &&
     (event.item.messageId === undefined || lastHead.messageId === event.item.messageId) &&
     canCombineAssistantText(lastHead, event.item, lastHead.turnId, event.turnId)
   ) {

@@ -4992,4 +4992,50 @@ describe("createAgentStreamReducerQueue", () => {
     expect(result.tail[0]?.id).toBe(sharedMessageId);
     expect(result.head[0]?.id).toMatch(new RegExp(`^${sharedMessageId}:segment:`));
   });
+
+  it("reserves painted tail IDs when a live assistant delta follows a system-error-* head row", () => {
+    const paintedTail = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", text: "Resumed reply" },
+          },
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+      ],
+      { source: "canonical" },
+    );
+    const systemErrorHead: StreamItem[] = [
+      {
+        kind: "assistant_message",
+        id: "system-error-999",
+        messageId: "system-error-999",
+        text: "[System Error] Transient failure",
+        timestamp: new Date(2000),
+      },
+    ];
+
+    const result = processAgentStreamEvent({
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: { type: "assistant_message", text: "Resumed reply" },
+      },
+      seq: 3,
+      epoch: "epoch-1",
+      currentTail: paintedTail,
+      currentHead: systemErrorHead,
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      timestamp: new Date(1000),
+      hasAuthoritativeBaseline: false,
+    });
+
+    const combinedIds = [...result.tail, ...result.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(result.head).toHaveLength(2);
+    expect(result.head[1]?.id).not.toBe(result.tail[0]?.id);
+  });
 });

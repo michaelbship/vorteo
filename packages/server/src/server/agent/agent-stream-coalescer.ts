@@ -1,5 +1,6 @@
 import { canCombineAssistantText } from "@getpaseo/protocol/timeline-turn";
 import type { AgentProvider, AgentStreamEvent, AgentTimelineItem } from "./agent-sdk-types.js";
+import { isSystemErrorRow } from "./system-error-row.js";
 import { mergeToolCallItems } from "./timeline-projection.js";
 
 export const AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS = 60;
@@ -83,6 +84,8 @@ function isSameTextStream(previous: PendingTextEntry, next: PendingTextEntry): b
   }
   if (previous.item.type === "assistant_message" && next.item.type === "assistant_message") {
     return (
+      !isSystemErrorRow(previous.item) &&
+      !isSystemErrorRow(next.item) &&
       previous.item.messageId === next.item.messageId &&
       previous.item.model === next.item.model &&
       canCombineAssistantText(previous.item, next.item, previous.turnId, next.turnId)
