@@ -41,6 +41,8 @@ class FakeAudioContext {
 describe("web dictation audio source", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    // The page is shared with later files in the worker; the tests below install this fake.
+    Reflect.deleteProperty(navigator, "mediaDevices");
   });
 
   it("emits the last partial segment once when two stops overlap", async () => {
