@@ -1002,3 +1002,34 @@ test("runLogged escalates to SIGKILL when a cancelled command ignores SIGTERM", 
   controller.abort();
   await expect(run).rejects.toThrow(/stopped \(SIGKILL\)/);
 });
+
+test("refreshHostCompanions runs after hostServiceRestartedAt is persisted and never fails Host cutover", async () => {
+  const journal = createLabUpdateJournal(directory);
+  let persistedRestartAtDuringRefresh: string | undefined;
+  let companionRefreshCalls = 0;
+  const { ports, state } = fakePorts({
+    refreshHostCompanions: async () => {
+      companionRefreshCalls += 1;
+      const saved = await journal.read();
+      persistedRestartAtDuringRefresh = saved[0]?.private.hostServiceRestartedAt;
+      throw new Error("simulated companion refresh error");
+    },
+  });
+  const updates = new LabSelfUpdates(journal, ports);
+  const requested = await updates.request({ requester: "Lab thread" }, "host-agent");
+  await updates.drain();
+  state.finishBuild?.("/releases/lab-new");
+  await settle();
+  await updates.drain();
+  state.restarts[0]!.state = { status: "succeeded", detail: "Host restarted" };
+  await updates.drain();
+
+  expect(companionRefreshCalls).toBe(1);
+  expect(persistedRestartAtDuringRefresh).toBeTruthy();
+  const current = await updates.get(requested.id);
+  const hostStep = current?.steps.find((step) => step.name === "host");
+  expect(hostStep?.status).toBe("succeeded");
+  expect(hostStep?.detail).toContain("simulated companion refresh error");
+  // Coordinator step proceeds cleanly without restarting the Host a second time.
+  expect(current?.steps.find((step) => step.name === "coordinator")?.status).toBe("running");
+});

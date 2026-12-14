@@ -12,8 +12,9 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Logger } from "pino";
 import { z } from "zod";
 import type { LabUpdate, LabUpdateStatus } from "@getpaseo/protocol/lab-self-update";
@@ -769,6 +770,13 @@ export function createLabSelfUpdateRuntime(input: {
       await createServiceControl(services).restart("host");
       logger.info("Lab self-update restarted the Host service");
     },
+    async refreshHostCompanions() {
+      return refreshLabHostCompanions({
+        hostLink,
+        config,
+        logger,
+      });
+    },
     cancelHostRestart(jobId) {
       const job = restarts.list().find((item) => item.id === jobId);
       if (!job) return false;
@@ -830,4 +838,114 @@ export function createLabSelfUpdateRuntime(input: {
       };
     },
   };
+}
+
+async function readPlanNode(installRoot: string | undefined): Promise<string | undefined> {
+  if (!installRoot) return undefined;
+  try {
+    const raw = await readFile(path.join(installRoot, "state", "install.json"), "utf8");
+    const parsed = z
+      .object({ plan: z.object({ executables: z.object({ node: z.string().min(1) }) }) })
+      .safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.plan.executables.node : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadReleaseFunction(
+  file: string,
+  exportName: string,
+): Promise<((options: Record<string, unknown>) => unknown) | null> {
+  const loaded: unknown = await import(pathToFileURL(file).href).catch(() => null);
+  if (!loaded || typeof loaded !== "object" || !(exportName in loaded)) return null;
+  const candidate = Reflect.get(loaded, exportName);
+  return typeof candidate === "function" ? candidate : null;
+}
+
+function companionResultNeedsAttention(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const brokers = Reflect.get(result, "brokers");
+  if (
+    Array.isArray(brokers) &&
+    brokers.some((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const status = Reflect.get(entry, "status");
+      return status === "failed" || status === "skipped-unreadable-config";
+    })
+  ) {
+    return true;
+  }
+  const skill = Reflect.get(result, "skill");
+  return Boolean(skill && typeof skill === "object" && Reflect.get(skill, "status") === "failed");
+}
+
+/**
+ * Refreshes installed preview brokers, Host maintenance skill, and the `vorteo` CLI shim
+ * from the newly selected Lab Host release after `hostServiceRestartedAt` is persisted.
+ * Runs asynchronously so the coordinator event loop stays responsive.
+ */
+async function refreshLabHostCompanions(input: {
+  hostLink: string | undefined;
+  config: InstallationConfig;
+  logger: Logger;
+}): Promise<string | undefined> {
+  const { hostLink, config, logger } = input;
+  if (!hostLink) return undefined;
+  try {
+    const selected = await realpath(hostLink);
+    const home = os.homedir();
+    const installRoot = config.deployment?.installRoot;
+    const hostRoot = installRoot
+      ? path.join(installRoot, "host")
+      : path.dirname(path.dirname(hostLink));
+    const configuredNode =
+      config.host.startupValidation?.node ?? (await readPlanNode(installRoot)) ?? process.execPath;
+    let companionSummary: string | undefined;
+    const refreshAsync = await loadReleaseFunction(
+      path.join(selected, "scripts", "lib", "refresh-installed-companions.mjs"),
+      "refreshInstalledCompanionsAsync",
+    );
+    if (refreshAsync) {
+      const result = await refreshAsync({
+        release: selected,
+        home,
+        installRoot,
+        hostRoot,
+        hostHome: config.host.startupValidation?.home,
+        hostReleaseLink: hostLink,
+        node: configuredNode,
+        coordinatorConfig: config,
+      });
+      const summary =
+        result && typeof result === "object" ? Reflect.get(result, "summary") : undefined;
+      if (typeof summary === "string" && summary) {
+        companionSummary = summary;
+        if (companionResultNeedsAttention(result)) {
+          logger.warn({ summary }, "Lab self-update companion refresh needs attention");
+        } else {
+          logger.info({ summary }, "Lab self-update refreshed Host companions");
+        }
+      }
+    }
+    if (installRoot) {
+      const installCmd = await loadReleaseFunction(
+        path.join(selected, "scripts", "installer", "command.mjs"),
+        "installCommand",
+      );
+      installCmd?.({
+        home,
+        root: installRoot,
+        source: hostLink,
+        node: configuredNode,
+        env: process.env,
+        platform: process.platform,
+      });
+    }
+    return companionSummary;
+  } catch (error) {
+    logger.warn({ err: error }, "Lab self-update companion refresh failed");
+    const detail = error instanceof Error ? error.message : String(error);
+    return `Host companions could not be refreshed (${detail}).`;
+  }
 }

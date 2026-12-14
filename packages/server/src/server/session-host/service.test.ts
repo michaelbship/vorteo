@@ -24,6 +24,7 @@ import { readSessionHostToken, sessionHostPaths } from "./host-files.js";
 import { SESSION_HOST_PROTOCOL_VERSION } from "./protocol.js";
 import {
   DEFAULT_SHUTDOWN_DEADLINE_MS,
+  sameReleaseDirectory,
   SESSION_HOST_TEST_CLIENT_MODULE_ENV,
   SESSION_HOST_TEST_INSTALLED_RELEASE_ENV,
 } from "./service.js";
@@ -552,3 +553,55 @@ test("a hosted Claude session launches with its account's memory pool under the 
     autoMemoryDirectory: await claudeMemoryPoolDirectory({ paseoHome: home, pool: "team", cwd }),
   });
 }, 60_000);
+
+test("exits at idle when the current release link moves to a new release folder with the same version", async () => {
+  const home = mkdtempSync("/tmp/dsh-svc-");
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  const entrypoint = path.join(home, "same-version-root.ts");
+  const servicePath = path.join(serverRoot, "src/server/session-host/service.ts");
+  writeFileSync(
+    entrypoint,
+    `import { startSessionHostService } from ${JSON.stringify(servicePath)};
+let checks = 0;
+void startSessionHostService({
+  paseoHome: ${JSON.stringify(home)},
+  release: "26.12.1401",
+  installedRelease: async () => "26.12.1401",
+  installedReleaseRoot: async () => {
+    checks += 1;
+    return checks >= 2 ? "/releases/lab-new-commit" : null;
+  },
+  releaseCheckMs: 50,
+});
+`,
+  );
+  const { exited } = spawnHost(home, {}, entrypoint);
+  expect(await exited).toEqual({ code: 0, signal: null });
+  const marker = JSON.parse(readFileSync(sessionHostPaths(home).upgradeMarkerPath, "utf8"));
+  expect(marker).toMatchObject({
+    installed: "26.12.1401",
+    running: "26.12.1401",
+    installedRoot: "/releases/lab-new-commit",
+  });
+}, 30_000);
+
+test("sameReleaseDirectory matches identical inodes across symlinks and case differences", async () => {
+  const { mkdirSync } = await import("node:fs");
+  const base = mkdtempSync("/tmp/dsh-same-dir-");
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }));
+  const releaseA = path.join(base, "ReleaseA");
+  const releaseB = path.join(base, "ReleaseB");
+  const aliasA = path.join(base, "alias-a");
+  mkdirSync(releaseA, { recursive: true });
+  mkdirSync(releaseB, { recursive: true });
+  symlinkSync(releaseA, aliasA);
+
+  expect(await sameReleaseDirectory(releaseA, releaseA)).toBe(true);
+  expect(await sameReleaseDirectory(releaseA, aliasA)).toBe(true);
+  expect(await sameReleaseDirectory(releaseA, releaseB)).toBe(false);
+  expect(await sameReleaseDirectory(releaseA, null)).toBe(false);
+  if (existsSync(path.join(base, "releasea"))) {
+    // Case-insensitive volume (e.g. default macOS APFS): different casing is the same release.
+    expect(await sameReleaseDirectory(releaseA, path.join(base, "releasea"))).toBe(true);
+  }
+});

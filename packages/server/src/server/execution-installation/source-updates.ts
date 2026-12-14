@@ -348,10 +348,14 @@ function absolutePaths(value: unknown): string[] {
   return [];
 }
 
-/** The publisher's sentence about the `vorteo` command, led by a space, or "" without one. */
+/** The publisher's sentences about the `vorteo` command and companions, led by a space. */
 function publishedCommandSentence(stderr: string): string {
-  const sentence = /^vorteo-command: (.+)$/m.exec(stderr)?.[1];
-  return sentence ? ` ${sentence}` : "";
+  const parts: string[] = [];
+  const command = /^vorteo-command: (.+)$/m.exec(stderr)?.[1];
+  if (command) parts.push(command);
+  const companions = /^vorteo-companions: (.+)$/m.exec(stderr)?.[1];
+  if (companions) parts.push(companions);
+  return parts.length > 0 ? ` ${parts.join(" ")}` : "";
 }
 
 export class InstallationSourceUpdates {
