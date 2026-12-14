@@ -54,12 +54,21 @@ const brokerServiceSchema = z.object({
   needsReview: z.boolean().optional(),
   error: z.string().max(300).optional(),
 });
+const brokerCapacitySchema = z.object({
+  active: z.number().int().nonnegative(),
+  activeLimit: z.number().int().positive(),
+  stopped: z.number().int().nonnegative(),
+  stoppedLimit: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
 const brokerStatusSchema = z.object({
   version: z.literal(1),
   publishedAt: seconds,
-  services: z.array(z.unknown()).max(64),
+  capacity: brokerCapacitySchema.optional(),
+  services: z.array(z.unknown()).max(256),
 });
 
+export type PreviewBrokerCapacityStatus = z.infer<typeof brokerCapacitySchema>;
 export type PreviewBrokerService = z.infer<typeof brokerServiceSchema>;
 
 export interface PreviewBrokerStatus {
@@ -67,6 +76,8 @@ export interface PreviewBrokerStatus {
   publishedAt: number;
   /** The newest visit to any entry: whether the broker's reconcile pass is moving. */
   lastVisitAt: number;
+  /** Optional broker slot counts published by newer brokers. */
+  capacity?: PreviewBrokerCapacityStatus;
   services: Map<string, PreviewBrokerService>;
 }
 
@@ -119,10 +130,15 @@ function parsePreviewBrokerStatus(json: unknown): PreviewBrokerStatus | null {
   }
   let lastVisitAt = 0;
   for (const entry of services.values()) lastVisitAt = Math.max(lastVisitAt, entry.checkedAt ?? 0);
-  return { publishedAt: parsed.data.publishedAt, lastVisitAt, services };
+  return {
+    publishedAt: parsed.data.publishedAt,
+    lastVisitAt,
+    ...(parsed.data.capacity ? { capacity: parsed.data.capacity } : {}),
+    services,
+  };
 }
 
-export type PreviewRestartMode = "start" | "restart" | "stop";
+export type PreviewRestartMode = "start" | "restart" | "stop" | "retire";
 
 export interface PreviewRestartOutcome {
   /** "starting" and "stopping" are in flight; the rest are finished. */

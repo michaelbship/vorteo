@@ -3426,7 +3426,7 @@ export class DaemonClient {
   async restartWorkspaceScriptPreview(
     workspaceId: string,
     scriptName: string,
-    mode: "start" | "restart" | "stop" = "start",
+    mode: "start" | "restart" | "stop" | "retire" = "start",
     requestId?: string,
   ): Promise<
     Extract<
@@ -3434,6 +3434,16 @@ export class DaemonClient {
       { type: "workspace.script.restart_preview.response" }
     >["payload"]
   > {
+    if (mode === "retire" && this.lastServerInfoMessage?.features?.previewRetire !== true) {
+      return {
+        requestId: requestId ?? "",
+        workspaceId,
+        scriptName,
+        accepted: false,
+        refusalCode: "broker_unavailable",
+        error: "Update the daemon to retire preview reservations.",
+      };
+    }
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: { type: "workspace.script.restart_preview.request", workspaceId, scriptName, mode },
@@ -4603,8 +4613,13 @@ export class DaemonClient {
     return result.gallery;
   }
 
-  /** Live preview URL metadata registered across every workspace on this host. */
-  async listGlobalLivePreviews(): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
+  /** Live preview URL metadata (plus optional broker slot capacity & orphans) across every workspace on this host. */
+  async listGlobalLivePreviews(): Promise<
+    import("@getpaseo/protocol/previews").PreviewGallery & {
+      brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
+      orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
+    }
+  > {
     if (this.lastServerInfoMessage?.features?.artifactsV2 !== true)
       return { revision: 0, versions: [], variantSets: [] };
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
@@ -4612,13 +4627,18 @@ export class DaemonClient {
     });
     if (result.error || !result.gallery)
       throw new Error(result.error ?? "Live previews unavailable");
-    return result.gallery;
+    return {
+      ...result.gallery,
+      ...(result.brokerCapacity ? { brokerCapacity: result.brokerCapacity } : {}),
+      ...(result.orphanedReservations ? { orphanedReservations: result.orphanedReservations } : {}),
+    };
   }
 
   /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,
-    agentId: string,
+    agentId?: string,
+    options?: { scope?: "workspace" | "global" },
   ): Promise<{ gallery: import("@getpaseo/protocol/previews").PreviewGallery; ticket?: string }> {
     const features = this.lastServerInfoMessage?.features;
     if (features?.previews !== true) throw new Error("Update the daemon to use Artifacts.");
@@ -4627,8 +4647,18 @@ export class DaemonClient {
       features.artifactsV2 !== true
     )
       throw new Error("Update the daemon to clear artifacts.");
+    const useGlobal = options?.scope === "global" && features.previewsGlobalDelete === true;
+    const wireAction =
+      !useGlobal && action.kind === "removeLineage"
+        ? { kind: "removeLineage" as const, lineage: action.lineage }
+        : action;
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.action.response">({
-      message: { type: "previews.action.request", action, agentId },
+      message: {
+        type: "previews.action.request",
+        action: wireAction,
+        ...(agentId ? { agentId } : {}),
+        ...(useGlobal ? { scope: "global" as const } : {}),
+      },
     });
     if (result.error || !result.gallery)
       throw new Error(result.error ?? "Artifact change unconfirmed");

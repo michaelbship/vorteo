@@ -3950,8 +3950,8 @@ export const WorkspaceScriptRestartPreviewRequestSchema = z.object({
   workspaceId: z.string(),
   scriptName: z.string(),
   requestId: z.string(),
-  // "stop" requires `features.previewStop`; an older daemon rejects it.
-  mode: z.enum(["start", "restart", "stop"]).optional(),
+  // "stop" requires `features.previewStop`; "retire" requires `features.previewRetire`; an older daemon rejects them.
+  mode: z.enum(["start", "restart", "stop", "retire"]).optional(),
 });
 
 export const SubscribeTerminalRequestSchema = z.object({
@@ -5049,6 +5049,13 @@ export const ServerInfoStatusPayloadSchema = z
         // unconfirmed stop as a stop. Clients send broker stops only with this capability:
         // a daemon with `previewStop` alone reports a failed stop like a failed start.
         previewStopOutcome: z.boolean().optional(),
+        // COMPAT(previewRetire): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // workspace.script.restart_preview.request accepts mode "retire" to stop and release
+        // a broker reservation slot, and globalLiveUrls may report brokerCapacity and orphanedReservations.
+        previewRetire: z.boolean().optional(),
+        // COMPAT(previewsGlobalDelete): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // previews.action.request accepts scope "global" for owner UI deletions across workspaces.
+        previewsGlobalDelete: z.boolean().optional(),
       })
       .optional(),
   })

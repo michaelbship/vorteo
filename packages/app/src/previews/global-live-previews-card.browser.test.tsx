@@ -357,4 +357,39 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     await expect.element(page.getByTestId("global-live-previews-sort-newest")).toBeVisible();
     await expect.element(page.getByTestId("global-live-previews-filter-running")).toBeVisible();
   });
+
+  it("retires stopped previews in the broker and uses global delete when capabilities are advertised", async () => {
+    await page.viewport(1280, 800);
+    seedSession();
+    const session = useSessionStore.getState().sessions.srv_1!;
+    useSessionStore.setState({
+      sessions: {
+        srv_1: {
+          ...session,
+          serverInfo: {
+            ...session.serverInfo,
+            features: {
+              ...session.serverInfo?.features,
+              previewRetire: true,
+              previewsGlobalDelete: true,
+            },
+          },
+        } as typeof session,
+      },
+    });
+    mountCard();
+
+    await page.getByTestId("global-live-previews-cleanup-trigger").click();
+    await page.getByTestId("global-live-previews-cleanup-delete-stopped").click();
+
+    await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(2);
+    expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stopped_plain", "deck-review", "retire");
+    expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stopped_art", "web-art", "retire");
+    await expect.poll(() => mocks.previewsAction.mock.calls.length).toBe(1);
+    expect(mocks.previewsAction).toHaveBeenCalledWith(
+      { kind: "removeLineage", lineage: "vehicle-lab-v2", versionId: "ver_stopped_art_1234" },
+      "agent_art",
+      { scope: "global" },
+    );
+  });
 });

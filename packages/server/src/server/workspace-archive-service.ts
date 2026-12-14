@@ -25,6 +25,8 @@ import type {
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 import { WorkspaceAutomationBlockedError } from "./workspace-automation-gate.js";
+import { previewBrokerRestarter } from "./preview-broker-restart.js";
+import { readPreviewBrokerStatus } from "./preview-broker-status.js";
 
 export type ActiveWorkspaceRef = Pick<
   PersistedWorkspaceRecord,
@@ -47,7 +49,9 @@ export interface ArchiveDependencies {
   agentManager: Pick<
     AgentManager,
     "listAgents" | "getAgent" | "archiveAgent" | "archiveSnapshot" | "assertWorkspaceArchiveAllowed"
-  >;
+  > & {
+    previews?: Pick<NonNullable<AgentManager["previews"]>, "removeWorkspaceLiveUrls"> | null;
+  };
   agentStorage: Pick<AgentStorage, "listByWorkspace">;
   // Resolves the worktree at a path to its workspaceId for archive-by-path. The
   // path uniquely identifies a worktree workspace; this is a directory lookup for
@@ -67,6 +71,8 @@ export interface ArchiveDependencies {
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
   stopWorkspaceSetup?: (workspaceId: string) => Promise<void>;
+  /** Optional override for retiring preview reservations & URL cards when archiving. */
+  cleanupWorkspacePreviews?: (workspaceId: string) => Promise<void>;
   assertWorkspaceAutomationAllowed?: (workspaceId: string) => Promise<void>;
   sessionLogger?: Logger;
 }
@@ -182,6 +188,10 @@ async function archiveByScopeWithPriority(
       targetWorkspaceIds,
       request.requestId,
     );
+
+    if (archivedWorkspaceIds.length > 0) {
+      await cleanupArchivedWorkspacePreviews(dependencies, archivedWorkspaceIds, request.requestId);
+    }
 
     if (target.backing?.mainRepoRoot) {
       try {
@@ -316,6 +326,53 @@ async function assertBackingNotFactoryManaged(
     if (!activeFactoryMembership(workspace)) continue;
     const retainedBacking = await resolveWorkspaceBackingDirectory(workspace, dependencies);
     if (matchesBacking(retainedBacking.path)) assertWorkspaceUnprotected(workspace);
+  }
+}
+
+async function cleanupArchivedWorkspacePreviews(
+  dependencies: ArchiveDependencies,
+  workspaceIds: string[],
+  requestId: string,
+): Promise<void> {
+  if (dependencies.cleanupWorkspacePreviews) {
+    const results = await Promise.allSettled(
+      workspaceIds.map((workspaceId) => dependencies.cleanupWorkspacePreviews!(workspaceId)),
+    );
+    for (const [index, result] of results.entries()) {
+      if (result?.status === "rejected") {
+        dependencies.sessionLogger?.warn(
+          { err: result.reason, workspaceId: workspaceIds[index], requestId },
+          "Failed to clean up workspace previews during archive; continuing",
+        );
+      }
+    }
+    return;
+  }
+  const restarter = previewBrokerRestarter();
+  const brokerAvailable = restarter ? await restarter.available().catch(() => false) : false;
+  const brokerStatus = brokerAvailable ? await readPreviewBrokerStatus().catch(() => null) : null;
+  for (const workspaceId of workspaceIds) {
+    try {
+      await dependencies.agentManager.previews?.removeWorkspaceLiveUrls(workspaceId);
+    } catch (error) {
+      dependencies.sessionLogger?.warn(
+        { err: error, workspaceId, requestId },
+        "Failed to remove live preview URLs during workspace archive; continuing",
+      );
+    }
+    if (!restarter || !brokerAvailable || !brokerStatus) continue;
+    for (const entry of brokerStatus.services.values()) {
+      if (entry.workspaceId !== workspaceId) continue;
+      if (restarter.inFlight(workspaceId, entry.service)) continue;
+      try {
+        await restarter.submit(workspaceId, entry.service, "retire", "workspace-archive");
+      } catch (error) {
+        dependencies.sessionLogger?.warn(
+          { err: error, workspaceId, service: entry.service, requestId },
+          "Failed to retire preview broker reservation during workspace archive; continuing",
+        );
+      }
+    }
   }
 }
 

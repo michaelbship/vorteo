@@ -568,3 +568,82 @@ test("kind url with thumbnailPath freezes the thumbnail, serves /thumb, and bloc
     ),
   ).rejects.toThrow();
 });
+
+test("global owner delete removes artifacts across workspaces even when authoring threads are unloaded or deleted", async () => {
+  const workspaces: Record<string, string | undefined> = {
+    a1: "wks_a",
+    b1: "wks_b",
+  };
+  const service = new PreviewsService({
+    store,
+    describeAgent: (agentId) => (workspaces[agentId] ? { workspaceId: workspaces[agentId] } : null),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const aV1 = await service.publish(
+    {
+      title: "Preview A v1",
+      kind: "url",
+      lineage: "shared-slug",
+      url: "https://h:32768/",
+    },
+    "a1",
+  );
+  const aV2 = await service.publish(
+    {
+      title: "Preview A v2",
+      kind: "url",
+      lineage: "shared-slug",
+      url: "https://h:32768/",
+    },
+    "a1",
+  );
+  const bV1 = await service.publish(
+    {
+      title: "Preview B v1",
+      kind: "url",
+      lineage: "shared-slug",
+      url: "https://h:32769/",
+    },
+    "b1",
+  );
+
+  // Simulate both authoring threads being unloaded/purged (e.g. multi-day-old previews).
+  delete workspaces.a1;
+  delete workspaces.b1;
+
+  // Global lineage delete uses versionId to scope strictly to wks_a, leaving wks_b intact.
+  const afterGlobal = await service.actGlobal({
+    kind: "removeLineage",
+    lineage: "shared-slug",
+    versionId: aV2.id,
+  });
+  expect(afterGlobal.gallery.versions.map((v) => v.id)).toEqual([bV1.id]);
+  expect(await store.getVersion(aV1.id)).toBeNull();
+  expect(await store.getVersion(aV2.id)).toBeNull();
+
+  // Global lineage delete without versionId is refused so sibling workspaces cannot collide.
+  await expect(
+    service.actGlobal({ kind: "removeLineage", lineage: "shared-slug" }),
+  ).rejects.toThrow(/versionId/);
+
+  // Legacy thread-scoped act() delete from older clients also falls back when the authoring thread is gone.
+  await service.act({ kind: "removeLineage", lineage: "shared-slug" }, "b1");
+  expect((await service.globalLiveUrls()).versions).toHaveLength(0);
+
+  // removeWorkspaceLiveUrls cleans only url artifacts in the archived workspace.
+  workspaces.a1 = "wks_a";
+  const html = path.join(root, "keep.html");
+  await writeFile(html, "<p>keep</p>");
+  await service.publish(
+    { title: "Live A", kind: "url", lineage: "live", url: "https://h:32770/" },
+    "a1",
+  );
+  const snapA = await service.publish(
+    { title: "Snap A", kind: "web", lineage: "snap", path: html },
+    "a1",
+  );
+  expect(await service.removeWorkspaceLiveUrls("wks_a")).toBe(1);
+  expect((await service.galleryFor("a1")).versions.map((v) => v.id)).toEqual([snapA.id]);
+});

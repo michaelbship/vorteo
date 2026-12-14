@@ -7186,6 +7186,47 @@ export class Session {
     }
   }
 
+  private orphanReservationState(entry: { desired?: string; status?: string }): string {
+    if (entry.desired !== "running") return "stopped";
+    if (entry.status === "ready") return "ready";
+    if (entry.status === "pending") return "starting";
+    return "not_responding";
+  }
+
+  private async loadGlobalLiveBrokerSnapshot(): Promise<{
+    brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
+    orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
+  }> {
+    const brokerStatus = await readPreviewBrokerStatus().catch(() => null);
+    if (!brokerStatus) return {};
+    const activeWorkspaces = new Set(
+      (await this.listActiveWorkspaceRefs()).map((workspace) => workspace.workspaceId),
+    );
+    const orphanedReservations: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[] =
+      [];
+    for (const entry of brokerStatus.services.values()) {
+      if (activeWorkspaces.has(entry.workspaceId)) continue;
+      const origin = await readWorkspacePreviewOrigin(entry.workspaceId, entry.service).catch(
+        () => null,
+      );
+      orphanedReservations.push({
+        workspaceId: entry.workspaceId,
+        service: entry.service,
+        ...(origin ? { origin } : {}),
+        state: this.orphanReservationState(entry),
+        ...(entry.stopReason ? { stopReason: entry.stopReason } : {}),
+        ...(entry.stoppedAt && entry.stoppedAt > 0
+          ? { stoppedAt: new Date(entry.stoppedAt * 1000).toISOString() }
+          : {}),
+        ...(entry.error ? { error: entry.error } : {}),
+      });
+    }
+    return {
+      ...(brokerStatus.capacity ? { brokerCapacity: brokerStatus.capacity } : {}),
+      orphanedReservations,
+    };
+  }
+
   private async handlePreviewsRequest(
     msg: Extract<
       SessionInboundMessage,
@@ -7204,11 +7245,14 @@ export class Session {
         } else {
           gallery = { revision: 0, versions: [], variantSets: [] };
         }
+        const brokerSnapshot =
+          msg.scope === "globalLiveUrls" ? await this.loadGlobalLiveBrokerSnapshot() : {};
         this.emit({
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
             gallery,
+            ...brokerSnapshot,
             error: null,
           },
         });
@@ -7218,6 +7262,14 @@ export class Session {
       // share the daemon credential but never speak for the owner.
       if (this.clientType !== "mobile" && this.clientType !== "browser")
         throw new Error("Rate and review previews from the Vorteo app.");
+      if (msg.scope === "global") {
+        const { gallery } = await previews.actGlobal(msg.action);
+        this.emit({
+          type: "previews.action.response",
+          payload: { requestId: msg.requestId, gallery, error: null },
+        });
+        return;
+      }
       if (!msg.agentId) throw new Error("Reload Vorteo to use Previews.");
       const { gallery, ticket } = await previews.act(msg.action, msg.agentId);
       this.emit({
@@ -10084,6 +10136,14 @@ export class Session {
         payload: { requestId, workspaceId, scriptName, accepted, refusalCode, error },
       });
     try {
+      if (
+        request.mode === "retire" &&
+        this.clientType !== "mobile" &&
+        this.clientType !== "browser"
+      ) {
+        respond(false, "owner_app_only", "Only the owner's app can retire a preview here");
+        return;
+      }
       const restarter = previewBrokerRestarter();
       const refusal = admitPreviewRestart({
         credential: this.credentialFor(source),

@@ -732,21 +732,25 @@ class Tests(unittest.TestCase):
     @patch('https_broker.time.time', return_value=1000)
     def test_reviewed_retirement_at_capacity(self, clock):
         from channel_identity import broker_lock
-        self.c.update(runtime='native', daemonHome='/host')
+        self.c.update(runtime='native', daemonHome='/host', maxActiveRoutes=32, maxStoppedReservations=1)
         self.b.reload_config = lambda: self.c
         self.b.runtime_factory = lambda config: self.runtime
         entry = self.b.reserve(self.request(), self.runtime.entry)
         entry.update(status='stopped', stoppedAt=990)
         self.runtime.entry.update(lifecycle='stopped')
         entries = self.b.ledger['entries']
-        for index in range(31):
-            entries[str(index)] = {'desired': 'stopped', 'cwd': '/other', 'frontend': 45000 + index}
+        for index in range(32):
+            entries[str(index)] = {'desired': 'running', 'status': 'ready', 'cwd': '/other', 'frontend': 45000 + index}
         self.b.save()
         unrelated = {k: v.copy() for k, v in entries.items() if k != 'wks_test.preview'}
         publication = copy.deepcopy(self.runtime.config)
         new = dict(self.request(), workspaceId='wks_other')
         with self.assertRaisesRegex(ValueError, 'limit reached'):
             self.b.reserve(new, self.runtime.entry)
+        # Drop one active route so active=31; stopped entry is still present until retired.
+        del entries['31']
+        unrelated.pop('31')
+        self.b.save()
         identity = {'workspaceId': 'wks_test', 'service': 'preview'}
         origins = self.b.channel / 'origins'
         old_claim = origins / 'wks_test.preview.json'
@@ -762,7 +766,8 @@ class Tests(unittest.TestCase):
             def review(operation, value=binding, home=None):
                 return self.b.review_reservation(operation, value, home)
             original = self.b.ledger_path.read_bytes()
-            with patch.object(self.runtime, 'workspace_state', 'archived'), self.assertRaises(WorkspaceUnavailable):
+            # Archived workspaces whose service is still running are refused; stopped ones are accepted.
+            with patch.object(self.runtime, 'workspace_state', 'archived'), patch.dict(self.runtime.entry, lifecycle='running'), self.assertRaises(ValueError):
                 review('release', home='/host')
             self.assertEqual(original, self.b.ledger_path.read_bytes())
             for field, changed in dict(origin='https://other.test:44444', cwd='/other',
@@ -814,8 +819,6 @@ class Tests(unittest.TestCase):
             self.assertEqual(released, self.b.ledger_path.read_bytes())
             self.assertFalse(old_claim.exists())
             interrupted = Broker(self.c, self.runtime)
-            with self.assertRaisesRegex(ValueError, 'limit reached'):
-                interrupted.reserve(new, self.runtime.entry)
             with self.assertRaisesRegex(ValueError, 'predates'):
                 interrupted.handle(dict(self.request('restart'), createdAt=990))
             review('retire')
@@ -834,7 +837,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.b.ledger['entries'], unrelated)
         retired = self.b.ledger_path.read_bytes()
         with patch.object(self.runtime, 'current', return_value=dict(self.runtime.entry, workspaceId='wks_other', lifecycle='running')):
-            self.assertEqual(self.b.handle(new)['frontendPort'], 44444)
+            self.assertEqual(self.b.handle(dict(new, preferredPort=44444))['frontendPort'], 44444)
         self.assertEqual(len(self.b.ledger['entries']), 32)
         self.assertEqual(unrelated_claim.read_bytes(), other_bytes)
         claims = [safe_read(path) for path in origins.glob('*.json')]
@@ -847,6 +850,68 @@ class Tests(unittest.TestCase):
         stale()
         with self.assertRaisesRegex(ValueError, 'Stop predates the current reservation'):
             self.b.handle(dict(self.request('stop'), createdAt=995))
+
+    @patch('https_broker.time.time', return_value=100000)
+    def test_stopped_entries_do_not_block_active_cap_and_reclaim_lru_with_port_cooldown(self, clock):
+        self.c.update(maxActiveRoutes=4, maxStoppedReservations=2, stoppedReservationTtlSeconds=3600)
+        for i in range(3):
+            ws = f'wks_old{i}'
+            self.b.ledger['entries'][f'{ws}.preview'] = {
+                'workspaceId': ws, 'service': 'preview', 'frontend': 44444 + i,
+                'cwd': '/w', 'fingerprint': 'fp', 'desired': 'stopped',
+                'status': 'stopped', 'stoppedAt': 99000 + i * 10,
+            }
+            atomic(self.b.channel / 'origins' / f'{ws}.preview.json',
+                   {'workspaceId': ws, 'service': 'preview', 'origin': f'https://test.example.ts.net:{44444 + i}'})
+        self.b.save()
+        # Reserving a new active preview evicts the oldest stopped entry (wks_old0, port 44444)
+        # and prevents another workspace from hijacking port 44444 during cooldown.
+        with patch.object(self.runtime, 'current', return_value=dict(self.runtime.entry, workspaceId='wks_new', lifecycle='running')):
+            with self.assertRaisesRegex(ValueError, 'reserved, occupied or outside policy'):
+                self.b.reserve(dict(self.request(), workspaceId='wks_new', preferredPort=44444), self.runtime.entry)
+            allocated = self.b.reserve(dict(self.request(), workspaceId='wks_new'), self.runtime.entry)
+        self.assertNotIn('wks_old0.preview', self.b.ledger['entries'])
+        self.assertFalse((self.b.channel / 'origins' / 'wks_old0.preview.json').exists())
+        self.assertEqual(self.b.ledger['retiredStops']['wks_old0.preview'], 99000)
+        self.assertNotEqual(allocated['frontend'], 44444)
+
+    @patch('https_broker.time.time', return_value=100000)
+    def test_reconcile_auto_reclaims_archived_workspace_and_prunes_old_tombstones(self, clock):
+        self.b.handle(self.request())
+        self.runtime.workspace_state = 'archived'
+        self.runtime.entry['lifecycle'] = 'stopped'
+        self.b.reconcile()
+        entry = self.b.ledger['entries']['wks_test.preview']
+        self.assertEqual(entry['stopReason'], 'workspace_unavailable')
+        # First stopped cycle records archivedObservedAt; after 60s grace it reclaims automatically.
+        self.b.reconcile()
+        self.assertIn('wks_test.preview', self.b.ledger['entries'])
+        clock.return_value = 100065
+        self.b.reconcile()
+        self.assertNotIn('wks_test.preview', self.b.ledger['entries'])
+        self.assertFalse((self.b.channel / 'origins' / 'wks_test.preview.json').exists())
+        self.assertIn('wks_test.preview', self.b.ledger['retiredStops'])
+        # After 24h tombstone TTL, retiredStops and retiredPorts are pruned cleanly.
+        clock.return_value = 100065 + 24 * 3600 + 1
+        self.b.prune_tombstones()
+        self.assertNotIn('wks_test.preview', self.b.ledger['retiredStops'])
+        self.assertEqual(self.b.ledger.get('retiredPorts', {}), {})
+
+    @patch('https_broker.time.time', return_value=100000)
+    def test_inbox_retire_stops_running_preview_withdraws_origin_and_publishes_capacity(self, clock):
+        started = self.b.handle(self.request())
+        port = started['frontendPort']
+        self.assertTrue((self.b.channel / 'origins' / 'wks_test.preview.json').exists())
+        result = self.b.handle(self.request('retire'))
+        self.assertEqual(result, {'status': 'retired'})
+        self.assertEqual(self.runtime.entry['lifecycle'], 'stopped')
+        self.assertNotIn(str(port), self.runtime.config['TCP'])
+        self.assertNotIn('wks_test.preview', self.b.ledger['entries'])
+        self.assertFalse((self.b.channel / 'origins' / 'wks_test.preview.json').exists())
+        self.assertIn(str(port), self.b.ledger['retiredPorts'])
+        self.b.publish_status()
+        status = safe_read(self.b.channel / 'preview-status.json')
+        self.assertEqual(status['capacity'], {'active': 0, 'activeLimit': 32, 'stopped': 0, 'stoppedLimit': 64, 'total': 0})
 
     @patch('https_broker.time.time', return_value=1000)
     def test_inbox_stop_during_first_allocation_withdraws_publication(self, clock):

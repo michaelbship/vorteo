@@ -96,6 +96,24 @@ describe("preview restart admission", () => {
       admitPreviewRestart({ ...stop, restarter: { ...restarter, inFlight: () => true } })?.code,
     ).toBe("busy");
   });
+
+  test("retire admits orphaned and archived reservations when the broker holds an entry", () => {
+    const retire = { ...allowed, mode: "retire" as const };
+    expect(admitPreviewRestart({ ...retire, workspace: null, hasReservation: false })).toBeNull();
+    expect(
+      admitPreviewRestart({
+        ...retire,
+        workspace: { archivedAt: "2026-11-01" },
+        broker: { ...broker, needsReview: true },
+        restarter: { ...restarter, atCapacity: () => true },
+      }),
+    ).toBeNull();
+    expect(admitPreviewRestart({ ...retire, credential: "local" })?.code).toBe("owner_app_only");
+    expect(admitPreviewRestart({ ...retire, broker: null })?.code).toBe("broker_unavailable");
+    expect(
+      admitPreviewRestart({ ...retire, restarter: { ...restarter, inFlight: () => true } })?.code,
+    ).toBe("busy");
+  });
 });
 
 describe("preview broker restarter", () => {
@@ -115,6 +133,23 @@ describe("preview broker restarter", () => {
     const request = JSON.parse(readFileSync(join(directory, "inbox", file), "utf8"));
     expect(request).toMatchObject({ operation: "stop", workspaceId: "wks_a", service: "web" });
     writeFileSync(join(directory, "receipts", `${request.id}.json`), '{"status":"stopped"}');
+    await vi.waitFor(() => expect(restarter.outcome("wks_a", "web")).toBeNull());
+  });
+
+  test("retire submits a retire request and clears on retired receipt", async () => {
+    const directory = makeChannel();
+    const restarter = new PreviewBrokerRestarter({
+      channel: directory,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    await restarter.submit("wks_a", "web", "retire", "session-a");
+    expect(restarter.outcome("wks_a", "web")?.status).toBe("stopping");
+    const [file] = readdirSync(join(directory, "inbox"));
+    const request = JSON.parse(readFileSync(join(directory, "inbox", file), "utf8"));
+    expect(request).toMatchObject({ operation: "retire", workspaceId: "wks_a", service: "web" });
+    writeFileSync(join(directory, "receipts", `${request.id}.json`), '{"status":"retired"}');
     await vi.waitFor(() => expect(restarter.outcome("wks_a", "web")).toBeNull());
   });
 

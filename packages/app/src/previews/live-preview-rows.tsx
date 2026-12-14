@@ -114,6 +114,52 @@ function dotStyleForState(state: RowVisualState) {
   return styles.dotStopped;
 }
 
+async function retireRowBrokerReservation(
+  client: NonNullable<ReturnType<typeof useSessionStore.getState>["sessions"][string]>["client"],
+  item: LivePreviewRowItem,
+): Promise<void> {
+  if (!client || !item.workspaceId || !item.script) return;
+  const result = await client.restartWorkspaceScriptPreview(
+    item.workspaceId,
+    item.script.scriptName,
+    "retire",
+  );
+  if (!result.accepted) throw new Error(result.error ?? `Could not retire ${item.title}.`);
+  useLivePreviewCleanupStore.getState().clearDismissedPreview(managedPreviewCleanupKey(item));
+}
+
+function dismissStoppedRowLocally(item: LivePreviewRowItem): void {
+  if (!isLivePreviewStopped(item)) return;
+  const cleanupKey = managedPreviewCleanupKey(item);
+  if (!cleanupKey) return;
+  useLivePreviewCleanupStore
+    .getState()
+    .dismissStoppedPreviews([{ key: cleanupKey, stoppedSignature: previewStoppedSignature(item) }]);
+}
+
+async function removeRowArtifact(
+  client: NonNullable<ReturnType<typeof useSessionStore.getState>["sessions"][string]>["client"],
+  item: LivePreviewRowItem,
+  options: { artifactsV2: boolean; globalDelete: boolean },
+): Promise<boolean> {
+  if (!item.artifactVersionId || !client) return false;
+  if (!options.globalDelete && !item.artifactAgentId) return false;
+  const action =
+    options.artifactsV2 && item.artifactLineage
+      ? ({
+          kind: "removeLineage",
+          lineage: item.artifactLineage,
+          ...(options.globalDelete ? { versionId: item.artifactVersionId } : {}),
+        } as const)
+      : ({ kind: "remove", versionId: item.artifactVersionId } as const);
+  if (options.globalDelete) {
+    await client.previewsAction(action, item.artifactAgentId, { scope: "global" });
+  } else if (item.artifactAgentId) {
+    await client.previewsAction(action, item.artifactAgentId);
+  }
+  return true;
+}
+
 function useLivePreviewControl(
   item: LivePreviewRowItem,
   onDismissArtifact?: (versionId: string, lineage?: string) => void,
@@ -128,6 +174,12 @@ function useLivePreviewControl(
     const features = state.sessions[item.serverId]?.serverInfo?.features;
     return features?.previewStop === true && features?.previewStopOutcome === true;
   });
+  const previewRetireSupported = useSessionStore(
+    (state) => state.sessions[item.serverId]?.serverInfo?.features?.previewRetire === true,
+  );
+  const previewsGlobalDeleteSupported = useSessionStore(
+    (state) => state.sessions[item.serverId]?.serverInfo?.features?.previewsGlobalDelete === true,
+  );
   const artifactsV2 = useSessionStore(
     (state) => state.sessions[item.serverId]?.serverInfo?.features?.artifactsV2 === true,
   );
@@ -195,45 +247,51 @@ function useLivePreviewControl(
     [client, item, previewRestartSupported, previewStopSupported, toast],
   );
 
-  const canControl = Boolean(client && item.workspaceId && item.script);
+  const canControl = Boolean(client && item.workspaceId && item.script && !item.isOrphaned);
+  const canRetire = Boolean(client && previewRetireSupported && item.workspaceId && item.script);
   const canDismissStopped = isLivePreviewStopped(item) && managedPreviewCleanupKey(item) !== null;
   const canDelete = Boolean(
-    (item.artifactVersionId && (onDismissArtifact || (client && item.artifactAgentId))) ||
+    (item.artifactVersionId &&
+      (onDismissArtifact ||
+        (client && (previewsGlobalDeleteSupported || Boolean(item.artifactAgentId))))) ||
+    canRetire ||
     canDismissStopped,
   );
 
   const deletePreview = useCallback(
     async (isRunning: boolean) => {
-      if ((!item.artifactVersionId && !canDismissStopped) || deleting) return;
+      if ((!item.artifactVersionId && !canRetire && !canDismissStopped) || deleting) return;
       setDeleting(true);
       try {
-        if (canControl && isRunning) {
+        if (canRetire) {
+          await retireRowBrokerReservation(client, item);
+          void queryClient.invalidateQueries({
+            queryKey: globalLivePreviewsQueryKey(item.serverId),
+          });
+        } else if (canControl && isRunning) {
           await runPreviewAction("stop");
         }
         if (item.artifactVersionId) {
           if (onDismissArtifact) {
             onDismissArtifact(item.artifactVersionId, item.artifactLineage);
-          } else if (client && item.artifactAgentId) {
-            const action =
-              artifactsV2 && item.artifactLineage
-                ? ({ kind: "removeLineage", lineage: item.artifactLineage } as const)
-                : ({ kind: "remove", versionId: item.artifactVersionId } as const);
-            await client.previewsAction(action, item.artifactAgentId);
+          } else if (
+            await removeRowArtifact(client, item, {
+              artifactsV2,
+              globalDelete: previewsGlobalDeleteSupported,
+            })
+          ) {
             void queryClient.invalidateQueries({
               queryKey: globalLivePreviewsQueryKey(item.serverId),
             });
-            void queryClient.invalidateQueries({
-              queryKey: previewsQueryKey(item.serverId, item.artifactAgentId),
-            });
+            if (item.artifactAgentId) {
+              void queryClient.invalidateQueries({
+                queryKey: previewsQueryKey(item.serverId, item.artifactAgentId),
+              });
+            }
           }
         }
-        const cleanupKey = managedPreviewCleanupKey(item);
-        if (cleanupKey && isLivePreviewStopped(item)) {
-          useLivePreviewCleanupStore
-            .getState()
-            .dismissStoppedPreviews([
-              { key: cleanupKey, stoppedSignature: previewStoppedSignature(item) },
-            ]);
+        if (!canRetire) {
+          dismissStoppedRowLocally(item);
         }
       } catch (error) {
         toast.show(error instanceof Error ? error.message : "Could not delete preview.", {
@@ -247,10 +305,12 @@ function useLivePreviewControl(
       artifactsV2,
       canControl,
       canDismissStopped,
+      canRetire,
       client,
       deleting,
       item,
       onDismissArtifact,
+      previewsGlobalDeleteSupported,
       queryClient,
       runPreviewAction,
       toast,

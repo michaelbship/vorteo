@@ -2607,8 +2607,15 @@ export class VoiceAssistantWebSocketServer {
         // has no session that could use it.
         // COMPAT(previewStopOutcome): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Outcomes name their mode, so a client can word a failed stop as a stop.
+        // COMPAT(previewRetire): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // Mode "retire" stops and frees the broker slot, and globalLiveUrls reports capacity.
         ...(this.passwordHash
-          ? { previewRestart: true, previewStop: true, previewStopOutcome: true }
+          ? {
+              previewRestart: true,
+              previewStop: true,
+              previewStopOutcome: true,
+              previewRetire: true,
+            }
           : {}),
         workspaceSetupObservation: true,
         workspaceSortTimes: true,
@@ -2833,6 +2840,8 @@ export class VoiceAssistantWebSocketServer {
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewsGlobalDelete): added December 2026; retain until the client floor includes it.
+        previewsGlobalDelete: this.agentManager.previews !== null,
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
         projectedSubagentTimeline: true,
         wholeTurnTimeline: true,

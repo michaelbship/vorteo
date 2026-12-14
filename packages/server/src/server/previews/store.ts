@@ -653,6 +653,37 @@ export class PreviewStore {
     });
   }
 
+  /** Remove artifacts belonging to an archived workspace, optionally limited to live preview URLs. */
+  removeByWorkspace(
+    workspaceId: string,
+    options: { liveUrlsOnly?: boolean } = {},
+  ): Promise<number> {
+    return this.mutate(async (index) => {
+      const removedIds = index.versions
+        .filter((version) => {
+          if (version.workspaceId !== workspaceId) return false;
+          if (options.liveUrlsOnly && version.kind !== "url") return false;
+          return true;
+        })
+        .map((version) => version.id);
+      if (removedIds.length === 0) return 0;
+      const removedSet = new Set(removedIds);
+      index.versions = index.versions.filter((version) => !removedSet.has(version.id));
+      for (const set of index.variantSets) {
+        set.versionIds = set.versionIds.filter((id) => !removedSet.has(id));
+        if (set.winnerVersionId && removedSet.has(set.winnerVersionId)) {
+          set.winnerVersionId = null;
+          set.reason = null;
+          set.pickedAt = null;
+        }
+      }
+      index.variantSets = index.variantSets.filter((set) => set.versionIds.length > 0);
+      for (const id of removedIds)
+        await fs.rm(this.versionDir(id), { recursive: true, force: true });
+      return removedIds.length;
+    });
+  }
+
   markThumbnail(versionId: string): Promise<void> {
     return this.mutate((index) => {
       const version = index.versions.find((candidate) => candidate.id === versionId);

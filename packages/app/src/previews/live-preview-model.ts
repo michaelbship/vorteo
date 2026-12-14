@@ -1,4 +1,4 @@
-import type { PreviewVersion } from "@getpaseo/protocol/previews";
+import type { OrphanedPreviewReservation, PreviewVersion } from "@getpaseo/protocol/previews";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 
 export type LivePreviewWorkspaceScript = WorkspaceDescriptor["scripts"][number];
@@ -30,6 +30,8 @@ export interface LivePreviewRowItem {
   createdAtMs?: number | null;
   /** Latest known usage/activity timestamp in epoch ms from workspace, agents, artifact or broker. */
   lastUsedAtMs?: number | null;
+  /** True when this row represents a broker reservation whose workspace is archived or missing. */
+  isOrphaned?: boolean;
 }
 
 export interface HostPreviewEntry {
@@ -540,8 +542,57 @@ export function collectWorkspaceLivePreviews({
   return rows;
 }
 
+function buildOrphanedReservationRow({
+  serverId,
+  hostLabel,
+  orphan,
+}: {
+  serverId: string;
+  hostLabel: string;
+  orphan: OrphanedPreviewReservation;
+}): LivePreviewRowItem {
+  const isRunning = orphan.state === "ready" || orphan.state === "not_responding";
+  const script: LivePreviewWorkspaceScript = {
+    scriptName: orphan.service,
+    type: "service",
+    hostname: "",
+    port: null,
+    localProxyUrl: null,
+    publicProxyUrl: orphan.origin ?? null,
+    proxyUrl: orphan.origin ?? null,
+    lifecycle: isRunning ? "running" : "stopped",
+    health: null,
+    exitCode: null,
+    terminalId: null,
+    preview: {
+      state: orphan.state,
+      origin: orphan.origin ?? null,
+      stopReason: orphan.stopReason ?? "workspace_unavailable",
+      stoppedAt: orphan.stoppedAt ?? null,
+      error: orphan.error ?? null,
+    },
+  };
+  const stoppedMs = parseIsoMs(orphan.stoppedAt);
+  return {
+    key: `${serverId}:orphan:${orphan.workspaceId}:${orphan.service}`,
+    serverId,
+    workspaceId: orphan.workspaceId,
+    script,
+    title: orphan.service,
+    description: "Archived workspace reservation",
+    url: orphan.origin ?? "",
+    projectLabel: "Archived workspace",
+    workspaceTitle: orphan.workspaceId,
+    hostLabel,
+    createdAtMs: stoppedMs,
+    lastUsedAtMs: stoppedMs,
+    isOrphaned: true,
+  };
+}
+
 /**
- * Collects all managed preview services and standalone `kind: "url"` artifacts for one host.
+ * Collects all managed preview services, standalone `kind: "url"` artifacts, and any orphaned
+ * broker reservations (archived/missing workspaces) for one host.
  * Managed script metadata matching is strictly scoped to the script's own workspace and
  * consumes only the single matched lineage, keeping sibling links on the same origin and
  * other workspaces' metadata intact.
@@ -550,6 +601,7 @@ export function collectHostLivePreviews(
   entry: HostPreviewEntry,
   hostLabel: string,
   metaVersions: readonly PreviewVersion[],
+  orphanedReservations: readonly OrphanedPreviewReservation[] = [],
 ): LivePreviewRowItem[] {
   const latestByLineage = indexLatestLiveUrlsByLineage(metaVersions);
   const consumedLineageKeys = new Set<string>();
@@ -591,6 +643,11 @@ export function collectHostLivePreviews(
     if (row) rows.push(row);
   }
 
+  for (const orphan of orphanedReservations) {
+    if (entry.workspaces.has(orphan.workspaceId)) continue;
+    rows.push(buildOrphanedReservationRow({ serverId: entry.serverId, hostLabel, orphan }));
+  }
+
   return rows;
 }
 
@@ -598,12 +655,18 @@ export function collectGlobalLivePreviews(
   hostEntries: readonly HostPreviewEntry[],
   hostLabels: ReadonlyMap<string, string>,
   metaByHost: ReadonlyMap<string, readonly PreviewVersion[]>,
+  orphansByHost?: ReadonlyMap<string, readonly OrphanedPreviewReservation[]>,
 ): LivePreviewRowItem[] {
   const collected: LivePreviewRowItem[] = [];
   const hostsWithPreviews = new Set<string>();
   for (const entry of hostEntries) {
     const label = hostLabels.get(entry.serverId) ?? entry.serverId;
-    const rows = collectHostLivePreviews(entry, label, metaByHost.get(entry.serverId) ?? []);
+    const rows = collectHostLivePreviews(
+      entry,
+      label,
+      metaByHost.get(entry.serverId) ?? [],
+      orphansByHost?.get(entry.serverId) ?? [],
+    );
     if (rows.length > 0) hostsWithPreviews.add(entry.serverId);
     collected.push(...rows);
   }
