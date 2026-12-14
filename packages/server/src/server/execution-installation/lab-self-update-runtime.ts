@@ -771,7 +771,7 @@ export function createLabSelfUpdateRuntime(input: {
       logger.info("Lab self-update restarted the Host service");
     },
     async refreshHostCompanions() {
-      await refreshLabHostCompanions({
+      return refreshLabHostCompanions({
         hostLink,
         config,
         logger,
@@ -863,6 +863,23 @@ async function loadReleaseFunction(
   return typeof candidate === "function" ? candidate : null;
 }
 
+function companionResultNeedsAttention(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const brokers = Reflect.get(result, "brokers");
+  if (
+    Array.isArray(brokers) &&
+    brokers.some((entry) => {
+      if (!entry || typeof entry !== "object") return false;
+      const status = Reflect.get(entry, "status");
+      return status === "failed" || status === "skipped-unreadable-config";
+    })
+  ) {
+    return true;
+  }
+  const skill = Reflect.get(result, "skill");
+  return Boolean(skill && typeof skill === "object" && Reflect.get(skill, "status") === "failed");
+}
+
 /**
  * Refreshes installed preview brokers, Host maintenance skill, and the `vorteo` CLI shim
  * from the newly selected Lab Host release after `hostServiceRestartedAt` is persisted.
@@ -872,9 +889,9 @@ async function refreshLabHostCompanions(input: {
   hostLink: string | undefined;
   config: InstallationConfig;
   logger: Logger;
-}): Promise<void> {
+}): Promise<string | undefined> {
   const { hostLink, config, logger } = input;
-  if (!hostLink) return;
+  if (!hostLink) return undefined;
   try {
     const selected = await realpath(hostLink);
     const home = os.homedir();
@@ -884,6 +901,7 @@ async function refreshLabHostCompanions(input: {
       : path.dirname(path.dirname(hostLink));
     const configuredNode =
       config.host.startupValidation?.node ?? (await readPlanNode(installRoot)) ?? process.execPath;
+    let companionSummary: string | undefined;
     const refreshAsync = await loadReleaseFunction(
       path.join(selected, "scripts", "lib", "refresh-installed-companions.mjs"),
       "refreshInstalledCompanionsAsync",
@@ -902,7 +920,12 @@ async function refreshLabHostCompanions(input: {
       const summary =
         result && typeof result === "object" ? Reflect.get(result, "summary") : undefined;
       if (typeof summary === "string" && summary) {
-        logger.info({ summary }, "Lab self-update refreshed Host companions");
+        companionSummary = summary;
+        if (companionResultNeedsAttention(result)) {
+          logger.warn({ summary }, "Lab self-update companion refresh needs attention");
+        } else {
+          logger.info({ summary }, "Lab self-update refreshed Host companions");
+        }
       }
     }
     if (installRoot) {
@@ -919,7 +942,10 @@ async function refreshLabHostCompanions(input: {
         platform: process.platform,
       });
     }
+    return companionSummary;
   } catch (error) {
     logger.warn({ err: error }, "Lab self-update companion refresh failed");
+    const detail = error instanceof Error ? error.message : String(error);
+    return `Host companions could not be refreshed (${detail}).`;
   }
 }

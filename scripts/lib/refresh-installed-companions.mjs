@@ -436,12 +436,24 @@ export function formatCompanionRefreshSummary({ brokers, skill }) {
   const unreadableConfigBrokers = brokers.filter(
     (entry) => entry.status === "skipped-unreadable-config",
   );
+  const otherInstallBrokers = brokers.filter(
+    (entry) => entry.status === "skipped-other-installation",
+  );
+  const newerBrokers = brokers.filter((entry) => entry.status === "skipped-newer-installed");
   if (updatedBrokers.length > 0) {
     parts.push(
       updatedBrokers.length === 1
         ? "Refreshed the installed preview broker."
         : `Refreshed ${updatedBrokers.length} installed preview brokers.`,
     );
+  }
+  if (otherInstallBrokers.length > 0) {
+    parts.push(
+      "Skipped preview broker refresh because the installed broker belongs to another installation.",
+    );
+  }
+  if (newerBrokers.length > 0) {
+    parts.push("Kept newer installed preview broker consumers.");
   }
   if (unreadableConfigBrokers.length > 0) {
     parts.push(
@@ -459,10 +471,13 @@ export function formatCompanionRefreshSummary({ brokers, skill }) {
 }
 
 function loadCoordinatorContext(options) {
+  if (options.coordinatorConfigUnreadable) {
+    return { coordinatorConfig: undefined, coordinatorConfigUnreadable: true };
+  }
   if (options.coordinatorConfig !== undefined) {
     return {
       coordinatorConfig: options.coordinatorConfig,
-      coordinatorConfigUnreadable: Boolean(options.coordinatorConfigUnreadable),
+      coordinatorConfigUnreadable: false,
     };
   }
   if (!options.coordinatorConfigFile) {

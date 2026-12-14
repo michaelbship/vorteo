@@ -121,11 +121,14 @@ def _ensure_safe_backups_dir(root):
         info = backups.lstat()
     except FileNotFoundError:
         backups.mkdir(mode=0o700)
+        os.chmod(backups, 0o700)
         info = backups.lstat()
     if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
         raise ValueError(f'Unsafe backups directory: {backups}')
-    if info.st_uid != os.getuid() or info.st_mode & 0o022:
-        raise ValueError(f'Unprotected backups directory: {backups}')
+    if info.st_uid != os.getuid():
+        raise ValueError(f'Unprotected backups directory owned by another user: {backups}')
+    if info.st_mode & 0o077:
+        os.chmod(backups, 0o700)
     return backups
 
 
@@ -343,7 +346,7 @@ def refresh_broker_consumers(
             backup = backups_root / f'upgrade-{time.time_ns()}'
             backup.mkdir(mode=0o700)
 
-            # Phase 1: back up every existing file before replacing any file on disk.
+            # Phase 1: back up every existing file (including version marker) before replacing any.
             prepared = []
             for index, (label, dest, candidate, mode, existing) in enumerate(to_apply):
                 backup_file = None
@@ -352,7 +355,30 @@ def refresh_broker_consumers(
                     shutil.copy2(dest, backup_file)
                 prepared.append((label, dest, candidate, mode, existing is not None, backup_file))
 
+            marker_entry = None
+            if release_version:
+                marker_dest = root / VERSION_MARKER
+                marker_existing = _read_regular_if_exists(marker_dest)
+                marker_backup = None
+                if marker_existing is not None:
+                    marker_backup = backup / f'{len(prepared):02d}-{VERSION_MARKER}'
+                    shutil.copy2(marker_dest, marker_backup)
+                marker_payload = json.dumps(
+                    {'version': release_version, 'updatedAt': time.time()},
+                    sort_keys=True,
+                ).encode('utf-8')
+                marker_entry = (
+                    VERSION_MARKER,
+                    marker_dest,
+                    marker_payload,
+                    0o600,
+                    marker_existing is not None,
+                    marker_backup,
+                )
+
             # Phase 2: replace all files under SIGTERM/BaseException rollback protection.
+            # Append to `applied` BEFORE each write so a SIGTERM between os.replace and
+            # the next statement never leaves a replaced file out of rollback.
             applied = []
             previous_sigterm = None
             can_handle_sigterm = hasattr(signal, 'SIGTERM')
@@ -366,14 +392,12 @@ def refresh_broker_consumers(
 
             try:
                 for label, dest, candidate, mode, existed, backup_file in prepared:
-                    _atomic_write(dest, candidate, mode)
                     applied.append((label, dest, backup_file, existed))
-                if release_version:
-                    marker_payload = json.dumps(
-                        {'version': release_version, 'updatedAt': time.time()},
-                        sort_keys=True,
-                    ).encode('utf-8')
-                    _atomic_write(root / VERSION_MARKER, marker_payload, 0o600)
+                    _atomic_write(dest, candidate, mode)
+                if marker_entry is not None:
+                    label, dest, payload, mode, existed, backup_file = marker_entry
+                    applied.append((label, dest, backup_file, existed))
+                    _atomic_write(dest, payload, mode)
                 check()
             except BaseException as error:
                 rollback_errors = _rollback_applied(applied)

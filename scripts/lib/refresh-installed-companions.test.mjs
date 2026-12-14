@@ -278,6 +278,7 @@ describe("refresh-installed-companions", () => {
     });
     assert.equal(result.brokers.length, 1);
     assert.equal(result.brokers[0].status, "skipped-other-installation");
+    assert.match(result.summary, /belongs to another installation/);
     assert.equal(
       readFileSync(path.join(otherInstallBroker, "https_broker.py"), "utf8"),
       "# old https_broker.py\n",
@@ -297,6 +298,7 @@ describe("refresh-installed-companions", () => {
     assert.equal(first.brokers[0].status, "updated");
     const second = refreshInstalledCompanions({ release: olderRelease, home, hostRoot });
     assert.equal(second.brokers[0].status, "skipped-newer-installed");
+    assert.match(second.summary, /Kept newer installed preview broker/);
     assert.equal(
       readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
       "# https_broker.py 26.12.1405\n",
@@ -344,6 +346,44 @@ describe("refresh-installed-companions", () => {
     assert.equal(
       readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
       "# https_broker.py 26.12.1403\n",
+    );
+  });
+
+  test("refreshReleaseCompanions fails closed when install plan points at an unreadable coordinator config", () => {
+    const dir = sandbox();
+    const home = path.join(dir, "home");
+    const installRoot = path.join(dir, "vorteo");
+    const hostRoot = path.join(installRoot, "host");
+    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev3"), "26.12.1403");
+    const hostLink = path.join(hostRoot, "releases", "host-current");
+    symlinkSync(release, hostLink);
+
+    const brokerDir = path.join(hostRoot, "preview-broker");
+    makeInstalledNativeBroker(brokerDir, home);
+    const brokenCoordinator = path.join(hostRoot, "coordinator.json");
+    writeFile(brokenCoordinator, "{not-valid-json", 0o600);
+    writeFile(
+      path.join(installRoot, "state", "install.json"),
+      JSON.stringify({
+        plan: {
+          paths: {
+            host: hostRoot,
+            hostReleaseLink: hostLink,
+            coordinatorConfig: brokenCoordinator,
+          },
+          executables: { node: process.execPath },
+        },
+      }),
+      0o600,
+    );
+
+    const result = refreshReleaseCompanions({ release, home });
+    assert.equal(result.brokers.length, 1);
+    assert.equal(result.brokers[0].status, "skipped-unreadable-config");
+    assert.match(result.summary, /coordinator configuration could not be read/);
+    assert.equal(
+      readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
+      "# old https_broker.py\n",
     );
   });
 

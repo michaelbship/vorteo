@@ -156,9 +156,10 @@ export interface LabUpdatePorts {
   restartHostService(): Promise<void>;
   /**
    * Refreshes installed native Host companions after `hostServiceRestartedAt` is persisted.
-   * Non-blocking and best-effort; errors are logged and never fail the Host cutover.
+   * Non-blocking and best-effort; returns an optional status sentence for the step detail
+   * and never fails the Host cutover.
    */
-  refreshHostCompanions?(): Promise<void>;
+  refreshHostCompanions?(): Promise<string | void>;
   /** Cancels the tracked Host restart before dispatch; false when it already dispatched. */
   cancelHostRestart(jobId: string): boolean;
   launchCoordinatorSwap(update: LabUpdate, next: string, previous: string): void;
@@ -753,8 +754,17 @@ export class LabSelfUpdates {
     }
     const current = await this.ports.hostRelease();
     if (current !== target) return this.externalHostFailure(current);
-    await this.ports.refreshHostCompanions?.().catch(() => undefined);
-    return { status: "succeeded", detail: "The Host service restarted on the selected release." };
+    const companionNotice = await this.ports.refreshHostCompanions?.().catch((error: unknown) => {
+      return `Host companions could not be refreshed (${message(error)}).`;
+    });
+    const suffix =
+      typeof companionNotice === "string" && companionNotice.trim()
+        ? ` ${companionNotice.trim()}`
+        : "";
+    return {
+      status: "succeeded",
+      detail: `The Host service restarted on the selected release.${suffix}`,
+    };
   }
 
   private async runCoordinator(input: LabRecord): Promise<StepResult> {

@@ -173,6 +173,46 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Unsafe backups directory'):
             refresh.refresh_broker_consumers(self.source, root, home_dir=home)
 
+    def test_tightens_group_writable_backups_directory_owned_by_user(self):
+        root, home = self._make_native_broker()
+        backups = root / 'backups'
+        backups.mkdir(mode=0o775)
+        os.chmod(backups, 0o775)
+
+        result = refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+        self.assertEqual(result['status'], 'updated')
+        self.assertEqual(stat.S_IMODE(backups.lstat().st_mode), 0o700)
+
+    def test_rolls_back_version_marker_when_post_check_fails(self):
+        root, home = self._make_native_broker()
+        _write(root / refresh.VERSION_MARKER, json.dumps({'version': '26.12.1400'}), 0o600)
+        originals = {name: (root / name).read_text() for name in refresh.NATIVE_FILES}
+
+        real_acquire = refresh._acquire_broker_lock
+        check_calls = {'count': 0}
+
+        def failing_post_check_acquire(r, t):
+            ctx, check = real_acquire(r, t)
+
+            def wrapped_check():
+                check_calls['count'] += 1
+                if check_calls['count'] >= 2:
+                    raise ValueError('simulated post-check failure')
+                return check()
+
+            return ctx, wrapped_check
+
+        with mock.patch.object(refresh, '_acquire_broker_lock', side_effect=failing_post_check_acquire):
+            with self.assertRaisesRegex(ValueError, 'rolled back, backup at'):
+                refresh.refresh_broker_consumers(
+                    self.source, root, home_dir=home, release_version='26.12.1405'
+                )
+
+        for name, expected in originals.items():
+            self.assertEqual((root / name).read_text(), expected)
+        restored_marker = json.loads((root / refresh.VERSION_MARKER).read_text())
+        self.assertEqual(restored_marker['version'], '26.12.1400')
+
     def test_respects_broker_lock_contention(self):
         root, home = self._make_native_broker()
         lock_file = root / 'https-broker.lock'

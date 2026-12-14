@@ -1027,7 +1027,9 @@ test("refreshHostCompanions runs after hostServiceRestartedAt is persisted and n
   expect(companionRefreshCalls).toBe(1);
   expect(persistedRestartAtDuringRefresh).toBeTruthy();
   const current = await updates.get(requested.id);
-  expect(current?.steps.find((step) => step.name === "host")?.status).toBe("succeeded");
+  const hostStep = current?.steps.find((step) => step.name === "host");
+  expect(hostStep?.status).toBe("succeeded");
+  expect(hostStep?.detail).toContain("simulated companion refresh error");
   // Coordinator step proceeds cleanly without restarting the Host a second time.
   expect(current?.steps.find((step) => step.name === "coordinator")?.status).toBe("running");
 });
