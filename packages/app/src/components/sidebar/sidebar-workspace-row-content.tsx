@@ -122,6 +122,7 @@ export function SidebarWorkspaceRowFrame({
   isDragging = false,
   showPinMarker = false,
   indentLevel = 0,
+  showThreadFold = false,
   children,
 }: {
   workspace: SidebarWorkspaceEntry;
@@ -129,6 +130,8 @@ export function SidebarWorkspaceRowFrame({
   showProjectIcon?: boolean;
   isDragging?: boolean;
   showPinMarker?: boolean;
+  /** Whether this row has the thread count that folds its threads out (project list rows). */
+  showThreadFold?: boolean;
   children: (input: {
     contextMenuOpen: boolean;
     onContextMenuOpenChange: (open: boolean) => void;
@@ -210,6 +213,7 @@ export function SidebarWorkspaceRowFrame({
         isDragging={isDragging}
         disabled={contextMenuOpen}
         showPinMarker={showPinMarker}
+        showThreadFold={showThreadFold}
       >
         {children({
           contextMenuOpen,

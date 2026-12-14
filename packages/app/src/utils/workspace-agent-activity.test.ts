@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
+import { openQuestionCount } from "@/open-questions/model";
 import type { Agent } from "@/stores/session-store";
-import { buildWorkspaceAgentActivityIndex } from "./workspace-agent-activity";
+import { isWorkspaceRootAgent } from "@/subagents/policies";
+import { showsReviewWait } from "@/task-checklist/review-wait";
+import { STATUS_KEY_ORDER } from "./sidebar-agent-state";
+import {
+  buildWorkspaceAgentActivityIndex,
+  buildWorkspaceThreadRows,
+  deriveThreadStateBucket,
+  sameWorkspaceThreadRows,
+  type WorkspaceThreadRow,
+} from "./workspace-agent-activity";
 
 function agent(input: {
   id: string;
@@ -14,6 +24,9 @@ function agent(input: {
   pendingPermissionCount?: number;
   archivedAt?: string | null;
   parentAgentId?: string | null;
+  title?: string | null;
+  tasks?: Agent["tasks"];
+  questions?: Agent["questions"];
 }): Agent {
   return {
     serverId: "host-a",
@@ -62,6 +75,9 @@ function agent(input: {
     archivedAt: input.archivedAt ? new Date(input.archivedAt) : null,
     parentAgentId: input.parentAgentId ?? null,
     labels: {},
+    ...(input.title !== undefined ? { title: input.title } : {}),
+    ...(input.tasks ? { tasks: input.tasks } : {}),
+    ...(input.questions ? { questions: input.questions } : {}),
   };
 }
 
@@ -318,5 +334,446 @@ describe("workspace agent activity index", () => {
       status: "needs_input",
       enteredAt: new Date("2026-06-01T10:05:00.000Z"),
     });
+  });
+});
+
+describe("workspace thread rows", () => {
+  it("lists a workspace's own threads, each in its own state, most urgent first", () => {
+    const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    const open = {
+      phase: "open",
+      turnId: "t",
+      startedAt: null,
+      cancellationRequestId: null,
+    } as const;
+    const agents = new Map(
+      [
+        agent({ id: "working", workspaceId: "w", status: "running", turn: open, updatedAt: at(5) }),
+        agent({
+          id: "approval",
+          workspaceId: "w",
+          status: "running",
+          turn: open,
+          updatedAt: at(1),
+          pendingPermissionCount: 1,
+        }),
+        agent({ id: "seen", workspaceId: "w", updatedAt: at(9) }),
+        agent({
+          id: "finished",
+          workspaceId: "w",
+          updatedAt: at(2),
+          requiresAttention: true,
+          attentionReason: "finished",
+        }),
+        agent({
+          id: "on-review",
+          workspaceId: "w",
+          updatedAt: at(3),
+          tasks: [{ id: "t1", text: "Ship", status: "review", completed: false }] as Agent["tasks"],
+        }),
+        agent({ id: "archived", workspaceId: "w", updatedAt: at(8), archivedAt: at(8) }),
+        agent({
+          id: "child",
+          workspaceId: "w",
+          status: "running",
+          turn: open,
+          updatedAt: at(7),
+          parentAgentId: "working",
+        }),
+        agent({ id: "elsewhere", workspaceId: "x", updatedAt: at(6) }),
+      ].map((entry) => [entry.id, entry]),
+    );
+    const rows = buildWorkspaceThreadRows(agents, "w");
+    expect(rows.map((row) => [row.agentId, row.state])).toEqual([
+      ["approval", "needs_input"],
+      ["finished", "attention"],
+      ["working", "running"],
+      ["on-review", "waiting"],
+      ["seen", "done"],
+    ]);
+  });
+
+  it("puts the newest first within a state and counts each thread's open questions", () => {
+    const agents = new Map(
+      [
+        agent({ id: "older", workspaceId: "w", updatedAt: "2026-01-01T00:01:00.000Z" }),
+        agent({
+          id: "newer",
+          workspaceId: "w",
+          updatedAt: "2026-01-01T00:02:00.000Z",
+          questions: [
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              question: "Which?",
+              why: "It decides.",
+              recommendedDefault: "A",
+              askedAt: "2026-01-01T00:02:00.000Z",
+              askedBy: "newer",
+              status: "open",
+            },
+          ],
+        }),
+      ].map((entry) => [entry.id, entry]),
+    );
+    expect(
+      buildWorkspaceThreadRows(agents, "w").map((row) => [row.agentId, row.openQuestions]),
+    ).toEqual([
+      ["newer", 1],
+      ["older", 0],
+    ]);
+  });
+
+  it("shows a thread as working while a sub-agent of it in the same workspace works", () => {
+    // The workspace's own mark already counts a working sub-agent in the same workspace as
+    // Working (the daemon's roll-up), so the line of the thread that started it says so too.
+    const at = (minute: number) => `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`;
+    const open = {
+      phase: "open",
+      turnId: "t",
+      startedAt: null,
+      cancellationRequestId: null,
+    } as const;
+    const working = (id: string, parentAgentId: string | null, workspaceId = "w") =>
+      agent({ id, workspaceId, status: "running", turn: open, updatedAt: at(5), parentAgentId });
+    const cases = [
+      {
+        name: "an idle thread whose sub-agent works",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1) }),
+          working("helper", "lead"),
+        ],
+        lines: [["lead", "running"]],
+      },
+      {
+        name: "a finished thread whose sub-agent's own sub-agent works",
+        agents: [
+          agent({
+            id: "lead",
+            workspaceId: "w",
+            updatedAt: at(1),
+            requiresAttention: true,
+            attentionReason: "finished",
+          }),
+          agent({ id: "helper", workspaceId: "w", updatedAt: at(2), parentAgentId: "lead" }),
+          working("deep", "helper"),
+        ],
+        lines: [["lead", "running"]],
+      },
+      {
+        name: "a thread waiting on you keeps that state",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1), pendingPermissionCount: 1 }),
+          working("helper", "lead"),
+        ],
+        lines: [["lead", "needs_input"]],
+      },
+      {
+        name: "a detached thread is its own line and no longer lifts its old parent",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1) }),
+          working("detached", null),
+        ],
+        lines: [
+          ["detached", "running"],
+          ["lead", "done"],
+        ],
+      },
+      {
+        name: "a sub-agent in another workspace works there, not here",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1) }),
+          working("abroad", "lead", "x"),
+        ],
+        lines: [["lead", "done"]],
+      },
+      {
+        name: "an archived sub-agent lifts nothing",
+        agents: [
+          agent({ id: "lead", workspaceId: "w", updatedAt: at(1) }),
+          agent({
+            id: "gone",
+            workspaceId: "w",
+            status: "running",
+            turn: open,
+            updatedAt: at(5),
+            parentAgentId: "lead",
+            archivedAt: at(6),
+          }),
+        ],
+        lines: [["lead", "done"]],
+      },
+    ];
+    for (const testCase of cases) {
+      const agents = new Map(testCase.agents.map((entry) => [entry.id, entry]));
+      expect(
+        buildWorkspaceThreadRows(agents, "w").map((row) => [row.agentId, row.state]),
+        testCase.name,
+      ).toEqual(testCase.lines);
+    }
+  });
+});
+
+/**
+ * The per-workspace builder the shared index replaced, kept here as the reference it must match:
+ * it walks the whole host for one workspace, with the same rules for roots, sub-agent work,
+ * review waits, open questions and order.
+ */
+function referenceThreadsWithWorkingSubagents(
+  agents: ReadonlyMap<string, Agent>,
+  workspaceId: string,
+): ReadonlySet<string> {
+  const working = new Set<string>();
+  for (const child of agents.values()) {
+    if (child.workspaceId !== workspaceId || child.archivedAt || !child.parentAgentId) continue;
+    const bucket = deriveThreadStateBucket(child);
+    if (bucket !== "running" && bucket !== "needs_input") continue;
+    const seen = new Set<string>([child.id]);
+    let current = child;
+    while (current.parentAgentId) {
+      const parent = agents.get(current.parentAgentId);
+      if (!parent || parent.archivedAt || seen.has(parent.id)) break;
+      if (isWorkspaceRootAgent(current, parent)) break;
+      seen.add(parent.id);
+      current = parent;
+    }
+    const currentParent = current.parentAgentId ? agents.get(current.parentAgentId) : undefined;
+    if (current !== child && isWorkspaceRootAgent(current, currentParent)) working.add(current.id);
+  }
+  return working;
+}
+
+function referenceThreadRow(thread: Agent, working: ReadonlySet<string>): WorkspaceThreadRow {
+  const own = deriveThreadStateBucket(thread);
+  const bucket =
+    working.has(thread.id) && (own === "attention" || own === "done") ? "running" : own;
+  const reviewSteps = (thread.tasks ?? []).filter(
+    (task) => task.status === "review" && !task.completed,
+  ).length;
+  return {
+    agentId: thread.id,
+    title: thread.title ?? null,
+    state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
+    openQuestions: openQuestionCount(thread.questions),
+    enteredAt: thread.attentionTimestamp ?? thread.updatedAt,
+  };
+}
+
+function referenceWorkspaceThreadRows(
+  agents: ReadonlyMap<string, Agent>,
+  workspaceId: string,
+  pendingArchive: ReadonlySet<string>,
+): WorkspaceThreadRow[] {
+  const working = referenceThreadsWithWorkingSubagents(agents, workspaceId);
+  const rows: WorkspaceThreadRow[] = [];
+  for (const thread of agents.values()) {
+    if (thread.workspaceId !== workspaceId || thread.archivedAt || pendingArchive.has(thread.id)) {
+      continue;
+    }
+    const parent = thread.parentAgentId ? agents.get(thread.parentAgentId) : undefined;
+    if (isWorkspaceRootAgent(thread, parent)) rows.push(referenceThreadRow(thread, working));
+  }
+  return rows.sort(
+    (left, right) =>
+      STATUS_KEY_ORDER.indexOf(left.state) - STATUS_KEY_ORDER.indexOf(right.state) ||
+      right.enteredAt.getTime() - left.enteredAt.getTime() ||
+      left.agentId.localeCompare(right.agentId),
+  );
+}
+
+describe("workspace thread rows shared across a sidebar", () => {
+  class WalkCountingAgents extends Map<string, Agent> {
+    walks = 0;
+    override values() {
+      this.walks += 1;
+      return super.values();
+    }
+  }
+
+  const WORKSPACES = Array.from({ length: 20 }, (_, index) => `W${index}`);
+  const NO_PENDING: ReadonlySet<string> = new Set();
+
+  function seed(): Map<string, Agent> {
+    const agents = new Map<string, Agent>();
+    for (let index = 0; index < 200; index += 1) {
+      agents.set(
+        String(index),
+        agent({
+          id: String(index),
+          title: `Title ${index}`,
+          workspaceId: `W${index % 20}`,
+          updatedAt: new Date(100_000 - index).toISOString(),
+        }),
+      );
+    }
+    return agents;
+  }
+
+  function patch(agents: Map<string, Agent>, id: string, fields: Partial<Agent>): void {
+    const current = agents.get(id);
+    if (!current) throw new Error(`agent ${id} is missing`);
+    agents.set(id, { ...current, ...fields });
+  }
+
+  type Edit = (agents: Map<string, Agent>) => void;
+  interface Step {
+    name: string;
+    edit?: Edit;
+    pending?: ReadonlySet<string>;
+    /** How many of the 40 subscribers, a count and a list per workspace, see a new value. */
+    changed: number;
+  }
+
+  const open: Agent["turn"] = {
+    phase: "open",
+    turnId: "turn-1",
+    startedAt: null,
+    cancellationRequestId: null,
+  };
+  const ONE_PERMISSION = agent({
+    id: "permission-source",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    pendingPermissionCount: 1,
+  }).pendingPermissions;
+  const STEPS: Step[] = [
+    { name: "title", edit: (m) => patch(m, "0", { title: "New title" }), changed: 1 },
+    { name: "same directory", changed: 0 },
+    { name: "unrelated field", edit: (m) => patch(m, "3", { model: "other model" }), changed: 0 },
+    {
+      name: "open question",
+      edit: (m) =>
+        patch(m, "4", {
+          questions: [
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              question: "Which?",
+              why: "It decides.",
+              recommendedDefault: "A",
+              askedAt: "2026-01-01T00:02:00.000Z",
+              askedBy: "4",
+              status: "open",
+            },
+          ],
+        }),
+      changed: 1,
+    },
+    {
+      name: "review step",
+      edit: (m) =>
+        patch(m, "5", {
+          tasks: [{ id: "t1", text: "Ship", status: "review", completed: false }] as Agent["tasks"],
+        }),
+      changed: 1,
+    },
+    {
+      name: "permission",
+      edit: (m) => patch(m, "6", { pendingPermissions: ONE_PERMISSION }),
+      changed: 1,
+    },
+    { name: "running agent", edit: (m) => patch(m, "7", { turn: open }), changed: 1 },
+    {
+      name: "move to another workspace",
+      edit: (m) => patch(m, "9", { workspaceId: "W1" }),
+      changed: 4,
+    },
+    {
+      name: "same-workspace child",
+      edit: (m) => patch(m, "22", { parentAgentId: "2" }),
+      changed: 2,
+    },
+    {
+      name: "cross-workspace child",
+      edit: (m) => patch(m, "2", { workspaceId: "W3" }),
+      changed: 3,
+    },
+    { name: "missing parent", edit: (m) => void m.delete("2"), changed: 4 },
+    { name: "pending archive", pending: new Set(["30"]), changed: 2 },
+    { name: "archive canceled", pending: new Set(), changed: 2 },
+    {
+      name: "archived",
+      edit: (m) => patch(m, "10", { archivedAt: new Date(160_000) }),
+      changed: 2,
+    },
+    {
+      name: "attention order",
+      edit: (m) => patch(m, "47", { attentionTimestamp: new Date(230_000) }),
+      changed: 1,
+    },
+    {
+      // Equal times: the order falls to the thread id, so 21 moves up beside 1.
+      name: "equal timestamps",
+      edit: (m) => {
+        patch(m, "1", { updatedAt: new Date(240_000) });
+        patch(m, "21", { updatedAt: new Date(240_000) });
+      },
+      changed: 1,
+    },
+    {
+      name: "new agent",
+      edit: (m) => {
+        const source = m.get("21");
+        if (!source) throw new Error("agent 21 is missing");
+        m.set("210", { ...source, id: "210", title: "New" });
+      },
+      changed: 2,
+    },
+    { name: "remove", edit: (m) => void m.delete("210"), changed: 2 },
+    {
+      name: "empty workspace",
+      edit: (m) => {
+        for (const [id, entry] of m) if (entry.workspaceId === "W19") m.delete(id);
+      },
+      changed: 2,
+    },
+    { name: "empty directory", edit: (m) => m.clear(), changed: 38 },
+  ];
+
+  // A sidebar of 20 workspaces has a thread count and a thread list per row. Building rows per
+  // subscriber walked all 200 agents 40 times for one title edit and handed all 40 a new value.
+  it("walks the host once per change and wakes only the subscribers whose output changed", () => {
+    let agents = new WalkCountingAgents(seed());
+    let pending = NO_PENDING;
+    const lists = new Map<string, readonly WorkspaceThreadRow[]>();
+    const counts = new Map<string, number>();
+    for (const workspaceId of WORKSPACES) {
+      const rows = buildWorkspaceThreadRows(agents, workspaceId, pending);
+      lists.set(workspaceId, rows);
+      counts.set(workspaceId, rows.length);
+    }
+    expect(agents.walks).toBe(1);
+    expect([...counts.values()]).toEqual(WORKSPACES.map(() => 10));
+
+    for (const step of STEPS) {
+      if (step.edit) {
+        const next = new WalkCountingAgents(agents);
+        step.edit(next);
+        agents = next;
+      }
+      pending = step.pending ?? pending;
+      agents.walks = 0;
+      let changed = 0;
+      for (const workspaceId of WORKSPACES) {
+        const rows = buildWorkspaceThreadRows(agents, workspaceId, pending);
+        // The list subscriber keeps its previous value while it shows the same thing.
+        if (!sameWorkspaceThreadRows(lists.get(workspaceId) ?? [], rows)) {
+          lists.set(workspaceId, rows);
+          changed += 1;
+        }
+        if (counts.get(workspaceId) !== rows.length) {
+          counts.set(workspaceId, rows.length);
+          changed += 1;
+        }
+      }
+      expect(changed, step.name).toBe(step.changed);
+      // One walk builds every workspace's rows when the map is replaced; a step that only changes
+      // the pending archives, or nothing, reuses the rows already built.
+      expect(agents.walks, step.name).toBe(step.edit ? 1 : 0);
+      // Each workspace shows exactly what the per-workspace builder shows: same threads, same
+      // states, titles, question counts and times, in the same order.
+      for (const workspaceId of WORKSPACES) {
+        expect(lists.get(workspaceId), `${step.name} ${workspaceId}`).toEqual(
+          referenceWorkspaceThreadRows(agents, workspaceId, pending),
+        );
+      }
+    }
   });
 });
