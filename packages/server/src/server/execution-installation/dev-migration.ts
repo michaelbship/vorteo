@@ -1,10 +1,24 @@
 import type { DevMigrationInventory, DevMigrationResult } from "@getpaseo/protocol/dev-environment";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, realpath, rename, stat } from "node:fs/promises";
+import {
+  chmod,
+  copyFile,
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { parseStoredAgentRecord } from "../agent/agent-storage.js";
 import type { InstallationConfig } from "./config.js";
 import {
@@ -13,6 +27,8 @@ import {
   type DevDockerCommand,
 } from "./dev-environment-docker.js";
 import { DevEnvironmentConflict, type DevContainerTarget } from "./dev-environment-state.js";
+
+const execFileAsync = promisify(execFile);
 
 export interface DevMigrationSource {
   kind: "bind-mount" | "docker-cp" | "unavailable";
@@ -445,6 +461,58 @@ function filterForPaseoBucket(bucket: (typeof PASEO_MIGRATE_DIRS)[number]) {
   return PASEO_JSON_BUCKETS.has(bucket) ? (rel: string) => rel.endsWith(".json") : () => true;
 }
 
+export interface DevMigrationManifestEntry {
+  scope: "paseo" | "provider";
+  relPath: string;
+  sourceSha256: string;
+  hostSha256: string;
+  backupSubdir: "paseo" | "provider-home";
+}
+
+interface StoredDevMigrationReceipt {
+  version: number;
+  migratedAt: string;
+  sourceKind: string;
+  sourceDigest: string;
+  backupDir: string;
+  hostProjectsRoot: string | null;
+  manifest: DevMigrationManifestEntry[];
+  result: DevMigrationResult;
+}
+
+async function inspectProviderTranscripts(input: {
+  devHome: string;
+  inv: DevMigrationInventory;
+  digestEntries: string[];
+  unreadablePaths: string[];
+}): Promise<void> {
+  for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
+    const normalizedRel = rel.split(path.sep).join("/");
+    const walk = await walkInertFilesNoFollow(
+      path.join(input.devHome, rel),
+      normalizedRel,
+      (fileRel) => fileRel.endsWith(".jsonl"),
+    );
+    input.inv.symlinksSkipped += walk.symlinksSkipped;
+    input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + walk.unreadableEntries;
+    input.inv.nonInertSkipped = (input.inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
+    for (const p of walk.unreadablePaths) recordCapped(input.unreadablePaths, p);
+    for (const file of walk.files) {
+      let rawBytes: Buffer;
+      try {
+        rawBytes = await readViaDirFd(input.devHome, file.relPath);
+      } catch {
+        input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
+        recordCapped(input.unreadablePaths, file.relPath);
+        continue;
+      }
+      input.inv.providerFiles += 1;
+      input.inv.totalBytes += rawBytes.length;
+      input.digestEntries.push(`provider:${file.relPath}:${sha256Buffer(rawBytes)}`);
+    }
+  }
+}
+
 export async function inspectLegacyDevData(input: {
   source: DevMigrationSource;
   hostPaseoHome: string;
@@ -465,14 +533,21 @@ export async function inspectLegacyDevData(input: {
     inv.unreadableEntries = (inv.unreadableEntries ?? 0) + walk.unreadableEntries;
     inv.nonInertSkipped = (inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
     for (const p of walk.unreadablePaths) recordCapped(unreadablePaths, p);
-    for (const file of walk.files) {
-      inv.totalBytes += file.size;
-      digestEntries.push(`paseo:${file.relPath}:${file.size}:${file.mtimeMs}`);
-    }
 
-    if (dir === "agents") {
-      inv.conversations += walk.files.length;
-      for (const file of walk.files) {
+    let readableCount = 0;
+    for (const file of walk.files) {
+      let rawBytes: Buffer;
+      try {
+        rawBytes = await readViaDirFd(input.source.devPaseoHome, file.relPath);
+      } catch {
+        inv.unreadableEntries = (inv.unreadableEntries ?? 0) + 1;
+        recordCapped(unreadablePaths, file.relPath);
+        continue;
+      }
+      readableCount += 1;
+      inv.totalBytes += rawBytes.length;
+      digestEntries.push(`paseo:${file.relPath}:${sha256Buffer(rawBytes)}`);
+      if (dir === "agents") {
         const hostTarget = path.join(input.hostPaseoHome, file.relPath);
         const existsOnHost = await stat(hostTarget)
           .then(() => true)
@@ -480,29 +555,22 @@ export async function inspectLegacyDevData(input: {
         if (existsOnHost) inv.alreadyOnHostConversations += 1;
         else inv.newConversations += 1;
       }
+    }
+
+    if (dir === "agents") {
+      inv.conversations += readableCount;
     } else {
-      addPaseoBucketCount(inv, dir, walk.files.length);
+      addPaseoBucketCount(inv, dir, readableCount);
     }
   }
 
   if (input.source.devHome) {
-    for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
-      const normalizedRel = rel.split(path.sep).join("/");
-      const walk = await walkInertFilesNoFollow(
-        path.join(input.source.devHome, rel),
-        normalizedRel,
-        (fileRel) => fileRel.endsWith(".jsonl"),
-      );
-      inv.symlinksSkipped += walk.symlinksSkipped;
-      inv.unreadableEntries = (inv.unreadableEntries ?? 0) + walk.unreadableEntries;
-      inv.nonInertSkipped = (inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
-      for (const p of walk.unreadablePaths) recordCapped(unreadablePaths, p);
-      inv.providerFiles += walk.files.length;
-      for (const file of walk.files) {
-        inv.totalBytes += file.size;
-        digestEntries.push(`provider:${file.relPath}:${file.size}:${file.mtimeMs}`);
-      }
-    }
+    await inspectProviderTranscripts({
+      devHome: input.source.devHome,
+      inv,
+      digestEntries,
+      unreadablePaths,
+    });
   }
 
   digestEntries.sort();
@@ -612,6 +680,8 @@ async function migratePaseoBucket(input: {
   result: DevMigrationResult;
   conflictPaths: string[];
   unreadablePaths: string[];
+  manifest: DevMigrationManifestEntry[];
+  digestEntries: string[];
 }): Promise<void> {
   const walk = await walkInertFilesNoFollow(
     path.join(input.devPaseoHome, input.dir),
@@ -632,6 +702,8 @@ async function migratePaseoBucket(input: {
       continue;
     }
 
+    const sourceSha256 = sha256Buffer(rawBytes);
+    input.digestEntries.push(`paseo:${file.relPath}:${sourceSha256}`);
     await writeViaDirFd(input.backupPaseoDir, file.relPath, rawBytes);
 
     let payload = rawBytes;
@@ -645,6 +717,7 @@ async function migratePaseoBucket(input: {
       JSON.parse(rawBytes.toString("utf8"));
     }
 
+    const hostSha256 = sha256Buffer(payload);
     const outcome = await writeViaDirFd(input.hostPaseoHome, file.relPath, payload);
     if (outcome === "copied") {
       input.result.filesCopied += 1;
@@ -655,9 +728,23 @@ async function migratePaseoBucket(input: {
       } else {
         recordBucketMigration(input.result, input.dir);
       }
+      input.manifest.push({
+        scope: "paseo",
+        relPath: file.relPath,
+        sourceSha256,
+        hostSha256,
+        backupSubdir: "paseo",
+      });
     } else if (outcome === "identical") {
       input.result.filesSkipped += 1;
       if (isAgentJson) input.result.conversationsSkipped += 1;
+      input.manifest.push({
+        scope: "paseo",
+        relPath: file.relPath,
+        sourceSha256,
+        hostSha256,
+        backupSubdir: "paseo",
+      });
     } else {
       input.result.filesSkipped += 1;
       input.result.conflictsCount = (input.result.conflictsCount ?? 0) + 1;
@@ -680,10 +767,6 @@ export async function migrateLegacyDevData(input: {
       "Legacy Dev data directory could not be located on this Host. Verify Dev mounts before migrating.",
     );
   }
-  const preInventory = await inspectLegacyDevData({
-    source: input.source,
-    hostPaseoHome: input.hostPaseoHome,
-  });
 
   const timestamp = new Date().toISOString().replace(/[-:.]/g, "");
   const backupDir = path.join(input.backupBaseDir, timestamp);
@@ -692,8 +775,10 @@ export async function migrateLegacyDevData(input: {
   const projectsRoot = await resolveProjectsRoot(input.hostPaseoHome, input.hostProjectsRoot);
   const conflictPaths: string[] = [];
   const unreadablePaths: string[] = [];
+  const manifest: DevMigrationManifestEntry[] = [];
+  const digestEntries: string[] = [];
   const result: DevMigrationResult = {
-    sourceDigest: preInventory.sourceDigest,
+    sourceDigest: "",
     conversationsMigrated: 0,
     conversationsSkipped: 0,
     journalsMigrated: 0,
@@ -723,6 +808,8 @@ export async function migrateLegacyDevData(input: {
       result,
       conflictPaths,
       unreadablePaths,
+      manifest,
+      digestEntries,
     });
   }
 
@@ -747,14 +834,30 @@ export async function migrateLegacyDevData(input: {
           recordCapped(unreadablePaths, file.relPath);
           continue;
         }
+        const sourceSha256 = sha256Buffer(rawBytes);
+        digestEntries.push(`provider:${file.relPath}:${sourceSha256}`);
         await writeViaDirFd(path.join(backupDir, "provider-home"), file.relPath, rawBytes);
         const outcome = await writeViaDirFd(hostOsHome, file.relPath, rawBytes);
         if (outcome === "copied") {
           result.filesCopied += 1;
           result.providerFilesMigrated += 1;
           result.bytesCopied += rawBytes.length;
+          manifest.push({
+            scope: "provider",
+            relPath: file.relPath,
+            sourceSha256,
+            hostSha256: sourceSha256,
+            backupSubdir: "provider-home",
+          });
         } else if (outcome === "identical") {
           result.filesSkipped += 1;
+          manifest.push({
+            scope: "provider",
+            relPath: file.relPath,
+            sourceSha256,
+            hostSha256: sourceSha256,
+            backupSubdir: "provider-home",
+          });
         } else {
           result.filesSkipped += 1;
           result.conflictsCount = (result.conflictsCount ?? 0) + 1;
@@ -764,21 +867,24 @@ export async function migrateLegacyDevData(input: {
     }
   }
 
+  digestEntries.sort();
+  result.sourceDigest = createHash("sha256")
+    .update(JSON.stringify({ entries: digestEntries, unreadable: unreadablePaths }))
+    .digest("hex");
+
   const receiptPath = path.join(input.stateDir, "dev-migration-receipt.json");
   const tempReceipt = `${receiptPath}.${randomUUID()}`;
-  const receiptBody = `${JSON.stringify(
-    {
-      version: 1,
-      migratedAt: new Date().toISOString(),
-      sourceKind: input.source.kind,
-      sourceDigest: preInventory.sourceDigest,
-      backupDir,
-      hostProjectsRoot: projectsRoot ?? null,
-      result,
-    },
-    null,
-    2,
-  )}\n`;
+  const receipt: StoredDevMigrationReceipt = {
+    version: 1,
+    migratedAt: new Date().toISOString(),
+    sourceKind: input.source.kind,
+    sourceDigest: result.sourceDigest,
+    backupDir,
+    hostProjectsRoot: projectsRoot ?? null,
+    manifest,
+    result,
+  };
+  const receiptBody = `${JSON.stringify(receipt, null, 2)}\n`;
   const rfd = await open(
     tempReceipt,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
@@ -795,26 +901,815 @@ export async function migrateLegacyDevData(input: {
   return { result, backupDir, receiptPath };
 }
 
-export function buildContainerNodeBootstrapCommand(profile: "full-user" | "scoped-user"): string {
+function isValidManifestEntry(entry: unknown): entry is DevMigrationManifestEntry {
+  const e = entry as Partial<DevMigrationManifestEntry> | null;
+  return Boolean(
+    e &&
+    (e.scope === "paseo" || e.scope === "provider") &&
+    (e.backupSubdir === "paseo" || e.backupSubdir === "provider-home") &&
+    typeof e.relPath === "string" &&
+    typeof e.sourceSha256 === "string" &&
+    typeof e.hostSha256 === "string",
+  );
+}
+
+async function verifyManifestEntry(
+  entry: unknown,
+  expectedBackupDir: string,
+  hostPaseoHome: string,
+  hostOsHome: string,
+): Promise<void> {
+  if (!isValidManifestEntry(entry)) {
+    throw new DevEnvironmentConflict(
+      "Migration receipt contains an invalid manifest entry; re-run migration.",
+    );
+  }
+  const backupRoot = path.join(expectedBackupDir, entry.backupSubdir);
+  let backupBytes: Buffer;
+  try {
+    backupBytes = await readViaDirFd(backupRoot, entry.relPath);
+  } catch {
+    throw new DevEnvironmentConflict(
+      `Pre-migration backup is missing or unreadable for ${entry.relPath}; re-run migration before destructive cutover.`,
+    );
+  }
+  if (sha256Buffer(backupBytes) !== entry.sourceSha256) {
+    throw new DevEnvironmentConflict(
+      `Pre-migration backup content mismatch for ${entry.relPath}; re-run migration before destructive cutover.`,
+    );
+  }
+  const hostRoot = entry.scope === "paseo" ? hostPaseoHome : hostOsHome;
+  let hostBytes: Buffer;
+  try {
+    hostBytes = await readViaDirFd(hostRoot, entry.relPath);
+  } catch {
+    throw new DevEnvironmentConflict(
+      `Migrated Host content is missing or unreadable for ${entry.relPath}; re-run migration before destructive cutover.`,
+    );
+  }
+  if (sha256Buffer(hostBytes) !== entry.hostSha256) {
+    throw new DevEnvironmentConflict(
+      `Migrated Host content mismatch for ${entry.relPath}; re-run migration before destructive cutover.`,
+    );
+  }
+}
+
+async function readAndParseMigrationReceipt(
+  receiptPath: string,
+): Promise<Partial<StoredDevMigrationReceipt>> {
+  let rawReceipt: string;
+  try {
+    const st = await lstat(receiptPath);
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error("not a regular file");
+    rawReceipt = await readFile(receiptPath, "utf8");
+  } catch {
+    throw new DevEnvironmentConflict(
+      "Migration receipt is missing or unreadable; re-run data migration before destructive cutover.",
+    );
+  }
+  try {
+    return JSON.parse(rawReceipt) as Partial<StoredDevMigrationReceipt>;
+  } catch {
+    throw new DevEnvironmentConflict(
+      "Migration receipt is corrupt; re-run data migration before destructive cutover.",
+    );
+  }
+}
+
+export async function verifyMigrationReceiptAndBackup(input: {
+  receiptPath: string;
+  expectedBackupDir: string;
+  expectedSourceDigest: string;
+  hostPaseoHome: string;
+  hostOsHome: string;
+  expectedFileCount: number;
+}): Promise<void> {
+  const receipt = await readAndParseMigrationReceipt(input.receiptPath);
+  if (
+    receipt.version !== 1 ||
+    receipt.backupDir !== input.expectedBackupDir ||
+    receipt.sourceDigest !== input.expectedSourceDigest ||
+    !Array.isArray(receipt.manifest)
+  ) {
+    throw new DevEnvironmentConflict(
+      "Migration receipt does not match current Dev data or backup record; re-run migration before destructive cutover.",
+    );
+  }
+  if ((receipt.result?.conflictsCount ?? 0) > 0 || (receipt.result?.unreadableEntries ?? 0) > 0) {
+    throw new DevEnvironmentConflict(
+      "Migration receipt records unresolved conflicts or unreadable entries; reconcile and re-run migration.",
+    );
+  }
+  if (input.expectedFileCount > 0 && receipt.manifest.length < input.expectedFileCount) {
+    throw new DevEnvironmentConflict(
+      "Migration receipt manifest is incomplete for current Dev data; re-run migration before destructive cutover.",
+    );
+  }
+  for (const entry of receipt.manifest) {
+    await verifyManifestEntry(
+      entry,
+      input.expectedBackupDir,
+      input.hostPaseoHome,
+      input.hostOsHome,
+    );
+  }
+}
+
+export interface VerifiedWorkerPayload {
+  dir: string;
+  version: string;
+  assetName: string;
+  binarySha256: string;
+  installScriptSha256: string;
+}
+
+export interface LiveWorkerDoctorReport {
+  ok: boolean;
+  liveReachable: boolean;
+  nodeId: string;
+  fingerprint: string;
+  profile: string;
+  version?: string;
+  live?: {
+    ok?: boolean;
+    nodeId?: string;
+    fingerprint?: string;
+    profile?: string;
+  };
+}
+
+const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../../..");
+
+export async function resolveHostPinnedVersion(config?: InstallationConfig): Promise<string> {
+  const candidates = [
+    config?.deployment?.sourceDirectory
+      ? path.join(config.deployment.sourceDirectory, "package.json")
+      : undefined,
+    path.join(PACKAGE_ROOT, "package.json"),
+  ].filter((p): p is string => Boolean(p));
+
+  for (const pkgPath of candidates) {
+    try {
+      const parsed = JSON.parse(await readFile(pkgPath, "utf8")) as { version?: unknown };
+      if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
+  throw new DevEnvironmentConflict("Unable to determine the pinned Vorteo release version.");
+}
+
+function sha256Buffer(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+export function parseSha256Sums(content: string): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const match = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(trimmed);
+    if (match) {
+      map.set(match[2].trim(), match[1].toLowerCase());
+    }
+  }
+  return map;
+}
+
+export async function verifyStagedPayloadDir(
+  dir: string,
+  assetName: string,
+  expectedVersion: string,
+): Promise<VerifiedWorkerPayload | null> {
+  if (!(await safeDirectoryExists(dir))) return null;
+  const versionPath = path.join(dir, "VERSION");
+  const sumsPath = path.join(dir, "SHA256SUMS.txt");
+  const assetPath = path.join(dir, assetName);
+  const installScriptPath = path.join(dir, "install-node.sh");
+
+  const [hasVer, hasSums, hasAsset, hasScript] = await Promise.all([
+    stat(versionPath).then(
+      () => true,
+      () => false,
+    ),
+    stat(sumsPath).then(
+      () => true,
+      () => false,
+    ),
+    stat(assetPath).then(
+      () => true,
+      () => false,
+    ),
+    stat(installScriptPath).then(
+      () => true,
+      () => false,
+    ),
+  ]);
+  if (!hasVer && !hasSums && !hasAsset && !hasScript) return null;
+  if (!hasVer || !hasSums || !hasAsset || !hasScript) {
+    throw new DevEnvironmentConflict(
+      `Incomplete worker payload bundle at ${dir}: requires VERSION, SHA256SUMS.txt, install-node.sh, and ${assetName}.`,
+    );
+  }
+
+  const fileVersion = (await readFile(versionPath, "utf8")).trim();
+  if (fileVersion !== expectedVersion) {
+    throw new DevEnvironmentConflict(
+      `Worker payload version mismatch at ${dir} (expected ${expectedVersion}, found ${fileVersion}).`,
+    );
+  }
+
+  const sums = parseSha256Sums(await readFile(sumsPath, "utf8"));
+  const expectedAssetSha = sums.get(assetName);
+  const expectedScriptSha = sums.get("install-node.sh");
+  if (!expectedAssetSha || !expectedScriptSha) {
+    throw new DevEnvironmentConflict(
+      `Worker payload SHA256SUMS.txt at ${dir} must include both ${assetName} and install-node.sh.`,
+    );
+  }
+
+  const [assetBytes, scriptBytes] = await Promise.all([
+    readFile(assetPath),
+    readFile(installScriptPath),
+  ]);
+  const actualAssetSha = sha256Buffer(assetBytes);
+  const actualScriptSha = sha256Buffer(scriptBytes);
+  if (actualAssetSha !== expectedAssetSha) {
+    throw new DevEnvironmentConflict(
+      `Worker payload checksum mismatch for ${assetName} at ${dir}.`,
+    );
+  }
+  if (actualScriptSha !== expectedScriptSha) {
+    throw new DevEnvironmentConflict(
+      `Worker payload checksum mismatch for install-node.sh at ${dir}.`,
+    );
+  }
+
+  return {
+    dir,
+    version: expectedVersion,
+    assetName,
+    binarySha256: actualAssetSha,
+    installScriptSha256: actualScriptSha,
+  };
+}
+
+async function buildPinnedPayloadFromSource(input: {
+  sourceDir: string;
+  stateDir: string;
+  targetOs: "linux";
+  targetArch: "arm64" | "amd64";
+  pinnedVersion: string;
+}): Promise<VerifiedWorkerPayload | null> {
+  const goModuleDir = path.join(input.sourceDir, "tools", "vorteo-node");
+  const scriptSrc = path.join(input.sourceDir, "scripts", "vorteo-node", "install-node.sh");
+  const hasSource = await Promise.all([
+    stat(path.join(goModuleDir, "go.mod")).then(
+      () => true,
+      () => false,
+    ),
+    stat(scriptSrc).then(
+      () => true,
+      () => false,
+    ),
+  ]);
+  if (!hasSource[0] || !hasSource[1]) return null;
+
+  const assetName = `vorteo-node-${input.targetOs}-${input.targetArch}`;
+  const stageDir = path.join(
+    input.stateDir,
+    "worker-payloads",
+    input.pinnedVersion,
+    `${input.targetOs}-${input.targetArch}`,
+  );
+  const existing = await verifyStagedPayloadDir(stageDir, assetName, input.pinnedVersion).catch(
+    () => null,
+  );
+  if (existing) return existing;
+
+  await mkdir(stageDir, { recursive: true, mode: 0o700 });
+  const assetPath = path.join(stageDir, assetName);
+  const scriptDst = path.join(stageDir, "install-node.sh");
+
+  try {
+    await execFileAsync(
+      "go",
+      [
+        "build",
+        "-trimpath",
+        "-ldflags",
+        `-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${input.pinnedVersion}`,
+        "-o",
+        assetPath,
+        "./cmd/vorteo-node",
+      ],
+      {
+        cwd: goModuleDir,
+        env: {
+          ...process.env,
+          GOOS: input.targetOs,
+          GOARCH: input.targetArch,
+          CGO_ENABLED: "0",
+        },
+        timeout: 120_000,
+      },
+    );
+  } catch (err) {
+    throw new DevEnvironmentConflict(
+      `Failed to build version-pinned worker payload ${input.pinnedVersion} (${input.targetOs}/${input.targetArch}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  await copyFile(scriptSrc, scriptDst);
+  await chmod(assetPath, 0o755);
+  await chmod(scriptDst, 0o755);
+  const [assetSha, scriptSha] = await Promise.all([
+    readFile(assetPath).then(sha256Buffer),
+    readFile(scriptDst).then(sha256Buffer),
+  ]);
+  await writeFile(path.join(stageDir, "VERSION"), `${input.pinnedVersion}\n`, { mode: 0o600 });
+  await writeFile(
+    path.join(stageDir, "SHA256SUMS.txt"),
+    `${assetSha}  ${assetName}\n${scriptSha}  install-node.sh\n`,
+    { mode: 0o600 },
+  );
+
+  const verified = await verifyStagedPayloadDir(stageDir, assetName, input.pinnedVersion);
+  if (!verified) {
+    throw new DevEnvironmentConflict("Failed to verify newly staged worker payload bundle.");
+  }
+  return verified;
+}
+
+export async function resolvePinnedWorkerPayload(input: {
+  config?: InstallationConfig;
+  stateDir: string;
+  targetOs: "linux";
+  targetArch: "arm64" | "amd64";
+  pinnedVersion: string;
+  workerPayloadDir?: string;
+}): Promise<VerifiedWorkerPayload> {
+  const assetName = `vorteo-node-${input.targetOs}-${input.targetArch}`;
+  const candidateDirs = [
+    input.workerPayloadDir,
+    process.env.VORTEO_WORKER_PAYLOAD_DIR,
+    input.config?.deployment?.installRoot
+      ? path.join(input.config.deployment.installRoot, "worker-payloads", input.pinnedVersion)
+      : undefined,
+    input.config?.deployment?.installRoot
+      ? path.join(input.config.deployment.installRoot, "worker-payloads")
+      : undefined,
+    input.config?.deployment?.sourceDirectory
+      ? path.join(input.config.deployment.sourceDirectory, "dist", "vorteo-worker")
+      : undefined,
+  ].filter((d): d is string => Boolean(d));
+
+  for (const dir of candidateDirs) {
+    const verified = await verifyStagedPayloadDir(dir, assetName, input.pinnedVersion);
+    if (verified) return verified;
+  }
+
+  const sourceDir = input.config?.deployment?.sourceDirectory;
+  if (sourceDir) {
+    const built = await buildPinnedPayloadFromSource({
+      sourceDir,
+      stateDir: input.stateDir,
+      targetOs: input.targetOs,
+      targetArch: input.targetArch,
+      pinnedVersion: input.pinnedVersion,
+    });
+    if (built) return built;
+  }
+
+  throw new DevEnvironmentConflict(
+    `No version-pinned verifiable worker payload found for ${assetName} (version ${input.pinnedVersion}). Stage VERSION, SHA256SUMS.txt, install-node.sh, and ${assetName} in the Host worker payload directory and retry.`,
+  );
+}
+
+export function buildContainerNodeBootstrapCommand(
+  profile: "full-user" | "scoped-user",
+  pinnedVersion?: string,
+): string {
   const rootsFlag = profile === "scoped-user" ? " --roots /workspace,/home/paseo" : "";
+  const versionFlag = pinnedVersion ? ` --version ${pinnedVersion}` : "";
   return [
-    `curl -fsSL https://raw.githubusercontent.com/terran-labs/vorteo/main/scripts/vorteo-node/install-node.sh | bash -s -- --profile ${profile}${rootsFlag} --listen 0.0.0.0:9443`,
-    `vorteo-worker doctor`,
+    `bash <payload-dir>/install-node.sh --payload-dir <payload-dir>${versionFlag} --profile ${profile}${rootsFlag} --listen 0.0.0.0:9443 --no-service`,
+    `vorteo-worker doctor --live --expect-profile ${profile}`,
   ].join(" && ");
 }
 
+function parseContainerPlatform(unameOut: string): {
+  targetOs: "linux";
+  targetArch: "arm64" | "amd64";
+} {
+  const parts = unameOut.trim().split(/\s+/);
+  const osPart = (parts[0] ?? "").toLowerCase();
+  const archPart = (parts[1] ?? "").toLowerCase();
+  if (osPart !== "linux") {
+    throw new DevEnvironmentConflict(
+      `Unsupported Dev container OS: ${unameOut.trim() || "unknown"}.`,
+    );
+  }
+  if (archPart === "aarch64" || archPart === "arm64") {
+    return { targetOs: "linux", targetArch: "arm64" };
+  }
+  if (archPart === "x86_64" || archPart === "amd64") {
+    return { targetOs: "linux", targetArch: "amd64" };
+  }
+  throw new DevEnvironmentConflict(
+    `Unsupported Dev container architecture: ${unameOut.trim() || "unknown"}.`,
+  );
+}
+
+interface ContainerSupervision {
+  supervisorConf: string;
+  workerUser: string;
+  workerHome: string;
+  workerStateDir: string;
+}
+
+async function detectContainerSupervision(
+  target: DevContainerTarget,
+  run: DevDockerCommand,
+): Promise<ContainerSupervision> {
+  const confOut = await run(target, [
+    "exec",
+    target.containerId,
+    "sh",
+    "-lc",
+    "if [ -f /etc/personal-tailscale/supervisord.conf ]; then echo /etc/personal-tailscale/supervisord.conf; elif [ -f /etc/supervisor/supervisord.conf ]; then echo /etc/supervisor/supervisord.conf; fi",
+  ]);
+  const supervisorConf = confOut.trim();
+  if (!supervisorConf) {
+    throw new DevEnvironmentConflict(
+      "Could not locate supervisord.conf inside the Dev container; refusing cutover before stopping legacy Dev.",
+    );
+  }
+  const hasPaseoUser = await run(target, [
+    "exec",
+    target.containerId,
+    "sh",
+    "-lc",
+    "id -u paseo >/dev/null 2>&1 && echo yes || echo no",
+  ])
+    .then((o) => o.trim() === "yes")
+    .catch(() => false);
+
+  const workerUser = hasPaseoUser ? "paseo" : "root";
+  const workerHome = hasPaseoUser ? "/home/paseo" : "/root";
+  return {
+    supervisorConf,
+    workerUser,
+    workerHome,
+    workerStateDir: `${workerHome}/.vorteo-node`,
+  };
+}
+
+async function installPinnedWorkerInContainer(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  payload: VerifiedWorkerPayload;
+  profile: "full-user" | "scoped-user";
+  supervision: ContainerSupervision;
+}): Promise<string> {
+  const stageInContainer = `/tmp/vorteo-worker-payload-${randomUUID()}`;
+  await input.run(input.target, [
+    "exec",
+    input.target.containerId,
+    "mkdir",
+    "-p",
+    "-m",
+    "0700",
+    stageInContainer,
+  ]);
+  try {
+    await input.run(input.target, [
+      "cp",
+      `${input.payload.dir}/.`,
+      `${input.target.containerId}:${stageInContainer}/`,
+    ]);
+    const installArgs = [
+      "exec",
+      input.target.containerId,
+      "bash",
+      `${stageInContainer}/install-node.sh`,
+      "--payload-dir",
+      stageInContainer,
+      "--version",
+      input.payload.version,
+      "--sha256",
+      input.payload.binarySha256,
+      "--profile",
+      input.profile,
+      ...(input.profile === "scoped-user" ? ["--roots", "/workspace,/home/paseo"] : []),
+      "--listen",
+      "0.0.0.0:9443",
+      "--state",
+      input.supervision.workerStateDir,
+      "--bin",
+      "/usr/local/bin/vorteo-node",
+      "--no-service",
+    ];
+    await input.run(input.target, installArgs);
+
+    if (input.supervision.workerUser === "paseo") {
+      await input.run(input.target, [
+        "exec",
+        input.target.containerId,
+        "sh",
+        "-lc",
+        `chown -R paseo:paseo "${input.supervision.workerStateDir}" && chmod 700 "${input.supervision.workerStateDir}"`,
+      ]);
+    }
+    const verOut = await input.run(input.target, [
+      "exec",
+      input.target.containerId,
+      "/usr/local/bin/vorteo-worker",
+      "version",
+    ]);
+    if (!verOut.includes(input.payload.version)) {
+      throw new DevEnvironmentConflict(
+        `Installed worker version check failed (expected ${input.payload.version}, got ${verOut.trim() || "empty"}).`,
+      );
+    }
+    return "/usr/local/bin/vorteo-worker";
+  } finally {
+    await input
+      .run(input.target, ["exec", input.target.containerId, "rm", "-rf", stageInContainer])
+      .catch(() => "");
+  }
+}
+
+async function configureSupervisedWorker(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  supervision: ContainerSupervision;
+  workerBin: string;
+}): Promise<void> {
+  const { supervisorConf, workerUser, workerHome, workerStateDir } = input.supervision;
+  const block = [
+    "# BEGIN VORTEO-WORKER",
+    "[program:vorteo-worker]",
+    `command=${input.workerBin} serve --state ${workerStateDir}`,
+    `user=${workerUser}`,
+    `environment=HOME="${workerHome}",VORTEO_NODE_STATE="${workerStateDir}"`,
+    "priority=25",
+    "autostart=true",
+    "autorestart=unexpected",
+    "startsecs=2",
+    "startretries=3",
+    "stopwaitsecs=15",
+    "stopasgroup=true",
+    "killasgroup=true",
+    "stdout_logfile=/dev/stdout",
+    "stdout_logfile_maxbytes=0",
+    "stderr_logfile=/dev/stderr",
+    "stderr_logfile_maxbytes=0",
+    "# END VORTEO-WORKER",
+  ].join("\n");
+
+  const blockB64 = Buffer.from(block, "utf8").toString("base64");
+  const updateScript = [
+    "import base64, os, re, sys",
+    "conf_path, b64 = sys.argv[1], sys.argv[2]",
+    "block = base64.b64decode(b64).decode('utf-8')",
+    "with open(conf_path, 'r', encoding='utf-8') as f:",
+    "    text = f.read()",
+    "pattern = re.compile(r'\\n?# BEGIN VORTEO-WORKER[\\s\\S]*?# END VORTEO-WORKER\\n?', re.M)",
+    "text = pattern.sub('\\n', text).rstrip() + '\\n\\n' + block + '\\n'",
+    "tmp = conf_path + '.vorteo-worker.tmp'",
+    "with open(tmp, 'w', encoding='utf-8') as f:",
+    "    f.write(text)",
+    "os.replace(tmp, conf_path)",
+  ].join("\n");
+
+  await input.run(input.target, [
+    "exec",
+    input.target.containerId,
+    "python3",
+    "-I",
+    "-B",
+    "-c",
+    updateScript,
+    supervisorConf,
+    blockB64,
+  ]);
+  await input.run(input.target, [
+    "exec",
+    input.target.containerId,
+    "supervisorctl",
+    "-c",
+    supervisorConf,
+    "reread",
+  ]);
+  await input.run(input.target, [
+    "exec",
+    input.target.containerId,
+    "supervisorctl",
+    "-c",
+    supervisorConf,
+    "update",
+  ]);
+}
+
+export function parseLiveWorkerDoctorOutput(
+  rawOut: string,
+  expectedProfile: string,
+): LiveWorkerDoctorReport {
+  const trimmed = rawOut.trim();
+  if (!trimmed) {
+    throw new DevEnvironmentConflict("Worker live health probe returned empty diagnostics.");
+  }
+  let parsed: LiveWorkerDoctorReport;
+  try {
+    parsed = JSON.parse(trimmed) as LiveWorkerDoctorReport;
+  } catch {
+    throw new DevEnvironmentConflict("Worker live health probe did not return valid JSON.");
+  }
+  if (parsed.ok !== true || parsed.liveReachable !== true) {
+    throw new DevEnvironmentConflict(
+      `Worker live health probe reported ok=${String(parsed.ok)}, liveReachable=${String(parsed.liveReachable)}.`,
+    );
+  }
+  if (parsed.profile !== expectedProfile) {
+    throw new DevEnvironmentConflict(
+      `Worker profile mismatch (expected ${expectedProfile}, got ${String(parsed.profile)}).`,
+    );
+  }
+  if (typeof parsed.nodeId !== "string" || !parsed.nodeId) {
+    throw new DevEnvironmentConflict("Worker live health probe omitted nodeId.");
+  }
+  if (typeof parsed.fingerprint !== "string" || !/^[0-9a-f]{64}$/i.test(parsed.fingerprint)) {
+    throw new DevEnvironmentConflict("Worker live health probe omitted a valid fingerprint.");
+  }
+  if (
+    parsed.live?.ok !== true ||
+    parsed.live?.nodeId !== parsed.nodeId ||
+    parsed.live?.fingerprint !== parsed.fingerprint ||
+    parsed.live?.profile !== expectedProfile
+  ) {
+    throw new DevEnvironmentConflict(
+      "Worker live endpoint identity/profile did not match on-disk worker state.",
+    );
+  }
+  return parsed;
+}
+
+function isSupervisorProgramRunning(statusOut: string, program: string): boolean {
+  const escaped = program.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${escaped}\\s+RUNNING\\b`, "m").test(statusOut);
+}
+
+async function verifySupervisedWorkerLive(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  supervision: ContainerSupervision;
+  workerBin: string;
+  expectedProfile: "full-user" | "scoped-user";
+  retries: number;
+  retryDelayMs: number;
+}): Promise<LiveWorkerDoctorReport> {
+  let lastError = "Worker did not become reachable.";
+  for (let attempt = 0; attempt < input.retries; attempt += 1) {
+    try {
+      const supStatus = await input.run(input.target, [
+        "exec",
+        input.target.containerId,
+        "supervisorctl",
+        "-c",
+        input.supervision.supervisorConf,
+        "status",
+        "vorteo-worker",
+      ]);
+      if (!isSupervisorProgramRunning(supStatus, "vorteo-worker")) {
+        throw new DevEnvironmentConflict(
+          `Supervised vorteo-worker is not RUNNING (${supStatus.trim() || "unknown state"}).`,
+        );
+      }
+
+      const doctorArgs = [
+        "exec",
+        ...(input.supervision.workerUser !== "root" ? ["-u", input.supervision.workerUser] : []),
+        input.target.containerId,
+        input.workerBin,
+        "doctor",
+        "--live",
+        "--state",
+        input.supervision.workerStateDir,
+        "--expect-profile",
+        input.expectedProfile,
+      ];
+      const doctorOut = await input.run(input.target, doctorArgs);
+      const report = parseLiveWorkerDoctorOutput(doctorOut, input.expectedProfile);
+
+      const postStatus = await input.run(input.target, [
+        "exec",
+        input.target.containerId,
+        "supervisorctl",
+        "-c",
+        input.supervision.supervisorConf,
+        "status",
+        "vorteo-worker",
+      ]);
+      if (!isSupervisorProgramRunning(postStatus, "vorteo-worker")) {
+        throw new DevEnvironmentConflict(
+          `Supervised vorteo-worker exited after health probe (${postStatus.trim() || "unknown state"}).`,
+        );
+      }
+      return report;
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt + 1 < input.retries && input.retryDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, input.retryDelayMs));
+      }
+    }
+  }
+  throw new DevEnvironmentConflict(lastError);
+}
+
+async function restoreLegacyPaseoService(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  supervisorConf: string;
+}): Promise<{ restored: boolean; detail: string }> {
+  await input
+    .run(input.target, [
+      "exec",
+      input.target.containerId,
+      "supervisorctl",
+      "-c",
+      input.supervisorConf,
+      "stop",
+      "vorteo-worker",
+    ])
+    .catch(() => "");
+
+  let startError: string | undefined;
+  try {
+    await input.run(input.target, [
+      "exec",
+      input.target.containerId,
+      "supervisorctl",
+      "-c",
+      input.supervisorConf,
+      "start",
+      "paseo",
+    ]);
+  } catch (err) {
+    startError = err instanceof Error ? err.message : String(err);
+  }
+
+  let statusOut = "";
+  let statusError: string | undefined;
+  try {
+    statusOut = await input.run(input.target, [
+      "exec",
+      input.target.containerId,
+      "supervisorctl",
+      "-c",
+      input.supervisorConf,
+      "status",
+      "paseo",
+    ]);
+  } catch (err) {
+    statusError = err instanceof Error ? err.message : String(err);
+  }
+
+  if (!startError && !statusError && isSupervisorProgramRunning(statusOut, "paseo")) {
+    return { restored: true, detail: statusOut.trim() };
+  }
+  const reasons = [
+    startError ? `start failed: ${startError}` : undefined,
+    statusError ? `status check failed: ${statusError}` : undefined,
+    !statusError && !isSupervisorProgramRunning(statusOut, "paseo")
+      ? `service not RUNNING (${statusOut.trim() || "empty status"})`
+      : undefined,
+  ].filter(Boolean);
+  return { restored: false, detail: reasons.join("; ") || "unknown recovery error" };
+}
+
 export async function convertLegacyDevToNode(input: {
+  config?: InstallationConfig;
+  stateDir: string;
   target: DevContainerTarget;
   profile: "full-user" | "scoped-user";
   run: DevDockerCommand;
+  workerPayloadDir?: string;
   onRecoveryImage?: (digest: string) => Promise<void>;
+  liveRetryCount?: number;
+  liveRetryDelayMs?: number;
 }): Promise<{
   recoveryImageId: string;
   nodeInstalledInContainer: boolean;
   workerHealthVerified: boolean;
   nodeBootstrapCommand: string;
+  workerNodeId: string;
+  workerFingerprint: string;
 }> {
-  const nodeBootstrapCommand = buildContainerNodeBootstrapCommand(input.profile);
+  const pinnedVersion = await resolveHostPinnedVersion(input.config);
+  const nodeBootstrapCommand = buildContainerNodeBootstrapCommand(input.profile, pinnedVersion);
 
   // 1. Container MUST be online and identifiable before touching legacy service.
   if (!(await devContainerRunning(input.target, input.run))) {
@@ -823,68 +1718,92 @@ export async function convertLegacyDevToNode(input: {
     );
   }
 
-  // 2. Worker binary MUST already exist in the container before stopping legacy paseo.
-  const workerBin = await input
-    .run(input.target, [
-      "exec",
-      input.target.containerId,
-      "sh",
-      "-lc",
-      "command -v vorteo-worker || command -v vorteo-node",
-    ])
-    .then((out) => out.trim())
-    .catch(() => "");
-  if (!workerBin) {
-    throw new DevEnvironmentConflict(
-      `Worker binary not installed inside the Dev container. Install it first (${nodeBootstrapCommand}), then retry conversion.`,
-    );
-  }
+  // 2. Verify container architecture and supervisord setup BEFORE mutating anything.
+  const unameOut = await input.run(input.target, [
+    "exec",
+    input.target.containerId,
+    "uname",
+    "-sm",
+  ]);
+  const { targetOs, targetArch } = parseContainerPlatform(unameOut);
+  const supervision = await detectContainerSupervision(input.target, input.run);
 
-  // 3. Capture durable Docker recovery image BEFORE stopping legacy paseo; fail closed on error.
+  // 3. Stage & install the version-pinned, SHA-256-verified worker payload inside the container.
+  const payload = await resolvePinnedWorkerPayload({
+    config: input.config,
+    stateDir: input.stateDir,
+    targetOs,
+    targetArch,
+    pinnedVersion,
+    workerPayloadDir: input.workerPayloadDir,
+  });
+  const workerBin = await installPinnedWorkerInContainer({
+    target: input.target,
+    run: input.run,
+    payload,
+    profile: input.profile,
+    supervision,
+  });
+
+  // 4. Capture durable Docker recovery image BEFORE modifying supervisord or stopping legacy paseo.
   const recoveryImageId = await preserveDevLayer(input.target, input.run);
   if (input.onRecoveryImage) {
     await input.onRecoveryImage(recoveryImageId);
   }
 
-  // 4. Initialize worker config before stopping legacy service (non-destructive).
-  await input.run(input.target, [
-    "exec",
-    input.target.containerId,
+  // 5. Register supervised [program:vorteo-worker], stop legacy paseo, start & verify live serving.
+  await configureSupervisedWorker({
+    target: input.target,
+    run: input.run,
+    supervision,
     workerBin,
-    "init",
-    "--profile",
-    input.profile,
-    ...(input.profile === "scoped-user" ? ["--roots", "/workspace,/home/paseo"] : []),
-    "--listen",
-    "0.0.0.0:9443",
-  ]);
-
-  // 5. Stop legacy paseo, verify worker health; automatically restore legacy paseo on any failure!
+  });
   await input.run(input.target, [
     "exec",
     input.target.containerId,
     "supervisorctl",
+    "-c",
+    supervision.supervisorConf,
     "stop",
     "paseo",
   ]);
 
+  let doctorReport: LiveWorkerDoctorReport;
   try {
-    const doctorOut = await input.run(input.target, [
-      "exec",
-      input.target.containerId,
-      workerBin,
-      "doctor",
-    ]);
-    if (!doctorOut.trim()) {
-      throw new DevEnvironmentConflict("Worker health verification returned empty diagnostics.");
-    }
-  } catch (err) {
-    // Keep prior service recoverable: bring legacy paseo back up before reporting failure.
     await input
-      .run(input.target, ["exec", input.target.containerId, "supervisorctl", "start", "paseo"])
+      .run(input.target, [
+        "exec",
+        input.target.containerId,
+        "supervisorctl",
+        "-c",
+        supervision.supervisorConf,
+        "start",
+        "vorteo-worker",
+      ])
       .catch(() => "");
+    doctorReport = await verifySupervisedWorkerLive({
+      target: input.target,
+      run: input.run,
+      supervision,
+      workerBin,
+      expectedProfile: input.profile,
+      retries: input.liveRetryCount ?? 8,
+      retryDelayMs: input.liveRetryDelayMs ?? 400,
+    });
+  } catch (err) {
+    const failureReason = err instanceof Error ? err.message : String(err);
+    const recovery = await restoreLegacyPaseoService({
+      target: input.target,
+      run: input.run,
+      supervisorConf: supervision.supervisorConf,
+    });
+    if (recovery.restored) {
+      throw new DevEnvironmentConflict(
+        `Worker live verification failed after stopping legacy Dev (${failureReason}). Legacy Dev service (paseo) was restarted and verified running; recovery image ${recoveryImageId} is preserved. Retry conversion once resolved.`,
+      );
+    }
     throw new DevEnvironmentConflict(
-      `Worker health check failed after stopping legacy Dev; restored legacy Dev service (${err instanceof Error ? err.message : String(err)}). Retry conversion once resolved.`,
+      `Worker live verification failed (${failureReason}), and legacy Dev service recovery FAILED (${recovery.detail}). Legacy Dev is NOT confirmed running; Docker recovery image ${recoveryImageId} is preserved for manual restore.`,
     );
   }
 
@@ -893,5 +1812,7 @@ export async function convertLegacyDevToNode(input: {
     nodeInstalledInContainer: true,
     workerHealthVerified: true,
     nodeBootstrapCommand,
+    workerNodeId: doctorReport.nodeId,
+    workerFingerprint: doctorReport.fingerprint,
   };
 }

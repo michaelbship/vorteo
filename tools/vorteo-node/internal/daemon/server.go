@@ -107,6 +107,14 @@ func (d *NodeDaemon) Close() error {
 // Handler returns the authenticated HTTP handler shared by inbound mTLS and reverse-dial tunnels.
 func (d *NodeDaemon) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/health" {
+			if d.authenticateHealthRequest(r) {
+				d.handleHealth(w, r)
+				return
+			}
+			writeJSONError(w, http.StatusForbidden, "health probe requires node self-certificate or active linked peer")
+			return
+		}
 		peer, err := d.authenticateRequest(r)
 		if err != nil {
 			writeJSONError(w, http.StatusForbidden, err.Error())
@@ -114,6 +122,46 @@ func (d *NodeDaemon) Handler() http.Handler {
 		}
 		ctx := context.WithValue(r.Context(), ctxKeyPeer{}, peer)
 		d.mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (d *NodeDaemon) authenticateHealthRequest(r *http.Request) bool {
+	if _, err := d.authenticateRequest(r); err == nil {
+		return true
+	}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return false
+	}
+	return identity.FingerprintDER(r.TLS.PeerCertificates[0].Raw) == d.Store.FP
+}
+
+// HealthResponse describes live serving identity returned by GET /v1/health.
+type HealthResponse struct {
+	OK           bool                      `json:"ok"`
+	NodeID       string                    `json:"nodeId"`
+	Name         string                    `json:"name"`
+	Version      string                    `json:"version"`
+	WireVersion  int                       `json:"wireVersion"`
+	Profile      protocol.ExecutionProfile `json:"profile"`
+	Fingerprint  string                    `json:"fingerprint"`
+	ListenAddr   string                    `json:"listenAddr"`
+	AllowedRoots []string                  `json:"allowedRoots,omitempty"`
+	PID          int                       `json:"pid"`
+}
+
+func (d *NodeDaemon) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	cfg := d.Store.Config()
+	writeJSON(w, http.StatusOK, HealthResponse{
+		OK:           true,
+		NodeID:       cfg.NodeID,
+		Name:         cfg.Name,
+		Version:      BuildVersion,
+		WireVersion:  protocol.WireVersion,
+		Profile:      cfg.Profile,
+		Fingerprint:  d.Store.FP,
+		ListenAddr:   cfg.ListenAddr,
+		AllowedRoots: cfg.AllowedRoots,
+		PID:          os.Getpid(),
 	})
 }
 

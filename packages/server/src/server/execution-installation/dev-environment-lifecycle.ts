@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, rm } from "node:fs/promises";
+import os from "node:os";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
 import type {
@@ -27,6 +28,7 @@ import {
   migrateLegacyDevData,
   resolveDevMigrationSource,
   resolveHostPaseoHome,
+  verifyMigrationReceiptAndBackup,
 } from "./dev-migration.js";
 export { DevEnvironmentConflict } from "./dev-environment-state.js";
 
@@ -48,6 +50,11 @@ interface LifecycleOptions {
   dockerCommand?: DevDockerCommand;
   /** Optional override for host OS home in migration tests. */
   hostOsHome?: string;
+  /** Optional version-pinned worker payload directory (defaults to Host staged/built payload). */
+  workerPayloadDir?: string;
+  /** Optional retry tuning for live worker health verification in tests. */
+  liveRetryCount?: number;
+  liveRetryDelayMs?: number;
 }
 
 function snapshot(options: LifecycleOptions) {
@@ -254,40 +261,52 @@ class Transition {
       );
     }
   }
-  private async assertMigratedEvidenceFresh(expectedDigest?: string) {
+  private async assertMigratedEvidenceFresh(input: {
+    expectedDigest: string;
+    expectedFileCount: number;
+    hostPaseoHome: string;
+  }) {
     const mig = this.record.migration;
     if (mig?.stage !== "migrated" || !mig.backupDir || !mig.receiptPath) {
       throw new DevEnvironmentConflict(
-        "Verified Dev data migration and backup are required before converting the container to a Worker.",
+        "Verified Dev data migration and backup are required before destructive Dev cutover or removal.",
       );
     }
-    if (mig.sourceDigest !== expectedDigest) {
+    if (mig.sourceDigest !== input.expectedDigest) {
       throw new DevEnvironmentConflict(
-        "Legacy Dev data changed after migration. Re-run data migration before converting.",
+        "Legacy Dev data changed after migration. Re-run data migration before destructive cutover or removal.",
       );
     }
-    await stat(mig.backupDir).catch(() => {
-      throw new DevEnvironmentConflict(
-        "Pre-migration backup directory is missing; re-run migration.",
-      );
-    });
-    await stat(mig.receiptPath).catch(() => {
-      throw new DevEnvironmentConflict("Migration receipt is missing; re-run migration.");
+    await verifyMigrationReceiptAndBackup({
+      receiptPath: mig.receiptPath,
+      expectedBackupDir: mig.backupDir,
+      expectedSourceDigest: input.expectedDigest,
+      hostPaseoHome: input.hostPaseoHome,
+      hostOsHome: this.options.hostOsHome ?? os.homedir(),
+      expectedFileCount: input.expectedFileCount,
     });
   }
-  async assertMigrationReconciledForCutover(requireMigrated: boolean) {
+  async assertMigrationReconciledForCutover(mode: "convert" | "remove") {
     this.assertSavedMigrationClean();
     const source = await resolveDevMigrationSource(this.input.config);
-    if (source.kind === "unavailable") return;
-    const hostPaseoHome =
-      this.input.config.deployment?.hostHome ?? this.input.config.host.startupValidation?.home;
-    if (!hostPaseoHome) {
-      if (requireMigrated) {
+    if (source.kind === "unavailable") {
+      if (
+        mode === "convert" ||
+        Boolean(this.input.config.deployment?.containerHome) ||
+        Boolean(this.record.migration)
+      ) {
         throw new DevEnvironmentConflict(
-          "Host data directory is not configured; cannot verify Dev migration before conversion.",
+          "Legacy Dev data directory could not be located on this Host; readable inventory and verified migration are required before destructive cutover or removal.",
         );
       }
       return;
+    }
+    const hostPaseoHome =
+      this.input.config.deployment?.hostHome ?? this.input.config.host.startupValidation?.home;
+    if (!hostPaseoHome) {
+      throw new DevEnvironmentConflict(
+        "Host data directory is not configured; cannot verify Dev migration before destructive cutover or removal.",
+      );
     }
     const currentInv = await inspectLegacyDevData({ source, hostPaseoHome });
     if ((currentInv.unreadableEntries ?? 0) > 0) {
@@ -304,8 +323,17 @@ class Transition {
       currentInv.projects +
       currentInv.schedules +
       currentInv.providerFiles;
-    if (requireMigrated && totalFiles > 0) {
-      await this.assertMigratedEvidenceFresh(currentInv.sourceDigest);
+    if (totalFiles > 0) {
+      if (!currentInv.sourceDigest) {
+        throw new DevEnvironmentConflict(
+          "Legacy Dev source digest could not be computed; re-inspect and re-run migration.",
+        );
+      }
+      await this.assertMigratedEvidenceFresh({
+        expectedDigest: currentInv.sourceDigest,
+        expectedFileCount: totalFiles,
+        hostPaseoHome,
+      });
     }
   }
   async convertToNode(request: DevEnvironmentChange) {
@@ -315,7 +343,7 @@ class Transition {
       );
     if (this.record.state !== "active" && this.record.state !== "ignored")
       throw new DevEnvironmentConflict("Dev environment is already removed or converted.");
-    await this.assertMigrationReconciledForCutover(true);
+    await this.assertMigrationReconciledForCutover("convert");
     const target = await this.identify();
     if (!target) {
       throw new DevEnvironmentConflict(
@@ -325,9 +353,14 @@ class Transition {
     const nodeProfile = request.nodeProfile ?? "scoped-user";
     try {
       const converted = await convertLegacyDevToNode({
+        config: this.input.config,
+        stateDir: this.input.config.stateDir,
         target,
         profile: nodeProfile,
         run: this.run,
+        workerPayloadDir: this.options.workerPayloadDir,
+        liveRetryCount: this.options.liveRetryCount,
+        liveRetryDelayMs: this.options.liveRetryDelayMs,
         onRecoveryImage: async (digest) => {
           await this.save({ target, recoveryImageId: digest });
         },
@@ -373,7 +406,7 @@ class Transition {
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
         if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
-        await this.assertMigrationReconciledForCutover(false);
+        await this.assertMigrationReconciledForCutover("remove");
         await this.save({ state: "removing", detail: undefined });
         break;
       case "retry":

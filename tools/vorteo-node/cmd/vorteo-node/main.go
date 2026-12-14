@@ -9,6 +9,9 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -376,13 +379,84 @@ func cmdStatus(args []string) error {
 	return enc.Encode(out)
 }
 
+func normalizeLoopbackDialAddr(listenAddr string) (string, error) {
+	addr := strings.TrimSpace(listenAddr)
+	if addr == "" || addr == "none" {
+		return "", errors.New("inbound listener is disabled (listenAddr is empty or none)")
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "", fmt.Errorf("invalid listenAddr %q: %w", listenAddr, err)
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+func probeLiveHealth(store *identity.Store, timeout time.Duration) (*daemon.HealthResponse, error) {
+	cfg := store.Config()
+	dialAddr, err := normalizeLoopbackDialAddr(cfg.ListenAddr)
+	if err != nil {
+		return nil, err
+	}
+	certPEM, err := store.CertPEM()
+	if err != nil {
+		return nil, fmt.Errorf("read node certificate: %w", err)
+	}
+	tlsCfg, err := store.ClientTLSConfig(store.FP, certPEM)
+	if err != nil {
+		return nil, fmt.Errorf("build self-pinned TLS config: %w", err)
+	}
+	client := &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			TLSClientConfig: tlsCfg,
+		},
+	}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get("https://" + dialAddr + "/v1/health")
+	if err != nil {
+		return nil, fmt.Errorf("dial live worker at %s: %w", dialAddr, err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+	if err != nil {
+		return nil, fmt.Errorf("read live health response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("live health returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var health daemon.HealthResponse
+	if err := json.Unmarshal(body, &health); err != nil {
+		return nil, fmt.Errorf("decode live health JSON: %w", err)
+	}
+	if !health.OK {
+		return nil, errors.New("live worker reported ok=false")
+	}
+	if health.NodeID != cfg.NodeID {
+		return nil, fmt.Errorf("live worker nodeId mismatch (expected %s, got %s)", cfg.NodeID, health.NodeID)
+	}
+	if health.Fingerprint != store.FP {
+		return nil, fmt.Errorf("live worker fingerprint mismatch (expected %s, got %s)", store.FP, health.Fingerprint)
+	}
+	if health.Profile != cfg.Profile {
+		return nil, fmt.Errorf("live worker profile mismatch (expected %s, got %s)", cfg.Profile, health.Profile)
+	}
+	return &health, nil
+}
+
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	stateDir := fs.String("state", defaultStateDir(), "node state directory")
+	live := fs.Bool("live", false, "verify a live serving worker matches on-disk identity and profile")
+	expectProfile := fs.String("expect-profile", "", "require worker profile to match this value")
+	timeout := fs.Duration("timeout", 5*time.Second, "timeout for live health probe")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	warnings := []string{}
+	hardErrors := []string{}
 	store, err := identity.Open(*stateDir)
 	if err != nil {
 		return fmt.Errorf("state check failed: %w", err)
@@ -390,8 +464,13 @@ func cmdDoctor(args []string) error {
 	cfg := store.Config()
 	if keyInfo, err := os.Lstat(store.Path("node.key")); err == nil {
 		if keyInfo.Mode().Perm()&0o077 != 0 {
-			warnings = append(warnings, fmt.Sprintf("node.key permissions %04o are too permissive; run chmod 0600 on node.key", keyInfo.Mode().Perm()))
+			msg := fmt.Sprintf("node.key permissions %04o are too permissive; run chmod 0600 on node.key", keyInfo.Mode().Perm())
+			warnings = append(warnings, msg)
+			hardErrors = append(hardErrors, msg)
 		}
+	}
+	if *expectProfile != "" && string(cfg.Profile) != *expectProfile {
+		hardErrors = append(hardErrors, fmt.Sprintf("configured profile %q does not match expected profile %q", cfg.Profile, *expectProfile))
 	}
 	if runtime.GOOS == "darwin" {
 		if cfg.PressureSocket != "" && len(cfg.PressureSocket) >= 100 {
@@ -412,20 +491,57 @@ func cmdDoctor(args []string) error {
 	if len(store.ActivePeers()) == 0 {
 		warnings = append(warnings, "no active linked Vorteo Hosts yet; run `vorteo-node link <token>`")
 	}
+
+	var liveHealth *daemon.HealthResponse
+	var liveError string
+	liveReachable := false
+	if *live {
+		h, probeErr := probeLiveHealth(store, *timeout)
+		if probeErr != nil {
+			liveError = probeErr.Error()
+			hardErrors = append(hardErrors, probeErr.Error())
+		} else {
+			liveHealth = h
+			liveReachable = true
+			if *expectProfile != "" && string(h.Profile) != *expectProfile {
+				hardErrors = append(hardErrors, fmt.Sprintf("live worker profile %q does not match expected profile %q", h.Profile, *expectProfile))
+			}
+		}
+	}
+
+	ok := len(hardErrors) == 0 && ((*live && liveReachable) || (!*live && len(warnings) == 0))
 	report := map[string]any{
-		"ok":           len(warnings) == 0,
-		"nodeId":       cfg.NodeID,
-		"profile":      cfg.Profile,
-		"os":           sys.OSName(),
-		"arch":         sys.ArchName(),
-		"toolchains":   sys.ProbeToolchains(),
-		"tailscaleKey": ts,
-		"warnings":     warnings,
+		"ok":            ok,
+		"healthy":       len(hardErrors) == 0,
+		"liveReachable": liveReachable,
+		"nodeId":        cfg.NodeID,
+		"fingerprint":   store.FP,
+		"version":       daemon.BuildVersion,
+		"profile":       cfg.Profile,
+		"listenAddr":    cfg.ListenAddr,
+		"os":            sys.OSName(),
+		"arch":          sys.ArchName(),
+		"toolchains":    sys.ProbeToolchains(),
+		"tailscaleKey":  ts,
+		"errors":        hardErrors,
+		"warnings":      warnings,
+	}
+	if liveHealth != nil {
+		report["live"] = liveHealth
+	}
+	if liveError != "" {
+		report["liveError"] = liveError
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", "  ")
-	return enc.Encode(report)
+	if err := enc.Encode(report); err != nil {
+		return err
+	}
+	if (*live || *expectProfile != "") && !ok {
+		return fmt.Errorf("doctor verification failed: %s", strings.Join(hardErrors, "; "))
+	}
+	return nil
 }
 
 func cmdService(args []string) error {

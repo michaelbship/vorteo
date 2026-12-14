@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # One-line bootstrap installer for vorteo-worker / vorteo-node (macOS + Linux).
 # Supports explicit CLI flags (--profile, --roots, --listen, --state, --channel, --tag,
-# --binary, --bin, --no-service) as well as VORTEO_NODE_* environment variables.
-# Fails closed on unknown flags, invalid profiles, or scoped-user without --roots.
+# --payload-dir, --payload-url, --version, --sha256, --binary, --bin, --no-service)
+# as well as VORTEO_NODE_* environment variables.
+# Fails closed on unknown flags, invalid profiles, scoped-user without --roots,
+# missing checksums, version mismatches, or SHA-256 verification failures.
 set -euo pipefail
 
 REPO="${VORTEO_NODE_REPO:-terran-labs/vorteo}"
@@ -13,6 +15,10 @@ ROOTS="${VORTEO_NODE_ROOTS:-}"
 LISTEN="${VORTEO_NODE_LISTEN:-}"
 BIN_LINK="${VORTEO_NODE_BIN:-$HOME/.local/bin/vorteo-node}"
 TAG="${VORTEO_NODE_TAG:-}"
+PAYLOAD_DIR="${VORTEO_NODE_PAYLOAD_DIR:-}"
+PAYLOAD_URL="${VORTEO_NODE_PAYLOAD_URL:-}"
+PINNED_VERSION="${VORTEO_NODE_VERSION:-}"
+PINNED_SHA256="${VORTEO_NODE_SHA256:-}"
 LOCAL_BINARY="${VORTEO_NODE_BINARY:-}"
 REGISTER_SERVICE="${VORTEO_NODE_REGISTER_SERVICE:-1}"
 
@@ -25,7 +31,11 @@ Usage: install-node.sh [options]
   --state <dir>                    Private state directory (default: ~/.vorteo-node)
   --bin <path>                     Destination binary symlink (default: ~/.local/bin/vorteo-node)
   --channel <beta|stable>          Release channel (default: beta)
-  --tag <node-vX.Y.Z>              Explicit node-* release tag
+  --tag <release-tag>              Explicit GitHub release tag (e.g. node-vX.Y.Z or release-X.Y.Z)
+  --payload-dir <dir>              Install from a staged payload dir with SHA256SUMS.txt + VERSION
+  --payload-url <base-url>         Install from a pinned base URL serving binary + SHA256SUMS.txt
+  --version <ver>                  Pinned worker version (required with --payload-url)
+  --sha256 <64-hex>                Expected SHA-256 digest pin for the target binary
   --binary <local-path>            Install from an already-verified local binary file
   --no-service                     Skip launchd / systemd service registration
   -h, --help                       Show this help
@@ -69,6 +79,26 @@ while [ "$#" -gt 0 ]; do
       TAG="$2"; shift 2 ;;
     --tag=*)
       TAG="${1#*=}"; shift ;;
+    --payload-dir)
+      [ "$#" -ge 2 ] || { echo "Missing value for --payload-dir" >&2; exit 2; }
+      PAYLOAD_DIR="$2"; shift 2 ;;
+    --payload-dir=*)
+      PAYLOAD_DIR="${1#*=}"; shift ;;
+    --payload-url)
+      [ "$#" -ge 2 ] || { echo "Missing value for --payload-url" >&2; exit 2; }
+      PAYLOAD_URL="$2"; shift 2 ;;
+    --payload-url=*)
+      PAYLOAD_URL="${1#*=}"; shift ;;
+    --version)
+      [ "$#" -ge 2 ] || { echo "Missing value for --version" >&2; exit 2; }
+      PINNED_VERSION="$2"; shift 2 ;;
+    --version=*)
+      PINNED_VERSION="${1#*=}"; shift ;;
+    --sha256)
+      [ "$#" -ge 2 ] || { echo "Missing value for --sha256" >&2; exit 2; }
+      PINNED_SHA256="$2"; shift 2 ;;
+    --sha256=*)
+      PINNED_SHA256="${1#*=}"; shift ;;
     --binary)
       [ "$#" -ge 2 ] || { echo "Missing value for --binary" >&2; exit 2; }
       LOCAL_BINARY="$2"; shift 2 ;;
@@ -104,6 +134,28 @@ case "$CHANNEL" in
     exit 2 ;;
 esac
 
+if [ -n "$PINNED_SHA256" ]; then
+  PINNED_SHA256="$(printf '%s' "$PINNED_SHA256" | tr 'A-F' 'a-f')"
+  case "$PINNED_SHA256" in
+    *[!0-9a-f]*)
+      echo "Invalid --sha256 digest: must be 64 lowercase hex characters." >&2
+      exit 2 ;;
+  esac
+  if [ "${#PINNED_SHA256}" -ne 64 ]; then
+    echo "Invalid --sha256 digest length: expected 64 hex characters." >&2
+    exit 2
+  fi
+fi
+
+SOURCE_MODES=0
+[ -n "$PAYLOAD_DIR" ] && SOURCE_MODES=$((SOURCE_MODES + 1))
+[ -n "$PAYLOAD_URL" ] && SOURCE_MODES=$((SOURCE_MODES + 1))
+[ -n "$LOCAL_BINARY" ] && SOURCE_MODES=$((SOURCE_MODES + 1))
+if [ "$SOURCE_MODES" -gt 1 ]; then
+  echo "Specify at most one of --payload-dir, --payload-url, or --binary." >&2
+  exit 2
+fi
+
 os_name() {
   case "$(uname -s)" in
     Darwin) echo "darwin" ;;
@@ -122,9 +174,31 @@ arch_name() {
 
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | awk '{print $1}'
+    shasum -a 256 "$1" | awk '{print tolower($1)}'
   else
-    sha256sum "$1" | awk '{print $1}'
+    sha256sum "$1" | awk '{print tolower($1)}'
+  fi
+}
+
+verify_checksums_file() {
+  local sums_file="$1"
+  local target_file="$2"
+  local asset_name="$3"
+  if [ ! -f "$sums_file" ]; then
+    echo "Missing checksum manifest: ${sums_file}" >&2
+    exit 1
+  fi
+  local expected
+  expected="$(awk -v f="$asset_name" '$2 == f || $2 == ("*" f) {print tolower($1); exit}' "$sums_file")"
+  local actual
+  actual="$(sha256_file "$target_file")"
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    echo "SHA-256 verification failed for ${asset_name} (expected ${expected:-missing}, got ${actual})." >&2
+    exit 1
+  fi
+  if [ -n "$PINNED_SHA256" ] && [ "$PINNED_SHA256" != "$actual" ]; then
+    echo "SHA-256 pin mismatch for ${asset_name} (pinned ${PINNED_SHA256}, got ${actual})." >&2
+    exit 1
   fi
 }
 
@@ -143,12 +217,56 @@ ASSET="vorteo-node-${OS}-${ARCH}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-if [ -n "$LOCAL_BINARY" ]; then
+if [ -n "$PAYLOAD_DIR" ]; then
+  if [ ! -d "$PAYLOAD_DIR" ]; then
+    echo "Payload directory not found: ${PAYLOAD_DIR}" >&2
+    exit 1
+  fi
+  FILE_VERSION=""
+  if [ -f "${PAYLOAD_DIR}/VERSION" ]; then
+    FILE_VERSION="$(tr -d ' \t\r\n' < "${PAYLOAD_DIR}/VERSION")"
+  fi
+  if [ -n "$PINNED_VERSION" ] && [ -n "$FILE_VERSION" ] && [ "$PINNED_VERSION" != "$FILE_VERSION" ]; then
+    echo "Worker payload version mismatch (requested ${PINNED_VERSION}, payload has ${FILE_VERSION})." >&2
+    exit 1
+  fi
+  VERSION="${PINNED_VERSION:-$FILE_VERSION}"
+  if [ -z "$VERSION" ]; then
+    echo "Pinned version is required for --payload-dir (supply --version or a VERSION file)." >&2
+    exit 1
+  fi
+  CANDIDATE_BIN="${PAYLOAD_DIR}/${ASSET}"
+  if [ ! -f "$CANDIDATE_BIN" ]; then
+    echo "Worker payload binary missing: ${CANDIDATE_BIN}" >&2
+    exit 1
+  fi
+  verify_checksums_file "${PAYLOAD_DIR}/SHA256SUMS.txt" "$CANDIDATE_BIN" "$ASSET"
+  SOURCE_BIN="$CANDIDATE_BIN"
+elif [ -n "$PAYLOAD_URL" ]; then
+  if [ -z "$PINNED_VERSION" ]; then
+    echo "Refusing --payload-url without explicit --version <ver>." >&2
+    exit 2
+  fi
+  VERSION="$PINNED_VERSION"
+  BASE_URL="${PAYLOAD_URL%/}"
+  echo "Installing vorteo-worker ${VERSION} (${OS}/${ARCH}) from pinned payload URL..."
+  curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
+  curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+  verify_checksums_file "${TMP_DIR}/SHA256SUMS.txt" "${TMP_DIR}/${ASSET}" "$ASSET"
+  SOURCE_BIN="${TMP_DIR}/${ASSET}"
+elif [ -n "$LOCAL_BINARY" ]; then
   if [ ! -f "$LOCAL_BINARY" ]; then
     echo "Local binary not found: ${LOCAL_BINARY}" >&2
     exit 1
   fi
-  VERSION="${TAG#node-}"
+  if [ -n "$PINNED_SHA256" ]; then
+    ACTUAL="$(sha256_file "$LOCAL_BINARY")"
+    if [ "$PINNED_SHA256" != "$ACTUAL" ]; then
+      echo "SHA-256 pin mismatch for ${LOCAL_BINARY} (pinned ${PINNED_SHA256}, got ${ACTUAL})." >&2
+      exit 1
+    fi
+  fi
+  VERSION="${PINNED_VERSION:-${TAG#node-}}"
   if [ -z "$VERSION" ]; then
     VERSION="local"
   fi
@@ -180,18 +298,12 @@ else
     fi
   fi
 
-  VERSION="${TAG#node-}"
+  VERSION="${PINNED_VERSION:-${TAG#node-}}"
   BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
   echo "Installing vorteo-worker ${VERSION} (${OS}/${ARCH}, channel=${CHANNEL})..."
   curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
   curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
-
-  EXPECTED="$(awk -v f="$ASSET" '$2 == f {print $1}' "${TMP_DIR}/SHA256SUMS.txt")"
-  ACTUAL="$(sha256_file "${TMP_DIR}/${ASSET}")"
-  if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
-    echo "SHA-256 verification failed for ${ASSET} (expected ${EXPECTED:-missing}, got ${ACTUAL})." >&2
-    exit 1
-  fi
+  verify_checksums_file "${TMP_DIR}/SHA256SUMS.txt" "${TMP_DIR}/${ASSET}" "$ASSET"
   SOURCE_BIN="${TMP_DIR}/${ASSET}"
 fi
 
@@ -215,6 +327,13 @@ if [ ! -f "${STATE_DIR}/config.json" ]; then
     INIT_ARGS+=(--listen "$LISTEN")
   fi
   "${STATE_DIR}/current" "${INIT_ARGS[@]}" >/dev/null
+else
+  # Fail closed if an existing config.json disagrees with the requested execution profile.
+  EXISTING_PROFILE="$(sed -n 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${STATE_DIR}/config.json" | head -n 1)"
+  if [ -n "$EXISTING_PROFILE" ] && [ "$EXISTING_PROFILE" != "$PROFILE" ]; then
+    echo "Existing worker config at ${STATE_DIR}/config.json uses profile '${EXISTING_PROFILE}', not requested '${PROFILE}'." >&2
+    exit 1
+  fi
 fi
 
 if [ "$REGISTER_SERVICE" = "1" ]; then

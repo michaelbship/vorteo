@@ -242,8 +242,8 @@ export function useSystemHealthRows({
   const items: AttentionItem[] = primaryItem ? [primaryItem] : [];
   items.push(...installationHealthRows(installationItems));
   const installation = readExecutionInstallation();
-  const hasLegacyDev = Boolean(
-    installation?.environments.some((environment) => environment.kind === "container"),
+  const hasLegacyDev = (installation?.environments ?? NO_ENVIRONMENTS).some(
+    (environment) => environment.kind === "container",
   );
   if (hasLegacyDev) {
     items.push({

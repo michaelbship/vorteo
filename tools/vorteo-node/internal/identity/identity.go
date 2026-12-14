@@ -579,20 +579,20 @@ func (s *Store) ServerTLSConfig() *tls.Config {
 				return errors.New("missing client certificate")
 			}
 			fp := FingerprintDER(rawCerts[0])
-			peer, ok := s.LookupPeer(fp)
-			if !ok {
-				return errors.New("unknown or revoked peer certificate")
+			if fp != s.FP {
+				if _, ok := s.LookupPeer(fp); !ok {
+					return errors.New("unknown or revoked peer certificate")
+				}
 			}
-			if _, err := x509.ParseCertificate(rawCerts[0]); err != nil {
+			cert, err := x509.ParseCertificate(rawCerts[0])
+			if err != nil {
 				return err
 			}
 			// Double-check certificate validity window.
-			cert, _ := x509.ParseCertificate(rawCerts[0])
 			now := time.Now()
 			if now.Before(cert.NotBefore) || now.After(cert.NotAfter) {
 				return errors.New("peer certificate expired or not yet valid")
 			}
-			_ = peer
 			return nil
 		},
 	}
