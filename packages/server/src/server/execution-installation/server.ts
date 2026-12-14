@@ -7,6 +7,13 @@ import { DevEnvironmentConflict } from "./dev-environment-lifecycle.js";
 import { ClaudeOAuthRecoveryRequestSchema } from "./accounts/claude-oauth-recovery.js";
 import { forwardLeanOwnerAction, leanOwnerSocketPath } from "../factory/lean/owner-ingress.js";
 import { InstallationManagement } from "./management.js";
+import { inspectBootstrapWritableMountRoots } from "./coordinator-bootstrap-host.js";
+import {
+  assertBootstrapPathsProtected,
+  readBootstrapPreparedFile,
+  readProtectedDocument,
+} from "./coordinator-bootstrap-artifact.js";
+import { monitorCommand, verifyExecutable } from "./preview-monitor-executor.js";
 import {
   BrokerDeploymentRefused,
   BrokerDeploymentPersistenceUncertain,
@@ -102,6 +109,7 @@ import {
   CustomDomainUnavailable,
 } from "./custom-domain.js";
 import { launchHandoff } from "./coordinator-handoff.js";
+import { liveBlocker } from "./live-dev/readiness.js";
 import { LiveDevStateError } from "./live-dev/state.js";
 import { createInstallationProfiles } from "./profiles/runtime.js";
 import { createInstallationNameStore } from "./installation-name.js";
@@ -565,7 +573,7 @@ function serverCoordinatorSettings(
 
 export function createInstallationServer(
   config: InstallationConfig,
-  executor: RestartExecutor,
+  executor: RestartExecutor & { inspectPreviewMounts?: typeof inspectBootstrapWritableMountRoots },
   logger: Logger,
   profiles: InstallationProfiles = createInstallationProfiles(config),
   settings: InstallationSettingsService = createInstallationSettings(config),
@@ -1839,7 +1847,15 @@ export function createInstallationServer(
       }
       next();
     })
-    .get((_req, res) => {
+    .get((req, res) => {
+      if (res.locals.recoveryEnvironment === "host" && typeof req.query.providerId === "string") {
+        try {
+          res.json({ signedIn: claudeOAuth?.hostSignedIn(req.query.providerId) ?? false });
+        } catch {
+          res.sendStatus(503);
+        }
+        return;
+      }
       res.json({ available: claudeOAuth !== undefined });
     })
     .post((req, res) => {
@@ -1854,8 +1870,8 @@ export function createInstallationServer(
       }
       const kind = z.enum(["host", "container"]).parse(res.locals.recoveryEnvironment);
       void claudeOAuth.recover(kind, input.data).then(
-        () => {
-          return res.json({ completed: true });
+        (hostGrantExpiresAt) => {
+          return res.json({ completed: true, hostGrantExpiresAt });
         },
         () => {
           res.status(409).json({ error: "Account recovery is unavailable." });
@@ -2576,7 +2592,13 @@ export function createInstallationServer(
       available: restarts.serviceMaintenanceAvailable(),
       jobs: restarts
         .listServices()
-        .map((job) => maintenanceServiceView(job, _req.query.operationProgress === "1")),
+        .map((job) =>
+          maintenanceServiceView(
+            job,
+            _req.query.operationProgress === "1",
+            _req.query.recoveryLink === "1",
+          ),
+        ),
     });
   });
   app.post("/api/installation/owner/maintenance-services/cancel", (req, res) => {
@@ -2599,6 +2621,90 @@ export function createInstallationServer(
   app.post("/api/installation/owner/broker-rebinds/query", (_req, res) =>
     res.json({ jobs: restarts.listBrokers() }),
   );
+  app.post("/api/installation/owner/preview-reservations/release", (req, res) => {
+    const binding = z.strictObject({
+      workspaceId: z.string().regex(/^wks_[a-zA-Z0-9_-]{1,80}$/),
+      service: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+      cwd: z.string().startsWith("/").max(4096),
+      fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+      origin: z.string().startsWith("https://").max(512),
+      generation: z.union([z.uuid(), z.string().regex(/^[0-9a-f]{64}$/)]),
+      stoppedAt: z.number().positive(),
+    });
+    const release = z
+      .strictObject({ decision: z.literal("release"), reservation: binding })
+      .safeParse(req.body);
+    if (!release.success) {
+      res.status(400).json({ error: "Invalid reservation release" });
+      return;
+    }
+    const pins = config.previewBroker;
+    const home = config.deployment?.hostHome;
+    if (!pins || !home) {
+      res.sendStatus(409);
+      return;
+    }
+    void (async () => {
+      const inspectMounts = executor.inspectPreviewMounts ?? inspectBootstrapWritableMountRoots;
+      const mounts = await inspectMounts(pins);
+      await verifyExecutable(pins.python, mounts);
+      await assertBootstrapPathsProtected(pins.configPaths, mounts);
+      const native: string[] = [];
+      for (const file of pins.configPaths) {
+        const brokerConfig = JSON.parse((await readProtectedDocument(file)).toString("utf8"));
+        if (
+          brokerConfig.runtime === "native" &&
+          brokerConfig.daemonHome === home &&
+          brokerConfig.deployment === path.dirname(file)
+        )
+          native.push(file);
+      }
+      if (native.length !== 1) throw new Error("Native broker configuration is ambiguous");
+      const file = native[0]!;
+      const directory = path.dirname(file);
+      await assertBootstrapPathsProtected([directory], mounts);
+      const modules = [];
+      for (const name of ["channel_identity", "host_config", "https_broker"]) {
+        const filename = path.join(directory, name + ".py");
+        const matches = pins.consumerFiles.filter((pin) => pin.path === filename);
+        if (matches.length !== 1) throw new Error("Missing broker consumer pin");
+        const source = await readBootstrapPreparedFile(matches[0]!, mounts);
+        modules.push({ name, filename, source: source.toString("utf8") });
+      }
+      const program = [
+        "import sys,types,json",
+        "request=json.load(sys.stdin)",
+        "for module in request['modules']:",
+        "    m=types.ModuleType(module['name'])",
+        "    m.__file__=module['filename']",
+        "    sys.modules[m.__name__]=m",
+        "    exec(compile(module['source'],m.__file__,'exec'),m.__dict__)",
+        "def load():",
+        "    config=m.load(request['file'],protected=True)",
+        "    if config['deployment']!=request['directory']: raise ValueError('Deployment changed')",
+        "    return config",
+        "def issue_release(runtime_factory=m.runtime_for):",
+        "    b=m.Broker(load(),reload_config=load,runtime_factory=runtime_factory)",
+        "    return b.review_reservation('release',request['reservation'],request['home'])",
+        "if __name__=='__main__': print(json.dumps(issue_release()))",
+      ].join("\n");
+      const result = await monitorCommand({
+        executable: pins.python.path,
+        args: ["-I", "-B", "-c", program],
+        env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "C" },
+        input: JSON.stringify({
+          modules,
+          file,
+          directory,
+          home,
+          reservation: release.data.reservation,
+        }),
+      });
+      res.json({ released: JSON.parse(result) });
+    })().catch(() => {
+      res.status(409).json({ error: "Could not verify the reservation release" });
+    });
+  });
   app.post("/api/installation/owner/broker-rebinds/decision", (req, res) => {
     const job = restarts.decideBroker(req.body);
     res.json(job);
@@ -2638,12 +2744,7 @@ export function createInstallationServer(
       .then((dismissals) => res.json(dismissals), next);
   });
   app.post("/api/installation/owner/instruction-requests/query", (_req, res) => {
-    const snapshot = settings.snapshot();
-    res.json({
-      revision: snapshot.revision,
-      appendSystemPrompt: snapshot.settings?.appendSystemPrompt ?? null,
-      requests: instructionRequests.list(),
-    });
+    res.json(instructionRequests.ownerView());
   });
   app.post("/api/installation/owner/instruction-requests/decision", (req, res, next) => {
     void instructionRequests.decide(req.body).then((request) => res.json(request), next);
@@ -3045,16 +3146,25 @@ export function createInstallationServer(
     void change.then((status) => res.json(status), next);
   });
   const installationTypeStatus = async () => {
-    const record = await reportedInstallationType(config.stateDir);
-    const reason = await labRuntime.blocker();
-    return {
-      type: record.type,
-      revision: record.revision,
-      changedAt: record.changedAt,
-      labUpdateAvailable: reason === null,
-      labUpdateReason: reason,
-      releaseChannel: record.releaseChannel,
-    };
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await liveDev.sync();
+      const live = await liveDev.status();
+      const reason = await labRuntime.blocker();
+      const record = await reportedInstallationType(config.stateDir);
+      if (record.revision !== live.revision) continue;
+      return {
+        liveBlocker: live.requirements ? liveBlocker(live.requirements) : null,
+        type: record.type,
+        revision: record.revision,
+        changedAt: record.changedAt,
+        labUpdateAvailable: reason === null,
+        labUpdateReason: reason,
+        releaseChannel: record.releaseChannel,
+      };
+    }
+    throw new RestartRequestError(
+      "The installation type changed while reading its status. Try again.",
+    );
   };
   app.post("/api/installation/owner/dev-environment/query", (_req, res) => {
     if (!devEnvironment) return void res.sendStatus(404);

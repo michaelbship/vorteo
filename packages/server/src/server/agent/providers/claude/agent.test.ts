@@ -28,6 +28,7 @@ import {
 import type { AutoAnswerSetting } from "./auto-answer.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeMemoryPoolDirectory } from "./memory-pool.js";
+import { projectTimelineRows } from "../../timeline-projection.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 
 // The Chrome toggle depends on a native host manifest in the owner's home directory. Keep tests
@@ -144,6 +145,65 @@ describe("convertClaudeHistoryEntry", () => {
     expect(await convertClaudeHistoryEntry(entry, mapPersistedToolResultBlocks)).toEqual(
       completedToolCall,
     );
+  });
+
+  test.each([
+    { label: "with a transcript UUID", uuid: "limit-reply-1" },
+    { label: "without a transcript UUID", uuid: undefined },
+  ])("rebuilds a usage-limit stop from Claude's stored limit reply $label", async ({ uuid }) => {
+    const text =
+      "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles). Switch to another model, or manage usage credits at https://claude.ai/settings/usage to continue.";
+    // The stored shape of a real stop in Claude Code's transcript.
+    const entry = {
+      type: "assistant",
+      uuid,
+      isApiErrorMessage: true,
+      error: "rate_limit",
+      message: {
+        id: "msg-limit-1",
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text }],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    };
+    const mapBlocks = vi.fn().mockReturnValue([{ type: "assistant_message", text }]);
+
+    const items = await convertClaudeHistoryEntry(entry, mapBlocks);
+    expect(items).toEqual([
+      {
+        type: "assistant_message",
+        text: `[System Error] ${text}\n\ncode: quota_exhausted`,
+        ...(uuid ? { messageId: uuid } : {}),
+      },
+    ]);
+
+    const history: AgentTimelineItem[] = [
+      { type: "assistant_message", text: "The build is running.", messageId: "reply" },
+      ...items,
+      { type: "assistant_message", text: "The build finished." },
+    ];
+    const rows = history.map((item, index) => ({
+      seq: index + 1,
+      timestamp: new Date(1000 + index).toISOString(),
+      item,
+    }));
+    expect(projectTimelineRows({ rows, mode: "projected" }).map((row) => row.item)).toEqual(
+      history,
+    );
+  });
+
+  test("keeps a reply that only quotes a limit message as an ordinary reply", async () => {
+    const text = "Claude told the other thread: You've hit your Fable limit · resets 6am";
+    const entry = {
+      type: "assistant",
+      uuid: "reply-quoting-limit",
+      message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text }] },
+    };
+    const mapBlocks = vi.fn().mockReturnValue([{ type: "assistant_message", text }]);
+
+    const [row] = await convertClaudeHistoryEntry(entry, mapBlocks);
+    expect(row).toMatchObject({ type: "assistant_message", text });
   });
 
   test("returns user messages when no tool blocks exist", async () => {
@@ -4605,6 +4665,106 @@ describe("ClaudeAgentSession context window usage", () => {
     } finally {
       await session.close();
     }
+  });
+
+  test("each reply carries the model Claude reported for it, not the configured model", async () => {
+    const session = await createSessionForTurns(
+      [
+        [
+          createInitMessage(),
+          {
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: { id: "msg-opus", model: "claude-opus-4-7", usage: {} },
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "stream_event",
+            event: {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Streamed reply." },
+            },
+            session_id: "session-1",
+          },
+          { type: "stream_event", event: { type: "message_stop" }, session_id: "session-1" },
+          createSuccessResult(),
+        ],
+        [
+          {
+            type: "assistant",
+            message: {
+              id: "msg-haiku",
+              role: "assistant",
+              model: "claude-haiku-4-5",
+              content: [{ type: "text", text: "Whole reply." }],
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "assistant",
+            message: {
+              id: "msg-placeholder",
+              role: "assistant",
+              model: "<synthetic>",
+              content: [{ type: "text", text: "No inference." }],
+            },
+            session_id: "session-1",
+          },
+          createSuccessResult(),
+        ],
+      ],
+      { model: "claude-sonnet-4-6" },
+    );
+
+    try {
+      const replies = (timeline: AgentTimelineItem[]) =>
+        timeline.filter((item) => item.type === "assistant_message");
+      // The model switches between turns; each reply keeps the one Claude reported for it.
+      expect(replies((await session.run("first")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Streamed reply.",
+          messageId: "msg-opus",
+          model: "claude-opus-4-7",
+        },
+      ]);
+      expect(replies((await session.run("second")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Whole reply.",
+          messageId: "msg-haiku",
+          model: "claude-haiku-4-5",
+        },
+        { type: "assistant_message", text: "No inference.", messageId: "msg-placeholder" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a resumed reply keeps the model its transcript recorded", async () => {
+    const entry = {
+      type: "assistant",
+      uuid: "history-reply",
+      message: {
+        role: "assistant",
+        model: "claude-opus-4-7",
+        content: [{ type: "text", text: "From the transcript." }],
+      },
+    };
+    const mapBlocks = () => [{ type: "assistant_message" as const, text: "From the transcript." }];
+
+    expect(await convertClaudeHistoryEntry(entry, mapBlocks)).toEqual([
+      {
+        type: "assistant_message",
+        text: "From the transcript.",
+        messageId: "history-reply",
+        model: "claude-opus-4-7",
+      },
+    ]);
   });
 
   test("result.result is surfaced as an assistant message when no model output was produced", async () => {

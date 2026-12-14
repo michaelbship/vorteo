@@ -217,6 +217,38 @@ describe("wire schema compatibility", () => {
     });
   });
 
+  test("a reply's reported model is optional and older clients ignore it", () => {
+    const modern = {
+      type: "assistant_message",
+      text: "reply",
+      messageId: "msg-1",
+      model: "claude-opus-4-7",
+    };
+    expect(AgentTimelineItemPayloadSchema.parse(modern)).toEqual(modern);
+    // An older daemon sends no model; this client still parses the reply unchanged.
+    expect(
+      AgentTimelineItemPayloadSchema.parse({ type: "assistant_message", text: "reply" }),
+    ).toEqual({ type: "assistant_message", text: "reply" });
+    // An older client's schema reads the same reply without error.
+    const older = z.object({
+      type: z.literal("assistant_message"),
+      text: z.string(),
+      messageId: z.string().optional(),
+    });
+    expect(older.parse(modern)).toEqual({
+      type: "assistant_message",
+      text: "reply",
+      messageId: "msg-1",
+    });
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        status: "server_info",
+        serverId: "server",
+        features: { agentReplyModel: true },
+      }).features,
+    ).toEqual({ agentReplyModel: true });
+  });
+
   test("task progress fields are optional on the wire", () => {
     expect(
       AgentTimelineItemPayloadSchema.parse({
@@ -459,6 +491,52 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsRewindConversation).toBe(false);
     expect(parsed.capabilities.supportsRewindFiles).toBe(false);
     expect(parsed.capabilities.supportsRewindBoth).toBe(false);
+  });
+
+  test("background work on an agent snapshot is optional and accepts later kinds", () => {
+    const snapshot = {
+      id: "agent-1",
+      provider: "claude",
+      cwd: "/tmp/project",
+      model: null,
+      createdAt: "2026-12-05T00:00:00.000Z",
+      updatedAt: "2026-12-05T00:00:00.000Z",
+      lastUserMessageAt: null,
+      status: "idle",
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+      },
+      currentModeId: null,
+      availableModes: [],
+      pendingPermissions: [],
+      persistence: null,
+      title: null,
+      labels: {},
+    };
+    // An older daemon sends no list at all.
+    expect(AgentSnapshotPayloadSchema.parse(snapshot).backgroundWork).toBeUndefined();
+
+    // A newer daemon may report a kind or status this client has never heard of, and may leave
+    // out every optional detail. One such row must not fail the whole snapshot.
+    const backgroundWork = [
+      { id: "b1", kind: "command", status: "running", title: "Dev server", startedAt: "t" },
+      { id: "b2", kind: "later-kind", status: "later-status", title: null, startedAt: "t" },
+    ];
+    expect(
+      AgentSnapshotPayloadSchema.parse({ ...snapshot, backgroundWork }).backgroundWork,
+    ).toEqual(backgroundWork);
+
+    const info = { status: "server_info", serverId: "srv_test" };
+    expect(ServerInfoStatusPayloadSchema.parse(info).features?.agentBackgroundWork).toBeUndefined();
+    expect(
+      ServerInfoStatusPayloadSchema.parse({ ...info, features: { agentBackgroundWork: true } })
+        .features?.agentBackgroundWork,
+    ).toBe(true);
   });
 
   test("notification timeline items parse their level and message", () => {
