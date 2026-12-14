@@ -1668,6 +1668,7 @@ describe("ClaudeAgentSession features", () => {
     "checks moved thread skills against the Claude SDK account: %s",
     async (scenario) => {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-moved-skills-"));
+      vi.stubEnv("HOME", root);
       try {
         const cwd = path.join(root, "project");
         const configDir = path.join(root, "account");
@@ -1739,6 +1740,7 @@ describe("ClaudeAgentSession features", () => {
           await session.close();
         }
       } finally {
+        vi.unstubAllEnvs();
         await fs.rm(root, { recursive: true, force: true });
       }
     },

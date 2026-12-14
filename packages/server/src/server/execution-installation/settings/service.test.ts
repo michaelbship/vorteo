@@ -2152,7 +2152,11 @@ test("runtime prepareProviderAccounts gates generic accounts on genericAccountCr
   };
   const hostClient = {
     getLastServerInfoMessage: () => ({
-      features: { installationSettingsAuthority: true, genericAccountCreation: true },
+      features: {
+        installationSettingsAuthority: true,
+        genericAccountCreation: true,
+        antigravityInstallationSignIn: true,
+      },
     }),
     createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
     close: vi.fn(async () => undefined),

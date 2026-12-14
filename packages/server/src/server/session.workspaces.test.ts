@@ -642,6 +642,7 @@ function createSessionForWorkspaceTests(
     options.liveAgentManager ??
     asAgentManager({
       subscribe: () => () => {},
+      onAgentMoved: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
       listProviderSubagents: () => [],
@@ -1903,6 +1904,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
         assertAgentArchiveAllowed: async () => {},
@@ -2390,6 +2392,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-1" ? { id: agentId } : null),
         hasInFlightRun: (agentId: string) => agentId === "agent-1",
@@ -2563,6 +2566,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-live" ? { id: agentId } : null),
         hasInFlightRun: () => false,
@@ -2727,6 +2731,7 @@ test("close_items_request continues after an archive failure", async () => {
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) =>
           agentId === "agent-bad" || agentId === "agent-good" ? { id: agentId } : null,
@@ -4842,6 +4847,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
       }),
