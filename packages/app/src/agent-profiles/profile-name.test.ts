@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { presentationChoices } from "./presentation-choices";
 import { selectedPresetPresentation } from "./selected-preset-presentation";
 
@@ -153,3 +154,375 @@ it.each([
     expect(result.accessibilityLabel).toBe(action);
   },
 );
+
+it("offers to save effective thread settings only when no saved profile matches them", () => {
+  const entry: ProviderSnapshotEntry = {
+    provider: "claude-secondary",
+    enabled: true,
+    status: "ready",
+    defaultModeId: "plan",
+    models: [
+      {
+        provider: "claude-secondary",
+        id: "claude-sonnet",
+        label: "Sonnet",
+        aliases: ["sonnet"],
+        isDefault: true,
+        defaultThinkingOptionId: "high",
+      },
+    ],
+  };
+  const input: Parameters<typeof presentationChoices>[0] = {
+    existingConversation: true,
+    currentProvider: "claude-secondary",
+    currentModel: "sonnet",
+    currentThinkingOptionId: "high",
+    currentModeId: "plan",
+    accountIndependent: true,
+    providers: { "claude-secondary": { extends: "claude" } },
+    entries: [entry],
+    threadSettings: {
+      entry,
+      model: "sonnet",
+      thinkingOptionId: "high",
+      features: [{ id: "speed", value: "standard" }],
+    },
+    definitions: [],
+  };
+  const otherProfile = { id: "saved", name: "Review", provider: "claude" };
+  expect(presentationChoices({ ...input, definitions: [otherProfile] }).saveSeed).toBeUndefined();
+
+  const seed = {
+    provider: "claude-secondary",
+    modelId: "claude-sonnet",
+    thinkingOptionId: "high",
+    modeId: "plan",
+  };
+  for (const profile of [
+    { ...otherProfile, modeId: "default" },
+    { ...otherProfile, featureValues: { speed: "fast" } },
+  ]) {
+    expect(presentationChoices({ ...input, definitions: [profile] }).saveSeed).toEqual(seed);
+  }
+
+  for (const features of [undefined, []]) {
+    expect(
+      presentationChoices({
+        ...input,
+        definitions: [{ ...otherProfile, featureValues: { speed: "standard" } }],
+        threadSettings: { ...input.threadSettings, features },
+      }).saveSeed,
+    ).toBeUndefined();
+  }
+});
+
+it.each([
+  {
+    provider: "codex",
+    reasoning: "default",
+    currentModeId: "plan",
+    modes: [{ id: "plan", label: "Plan" }],
+  },
+  {
+    provider: "claude",
+    reasoning: "default",
+    currentModeId: "plan",
+    modes: [{ id: "plan", label: "Plan" }],
+  },
+  { provider: "pi", reasoning: undefined, currentModeId: null, modes: [] },
+])(
+  "recognizes equivalent defaults for $provider",
+  ({ provider, reasoning, currentModeId, modes }) => {
+    const entry: ProviderSnapshotEntry = {
+      provider,
+      enabled: true,
+      status: "ready",
+      defaultModeId: currentModeId,
+      modes,
+      models: [{ provider, id: "model", label: "Model", defaultThinkingOptionId: "medium" }],
+    };
+    const input: Parameters<typeof presentationChoices>[0] = {
+      existingConversation: true,
+      currentProvider: provider,
+      currentModel: "model",
+      currentThinkingOptionId: "medium",
+      currentModeId,
+      accountIndependent: false,
+      providers: {},
+      entries: [entry],
+      threadSettings: { entry, model: "model", thinkingOptionId: "medium", features: [] },
+      definitions: [{ id: "saved", name: "Review", provider, thinkingOptionId: reasoning }],
+    };
+    expect(presentationChoices(input).saveSeed).toBeUndefined();
+  },
+);
+
+it.each([
+  ["same effective defaults", "medium", true, false],
+  ["known reasoning drift", "high", true, true],
+  ["unknown profile defaults", "high", false, false],
+] as const)(
+  "uses the linked profile caption and save availability for %s",
+  (_scenario, currentThinkingOptionId, catalogKnown, canSave) => {
+    const definition = { id: "linked", name: "Review", provider: "codex" };
+    const entry: ProviderSnapshotEntry = {
+      provider: "codex",
+      enabled: true,
+      status: catalogKnown ? "ready" : "loading",
+      defaultModeId: "default",
+      models: [
+        {
+          provider: "codex",
+          id: "model",
+          label: "Model",
+          isDefault: true,
+          defaultThinkingOptionId: "medium",
+        },
+      ],
+    };
+    const settings = presentationChoices({
+      existingConversation: true,
+      selectedProfileId: definition.id,
+      definitions: [definition],
+      entries: [entry],
+      threadSettings: {
+        entry,
+        model: "model",
+        thinkingOptionId: currentThinkingOptionId,
+        configuredThinkingOptionId: currentThinkingOptionId,
+        features: [],
+      },
+      currentProvider: "codex",
+      currentModel: "model",
+      currentModeId: "default",
+      currentThinkingOptionId,
+      accountIndependent: false,
+      providers: {},
+    });
+
+    const caption = selectedPresetPresentation({
+      ...settings,
+      selectedProfileId: definition.id,
+      selectedProfileName: definition.name,
+      currentProvider: "codex",
+      definitions: [definition],
+      view: { kind: "loading" },
+      now: 0,
+    });
+    expect(caption.accessibilityLabel).toMatch(canSave ? /current configuration/ : /^Profile/);
+    expect(Boolean(settings.saveSeed)).toBe(canSave);
+  },
+);
+
+const piCatalog: ProviderSnapshotEntry = {
+  provider: "pi",
+  enabled: true,
+  status: "ready",
+  modes: [],
+  models: [{ provider: "pi", id: "model", label: "Model", defaultThinkingOptionId: "medium" }],
+};
+
+it.each([
+  ["unknown", "loading", "medium", false],
+  ["match", "ready", "medium", false],
+  ["differs", "ready", "high", true],
+  ["unknown", "error", "medium", false],
+  ["unknown", "unavailable", "medium", false],
+] as const)(
+  "handles %s profile comparison with a %s catalog",
+  (_match, status, thinkingOptionId, canSave) => {
+    const entry = { ...piCatalog, status };
+    const settings = presentationChoices({
+      existingConversation: true,
+      definitions: [{ id: "saved", name: "Review", provider: "pi", thinkingOptionId }],
+      currentProvider: "pi",
+      currentModel: "model",
+      currentThinkingOptionId: "medium",
+      threadSettings: { entry, model: "model", thinkingOptionId: "medium", features: [] },
+      accountIndependent: false,
+      providers: {},
+      entries: [entry],
+    });
+
+    expect(Boolean(settings.saveSeed)).toBe(canSave);
+  },
+);
+
+it("can save fully reported settings while the catalog loads when no profile could match", () => {
+  const entry: ProviderSnapshotEntry = { provider: "codex", enabled: true, status: "loading" };
+  const input: Parameters<typeof presentationChoices>[0] = {
+    existingConversation: true,
+    definitions: [],
+    entries: undefined,
+    currentProvider: "codex",
+    currentModel: "model",
+    currentModeId: "plan",
+    currentThinkingOptionId: "high",
+    threadSettings: { entry, model: "model", thinkingOptionId: "high", features: [] },
+    accountIndependent: false,
+    providers: {},
+  };
+  expect(presentationChoices(input).saveSeed?.modeId).toBe("plan");
+  expect(
+    presentationChoices({
+      ...input,
+      definitions: [{ id: "different", name: "Execute", provider: "codex", modeId: "default" }],
+    }).saveSeed?.modeId,
+  ).toBe("plan");
+});
+
+it("uses Codex's current speed setting to match a legacy fast feature pin", () => {
+  const entry: ProviderSnapshotEntry = {
+    ...piCatalog,
+    provider: "codex",
+    modes: [{ id: "plan", label: "Plan" }],
+    defaultModeId: "plan",
+  };
+  const settings = presentationChoices({
+    existingConversation: true,
+    definitions: [
+      { id: "saved", name: "Review", provider: "codex", featureValues: { fast_mode: true } },
+    ],
+    currentProvider: "codex",
+    currentModel: "model",
+    currentModeId: "plan",
+    currentThinkingOptionId: "medium",
+    threadSettings: {
+      entry,
+      model: "model",
+      thinkingOptionId: "medium",
+      features: [
+        {
+          id: "service_tier",
+          value: "priority",
+          options: [
+            { id: "default", label: "Normal" },
+            { id: "priority", label: "Fast" },
+          ],
+        },
+      ],
+    },
+    accountIndependent: false,
+    providers: {},
+    entries: [entry],
+  });
+  expect(settings.saveSeed).toBeUndefined();
+});
+
+it.each([
+  ["a running model missing from the catalog", "new-model", "plan"],
+  ["a missing reported permission mode", "model", null],
+] as const)("keeps the linked caption and withholds Save for %s", (_case, model, modeId) => {
+  const entry: ProviderSnapshotEntry = {
+    ...piCatalog,
+    provider: "claude",
+    modes: [{ id: "plan", label: "Plan" }],
+    defaultModeId: "plan",
+  };
+  const settings = presentationChoices({
+    existingConversation: true,
+    selectedProfileId: "saved",
+    definitions: [{ id: "saved", name: "Review", provider: "claude", thinkingOptionId: "high" }],
+    currentProvider: "claude",
+    currentModel: model,
+    currentModeId: modeId,
+    currentThinkingOptionId: "high",
+    threadSettings: { entry, model, thinkingOptionId: "high", features: [] },
+    accountIndependent: false,
+    providers: {},
+    entries: [entry],
+  });
+  expect(settings.conversation).toBeUndefined();
+  expect(settings.saveSeed).toBeUndefined();
+});
+
+it.each([
+  ["a stored launch copy after a model default changes", "old-model", "old-model", null, false],
+  ["an inherited model after a model default changes", "old-model", null, null, false],
+  ["a change from inherited reasoning", "new-model", null, "high", true],
+  ["a reasoning change after the model default moves", "old-model", "old-model", "high", true],
+] as const)(
+  "keeps the linked profile behavior for %s",
+  (_scenario, model, configuredModel, configuredThinkingOptionId, canSave) => {
+    const profile = { id: "default", name: "Review", provider: "codex" };
+    const entry: ProviderSnapshotEntry = {
+      provider: "codex",
+      status: "ready",
+      enabled: true,
+      defaultModeId: "plan",
+      modes: [{ id: "plan", label: "Plan" }],
+      models: [
+        {
+          provider: "codex",
+          id: "old-model",
+          label: "Previous model",
+          defaultThinkingOptionId: "high",
+        },
+        {
+          provider: "codex",
+          id: "new-model",
+          label: "Default model",
+          isDefault: true,
+          defaultThinkingOptionId: "medium",
+        },
+      ],
+    };
+    const input: Parameters<typeof presentationChoices>[0] = {
+      existingConversation: true,
+      definitions: [profile],
+      currentProvider: "codex",
+      currentModel: model,
+      currentModeId: "plan",
+      currentThinkingOptionId: "high",
+      threadSettings: {
+        entry,
+        model,
+        thinkingOptionId: "high",
+        configuredModel,
+        configuredThinkingOptionId,
+        features: [],
+      },
+      entries: [entry],
+      providers: {},
+      accountIndependent: false,
+    };
+    const linked = presentationChoices({ ...input, selectedProfileId: profile.id });
+    expect(Boolean(linked.conversation)).toBe(canSave);
+    expect(Boolean(linked.saveSeed)).toBe(canSave);
+    // The library still compares by today's defaults when there is no explicit profile link.
+    expect(presentationChoices(input).saveSeed?.modelId).toBe(model);
+  },
+);
+
+it.each([
+  ["retired model", { model: "retired-model", featureValues: { unknown: true } }],
+  ["unsupported reasoning", { thinkingOptionId: "ultra" }],
+] as const)("allows Save when a ready catalog rules out a profile with a %s", (_reason, saved) => {
+  const entry: ProviderSnapshotEntry = {
+    ...piCatalog,
+    models: [
+      {
+        provider: "pi",
+        id: "model",
+        label: "Model",
+        defaultThinkingOptionId: "medium",
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "medium", label: "Medium" },
+        ],
+      },
+    ],
+  };
+  const settings = presentationChoices({
+    existingConversation: true,
+    definitions: [{ id: "old", name: "Old", provider: "pi", ...saved }],
+    currentProvider: "pi",
+    currentModel: "model",
+    currentThinkingOptionId: "medium",
+    threadSettings: { entry, model: "model", thinkingOptionId: "medium", features: [] },
+    accountIndependent: false,
+    providers: {},
+    entries: [entry],
+  });
+  expect(settings.saveSeed?.modelId).toBe("model");
+});

@@ -3,6 +3,7 @@ import { AccountDisconnectedIcon } from "@/provider-usage/reconnect-control";
 import { RemainingRing } from "@/provider-usage/remaining-ring";
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
+import type { AgentProfileSeed } from "./internal/profile-form-model";
 import { Text, View } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -22,7 +23,7 @@ import { useCompactProfileName } from "./use-compact-profile-name";
 import { canonicalProfileId } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { selectedPresetPresentation } from "./selected-preset-presentation";
-import { presentationChoices } from "./presentation-choices";
+import { presentationChoices, type ThreadProfileSettings } from "./presentation-choices";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 
 const PROFILE_SNAP_POINTS = ["90%"];
@@ -125,8 +126,10 @@ interface PresetControlsProps {
   currentModeId?: string | null;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
+  threadSettings?: ThreadProfileSettings;
   quotaPausedAt?: string;
   onEdit?: () => void;
+  onSaveOwnSettings?: (seed: AgentProfileSeed) => void;
   disabled: boolean;
   /** Opens the picker on behalf of an action outside the composer. */
   openRequested?: boolean;
@@ -191,6 +194,20 @@ function usePickerFit(
   };
 }
 
+function useSaveOwnSettings(
+  seed: AgentProfileSeed | undefined,
+  onSave: PresetControlsProps["onSaveOwnSettings"],
+  disabled: boolean,
+  close: () => void,
+) {
+  const save = useCallback(() => {
+    if (!seed || !onSave) return;
+    close();
+    onSave(seed);
+  }, [seed, onSave, close]);
+  return !disabled && seed && onSave ? save : undefined;
+}
+
 export function PresetControls({
   inline = false,
   serverId,
@@ -203,10 +220,12 @@ export function PresetControls({
   currentModel,
   currentModeId,
   currentThinkingOptionId,
+  threadSettings,
   disabled,
   openRequested = false,
   onOpenRequestHandled,
   desktopPlacement = "top-start",
+  onSaveOwnSettings,
 }: PresetControlsProps) {
   const [openedHere, setOpenedHere] = useState(false);
   const open = openedHere || openRequested;
@@ -284,7 +303,7 @@ export function PresetControls({
     selectedProfileId,
   });
   const compactName = useCompactProfileName(controlsRef, isCompact);
-  const presentation = presentationChoices({
+  const { saveSeed, ...presentation } = presentationChoices({
     existingConversation,
     selectedProfileId,
     accountIndependent,
@@ -295,6 +314,7 @@ export function PresetControls({
     currentModel,
     currentModeId,
     currentThinkingOptionId,
+    threadSettings,
   });
   const { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel } =
     selectedPresetPresentation({
@@ -324,6 +344,12 @@ export function PresetControls({
     [disabled, profiles, setOpen],
   );
   const closeMenu = useCallback(() => setOpen(false), [setOpen]);
+  const saveOwnSettings = useSaveOwnSettings(
+    saveSeed,
+    onSaveOwnSettings,
+    selectionDisabled,
+    closeMenu,
+  );
   if (inline)
     return (
       <View
@@ -409,6 +435,7 @@ export function PresetControls({
           currentProvider={currentProvider}
           currentModel={currentModel}
           currentThinkingOptionId={currentThinkingOptionId}
+          onSaveOwnSettings={saveOwnSettings}
         />
       </Combobox>
     </View>

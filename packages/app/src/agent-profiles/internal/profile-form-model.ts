@@ -54,6 +54,8 @@ export interface AgentProfileSeed {
   provider: string;
   modelId?: string;
   name?: string;
+  thinkingOptionId?: string;
+  modeId?: string;
 }
 
 export interface AgentProfileFormSnapshot {

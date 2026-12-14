@@ -449,6 +449,20 @@ function resolveSnapshotSelectedEntry(
   return snapshotEntries.find((e) => e.provider === agentProvider) ?? null;
 }
 
+function threadProfileSettings(
+  agent: NonNullable<AgentControlsSlice>,
+  entry: ReturnType<typeof resolveSnapshotSelectedEntry>,
+) {
+  return {
+    entry,
+    model: agent.runtimeModelId ?? agent.model,
+    thinkingOptionId: agent.runtimeThinkingOptionId ?? agent.thinkingOptionId,
+    configuredModel: agent.model,
+    configuredThinkingOptionId: agent.thinkingOptionId,
+    features: agent.features,
+  };
+}
+
 function resolveSnapshotModeIds(
   entry: ReturnType<typeof resolveSnapshotSelectedEntry>,
 ): string[] | null {
@@ -1873,7 +1887,9 @@ export const AgentControls = memo(function AgentControls({
           currentModel={modelSelection.activeModelId}
           currentModeId={agent.currentModeId}
           currentThinkingOptionId={modelSelection.selectedThinkingId}
+          threadSettings={threadProfileSettings(agent, snapshotSelectedEntry)}
           onEdit={handleEditAgentProfiles}
+          onSaveOwnSettings={profileEditor.openCreateFromModel}
           disabled={!client}
         />
       ) : (
