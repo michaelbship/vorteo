@@ -73,12 +73,20 @@ function isPollingInterval(interval: unknown): boolean {
   return typeof interval === "function" && pollingIntervals.has(interval);
 }
 
+function pollingObservers(query: PolledQuery) {
+  return query.observers.filter((observer) => isPollingInterval(observer.options.refetchInterval));
+}
+
+function prunePolledQueries(): void {
+  for (const query of polledQueries) {
+    if (pollingObservers(query).length === 0) polledQueries.delete(query);
+  }
+}
+
 /** Applies a new presence to each query polled through `pollingInterval` now, not at its next tick. */
 function followPresence(resumed: boolean): void {
   for (const query of polledQueries) {
-    const observers = query.observers.filter((observer) =>
-      isPollingInterval(observer.options.refetchInterval),
-    );
+    const observers = pollingObservers(query);
     if (observers.length === 0) {
       polledQueries.delete(query);
       continue;
@@ -121,6 +129,7 @@ export function pollingInterval<TQuery extends PolledQuery>(
 ): (query: TQuery) => number | false {
   function interval(query: TQuery): number | false {
     track();
+    prunePolledQueries();
     polledQueries.add(query);
     return intervalFor(typeof cadence === "function" ? cadence(query) : cadence);
   }
@@ -132,23 +141,36 @@ export function pollingInterval<TQuery extends PolledQuery>(
 export function startPolling(run: () => void, cadence: PollCadence | (() => PollCadence)) {
   track();
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = false;
   function schedule(): void {
+    if (stopped) return;
     const delayMs = intervalFor(typeof cadence === "function" ? cadence() : cadence);
     timer = delayMs === false ? null : setTimeout(tick, delayMs);
   }
   function tick(): void {
+    timer = null;
+    if (stopped) return;
     run();
     schedule();
   }
   function follow(resumed: boolean): void {
-    if (timer) clearTimeout(timer);
+    if (stopped) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
     if (resumed) run();
     schedule();
   }
   listeners.add(follow);
   schedule();
   return () => {
+    if (stopped) return;
+    stopped = true;
     listeners.delete(follow);
-    if (timer) clearTimeout(timer);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
   };
 }

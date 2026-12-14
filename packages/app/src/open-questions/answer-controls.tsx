@@ -347,7 +347,10 @@ function OptionAnswer({
     (id: string) => {
       const option = options.find((item) => item.id === id);
       if (!option) return;
-      const words = composer?.kind === "note" || composer?.kind === "other" ? text : "";
+      const words =
+        composer?.kind === "note" || composer?.kind === "other"
+          ? text.slice(0, NOTE_MAX_LENGTH)
+          : "";
       const ownBox = composer?.kind === "note" && composer.optionId === id;
       if (option.needsNote && !(ownBox && words.trim())) {
         setComposer(() => ({ kind: "note", optionId: id }));
@@ -370,7 +373,13 @@ function OptionAnswer({
   );
   const submitMulti = useCallback(
     () =>
-      onAnswer(composeOptionAnswer(question, selected, composer?.kind === "selection" ? text : "")),
+      onAnswer(
+        composeOptionAnswer(
+          question,
+          selected,
+          composer?.kind === "selection" ? text.slice(0, NOTE_MAX_LENGTH) : "",
+        ),
+      ),
     [composer, onAnswer, question, selected, text],
   );
   const sendOther = useCallback(() => {

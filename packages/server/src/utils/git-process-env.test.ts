@@ -47,6 +47,28 @@ describe("gitProcessEnv", () => {
     const entries = parseGitConfigList("local\0remote.origin.uploadpack\nx\0");
     expect(() => repositoryProgramOverrides(entries)).toThrow(RepositoryGitProgramError);
   });
+
+  it("refuses a repository core.gitProxy, since git takes the first matching value", () => {
+    const entries = parseGitConfigList("local\0core.gitproxy\n/tmp/proxy.sh\0");
+    expect(() => repositoryProgramOverrides(entries)).toThrow(RepositoryGitProgramError);
+  });
+
+  it("drops a repository core.attributesFile while keeping the owner's global value", () => {
+    const repoOnly = parseGitConfigList("local\0core.attributesfile\n./tracked.attrs\0");
+    expect(repositoryProgramOverrides(repoOnly)).toEqual([["core.attributesfile", ""]]);
+
+    const withOwner = parseGitConfigList(
+      [
+        "global\0core.attributesfile\n/home/owner/.gitattributes",
+        "local\0core.attributesfile\n./tracked.attrs",
+        "",
+      ].join("\0"),
+    );
+    expect(repositoryProgramOverrides(withOwner)).toEqual([
+      ["core.attributesfile", ""],
+      ["core.attributesfile", "/home/owner/.gitattributes"],
+    ]);
+  });
 });
 
 // Every git the daemon or a helper starts must get the wrapper's environment. A new call that

@@ -56,13 +56,15 @@ const PROGRAM_KEYS: ReadonlyArray<{
   { pattern: /^diff\..+\.(command|textconv)$/, neutral: "" },
   { pattern: /^diff\.external$/, neutral: "" },
   { pattern: /^merge\..+\.driver$/, neutral: "false" },
-  // git uses the first value of these, so an override cannot replace the repository's.
+  // git uses the first matching value of these, so an override cannot replace the repository's.
   { pattern: /^remote\..+\.uploadpack$/, neutral: "refuse" },
   { pattern: /^remote\..+\.receivepack$/, neutral: "refuse" },
+  { pattern: /^core\.gitproxy$/, neutral: "refuse" },
   { pattern: /^submodule\..+\.update$/, neutral: "checkout" },
+  // GIT_ATTR_SOURCE neutralizes tracked .gitattributes, while core.attributesFile is still read.
+  { pattern: /^core\.attributesfile$/, neutral: "owner-or-reset" },
   { pattern: /^core\.sshcommand$/, neutral: "owner-or-reset" },
   { pattern: /^core\.askpass$/, neutral: "owner-or-reset" },
-  { pattern: /^core\.gitproxy$/, neutral: "owner-or-reset" },
   { pattern: /^credential\.(.+\.)?helper$/, neutral: "owner-or-reset" },
   { pattern: /^gpg\.(.+\.)?program$/, neutral: "owner-or-reset" },
 ];

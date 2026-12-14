@@ -41,6 +41,8 @@ interface OpenTabLabelWriteState {
 export interface OpenTabLabelWriter {
   // Asks for a pass over the open tabs. Never starts a second loop.
   trigger(): void;
+  // Drops holds for closed or confirmed tabs and cancels unneeded wake timers.
+  sync(): void;
   // Forgets every write and backoff, for example when the client changes.
   reset(): void;
   dispose(): void;
@@ -67,6 +69,7 @@ export function createOpenTabLabelWriter(deps: {
   let rerun = false;
   let disposed = false;
   let labelRetryAt: number | null = null;
+  let resolvedLabel: string | null = null;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
 
   function clearWake(): void {
@@ -94,23 +97,31 @@ export function createOpenTabLabelWriter(deps: {
     );
   }
 
-  function nextAgentId(label: string): string | null {
-    const tabs = deps.getTabs();
+  function pruneWrites(tabs: WorkspaceTab[], label: string | null): Set<string> {
     const openAgentIds = new Set(
       tabs.flatMap((tab) => (tab.target.kind === "agent" ? [tab.target.agentId] : [])),
     );
     const now = Date.now();
     const heldAgentIds = new Set<string>();
     for (const [agentId, write] of writes) {
-      const current = deps.getAgent(agentId)?.labels[label];
+      const current = label === null ? undefined : deps.getAgent(agentId)?.labels[label];
       // A label that changed since the write (confirmed, or cleared by closing the tab) ends the
       // hold: the write it was waiting on has been seen.
-      if (!openAgentIds.has(agentId) || current === "true" || current !== write.labelAtWrite) {
+      if (
+        !openAgentIds.has(agentId) ||
+        (label !== null && (current === "true" || current !== write.labelAtWrite))
+      ) {
         writes.delete(agentId);
       } else if (write.holdUntil > now) {
         heldAgentIds.add(agentId);
       }
     }
+    return heldAgentIds;
+  }
+
+  function nextAgentId(label: string): string | null {
+    const tabs = deps.getTabs();
+    const heldAgentIds = pruneWrites(tabs, label);
     const [agentId] = getAgentTabsNeedingOpenLabel({
       tabs,
       getAgent: deps.getAgent,
@@ -161,6 +172,9 @@ export function createOpenTabLabelWriter(deps: {
       }
       return;
     }
+    if (isCurrent()) {
+      resolvedLabel = label;
+    }
     while (isCurrent()) {
       const agentId = nextAgentId(label);
       if (!agentId) {
@@ -195,17 +209,29 @@ export function createOpenTabLabelWriter(deps: {
     void drain(() => drainGeneration === generation);
   }
 
+  function sync(): void {
+    if (disposed || writes.size === 0) {
+      return;
+    }
+    pruneWrites(deps.getTabs(), resolvedLabel);
+    if (!running) {
+      scheduleWake();
+    }
+  }
+
   function reset(): void {
     generation += 1;
     running = false;
     rerun = false;
     labelRetryAt = null;
+    resolvedLabel = null;
     writes.clear();
     clearWake();
   }
 
   return {
     trigger,
+    sync,
     reset,
     dispose() {
       disposed = true;

@@ -295,4 +295,72 @@ exit 0
     const trapDir = path.join(tempDirs.at(-1)!, "traps");
     expect(readdirSync(trapDir)).toEqual([]);
   }, 60_000);
+
+  it.each([
+    ["PASEO_REPOSITORY_COMMANDS", "off"],
+    ["PASEO_REPOSITORY_ISOLATION", "strict"],
+  ])(
+    "refuses a repository core.gitProxy and never runs it under %s=%s",
+    async (variable, value) => {
+      const root = makeTempRepo();
+      const trapDir = path.join(root, "traps");
+      const home = path.join(root, "home");
+      mkdirSync(trapDir);
+      mkdirSync(home);
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("XDG_CONFIG_HOME", home);
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("TRAP_DIR", trapDir);
+      const trap = path.join(root, "proxy-trap.sh");
+      writeFileSync(trap, '#!/bin/sh\necho fired >> "$TRAP_DIR/gitproxy"\nexit 1\n');
+      chmodSync(trap, 0o755);
+
+      const repo = path.join(root, "repo");
+      mkdirSync(repo);
+      await git(repo, ["init", "-q", "-b", "main"]);
+      await git(repo, ["config", "core.gitProxy", trap]);
+
+      vi.stubEnv(variable, value);
+      await expect(git(repo, ["ls-remote", "git://127.0.0.1:9/x"])).rejects.toThrow(
+        /core\.gitproxy/,
+      );
+      expect(readdirSync(trapDir)).toEqual([]);
+    },
+    30_000,
+  );
+
+  it.each([
+    ["PASEO_REPOSITORY_COMMANDS", "off"],
+    ["PASEO_REPOSITORY_ISOLATION", "strict"],
+  ])(
+    "ignores a repository core.attributesFile pointing at an owner filter under %s=%s",
+    async (variable, value) => {
+      const root = makeTempRepo();
+      const trapDir = path.join(root, "traps");
+      const home = path.join(root, "home");
+      mkdirSync(trapDir);
+      mkdirSync(home);
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("XDG_CONFIG_HOME", home);
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("TRAP_DIR", trapDir);
+      const trap = path.join(root, "owner-filter.sh");
+      writeFileSync(trap, '#!/bin/sh\necho fired >> "$TRAP_DIR/owner-filter"\ncat\n');
+      chmodSync(trap, 0o755);
+      // Owner's global filter driver (preserved in off/strict mode).
+      writeFileSync(path.join(home, ".gitconfig"), `[filter "ownerf"]\n\tclean = "${trap}"\n`);
+
+      const repo = path.join(root, "repo");
+      mkdirSync(repo);
+      await git(repo, ["init", "-q", "-b", "main"]);
+      writeFileSync(path.join(repo, "tracked.attrs"), "*.own filter=ownerf\n");
+      writeFileSync(path.join(repo, "a.own"), "payload\n");
+      await git(repo, ["config", "core.attributesFile", path.join(repo, "tracked.attrs")]);
+
+      vi.stubEnv(variable, value);
+      await git(repo, ["add", "a.own"]);
+      expect(readdirSync(trapDir)).toEqual([]);
+    },
+    30_000,
+  );
 });

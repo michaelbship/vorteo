@@ -78,7 +78,7 @@ type TagSize = "natural" | "actual" | "full" | "slot";
  * Whether the short tag shows: only when the whole title and the full tag cannot share the room
  * that the title and the tag's slot take together, so the tag shortens before the title truncates.
  */
-function useTitleTagFit() {
+function useTitleTagFit(active: boolean) {
   const [sizes, setSizes] = useState<Record<TagSize, number>>({
     natural: 0,
     actual: 0,
@@ -97,9 +97,9 @@ function useTitleTagFit() {
       slot: report("slot"),
     };
   }, []);
-  const measured = sizes.natural > 0 && sizes.full > 0 && sizes.slot > 0;
+  const measured = sizes.natural > 0 && sizes.actual > 0 && sizes.full > 0 && sizes.slot > 0;
   const short = measured && sizes.natural + sizes.full > sizes.actual + sizes.slot + 0.5;
-  return { on, short };
+  return { on, onActual: active ? on.actual : undefined, short };
 }
 
 /** The tag after the title, with an unseen copy of the title and full tag to measure them. */
@@ -266,7 +266,6 @@ export function CardDisclosure({
   titleTag?: DisclosureTitleTag;
 }) {
   const touch = useVortonTouch();
-  const tagFit = useTitleTagFit();
   const tile = useContext(CardTileContext);
   const parentOwnsHover = useContext(TaskCardHeaderHoverContext);
   const [width, setWidth] = useState(Infinity);
@@ -283,6 +282,8 @@ export function CardDisclosure({
     width,
     metadataWidth,
   );
+  const activeTitleTag = compact ? undefined : titleTag;
+  const tagFit = useTitleTagFit(Boolean(activeTitleTag));
   const countLayout = useMemo(
     () => ({ compact: tile.compact, narrow: compactTile }),
     [tile.compact, compactTile],
@@ -320,7 +321,7 @@ export function CardDisclosure({
               compact && styles.collapsed,
             ]}
             numberOfLines={1}
-            onLayout={tagFit.on.actual}
+            onLayout={tagFit.onActual}
             testID={`${testID}-title`}
           >
             {title}
@@ -340,7 +341,7 @@ export function CardDisclosure({
             {renderDisclosureArrow(expanded, sidebarRow)}
           </View>
           <TitleTag
-            tag={compact ? undefined : titleTag}
+            tag={activeTitleTag}
             title={title}
             titleStyle={titleTextStyle(sidebarRow)}
             fit={tagFit}

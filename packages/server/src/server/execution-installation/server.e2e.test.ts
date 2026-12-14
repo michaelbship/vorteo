@@ -5938,3 +5938,49 @@ test("a room cannot reach a non-room route through any request variant", async (
   expect(h2).not.toMatch(/ 200 /);
   expect(f.calls).toEqual([]);
 });
+
+test("a room listener refuses redirectOrigins hosts instead of disclosing public.origin", async () => {
+  let config: InstallationConfig | undefined;
+  const f = await fixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    (initial) => {
+      config = initial;
+      initial.container = { ...initial.container!, runtime: "room" };
+      initial.redirectOrigins = ["https://legacy-room.example.test"];
+      initial.access = {
+        remote: "tailscale",
+        gateRoute: { authority: "127.0.0.1:6790", roomListenPort: 6790 },
+      };
+    },
+  );
+  const listener: Server = await new Promise((resolve) => {
+    const started = f.app.listen(0, "127.0.0.1", () => resolve(started));
+  });
+  cleanups.push(() => new Promise<void>((resolve) => listener.close(() => resolve())));
+  const address = listener.address();
+  if (!address || typeof address === "string" || !config) throw new Error("Missing room listener");
+  config.access!.gateRoute!.roomListenPort = address.port;
+  const roomUrl = `http://127.0.0.1:${address.port}`;
+
+  const onRoom = await requestWithHost(`${roomUrl}/`, {
+    method: "GET",
+    headers: { Host: "legacy-room.example.test" },
+  });
+  expect(onRoom.status).toBe(403);
+  expect(onRoom.headers.get("location")).toBeNull();
+
+  // The owner listener still redirects legacy hosts to public.origin.
+  const onOwner = await requestWithHost(`${f.url}/`, {
+    method: "GET",
+    headers: { Host: "legacy-room.example.test" },
+  });
+  expect(onOwner.status).toBe(302);
+  expect(onOwner.headers.get("location")).toBe(`${config.public.origin}/`);
+});

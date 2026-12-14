@@ -153,4 +153,61 @@ describe("createOpenTabLabelWriter", () => {
     expect(writes).toEqual(["first", "second", "first", "first"]);
     writer.dispose();
   });
+
+  it("drops holds and cancels wake timers on confirmation or tab close so false->true->false reopens re-label immediately", async () => {
+    vi.useFakeTimers();
+    let openTabs: WorkspaceTab[] = [tab("first", 1)];
+    const agents = new Map<string, Agent>([
+      [
+        "first",
+        {
+          ...agent({ id: "first", parentAgentId: "parent" }),
+          labels: { [label]: "false" },
+        },
+      ],
+    ]);
+    const writes: string[] = [];
+    const writer = createOpenTabLabelWriter({
+      getTabs: () => openTabs,
+      getAgent: (agentId) => agents.get(agentId),
+      resolveLabel: async () => label,
+      updateAgent: async (agentId) => {
+        writes.push(agentId);
+      },
+      warn: () => {},
+    });
+
+    // Opening a previously-closed tab ("false") writes "true" and arms the 30s unconfirmed hold.
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first"]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Server confirms "true": sync() drops the hold and cancels the wake timer without calling trigger().
+    agents.set("first", agent({ id: "first", parentAgentId: "parent", open: true }));
+    writer.sync();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Closing ("false") and reopening within 5s re-labels immediately rather than waiting 30s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    openTabs = [];
+    agents.set("first", {
+      ...agent({ id: "first", parentAgentId: "parent" }),
+      labels: { [label]: "false" },
+    });
+    writer.sync();
+
+    openTabs = [tab("first", 2)];
+    writer.sync();
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first", "first"]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Closing the tab before confirmation also drops its hold and cancels the wake timer.
+    openTabs = [];
+    writer.sync();
+    expect(vi.getTimerCount()).toBe(0);
+    writer.dispose();
+  });
 });

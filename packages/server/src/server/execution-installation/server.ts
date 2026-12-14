@@ -1253,7 +1253,11 @@ export function createInstallationServer(
   );
   app.use((req, res, next) => {
     const host = req.headers.host ?? "";
-    const legacyHost = host !== canonicalHost && host !== recoveryHost && redirectHosts.has(host);
+    const legacyHost =
+      !roomListener(req) &&
+      host !== canonicalHost &&
+      host !== recoveryHost &&
+      redirectHosts.has(host);
     if (legacyHost) {
       res.setHeader("Cache-Control", "no-store");
       const navigation = req.method === "GET" || req.method === "HEAD";

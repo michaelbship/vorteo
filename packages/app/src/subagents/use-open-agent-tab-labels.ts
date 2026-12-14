@@ -111,6 +111,8 @@ export function useOpenAgentTabLabels(input: {
       if (host.tabsByInstance.size === 0 && hostLabelWriters.get(serverId) === host) {
         host.writer.dispose();
         hostLabelWriters.delete(serverId);
+      } else {
+        host.writer.sync();
       }
     };
   }, [client, enabled, instance, serverId]);
@@ -121,6 +123,7 @@ export function useOpenAgentTabLabels(input: {
       return;
     }
     host.tabsByInstance.set(instance, tabs);
+    host.writer.sync();
     if (unlabelledKey) {
       host.writer.trigger();
     }
