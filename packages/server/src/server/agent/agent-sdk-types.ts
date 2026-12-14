@@ -157,6 +157,9 @@ export interface ProviderSnapshotEntry {
   enabled: boolean;
   source?: "builtin" | "custom";
   error?: string;
+  hostCredentialUnavailable?: boolean;
+  /** Coordinator-observed expiry in epoch milliseconds. Missing expiry gives no current evidence. */
+  hostGrantExpiresAt?: number;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
   fetchedAt?: string;
@@ -270,7 +273,8 @@ export interface AgentSteerOptions extends AgentRunOptions {
 // mints one. Rewinding to the message needs it.
 export type SteerResult =
   | { status: "accepted"; providerMessageId?: string }
-  | { status: "unavailable" };
+  | { status: "unavailable" }
+  | { status: "busy"; message: string };
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
@@ -474,7 +478,13 @@ export type AgentTimelineItem =
       origin?: "agent";
       queue?: import("@getpaseo/protocol/message-queue").QueuePresentation;
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      /** The model the provider reported for this reply; absent when it reported none. */
+      model?: string;
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }
@@ -676,10 +686,31 @@ export interface ImportProviderSessionInput {
   cwd: string;
 }
 
+/**
+ * A conversation's last model and reasoning level, read from its own session file. Absent fields
+ * are unknown: the file recorded none, or could not be read.
+ */
+export interface ConversationSettingsReading {
+  /** The ids the last reply recorded for its model, the most specific first. */
+  modelIds?: string[];
+  thinkingOptionId?: string;
+}
+
+/** The recorded settings an import applies: only what the provider's catalog advertises. */
+export interface ConversationSettings {
+  model?: string;
+  defaultModelId?: string;
+  thinkingOptionId?: string;
+}
+
 export interface ImportProviderSessionContext {
   config: AgentSessionConfig;
   storedConfig: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
+  /** Checks a conversation's recorded settings against the provider's catalog. */
+  resolveConversationSettings?(
+    reading: ConversationSettingsReading | null,
+  ): ConversationSettings | Promise<ConversationSettings>;
 }
 
 export interface ImportedTimelineEntry {
@@ -693,6 +724,8 @@ export interface ImportedProviderSession {
   persistence: AgentPersistenceHandle;
   timeline: ImportedTimelineEntry[];
   providerSubagentEvents?: Extract<AgentStreamEvent, { type: "provider_subagent" }>[];
+  /** The conversation's own settings the import applied, when the provider reads them. */
+  conversationSettings?: ConversationSettings;
 }
 
 export interface AgentSessionConfig {
@@ -721,6 +754,11 @@ export interface AgentSessionConfig {
   daemonAppendSystemPrompt?: string;
   modeId?: string;
   model?: string;
+  /**
+   * The model this thread was given because its imported conversation recorded none. Clients mark
+   * the model as a default while the thread still runs it.
+   */
+  defaultModelId?: string;
   thinkingOptionId?: string;
   featureValues?: Record<string, unknown>;
   title?: string | null;
@@ -1103,6 +1141,11 @@ export interface AgentClient {
     source: NativeSessionLocation,
     launchEnv?: Record<string, string>,
   ): Promise<AgentPersistenceHandle | null>;
+  /** Read saved settings after verifying that the provider session is public. */
+  readConversationSettings?(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ): Promise<ConversationSettingsReading | null>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,

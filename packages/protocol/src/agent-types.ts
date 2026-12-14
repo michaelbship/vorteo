@@ -127,6 +127,10 @@ export interface ProviderSnapshotEntry {
   enabled: boolean;
   source?: "builtin" | "custom";
   error?: string;
+  /** The coordinator verified the sign-in but the Host cannot use its credential. */
+  hostCredentialUnavailable?: boolean;
+  /** Coordinator-observed expiry in epoch milliseconds. Missing expiry gives no current evidence. */
+  hostGrantExpiresAt?: number;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
   fetchedAt?: string;
@@ -455,7 +459,13 @@ export type AgentTimelineItem =
       origin?: "agent";
       queue?: import("./message-queue.js").QueuePresentation;
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      /** The model the provider reported for this reply; absent when it reported none. */
+      model?: string;
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }

@@ -84,6 +84,7 @@ import {
   getClaudeModelsWithSettings,
   normalizeClaudeRuntimeModelId,
   resolveConfiguredClaudeModel,
+  resolveObservedClaudeModelId,
 } from "./models.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
@@ -146,6 +147,8 @@ import {
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
+import { readSessionFileSettings } from "../session-file-settings.js";
+import { CLAUDE_SESSION_ID, lastClaudeReplySettings } from "./transcript-settings.js";
 import {
   acquireClaudeStartSlot,
   claudeDebugLogFile,
@@ -1500,6 +1503,8 @@ interface TimelineFragment {
 
 interface TimelineMessageState {
   id: string;
+  /** The model Claude reported for this reply, from its first frame that names one. */
+  model: string | null;
   assistantText: string;
   reasoningText: string;
   emittedAssistantLength: number;
@@ -1543,6 +1548,7 @@ class TimelineAssembler {
       return [];
     }
     const state = this.ensureMessageState(messageId, runId);
+    state.model ??= resolveObservedClaudeModelId(readTrimmedString(message.message?.model));
     const fragments = this.extractFragments(message.message?.content);
     return this.applyAbsoluteFragments(state, fragments);
   }
@@ -1565,7 +1571,10 @@ class TimelineAssembler {
       if (!messageId) {
         return [];
       }
-      this.ensureMessageState(messageId, runId);
+      const state = this.ensureMessageState(messageId, runId);
+      state.model ??= resolveObservedClaudeModelId(
+        readTrimmedString(toObjectRecord(event.message)?.model),
+      );
       return [];
     }
 
@@ -1679,7 +1688,12 @@ class TimelineAssembler {
       !isClaudeTranscriptNoiseText(nextAssistantText)
     ) {
       state.emittedAssistantLength = state.assistantText.length;
-      items.push({ type: "assistant_message", text: nextAssistantText, messageId: state.id });
+      items.push({
+        type: "assistant_message",
+        text: nextAssistantText,
+        messageId: state.id,
+        ...(state.model ? { model: state.model } : {}),
+      });
     }
 
     const nextReasoningText = state.reasoningText.slice(state.emittedReasoningLength);
@@ -1701,6 +1715,7 @@ class TimelineAssembler {
     }
     const created: TimelineMessageState = {
       id: messageId,
+      model: null,
       assistantText: "",
       reasoningText: "",
       emittedAssistantLength: 0,
@@ -2176,6 +2191,8 @@ export class ClaudeAgentClient implements AgentClient {
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      // After the public-history check above, so a private transcript is never read for settings.
+      readSettings: () => this.readTranscriptSettings(input, configDir),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
   }
@@ -2226,6 +2243,26 @@ export class ClaudeAgentClient implements AgentClient {
       nativeHandle: sessionId,
       metadata: { provider: "claude", ...(cwd ? { cwd } : {}) },
     };
+  }
+
+  /** The transcript's last main-thread model and effort; null when it holds neither. */
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
+    await this.assertPublicHistory(input, launchEnv);
+    return this.readTranscriptSettings(input, claudeConfigDir(this.buildProviderEnv(launchEnv)));
+  }
+
+  private async readTranscriptSettings(input: ImportProviderSessionInput, configDir: string) {
+    if (!CLAUDE_SESSION_ID.test(input.providerHandleId)) return null;
+    const transcript = await claudeTranscriptPath({
+      cwd: input.cwd,
+      sessionId: input.providerHandleId,
+      configDir,
+    });
+    return readSessionFileSettings(transcript, lastClaudeReplySettings);
   }
 
   async assertPublicHistory(
@@ -7693,13 +7730,11 @@ async function mapAssistantHistoryBlocksWithMessageId(
   const items = await mapBlocks(content);
   const assistantMessageId =
     typeof entry.uuid === "string" && entry.uuid.length > 0 ? entry.uuid : null;
-  if (!assistantMessageId) {
-    return items;
-  }
+  const model = resolveObservedClaudeModelId(readTrimmedString(entry.message?.model));
   for (const item of items) {
-    if (item.type === "assistant_message" && !item.messageId) {
-      item.messageId = assistantMessageId;
-    }
+    if (item.type !== "assistant_message") continue;
+    if (assistantMessageId && !item.messageId) item.messageId = assistantMessageId;
+    if (model && !item.model) item.model = model;
   }
   return items;
 }

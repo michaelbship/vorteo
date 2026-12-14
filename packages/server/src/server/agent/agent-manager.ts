@@ -147,6 +147,8 @@ import {
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
   type UsageLimitReport,
+  type ConversationSettings,
+  type ConversationSettingsReading,
 } from "./agent-sdk-types.js";
 import type { AgentUsageLimitResumeAction, UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import {
@@ -156,6 +158,7 @@ import {
 } from "./usage-limit/account-quota-gate.js";
 import { usageLimitContinuationText } from "./usage-limit/resume-service.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
+import { advertisedConversationSettings } from "./imported-conversation-settings.js";
 import {
   buildStoredAgentPayload,
   restoreStoredUsage,
@@ -540,7 +543,22 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   if (record.config.toolAccess === "none") config.toolAccess = "none";
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
+  config.defaultModelId = record.config.defaultModelId;
   return stripInternalPaseoMcpServer(config);
+}
+
+/** A history loader may have read the record before re-import refreshed its settings. */
+function reconcileArchivedImportResume(input: {
+  config: AgentSessionConfig;
+  record: StoredAgentRecord | null;
+  requestedPurpose: AgentResumePurpose | undefined;
+}): void {
+  const { config, record, requestedPurpose } = input;
+  if (requestedPurpose !== "history" || !config.defaultModelId) return;
+  if (record?.provider !== config.provider || record.archivedAt || !record.config) return;
+  config.model = record.config.model ?? undefined;
+  config.thinkingOptionId = record.config.thinkingOptionId ?? undefined;
+  config.defaultModelId = record.config.defaultModelId ?? undefined;
 }
 
 function factoryOpeningToolAccess(config: AgentSessionConfig): AgentToolAccessSetting | undefined {
@@ -5049,6 +5067,11 @@ export class AgentManager {
       ? { purpose: record.archivedAt ? ("history" as const) : ("interactive" as const) }
       : resumeOptions;
     const purpose = currentResumeOptions?.purpose ?? "interactive";
+    reconcileArchivedImportResume({
+      config: mergedConfig,
+      record,
+      requestedPurpose: resumeOptions?.purpose,
+    });
 
     const launchEnv = record?.launchEnv;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -5141,12 +5164,16 @@ export class AgentManager {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
     }
 
+    const models = await this.readWorkspaceModelCatalog(client, input.cwd);
+    const fallbackModelId = (models.find((model) => model.isDefault) ?? models[0])?.id;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       {
         provider: input.provider,
         cwd: input.cwd,
+        model: fallbackModelId,
       },
       resolvedAgentId,
+      { resolveDefaultModel: false },
     );
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
@@ -5168,13 +5195,22 @@ export class AgentManager {
         providerHandleId: input.providerHandleId,
         cwd: input.cwd,
       },
-      { config: providerLaunchConfig, storedConfig, launchContext },
+      {
+        config: providerLaunchConfig,
+        storedConfig,
+        launchContext,
+        // The provider reads the conversation's own model and level after its private-session
+        // check; only what the catalog advertises is applied.
+        resolveConversationSettings: (reading) =>
+          this.resolveImportedConversationSettings(client, input.cwd, reading, models),
+      },
     );
     await this.requireExternalMcpSupport(imported.session, providerLaunchConfig, launchContext);
     let handedToRegistration = false;
     try {
       const importedConfig = await this.normalizeConfig(
         stripInternalPaseoMcpServer(imported.config),
+        { resolveDefaultModel: imported.conversationSettings === undefined },
       );
       const timelineRows = buildImportedTimelineRows(imported.timeline);
       const initialTitle = resolveImportedAgentTitle(importedConfig, timelineRows);
@@ -5467,7 +5503,9 @@ export class AgentManager {
       });
     this.requireEnabledProvider(input.config.provider);
     const client = await this.requireAvailableClient({ provider: input.config.provider });
-    const prepared = await this.prepareSessionConfig(input.config, agentId);
+    const targetConfig = { ...input.config };
+    if (targetConfig.provider !== source.config.provider) delete targetConfig.defaultModelId;
+    const prepared = await this.prepareSessionConfig(targetConfig, agentId);
     if (input.preservedSettings) {
       await this.validateProfileSwitchSettings(
         expectedSource.config.provider,
@@ -7091,6 +7129,7 @@ export class AgentManager {
         await this.drainSessionEvents(agentId);
 
         agent.config.model = normalizedModelId ?? undefined;
+        delete agent.config.defaultModelId;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = { ...agent.runtimeInfo, model: normalizedModelId };
         }
@@ -7125,6 +7164,7 @@ export class AgentManager {
         }
 
         agent.config.thinkingOptionId = effectiveThinkingOptionId ?? undefined;
+        delete agent.config.defaultModelId;
         if (agent.runtimeInfo) {
           agent.runtimeInfo = {
             ...agent.runtimeInfo,
@@ -7448,7 +7488,7 @@ export class AgentManager {
 
   async unarchiveSnapshot(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
     return this.runLifecycleMutation(agentId, () =>
       this.unarchiveSnapshotUnlocked(agentId, updates),
@@ -7457,7 +7497,7 @@ export class AgentManager {
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: { workspaceId?: string; labels?: AgentLabelPatch; refreshImportedSettings?: boolean },
   ): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -7468,10 +7508,14 @@ export class AgentManager {
     // Close and native restore share the lifecycle lane with persisted resume.
     // No new history or interactive runtime can acquire the writer between them.
     if (this.agents.has(agentId)) await this.closeAgentRuntime(agentId);
+    const config = updates?.refreshImportedSettings
+      ? await this.refreshArchivedImportSettings(record)
+      : record.config;
     await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
 
     await registry.upsert({
       ...record,
+      config,
       ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
       ...(updates?.labels ? { labels: applyLabelPatch(record.labels, updates.labels) } : {}),
       archivedAt: null,
@@ -7482,6 +7526,35 @@ export class AgentManager {
       this.notifyAgentState(agentId);
     }
     return true;
+  }
+
+  private async refreshArchivedImportSettings(record: StoredAgentRecord) {
+    const { config, persistence } = record;
+    const client = this.clients.get(record.provider);
+    if (!config?.defaultModelId || config.model !== config.defaultModelId || !persistence)
+      return config;
+    if (!client?.readConversationSettings || persistence.provider !== record.provider)
+      return config;
+    const reading = await client.readConversationSettings(
+      { providerHandleId: persistence.nativeHandle ?? persistence.sessionId, cwd: record.cwd },
+      record.launchEnv,
+    );
+    if (!reading?.modelIds?.length) return config;
+    const models = await this.readWorkspaceModelCatalog(client, record.cwd);
+    const settings = await this.resolveImportedConversationSettings(
+      client,
+      record.cwd,
+      reading,
+      models,
+    );
+    if (!settings.model || settings.defaultModelId || settings.model === config.model)
+      return config;
+    return {
+      ...config,
+      model: settings.model,
+      thinkingOptionId: settings.thinkingOptionId,
+      defaultModelId: undefined,
+    };
   }
 
   async unarchiveSnapshotByHandle(handle: AgentPersistenceHandle): Promise<void> {
@@ -8599,6 +8672,10 @@ export class AgentManager {
       : { status: "unavailable" as const };
     if (result.status === "accepted") {
       return { status: "steered" };
+    }
+    if (result.status === "busy") {
+      if (fallback === "defer") return { status: "busy" };
+      throw new Error(result.message);
     }
     if (fallback === "defer") {
       return agent.activeForegroundTurnId === null && agent.activeTurnId === expectedTurnId
@@ -10924,7 +11001,7 @@ export class AgentManager {
         this.onStreamTurnStarted({ agent, eventTurnId, isForegroundEvent, flags });
         return undefined;
       case "permission_requested":
-        this.onStreamPermissionRequested(agent, event);
+        this.onStreamPermissionRequested(agent, event, options);
         return undefined;
       case "permission_resolved":
         this.onStreamPermissionResolved({ agent, event, options, flags });
@@ -11194,9 +11271,14 @@ export class AgentManager {
   private onStreamPermissionRequested(
     agent: ActiveManagedAgent,
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>,
+    options: { fromHistory?: boolean } | undefined,
   ): void {
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
-    const request = this.recordPermissionContext(agent, event.request);
+    const request = this.recordPermissionContext(
+      options?.fromHistory ? null : agent,
+      event.request,
+      agent.pendingPermissions.get(event.request.id),
+    );
     agent.pendingPermissions.set(request.id, request);
     this.armPermissionEscalation(agent, request);
     this.refreshSessionPersistence(agent);
@@ -11515,28 +11597,29 @@ export class AgentManager {
    * A position means something only within its timeline epoch, so both are recorded.
    */
   private recordPermissionContext(
-    agent: ManagedAgent,
+    liveAgent: ManagedAgent | null,
     request: AgentPermissionRequest,
     known?: AgentPermissionRequest,
   ): AgentPermissionRequest {
-    const recorded = { ...known?.metadata, ...request.metadata };
-    if (typeof recorded.askedAt === "string") {
-      // Already recorded, by this daemon or by the provider: keep it, never restart the clock.
-      return { ...request, metadata: pickPermissionContext(recorded, request.metadata) };
+    const metadata = pickPermissionContext(
+      { ...request.metadata, ...known?.metadata },
+      request.metadata,
+    );
+    if (typeof metadata.askedAt !== "string") metadata.askedAt = new Date().toISOString();
+    // Restored requests may predate the newest timeline row. Only a live event can
+    // establish a missing position. Keep the provider's original timestamp either way.
+    if (
+      liveAgent &&
+      (typeof metadata.askedSeq !== "number" || typeof metadata.askedEpoch !== "string") &&
+      this.timelineStore.has(liveAgent.id)
+    ) {
+      const askedSeq = this.timelineStore.getLatestSeq(liveAgent.id);
+      if (askedSeq !== null) {
+        metadata.askedSeq = askedSeq;
+        metadata.askedEpoch = this.timelineStore.getEpoch(liveAgent.id);
+      }
     }
-    const askedSeq = this.timelineStore.has(agent.id)
-      ? this.timelineStore.getLatestSeq(agent.id)
-      : null;
-    return {
-      ...request,
-      metadata: {
-        ...request.metadata,
-        askedAt: new Date().toISOString(),
-        ...(askedSeq === null
-          ? {}
-          : { askedSeq, askedEpoch: this.timelineStore.getEpoch(agent.id) }),
-      },
-    };
+    return { ...request, metadata };
   }
 
   /**
@@ -11555,7 +11638,7 @@ export class AgentManager {
         request.id,
         request.kind === "question"
           ? request
-          : this.recordPermissionContext(agent, request, previous.get(request.id)),
+          : this.recordPermissionContext(null, request, previous.get(request.id)),
       ]),
     );
     for (const request of agent.pendingPermissions.values()) {
@@ -11968,22 +12051,50 @@ export class AgentManager {
     }
   }
 
+  private async resolveImportedConversationSettings(
+    client: AgentClient,
+    cwd: string,
+    reading: ConversationSettingsReading | null,
+    initialModels: AgentModelDefinition[],
+  ): Promise<ConversationSettings> {
+    const settingsFor = (models: AgentModelDefinition[]) =>
+      advertisedConversationSettings({
+        reading,
+        models,
+        fallbackModelId: (models.find((model) => model.isDefault) ?? models[0])?.id,
+      });
+    const initial = settingsFor(initialModels);
+    const recordedModelMissing = reading?.modelIds?.length && initial.defaultModelId;
+    if (initialModels.length > 0 && !recordedModelMissing) return initial;
+    const refreshed = await this.readWorkspaceModelCatalog(client, cwd, { force: true });
+    return refreshed.length > 0 ? settingsFor(refreshed) : initial;
+  }
+
+  private async readWorkspaceModelCatalog(
+    client: AgentClient,
+    cwd: string,
+    options?: { force: boolean },
+  ): Promise<AgentModelDefinition[]> {
+    try {
+      const catalog = await client.fetchCatalog({
+        scope: "workspace",
+        cwd,
+        force: options?.force ?? false,
+      });
+      return catalog.models;
+    } catch {
+      // Leave model selection to the provider when its catalog cannot be loaded.
+      return [];
+    }
+  }
+
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
     const client = this.clients.get(config.provider);
     if (!client) {
       return undefined;
     }
-    try {
-      const catalog = await client.fetchCatalog({
-        scope: "workspace",
-        cwd: config.cwd,
-        force: false,
-      });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
-    } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
-    }
+    const models = await this.readWorkspaceModelCatalog(client, config.cwd);
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
   }
 
   private assertFactoryProviderOpen(
@@ -12076,6 +12187,7 @@ export class AgentManager {
       env?: Record<string, string>;
       purpose?: AgentResumePurpose;
       workspaceId?: string;
+      resolveDefaultModel?: boolean;
     } = {},
   ): Promise<PreparedSessionConfig> {
     if (config.controllerExecutionId)
@@ -12093,6 +12205,7 @@ export class AgentManager {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(source), {
       env: options.env,
       purpose: options.purpose,
+      resolveDefaultModel: options.resolveDefaultModel,
     });
     if (toolLess) {
       if (options.purpose !== "history") this.assertToolLessProvider(storedConfig.provider);
