@@ -4158,7 +4158,7 @@ test.each([
         {},
       );
       await manager.flush();
-      ownerQueue(manager);
+      heldOwnerQueue(manager);
       const result = await sendPromptToAgent({
         agentManager: manager,
         agentStorage: storage,
@@ -4181,7 +4181,7 @@ test.each([
 );
 
 /** A queue that records the owner messages the account order holds into it. */
-function ownerQueue(manager: AgentManager) {
+function heldOwnerQueue(manager: AgentManager) {
   const held: Array<{ agentId: string; text: string }> = [];
   manager.setMessageQueueControl({
     pause: async () => {},
@@ -4257,7 +4257,7 @@ test.each(
       {},
     );
     await manager.flush();
-    const held = ownerQueue(manager);
+    const held = heldOwnerQueue(manager);
     const send = sendPromptToAgent({
       agentManager: manager,
       agentStorage: storage,
@@ -4307,7 +4307,7 @@ test("an owner send on an account the owner chose goes out there whatever its bi
       {},
     );
     await manager.flush();
-    const held = ownerQueue(manager);
+    const held = heldOwnerQueue(manager);
     const result = await sendPromptToAgent({
       agentManager: manager,
       agentStorage: storage,
@@ -4366,7 +4366,7 @@ test.each([["owner send, during the session reload"], ["queued message, while it
     const { workdir, logger, storage, manager, refreshStudioPaid } = setup;
     try {
       const agentId = await threadMovedToStudio(setup);
-      const held = ownerQueue(manager);
+      const held = heldOwnerQueue(manager);
       const started = vi.spyOn(FakeSession.prototype, "startTurn");
       if (path.startsWith("owner")) {
         const reload = manager.reloadStalePluginSession.bind(manager);
@@ -4429,7 +4429,7 @@ test("a would-bill reading on an account the order chose holds after the usage c
       {},
     );
     await manager.flush();
-    ownerQueue(manager);
+    heldOwnerQueue(manager);
     const result = await sendPromptToAgent({
       agentManager: manager,
       agentStorage: storage,
@@ -4491,7 +4491,7 @@ test("samples that keep changing through the final check hold a turn on an accou
   const { workdir, logger, storage, manager, refreshStudioPaid } = setup;
   try {
     const agentId = await threadMovedToStudio(setup);
-    const held = ownerQueue(manager);
+    const held = heldOwnerQueue(manager);
     const started = vi.spyOn(FakeSession.prototype, "startTurn");
     // Studio's extra usage is on, and a newer copy of that reading lands during every judgement.
     refreshStudioPaid();
@@ -4529,7 +4529,7 @@ test("another thread on the same sign-in keeps an account's remembered would-bil
       {},
     );
     await manager.flush();
-    ownerQueue(manager);
+    heldOwnerQueue(manager);
     const result = await sendPromptToAgent({
       agentManager: manager,
       agentStorage: storage,
@@ -4561,7 +4561,7 @@ test("another thread on the same sign-in keeps an account's remembered would-bil
 async function heldOnStudio(options: OwnerSendFixtureOptions = {}) {
   const setup = await ownerSendFixture(options);
   const agentId = await threadMovedToStudio(setup);
-  const held = ownerQueue(setup.manager);
+  const held = heldOwnerQueue(setup.manager);
   const started = vi.spyOn(FakeSession.prototype, "startTurn");
   return { ...setup, agentId, held, started };
 }
