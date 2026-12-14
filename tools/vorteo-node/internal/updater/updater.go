@@ -310,7 +310,7 @@ func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, plat
 	if err := os.MkdirAll(destDir, 0755); err != nil {
 		return ApplyResult{}, err
 	}
-	destBin := filepath.Join(destDir, "vorteo-node")
+	destBin := filepath.Join(destDir, "vorteo-worker")
 	if err := m.downloadAndVerify(ctx, art, destBin); err != nil {
 		return ApplyResult{}, err
 	}

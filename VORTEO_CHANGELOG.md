@@ -1,5 +1,47 @@
 # Vorteo changelog
 
+## 26.12.1401 - 2026-12-14
+
+Workers now run without root as one process per user, can defer to a Steward resource governor on shared machines, and install through a single `vorteo-worker` installer that refuses to overwrite existing state. Managed Lean Builders require verified isolation.
+
+- Known limitation: public Worker binary releases still need the release signing key, so a standalone Worker installs from a staged, checksummed payload.
+
+### Improvements
+
+- Add comprehensive Workers technical documentation (`docs/workers.md`) covering system topology, a side-by-side breakdown of industry-standard primitives vs. Vorteo's custom Worker layer, Wire v1 pinned TLS 1.3 mTLS transport and `vnode1.` pairing, the full 14-route HTTP/JSON daemon API specification, the `pressure.sock` local inference hook, DRF fair-share QoS scheduling with the 24-hour half-life WAL ledger and 4-rung pressure ladder, execution profiles (`full-user`, `scoped-user`, `multi-tenant-system`) and Host `dir_fd` confinement, ECDSA hash-chained audit custody, Host WebSocket RPCs, agent tools, CLI commands, guided legacy Dev container migration, and independent self-updater operations.
+- Overhaul `README.md` and reorganize `docs/README.md` into categorized tables indexing every top-level document in `docs/`.
+- Codify the obvious three-line pointer-stub rule for subdirectory READMEs in `docs/writing.md` and apply it across `tools/vorteo-node/README.md`, `packages/app/README.md`, `packages/server/README.md`, `packages/desktop/README.md`, and `docker/README.md` (preserving dictation debug flags in `docs/development.md`).
+- Refresh `docs/architecture.md`, `docs/product.md`, `docs/execution-installation.md`, `docs/docker.md`, `docs/host-handoff.md`, `docs/permissions.md`, `docs/rpc-namespacing.md`, `docs/glossary.md`, and `docs/vorteo-customizations.md` to reflect the Docker-free Host-only default, linked Workers, `nodes.*` RPC namespaces/permissions, and guided legacy Dev migration, and fix broken local documentation links in `docs/plugins.md` and `docs/vorteo-customizations.md`.
+- Simplify the system architecture diagram in `docs/workers.md` to focus strictly on the Workers control plane and symmetric per-Worker daemon anatomy, remove hardware-specific product names (such as Mac Studio), and move legacy Dev container migration documentation out of `docs/workers.md` into `docs/docker.md#migrating-off-legacy-dev-containers`.
+- Harden `vorteo-worker` (`tools/vorteo-node`) multi-tenant isolation and QoS:
+  - Scope `GET /v1/audit/events` strictly to the calling tenant in `multi-tenant-system` unless explicitly granted `audit:all`, and require `drain` capability on `POST /v1/drain` (`--admin` on `vorteo-worker link`).
+  - Add Tier 1 daemon-level storage guardrails: machine-wide OS free-disk floor (`--min-free-disk`) with 5-second runaway-job termination (`exec.disk_floor_kill`), and per-tenant soft storage quotas (`--max-storage`) enforced with HTTP `507 Insufficient Storage` across `exec`, `fs` mutations, and `transfer` pushes, surfaced in `GET /v1/status`.
+  - Preserve/steer `TMPDIR` inside child environments (`$HOME/.tmp` in `multi-tenant-system`) so build temporaries stay inside quota-enforced volumes.
+  - Add `--group`, `--home`, and `--tmpdir` fields to `vorteo-worker service` (macOS LaunchDaemon and Linux systemd) and graceful headless-SSH guidance in `scripts/vorteo-node/install-node.sh`.
+  - Fix `pressure.sock` TTL expiry to release `extReservedMiB` alongside pressure level and read native kernel VM pressure (macOS `kern.memorystatus_vm_pressure_level` and Linux PSI `/proc/pressure/memory`).
+  - Replace `SIGSTOP`-first throttling with floor-only `nice` + OS efficiency demotion for non-restartable jobs (reserving `SIGSTOP` strictly for `restartable: true` jobs) so live builds and sockets never deadlock.
+  - Add privacy-preserving `queuePosition`, `tenantQueuePosition`, `queuedAheadMemMiB`, advisory `estimatedSec`/`estimatedRemainingSec`, and a fixed `[64]`-entry rolling `queueStats` summary (`completed1h`, `memGiBCompleted1h`, `medianRunSec24h`, `p90RunSec24h`) to Wire v1 `JobSnapshot` and `GET /v1/status` (additive optional fields in Go and `packages/protocol/src/nodes.ts`).
+- Simplify `vorteo-worker` to a zero-root single-user architecture by removing the `multi-tenant-system` profile, root UID/GID privilege dropping, `_fs-helper`, and the cross-user DRF WAL ledger while keeping `full-user` and `scoped-user` (`os.OpenRoot`) profiles and multi-Host `peers.json`.
+- Add the optional `HostGovernor` interface (`internal/governor/`) with `--governor steward` to read `/Library/Steward/run/guard/host.json` for shared RAM/disk/AI headroom and wrap `>= 4 GiB` jobs through `steward-run` with zero third-party Go dependencies.
+- Unify `vorteo-worker` naming across the Go CLI (`cmd/vorteo-worker` + `cmd/vorteo-node` alias), Host pairing command (`vorteo-worker link`), Settings UI, CLI help, docs, and CI workflow (passing `--latest=false` on `node-*` releases so Worker releases never displace `/releases/latest/download/install.sh`).
+- Add the unified Vorteo Worker CLI installer (`install-worker.sh` and `vorteo-worker install`) featuring the animated Matrix collider banner, integrated `--help`, `--demo` preview, interactive and agent-mode (`VORTEO_QUESTIONS_BEGIN`, exit `3`) flows, automatic Steward detection, and identity-preserving in-place upgrades.
+
+### Fixes
+
+- Fail closed in `vorteo-worker install`, `install-worker.sh`, and `install-node.sh` whenever an existing Worker state directory cannot be opened (such as legacy `multi-tenant-system`, permissive permissions, or corrupt peer files), preserving `config.json` and the existing `current` symlink untouched while recording `previous` on valid upgrades.
+- Separate Steward governor memory accounting from `pressure.sock` reservations so the 4-rung pressure ladder steps down cleanly while Steward reports external memory, clear governor state when `host.json` is stale or missing `updated_at`, and subtract both other users' build RAM and `pressure.sock` reservations in `buildPoolMemLocked`.
+- Keep the legacy `vorteo-node <ver>` compatibility token inside `vorteo-worker version` output so older Workers self-updating via `vorteo-node update apply` pass health verification without rolling back.
+- Harden installer behavior: fail closed on non-TTY installs without `--yes` or `--profile`, require `--sha256` on plain `http://` `--payload-url`, wait for macOS `launchctl bootout` before `bootstrap`, run `systemctl --user restart` on Linux upgrades, verify the live serving version matches the installed binary, and remove stale `_fs-helper` and mutable `main` curl-pipe references in `docs/workers.md`.
+- Managed Codex Builders require a verified checkout permissions profile when starting or resuming. Older Session Hosts refuse the new Builder binding.
+
+### Maintenance
+
+- Open Host details and History after verifying and reloading the packaged native helper recovery test, matching where verified recovery records live.
+- Merge current `main` into PR #296 so packaged installation CI runs desktop and phone projects independently within 75-minute budgets with append-only results.
+- Repair packaged helper recovery navigation by opening System Advanced before locking owner access and opening Host History after reload to verify the recovered helper record. Preserve recovery, unlock and single-install assertions through reload.
+- Split nightly and manual packaged installation CI into independent desktop and phone jobs while preserving all cases and the 90-minute job limit.
+- Reuse shared server builds and retain incremental case results and first-load timings when the final report is interrupted, with a 75-minute test budget for cleanup and upload.
+
 ## 26.12.1400 - 2026-12-14
 
 ### Fixes

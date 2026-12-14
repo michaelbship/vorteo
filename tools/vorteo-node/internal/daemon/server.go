@@ -22,7 +22,6 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/fsops"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
@@ -35,10 +34,9 @@ type ctxKeyPeer struct{}
 // BuildVersion is overridden via -ldflags at release build time.
 var BuildVersion = "0.1.0-dev"
 
-// NodeDaemon owns all runtime subsystems of a running vorteo-node process.
+// NodeDaemon owns all runtime subsystems of a running vorteo-worker process.
 type NodeDaemon struct {
 	Store     *identity.Store
-	Ledger    *ledger.Store
 	Audit     *audit.Logger
 	Scheduler *sched.Scheduler
 	FS        *fsops.Handler
@@ -53,30 +51,22 @@ type NodeDaemon struct {
 // New initializes all subsystems from an opened identity.Store.
 func New(store *identity.Store) (*NodeDaemon, error) {
 	cfg := store.Config()
-	led, err := ledger.Open(store.Path("jobs"))
-	if err != nil {
-		return nil, fmt.Errorf("open fair-share ledger: %w", err)
-	}
 	aud, err := audit.Open(store.Path("audit"), cfg.NodeID, store.FP, store.Key, cfg.AuditMode)
 	if err != nil {
-		led.Close()
 		return nil, fmt.Errorf("open audit logger: %w", err)
 	}
-	sc, err := sched.New(store.Path("jobs"), store, led, aud)
+	sc, err := sched.New(store.Path("jobs"), store, aud)
 	if err != nil {
 		aud.Close()
-		led.Close()
 		return nil, fmt.Errorf("init scheduler: %w", err)
 	}
 	xf, err := transfer.New(store.Path("transfers"), aud)
 	if err != nil {
 		aud.Close()
-		led.Close()
 		return nil, fmt.Errorf("init transfer manager: %w", err)
 	}
 	d := &NodeDaemon{
 		Store:      store,
-		Ledger:     led,
 		Audit:      aud,
 		Scheduler:  sc,
 		FS:         fsops.New(aud),
@@ -100,7 +90,6 @@ func (d *NodeDaemon) ReloadPeers() error {
 // Close shuts down background workers and flushes durable stores.
 func (d *NodeDaemon) Close() error {
 	d.Scheduler.Stop()
-	_ = d.Ledger.Close()
 	return d.Audit.Close()
 }
 
@@ -277,6 +266,12 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	tel.ReservedMemMiB = ps.ReservedMemMiB
 	tel.AvailableMemMiB = ps.AvailableMemMiB
 	tel.MinFreeDiskBytes = cfg.MinFreeDiskBytes
+	if govName := d.Scheduler.GovernorName(); govName != "" && govName != "none" {
+		tel.Governor = govName
+	}
+	if sharedFree := d.Scheduler.GovernorSharedDiskFree(); sharedFree > 0 && (tel.DiskFreeBytes == 0 || sharedFree < tel.DiskFreeBytes) {
+		tel.DiskFreeBytes = sharedFree
+	}
 	tel.Pressure = ps.Level
 	tel.LadderRung = ps.LadderRung
 	tel.ActiveJobs = ps.ActiveJobs
@@ -538,34 +533,18 @@ func (d *NodeDaemon) handleTransferGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (d *NodeDaemon) handleAuditEvents(w http.ResponseWriter, r *http.Request) {
-	access, err := d.accessFor(r)
-	if err != nil {
+	if _, err := d.accessFor(r); err != nil {
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
 	after, _ := strconv.ParseUint(r.URL.Query().Get("after"), 10, 64)
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-
-	// In multi-tenant-system, scope audit visibility strictly to the caller's own
-	// tenant unless explicitly granted CapAuditAll, preventing cross-tenant leakage.
-	tenantFilter := ""
-	if access.Profile == protocol.ProfileMultiTenantSystem && access.RequireCapability(protocol.CapAuditAll) != nil {
-		tenantFilter = access.Peer.Tenant
-	}
-	events, err := d.Audit.ReadRangeForTenant(after, limit, tenantFilter)
+	events, err := d.Audit.ReadRange(after, limit)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	var seq uint64
-	var headID string
-	if tenantFilter == "" {
-		seq, headID = d.Audit.Head()
-	} else if len(events) > 0 {
-		last := events[len(events)-1]
-		seq = last.Record.Sequence
-		headID = last.ID()
-	}
+	seq, headID := d.Audit.Head()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"headSeq": seq,
 		"headId":  headID,
@@ -579,9 +558,6 @@ func (d *NodeDaemon) handleDrain(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	// Require explicit CapDrain for multi-tenant-system and scoped-user profiles so
-	// ordinary tenants cannot drain a shared Worker. Preserve backwards compatibility
-	// for existing single-user full-user peers linked before CapDrain was added.
 	if err := access.RequireCapability(protocol.CapDrain); err != nil {
 		if access.Profile != protocol.ProfileFullUser {
 			writeJSONError(w, http.StatusForbidden, err.Error())

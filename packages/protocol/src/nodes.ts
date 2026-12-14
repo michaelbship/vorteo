@@ -35,6 +35,7 @@ export const NodeTelemetrySchema = z.object({
   gpuDescription: z.string().optional(),
   pressure: NodePressureLevelSchema,
   vmPressure: NodePressureLevelSchema.optional(),
+  governor: z.string().optional(),
   ladderRung: z.number(),
   activeJobs: z.number(),
   queuedJobs: z.number(),

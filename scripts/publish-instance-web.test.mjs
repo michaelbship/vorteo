@@ -133,11 +133,17 @@ async function fixture(t) {
   git(repository, ["commit", "-qm", "Initial source"]);
   return { root, repository, destination };
 }
-async function candidate(f, name, previous = null) {
+async function candidate(f, name, previous = null, { html = "", files = {} } = {}) {
   const directory = path.join(f.root, name);
   await fs.mkdir(directory);
-  await fs.writeFile(path.join(directory, "index.html"), `<script src="/${name}.js"></script>`);
+  await fs.writeFile(
+    path.join(directory, "index.html"),
+    html + `<script src="/${name}.js"></script>`,
+  );
   await fs.writeFile(path.join(directory, `${name}.js`), `console.log('${name}');`.repeat(100));
+  for (const [file, bytes] of Object.entries(files)) {
+    await fs.writeFile(path.join(directory, file), bytes);
+  }
   const live = previous ?? (await readLiveState(f.destination));
   await sealArtifact(directory, {
     buildId: name,
@@ -155,6 +161,152 @@ async function candidate(f, name, previous = null) {
 function publish(source, destination) {
   return run(process.execPath, [publisher, source, destination]);
 }
+
+const publicDir = path.resolve("packages/app/public");
+const retiredManifest = "manifest-vorteo-fa002b83cde0.json";
+const legacyManifestDigests = new Map([
+  [
+    "manifest-vorteo-d845de81b9f4.json",
+    "4d8cf59facc6bb9a1026fec7d21f20e6bd9c5257e7c703c9e49103029c8681fb",
+  ],
+  [
+    "manifest-vorteo-fffd755ba8b5.json",
+    "77cd7b8a02ecd88a5e77c0102e0be5299de53dad90f744b3f4f403ed715cfbb4",
+  ],
+]);
+
+// Shipped bytes from the parent of 12d05394b6fe. Keep this fixture independent
+// of the current manifest so later rotations still exercise both upgrades.
+const preOverlayManifest = `{
+  "id": "/",
+  "name": "Vorteo",
+  "short_name": "Vorteo",
+  "description": "Monitor and control local AI coding agents from anywhere.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#181B1A",
+  "background_color": "#181B1A",
+  "categories": ["developer", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/vorteo-icon-192-fa002b83cde0.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/vorteo-icon-512-fa002b83cde0.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
+`;
+const overlayManifest = preOverlayManifest.replace(
+  '  "orientation":',
+  '  "display_override": ["window-controls-overlay"],\n  "orientation":',
+);
+
+function linkedManifest(html) {
+  const link = /<link rel="manifest" href="\/(manifest-vorteo-[0-9a-f]{12}\.json)"/.exec(html);
+  assert.ok(link, "index.html must link a versioned Vorteo manifest");
+  return link[1];
+}
+
+async function publicManifests() {
+  const names = await fs.readdir(publicDir);
+  return names.filter((name) => name.startsWith("manifest-vorteo-") && name.endsWith(".json"));
+}
+
+test("the web manifest link preserves the PWA overlay and resolves its icons", async () => {
+  const html = await fs.readFile(path.join(publicDir, "index.html"), "utf8");
+  const name = linkedManifest(html);
+  assert.ok(!legacyManifestDigests.has(name), "the linked manifest must be byte-addressed");
+  const manifest = JSON.parse(await fs.readFile(path.join(publicDir, name), "utf8"));
+  assert.deepEqual(manifest.display_override, ["window-controls-overlay"]);
+  assert.deepEqual(
+    manifest.icons.map((icon) => icon.sizes),
+    ["192x192", "512x512"],
+  );
+  for (const { src } of manifest.icons) {
+    assert.match(src, /^\/vorteo-icon-(192|512)-[0-9a-f]{12}\.png$/);
+    assert.ok((await fs.stat(path.join(publicDir, src))).isFile(), src);
+  }
+});
+
+test("web manifest URLs preserve their published bytes and omit the retired filename", async () => {
+  const names = await publicManifests();
+  assert.ok(!names.includes(retiredManifest), "exports must omit the retired manifest URL");
+  for (const [name, sha256] of legacyManifestDigests) {
+    assert.equal(digest(await fs.readFile(path.join(publicDir, name))), sha256, name);
+  }
+  const byteAddressed = names.filter((name) => !legacyManifestDigests.has(name));
+  for (const name of byteAddressed) {
+    const hash = digest(await fs.readFile(path.join(publicDir, name))).slice(0, 12);
+    assert.equal(name, `manifest-vorteo-${hash}.json`);
+  }
+});
+
+for (const [label, fixtureBytes, sha256] of [
+  [
+    "before the overlay edit",
+    preOverlayManifest,
+    "19a82356aa885b37f40317f014bfc1eb7bca126b3a86c02193af5b08a9f548ef",
+  ],
+  [
+    "after the overlay edit",
+    overlayManifest,
+    "a2d5836d6b649b33cc2d6631d8a47e3d9fbab770119f616c044caa3b56ed03b7",
+  ],
+]) {
+  test(`the publisher upgrades the retired manifest from ${label} and keeps its bytes`, async (t) => {
+    const f = await fixture(t);
+    assert.equal(digest(fixtureBytes), sha256);
+    const retiredPath = path.join(f.destination, retiredManifest);
+    await fs.writeFile(retiredPath, fixtureBytes);
+    await publish(await candidate(f, "previous"), f.destination);
+
+    const html = await fs.readFile(path.join(publicDir, "index.html"), "utf8");
+    const name = linkedManifest(html);
+    const files = {};
+    for (const manifest of await publicManifests()) {
+      files[manifest] = await fs.readFile(path.join(publicDir, manifest));
+    }
+    await publish(await candidate(f, "upgrade", null, { html, files }), f.destination);
+    assert.equal((await readLiveState(f.destination)).release.buildId, "upgrade");
+    assert.equal(
+      linkedManifest(await fs.readFile(path.join(f.destination, "index.html"), "utf8")),
+      name,
+    );
+    assert.deepEqual(await fs.readFile(path.join(f.destination, name)), files[name]);
+    assert.equal(await fs.readFile(retiredPath, "utf8"), fixtureBytes);
+  });
+}
+
+test("an unreviewed web manifest collision preserves the selected release and manifest bytes", async (t) => {
+  const f = await fixture(t);
+  const html = await fs.readFile(path.join(publicDir, "index.html"), "utf8");
+  const name = linkedManifest(html);
+  const bytes = await fs.readFile(path.join(publicDir, name));
+  await publish(
+    await candidate(f, "selected", null, { html, files: { [name]: bytes } }),
+    f.destination,
+  );
+  const before = await readLiveState(f.destination);
+
+  const conflicting = await candidate(f, "conflicting", before, {
+    html,
+    files: { [name]: Buffer.concat([bytes, Buffer.from("\n")]) },
+  });
+  await assert.rejects(publish(conflicting, f.destination), {
+    stderr: new RegExp(`Asset URL collision: ${name}`),
+  });
+  assert.deepEqual(await readLiveState(f.destination), before);
+  assert.deepEqual(await fs.readFile(path.join(f.destination, name)), bytes);
+});
 
 async function withIcon(f, name, bytes) {
   const directory = await candidate(f, name);

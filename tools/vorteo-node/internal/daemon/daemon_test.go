@@ -25,7 +25,6 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
@@ -282,20 +281,10 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 	_ = d
 }
 
-func TestMultiTenantProfileValidation(t *testing.T) {
-	cfg := identity.Config{Profile: protocol.ProfileMultiTenantSystem}
-	// Missing osUser rejected.
+func TestMultiTenantProfileRejectedInZeroRootWorker(t *testing.T) {
+	cfg := identity.Config{Profile: protocol.ExecutionProfile("multi-tenant-system")}
 	if _, err := profile.Resolve(cfg, identity.PeerGrant{HostID: "h1", AllowedRoots: []string{"/tmp/a"}}); err == nil {
-		t.Fatal("expected missing osUser error")
-	}
-	// Root osUser rejected.
-	if _, err := profile.Resolve(cfg, identity.PeerGrant{HostID: "h1", OSUser: "root", AllowedRoots: []string{"/tmp/a"}}); err == nil {
-		t.Fatal("expected root osUser error")
-	}
-	// Valid tenant accepted.
-	ctx, err := profile.Resolve(cfg, identity.PeerGrant{HostID: "h1", OSUser: "aubrey", AllowedRoots: []string{"/tmp/vorteo-aubrey"}})
-	if err != nil || ctx.OSUser != "aubrey" {
-		t.Fatalf("expected valid multi-tenant context, got %+v err=%v", ctx, err)
+		t.Fatal("expected multi-tenant-system profile to be rejected")
 	}
 }
 
@@ -414,25 +403,7 @@ func TestResumableChunkedTransferAndIdentityGuard(t *testing.T) {
 	}
 }
 
-func TestLedgerHalfLifeAndPressureLadder(t *testing.T) {
-	led, err := ledger.Open(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer led.Close()
-
-	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
-	led.SetClock(func() time.Time { return now })
-	if err := led.Charge("aubrey", 100, 10, 0, 5); err != nil {
-		t.Fatal(err)
-	}
-	// Advance 24 hours: usage must halve to 50.0.
-	now = now.Add(24 * time.Hour)
-	got := led.Usage("aubrey")
-	if got < 49.9 || got > 50.1 {
-		t.Fatalf("expected 24h half-life ~50.0, got %f", got)
-	}
-
+func TestPressureLadder(t *testing.T) {
 	// Verify external oMLX pressure hook steps the 4-rung ladder cleanly.
 	stateDir := filepath.Join(t.TempDir(), "state")
 	store, err := identity.Init(stateDir, identity.Config{

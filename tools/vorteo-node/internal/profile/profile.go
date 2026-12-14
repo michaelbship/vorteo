@@ -16,7 +16,6 @@ import (
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
 
 // AccessContext is the resolved OS and filesystem authorization for one RPC call.
@@ -25,7 +24,6 @@ type AccessContext struct {
 	Peer         identity.PeerGrant        `json:"peer"`
 	AllowedRoots []string                  `json:"allowedRoots,omitempty"` // empty means unrestricted (only valid for full-user)
 	DefaultRoot  string                    `json:"defaultRoot,omitempty"`
-	OSUser       string                    `json:"osUser,omitempty"` // non-empty in multi-tenant-system
 }
 
 // Resolve builds the effective AccessContext for a peer under the Node's local profile.
@@ -69,37 +67,18 @@ func Resolve(cfg identity.Config, peer identity.PeerGrant) (AccessContext, error
 		}
 		return ctx, nil
 
-	case protocol.ProfileMultiTenantSystem:
-		if peer.OSUser == "" {
-			return AccessContext{}, errors.New("multi-tenant-system profile requires osUser mapping for peer")
-		}
-		if peer.OSUser == "root" || peer.OSUser == "0" {
-			return AccessContext{}, errors.New("multi-tenant-system profile refuses root osUser")
-		}
-		if _, err := sys.LookupOSUser(peer.OSUser); errors.Is(err, sys.ErrPrivilegedOSUser) {
-			return AccessContext{}, fmt.Errorf("multi-tenant-system profile refuses privileged osUser %q: %w", peer.OSUser, err)
-		}
-		roots := cleanAbsPaths(peer.AllowedRoots)
-		if len(roots) == 0 {
-			return AccessContext{}, errors.New("multi-tenant-system profile requires explicit tenant allowedRoots")
-		}
-		ctx.OSUser = peer.OSUser
-		ctx.AllowedRoots = roots
-		ctx.DefaultRoot = firstNonEmpty(peer.DefaultRoot, roots[0])
-		if err := ctx.CheckPath(ctx.DefaultRoot); err != nil {
-			return AccessContext{}, fmt.Errorf("tenant default root outside allowed roots: %w", err)
-		}
-		return ctx, nil
-
 	default:
-		return AccessContext{}, fmt.Errorf("unsupported execution profile: %q", cfg.Profile)
+		if string(cfg.Profile) == "multi-tenant-system" {
+			return AccessContext{}, errors.New("multi-tenant-system root profile has been removed: run an unprivileged full-user vorteo-worker per OS user account (or inside a host governor like Steward)")
+		}
+		return AccessContext{}, fmt.Errorf("unsupported execution profile: %q (supported: full-user, scoped-user)", cfg.Profile)
 	}
 }
 
 // RequireCapability verifies the peer holds the requested capability.
 func (a AccessContext) RequireCapability(cap protocol.Capability) error {
 	if cap == protocol.CapExec && a.Profile == protocol.ProfileScopedUser {
-		return errors.New("capability \"exec\" is disabled under scoped-user profile: child processes cannot be OS-jailed to allowed roots without a dedicated OS user; use full-user or multi-tenant-system")
+		return errors.New("capability \"exec\" is disabled under scoped-user profile: child processes cannot be OS-jailed to allowed roots without a dedicated OS account; use full-user")
 	}
 	if slices.Contains(a.Peer.Capabilities, cap) {
 		return nil

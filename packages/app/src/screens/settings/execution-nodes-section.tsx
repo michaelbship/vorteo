@@ -21,16 +21,12 @@ interface AuditPanelState {
   error: string | null;
 }
 
-const PROFILES: readonly NodeExecutionProfile[] = [
-  "full-user",
-  "scoped-user",
-  "multi-tenant-system",
-];
+const PROFILES: readonly NodeExecutionProfile[] = ["full-user", "scoped-user"];
 
 const PROFILE_LABELS: Record<NodeExecutionProfile, string> = {
   "full-user": "Full access",
   "scoped-user": "Workspace only",
-  "multi-tenant-system": "Shared machine",
+  "multi-tenant-system": "Legacy shared",
 };
 
 const ENDPOINT_EXAMPLE_HINT = "e.g. studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
@@ -62,6 +58,9 @@ function formatTelemetry(node: NodeSummary): string {
     const totalGiB = Math.round(node.telemetry.totalMemoryMiB / 1024);
     parts.push(`${node.telemetry.cpuCores}c load ${node.telemetry.load1.toFixed(1)}`);
     parts.push(`${freeGiB}/${totalGiB} GiB RAM`);
+    if (node.telemetry.governor && node.telemetry.governor !== "none") {
+      parts.push(`governor: ${node.telemetry.governor}`);
+    }
     if (node.telemetry.activeJobs > 0 || node.telemetry.queuedJobs > 0) {
       parts.push(`${node.telemetry.activeJobs} active / ${node.telemetry.queuedJobs} queued`);
     }
@@ -217,7 +216,7 @@ function RegisterNodePanel({
       <EditingTextInput
         key={`cert-${formResetKey}`}
         style={styles.multilineInput}
-        placeholder="Paste output JSON from `vorteo-worker link` (or `vorteo-node link`) or node.crt PEM"
+        placeholder="Paste output JSON from `vorteo-worker link` or node.crt PEM"
         initialValue={certOrJson}
         onChangeText={onChangeCertOrJson}
         multiline
@@ -319,7 +318,7 @@ function NodeListItem({
       {confirmingRemove ? (
         <View style={styles.confirmBox} testID={`settings-node-confirm-remove-box-${node.nodeId}`}>
           <Text style={styles.confirmText}>
-            {`Remove from Host? To also revoke this Host's certificate on the remote machine, run \`vorteo-node unlink ${hostId || "<hostId>"}\` there.`}
+            {`Remove from Host? To also revoke this Host's certificate on the remote machine, run \`vorteo-worker unlink ${hostId || "<hostId>"}\` there.`}
           </Text>
           <View style={styles.rowActions}>
             <Button
