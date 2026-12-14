@@ -1,3 +1,8 @@
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+
 /**
  * Environment for `expo export`. Metro's transform workers inherit NODE_OPTIONS;
  * at V8's default ~4 GB heap one worker ran out of memory on the generated protocol
@@ -12,4 +17,124 @@ export function webExportEnvironment(env = process.env) {
       .filter(Boolean)
       .join(" "),
   };
+}
+
+function optionalStat(file) {
+  return fs.lstat(file).catch((error) => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+}
+
+async function privateDirectory(directory) {
+  const stat = await optionalStat(directory);
+  return stat && stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o077) === 0;
+}
+
+async function protectedReleaseRoot(directory, work, repository) {
+  if (path.dirname(work) !== directory || (await fs.realpath(work)) !== work) return false;
+  const source = await fs.realpath(repository);
+  if (
+    directory === source ||
+    directory.startsWith(source + path.sep) ||
+    source.startsWith(directory + path.sep)
+  )
+    return false;
+  for (let current = directory; ; current = path.dirname(current)) {
+    const stat = await fs.lstat(current);
+    if (current === directory && stat.uid !== process.getuid()) return false;
+    const marker = path.join(current, ".git");
+    const checkout = await optionalStat(marker);
+    if (checkout && (!checkout.isDirectory() || (await optionalStat(path.join(marker, "HEAD")))))
+      return false;
+    const systemTemporary = current !== directory && stat.uid === 0 && (stat.mode & 0o1000) !== 0;
+    if (
+      !stat.isDirectory() ||
+      (stat.uid !== process.getuid() && stat.uid !== 0) ||
+      ((stat.mode & 0o022) !== 0 && !systemTemporary)
+    )
+      return false;
+    if (current === path.dirname(current)) return true;
+  }
+}
+
+async function safeCacheTree(directory, device) {
+  for (const name of await fs.readdir(directory)) {
+    const file = path.join(directory, name);
+    const stat = await fs.lstat(file);
+    if (stat.uid !== process.getuid() || stat.dev !== device || (stat.mode & 0o022) !== 0)
+      return false;
+    if (stat.isDirectory()) {
+      if (!(await safeCacheTree(file, device))) return false;
+    } else if (!stat.isFile() || stat.nlink !== 1) return false;
+  }
+  return true;
+}
+
+async function takeRetainedCache(root, cache, device) {
+  const directory = path.join(root, ".approved-metro-v1");
+  await fs.mkdir(directory, { mode: 0o700, recursive: true });
+  if (!(await privateDirectory(directory)) || (await fs.lstat(directory)).dev !== device) return;
+  const slot = path.join(directory, "retained");
+  const existing = await privateDirectory(slot);
+  if (existing === null) return slot;
+  if (!existing || (await fs.lstat(slot)).dev !== device || !(await safeCacheTree(slot, device)))
+    return;
+  // Move a complete cache into this job. Concurrent exporters never share a writer.
+  await fs.rename(slot, cache);
+  return slot;
+}
+
+// Only the protected source preparer supplies the approved snapshot and release root.
+export async function withApprovedWebExport(
+  { work, releaseRoot, sourceRepository, sourceHash, commit, npmVersion, env = process.env },
+  exportWeb,
+) {
+  const job = await fs.lstat(work);
+  if (!job.isDirectory() || job.uid !== process.getuid() || (job.mode & 0o022) !== 0)
+    throw new Error("Expected a protected approved build job");
+  const scratch = await fs.mkdtemp(path.join(work, ".metro-"));
+  const cache = path.join(scratch, "cache");
+  const inputs = Object.entries(env).filter(([name]) => name !== "PASEO_METRO_CACHE_DIRECTORY");
+  const key = crypto
+    .createHash("sha256")
+    .update(
+      JSON.stringify([
+        sourceHash,
+        commit,
+        npmVersion,
+        process.versions,
+        process.arch,
+        process.platform,
+        os.release(),
+        inputs.sort(([a], [b]) => a.localeCompare(b)),
+      ]),
+    )
+    .digest("hex");
+  const transforms = path.join(cache, key);
+  let retained;
+  try {
+    if (
+      (job.mode & 0o077) === 0 &&
+      (await protectedReleaseRoot(releaseRoot, work, sourceRepository).catch(() => false))
+    ) {
+      retained = await takeRetainedCache(releaseRoot, cache, job.dev).catch(() => undefined);
+    }
+    if (!(await privateDirectory(transforms).catch(() => false))) {
+      await fs.rm(cache, { recursive: true, force: true });
+      await fs.mkdir(transforms, { recursive: true, mode: 0o700 });
+    }
+    const result = await exportWeb({
+      ...webExportEnvironment(env),
+      TMPDIR: scratch,
+      PASEO_METRO_CACHE_DIRECTORY: transforms,
+    });
+    if (retained) {
+      // Another successful export can fill the slot first. Either result is reusable.
+      await fs.rename(cache, retained).catch(() => {});
+    }
+    return result;
+  } finally {
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
 }
