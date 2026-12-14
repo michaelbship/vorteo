@@ -1,4 +1,5 @@
 import { isAccountOrderHoldError } from "../agent/account-order/hold-error.js";
+import { quotaModelForThread } from "../agent/account-pool/model-windows.js";
 import { formatSystemNotificationPrompt } from "../agent/agent-messages/index.js";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -331,7 +332,12 @@ type ScheduleAgentManager = Pick<
     | "waitForAgentEvent"
     | "waitForAgentClose"
   > &
-  Partial<Pick<AgentManager, "usageLimitedUntil" | "accountOrderWouldHold" | "queueOwnerMessage">>;
+  Partial<
+    Pick<
+      AgentManager,
+      "usageLimitedUntil" | "accountOrderWouldHold" | "queueOwnerMessage" | "resolveProviderType"
+    >
+  >;
 
 interface ScheduleWorkspaceCreateInput {
   cwd: string;
@@ -1538,6 +1544,13 @@ export class ScheduleService {
     return limitedUntil ? { allowed: false, resetsAt: limitedUntil } : { allowed: true };
   }
 
+  /** A connected Claude account's runtime provider is its own id, so resolve its type first. */
+  private threadQuotaModel(
+    thread: { provider: string } & Parameters<typeof quotaModelForThread>[0],
+  ) {
+    return quotaModelForThread(thread, this.agentManager.resolveProviderType?.(thread.provider));
+  }
+
   private async admitQuotaAndQueueCatchUp(schedule: StoredSchedule, now: Date): Promise<boolean> {
     let provider: string | null = null;
     let model: string | null = null;
@@ -1548,7 +1561,9 @@ export class ScheduleService {
       // Let deleted or archived targets proceed to executeSchedule so ScheduleTargetGoneError completes them.
       if (!record || record.archivedAt) return true;
       provider = record.provider;
-      model = record.config?.model ?? null;
+      model =
+        quotaModelForThread(record, this.agentManager.resolveProviderType?.(record.provider)) ??
+        null;
       targetAgentId = record.id;
       targetRecord = record;
     } else if (schedule.target.type === "new-agent") {
@@ -1689,7 +1704,7 @@ export class ScheduleService {
       if (this.agentManager.hasInFlightRun(agent.id)) {
         throw new Error(`Agent ${agent.id} already has an active run`);
       }
-      await this.assertAccountHasRoom(agent.id, agent.provider, agent.config.model);
+      await this.assertAccountHasRoom(agent.id, agent.provider, this.threadQuotaModel(agent));
       return (
         (await this.startScheduledTurn(agent.id, wrappedPrompt, runId)) ??
         (await this.awaitScheduledTurn(agent.id))

@@ -558,7 +558,58 @@ export const ptBR: TranslationResources = {
       withTokens: "Contexto compactado ({{tokens}}K tokens)",
       completed: "Contexto compactado",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "Trocar para {{name}}",
+        lead: {
+          session: "Esta thread passa para {{name}} com toda a conversa",
+          record: "Esta thread continua em {{name}} em uma nova sessão",
+          unknown: "Esta thread passa para {{name}}",
+        },
+        goes: {
+          label: "Vai com a thread",
+          session: "A sessão inteira: cada mensagem, resultado de ferramenta e contexto anterior",
+          sessionIfMovable: "A sessão inteira, se o provedor puder movê-la",
+          sessionFallback:
+            "Se o provedor não puder movê-la, uma nova sessão começa lá a partir de um registro da thread",
+          sessionFallbackStays:
+            "Então os resultados de ferramentas, os anexos e o estado privado de sessão do provedor anterior ficam para trás, e mensagens e resumos ainda podem conter texto sensível",
+          recentMessages: "Mensagens recentes, até um limite de tamanho",
+          messages:
+            "Um registro limitado das mensagens recentes e o resumo mais recente, se houver",
+          toolActivity:
+            "Atividade das ferramentas: o tipo e o status de cada etapa, além do código de saída dos comandos de shell",
+          thread: "Lista de tarefas, diário e perguntas em aberto",
+        },
+        stays: {
+          label: "Fica para trás",
+          toolResults: "Resultados de ferramentas, como arquivos lidos e saídas de comandos",
+          attachments: "Anexos",
+          providerState: "O estado privado de sessão do provedor anterior",
+        },
+        mind: {
+          label: "Tenha em mente",
+          sensitive: "Mensagens e resumos ainda podem conter texto sensível",
+          tokens: "A nova conta lê a conversa de novo, o que consome tokens extras",
+          when: "Vale a pena quando uma conta atinge o limite, não como rotina",
+        },
+        busy: {
+          title: "Esta thread ainda está trabalhando",
+          lead: "Parar turno e trocar funciona como Parar",
+          cancels: "Cancela o turno atual",
+          declines: "Recusa as solicitações de permissão em aberto",
+          pauses: "Pausa um objetivo ativo",
+          resume: "Retome-o depois da troca se quiser que continue",
+        },
+        switch: "Trocar nesta thread",
+        switching: "Trocando...",
+        stopAndSwitch: "Parar turno e trocar",
+        stopping: "Parando turno...",
+        newTask: "Nova tarefa em vez disso",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

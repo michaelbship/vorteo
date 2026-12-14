@@ -10,6 +10,7 @@ import {
   WSInboundMessageSchema,
   WSOutboundMessageSchema,
 } from "../../src/messages.js";
+import { UsageLimitHoldSchema } from "../../src/usage-limit.js";
 import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
 
 interface GeneratedSchema {
@@ -197,6 +198,27 @@ const SourceSchema = z.object({
       validateWSOutboundMessage(envelope({ ...payload, hasUncommittedWorktreeSetupChanges: true }))
         .success,
     ).toBe(true);
+  });
+
+  it("a usage-limit hold accepts older, known, and future model-family fields", () => {
+    const hold = { stoppedAt: "2026-12-07T20:00:00.000Z", attempts: 0 };
+    const olderSchema = UsageLimitHoldSchema.omit({ claudeModelFamily: true });
+    for (const storedHold of [
+      hold,
+      { ...hold, claudeModelFamily: "fable" },
+      { ...hold, claudeModelFamily: "saga" },
+    ]) {
+      expect(UsageLimitHoldSchema.parse(storedHold)).toEqual(storedHold);
+      expect(olderSchema.parse(storedHold)).toEqual(hold);
+      const wire = {
+        type: "session",
+        message: {
+          type: "agent.usage_limit.set_resume.response",
+          payload: { agentId: "agent-1", requestId: "request-1", hold: storedHold, error: null },
+        },
+      };
+      expect(validateWSOutboundMessage(wire)).toEqual({ success: true, data: wire });
+    }
   });
 
   it("accepts a compact provider snapshot envelope", () => {

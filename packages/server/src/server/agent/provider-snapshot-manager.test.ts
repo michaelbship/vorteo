@@ -4105,3 +4105,263 @@ test("model overrides preserve negotiated plugin capabilities and connection shu
     manager.destroy();
   }
 });
+
+describe("ProviderSnapshotManager found sign-ins on an installation", () => {
+  // Every other built-in is off, so no real provider program is asked.
+  const othersOff = {
+    codex: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const signedOut = () =>
+    Object.assign(new Error("Claude is not connected. Connect your subscription."), {
+      code: "SIGN_IN_REQUIRED",
+    });
+  function manager(options: {
+    installation: boolean;
+    claude?: { enabled?: boolean };
+    isAvailable: () => Promise<boolean>;
+  }) {
+    return new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => options.installation,
+      providerOverrides: { ...othersOff, ...(options.claude ? { claude: options.claude } : {}) },
+      extraClients: { claude: createExtraClient("claude", { isAvailable: options.isAvailable }) },
+    });
+  }
+  const claudeEntry = async (snapshots: ProviderSnapshotManager) =>
+    (await snapshots.listProviders({ wait: true })).find((entry) => entry.provider === "claude");
+
+  test("a signed-out sign-in nobody chose is off and not there, never an error", async () => {
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      const entry = await claudeEntry(snapshots);
+      expect(entry).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "signed-out",
+      });
+      expect(entry?.error).toBeUndefined();
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await expect(snapshots.listModels({ provider: "claude" })).rejects.toThrow("disabled");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("the same sign-in keeps its error once the owner switches it on, and is checked again", async () => {
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      expect(await claudeEntry(snapshots)).toMatchObject({ enabled: false });
+      snapshots.applyMutableProviderConfig({ claude: { enabled: true } });
+      await vi.waitFor(async () =>
+        expect(await claudeEntry(snapshots)).toMatchObject({
+          status: "error",
+          enabled: true,
+          detected: "signed-out",
+        }),
+      );
+      expect(snapshots.providersOutOfUse()).not.toContain("claude");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  function keyFails() {
+    return new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+      providerOverrides: othersOff,
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: async () => true,
+          getCatalogCacheKey: async () => {
+            throw new Error("Timed out resolving claude catalogue key");
+          },
+        }),
+      },
+    });
+  }
+
+  test("a found sign-in is off before its first check", () => {
+    const snapshots = keyFails();
+    try {
+      const initial = snapshots
+        .getSnapshot()
+        .records.find((record) => record.entry.provider === "claude")?.entry;
+      expect(initial).toMatchObject({ status: "loading", enabled: false });
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose catalogue key cannot be resolved is not there, never an error", async () => {
+    const snapshots = keyFails();
+    try {
+      const entry = await claudeEntry(snapshots);
+      expect(entry).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "check-failed",
+      });
+      expect(entry?.error).toBeUndefined();
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("usage paths ask a found sign-in's availability on a cold daemon, and fetch no catalogue", async () => {
+    const claudeAvailable = vi.fn(async () => true);
+    const claudeCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+    const piAvailable = vi.fn(async () => true);
+    const piCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+    const snapshots = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+      // Codex, Copilot and OpenCode are off; Claude and Pi are found sign-ins nobody chose.
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+      },
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: claudeAvailable,
+          fetchCatalog: claudeCatalog,
+        }),
+        pi: createExtraClient("pi", { isAvailable: piAvailable, fetchCatalog: piCatalog }),
+      },
+    });
+    try {
+      // Nothing has asked for a catalogue yet: out of use until the availability check answers.
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+      expect(snapshots.providersOutOfUse()).not.toContain("pi");
+      expect(claudeAvailable).toHaveBeenCalledTimes(1);
+      expect(piAvailable).toHaveBeenCalledTimes(1);
+      // No model discovery, no provider runtime, for a usage lookup.
+      expect(claudeCatalog).not.toHaveBeenCalled();
+      expect(piCatalog).not.toHaveBeenCalled();
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("an availability check that throws at once leaves the sign-in out of use, with no unhandled rejection", async () => {
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      // Not async: the throw happens before any promise exists.
+      isAvailable: () => {
+        attempts += 1;
+        throw new Error("Claude check crashed");
+      },
+    });
+    try {
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((done) => setTimeout(done, 0));
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose first availability check times out is tried again later and recovers", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(1_000_000);
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Timed out checking claude");
+        return true;
+      },
+    });
+    try {
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((done) => setTimeout(done, 0));
+      // Unknown, not "no": still out of use, and not asked again within the minute.
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(attempts).toBe(1);
+      // A later usage read, with the app still closed and nothing reconfigured, asks again.
+      vi.setSystemTime(1_000_000 + 61_000);
+      snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+      expect(attempts).toBe(2);
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose check keeps failing after the snapshot settled is still checked again", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(1_000_000);
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => {
+        attempts += 1;
+        // Two identical timeouts publish the same entry; the third check succeeds.
+        if (attempts <= 2) throw new Error("Timed out checking claude");
+        return true;
+      },
+    });
+    try {
+      // An app has warmed the global snapshot, so the failure is a settled entry.
+      expect(await claudeEntry(snapshots)).toMatchObject({ detected: "check-failed" });
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(attempts).toBe(1);
+      vi.setSystemTime(1_000_000 + 61_000);
+      snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(attempts).toBe(2));
+      // Each later usage read finds the next retry due once the last attempt has finished.
+      await vi.waitFor(() => {
+        vi.setSystemTime(Date.now() + 6 * 60_000);
+        snapshots.providersOutOfUse();
+        expect(attempts).toBe(3);
+      });
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  // Guards behaviour that must not change.
+  test("a ready sign-in nobody chose is used, and a standalone daemon keeps today's error", async () => {
+    const ready = manager({ installation: true, isAvailable: async () => true });
+    const standalone = manager({
+      installation: false,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      expect(await claudeEntry(ready)).toMatchObject({ status: "ready", enabled: true });
+      const entry = await claudeEntry(standalone);
+      expect(entry).toMatchObject({ status: "error", enabled: true });
+      expect(entry?.detected).toBeUndefined();
+    } finally {
+      ready.destroy();
+      standalone.destroy();
+    }
+  });
+});

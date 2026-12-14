@@ -613,7 +613,55 @@ export const zhCN: TranslationResources = {
       withTokens: "上下文已压缩（{{tokens}}K tokens）",
       completed: "上下文已压缩",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "切换到 {{name}}",
+        lead: {
+          session: "此话题将连同整个对话移到 {{name}}",
+          record: "此话题将在 {{name}} 的新会话中继续",
+          unknown: "此话题将移到 {{name}}",
+        },
+        goes: {
+          label: "随话题一起移动",
+          session: "整个会话：每条消息、工具结果和更早的上下文",
+          sessionIfMovable: "整个会话(如果提供方可以迁移)",
+          sessionFallback: "如果提供方无法迁移,将改为根据话题记录在那里开始新会话",
+          sessionFallbackStays:
+            "此时工具结果、附件和原提供方的私有会话状态会留在原处,消息和摘要仍可能包含敏感内容",
+          recentMessages: "最近消息,以大小上限为限",
+          messages: "最近消息的有限记录,以及最新摘要(如有)",
+          toolActivity: "工具活动:每个步骤的类型和状态,以及 shell 命令的退出码",
+          thread: "清单、日志和待答问题",
+        },
+        stays: {
+          label: "留在原处",
+          toolResults: "工具结果，例如读取的文件和命令输出",
+          attachments: "附件",
+          providerState: "原提供方的私有会话状态",
+        },
+        mind: {
+          label: "请注意",
+          sensitive: "消息和摘要仍可能包含敏感内容",
+          tokens: "新账号会重新读取对话，这会消耗额外的 token",
+          when: "适合在账号达到限额时使用，不宜作为常规操作",
+        },
+        busy: {
+          title: "此话题仍在工作",
+          lead: "“停止回合并切换”与“停止”的作用相同",
+          cancels: "取消当前回合",
+          declines: "拒绝所有未处理的权限请求",
+          pauses: "暂停进行中的目标",
+          resume: "如果想让它继续，请在切换后恢复",
+        },
+        switch: "在此话题中切换",
+        switching: "正在切换...",
+        stopAndSwitch: "停止回合并切换",
+        stopping: "正在停止回合...",
+        newTask: "改为新任务",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

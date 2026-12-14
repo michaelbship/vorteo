@@ -1612,6 +1612,13 @@ describe("usage-limit stop lines", () => {
     expect(present({ ...input, tail: [...run] }).tail.find((row) => row.id === "stop-1")).toBe(
       grown.tail.find((row) => row.id === "stop-1"),
     );
+    // The line shows the run's last time, so a later copy of the last stop redraws it too.
+    const last = run.at(-1)!;
+    const later = { ...last, timestamp: new Date(last.timestamp.getTime() + 60_000) };
+    const moved = present({ ...input, tail: [...run.slice(0, -1), later] });
+    expect(moved.tail.find((row) => row.id === "stop-1")).not.toBe(
+      grown.tail.find((row) => row.id === "stop-1"),
+    );
   });
 
   it("keeps caller-supplied owner IDs and the attempt in progress outside a run", () => {

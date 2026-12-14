@@ -39,6 +39,10 @@ import type {
 } from "./provider-launch-config.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import {
+  claudeManagedAccountEnvironment,
+  isManagedClaudeAccount,
+} from "./providers/claude/sign-in-mode.js";
+import {
   createHostedAgentClient,
   type HostedSessionRouting,
 } from "../session-host/hosted-agent-client.js";
@@ -251,7 +255,14 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     // A gateway account always runs in the daemon: an older session host would launch it
     // without its key and without the credential guard.
     return options?.sessionHost && !gateway
-      ? createHostedAgentClient({ inner: client, runtimeSettings, routing: options.sessionHost })
+      ? createHostedAgentClient({
+          inner: client,
+          runtimeSettings,
+          routing: options.sessionHost,
+          // The account only: a custom provider in the request would change how the host builds
+          // Claude.
+          accountId: options?.customProvider?.id,
+        })
       : client;
   },
   codex: (logger, runtimeSettings, options) => {
@@ -1028,12 +1039,12 @@ function derivedProviderOptions(
  */
 function derivedRuntimeSettings(
   base: ResolvedProvider,
-  override: ProviderOverride,
+  ownRuntimeSettings: ProviderRuntimeSettings | undefined,
   gateway: ProviderOverride["gateway"],
 ): ProviderRuntimeSettings | undefined {
-  if (!gateway) return mergeRuntimeSettings(base.runtimeSettings, toRuntimeSettings(override));
+  if (!gateway) return mergeRuntimeSettings(base.runtimeSettings, ownRuntimeSettings);
   const command = base.runtimeSettings?.command;
-  return mergeRuntimeSettings(command ? { command } : undefined, toRuntimeSettings(override));
+  return mergeRuntimeSettings(command ? { command } : undefined, ownRuntimeSettings);
 }
 
 function addDerivedProviders(
@@ -1126,8 +1137,18 @@ function addDerivedProviders(
     }
 
     const gateway = baseProviderId === "claude" ? override.gateway : undefined;
+    const rawOwnRuntimeSettings = toRuntimeSettings(override);
+    // A managed Claude account's stored defaults sit beneath only its own values, never beneath
+    // the base provider's or the daemon's, so a lost default cannot let their key through.
+    const ownRuntimeSettings =
+      !gateway && isManagedClaudeAccount(providerId, baseProviderId, override.env)
+        ? {
+            ...rawOwnRuntimeSettings,
+            env: { ...claudeManagedAccountEnvironment(), ...rawOwnRuntimeSettings?.env },
+          }
+        : rawOwnRuntimeSettings;
     const mergedRuntimeSettings = withOwnMemoryPool(
-      derivedRuntimeSettings(baseProvider, override, gateway),
+      derivedRuntimeSettings(baseProvider, ownRuntimeSettings, gateway),
       override,
     );
     const baseDefinition = baseProvider.definition;

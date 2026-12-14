@@ -203,6 +203,7 @@ import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } fro
 import {
   AgentUsageLimitSetResumeRequestSchema,
   AgentUsageLimitSetResumeResponseSchema,
+  ClaudeModelFamilySchema,
   UsageLimitHoldSchema,
 } from "./usage-limit.js";
 import {
@@ -251,7 +252,7 @@ import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
-import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
+import { PROVIDER_DETECTIONS, TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
   ChatCreateRequestSchema,
@@ -726,6 +727,8 @@ export const ProviderSnapshotEntrySchema = z.object({
   // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. A stable code for
   // `error`, which stays filled for clients that do not read the code.
   errorCode: z.string().optional(),
+  // COMPAT(foundAccounts): added 2026-12-12; older daemons omit it and older apps ignore it.
+  detected: z.enum(PROVIDER_DETECTIONS).optional(),
 });
 
 export const CompactProviderSnapshotModelSchema = AgentModelDefinitionSchema.omit({
@@ -4890,6 +4893,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(accountQuotaPolicy): added 2026-11-20, retain until 2027-05-20. The daemon
         // stores and returns `accountQuotaPolicy`; it does not enforce floors or pool membership.
         accountQuotaPolicy: z.boolean().optional(),
+        // COMPAT(claudeModelFamilyLimits): added 2026-12-07, retain until 2027-06-07. The daemon
+        // records the Claude model family a usage limit names and holds only that family.
+        claudeModelFamilyLimits: z.boolean().optional(),
         presetFenceSetting: z.boolean().optional(),
         // COMPAT(forwardedGovernance): added 2026-11-23, retain until 2027-05-23. This daemon
         // stores governance forwarded on a host-link create (#360 C2).
@@ -4964,6 +4970,9 @@ export const ServerInfoStatusPayloadSchema = z
         fileByteWrites: z.boolean().optional(),
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: z.boolean().optional(),
+        // COMPAT(foundAccounts): added 2026-12-12. The daemon treats a provider's own sign-in that
+        // nobody chose as found: used while signed in, otherwise unavailable with `detected`.
+        foundAccounts: z.boolean().optional(),
         providerResetManagement: z.boolean().optional(),
         providerResetCreditSelection: z.boolean().optional(),
         // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09. The daemon
@@ -5010,6 +5019,8 @@ export const ServerInfoStatusPayloadSchema = z
         heavyJobStatus: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
+        // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06; usage windows may carry `forecast`.
+        providerUsageForecast: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
         // COMPAT(claimedRecovery): added 2026-10-14; keep gates until the daemon floor includes claimed recovery after 2027-04-14.
         coordinatorBootstrapClaimedRecovery: z.boolean().optional(),
@@ -5209,6 +5220,11 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12. When set, a new session after
+        // a switch gets the latest summary and tool activity besides recent messages. Its absence
+        // proves nothing: some daemons build that record without advertising it, and older ones
+        // copy recent messages only.
+        agentProfileSwitchFullerRecord: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
@@ -8081,9 +8097,20 @@ export const ProviderDiagnosticResponseMessageSchema = z.object({
 export const ProviderUsageToneSchema = z.enum(["default", "ok", "warning", "danger"]);
 export const ProviderUsageStatusSchema = z.enum(["available", "unavailable", "error"]);
 
+/**
+ * The daemon's pace for one usage window: the last stretch of use weighed against the usual rate,
+ * from the usage it records. Sent with `features.providerUsageForecast`.
+ */
+export const ProviderUsageForecastSchema = z.object({
+  /** Percent of the window used per hour at the forecast pace; 0 when nothing is being used. */
+  pctPerHour: z.number(),
+  /** When that pace spends what is left, if that comes before the reset; null when it lasts. */
+  runsOutAt: z.string().nullable(),
+});
+
 export const ProviderUsageWindowSchema = z.object({
   /** Exact, unambiguous family from a Claude model-scoped limit. Absent for older or ambiguous reports. */
-  claudeModelFamily: z.enum(["opus", "sonnet", "haiku", "fable", "mythos"]).optional(),
+  claudeModelFamily: ClaudeModelFamilySchema.optional(),
   /** Exact, unambiguous model group from an Antigravity quota report. Absent when unknown or older daemon. */
   antigravityModelGroup: z.enum(["gemini", "third_party"]).optional(),
   id: z.string(),
@@ -8106,6 +8133,13 @@ export const ProviderUsageWindowSchema = z.object({
    * Sent by daemons that record usage history; absent from older daemons.
    */
   history: z.array(z.object({ at: z.string(), usedPct: z.number() })).optional(),
+  /** The window's full length in milliseconds, when the provider states it. */
+  lengthMs: z.number().optional(),
+  /**
+   * Absent from daemons without `features.providerUsageForecast`, and for windows whose pace is
+   * not known. A daemon that sends it also sets `runsOutAt` and `shortfallPct` from it.
+   */
+  forecast: ProviderUsageForecastSchema.optional(),
 });
 
 export const ProviderUsageBalanceSchema = z.object({
@@ -9274,6 +9308,7 @@ export type UsageListReportsResponseMessage = z.infer<typeof UsageListReportsRes
 export type ProviderUsageStatus = z.infer<typeof ProviderUsageStatusSchema>;
 export type ProviderUsage = z.infer<typeof ProviderUsageSchema>;
 export type ProviderUsageWindow = z.infer<typeof ProviderUsageWindowSchema>;
+export type ProviderUsageForecast = z.infer<typeof ProviderUsageForecastSchema>;
 export type ProviderUsageBalance = z.infer<typeof ProviderUsageBalanceSchema>;
 export type ProviderUsageDetail = z.infer<typeof ProviderUsageDetailSchema>;
 export type ProviderUsageListResponseMessage = z.infer<

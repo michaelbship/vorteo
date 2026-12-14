@@ -1,3 +1,5 @@
+import { SYSTEM_ERROR_ROW_PREFIX } from "./system-error-row.js";
+
 export class ProviderQuotaExhaustedError extends Error {
   readonly code = "quota_exhausted";
   constructor(message: string) {
@@ -12,11 +14,7 @@ export class ProviderQuotaExhaustedError extends Error {
  * failure. Clients draw this row as the usage-limit line, so a rebuilt stop must match it.
  */
 export function usageLimitStopRowText(error: string): string {
-  return `[System Error] ${error.trim()}\n\ncode: quota_exhausted`;
-}
-
-export function isUsageLimitStopRowText(text: string): boolean {
-  return text.startsWith("[System Error]") && /\bcode: quota_exhausted\b/.test(text);
+  return `${SYSTEM_ERROR_ROW_PREFIX} ${error.trim()}\n\ncode: quota_exhausted`;
 }
 
 /** Inspect terminal provider errors only. Assistant and tool output can quote the same words. */

@@ -339,6 +339,7 @@ export function PresetControls({
       modelIsDefault: currentModelIsDefault,
       reasoningIsDefault: currentThinkingIsDefault,
       ...presentation,
+      currentModel,
     });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
   const show = fit.show;

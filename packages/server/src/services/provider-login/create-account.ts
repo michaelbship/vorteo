@@ -7,6 +7,7 @@ import { ProviderGatewaySchema } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import type { DaemonConfigStore } from "../../server/daemon-config-store.js";
 import {
+  claudeManagedAccountEnvironment,
   claudeSignInEnvironment,
   claudeSignInMode,
   type ClaudeSignInMode,
@@ -45,15 +46,7 @@ export function createClaudeAccount(input: ClaudeAccountCreationInput) {
 function claudeAccountEnvironment(home: string, signIn: ClaudeSignInMode): Record<string, string> {
   return {
     CLAUDE_CONFIG_DIR: home,
-    ANTHROPIC_API_KEY: "",
-    ANTHROPIC_AUTH_TOKEN: "",
-    CLAUDE_CODE_OAUTH_TOKEN: "",
-    CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "",
-    CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR: "",
-    CLAUDE_CODE_USE_BEDROCK: "0",
-    CLAUDE_CODE_USE_VERTEX: "0",
-    CLAUDE_CODE_USE_FOUNDRY: "0",
-    ANTHROPIC_BASE_URL: "https://api.anthropic.com",
+    ...claudeManagedAccountEnvironment(),
     ...claudeSignInEnvironment(signIn),
   };
 }

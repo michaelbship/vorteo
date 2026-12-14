@@ -27,6 +27,7 @@ import {
 import { GatewayCatalogError } from "../../../gateway/gateway-provider.js";
 import { HostKeyStoreError } from "../../../host-keys/host-key-store.js";
 import { ClaudeResetCreditSession, noteClaudeCodeVersion } from "./reset-credits.js";
+import { claudeLimitFamily } from "./limit-observation.js";
 import {
   claudeKeychainAccount,
   claudeKeychainServiceForConfigDir,
@@ -5104,12 +5105,14 @@ class ClaudeAgentSession implements AgentSession {
     // Final accounting must precede the terminal event, including quota-stopped turns.
     if (usage) events.push({ type: "usage_updated", provider: "claude", usage });
     events.push(...this.sidechainTracker.finishAll("failed"));
+    const claudeModelFamily = claudeLimitFamily(resultText, limit.window);
     events.push({
       ...this.buildTurnFailedEvent(resultText || "Claude usage limit reached"),
       code: "quota_exhausted",
       usageLimit: {
         ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}),
         ...(limit.window ? { window: limit.window } : {}),
+        ...(claudeModelFamily ? { claudeModelFamily } : {}),
         ...(this.activeTurnToolCalls === 0 && (limit.stopped || unproductive)
           ? { unproductive: true }
           : {}),

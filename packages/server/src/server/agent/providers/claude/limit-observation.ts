@@ -1,3 +1,4 @@
+import { ClaudeModelFamilySchema, type ClaudeModelFamily } from "@getpaseo/protocol/usage-limit";
 import type { UsageLimitReport } from "../../agent-sdk-types.js";
 
 /** Which Claude allowance a limit message named, when it named one. */
@@ -8,11 +9,14 @@ export interface ClaudeLimitObservation {
   window: ClaudeLimitWindow | null;
   resetsAt: string | null;
   observedAt: string;
+  /** The model family the limit named; the account's other families were not limited. */
+  claudeModelFamily?: ClaudeModelFamily;
 }
 
 interface ParsedLimitMessage {
   window: ClaudeLimitWindow | null;
   resetsAt: string | null;
+  claudeModelFamily?: ClaudeModelFamily;
 }
 
 /** The parts of a failed turn that describe a usage-limit stop. */
@@ -42,6 +46,34 @@ function windowFromText(text: string): ClaudeLimitWindow | null {
   if (/\bweekly\b/i.test(text)) return "weekly";
   if (/\b(session|5-hour|five-hour)\b/i.test(text)) return "session";
   return null;
+}
+
+// "You've hit your Fable limit". A real Fable stop reported `seven_day_overage_included`, a
+// window that names no family, so the message is the only place the family appears.
+const FAMILY_PATTERN = /\bhit your\s+(?<family>[a-z]+)\s+limit\b/i;
+
+function familyOf(name: string | undefined): ClaudeModelFamily | undefined {
+  const parsed = ClaudeModelFamilySchema.safeParse(name?.toLowerCase());
+  return parsed.success ? parsed.data : undefined;
+}
+
+/**
+ * The Claude model family a usage limit names: from the rate-limit type, such as
+ * `seven_day_opus`, or from the message. Missing or conflicting hints leave the scope account-wide.
+ */
+export function claudeLimitFamily(
+  text: string,
+  window: string | undefined,
+  reportedFamily?: ClaudeModelFamily,
+): ClaudeModelFamily | undefined {
+  // Explicit shared windows constrain every model even when the result also names a family.
+  if (window === "five_hour" || window === "seven_day") return undefined;
+  const windowFamily = familyOf(/^seven_day_([a-z]+)$/.exec(window ?? "")?.[1]);
+  const messageFamily = familyOf(FAMILY_PATTERN.exec(text)?.groups?.family);
+  if (windowFamily && messageFamily && windowFamily !== messageFamily) return undefined;
+  const family = windowFamily ?? messageFamily;
+  if (family && reportedFamily && family !== reportedFamily) return undefined;
+  return family ?? reportedFamily;
 }
 
 /** SDK rate-limit types: `five_hour`, `seven_day`, `seven_day_opus` and similar. */
@@ -140,14 +172,30 @@ function resetFromText(text: string, nowMs: number): string | null {
  */
 export function parseClaudeLimitMessage(text: string, nowMs: number): ParsedLimitMessage | null {
   if (!LIMIT_PATTERN.test(text)) return null;
-  return { window: windowFromText(text), resetsAt: resetFromText(text, nowMs) };
+  const claudeModelFamily = claudeLimitFamily(text, undefined);
+  return {
+    window: windowFromText(text),
+    resetsAt: resetFromText(text, nowMs),
+    ...(claudeModelFamily ? { claudeModelFamily } : {}),
+  };
 }
 
-export type ClaudeLimitObservationReader = Pick<ClaudeLimitObservations, "read">;
+/** Whether the SDK's own report says anything about the limit. */
+function hasReportedLimit(report: UsageLimitReport | undefined): boolean {
+  return Boolean(report?.resetsAt || report?.window || report?.claudeModelFamily);
+}
 
-/** The latest usage-limit stop per provider account, kept until the limit should have reset. */
+export type ClaudeLimitObservationReader = Pick<ClaudeLimitObservations, "readAll">;
+
+const ACCOUNT_WIDE = "*";
+
+/**
+ * The live usage-limit stops per provider account: one for the whole account and one per model
+ * family, each kept until its own limit should have reset.
+ */
 export class ClaudeLimitObservations {
-  private readonly latest = new Map<string, ClaudeLimitObservation>();
+  /** Per account, by scope (a model family, or the whole account), oldest stop first. */
+  private readonly stops = new Map<string, Map<string, ClaudeLimitObservation>>();
   private readonly now: () => number;
 
   constructor(options: { now?: () => number } = {}) {
@@ -159,28 +207,47 @@ export class ClaudeLimitObservations {
     const nowMs = this.now();
     const parsed = parseClaudeLimitMessage(stop.error, nowMs);
     const report = stop.usageLimit;
-    const reported = Boolean(report?.resetsAt || report?.window);
-    if (!parsed && !reported) return false;
+    if (!parsed && !hasReportedLimit(report)) return false;
     // The SDK's own reset time is exact; the message's is read from a clock time.
     const reportedReset =
       report?.resetsAt && Date.parse(report.resetsAt) > nowMs ? report.resetsAt : null;
-    this.latest.set(providerId, {
+    const claudeModelFamily = claudeLimitFamily(
+      stop.error,
+      report?.window,
+      report?.claudeModelFamily,
+    );
+    const stops = this.stops.get(providerId) ?? new Map<string, ClaudeLimitObservation>();
+    const scope = claudeModelFamily ?? ACCOUNT_WIDE;
+    // Turns can fail at the same time, so a later stop of one scope never proves another ended:
+    // each is kept until its own reset. A new stop of the same scope replaces the older one.
+    stops.delete(scope);
+    stops.set(scope, {
       window: windowFromReport(report?.window) ?? parsed?.window ?? null,
       resetsAt: reportedReset ?? parsed?.resetsAt ?? null,
       observedAt: new Date(nowMs).toISOString(),
+      ...(claudeModelFamily ? { claudeModelFamily } : {}),
     });
+    this.stops.set(providerId, stops);
     return true;
   }
 
-  /** The account's latest stop, or null once its reset passed or, without one, after 7 days. */
+  /** The account's stops still in force: each until its reset or, without one, for 7 days. */
+  readAll(providerId: string): ClaudeLimitObservation[] {
+    const stops = this.stops.get(providerId);
+    if (!stops) return [];
+    const nowMs = this.now();
+    for (const [scope, observation] of stops) {
+      const expiresAt = observation.resetsAt
+        ? Date.parse(observation.resetsAt)
+        : Date.parse(observation.observedAt) + UNKNOWN_RESET_RETENTION_MS;
+      if (nowMs >= expiresAt) stops.delete(scope);
+    }
+    if (stops.size === 0) this.stops.delete(providerId);
+    return [...stops.values()];
+  }
+
+  /** The account's latest stop still in force, or null. */
   read(providerId: string): ClaudeLimitObservation | null {
-    const observation = this.latest.get(providerId);
-    if (!observation) return null;
-    const expiresAt = observation.resetsAt
-      ? Date.parse(observation.resetsAt)
-      : Date.parse(observation.observedAt) + UNKNOWN_RESET_RETENTION_MS;
-    if (this.now() < expiresAt) return observation;
-    this.latest.delete(providerId);
-    return null;
+    return this.readAll(providerId).at(-1) ?? null;
   }
 }

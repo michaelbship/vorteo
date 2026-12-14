@@ -1432,6 +1432,8 @@ for (const usage of [
     await h.open();
     const inputs = await h.usageSource.discover({ kind: "global" });
     expect(inputs).toHaveLength(1);
+    // The plugin keeps running when its provider is switched off, and still remembers this launch.
+    expect(await h.usageSource.discover({ kind: "global", switchedOff: ["muse"] })).toEqual([]);
     const account = inputs[0]!;
     expect(account).toEqual({
       key: expect.stringMatching(/^[a-f0-9]{64}$/),

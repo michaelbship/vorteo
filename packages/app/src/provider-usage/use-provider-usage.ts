@@ -89,6 +89,9 @@ export function useProviderUsage(
   const supportsProviderUsage = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providerUsageList === true,
   );
+  const supportsPaceForecast = useSessionStore(
+    (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providerUsageForecast === true,
+  );
   const queryKey = useMemo(() => providerUsageQueryKey(serverId), [serverId]);
   const canFetch = Boolean(serverId && client && isConnected && supportsProviderUsage);
   const enabled = Boolean((options.enabled ?? true) && canFetch);
@@ -131,6 +134,7 @@ export function useProviderUsage(
         hasHost: Boolean(serverId),
         connected: Boolean(client && isConnected),
         supported: supportsProviderUsage,
+        paceForecast: supportsPaceForecast,
         data: query.data,
         fetching: query.isFetching,
         error: query.isError ? query.error : undefined,
@@ -140,6 +144,7 @@ export function useProviderUsage(
       client,
       isConnected,
       supportsProviderUsage,
+      supportsPaceForecast,
       query.data,
       query.isFetching,
       query.isError,

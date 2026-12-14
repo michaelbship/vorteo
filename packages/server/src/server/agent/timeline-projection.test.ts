@@ -40,17 +40,27 @@ describe("projectTimelineRows", () => {
     expect(projected[0]?.collapsed).toContain("assistant_merge");
   });
 
-  test("merges adjacent assistant chunks with the same message id in projected mode", () => {
+  test("merges identified assistant chunks that quote the error marker", () => {
     const rows: AgentTimelineRow[] = [
       {
         seq: 1,
         timestamp: "2026-02-13T00:00:00.000Z",
-        item: { type: "assistant_message", text: "Hel", messageId: "msg-1", model: "opus" },
+        item: {
+          type: "assistant_message",
+          text: "[System Error] was followed by ",
+          messageId: "msg-1",
+          model: "opus",
+        },
       },
       {
         seq: 2,
         timestamp: "2026-02-13T00:00:00.100Z",
-        item: { type: "assistant_message", text: "lo", messageId: "msg-1", model: "opus" },
+        item: {
+          type: "assistant_message",
+          text: "[System Error] connection reset",
+          messageId: "msg-1",
+          model: "opus",
+        },
       },
     ];
 
@@ -60,7 +70,7 @@ describe("projectTimelineRows", () => {
     // The reply's reported model survives the merge, so history pages show it too.
     expect(projected[0]?.item).toEqual({
       type: "assistant_message",
-      text: "Hello",
+      text: "[System Error] was followed by [System Error] connection reset",
       messageId: "msg-1",
       model: "opus",
     });
@@ -93,6 +103,22 @@ describe("projectTimelineRows", () => {
       text: "Second answer.",
       messageId: "msg-2",
     });
+  });
+
+  test("keeps a legacy system error separate from adjacent assistant chunks", () => {
+    const rows: AgentTimelineRow[] = [
+      "Starting the check.",
+      "[System Error] The provider connection closed.",
+      "The connection is back.",
+    ].map((text, index) => ({
+      seq: index + 1,
+      timestamp: new Date(index * 1_000).toISOString(),
+      item: { type: "assistant_message", text },
+    }));
+
+    expect(projectTimelineRows({ rows, mode: "projected" }).map(({ item }) => item)).toEqual(
+      rows.map(({ item }) => item),
+    );
   });
 
   test("keeps distinct models and anonymous error notices separate", () => {

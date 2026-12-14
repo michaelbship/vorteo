@@ -19,6 +19,7 @@ interface SelectionInput {
   selectedProfileId?: string;
   selectedProfileName?: string;
   currentProvider?: string;
+  currentModel?: string | null;
   /** Supplied only for a running conversation without a matching preset. */
   conversation?: {
     providerLabel?: string;
@@ -57,8 +58,7 @@ const markDefault = (label: CaptionPart, isDefault: boolean | undefined) =>
 
 export function selectedPresetPresentation(input: SelectionInput) {
   const fullName = input.selectedProfileName ?? input.selected?.name ?? emptyLabel;
-  const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
-  const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
+  const { definition, providerId, model } = selectedPresetTarget(input);
   const account = selectedAccountCaption(input, providerId);
   const resetLabel = selectedResetLabel(input, providerId);
   const accountLabel = account?.caption;
@@ -66,7 +66,7 @@ export function selectedPresetPresentation(input: SelectionInput) {
   const triggerLabel =
     conversation?.triggerLabel ??
     profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
-  const reading = quotaReading(input.view, providerId, input.now);
+  const reading = quotaReading(input.view, providerId, input.now, { model });
   const { remaining, statusLabel } = reading;
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
@@ -82,6 +82,13 @@ export function selectedPresetPresentation(input: SelectionInput) {
     statusLabel,
   });
   return { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel };
+}
+
+function selectedPresetTarget(input: SelectionInput) {
+  const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
+  const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
+  const model = input.currentModel ?? definition?.model;
+  return { definition, providerId, model };
 }
 
 function appendAccessibilityDetails(

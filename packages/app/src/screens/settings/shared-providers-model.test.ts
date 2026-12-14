@@ -103,6 +103,31 @@ test("without an owner choice a provider is on only while the Host reports it re
   });
 });
 
+test("a found sign-in the Host reports signed out is installed but off, and a missing one is not installed", () => {
+  const sources: ProviderDetectionSource[] = [
+    {
+      serverId: "host",
+      kind: "host",
+      entries: [
+        { provider: "claude", status: "unavailable", detected: "signed-out" },
+        { provider: "codex", status: "unavailable", detected: "missing" },
+        // A check that could not finish proves nothing about the CLI.
+        { provider: "pi", status: "unavailable", detected: "check-failed" },
+      ],
+    },
+  ];
+  const families = groupInstallationProviders(
+    [builtin("claude"), builtin("codex"), builtin("pi")],
+    "active",
+    sources,
+  );
+  expect(families.map((family) => [family.id, family.enabled, family.installed])).toEqual([
+    ["claude", false, true],
+    ["codex", false, false],
+    ["pi", false, null],
+  ]);
+});
+
 test("an explicit owner choice wins over detection in both directions", () => {
   const families = groupInstallationProviders(
     [builtin("claude", { enabled: false }), builtin("pi", { enabled: true })],

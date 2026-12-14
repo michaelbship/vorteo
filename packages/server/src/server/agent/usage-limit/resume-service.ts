@@ -1,8 +1,10 @@
+import { quotaModelForThread } from "../account-pool/model-windows.js";
 import type { Logger } from "pino";
 import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
+import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "./account-quota-gate.js";
 
 /** Set by the app on a thread that continues another one elsewhere. */
 export const CONTINUED_FROM_LABEL = "paseo:continued-from";
@@ -16,12 +18,16 @@ export type AccountUsageReading =
 interface UsageLimitResumeOptions {
   agentManager: Pick<
     AgentManager,
-    "isRestartDraining" | "resumeAfterUsageLimit" | "updateUsageLimitHold"
+    "isRestartDraining" | "resolveProviderType" | "resumeAfterUsageLimit" | "updateUsageLimitHold"
   > &
     Partial<Pick<AgentManager, "continueUsageLimitOnNextAccount">>;
   agentStorage: Pick<AgentStorage, "list">;
   /** Reads the account's usage; used only for stops that reported no reset time. */
-  readUsage: (provider: string, model?: string) => Promise<AccountUsageReading>;
+  readUsage: (
+    provider: string,
+    model: string | undefined,
+    claudeModelFamily: string | undefined,
+  ) => Promise<AccountUsageReading>;
   /** The account's resume switch. Absent configuration means on. */
   autoResumeEnabled: (provider: string) => boolean;
   /** Called after an automatic continuation releases headroom on an account. */
@@ -37,6 +43,10 @@ interface UsageLimitResumeOptions {
   /** Backoff per attempt for a stop with no reset time and no usage reading. */
   unknownResetRetryMs?: number;
   maxAttempts?: number;
+}
+
+function retryReadingKey(model: string | undefined, hold: UsageLimitHold): string {
+  return JSON.stringify([model, hold.claudeModelFamily]);
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -138,7 +148,14 @@ export class UsageLimitResumeService {
         const hold = waitingHold(record);
         if (!hold || continued.has(record.id)) continue;
         const held = byProvider.get(record.provider) ?? [];
-        held.push({ id: record.id, hold, model: record.config?.model ?? undefined });
+        held.push({
+          id: record.id,
+          hold,
+          model: quotaModelForThread(
+            record,
+            this.options.agentManager.resolveProviderType(record.provider),
+          ),
+        });
         byProvider.set(record.provider, held);
       }
       for (const [provider, held] of byProvider) {
@@ -192,7 +209,7 @@ export class UsageLimitResumeService {
     const now = this.now();
     const last = this.lastRelease.get(provider);
     if (last !== undefined && now - last < this.staggerMs) return;
-    const due = held.filter(({ hold }) => now >= this.dueAt(hold));
+    const due = held.filter(({ hold }) => now >= this.dueAt(provider, hold));
     if (!due.length) return;
 
     // Stops without a reported reset ask the account's usage reader when it frees up.
@@ -200,7 +217,8 @@ export class UsageLimitResumeService {
 
     for (const { id, hold, model } of due) {
       if (this.stopped || this.options.agentManager.isRestartDraining()) return;
-      if (!hold.resetsAt && readings.get(model ?? "")?.kind === "limited") continue;
+      if (!hold.resetsAt && readings.get(retryReadingKey(model, hold))?.kind === "limited")
+        continue;
       if (hold.attempts >= this.maxAttempts) {
         await this.options.agentManager.updateUsageLimitHold(id, (current) =>
           current && !current.releasedAt ? { ...current, gaveUp: true } : undefined,
@@ -231,14 +249,16 @@ export class UsageLimitResumeService {
     const readings = new Map<string, AccountUsageReading>();
     for (const { id, hold, model } of due) {
       if (hold.resetsAt) continue;
-      const modelKey = model ?? "";
-      let reading = readings.get(modelKey);
+      const key = retryReadingKey(model, hold);
+      let reading = readings.get(key);
       if (!reading) {
-        reading = await this.options.readUsage(provider, model).catch((error: unknown) => {
-          this.options.logger.warn({ err: error, provider, model }, "Usage reading failed");
-          return { kind: "unknown" } as const;
-        });
-        readings.set(modelKey, reading);
+        reading = await this.options
+          .readUsage(provider, model, hold.claudeModelFamily)
+          .catch((error: unknown) => {
+            this.options.logger.warn({ err: error, provider, model }, "Usage reading failed");
+            return { kind: "unknown" } as const;
+          });
+        readings.set(key, reading);
       }
       if (reading.kind === "limited") {
         await this.setResetsAt(id, reading.resetsAt);
@@ -247,8 +267,14 @@ export class UsageLimitResumeService {
     return readings;
   }
 
-  private dueAt(hold: UsageLimitHold): number {
+  private dueAt(provider: string, hold: UsageLimitHold): number {
     if (hold.resetsAt) return Date.parse(hold.resetsAt) + this.graceMs;
+    if (
+      hold.attempts === 0 &&
+      this.options.agentManager.resolveProviderType(provider) === "claude"
+    ) {
+      return Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS + this.graceMs;
+    }
     return Date.parse(hold.stoppedAt) + this.unknownResetRetryMs * (hold.attempts + 1);
   }
 
