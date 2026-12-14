@@ -12,6 +12,7 @@ import {
   permissionsForLegacyHubScopes,
   parseDaemonPermissions,
 } from "./index.js";
+import { GRANTABLE_SERVICE_PERMISSIONS } from "./service-restrictions.js";
 
 function inboundOperationTypes(): SessionInboundMessage["type"][] {
   return SessionInboundMessageSchema.options.map((option) => option.shape.type.value);
@@ -161,6 +162,18 @@ describe("SessionAuthorization", () => {
       true,
     );
   });
+  test("the heavy-job queue is readable only with daemon.read, which service principals cannot hold", () => {
+    const service = new SessionAuthorization(GRANTABLE_SERVICE_PERMISSIONS);
+    expect(service.allowsInbound(inboundMessage("heavy_jobs.get_status.request"))).toBe(false);
+    expect(service.allowsOutbound(outboundMessage("heavy_jobs.get_status.response"))).toBe(false);
+    const scheduler = new SessionAuthorization(["automation.manage"]);
+    expect(scheduler.allowsInbound(inboundMessage("schedule/list"))).toBe(true);
+    expect(scheduler.allowsInbound(inboundMessage("heavy_jobs.get_status.request"))).toBe(false);
+    expect(scheduler.allowsOutbound(outboundMessage("heavy_jobs.get_status.response"))).toBe(false);
+    const owner = new SessionAuthorization(OWNER_PERMISSIONS);
+    expect(owner.allowsInbound(inboundMessage("heavy_jobs.get_status.request"))).toBe(true);
+    expect(owner.allowsOutbound(outboundMessage("heavy_jobs.get_status.response"))).toBe(true);
+  });
   test("reset preparation and confirmation require management permission", () => {
     const reader = new SessionAuthorization(["daemon.read"]);
     const manager = new SessionAuthorization(["daemon.manage"]);
@@ -289,5 +302,21 @@ describe("SessionAuthorization", () => {
   test("permission parsing validates against the shared registry and removes duplicates", () => {
     expect(parseDaemonPermissions(["hub.execute", "hub.execute"])).toEqual(["hub.execute"]);
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
+  });
+
+  test("automation.manage principals can subscribe to schedule.changed without gaining unrelated events", () => {
+    const authorization = new SessionAuthorization(["automation.manage"]);
+
+    expect(
+      authorization.allowsInbound(inboundMessage("session.events.set_subscription.request")),
+    ).toBe(true);
+    expect(
+      authorization.allowsOutbound(outboundMessage("session.events.set_subscription.response")),
+    ).toBe(true);
+    expect(authorization.allowsOutbound(outboundMessage("schedule.changed"))).toBe(true);
+
+    expect(authorization.allowsOutbound(outboundMessage("sidebar.state.changed"))).toBe(false);
+    expect(authorization.allowsOutbound(outboundMessage("project.update"))).toBe(false);
+    expect(authorization.allowsOutbound(outboundMessage("providers_snapshot_update"))).toBe(false);
   });
 });

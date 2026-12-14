@@ -1,6 +1,4 @@
-import { useSubagentsForParent, useArchiveFinishedSubagents } from "@/subagents";
-import { useHasPluginComposerPills } from "@/plugins";
-import type { TodoEntry } from "@/types/stream";
+import { useAgentPanelRequests } from "./agent-panel-requests";
 import { AgentLoadRecovery, AgentProviderRecoveryFooter } from "@/profile-switch/load-recovery";
 import { useHostFeature } from "@/runtime/host-features";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -131,6 +129,9 @@ interface ChatAgentSelectedState extends ChatAgentStateShape {
   archivedAt: Date | null;
   requiresAttention: boolean;
   attentionReason: Agent["attentionReason"] | null;
+  isSummary: boolean;
+  summaryRevision: number;
+  updatedAtMs: number;
 }
 
 function resolveChatAgentFromSession(
@@ -161,6 +162,9 @@ const EMPTY_CHAT_AGENT_STATE: ChatAgentSelectedState = {
   archivedAt: null,
   requiresAttention: false,
   attentionReason: null,
+  isSummary: false,
+  summaryRevision: 0,
+  updatedAtMs: 0,
 };
 
 function selectChatAgentState(
@@ -188,6 +192,9 @@ function selectChatAgentState(
     archivedAt: agent.archivedAt ?? null,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
+    isSummary: agent.isSummary === true,
+    summaryRevision: agent.summaryRevision ?? 0,
+    updatedAtMs: agent.updatedAt.getTime(),
   };
 }
 
@@ -313,9 +320,13 @@ function storeFetchedAgentDetail(input: {
     },
   });
   const store = useSessionStore.getState();
+  const existingDirectoryAgent = store.sessions[input.serverId]?.agents.get(hydrated.id);
 
-  if (shouldStoreFetchedAgentInActiveDirectory(hydrated)) {
-    getHostRuntimeStore().acceptAgentSnapshot(input.serverId, hydrated);
+  if (shouldStoreFetchedAgentInActiveDirectory(hydrated) || existingDirectoryAgent) {
+    getHostRuntimeStore().acceptAgentSnapshot(input.serverId, {
+      ...hydrated,
+      projectPlacement: hydrated.projectPlacement ?? existingDirectoryAgent?.projectPlacement,
+    });
   } else {
     store.setAgentDetails(input.serverId, (previous) => {
       const next = new Map(previous);
@@ -741,6 +752,10 @@ function ChatAgentContent({
   const clearOnAgentBlurRef = useRef<() => void>(() => {});
   const wasPaneFocusedRef = useRef(isPaneFocused);
   const initAttemptTokenRef = useRef(0);
+  const summaryDetailHydrationRef = useRef<{
+    lastRequestedKey: string | null;
+    token: number;
+  }>({ lastRequestedKey: null, token: 0 });
   const routeBottomAnchorRequestRef = useRef<{
     routeKey: string;
     reason: "initial-entry" | "resume";
@@ -1040,6 +1055,68 @@ function ChatAgentContent({
     visibilityCatchUpStatus,
   ]);
 
+  // Directory subscriptions on capable hosts deliver lightweight summary snapshots without
+  // thread journals, closed questions, or heavy task metadata. Hydrate full detail for the
+  // actively viewed thread on entry and whenever a summary update arrives for it.
+  useEffect(() => {
+    if (
+      !agentId ||
+      !agentState.id ||
+      !agentState.isSummary ||
+      !isPaneVisible ||
+      !isConnected ||
+      !hasSession ||
+      !client
+    ) {
+      return;
+    }
+    const requestKey = `${serverId}:${agentId}:${agentState.summaryRevision}:${agentState.updatedAtMs}`;
+    const hydration = summaryDetailHydrationRef.current;
+    if (hydration.lastRequestedKey === requestKey) {
+      return;
+    }
+    hydration.lastRequestedKey = requestKey;
+    const token = ++hydration.token;
+    let cancelled = false;
+    void client
+      .fetchAgent({ agentId })
+      .then((result) => {
+        if (cancelled || token !== hydration.token) {
+          return undefined;
+        }
+        if (!result) {
+          if (hydration.lastRequestedKey === requestKey) {
+            hydration.lastRequestedKey = null;
+          }
+          return undefined;
+        }
+        storeFetchedAgentDetail({ serverId, result });
+        return undefined;
+      })
+      .catch(() => {
+        if (hydration.token === token && hydration.lastRequestedKey === requestKey) {
+          hydration.lastRequestedKey = null;
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (hydration.token === token && hydration.lastRequestedKey === requestKey) {
+        hydration.lastRequestedKey = null;
+      }
+    };
+  }, [
+    agentId,
+    agentState.id,
+    agentState.isSummary,
+    agentState.summaryRevision,
+    agentState.updatedAtMs,
+    client,
+    hasSession,
+    isConnected,
+    isPaneVisible,
+    serverId,
+  ]);
+
   const nonReadyView = renderChatAgentNonReadyView({
     viewState,
     effectiveAgent,
@@ -1153,16 +1230,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // The dock lays out fullscreen for the same session the composer edits in.
   const composerEditingSession = useComposerEditingSession("chat");
   const isComposerFullscreen = useComposerFullscreen(composerEditingSession);
-  const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
-  useSessionStore((state): TodoEntry[] | undefined =>
-    state.sessions[serverId]?.agentTasks.get(agentId),
-  );
-  useArchiveFinishedSubagents({
-    serverId,
-    parentAgentId: agentId,
-    rows: subagentRows,
-  });
-  useHasPluginComposerPills(serverId, workspaceId, agentId);
+  // Requests only: the tracks own the checklist, sub-agent and plugin pill data. See the hook.
+  useAgentPanelRequests(serverId, agentId);
   const hasActiveComposer = !agentState.archivedAt && !isArchivingCurrentAgent;
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.

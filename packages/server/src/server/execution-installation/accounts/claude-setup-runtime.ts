@@ -146,7 +146,10 @@ export function createClaudeSetupRuntime(
           selected.accountSetup.signIn === "full"
         )
           throw new ClaudeSetupDeliveryError();
-        const launch = await resolveProviderLaunch({ defaultBinary: "claude" });
+        const launch = await resolveProviderLaunch({
+          defaultBinary: "claude",
+          includeFallbackDirs: true,
+        });
         const available = await checkProviderLaunchAvailable(launch);
         if (!available.resolvedPath) throw new ClaudeSetupDeliveryError();
         return new ClaudeSetupTokenLoginSession({

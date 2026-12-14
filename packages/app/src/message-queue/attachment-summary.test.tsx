@@ -6,7 +6,7 @@ import { useMessageQueue } from "./use-message-queue";
 import { GoalBar } from "@/goals/goal-bar";
 import { useAgentGoal } from "@/goals/use-agent-goal";
 import { goalQueueNotice } from "@/goals/goal-presentation";
-import { SharedQueueView as QueueView } from "./queue-view";
+import { queueHeaderStatus, SharedQueueView as QueueView } from "./queue-view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useSessionStore } from "@/stores/session-store";
 import { QueueOutbox } from "./outbox";
@@ -200,6 +200,7 @@ vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenuItem: () => null,
 }));
 vi.mock("lucide-react-native", () => ({
+  Activity: () => null,
   Info: () => null,
   Files: () => null,
   GitCompareArrows: () => null,
@@ -208,13 +209,16 @@ vi.mock("lucide-react-native", () => ({
   ChevronDown: () => null,
   ChevronRight: () => null,
   BrushCleaning: () => null,
+  ChartGantt: () => null,
   ChartPie: () => null,
+  Globe: () => null,
   Images: () => null,
   FileText: () => null,
   MessageCircleQuestion: () => null,
   MessagesSquare: () => null,
   ShieldCheck: () => null,
   Target: () => null,
+  TriangleAlert: () => null,
   Users: () => null,
   Image: () => <span data-testid="media-icon" />,
   Paperclip: () => <span data-testid="file-icon" />,
@@ -567,4 +571,16 @@ it("offers to send an edit as a new message after its original was delivered", a
   } finally {
     useSessionStore.setState({ sessions: {} } as never);
   }
+});
+
+it("gives an explicitly paused queue priority over a quota hold", () => {
+  const activeHold = {
+    connected: true,
+    paused: false,
+    quotaHeld: true,
+    waitingForTurn: false,
+  };
+  expect(queueHeaderStatus(activeHold)).toBe("held");
+  expect(queueHeaderStatus({ ...activeHold, paused: true })).toBe("paused");
+  expect(queueHeaderStatus({ ...activeHold, quotaHeld: false })).toBeNull();
 });

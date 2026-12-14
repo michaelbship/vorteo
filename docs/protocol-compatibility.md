@@ -112,6 +112,28 @@ source's permission mode, thinking option and features, and refuse targets that 
 them, including any target in another provider family. App switches send no explanation and
 keep their earlier behaviour, including switches between provider families.
 
+### Native session refusals and continuing in a copy
+
+`send_agent_message_response` may carry an optional `refusal` when the thread's native session
+could not be resumed. `kind` is an open set of codes (`native_session_busy` today) and
+`holder.kind` names the program holding the session when the daemon can tell; clients tolerate
+codes added later and fall back to `error`, which states the same in words. `errorCode` stays the
+single literal `restart_hold`: released clients validate it as a literal and would reject the
+whole reply for any other value, so new refusals never use it.
+
+`agent.native_session.continue_in_copy.request` requires `server_info.features.agentNativeSessionCopy`;
+the client refuses it before sending to older hosts. The daemon refuses it for threads it governs
+and for a loaded thread with an in-flight turn or permission. It closes an eligible idle runtime before
+copying. A repeat is accepted only when the current session records the refused session as its
+origin. Moving the thread to a copy leaves the draft in the composer.
+`COMPAT(agentNativeSessionCopy)`, added 2026-12-12.
+
+For sessions running under the durable session host, workers request typed refusals with
+the `[native-session-busy-v1]` prefix on the existing hello release label. New hosts send the
+optional `nativeSessionBusy` error field only to those workers. Older hosts ignore the prefix
+and keep their text error. Older workers receive the same text-only frame from new hosts.
+The prefix preserves the existing Factory capability suffixes. `COMPAT(sessionHostNativeSessionBusy)`.
+
 ## Client capability ownership
 
 The client package advertises the protocol behavior it implements. Add each new capability to
@@ -330,9 +352,15 @@ Enable readiness and the capability only when all accepted condition kinds have 
 
 Daemons advertise `features.agentJournal`. The interface gates the journal card on that capability. Journal entries travel as an optional `journal` array in existing agent snapshots; older clients ignore the field, and newer clients still accept snapshots that omit it. No new WebSocket message type is sent to older clients. The caller-bound MCP tools assign append sequence and timestamp on the server, commit before broadcasting, and deduplicate retries by entry ID. Ordinary agent snapshot writes preserve the durable journal.
 
+Daemons advertise `features.agentDefaultModel`. An agent snapshot may carry an optional `defaultModelId`: the model an imported thread was given because its conversation recorded no model the provider's catalog advertises. The field describes the fallback selected at import time. The daemon clears it after an explicit model or reasoning selection, a switch to a different provider or recovery of recorded settings when re-importing an archived thread. Clients can identify an untouched fallback when `model` equals `defaultModelId`. Only providers that read session files set it; others restore their own model or none. At import the daemon reads only the last model and reasoning level from the conversation's session file, after the provider's private-session check, and applies them only when the catalog advertises them; a missing, unreadable or unfamiliar file counts as unknown. Older clients ignore the field. Clients that consume it accept snapshots that omit it. A daemon that predates the field can drop it when saving a thread after rollback. `COMPAT(agentDefaultModel)`: added 2026-12-08; remove the gate after 2027-06-08, once the supported daemon floor includes it.
+
 Daemons advertise `features.agentTimelinePromptIndexAfterSeq` when `agent.timeline.list_prompts.request` accepts optional `afterSeq` and returns only prompts after that timeline position. The interface sends the field only to capable daemons; older daemons would strip it and return the complete index, which older interfaces continue to request. Prompt rows keep their sequence once appended, so a suffix extends the held index for the same epoch.
 
 Journal entries and append input accept optional `machineContext` text for agent reference details. The card renders only `text`; machine context remains available in journal reads and snapshots and is not a secret store. Older entries omit it, and older clients ignore it. Agents must inspect the append tool schema before sending this field to an older daemon; no client write path assumes support. Retries must retain both text and machine context exactly. The short-summary limits are writing instructions, not a narrowing of the existing wire text schema; historical entries remain readable.
+
+## Reply models
+
+Daemons advertise `features.agentReplyModel` and add an optional `model` to `assistant_message` timeline items, holding the model the provider reported for that reply. The app shows it in the turn footer only with the capability. Older clients ignore the field, since generated validators pass unknown keys through and Zod object schemas strip them; newer clients accept replies without it and show no model. Chunk merging on both sides keeps a reply's model and never joins replies that report different models. The app's local timeline cache stores the field; an older app's strict cache schema rejects such a cache row and refetches it from the daemon. A newer app can reuse rows stored by an older app, so those rows keep their original grouping and may omit the model until history is refetched. No request changes, and the configured model is never substituted.
 
 ## Open questions
 
@@ -341,6 +369,16 @@ Daemons advertise `features.agentQuestions`. The interface gates the Open questi
 The daemon accepts answers only from sessions whose hello declared `mobile` or `browser`, and records `answeredBy` as `<client type>:<client id>`. The client type is self-declared, so this keeps bridges, CLIs and hubs from answering by mistake but is not authentication: every password or local-credential session is the same owner principal. A saved answer is marked `answerDeliveredAt` only after its message is durably queued under a stable operation ID; loading a thread queues any answer still missing that marker, so delivery survives crashes without duplicates. Journaling the answer is best effort after delivery. Snapshots omit withdrawn questions, and the daemon keeps the newest 20 closed questions once their answers are delivered. Rolling the app back to a version without question support drops cached thread rows that contain questions; the replica cache deletes rows it cannot parse and refetches them, so no directory read fails.
 
 Daemons that validate typed questions also advertise `features.agentQuestionInputs`. Questions gain optional `input`, `recommendedOptionIds`, `answerOptionIds`, `answerNote` and `answerSource` fields, and the answer request gains optional `optionIds`, `note` and `source`. `recommendedDefault` and `answer` stay required strings, so an older client shows a typed question as free text and can still answer it in text, which the daemon accepts. The client sends the new answer fields only when the daemon advertises the capability; an older daemon would strip them anyway. A typed question's `input` is part of the ask retry identity, so reusing an ID with different options is a conflict.
+
+## Background work
+
+Daemons advertise `features.agentBackgroundWork`. Full and summary agent snapshots carry an optional `backgroundWork` array. Each snapshot replaces the previous list. An empty array or an omitted field clears it. Older clients ignore the field. Newer clients show an unfamiliar `kind` or `status` as a generic row and still accept the snapshot. Both values are open strings.
+
+The list lives in memory. Closing a runtime marks running items as `lost`. The worker keeps up to ten outcomes for saved reads until the thread is reopened, archived or deleted, or until the worker restarts. The saved client replica and daemon thread record omit the list. The first timeline read restores it after a page reload without a directory change. If the client receives a directory snapshot or update for the thread while a timeline read is in flight, it keeps the directory list when the reply has the same activity timestamp.
+
+When a host advertises `backgroundWorkList` in the session capabilities, the worker calls `getBackgroundWork` after attach, including adoption and reattach, and after a replay gap. The reply includes the host event sequence it covers so a later provider report stays authoritative. The initial read preserves last-used order. A repair that changes an existing list advances the snapshot timestamp. The strict attach snapshot has the same shape. Older session hosts without the call depend on the events they send. Older workers skip an unknown stream event and may report a gap in playback.
+
+`COMPAT(agentBackgroundWork)` was added in December 2026. Gate the card on the capability until the supported daemon floor includes it.
 
 ## Queue edit holds
 
@@ -377,6 +415,24 @@ update message for older standalone daemons. Sidebar patches merge individual pr
 maps, while concurrent changes to the same field use the last accepted write. Initialization
 only fills an absent shared state; reconnecting never replaces it with an old device cache.
 
+`server_info.features.sidebarStateEvents` advertises explicit `sidebar.state.changed` push
+subscriptions, and `server_info.features.sidebarStateConditionalRead` advertises optional
+`ifNoneMatchRevision` on `sidebar.state.read.request` with optional `notModified: true` on
+the response. Clients omit `ifNoneMatchRevision` and refuse `sidebar.state.changed`
+subscriptions before transmission on older daemons that do not advertise these flags, keeping
+a tagged polling fallback (`COMPAT(sidebarStateEvents)`). Older clients never subscribe to
+`sidebar.state.changed` and never receive it unsolicited because `legacyWantsEvent` returns
+`false`.
+
+## Schedule change events
+
+`server_info.features.scheduleEvents` advertises explicit `schedule.changed` push
+subscriptions emitted on persisted schedule mutations (`upsert` and `delete`). The SDK
+refuses `schedule.changed` subscriptions before transmission when the host does not advertise
+the flag, and the app falls back to 15-second polling (`COMPAT(scheduleEvents)`). Older
+clients never subscribe to `schedule.changed` and never receive it unsolicited because
+`legacyWantsEvent` returns `false`. Outbound delivery stays gated on `automation.manage`.
+
 ## Sidebar folders
 
 `server_info.features.sidebarFolders` advertises that the sidebar authority stores folders. The
@@ -406,6 +462,10 @@ already have a saved order. The Host applies placement after the patch's replace
 its current state, so devices that discover the same new row converge without overwriting each
 other's drags. Older daemons strip the field, so clients send whole-list replacements to them
 instead.
+
+## Dashboard named sources
+
+Daemons advertising `server_info.features.dashboardNamedSources` can include an optional `namedSources` list on Dashboard samples. The list contains only source kinds, such as `repositories` or `newsletter`, from the same private settings used for that observation's readings. A missing file or a settings object with no named sources yields an empty list. An unreadable file or invalid JSON object leaves the list absent. The app shows the explainer when all environments with current observations report empty lists and none needs attention. Older clients ignore the extra field. Older daemons and samples saved before this change omit it, so the app retains its existing summary in those cases. `COMPAT(dashboardNamedSources)` can be removed when the supported daemon floor advertises it.
 
 ## Installation worker-launch preparation
 
@@ -447,6 +507,8 @@ The coordinator records steps from its own transitions and clock in its private 
 
 On `maintenance-services/query`, the same flag adds `startedAt`, `step`, `stepStartedAt` and `finishedAt`. These are derived from timestamps the maintenance journal already keeps. The restart and maintenance view schemas are strict for older clients, so without the flag the replies are unchanged. The protocol package exports `OPERATION_PROGRESS_REPLY` from `execution-installation` only when both schemas define the fields; clients send the flag only when that export exists. `COMPAT(operationProgress)` marks both gates and the export; remove them once every owner client floor includes the fields.
 
+On the same route, `recoveryLink=1` adds an optional `resolvedBy: { requestId }` to a failed attempt that a later reviewed recovery resolved, when that recovery verified the service ready. Only the recovery's id leaves protected storage. System Health then stops counting the attempt; this matters when the recovery itself failed, having found the service ready on its previous runtime, so no later success supersedes the attempt. The view schema is strict for older clients, so without the flag the reply is unchanged. The protocol package exports `SERVICE_RECOVERY_LINK_REPLY` from `execution-installation` only when the view schema defines the field, and clients send the flag only when that export exists; older coordinators ignore it and older clients never send it. `COMPAT(serviceRecoveryLink)`, added 2026-12-07.
+
 Daemons advertise `restartImpactTurnStart` and then add an optional `turnStartedAt` to each restart impact agent. The coordinator relays it only from daemons that advertise it, marked `COMPAT(restartImpactTurnStart)`. It is journaled impact data on a non-strict object, so it reaches clients with or without `operationProgress=1`; the daemon capability, not the query flag, gates it. A refused `send_agent_message_response` may carry an optional `errorCode: "restart_hold"`. The payload is not strict, so older apps keep reading only `error`.
 
 ## Unavailable-provider thread recovery
@@ -481,6 +543,12 @@ The optional `accountQuotaPolicy` key on the mutable daemon config and its patch
 
 The persisted `daemon` config schema is strict, so a daemon older than this change refuses to start while the key is stored: clear it, by patching `accountQuotaPolicy: null` or removing it from `config.json`, before rolling back to an earlier daemon. A daemon with no stored policy needs no preparation.
 
+## Provider memory pools
+
+A provider definition accepts optional `memoryPool`, a name of 1 to 64 letters, digits, hyphens or underscores. No WebSocket message or capability changes. The client's provider config schema does not declare the field and passes unknown provider fields through, so an app of any age keeps it when it reads config and when it patches a provider; the daemon merges a provider patch over the stored entry, so a patch that omits it keeps it. A daemon older than the field strips it when it parses `config.json`, launches that provider without a pool, and writes the file back without it on its next settings write, so a rollback loses the setting. Set it again after upgrading. A future settings control must require a daemon capability before it writes the field, because an older daemon drops it silently.
+
+`COMPAT(claudeMemoryPool)` protects the private session-host protocol. A new worker requests support through the existing hello release label. Only a host that receives this request and supports pools replies with the optional `claudeMemoryPool` flag. Older workers receive the previous strict reply. A worker connected to an older host can attach to an existing session. It refuses new pooled opens, including resumes, until the host is updated. Unpooled launches are unchanged.
+
 ## Managed preview state and restart
 
 `server_info.features.previewStatus` means workspace script payloads may carry an optional `preview` object for a service the preview broker has reserved. It is absent when no broker publishes `preview-status.json`. Its `state`, `stopReason` and `restart.status` are strings, not enums, so a value added later cannot fail an older client's validation; clients treat an unknown value as having no detail. Show `stoppedAt` and `restartedAt` to the minute, never to the second: `restartedAt` can be up to one broker cycle (30 seconds) after the restart that stopped the preview.
@@ -493,6 +561,8 @@ The persisted `daemon` config schema is strict, so a daemon older than this chan
 
 What the password check proves, in plain words: the caller knew the daemon password. That keeps out tools and agents that sign in with the local credential file, service and plugin sessions, and in Dev the container's agents. It is not proof that the caller is the owner. On the Host the daemon's password file is readable by the daemon's OS user, so Host agents can learn it, and every session the Host routes to Dev arrives as password-admitted because the Host connects to Dev with Dev's password. The check is enough for this request only because it grants nothing an agent cannot already do through the preview helper. Do not reuse it for a more powerful request before caller identity is bound to authenticated authority (#525).
 
+Owner commands (`server_info.features.ownerCommand`, `agent.owner_command.run.request`) are the one accepted exception. They run a shell command as the daemon's OS account, which is more than the preview helper grants. For them the check proves the same thing: the caller knew the password. It is accepted for now because the daemon takes the request only from a connection admitted with the password and holding workspace write permission that reaches it directly or through the relay, and refuses sessions routed through a connected host, so the Host's saved copy of Dev's password cannot run a command in Dev. The residual risk: a process that can read the password can run a command and leave a record that says the owner ran it. Aubrey accepted that risk on 2026-12-12. Revisit this exception when #525 lands.
+
 A refusal for the restart limits uses `refusalCode: "capacity"`, separate from `"busy"`, which means this preview already has a request in flight. A client that does not know a code shows the response's `error` text. `server_info.features.previewStop` adds mode `"stop"` to that request, under the same password gate and the one-request-per-preview rule. A stop is not refused for review, an archived workspace or the start limits, and does not count toward those limits, because stopping is always safe. Outcomes in `preview.restart` carry `mode` (`"start"`, `"restart"` or `"stop"`), optional and absent from older daemons, so a client words a failed or unconfirmed stop as a stop. `server_info.features.previewStopOutcome` says the daemon fills `mode` on every outcome. A daemon released between the two advertises `previewStop` without it and reports a failed stop like a failed start, so clients send broker stops only when both are present and otherwise end the terminal as before. `previewStop` also adds `preview.origin`, the broker's reserved HTTPS origin, on every reserved service, stopped or running. A stop goes through the broker, so it records as an explicit stop. An older daemon rejects mode `"stop"`, so clients send it only with `previewStop`.
 
 In Dev, the broker channel is in the container's home and agent-writable, so the daemon reads its files with bounded, non-blocking reads that check each path with `lstat` and refuse links on every platform, including Windows, which has no `O_NOFOLLOW`, and uses the status file only for display and refusals, never to grant anything; the broker enforces its own policy on every request.
@@ -502,3 +572,12 @@ In Dev, the broker channel is in the container's home and agent-writable, so the
 Coordinators from #639 serve two owner-session routes: `POST /api/installation/owner/health-dismissals/query` lists the owner's dismissals of failed maintenance records, and `POST /api/installation/owner/health-dismissals` records one for a failed preview broker, preview monitor, native helper, session host, service maintenance or restart record. Dismissals live beside the records because the job schemas are strict, so a new field on a job would fail older interfaces reading a newer coordinator. Older coordinators answer 404, which the interface reads as "Dismiss is unavailable" and stops asking for a minute; `COMPAT(healthDismissals)` marks that read. Readers take `queue` as a string, so a newer coordinator's queues do not break an older interface. The write is owner-only: front-door.ts lists it under the owner-only operation `health-dismissal`, so no agent door or maintenance grant reaches it.
 
 The same coordinators accept the existing `acknowledge` upgrade decision for any failed upgrade, not only a finished automatic one, and report optional `acknowledgesFailures: true` on the upgrade status. The status schema is not strict and is read tolerantly, so older interfaces ignore the flag. Interfaces offer Dismiss on a failed upgrade that was not automatic only when the flag is present; `COMPAT(acknowledgesFailures)` marks that check.
+
+## Question option media and Artifacts v2
+
+Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.
+
+## Preview retirement and global owner artifact deletion
+
+- `server_info.features.previewRetire` (`COMPAT(previewRetire)`): advertised only when the running broker consumer positively publishes `capabilities.retire: true` in a fresh `preview-status.json` (and the daemon has password auth). Adds `mode: "retire"` to `workspace.script.restart_preview.request` (admitted only for authenticated owner app sessions with `principalId === "owner"` and password socket credential, and only when the consumer positively advertises `capabilities.retire: true`) and optional `outcome: "retired" | "failed" | "unconfirmed"` on `workspace.script.restart_preview.response`. The daemon awaits the specific retire request's terminal receipt before returning `accepted: true, outcome: "retired"`, and clients and workspace archive preserve rows, actionable status, and artifact metadata on failed/unconfirmed outcomes or older consumers while keeping standalone URL artifact deletion usable. `previews.list.response` (`scope: "globalLiveUrls"`) also gains optional `brokerSupportsRetire`, `brokerCapacity` (`active`, `activeLimit`, `stopped`, `stoppedLimit`, `total`), and `orphanedReservations` arrays so older clients ignore them and newer clients gate retirement on positive consumer support and surface real slot counts and archived-workspace reservations.
+- `server_info.features.previewsGlobalDelete` (`COMPAT(previewsGlobalDelete)`): advertised when previews are enabled and password auth is configured; adds optional `scope: "workspace" | "global"` on `previews.action.request` and optional `versionId` on `removeLineage`. Global deletes and any unloaded-author cross-scope fallback require per-request authenticated owner authority (`mobile`/`browser` clientType, `principalId === "owner"`, and password socket credential) and require `versionId` and `lineage` to agree before deleting a lineage; non-owner callers and mismatches are refused without modifying data. Agent MCP tools and per-thread cards remain strictly workspace-scoped.

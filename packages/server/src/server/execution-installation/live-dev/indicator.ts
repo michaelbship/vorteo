@@ -86,8 +86,8 @@ const COPY: Record<LiveDevIndicatorState, StateCopy> = {
   down: {
     icon: "alert",
     tone: "danger",
-    title: "Live dev is not running",
-    body: "The live dev server is stopped, so this page is the static interface. Switch to Reliable in Installation settings if it stays down.",
+    title: "Live dev is unavailable",
+    body: "This page is using the static interface. If Live dev stays unavailable, choose Stable under Installation type in General settings.",
     actions: [RETRY, SETTINGS],
   },
 };

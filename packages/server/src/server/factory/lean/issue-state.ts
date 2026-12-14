@@ -114,12 +114,19 @@ export function deriveStages(
   here: Installation,
 ): Map<number, IssueStage> {
   const stages = new Map<number, IssueStage>();
-  const ordered = [...facts.issues].sort(
-    (a, b) =>
+  const rank = new Map<number, number>(
+    (ledger.priorityOrder ?? []).map((issueNumber, index) => [issueNumber, index]),
+  );
+  const ordered = [...facts.issues].sort((a, b) => {
+    const rankA = rank.get(a.number) ?? Number.POSITIVE_INFINITY;
+    const rankB = rank.get(b.number) ?? Number.POSITIVE_INFINITY;
+    if (rankA !== rankB) return rankA - rankB;
+    return (
       Number(b.priority) - Number(a.priority) ||
       a.createdAt.localeCompare(b.createdAt) ||
-      a.number - b.number,
-  );
+      a.number - b.number
+    );
+  });
   for (const issue of ordered) {
     const current = stage(issue, facts, ledger, here);
     if (current) stages.set(issue.number, current);

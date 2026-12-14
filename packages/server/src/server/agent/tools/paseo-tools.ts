@@ -171,6 +171,8 @@ import { createJournalTools } from "../journal/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
 import { createPreviewTools } from "../../previews/tools.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
+import { registerExecutionNodeTools } from "../../nodes/agent-tools.js";
 import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handlers.js";
 
 export interface PaseoToolHostDependencies {
@@ -179,6 +181,7 @@ export interface PaseoToolHostDependencies {
   finishSubscriptions?: () => FinishSubscriptions;
   serverId?: string;
   hosts?: () => ToolHosts;
+  executionNodes?: () => ExecutionNodeRegistry | undefined;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   terminalManager?: TerminalManager | null;
@@ -275,6 +278,47 @@ const WorkspaceAutomationSummarySchema = z.object({
   title: z.string().nullable(),
   background: z.boolean().optional(),
 });
+
+// Flat MCP input schema without discriminated unions so providers such as Antigravity
+// register typed response fields instead of stripping oneOf to an empty object.
+const PERMISSION_RESPONSE_VARIANT_KEYS: Record<string, readonly string[]> = {
+  allow: ["behavior", "selectedActionId", "updatedInput", "updatedPermissions"],
+  deny: ["behavior", "selectedActionId", "message", "interrupt"],
+};
+
+function stripIrrelevantPermissionResponseFields(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  const record = value as Record<string, unknown>;
+  const allowedKeys =
+    typeof record.behavior === "string" &&
+    Object.hasOwn(PERMISSION_RESPONSE_VARIANT_KEYS, record.behavior)
+      ? PERMISSION_RESPONSE_VARIANT_KEYS[record.behavior]
+      : undefined;
+  if (!allowedKeys) return value;
+  const filtered: Record<string, unknown> = {};
+  for (const key of allowedKeys) {
+    if (Object.hasOwn(record, key)) filtered[key] = record[key];
+  }
+  return filtered;
+}
+
+const PermissionResponseToolSchema = z.preprocess(
+  stripIrrelevantPermissionResponseFields,
+  z.object({
+    behavior: z.enum(["allow", "deny"]).describe("Decision for the permission request."),
+    selectedActionId: z.string().optional().describe("Optional action ID from the request."),
+    updatedInput: z
+      .record(z.string(), z.unknown())
+      .optional()
+      .describe("For allow: replacement tool input."),
+    updatedPermissions: z
+      .array(z.record(z.string(), z.unknown()))
+      .optional()
+      .describe("For allow: permission rule updates."),
+    message: z.string().optional().describe("For deny: reason sent to the agent."),
+    interrupt: z.boolean().optional().describe("For deny: whether to interrupt the turn."),
+  }),
+);
 
 function toWorkspaceAutomationSummary(workspace: PersistedWorkspaceRecord) {
   return {
@@ -1575,7 +1619,7 @@ function createToolCatalog(
     .strict();
   const commonSendAgentPromptInputSchema = {
     activeTurnBehavior: ActiveTurnBehaviorSchema.optional().describe(
-      'How to send into a running turn: "steer" joins it, falling back to interrupt when unavailable; "interrupt" replaces it. Defaults to steer for agent callers and interrupt otherwise.',
+      'How to send into a running turn: "steer" joins it; when the turn cannot take it, an agent caller\'s message waits for the turn to end, and other callers interrupt. "interrupt" replaces the turn. Defaults to steer for agent callers and interrupt otherwise.',
     ),
     agentId: z.string(),
     prompt: z.string(),
@@ -1831,18 +1875,16 @@ function createToolCatalog(
     },
   );
 
+  maybeRegisterExecutionNodeTools(registerTool, options, agentManager, callerAgentId);
+
   registerTool(
     "create_workspace",
     {
       title: "Create workspace",
       description: [
-        "Create a workspace using an existing local checkout or a new Vorteo-managed worktree.",
-        "Project ownership: projectId, when given, owns the workspace.",
-        "Otherwise a local workspace joins the deepest registered project that contains its folder, which may be yours.",
-        "A checkout of your project's own repository, and a folder inside one of your project's worktrees that no project contains, stay in your project.",
-        "A git repository root inside a plain directory project, and any folder no project contains, are registered as a new project. An archived project's root is refused; pass projectId to file the workspace under an existing project.",
-        "Set newProject true to register the local folder as its own project explicitly, for example a nested repository.",
-        "A worktree belongs to its source repository's project.",
+        "Create a workspace from an existing local directory or a new Vorteo-managed worktree.",
+        "Ownership: projectId owns it if given; worktrees follow their source repo's project; local directories join their deepest containing project (or stay in yours for your repo/worktree); nested git roots or uncontained folders register a new project.",
+        "Archived project roots are refused unless projectId is given. Set newProject true to register a local folder as its own project.",
       ].join(" "),
       inputSchema: {
         isolation: z.enum(["local", "worktree"]),
@@ -1850,26 +1892,24 @@ function createToolCatalog(
           .string()
           .optional()
           .describe(
-            "Local directory or source checkout. Defaults to your current workspace. Local isolation adopts an existing directory and never creates one.",
+            "Local directory or source checkout (defaults to current workspace). Local never creates a directory.",
           ),
         projectId: z
           .string()
           .optional()
-          .describe(
-            "Existing project id to own the workspace. When omitted, ownership follows the folder; see the tool description.",
-          ),
+          .describe("Existing project ID to own the workspace; defaults from folder."),
         newProject: z
           .boolean()
           .optional()
           .describe(
-            "Local isolation on this host only. True registers path as its own project, reusing a project already rooted there, and files the workspace under it. Cannot be combined with projectId or serverId, and never restores an archived project.",
+            "Local on this host only: register path as its own project (incompatible with projectId/serverId; never restores archived).",
           ),
         title: z.string().trim().min(1).optional(),
         background: z
           .boolean()
           .optional()
           .describe(
-            "True hides the workspace from default lists and the sidebar while its contents remain durable and accessible; omit background to inherit your current workspace’s value (false without a caller), and override it only when the user explicitly asks.",
+            "Hide from default lists and sidebar (inherits current workspace; override only when asked).",
           ),
         mode: z
           .enum(["branch-off", "checkout-branch", "checkout-pr"])
@@ -2082,7 +2122,7 @@ function createToolCatalog(
     {
       title: "Switch thread account",
       description:
-        "Switch one thread, or a snapshot of a workspace or project's threads on a source account. provider is the target account id, or account/model to also select the model. Requires a reason. Each thread switches, refuses with a refusalCode, or is skipped independently. A dry run checks only the source thread's eligibility and scope (preview.sourceEligible); it does not check the target account and changes no sessions, history or journals.",
+        "Switch one thread, or workspace/project threads on sourceProvider, to provider (accountId or accountId/model) with a reason. Each thread switches, refuses with refusalCode, or skips independently. dryRun checks only source eligibility (preview.sourceEligible) without touching state.",
       inputSchema: {
         agentId: z.string().min(1).optional(),
         workspaceId: z.string().min(1).optional(),
@@ -2261,7 +2301,7 @@ function createToolCatalog(
     {
       title: "Create agent",
       description:
-        "Create an agent. Agent-scoped creation defaults to your workspace and creates your subagent. Top-level creation without workspaceId creates a new local workspace. Requires an initial prompt. Only a worker team supervisor can omit provider/model for quota-aware account selection. For a different provider, set settings.modeId from inspect_provider; omission is accepted for targets with no modes and for unattended execution supported by the target. Do not guess; call list_providers and list_models first if uncertain.",
+        "Create an agent with an initialPrompt. Agent-scoped calls inherit your workspace as a subagent; top-level calls without workspaceId create a local workspace. Only a team supervisor may omit provider/model. For another provider, check list_providers/list_models/inspect_provider and pass settings.modeId when required.",
       inputSchema: createAgentInputSchema,
       outputSchema: {
         agentId: z.string(),
@@ -2356,7 +2396,7 @@ function createToolCatalog(
     {
       title: "Request a lead launch",
       description:
-        "Ask the owner to start a lead thread on a preset other than your worker preset, for example the lead of a new workspace. The daemon resolves the exact launch, asks the owner on your thread and starts nothing until the owner chooses an option in the app. There is no timeout and no default. The lead is a peer, not your subagent. You cannot revise the question; withdraw it with update_questions to cancel. The owner's answer arrives as a message with the new thread's ID. Create the workspace first with create_workspace. Only for threads launched with a worker preset; others use create_agent.",
+        "Ask the owner to start a peer lead thread on a preset other than your worker preset (for worker-preset threads only; others use create_agent). Create the workspace first. No timeout or default; cancel via update_questions withdraw. Owner reply returns the new thread ID.",
       inputSchema: {
         workspaceId: z.string().min(1).describe("Existing workspace for the lead."),
         profileId: z.string().min(1).describe("Preset to launch, from list_profiles."),
@@ -3043,7 +3083,7 @@ function createToolCatalog(
       {
         title: "Read task owner evidence",
         description:
-          "Read exact owner-principal messages retained for this task when resolving prior authorization or supersession. Read all pages through the latest receipt. Interpret actor, target, actions and scope from the original messages; later scoped instructions do not erase unrelated constraints. Queue receipts include queueOperation metadata for submissions, edits and deletions. They record received intent before queue commit, not current queue content or successful delivery; a later commit can fail. Evidence is not an executable grant or proof of human authorship. No authority transfers to child agents or Factory workers. Managed review, sandbox policy, required checks and independent review still apply. This tool cannot read another task or write authority.",
+          "Read exact owner-principal messages retained for this task to resolve prior authorization or supersession. Read all pages to latestSequence; later scoped messages do not erase unrelated constraints. Queue receipts record pre-commit intent, not delivery. Evidence grants no authority, does not transfer to child/Factory agents, and cannot bypass reviews, checks, or sandbox policy.",
         inputSchema: {
           afterSequence: z.number().int().nonnegative().default(0),
           limit: z.number().int().min(1).max(20).default(10),
@@ -4104,13 +4144,7 @@ function createToolCatalog(
     {
       title: "List agent profiles",
       description:
-        "List agent profiles: named provider/model/mode bundles a human configured for specific " +
-        "kinds of work. Read each profile's `notes` to pick the one that fits the task you're " +
-        "delegating. Launch with create_agent.profileId set to its id and provider set to " +
-        "a compatible account/model pair. Profile IDs are shared across accounts; choose the account separately using list_providers. The preset " +
-        "must have an explicit model. The daemon resolves its instructions, reasoning, " +
-        "features, and worker configuration. Supervisors must use their configured worker " +
-        "preset. Returns an empty list if none are configured.",
+        "List configured agent presets (provider/model/mode bundles). Read each profile's notes to choose, then pass profileId and a compatible account/model from list_providers to create_agent. Supervisors must use their configured worker preset.",
       inputSchema: {},
       outputSchema: {
         profiles: z.array(AgentProfileSchema),
@@ -4308,26 +4342,31 @@ function createToolCatalog(
       inputSchema: {
         agentId: z.string(),
         requestId: z.string(),
-        response: AgentPermissionResponseSchema,
+        response: PermissionResponseToolSchema,
       },
       outputSchema: {
         success: z.boolean(),
       },
     },
     async ({ agentId, requestId, response }) => {
+      const parsed = AgentPermissionResponseSchema.safeParse(response);
+      if (!parsed.success) {
+        throw new PaseoToolInputError(parsed.error.message, parsed.error.issues);
+      }
+      const validatedResponse = parsed.data;
       const ceiling = ceilingReport("respond_to_permission");
       guardCeiling(undefined, () => ceiling.noteTarget(agentId));
       await respondToAgentPermission({
         agentManager,
         agentId,
         requestId,
-        response,
+        response: validatedResponse,
         logger: childLogger,
       });
       // Who answered whose prompt is the fact the ceiling depends on.
       guardCeiling(undefined, () =>
         callerAgentId && callerAgentId !== agentId
-          ? ceiling.reportPermissionAnswer(agentId, response)
+          ? ceiling.reportPermissionAnswer(agentId, validatedResponse)
           : undefined,
       );
       return {
@@ -4407,4 +4446,33 @@ function archiveWorktreeDependencies(
       ),
     sessionLogger: context.logger,
   };
+}
+
+function maybeRegisterExecutionNodeTools(
+  registerTool: Parameters<typeof registerExecutionNodeTools>[0],
+  options: PaseoToolHostDependencies,
+  agentManager: AgentManager,
+  callerAgentId: string | undefined,
+): void {
+  const nodeRegistry = options.executionNodes?.();
+  if (!nodeRegistry) return;
+  registerExecutionNodeTools(registerTool, nodeRegistry, {
+    hostId: options.serverId ?? "local",
+    paseoHome: options.paseoHome,
+    callerAgentId,
+    resolveScope: () => {
+      if (!callerAgentId) return {};
+      const managed = agentManager.getAgent(callerAgentId);
+      if (!managed) {
+        return { attachedNodeIds: [] };
+      }
+      return {
+        workspaceId: managed.workspaceId,
+        workspaceCwd: managed.cwd,
+        workspaceRootIdentity: managed.workspaceRootIdentity,
+        attachedNodeIds: managed.config.attachedNodeIds,
+        primaryNodeId: managed.config.primaryNodeId,
+      };
+    },
+  });
 }

@@ -398,14 +398,13 @@ test("listImportableProviderSessions includes a provider session after its Paseo
     },
     agentStorage: {
       list: async () => [
-        {
+        makeStoredProviderSession({
+          id: "00000000-0000-4000-8000-000000000632",
           provider: "claude",
+          cwd,
+          sessionId: "archived-session",
           archivedAt: "2026-04-30T12:01:00.000Z",
-          persistence: {
-            provider: "claude",
-            sessionId: "archived-session",
-          },
-        } as StoredAgentRecord,
+        }),
       ],
     },
     providerSnapshotManager: { getProviderLabel: () => "Claude" },
@@ -442,15 +441,13 @@ test("listImportableProviderSessions includes an archived provider session still
     },
     agentStorage: {
       list: async () => [
-        {
+        makeStoredProviderSession({
           id: agentId,
           provider: "claude",
+          cwd,
+          sessionId: "archived-live-session",
           archivedAt: "2026-04-30T12:01:00.000Z",
-          persistence: {
-            provider: "claude",
-            sessionId: "archived-live-session",
-          },
-        } as StoredAgentRecord,
+        }),
       ],
     },
     providerSnapshotManager: { getProviderLabel: () => "Claude" },
@@ -581,6 +578,7 @@ test("normalizeImportAgentRequest accepts new and legacy import handle shapes", 
 
 function makeStoredProviderSession(input: {
   id: string;
+  provider?: "claude" | "codex";
   cwd: string;
   sessionId: string;
   nativeHandle?: string;
@@ -588,9 +586,10 @@ function makeStoredProviderSession(input: {
   labels?: Record<string, string>;
   archivedAt?: string | null;
 }): StoredAgentRecord {
+  const provider = input.provider ?? "codex";
   return {
     id: input.id,
-    provider: "codex",
+    provider,
     cwd: input.cwd,
     workspaceId: input.workspaceId ?? "ws-archived",
     createdAt: "2026-04-30T10:00:00.000Z",
@@ -598,12 +597,12 @@ function makeStoredProviderSession(input: {
     lastActivityAt: "2026-04-30T10:30:00.000Z",
     lastUserMessageAt: null,
     labels: input.labels ?? {},
-    config: { provider: "codex", cwd: input.cwd },
+    config: { provider, cwd: input.cwd },
     persistence: {
-      provider: "codex",
+      provider,
       sessionId: input.sessionId,
       nativeHandle: input.nativeHandle ?? input.sessionId,
-      metadata: { provider: "codex", cwd: input.cwd },
+      metadata: { provider, cwd: input.cwd },
     },
     archivedAt: input.archivedAt === undefined ? "2026-04-30T12:00:00.000Z" : input.archivedAt,
   };

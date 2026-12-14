@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, realpath } from "node:fs/promises";
-import { devNull } from "node:os";
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { devNull, tmpdir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -80,7 +80,12 @@ export async function evidenceDirectory(parent: string, ...components: string[])
 
 export function createEvidenceGit(binary = "/usr/bin/git") {
   if (!isAbsolute(binary)) throw new Error("Configure an absolute Git executable.");
-  return async (cwd: string, args: readonly string[], limits: { maxBuffer?: number } = {}) => {
+  async function run(
+    cwd: string,
+    args: readonly string[],
+    limits: { maxBuffer?: number },
+    globalConfig: string,
+  ) {
     const { stdout } = await exec(
       binary,
       [
@@ -100,7 +105,7 @@ export function createEvidenceGit(binary = "/usr/bin/git") {
           HOME: process.env.HOME,
           ...(process.env.GH_CONFIG_DIR ? { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR } : {}),
           GIT_CONFIG_NOSYSTEM: "1",
-          GIT_CONFIG_GLOBAL: devNull,
+          GIT_CONFIG_GLOBAL: globalConfig,
           GIT_TERMINAL_PROMPT: "0",
           GIT_NO_LAZY_FETCH: "1",
           LC_ALL: "C",
@@ -111,6 +116,21 @@ export function createEvidenceGit(binary = "/usr/bin/git") {
       },
     );
     return stdout;
+  }
+  return async (cwd: string, args: readonly string[], limits: { maxBuffer?: number } = {}) => {
+    if (process.platform !== "win32") return run(cwd, args, limits, devNull);
+    // Git for Windows cannot read Node's null-device path as its global configuration.
+    const temp = tmpdir();
+    if (!isAbsolute(temp))
+      throw new Error("Factory evidence requires an absolute temporary directory.");
+    const directory = await mkdtemp(join(await realpath(temp), "factory-evidence-git-"));
+    try {
+      const config = join(directory, "empty.gitconfig");
+      await writeFile(config, "", { flag: "wx", mode: 0o600 });
+      return await run(cwd, args, limits, config);
+    } finally {
+      await rm(directory, { recursive: true, force: true, maxRetries: 2 });
+    }
   };
 }
 

@@ -5,6 +5,7 @@ import {
   factoryCodexTurn,
   openManagedFactoryCodex,
   type FactoryManagedCodexAccount,
+  type FactoryBuilderSession,
   type FactoryCodexOpening,
   verifyFactoryCodexConfig,
   verifyFactoryCodexThread,
@@ -75,6 +76,7 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type NativeSessionLocation,
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ResolveAgentDefaultModeInput,
@@ -115,6 +117,7 @@ import {
   splitCodexMcpToolResultImages,
 } from "./codex/tool-call-mapper.js";
 import { normalizeCodexFilePath } from "./codex/tool-call-detail-parser.js";
+import type { ExternalProcessEnv } from "../../paseo-env.js";
 import {
   checkProviderLaunchAvailable,
   createProviderEnv,
@@ -153,6 +156,13 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
+import { carryCodexSession, readCodexDeclaredProvider, sameFile } from "./codex/session-carry.js";
+import {
+  type CodexThreadWriterLookup,
+  findCodexThreadWriter,
+  isCodexWriterConflict,
+} from "./codex/writer-lock.js";
+import { NativeSessionBusyError, type NativeSessionHolder } from "../native-session-busy.js";
 import {
   type CodexHistoryRow,
   CodexThreadHistoryTooLargeError,
@@ -179,6 +189,8 @@ import {
   THINKING_APPLIES_NEXT_TURN_NOTICE,
 } from "../provider-notices.js";
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
+import { findCodexRollout, lastCodexTurnSettings } from "./codex-rollout-settings.js";
+import { readSessionFileSettings } from "./session-file-settings.js";
 import {
   applyCodexToolPolicy,
   CodexProviderOptionsSchema,
@@ -375,7 +387,9 @@ interface CodexAppServerClientLike {
 interface CodexAppServerAgentDeps {
   environment?: Record<string, string>;
   /** Resolves fresh installation authority for the already-selected provider on each opening. */
-  factoryManagedAccount?(): Promise<FactoryManagedCodexAccount | null>;
+  factoryManagedAccount?(
+    builder?: FactoryBuilderSession,
+  ): Promise<FactoryManagedCodexAccount | null>;
   factoryOpening?: FactoryCodexOpening;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   customProvider?: {
@@ -386,6 +400,8 @@ interface CodexAppServerAgentDeps {
   customCodexConfig?: CodexCustomProviderConfig | null;
   // The CODEX_HOME the session's app-server runs with; prompts and skills are read from it.
   codexHome?: string;
+  /** Names the program holding a thread's writer lock; tests replace the process lookup. */
+  findThreadWriter?: CodexThreadWriterLookup;
   /**
    * Observes each app-server child this client spawns outside protected custody. The durable
    * session host records the pid so an app-server orphaned by a host crash can be stopped later;
@@ -687,9 +703,15 @@ export async function findCodexMicrosoftStoreBinary(): Promise<string | null> {
   return null;
 }
 
+const MACOS_CHATGPT_CODEX_BINARY =
+  "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
+
 export async function findDefaultCodexBinary(): Promise<string | null> {
   const pathBinary = await findExecutable("codex");
   if (pathBinary) return pathBinary;
+  if (process.platform === "darwin" && (await probeExecutable(MACOS_CHATGPT_CODEX_BINARY))) {
+    return MACOS_CHATGPT_CODEX_BINARY;
+  }
   return await findCodexMicrosoftStoreBinary();
 }
 
@@ -3480,7 +3502,7 @@ function toCodexTextInput(text: string): Extract<CodexAppServerUserInput, { type
 export function buildCodexAppServerEnv(
   runtimeSettings?: ProviderRuntimeSettings,
   launchEnv?: Record<string, string>,
-) {
+): ExternalProcessEnv {
   return createProviderEnv({
     runtimeSettings,
     overlays: [launchEnv],
@@ -3683,6 +3705,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
+  private activeTurnHadToolCall = false;
+  private activeTurnHadAssistantMessage = false;
   private readonly userMessageTurnIndexes = new Map<string, number>();
   private readonly userMessageTurnIds: string[] = [];
   private readonly userMessageProviderTurnIds = new Map<string, string>();
@@ -3947,7 +3971,10 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private verifiedThreadRollback(userAgent: unknown): boolean {
     if (!this.config.factoryCodexBoundary) return codexServerHasThreadRollback(userAgent);
-    if (typeof userAgent !== "string" || !/\b0\.162\.1\b/u.test(userAgent))
+    const product = typeof userAgent === "string" ? userAgent.trim().split(/\s+/u)[0] : undefined;
+    const separator = product ? product.indexOf("/") : -1;
+    const version = separator > 0 ? product!.slice(separator + 1) : "";
+    if (version !== "0.162.1" && version !== "0.169.0-alpha.11.1")
       throw new Error("This Codex build has no verified Factory sandbox contract.");
     return false;
   }
@@ -4685,6 +4712,8 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.verifyGovernedThreadResponse(response, this.currentThreadId);
       this.rememberResolvedSandboxPolicy(response);
     } catch (error) {
+      // Before the Factory and automatic exits below, so a Factory owner is told too.
+      await this.throwIfHeldElsewhere(error, this.currentThreadId, automaticRecoveryPermit);
       // Never unarchive/resume in the automatic path, even after a native lookup error.
       if (!this.mayUnarchive(automaticRecoveryPermit)) throw error;
       const threadId = this.currentThreadId;
@@ -4706,6 +4735,35 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.logger.warn({ error, threadId }, "Failed to resume persisted Codex thread");
       throw new Error(`Failed to resume Codex thread ${threadId}: ${message}`, { cause: error });
     }
+  }
+
+  /**
+   * A resume refused because another program writes the thread becomes a busy refusal naming
+   * that program. The automatic path keeps the native error: no owner reads it there.
+   */
+  private async throwIfHeldElsewhere(
+    error: unknown,
+    threadId: string,
+    automaticRecoveryPermit: QuotaAdmissionPermit | undefined,
+  ): Promise<void> {
+    if (automaticRecoveryPermit || !isCodexWriterConflict(error)) return;
+    this.logger.warn({ error, threadId }, "Codex thread is held by another program");
+    const findWriter = this.deps.findThreadWriter ?? findCodexThreadWriter;
+    let holder: NativeSessionHolder | null = null;
+    try {
+      holder = await findWriter({ codexHome: this.codexHome, threadId });
+    } catch (lookupError) {
+      // Naming the holder is best effort; the refusal stands without it.
+      this.logger.debug({ err: lookupError, threadId }, "Could not name the Codex thread's holder");
+    }
+    throw new NativeSessionBusyError({
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      holder,
+      // Factory threads stay on their governed thread; a copy would leave that boundary.
+      canContinueInCopy: !this.config.factoryCodexBoundary,
+      cause: error,
+    });
   }
 
   private parseSlashCommandInput(text: string): { commandName: string; args?: string } | null {
@@ -6485,6 +6543,15 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private emitEvent(event: AgentStreamEvent): void {
+    if (event.type === "turn_started") {
+      this.activeTurnHadToolCall = false;
+      this.activeTurnHadAssistantMessage = false;
+    } else if (event.type === "timeline") {
+      if (event.item.type === "tool_call") this.activeTurnHadToolCall = true;
+      else if (event.item.type === "assistant_message" && event.item.text.trim().length > 0) {
+        this.activeTurnHadAssistantMessage = true;
+      }
+    }
     if (
       event.type === "turn_failed" &&
       (isCodexRefreshRejection(event.error) || isCodexRefreshRejection(event.diagnostic))
@@ -7423,7 +7490,14 @@ export class CodexAppServerAgentSession implements AgentSession {
         type: "turn_failed",
         provider: CODEX_PROVIDER,
         error: parsed.errorMessage ?? "Codex turn failed",
-        ...(parsed.errorInfo === "usageLimitExceeded" ? { code: "quota_exhausted" } : {}),
+        ...(parsed.errorInfo === "usageLimitExceeded"
+          ? {
+              code: "quota_exhausted",
+              usageLimit: {
+                unproductive: !this.activeTurnHadToolCall && !this.activeTurnHadAssistantMessage,
+              },
+            }
+          : {}),
       });
     } else if (parsed.status === "interrupted") {
       this.dismissInterruptedAsyncQuestions();
@@ -7453,6 +7527,8 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private resetTurnTrackingState(): void {
     this.latestPlanResult = null;
+    this.activeTurnHadToolCall = false;
+    this.activeTurnHadAssistantMessage = false;
     this.emittedItemStartedIds.clear();
     this.emittedItemCompletedIds.clear();
     this.emittedProviderSubagentUserMessageKeys.clear();
@@ -8477,14 +8553,19 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   private async openFactoryCodex(
     config: AgentSessionConfig,
+    agentId: string | undefined,
     previous?: { identity: unknown },
   ): Promise<FactoryCodexOpening | undefined> {
     if (!config.factoryCodexBoundary) return undefined;
     const custom = this.deps.customProvider;
     if (custom && custom.extends !== CODEX_PROVIDER)
       throw new Error("Factory requires a verified native Codex provider.");
+    const builder =
+      agentId && config.factoryCodexBoundary === "checkout-write"
+        ? { agentId, cwd: config.cwd }
+        : undefined;
     return openManagedFactoryCodex({
-      account: await this.deps.factoryManagedAccount?.(),
+      account: await this.deps.factoryManagedAccount?.(builder),
       providerId: custom?.id ?? CODEX_PROVIDER,
       runtime: this.runtimeSettings,
       cwd: config.cwd,
@@ -8743,7 +8824,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const boundary = sessionConfig.factoryCodexBoundary;
     const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
-    const factoryOpening = await this.openFactoryCodex(sessionConfig);
+    const factoryOpening = await this.openFactoryCodex(sessionConfig, launchContext?.agentId);
     const environment =
       factoryOpening?.environment ??
       buildCodexAppServerEnv(this.runtimeSettings, launchContext?.env);
@@ -8793,7 +8874,7 @@ export class CodexAppServerAgentClient implements AgentClient {
     const boundary = merged.factoryCodexBoundary;
     const goalsEnabled = !boundary && (await this.resolveGoalsEnabled());
     const autoReviewEnabled = !boundary && (await this.resolveAutoReviewEnabled());
-    const factoryOpening = await this.openFactoryCodex(merged, {
+    const factoryOpening = await this.openFactoryCodex(merged, launchContext?.agentId, {
       identity: handle.metadata?.factoryAccountIdentity,
     });
     const environment =
@@ -8972,20 +9053,126 @@ export class CodexAppServerAgentClient implements AgentClient {
     }
   }
 
+  async locateNativeSession(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null> {
+    if (!(handle.nativeHandle ?? handle.sessionId)) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    const { backend, unsure } = await this.nativeSessionBackend(env);
+    return {
+      handle,
+      home: resolveCodexHomeDir(env),
+      backend,
+      ...(unsure ? { backendUnsure: true } : {}),
+    };
+  }
+
+  /** Copies another Codex account's thread into this account's `CODEX_HOME`. */
+  async carryNativeSession(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null> {
+    const threadId = source.handle.nativeHandle ?? source.handle.sessionId;
+    if (!threadId || (await isPrivateAcceptanceNativeSession("codex", threadId))) return null;
+    const env = buildCodexAppServerEnv(this.runtimeSettings, launchEnv);
+    const own = await this.nativeSessionBackend(env);
+    if (source.backend !== own.backend) return null;
+    // A profile change stays in one home, whose `config.toml` then cannot differ.
+    if (
+      (source.backendUnsure || own.unsure) &&
+      !(await sameFile(source.home, resolveCodexHomeDir(env)))
+    )
+      return null;
+    const carried = await carryCodexSession({
+      threadId,
+      sourceHome: source.home,
+      targetHome: resolveCodexHomeDir(env),
+    });
+    if (!carried) return null;
+    // The target's own configuration applies; none of the source account's settings ride along.
+    const cwd = source.handle.metadata?.cwd;
+    return {
+      provider: CODEX_PROVIDER,
+      sessionId: threadId,
+      nativeHandle: threadId,
+      metadata: { provider: CODEX_PROVIDER, threadId, ...(typeof cwd === "string" ? { cwd } : {}) },
+    };
+  }
+
+  /**
+   * The model provider and endpoint this account's threads were produced by. Without a Paseo
+   * custom provider, the account's own `config.toml` chooses them. Unsure when that file cannot
+   * be read with certainty; the launch environment alone is then counted.
+   */
+  private async nativeSessionBackend(
+    env: NodeJS.ProcessEnv,
+  ): Promise<{ backend: string; unsure: boolean }> {
+    const endpoint = env.OPENAI_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
+    const custom = this.customProviderConfig();
+    if (custom) {
+      return { backend: [custom.model_provider, endpoint].join(" ").trim(), unsure: false };
+    }
+    const declared = await readCodexDeclaredProvider(resolveCodexHomeDir(env));
+    const declaredEndpoint = declared?.baseUrl?.trim().replace(/\/+$/, "") ?? "";
+    // Each override is named, so one account's value is never read as another's setting.
+    const overrides = (["openaiBaseUrl", "chatgptBaseUrl"] as const).flatMap((name) => {
+      const value = declared?.[name]?.trim().replace(/\/+$/, "");
+      return value ? [`${name}=${value}`] : [];
+    });
+    return {
+      backend: [declared?.provider ?? "openai", endpoint, declaredEndpoint, ...overrides]
+        .join(" ")
+        .trim(),
+      unsure: declared === null,
+    };
+  }
+
   async importSession(input: ImportProviderSessionInput, context: ImportProviderSessionContext) {
-    await this.assertPublicHistory(input, context.launchContext?.env);
+    const launchEnv = context.launchContext?.env;
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
     return importSessionFromPersistence({
       provider: CODEX_PROVIDER,
       request: input,
       context,
       resumeSession: this.resumeSession.bind(this),
+      readSettings: () => this.readRolloutSettings(input, reportedPath, launchEnv),
     });
+  }
+
+  async readConversationSettings(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ) {
+    const reportedPath = await this.readPublicThreadPath(input, launchEnv);
+    return this.readRolloutSettings(input, reportedPath, launchEnv);
+  }
+
+  private async readRolloutSettings(
+    input: ImportProviderSessionInput,
+    reportedPath: string | null,
+    launchEnv: Record<string, string> | undefined,
+  ) {
+    const home = resolveCodexHomeDir(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
+    const rollout = await findCodexRollout({
+      home,
+      threadId: input.providerHandleId,
+      reportedPath,
+    });
+    return rollout ? readSessionFileSettings(rollout, lastCodexTurnSettings) : null;
   }
 
   async assertPublicHistory(
     input: Pick<ImportProviderSessionInput, "providerHandleId">,
     launchEnv?: Record<string, string>,
-  ) {
+  ): Promise<void> {
+    await this.readPublicThreadPath(input, launchEnv);
+  }
+
+  private async readPublicThreadPath(
+    input: Pick<ImportProviderSessionInput, "providerHandleId">,
+    launchEnv: Record<string, string> | undefined,
+  ): Promise<string | null> {
     if (await isPrivateAcceptanceNativeSession("codex", input.providerHandleId))
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
     let thread: ReturnType<typeof toObjectRecord>;
@@ -9013,12 +9200,13 @@ export class CodexAppServerAgentClient implements AgentClient {
       // An archived thread or an older app-server may not support this optional metadata read.
       // The ordinary history path retains its own provider diagnostics.
       this.logger.debug("Native Codex import metadata unavailable");
-      return;
+      return null;
     }
     if (thread && thread.id !== input.providerHandleId)
       throw new Error("Codex returned a different native thread identity.");
     if (typeof thread?.cwd === "string" && isPrivateAcceptanceWorkspace(thread.cwd))
       throw new Error("Private Factory Acceptance sessions cannot be imported.");
+    return typeof thread?.path === "string" && thread.path ? thread.path : null;
   }
 
   async getCatalogCacheKey(_options: FetchCatalogOptions): Promise<string> {
@@ -9110,6 +9298,46 @@ export class CodexAppServerAgentClient implements AgentClient {
 
   async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.updateNativeThreadArchiveState(handle, "restore");
+  }
+
+  /**
+   * Copies a thread another program writes into a new thread with its whole history. A fork
+   * reads the original without taking its writer lock; this short-lived app-server holds the
+   * copy's lock only until it exits, so the caller then resumes the copy as usual.
+   */
+  async forkNativeSession(
+    handle: AgentPersistenceHandle,
+    options: { cwd: string; env?: Record<string, string> },
+  ): Promise<AgentPersistenceHandle> {
+    const threadId = handle.nativeHandle ?? handle.sessionId;
+    if (await isPrivateAcceptanceNativeSession("codex", threadId))
+      throw new Error("Private Factory Acceptance sessions cannot be copied.");
+    const params: CodexThreadForkParams = { threadId, cwd: options.cwd, excludeTurns: true };
+    const custom = this.customProviderConfig();
+    if (custom) {
+      // A provider on its own endpoint is defined only in per-thread config, as on start.
+      params.modelProvider = custom.model_provider;
+      params.config = { ...custom };
+    }
+    // The launch environment, account home last, selects the CODEX_HOME the resume will read.
+    const child = await this.spawnAppServer(options.env);
+    const client = new CodexAppServerClient(child, this.logger);
+    try {
+      await client.request("initialize", buildCodexAppServerInitializeParams());
+      client.notify("initialized", {});
+      const copy = await forkCodexThread(client, params);
+      return {
+        provider: handle.provider,
+        sessionId: copy.thread.id,
+        nativeHandle: copy.thread.id,
+        metadata: { ...handle.metadata, threadId: copy.thread.id },
+      };
+    } finally {
+      // A copy that was made stays usable even if this short-lived server is slow to stop.
+      await client.dispose().catch((disposeError: unknown) => {
+        this.logger.warn({ err: disposeError, threadId }, "Codex copy server did not stop cleanly");
+      });
+    }
   }
 
   private async updateNativeThreadArchiveState(

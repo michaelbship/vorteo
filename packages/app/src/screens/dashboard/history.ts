@@ -18,19 +18,21 @@ export interface DashboardBucket {
   intervals?: Map<string, IntervalObservation>;
 }
 
-export function getDashboardWindow(samples: readonly DashboardSample[], days: number) {
-  const bucketMs = days === 1 ? DASHBOARD_HOUR_MS : 24 * DASHBOARD_HOUR_MS;
-  const bucketCount = days === 1 ? 24 : days;
+export function latestDashboardSamplesByHour(samples: readonly DashboardSample[]) {
   const byHour = new Map<number, DashboardSample>();
-  let lastHour = -Infinity;
-
   for (const sample of samples) {
     const hour = Math.floor(Date.parse(sample.at) / DASHBOARD_HOUR_MS);
     const previous = byHour.get(hour);
-    if (!previous || sample.at > previous.at) byHour.set(hour, sample);
-    lastHour = Math.max(lastHour, hour);
+    if (!previous || Date.parse(sample.at) > Date.parse(previous.at)) byHour.set(hour, sample);
   }
+  return byHour;
+}
 
+export function getDashboardWindow(samples: readonly DashboardSample[], days: number) {
+  const bucketMs = days === 1 ? DASHBOARD_HOUR_MS : 24 * DASHBOARD_HOUR_MS;
+  const bucketCount = days === 1 ? 24 : days;
+  const byHour = latestDashboardSamplesByHour(samples);
+  const lastHour = Math.max(...byHour.keys());
   const latest = byHour.get(lastHour);
   if (!latest) return { latest, points: [], keys: [] };
 

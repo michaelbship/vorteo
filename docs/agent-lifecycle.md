@@ -205,7 +205,11 @@ left in progress.
   Providers do not report cache writes in that line; read them from the session transcript.
 
 Each review uses the same retained thread and does not create a worker. Manual goal pauses,
-usage limits, queue and restart holds prevent these reviews. A review cannot replace a wake
+usage limits, account quota holds, queue and restart holds prevent these reviews. Blocked-work
+reviews check the account quota gate per account and model before claiming or starting a turn,
+returning the cap slot and skipping unchanged-review ladder spend when a started turn stops with
+`quota_exhausted`.
+A review cannot replace a wake
 source: an agent that waits on a build or job should start a watcher, and
 [hosted sessions](#runtime-residency) keep live background work alive.
 Confirmed blocked goals also enter this review path without a checklist item. A durable
@@ -222,7 +226,8 @@ closure or merge; `merged` requires a merge. A PR closed without merge makes a
 `merged` condition unavailable, restoring existing opt-in review eligibility. Readiness and capability advertisement
 follow the live monitor lifecycle. Only blocked items with an exact current unspent generation and live monitoring
 availability are excluded from timed reviews. The service uses shared admission without
-spending review slots. Monitoring itself uses no model; an admitted
+spending review slots, consulting the account quota gate before loading a runtime so
+held accounts leave the condition armed and unspent. Monitoring itself uses no model; an admitted
 wake resumes the existing full thread. Local Factory authority is captured only after queued
 operations settle. Another queued operation, service stop or parent-chain change invalidates
 that authority before wake reservation; refused claims remain unspent.
@@ -503,7 +508,9 @@ Claude Code announces subagent lifecycle on the SDK stream (`task_started` / `ta
 
 Archived Vorteo subagents disappear from the track, by design. To remove one from the track without closing its tab, use the **archive button** on the row — it opens a confirm dialog and archives the subagent on confirm. Provider-owned rows have no individual Vorteo lifecycle controls.
 
-The **Archive finished** row at the foot of the panel covers every finished row. It archives idle or errored managed Vorteo subagents one at a time, and hides completed, failed, or canceled provider-owned rows in the current app session. Native sessions and timelines are untouched. Running and initializing children remain in the track. If a hidden provider child starts running again, the app brings it back to the track.
+The **Clear finished** action in the card header archives the managed workers the card counts as finished. The app and the daemon's guarded archive decide this with one rule (`workerHold` in the protocol package): the worker stopped without an error, no permission prompt, async question or open question waits for the owner, nothing on its record will wake it (a blocked or review checklist item, an answer not yet delivered, a usage or quota hold, an active goal), and every worker it started that the archive would take is finished too. A worker whose idle session the daemon released after 30 minutes and saved as `closed` is finished like any other. A worker below in another workspace or with an open tab is detached rather than archived, so it does not keep its parent. The heading badge, the folded line, the button and the confirmation all count this one group. Workers that need input or failed stay visible for inspection, including one released after a failed turn, and can still be archived individually. When multiple workers qualify, the app asks for confirmation. A row leaves only once its host has archived it. When Clear keeps or cannot archive anything, one line under the heading says how many were cleared and names each worker it kept or could not archive, with the reason. It covers every worker you confirmed, including one that changed while the confirmation was open, and it stays until you dismiss it, press Clear again or leave the thread, even if no rows remain. A worker the card would keep, or no longer has, is read again from its host first; one whose host cannot be asked is reported as unconfirmed, never counted as cleared. The daemon checks the worker’s current parent, the rule and the workers below it before archiving. The separate provider action hides completed or canceled provider rows in the current app session; failed ones stay. Native sessions and timelines are untouched. If a hidden provider child starts running again, the app brings it back to the track.
+
+Compatibility exception: all of this needs a daemon that advertises `finishedWorkerArchive`. Against an older daemon, the card groups workers as main does: a worker is finished once its turn ended, a released one included. Clear finished takes exactly that finished group, so every count agrees and a worker in `error` stays, and archives each worker with main's plain archive. Main's grouping does not read `lastError`, so there a worker released after a failed turn reads as finished, as on main. While the app is connecting or reconnecting to a host, Clear finished is disabled and sends nothing: until the handshake arrives it is not known which archive the host takes. Each request sends only the archive it was selected under, checked against the handshake of the connection open when it runs. If the daemon was updated or rolled back meanwhile, for example while a request was paused offline, it sends nothing and Clear can be pressed again.
 
 To keep the agent alive but remove it from the parent's track, use **detach**. The daemon clears the relationship lifecycle labels, emits the normal agent update, and every client reclassifies the agent from subagent to root/sibling from that updated snapshot.
 
@@ -523,7 +530,7 @@ We considered universal decoupling (no tab close ever archives, archive is alway
 
 ### Subagent accumulation under long-lived parents
 
-A parent that spawns many subagents will see the panel's list grow; the pill only counts them. Managed Vorteo subagents can be archived individually or with **Archive finished**. That action hides finished provider-owned rows locally; this presentation state resets when the app restarts.
+The pill counts subagents as the list grows. Managed workers can be archived individually or with **Clear finished** when eligible. Dismissing a provider row hides it until the app restarts.
 
 ### Cross-client tab dismissal
 

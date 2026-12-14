@@ -100,8 +100,15 @@ Built-in plugins ship from `plugins/<id>/`, with `paseo-plugin.json`, `index.ser
 checks cover that registry. Unlisted directories do not load.
 
 The `worktree-include` built-in copies gitignored files selected by
-[`.worktreeinclude`](../public-docs/worktrees.md#copy-local-files-with-worktreeinclude)
+[`.worktreeinclude`](../public-docs/worktrees/worktreeinclude.md)
 before setup and agents, through `worktree.create.after`.
+
+The `classic` built-in adds two themes, Classic Dark and Classic Light, with stock Paseo's palettes
+and compact desktop sizes. Each connected host whose daemon includes it and that may supply client
+plugins offers them in the appearance settings' Plugin themes menu; they change nothing until
+someone picks one. The plugin is client-only, but the runtime starts a
+built-in from its server bundle, so its `index.server.ts` contributes nothing, as Factory's does. A
+client that refuses the optional theme fields gets the same two themes in eight colors.
 
 Desktop packaging ships the entire built-in plugin directory as an external resource,
 including declarations. The external esbuild compiler cannot read Electron's `app.asar`
@@ -830,6 +837,29 @@ contract. Unistyles needs every theme name at `StyleSheet.configure` time, so
 provider rewrites the matching slot when the selection changes. See [unistyles.md](unistyles.md)
 for the runtime-patching rules the appearance settings share.
 
+Optional fields refine the expansion. Extra `colors` set derived tones the small palette otherwise
+infers (among them `selection`, which tints the selected sidebar row and the active tab through
+`surfaceSidebarSelected` and `surfaceSelectedTab`, `panel`, the cards' `surfacePanel`, and
+`accentHover`, the primary button's hover fill, which otherwise follows `accentBright`),
+`status` replaces the status family (badge tints derive from it), `signalMarks: "colored"`
+maps the [signal tokens](design.md#1-character) to that status family (agent-state marks keep
+the built-in status mark colours, which a plugin theme cannot set yet), `projectIcons: "color"`
+drops the grayscale filter, and `font: "system"` uses the platform's interface font instead of the
+app's. `shape` sets the desktop [shape tokens](design.md#1-character): each field may only shrink its
+default, within 24px and the default height, with a header of at least 28px that fits its controls;
+undefined fields keep their defaults. Every field defaults to the value the palette derived before,
+so existing plugins render unchanged. The parser drops fields it does not know at every level, so a
+theme that only adds fields still loads with the fields this version supports; a new option for an
+existing field or a value outside this version's bounds still fails it. Every installed theme is
+built while the app renders, so `collectPluginThemes` leaves out, with a warning, a theme whose
+colors cannot be built rather than letting it take the interface down. `applyContributedTheme` writes the
+selected theme into its slot with the user's typography applied over the theme's own typeface, and
+`resolveThemeShape` writes the slot's shape, which `useThemeDimension()` reads back for layout
+math: the default on touch and compact layouts, and on pointer layouts the theme's shape with its
+heights grown by the interface text size, never past the default. The
+theme carries no plugin-supplied free text: on web, Unistyles writes every theme string into one
+shared stylesheet, where an unbalanced quote would break the rules after it.
+
 `addTheme` is a client registration and belongs in `index.client.tsx`. A client that predates it
 cannot evaluate that entry. Daemons advertise
 `features.pluginThemes` in `server_info`; the plugin theme catalog is the one place the app reads it, and
@@ -839,13 +869,38 @@ The selection persists as `theme: "plugin"` plus a `pluginThemeId` of `<pluginId
 so equal themes on several hosts coalesce the way sidebar contributions do. Two hosts can answer
 that id with different palettes, so picking a theme records its host through
 `rememberPluginContributionHost` and resolution prefers it; a peer connecting or dropping then does
-not repaint the app. Without a preference the sorted registry snapshot decides, so the result is
-stable rather than arrival-ordered. The app resolves that id
+not repaint the app. The preference lives in memory only. Without one, the host running the newest
+daemon decides, so a client connected to an older and a newer daemon shows the newer copy of a
+built-in theme. A valid version beats a missing or unparsable one, and the sorted registry
+snapshot breaks ties, so the result is stable rather than arrival-ordered. Two source revisions
+that report the same version tie. The app resolves that id
 against the installed catalog on every change; an id nothing contributes falls back to the default
 preference instead of painting the reserved slot's placeholder colors.
+
+Plugins load only after their host connects, so the app also remembers the live selected theme as
+`pluginThemeSnapshot`: its id, host, resolved name and contribution. At startup, while that host
+is configured and has not answered (its plugin catalog is loading, or its catalog request failed;
+it is asked again when the host reconnects or its plugins change),
+`resolveSelectedPluginTheme` paints the remembered copy, validated again, so a reload keeps the
+theme instead of flashing the default. A configured host that never connects keeps the copy until
+it answers or the user picks another theme; there is no timed fallback. The copy is cleared, and the
+app falls back as above, when its host answers without the theme, is no longer configured on this
+device (removed, or back with a new server id), or the copy no longer validates; the selection
+itself stays, so the theme returns if its plugin does. The copy does not decide which host's theme
+wins: its host only breaks a tie between hosts with equal or unknown daemon versions, after the
+host picked this session and before registry order, and never outranks a newer daemon. While its
+host has not connected, its version is the one recorded with the copy (`daemonVersion`; a copy
+without it counts as unknown), and the copy stays over another host's live theme unless that host
+runs a strictly newer daemon. Only the live theme is written back, so a plugin update that
+changes the theme refreshes the copy. The copy is saved on its own, without rewriting other app
+settings, and only while the stored selection is still that theme; a failed save is not retried in
+the same session. A theme registered with `addTheme` after the plugin's setup arrives after the
+catalog reads as ready, so its copy is cleared and saved again on every start; register themes
+during setup.
 
 Existing plugin authors should follow the standalone [v0.8 runtime-entry migration guide](../public-docs/plugins/migration.md).
 
 See `plugin-examples/local-plugin` for a native surface, `plugin-examples/linear` for a complete
-attachment-source example, `plugin-examples/timeline-items` for timeline projection, and
-`plugin-examples/catppuccin` for a theme.
+attachment-source example, `plugin-examples/timeline-items` for timeline projection,
+`plugin-examples/catppuccin` for a theme, and `plugins/classic` for a theme that uses the optional
+fields.

@@ -2437,7 +2437,7 @@ describe("HostRuntimeStore", () => {
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
       subscribe: {},
-      page: { limit: 200 },
+      page: { limit: 15 },
     });
 
     const snapshot = store.getSnapshot(host.serverId);
@@ -2453,7 +2453,7 @@ describe("HostRuntimeStore", () => {
     expect(fakeClient.fetchAgentsCalls[2]).toEqual({
       scope: "active",
       sort: [{ key: "updated_at", direction: "desc" }],
-      page: { limit: 200 },
+      page: { limit: 15 },
     });
 
     releaseDemand();
@@ -4564,5 +4564,96 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     expect(seenProbes).not.toContainEqual(expect.objectContaining({ endpoint: "metro-host:8081" }));
     expect(store.getHosts()).toHaveLength(0);
+  });
+
+  it("reconnectHost bypasses probe backoff and waits for an in-flight probe while activeClient is disconnected", async () => {
+    const primaryClient = makeConnectedProbeClient(5);
+    // Keep the dead primary connection disconnected on ensureConnected so fallback probing runs.
+    primaryClient.ensureConnected = () => undefined;
+    const relayClient = makeConnectedProbeClient(12);
+    let relayAttempts = 0;
+    const firstRelayProbeDone = createDeferred<void>();
+    const relayReconnectStarted = createDeferred<void>();
+    const releaseRelayProbe = createDeferred<void>();
+
+    const host = makeHost({
+      serverId: "srv_reconnect_now",
+      connections: [
+        {
+          id: "direct:lan:6767",
+          type: "directTcp",
+          endpoint: "lan.local:6767",
+        },
+        {
+          id: "relay:fallback",
+          type: "relay",
+          relayEndpoint: "relay.local:443",
+          daemonPublicKeyB64: "pk",
+        },
+      ],
+    });
+
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: ({ connection }) =>
+          (connection.id === "direct:lan:6767"
+            ? primaryClient
+            : relayClient) as unknown as DaemonClient,
+        connectToDaemon: async ({ connection }) => {
+          if (connection.id === "direct:lan:6767") {
+            return {
+              client: primaryClient as unknown as DaemonClient,
+              serverId: host.serverId,
+              hostname: null,
+            };
+          }
+          relayAttempts += 1;
+          if (relayAttempts === 1) {
+            firstRelayProbeDone.resolve();
+            throw new Error("relay unavailable initially");
+          }
+          relayReconnectStarted.resolve();
+          await releaseRelayProbe.promise;
+          return {
+            client: makeConnectedProbeClient(12) as unknown as DaemonClient,
+            serverId: host.serverId,
+            hostname: null,
+          };
+        },
+        getClientId: async () => "cid_reconnect_test",
+      },
+      storage: createMemoryHostRuntimeStorage(),
+    });
+
+    store.syncHosts([host]);
+    await waitForHostOnline(store, host.serverId);
+    await firstRelayProbeDone.promise;
+
+    // Primary drops while probe backoff would otherwise skip an immediate re-probe.
+    primaryClient.setConnectionState({ status: "disconnected", reason: "transport closed" });
+    await vi.waitFor(() => {
+      expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("error");
+    });
+
+    const reconnecting = store.reconnectHost(host.serverId, { timeoutMs: 2_000 });
+    await relayReconnectStarted.promise;
+    expect(relayAttempts).toBe(2);
+    // Must still be waiting for the relay probe rather than resolving prematurely while disconnected.
+    let settledEarly = false;
+    void reconnecting.then(() => {
+      settledEarly = true;
+      return undefined;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(settledEarly).toBe(false);
+
+    releaseRelayProbe.resolve();
+    await expect(reconnecting).resolves.toBe(true);
+    expect(store.getSnapshot(host.serverId)?.connectionStatus).toBe("online");
+    expect(store.getSnapshot(host.serverId)?.activeConnectionId).toBe("relay:fallback");
+
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession(host.serverId);
   });
 });

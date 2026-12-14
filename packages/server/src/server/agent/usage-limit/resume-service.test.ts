@@ -189,13 +189,17 @@ function harness(
   records: StoredAgentRecord[],
   options: {
     reading?: AccountUsageReading;
+    readUsage?: (provider: string, model?: string) => AccountUsageReading;
     autoResume?: boolean;
     pausedQueues?: string[];
+    onProviderRecovered?: (provider: string) => void;
+    recheckWaitingQueues?: () => Promise<void>;
   } = {},
 ) {
   let now = T0;
   const released: Array<{ id: string; text: string }> = [];
   const readings: string[] = [];
+  const readingCalls: Array<{ provider: string; model?: string }> = [];
   const byId = new Map(records.map((entry) => [entry.id, entry]));
   const update = async (
     id: string,
@@ -226,11 +230,15 @@ function harness(
         );
       },
     },
-    readUsage: async (provider) => {
+    readUsage: async (provider, model) => {
       readings.push(provider);
+      readingCalls.push({ provider, model });
+      if (options.readUsage) return options.readUsage(provider, model);
       return options.reading ?? { kind: "unknown" };
     },
     autoResumeEnabled: () => options.autoResume ?? true,
+    onProviderRecovered: options.onProviderRecovered,
+    recheckWaitingQueues: options.recheckWaitingQueues,
     logger,
     now: () => now,
   });
@@ -238,6 +246,7 @@ function harness(
     service,
     released,
     readings,
+    readingCalls,
     byId,
     at: (ms: number) => {
       now = ms;
@@ -334,6 +343,52 @@ describe("UsageLimitResumeService", () => {
     await h.service.tick();
     expect(h.released.map((entry) => entry.id)).toEqual(["ready"]);
     expect(h.byId.get("paused")?.config?.usageLimitHold?.releasedAt).toBeUndefined();
+  });
+
+  it("forwards thread models to readUsage, notifies recovered providers, and rechecks waiting queues", async () => {
+    const resetsAt = new Date(T0 + 90 * MINUTE).toISOString();
+    const recovered: string[] = [];
+    const recheckWaitingQueues = vi.fn(async () => {});
+    const h = harness(
+      [
+        record("anti-claude", hold({ resetsAt: undefined }), {
+          provider: "antigravity",
+          config: { model: "claude-opus-4-6", usageLimitHold: hold({ resetsAt: undefined }) },
+        }),
+        record("anti-gemini", hold({ resetsAt: undefined }), {
+          provider: "antigravity",
+          config: {
+            model: "gemini-2.5-pro",
+            usageLimitHold: hold({
+              stoppedAt: new Date(T0 + MINUTE).toISOString(),
+              resetsAt: undefined,
+            }),
+          },
+        }),
+      ],
+      {
+        readUsage: (_provider, model) =>
+          model === "claude-opus-4-6" ? { kind: "limited", resetsAt } : { kind: "available" },
+        onProviderRecovered: (provider) => recovered.push(provider),
+        recheckWaitingQueues,
+      },
+    );
+
+    h.at(T0 + 32 * MINUTE);
+    await h.service.tick();
+    expect(h.readingCalls).toEqual([
+      { provider: "antigravity", model: "claude-opus-4-6" },
+      { provider: "antigravity", model: "gemini-2.5-pro" },
+    ]);
+    expect(h.released.map((entry) => entry.id)).toEqual(["anti-gemini"]);
+    expect(h.byId.get("anti-claude")?.config?.usageLimitHold?.resetsAt).toBe(resetsAt);
+    expect(recovered).toEqual(["antigravity"]);
+    expect(recheckWaitingQueues).toHaveBeenCalledTimes(1);
+
+    // Waiting-queue recheck still runs when no threads carry stored holds.
+    const empty = harness([], { recheckWaitingQueues });
+    await empty.service.tick();
+    expect(recheckWaitingQueues).toHaveBeenCalledTimes(2);
   });
 });
 

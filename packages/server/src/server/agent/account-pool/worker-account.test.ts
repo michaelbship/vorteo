@@ -6,6 +6,7 @@ import {
   type WorkerAccountInput,
   type WorkerAccountPick,
 } from "./worker-account.js";
+import { usageForLaunchModel } from "./model-windows.js";
 
 const now = "2026-11-27T18:00:00.000Z";
 const soon = "2026-11-27T19:00:00.000Z";
@@ -357,4 +358,35 @@ describe("quota-picked worker account", () => {
       if (evidence) expect(candidates).toMatchObject(evidence);
     },
   );
+
+  it.each([
+    ["gemini-4-neon", ["gemini-5h"]],
+    ["claude-opus-5-5", ["3p-5h"]],
+    ["gpt-5.4", ["3p-5h"]],
+    ["gemini-pro-orchestrator-neon", ["gemini-5h", "3p-5h"]],
+    [undefined, ["gemini-5h", "3p-5h"]],
+  ] as const)("filters antigravity windows for %s", (model, expectedIds) => {
+    const report: ProviderUsage = {
+      providerId: "antigravity",
+      displayName: "Antigravity",
+      planLabel: null,
+      status: "available",
+      windows: [
+        {
+          id: "gemini-5h",
+          label: "5-hour · Gemini",
+          antigravityModelGroup: "gemini",
+          remainingPct: 0,
+        },
+        {
+          id: "3p-5h",
+          label: "5-hour · Claude and GPT",
+          antigravityModelGroup: "third_party",
+          remainingPct: 100,
+        },
+      ],
+    };
+    const scoped = usageForLaunchModel(report, "antigravity", model);
+    expect(scoped.windows.map((window) => window.id)).toEqual(expectedIds);
+  });
 });

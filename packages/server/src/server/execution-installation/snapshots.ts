@@ -36,6 +36,8 @@ import type { ManagedService, ServiceControl } from "./service-control.js";
 
 export const SNAPSHOT_RETENTION = 5;
 
+export class SnapshotBusyError extends Error {}
+
 /** Path segments never copied: package caches rebuild themselves and can be gigabytes. */
 export const SNAPSHOT_EXCLUDED_NAMES: readonly string[] = [".npm", ".cache", ".pnpm-store"];
 
@@ -339,6 +341,7 @@ export interface InstallationSnapshots {
     reason: InstallationSnapshot["reason"];
     upgradeId?: string;
     release?: string;
+    offlineDev?: boolean;
   }): Promise<InstallationSnapshot>;
   /** Removes the oldest snapshots beyond retention, never one named in `keep`. */
   prune(keep?: readonly string[]): string[];
@@ -425,14 +428,14 @@ export function createInstallationSnapshots(input: {
       // while it copies. Capture no longer blocks the event loop, so two can now overlap.
       if (taking)
         return Promise.reject(
-          new Error("A snapshot is already being taken. Try again when it finishes."),
+          new SnapshotBusyError("A snapshot is already being taken. Try again when it finishes."),
         );
       taking = takeOnce(request).finally(() => {
         taking = null;
       });
       return taking;
     },
-    async __takeOnce({ reason, upgradeId, release }) {
+    async __takeOnce({ reason, upgradeId, release, offlineDev }) {
       ensurePrivateDirectory(root);
       await keepOutOfTimeMachine(root);
       for (const name of readdirSync(root))
@@ -443,6 +446,7 @@ export function createInstallationSnapshots(input: {
       ensurePrivateDirectory(path.join(partial, "parts"));
       const sources = input
         .sources()
+        .filter((source) => !(reason === "upgrade" && offlineDev && source.kind === "dev-home"))
         .filter((source) => source.type === "docker" || existsSync(source.path));
       const parts: SnapshotPart[] = [];
       try {

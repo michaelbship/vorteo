@@ -32,6 +32,36 @@ export const en = {
   },
   projectFactory: {
     lean: {
+      prsPerBeta: "Pull requests per beta",
+      capacity: "Maximum simultaneous Builders",
+      capacityHint: "Applies to new issue work in this project on this Host (1–32).",
+      capacityReadOnly: "This Host does not offer capacity editing.",
+
+      policyPrimary: "Primary machine",
+      policyPrimaryHint: "Changes the primary for every configured lane, including pinned lanes.",
+      policyBuilder: "Builder provider",
+      policyBuilderHint: "Choose a provider type for new builds.",
+      policyScratch: "Scratch projects use one account for all three roles.",
+      policyChanges: "Proposed changes",
+      policyInvalid: "Check the policy JSON. Use one primary machine and one Builder provider.",
+      policyStale:
+        "The policy changed or could not be refreshed. Copy your edits, then close and reopen the editor.",
+      policyUnavailable: "{{name}} (unavailable locally)",
+      pendingBeta: "Pending beta",
+      betaWindow: "Earliest delivery {{time}}",
+      betaHeld: "On hold",
+      holdBeta: "Hold beta",
+      holdBetaHint: "Holding cancels this run. A later batch can queue a new beta.",
+      confirmHoldBeta: "Cancel this beta run",
+      holdingBeta: "Canceling…",
+      betaCancelled: "Beta run canceled.",
+      unlockBeta: "Unlock installation controls to hold this beta.",
+
+      editPolicy: "Edit Factory policy",
+      proposePolicy: "Propose policy change",
+      policyScope:
+        "Changes apply to every enrolled Host after the pull request merges into {{branch}}.",
+
       privateFollowUps: {
         title: "Private follow-ups",
         locked: "Unlock installation owner controls to see findings reviewers kept private.",
@@ -148,18 +178,13 @@ export const en = {
       },
     },
     overview: "Factory Overview",
-    projectHeading: "{{project}} Factory",
+    projectHeading: "Factory: {{project}}",
     overviewHost: "Factory Overview ({{host}})",
     unknownHost: "Environment",
     turnOnHint: "Open the project menu and choose Turn on Factory to get started.",
     agentStatuses: {
-      initializing: "Starting",
-      running: "Running",
-      idle: "Idle",
-      error: "Error",
       stopped: "Stopped",
       completed: "Completed",
-      failed: "Failed",
       canceled: "Canceled",
       unknown: "Status unavailable",
     },
@@ -575,6 +600,29 @@ export const en = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} has this conversation open, so Vorteo can't write to it. Your message was not sent and is still in the box.",
+      quitApp:
+        "Quit that app on the computer it runs on; closing only its window may not let go of the conversation. Then try again.",
+      closeThere: "Close the conversation there, then try again.",
+      tryAgain: "Try again",
+      continueInCopy: "Continue in a copy",
+      copyHint:
+        "Continue this thread on a copy of the conversation. Your draft stays in the composer.",
+      reconnect: "Reconnect to the host, then try again.",
+      holders: {
+        chatgpt_desktop: "The ChatGPT desktop app",
+        codex_desktop: "The Codex desktop app",
+        vscode_extension: "The Codex extension in VS Code",
+        cursor_extension: "The Codex extension in Cursor",
+        codex_daemon: "Codex's background app server",
+        codex_cli: "A Codex session in a terminal",
+        vorteo: "Another Vorteo session",
+        other: "Another program ({{program}})",
+        unknown: "Another Codex program",
+      },
+    },
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",
@@ -754,6 +802,8 @@ export const en = {
     empty: "No sessions yet",
     noMatches: "No sessions match",
     tooManyMatches: "Too many matches — narrow your search",
+    messageSearchPartial_one: "1 session could not be searched by message text",
+    messageSearchPartial_other: "{{count}} sessions could not be searched by message text",
     hostLoadFailed: "{{host}}: Could not load history",
     searchPlaceholder: "Search history",
     actions: {
@@ -763,6 +813,10 @@ export const en = {
   },
   agentList: {
     fallbackTitle: "New session",
+    messageMatch: {
+      user: "You:",
+      assistant: "Reply:",
+    },
     dateSections: {
       recent: "Recent",
       today: "Today",
@@ -937,13 +991,16 @@ export const en = {
     profileSwitch: {
       caption: "Switched from {{from}} to {{to}}",
       captionQuota: "Switched from {{from}} to {{to}} after quota limit",
+      captionCarryAbandoned:
+        "Continued on {{to}} from recorded context in place of the carried conversation",
       fromProfile: "Previous profile: {{name}}",
       toProfile: "New profile: {{name}}",
       carriedContext: "Carried {{chars}} characters of recent conversation as context.",
+      carriedSession: "Carried the whole session, including tool results and earlier context.",
       confirm: {
         title: "Switch to {{name}}",
         warning:
-          "Switching moves this thread to the selected account and starts a new session there. The new model receives up to 30 recent messages as context, which uses extra tokens and loses tool results and other provider-private state, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
+          "Switching moves this thread to the selected account or profile. Where the provider allows it, on the same account or between two accounts of the same provider, the whole session moves with it. Otherwise it starts a new session there with a limited record of recent messages, the latest summary if available, and tool activity. Tool entries show only the type and status, plus the exit code for shell commands. Messages and summaries may still contain sensitive text. Attachments and provider-private state stay behind. Either way the new account reads the conversation again, which uses extra tokens, so avoid switching routinely. It is a good option when one of your accounts reaches its limit.",
         switch: "Switch in this thread",
         switching: "Switching...",
         stopAndSwitch: "Stop turn and switch",
@@ -951,11 +1008,12 @@ export const en = {
         busy: "This thread is still working. Stop turn and switch works like Stop: it cancels the current turn, declines any open permission requests and pauses an active goal, then switches. Resume the goal after switching if you want it to continue.",
         newTask: "New task instead",
       },
-      quota: {
+      recordedContext: {
         message:
-          "Account usage limit reached. Switch to another account to continue in this thread, or open the preset picker to reset utilization and send your next message here.",
-        action: "Switch account",
+          "A turn failed on the carried conversation before any turn completed on it. If this account cannot use that conversation, you can continue here in a new session from recorded context. Nothing is sent again.",
+        action: "Continue with recorded context instead",
       },
+      quota: { action: "Switch account" },
     },
   },
   importSession: {
@@ -1797,7 +1855,8 @@ export const en = {
       failed: "Failed",
       readyToReview: "Ready to review",
       working: "Working",
-      done: "Done",
+      done: "Idle",
+      waiting: "Waiting",
     },
     display: {
       showBackground: "Show background",
@@ -1887,12 +1946,6 @@ export const en = {
       sessions: "History",
       search: "Search",
       schedules: "Schedules",
-    },
-    worktreeSetup: {
-      title: "Set up worktree scripts",
-      description:
-        "Add setup commands so new worktrees can install dependencies and prepare themselves automatically.",
-      openProjectSettings: "Open project settings",
     },
     focus: {
       focusItem: "Focus {{name}}",
@@ -2673,6 +2726,7 @@ export const en = {
     pillLabelMany: "{{count}} subagents",
     pillLabelWorking: "{{count}} working",
     pillLabelFailed: "{{count}} failed",
+    finishedCount: "{{count}} finished",
     pillLabelNeedsInputOne: "1 needs input",
     pillLabelNeedsInputMany: "{{count}} need input",
     pillLabelReadyToReview: "{{count}} ready to review",
@@ -2689,20 +2743,41 @@ export const en = {
       "Created inside the coding provider’s session, outside Vorteo’s worker profile and concurrency controls. Model not reported means model metadata is missing. Dismiss hides finished children until this app reloads; it does not archive their sessions. Clear finished dismisses finished children in this section.",
     dismissAction: "Dismiss {{label}}",
     dismissTooltip: "Dismiss until the app reloads",
-    rowStatus: {
-      running: "Working",
-      needs_input: "Needs input",
-      failed: "Failed",
-      attention: "Ready to review",
-      done: "Idle",
-    },
     providerStatus: {
       running: "Working",
       completed: "Completed",
       failed: "Failed",
       canceled: "Canceled",
     },
-    archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "Background work",
+    runningCount: "{{count}} running",
+    info: "Commands and monitors this agent left running after its turn ended. When one finishes or reports something, the agent is told and this thread wakes by itself. They end if the agent’s runtime restarts.",
+    kind: {
+      command: "Background command",
+      monitor: "Monitor",
+      other: "Background task",
+    },
+    status: {
+      running: "Running",
+      completed: "Finished",
+      failed: "Failed",
+      stopped: "Stopped",
+      lost: "Lost",
+      other: "Unknown",
+    },
+    explain: {
+      commandRunning:
+        "Still running. When it exits, the agent is told and this thread wakes by itself.",
+      monitorRunning: "Watching. Each new report wakes this thread so the agent can react.",
+      otherRunning: "Still running. The agent is told when it ends.",
+      completed: "Ended without an error. The agent has the result.",
+      failed: "Ended with an error. The agent was told.",
+      stopped: "Ended on purpose. This is not an error.",
+      lost: "The agent’s runtime restarted and this ended with it. Ask the agent to start it again if you still need it.",
+      other: "This version of the app does not recognize its state.",
+    },
   },
   panels: {
     draft: {
@@ -2764,6 +2839,32 @@ export const en = {
       subtitle: "Workspace files",
       tooltip: "Browse workspace files",
       chooseFile: "Choose a file",
+    },
+    sharedFiles: {
+      incomplete: "Some thread histories could not be read.",
+      label: "Shared files",
+      subtitle: "Files shared in this workspace",
+      tooltip: "Browse files shared in this workspace's threads",
+      filterLabel: "Kind",
+      filterAll: "All",
+      filterImages: "Images",
+      filterFiles: "Files",
+      searchPlaceholder: "Search shared files",
+      clearSearch: "Clear search",
+      emptyTitle: "No shared files yet",
+      emptyDescription: "Files you upload and files agents link in their replies appear here.",
+      noMatches: "No files match",
+      unsupported: "Update this host to list shared files.",
+      loadFailed: "Shared files could not be loaded.",
+      retry: "Try again",
+      fromYou: "You",
+      fromAgent: "Agent",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · no longer on the host",
+      open: "Open {{name}}",
+      openThread: "Open thread {{thread}}",
+      untitledThread: "Untitled thread",
+      truncated: "Only the newest files are shown.",
     },
     pullRequest: {
       label: "Pull request",
@@ -2830,6 +2931,38 @@ export const en = {
   },
   sidebarCallout: {
     dismiss: "Dismiss",
+  },
+  buildQueue: {
+    counts: "{{running}} running · {{waiting}} waiting",
+    holdsUp: "holds up {{n}} threads",
+    holdsUpOne: "holds up 1 thread",
+    spoken: {
+      running: "running",
+      position: "number {{n}} in line",
+      startedBy: "started by {{thread}}",
+      noThread: "not started from a thread",
+      opens: "Opens the thread that started it.",
+    },
+    title: "Build queue",
+    scope: "All threads on this computer",
+    scopeMany: "All threads on these computers",
+    idleLine: "idle",
+    asOf: "as of {{time}}",
+    now: "now",
+    minutesAgo: "−{{n}}m",
+    running: "Running",
+    waiting: "Waiting, in turn order",
+    next: "next",
+    yours: "yours",
+    unknownThread: "Unknown thread",
+    noThread: "Not from a thread",
+    legendRunning: "running",
+    legendWaiting: "waiting since",
+    reason: {
+      slot: "#1 waits for {{job}}",
+      starting: "#1 is starting",
+      memory: "Held: memory is low",
+    },
   },
   contextWindow: {
     noData: "No context data",
@@ -3479,6 +3612,19 @@ export const en = {
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
+        browserTitleBar: "Browser title bar",
+        browserTitleBarHidden: "Hidden",
+        browserTitleBarShown: "Shown",
+        browserTitleBarUnavailable: "Not available",
+        browserTitleBarHiddenHint:
+          "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
+        browserTitleBarShownHint:
+          "To hide it, click the arrow at the right of the title bar (Hide title bar). No arrow? Close this window and open Vorteo again.",
+        browserTitleBarTabHint:
+          "Available when Vorteo is installed as an app from Chrome, Edge or Brave and opened in its own window.",
+        browserTitleBarUnsupportedHint:
+          "Available in Chrome, Edge and Brave on a computer, with Vorteo installed as an app.",
+        browserTitleBarDesktopAppHint: "The Vorteo desktop app draws its own title bar.",
       },
       syntax: {
         title: "Syntax",

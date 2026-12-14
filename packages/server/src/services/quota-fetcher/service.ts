@@ -54,7 +54,7 @@ export interface ProviderUsageListResult {
   providers: ProviderUsage[];
 }
 
-const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 2 * 60 * 1000;
+export const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 2 * 60 * 1000;
 
 export class ProviderUsageService {
   private readonly logger: Logger;
@@ -140,6 +140,19 @@ export class ProviderUsageService {
     if (this.sampler) clearInterval(this.sampler);
     this.sampler = null;
     await this.history.flush();
+  }
+
+  /**
+   * Returns the in-memory cached usage snapshot if still fresh, without triggering network
+   * or CLI fetches. Hot admission paths use this so a cold cache or slow provider never
+   * stalls queue or schedule dispatch.
+   */
+  peekCachedUsage(): ProviderUsageListResult | null {
+    const nowMs = this.now();
+    if (this.cached && nowMs - this.cached.fetchedAtMs < this.cacheTtlMs) {
+      return this.cached.result;
+    }
+    return null;
   }
 
   /**

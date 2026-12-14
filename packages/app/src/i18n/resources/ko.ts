@@ -4,7 +4,32 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   previewStatus: previewStatus.ko,
-  projectFactory: en.projectFactory,
+  projectFactory: {
+    ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "기본 머신",
+      policyPrimaryHint: "고정된 레인을 포함해 설정된 모든 레인의 기본 머신을 변경합니다.",
+      policyBuilder: "빌더 제공업체",
+      policyBuilderHint: "새 빌드에 사용할 제공업체 유형을 선택하세요.",
+      policyScratch: "테스트 프로젝트는 세 역할 모두에 같은 계정을 사용합니다.",
+      policyChanges: "제안된 변경 사항",
+      policyInvalid: "정책 JSON을 확인하세요. 기본 머신과 빌더 제공업체를 하나씩 지정하세요.",
+      policyStale:
+        "정책이 변경되었거나 새로 고침에 실패했습니다. 편집 내용을 복사한 후 편집기를 닫았다가 다시 여세요.",
+      policyUnavailable: "{{name}}(로컬에서 사용 불가)",
+      pendingBeta: "대기 중인 베타",
+      betaWindow: "가장 빠른 배포 시각 {{time}}",
+      betaHeld: "보류 중",
+      holdBeta: "베타 보류",
+      holdBetaHint:
+        "보류하면 이번 실행이 취소됩니다. 이후 배치에서 새 베타를 대기열에 추가할 수 있습니다.",
+      confirmHoldBeta: "이번 베타 실행 취소",
+      holdingBeta: "취소 중…",
+      betaCancelled: "베타 실행이 취소되었습니다.",
+      unlockBeta: "이 베타를 보류하려면 설치 제어 잠금을 해제하세요.",
+    },
+  },
   factorySetup: en.factorySetup,
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
@@ -129,6 +154,28 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}}에서 이 대화를 열고 있어 Vorteo가 쓸 수 없습니다. 메시지는 전송되지 않았으며 입력란에 그대로 있습니다.",
+      quitApp:
+        "해당 앱이 실행 중인 컴퓨터에서 앱을 종료하세요. 창만 닫으면 대화가 해제되지 않을 수 있습니다. 그런 다음 다시 시도하세요.",
+      closeThere: "그곳에서 대화를 닫은 다음 다시 시도하세요.",
+      tryAgain: "다시 시도",
+      continueInCopy: "사본에서 계속",
+      copyHint: "대화의 복사본에서 이 스레드를 계속합니다. 초안은 입력란에 남습니다.",
+      reconnect: "호스트에 다시 연결한 다음 다시 시도하세요.",
+      holders: {
+        chatgpt_desktop: "ChatGPT 데스크톱 앱",
+        codex_desktop: "Codex 데스크톱 앱",
+        vscode_extension: "VS Code의 Codex 확장",
+        cursor_extension: "Cursor의 Codex 확장",
+        codex_daemon: "Codex 백그라운드 앱 서버",
+        codex_cli: "터미널의 Codex 세션",
+        vorteo: "다른 Vorteo 세션",
+        other: "다른 프로그램({{program}})",
+        unknown: "다른 Codex 프로그램",
+      },
+    },
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
       mobile: "메시지, @files, /commands",
@@ -307,6 +354,8 @@ export const ko: TranslationResources = {
     empty: "아직 세션이 없습니다",
     noMatches: "일치하는 세션이 없습니다",
     tooManyMatches: "일치 항목이 너무 많습니다 — 검색 범위를 좁히세요",
+    messageSearchPartial_one: "세션 1개는 메시지 본문을 검색할 수 없었습니다",
+    messageSearchPartial_other: "세션 {{count}}개는 메시지 본문을 검색할 수 없었습니다",
     hostLoadFailed: "{{host}}: 기록을 불러오지 못했습니다",
     searchPlaceholder: "기록 검색",
     actions: {
@@ -316,6 +365,10 @@ export const ko: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "새 세션",
+    messageMatch: {
+      user: "나:",
+      assistant: "답변:",
+    },
     dateSections: {
       recent: "최근",
       today: "오늘",
@@ -1246,7 +1299,8 @@ export const ko: TranslationResources = {
       failed: "실패",
       readyToReview: "검토 대기",
       working: "실행 중",
-      done: "완료",
+      done: "대기 중",
+      waiting: "보류 중",
     },
     display: {
       showBackground: "백그라운드 표시",
@@ -1336,12 +1390,6 @@ export const ko: TranslationResources = {
       sessions: "기록",
       search: "검색",
       schedules: "일정",
-    },
-    worktreeSetup: {
-      title: "워크트리 스크립트 설정",
-      description:
-        "새 워크트리가 의존성을 설치하고 자동으로 준비될 수 있도록 설정 명령을 추가하세요.",
-      openProjectSettings: "프로젝트 설정 열기",
     },
     focus: {
       focusItem: "{{name}}에 집중",
@@ -2109,6 +2157,7 @@ export const ko: TranslationResources = {
     pillLabelMany: "하위 에이전트 {{count}}개",
     pillLabelWorking: "{{count}}개 실행 중",
     pillLabelFailed: "{{count}}개 실패",
+    finishedCount: "{{count}}개 완료",
     pillLabelNeedsInputOne: "1개 입력 필요",
     pillLabelNeedsInputMany: "{{count}}개 입력 필요",
     pillLabelReadyToReview: "{{count}}개 검토 대기",
@@ -2117,7 +2166,36 @@ export const ko: TranslationResources = {
     archiveAction: "{{label}} 보관",
     archiveTooltip: "서브에이전트 보관",
     archiveFinishedAction: "완료 항목 정리",
-    archiveFinishedRetry: "다시 시도 ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "백그라운드 작업",
+    runningCount: "{{count}}개 실행 중",
+    info: "이 에이전트가 턴이 끝난 뒤에도 실행 상태로 둔 명령과 모니터입니다. 하나가 끝나거나 무언가를 보고하면 에이전트에 알림이 가고 이 스레드가 스스로 다시 시작됩니다. 에이전트 런타임이 다시 시작되면 종료됩니다.",
+    kind: {
+      command: "백그라운드 명령",
+      monitor: "모니터",
+      other: "백그라운드 작업",
+    },
+    status: {
+      running: "실행 중",
+      completed: "완료",
+      failed: "실패",
+      stopped: "중지됨",
+      lost: "유실됨",
+      other: "알 수 없음",
+    },
+    explain: {
+      commandRunning:
+        "아직 실행 중입니다. 종료되면 에이전트에 알림이 가고 이 스레드가 스스로 다시 시작됩니다.",
+      monitorRunning:
+        "감시 중입니다. 새 보고가 올 때마다 이 스레드가 다시 시작되어 에이전트가 대응할 수 있습니다.",
+      otherRunning: "아직 실행 중입니다. 종료되면 에이전트에 알림이 갑니다.",
+      completed: "오류 없이 종료되었습니다. 결과는 에이전트에 전달되었습니다.",
+      failed: "오류로 종료되었습니다. 에이전트에 알렸습니다.",
+      stopped: "의도적으로 종료되었습니다. 오류가 아닙니다.",
+      lost: "에이전트 런타임이 다시 시작되어 함께 종료되었습니다. 아직 필요하다면 에이전트에게 다시 시작해 달라고 요청하세요.",
+      other: "이 버전의 앱은 상태를 인식하지 못합니다.",
+    },
   },
   panels: {
     draft: {
@@ -2179,6 +2257,32 @@ export const ko: TranslationResources = {
       subtitle: "워크스페이스 파일",
       tooltip: "워크스페이스 파일 탐색",
       chooseFile: "파일 선택",
+    },
+    sharedFiles: {
+      incomplete: "일부 스레드 기록을 읽을 수 없습니다.",
+      label: "공유 파일",
+      subtitle: "이 워크스페이스에서 공유된 파일",
+      tooltip: "이 워크스페이스의 스레드에서 공유된 파일 탐색",
+      filterLabel: "종류",
+      filterAll: "전체",
+      filterImages: "이미지",
+      filterFiles: "파일",
+      searchPlaceholder: "공유 파일 검색",
+      clearSearch: "검색 지우기",
+      emptyTitle: "아직 공유된 파일이 없습니다",
+      emptyDescription: "업로드한 파일과 에이전트가 답변에 링크한 파일이 여기에 표시됩니다.",
+      noMatches: "일치하는 파일이 없습니다",
+      unsupported: "공유 파일을 보려면 이 호스트를 업데이트하세요.",
+      loadFailed: "공유 파일을 불러오지 못했습니다.",
+      retry: "다시 시도",
+      fromYou: "나",
+      fromAgent: "에이전트",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · 호스트에 더 이상 없음",
+      open: "{{name}} 열기",
+      openThread: "{{thread}} 스레드 열기",
+      untitledThread: "제목 없는 스레드",
+      truncated: "최신 파일만 표시됩니다.",
     },
     pullRequest: {
       label: "풀 리퀘스트",
@@ -2245,6 +2349,38 @@ export const ko: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "닫기",
+  },
+  buildQueue: {
+    counts: "실행 중 {{running}} · 대기 중 {{waiting}}",
+    holdsUp: "스레드 {{n}}개 대기 중",
+    holdsUpOne: "스레드 1개 대기 중",
+    spoken: {
+      running: "실행 중",
+      position: "대기 순서 {{n}}번",
+      startedBy: "{{thread}}에서 시작",
+      noThread: "스레드 밖에서 시작됨",
+      opens: "시작한 스레드를 엽니다.",
+    },
+    title: "빌드 대기열",
+    scope: "이 컴퓨터의 모든 스레드",
+    scopeMany: "이 컴퓨터들의 모든 스레드",
+    idleLine: "유휴",
+    asOf: "{{time}} 기준",
+    now: "지금",
+    minutesAgo: "−{{n}}분",
+    running: "실행 중",
+    waiting: "대기 중, 순서대로",
+    next: "다음",
+    yours: "내 작업",
+    unknownThread: "알 수 없는 스레드",
+    noThread: "스레드에서 시작되지 않음",
+    legendRunning: "실행 중",
+    legendWaiting: "대기 시작",
+    reason: {
+      slot: "1번은 {{job}} 종료 대기",
+      starting: "1번 시작 중",
+      memory: "보류: 메모리 부족",
+    },
   },
   contextWindow: {
     noData: "컨텍스트 데이터 없음",
@@ -2750,6 +2886,19 @@ export const ko: TranslationResources = {
         contentWidthAccessibility: "콘텐츠 너비(픽셀)",
         reset: "재설정",
         resetAccessibility: "콘텐츠 너비를 기본값으로 재설정",
+        browserTitleBar: "브라우저 제목 표시줄",
+        browserTitleBarHidden: "숨김",
+        browserTitleBarShown: "표시",
+        browserTitleBarUnavailable: "사용할 수 없음",
+        browserTitleBarHiddenHint:
+          "Vorteo의 상단 행이 이 창의 맨 위입니다. 제목 표시줄을 다시 표시하려면 오른쪽 위의 화살표를 클릭하세요.",
+        browserTitleBarShownHint:
+          "숨기려면 제목 표시줄 오른쪽의 화살표를 클릭하세요. 화살표가 없나요? 이 창을 닫고 Vorteo를 다시 여세요.",
+        browserTitleBarTabHint:
+          "Chrome, Edge 또는 Brave에서 Vorteo를 앱으로 설치하고 자체 창에서 열면 사용할 수 있습니다.",
+        browserTitleBarUnsupportedHint:
+          "컴퓨터의 Chrome, Edge, Brave에서 Vorteo를 앱으로 설치하면 사용할 수 있습니다.",
+        browserTitleBarDesktopAppHint: "Vorteo 데스크톱 앱은 자체 제목 표시줄을 그립니다.",
       },
       syntax: {
         title: "구문",

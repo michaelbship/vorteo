@@ -37,6 +37,7 @@ export const OWNER_ONLY_OPERATIONS: readonly string[] = [
   // Builds charter: restoring or rolling back an install is the owner's decision. Either one
   // rolls the whole installation back, including work agents did since.
   "snapshot-restore",
+  "dev-environment-lifecycle",
   "source-upgrade-rollback",
   // Every Factory charter forbids agents to touch credentials or account settings, and the
   // maintenance grant never alters credentials.
@@ -44,6 +45,7 @@ export const OWNER_ONLY_OPERATIONS: readonly string[] = [
   // Issue #639: dismissing a failure hides it from the owner's Health count. Only the owner may.
   "health-dismissal",
   "lean-factory-owner",
+  "preview-reservation-release",
 ];
 
 /** Whether the full maintenance grant may approve the operation. Default in. */

@@ -362,6 +362,8 @@ it.each([
         await vi.advanceTimersByTimeAsync(EDIT_HOLD_MS + 10);
       }
       await vi.waitFor(() => expect(received).toEqual(delivered));
+      // The hold's expiry timer started this delivery; let it finish before the folder is removed.
+      await worker.wake("agent");
       worker.close();
     } finally {
       vi.useRealTimers();
@@ -728,4 +730,198 @@ it("reads a closed thread's saved history for an uncertain message without loadi
     },
   });
   expect(await delivery.history?.("agent")).toEqual([saved]);
+});
+
+it("requeues unproductive quota_exhausted rejections without deliveryError and delivers productive retries cleanly", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-quota-requeue-"));
+  try {
+    const store = new MessageQueueStore(root);
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "q1",
+      messageId: "msg-1",
+      text: "Do work",
+      attachments: [],
+    });
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "q2",
+      messageId: "msg-2",
+      text: "Follow up",
+      attachments: [],
+    });
+    let quotaBlocked = false;
+    const seenClientIds: Array<string | undefined> = [];
+    const worker = new QueueDeliveryWorker(store, {
+      prepare: async () => !quotaBlocked,
+      load: async (entry) => entry.text,
+      start: (_agentId, item, _prompt, _canStart, clientMessageId) =>
+        (async function* () {
+          seenClientIds.push(clientMessageId);
+          yield {
+            type: "turn_started",
+            provider: "antigravity",
+            turnId: `t-${seenClientIds.length}`,
+          };
+          if (item.id === "msg-1" && seenClientIds.length === 1) {
+            quotaBlocked = true;
+            yield {
+              type: "turn_failed",
+              provider: "antigravity",
+              code: "quota_exhausted",
+              error: "Individual quota reached.",
+              usageLimit: { unproductive: true },
+            };
+            return;
+          }
+          yield {
+            type: "turn_completed",
+            provider: "antigravity",
+            turnId: `t-${seenClientIds.length}`,
+          };
+        })(),
+      changed: () => {},
+      failed: (error) => {
+        throw error;
+      },
+    });
+
+    await worker.wake("agent");
+    const held = await store.read("agent");
+    expect(held.items.map((entry) => entry.id)).toEqual(["msg-1", "msg-2"]);
+    expect(held.deliveryError).toBeUndefined();
+    expect(held.paused).toBe(false);
+    expect(await store.acceptedHistory("agent")).toEqual([]);
+    expect(seenClientIds).toEqual(["msg-1"]);
+
+    quotaBlocked = false;
+    await worker.wake("agent");
+    const drained = await store.read("agent");
+    expect(drained.items).toEqual([]);
+    expect(seenClientIds).toEqual(["msg-1", "msg-1:retry:1", "msg-2"]);
+    expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual([
+      "msg-1",
+      "msg-2",
+    ]);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("keeps a message accepted without deliveryError when quota_exhausted happens after a tool call", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-delivery-quota-productive-"));
+  try {
+    const store = new MessageQueueStore(root);
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "p1",
+      messageId: "msg-1",
+      text: "Run command",
+      attachments: [],
+    });
+    await store.mutate("agent", {
+      kind: "enqueue",
+      operationId: "p2",
+      messageId: "msg-2",
+      text: "Next step",
+      attachments: [],
+    });
+    let quotaBlocked = false;
+    const worker = new QueueDeliveryWorker(store, {
+      prepare: async () => !quotaBlocked,
+      load: async (entry) => entry.text,
+      start: (_agentId, item) =>
+        (async function* () {
+          yield { type: "turn_started", provider: "claude", turnId: item.id };
+          if (item.id === "msg-1") {
+            yield {
+              type: "timeline",
+              provider: "claude",
+              item: {
+                type: "tool_call",
+                id: "tc-1",
+                name: "Bash",
+                status: "completed",
+                error: null,
+              },
+            };
+            quotaBlocked = true;
+            yield {
+              type: "turn_failed",
+              provider: "claude",
+              code: "quota_exhausted",
+              error: "Rate limit hit",
+              usageLimit: { unproductive: true },
+            };
+          }
+        })(),
+      changed: () => {},
+      failed: (error) => {
+        throw error;
+      },
+    });
+
+    await worker.wake("agent");
+    const snapshot = await store.read("agent");
+    expect(snapshot.items.map((entry) => entry.id)).toEqual(["msg-2"]);
+    expect(snapshot.deliveryError).toBeUndefined();
+    expect((await store.acceptedHistory("agent")).map((entry) => entry.item.id)).toEqual(["msg-1"]);
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("reports failure when requeueQuotaRejected refuses at the 100-item capacity", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-queue-requeue-overflow-"));
+  try {
+    const store = new MessageQueueStore(root);
+    for (let i = 0; i < 100; i += 1) {
+      await store.mutate("agent", {
+        kind: "enqueue",
+        operationId: `init-${i}`,
+        messageId: `item-${i}`,
+        text: `Item ${i}`,
+        attachments: [],
+      });
+    }
+    const failures: string[] = [];
+    const worker = new QueueDeliveryWorker(store, {
+      prepare: async () => true,
+      load: async (entry) => entry.text,
+      start: (_agentId, item) =>
+        (async function* () {
+          yield { type: "turn_started", provider: "antigravity", turnId: item.id };
+          // Fill the freed 100th queue slot while item-0 is accepted.
+          await store.mutate("agent", {
+            kind: "enqueue",
+            operationId: "fill-100",
+            messageId: "item-100",
+            text: "Item 100",
+            attachments: [],
+          });
+          yield {
+            type: "turn_failed",
+            provider: "antigravity",
+            code: "quota_exhausted",
+            error: "Individual quota reached",
+            usageLimit: { unproductive: true },
+          };
+        })(),
+      changed: () => {},
+      failed: (error) => {
+        failures.push(error instanceof Error ? error.message : String(error));
+      },
+    });
+
+    await worker.wake("agent");
+    expect(failures).toEqual(["Individual quota reached"]);
+    const snapshot = await store.read("agent");
+    expect(snapshot.items).toHaveLength(100);
+    expect(snapshot.deliveryError).toBe("Individual quota reached");
+    worker.close();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -282,6 +282,20 @@ function clampUsedPct(remainingFraction: number | null | undefined): number | nu
   return Math.round((1 - clampedRemaining) * 10_000) / 100;
 }
 
+/** Maps an Antigravity quota group or bucket ID to its unambiguous model group. */
+export function antigravityModelGroupOf(
+  groupName?: string,
+  bucketId?: string,
+): "gemini" | "third_party" | undefined {
+  const group = groupName?.trim() ?? "";
+  const id = bucketId?.trim() ?? "";
+  if (/\bgemini\b/i.test(group) || /^gemini(?:[-_]|$)/i.test(id)) return "gemini";
+  if (/\b(?:claude|gpt|third[- ]party)\b/i.test(group) || /^3p(?:[-_]|$)/i.test(id)) {
+    return "third_party";
+  }
+  return undefined;
+}
+
 function parseGroupWindows(
   group: AntigravityQuotaGroup,
   multipleGroups: boolean,
@@ -302,8 +316,9 @@ function parseGroupWindows(
       `${normalizeIdPart(groupLabel || "antigravity")}_${normalizeIdPart(bucket.window || spec.label)}`;
     const id = uniqueWindowId(baseId, takenIds);
     const label = multipleGroups && groupLabel ? `${spec.label} \u00b7 ${groupLabel}` : spec.label;
-    windows.push(
-      windowFromUsedPct({
+    const antigravityModelGroup = antigravityModelGroupOf(group.name, bucket.id);
+    windows.push({
+      ...windowFromUsedPct({
         id,
         label,
         utilizationPct: usedPct,
@@ -312,7 +327,8 @@ function parseGroupWindows(
         tone: toneFromUsedPct(usedPct),
         now,
       }),
-    );
+      ...(antigravityModelGroup ? { antigravityModelGroup } : {}),
+    });
   }
   return windows;
 }

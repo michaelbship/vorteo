@@ -305,7 +305,7 @@ export function FactorySectionRow({
         {issues ? <FactoryStageBar issues={issues} onPress={toggleCollapsed} /> : null}
         {onOpenOverview ? (
           <Button
-            variant="outline"
+            variant="secondary"
             size="sm"
             onPress={onOpenOverview}
             accessibilityLabel={t("sidebar.factoryCard.openOverview")}

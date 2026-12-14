@@ -27,7 +27,7 @@ import {
   type RunnerDependencies,
 } from "./runners.js";
 import type { ForeignReviewOpenEvidence } from "./review-evidence.js";
-import { LEAN_PROTOCOL_MAJOR, type RunnerOpenInput } from "./types.js";
+import { LEAN_PROTOCOL_MAJOR, type LeanLedger, type RunnerOpenInput } from "./types.js";
 import type { BuilderIngress } from "./builder-ingress.js";
 import {
   isRunnerRepository,
@@ -50,7 +50,8 @@ interface WorkspaceBinding {
   authorizedBuilderHead?: string;
 }
 
-class IssueAuthorityError extends Error {}
+export class IssueAuthorityError extends Error {}
+export class BuilderContinuityError extends Error {}
 
 export interface LocalRunnerDependencies extends LeanAccountDependencies {
   installation: string;
@@ -74,6 +75,8 @@ export interface LocalRunnerDependencies extends LeanAccountDependencies {
   deliveryCharter?: string;
   builderIngress?: Pick<BuilderIngress, "register" | "revoke">;
   verifyBuilderPublication?(input: BuilderWorkspacePublication): Promise<boolean>;
+  /** Re-verify local Builder continuity immediately before registering ingress on recovery. */
+  verifyBuilderRestore?(runner: LeanLedger["runners"][string]): Promise<void>;
 }
 
 export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
@@ -166,7 +169,11 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
     });
   }
 
-  async function restoreBuilder(agentId: string, workspaceId: string | undefined): Promise<void> {
+  async function restoreBuilder(
+    agentId: string,
+    workspaceId: string | undefined,
+    initialOpen = false,
+  ): Promise<void> {
     if (!deps.builderIngress || !workspaceId) return;
     const row = (await deps.state.read(deps.projectId)).runners[agentId];
     if (
@@ -179,6 +186,14 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       return;
     await authorizeIssue({ projectId: deps.projectId, issue: row.issue, role: row.role });
     const workspace = await activeWorkspace(workspaceId);
+    if (!initialOpen) {
+      try {
+        await deps.verifyBuilderRestore?.(row);
+      } catch (error) {
+        deps.builderIngress.revoke(agentId);
+        throw error;
+      }
+    }
     await registerBuilder(agentId, row.issue, workspaceId, workspace.cwd);
   }
 
@@ -200,6 +215,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
     }
     if (providerType !== "claude") return false;
     if (role === "foreman-op") return config?.toolAccess === "none" && config.modeId === "default";
+    if (role === "scout") return config?.modeId === "plan" && config.toolAccess !== "none";
     if (role !== "reviewer") return false;
     return Boolean(
       config?.factoryReviewHead &&
@@ -219,7 +235,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       return deps.builderIngress !== undefined && config.factoryCodexBoundary === "checkout-write";
     if (!deps.allowHostCodexDiffOnly || config.factoryCodexBoundary !== "no-tool-effects")
       return false;
-    if (role === "foreman-op") return true;
+    if (role === "foreman-op" || role === "scout") return true;
     return (
       role === "reviewer" &&
       Boolean(config.factoryReviewHead) &&
@@ -271,14 +287,35 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
 
   type LaunchRequest = Parameters<RunnerDependencies["createAgent"]>[0];
 
-  function selectConfinement(role: RunnerOpenInput["role"], providerType: string | null) {
+  function buildLaunchConfinement(
+    policy: "claude" | "codex-builder" | "codex-decision",
+    role: RunnerOpenInput["role"],
+    reviewHeadSha: string | undefined,
+  ): ConfinementConfig & { modeId: string } {
+    const readOnlyInvestigation = Boolean(reviewHeadSha) || role === "scout";
+    const claudeMode = readOnlyInvestigation ? "plan" : "default";
+    const modeId = policy === "claude" ? claudeMode : "auto";
+    const confinement: ConfinementConfig & { modeId: string } = { modeId };
+    if (reviewHeadSha) confinement.factoryReviewHead = reviewHeadSha;
+    if (policy === "codex-builder") confinement.factoryCodexBoundary = "checkout-write";
+    if (policy === "codex-decision") confinement.factoryCodexBoundary = "no-tool-effects";
+    if (policy === "claude" && !readOnlyInvestigation) confinement.toolAccess = "none";
+    return confinement;
+  }
+
+  function selectConfinement(
+    role: RunnerOpenInput["role"],
+    providerType: string | null,
+  ): "claude" | "codex-builder" | "codex-decision" | null {
     if (providerType === "claude") {
-      return role === "reviewer" || role === "foreman-op" ? "claude" : null;
+      return role === "reviewer" || role === "foreman-op" || role === "scout" ? "claude" : null;
     }
     if (providerType !== "codex" || process.platform !== "darwin") return null;
     if (role === "lead" && deps.builderIngress) return "codex-builder";
     if (!deps.allowHostCodexDiffOnly) return null;
-    return role === "reviewer" || role === "foreman-op" ? "codex-decision" : null;
+    return role === "reviewer" || role === "foreman-op" || role === "scout"
+      ? "codex-decision"
+      : null;
   }
 
   function factoryPrompt(
@@ -387,6 +424,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
     const { input, choice } = launch;
     const { provider, policy, branch, binding, review, evidence, identity, workspace, assignment } =
       prepared;
+    await input.secondaryRecovery?.verify(workspace.workspaceId, identity.agentId);
     const initialPrompt = factoryPrompt(launch, {
       branch,
       evidence,
@@ -395,13 +433,8 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       diffOnly: policy === "codex-decision",
     });
     const systemPrompt = builderSystemPrompt(launch.systemPrompt, policy === "codex-builder");
-    const claudeMode = review ? "plan" : "default";
-    const modeId = policy === "claude" ? claudeMode : "auto";
-    const confinement: ConfinementConfig = { modeId };
-    if (review) confinement.factoryReviewHead = review.headSha;
-    if (policy === "codex-builder") confinement.factoryCodexBoundary = "checkout-write";
-    if (policy === "codex-decision") confinement.factoryCodexBoundary = "no-tool-effects";
-    if (policy === "claude" && !review) confinement.toolAccess = "none";
+    const confinement = buildLaunchConfinement(policy, input.role, review?.headSha);
+    const modeId = confinement.modeId;
     let createdId: string | null = null;
     try {
       const result = await deps.createAgent({
@@ -450,6 +483,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
               const { readGeneration, generation } = assignment;
               if ((await readGeneration(input.issue)) !== generation)
                 throw new IssueAuthorityError("The machine claim changed during Builder launch.");
+              await input.secondaryRecovery?.verify(workspace.workspaceId, agentId);
               const savedAssignment = {
                 issue: input.issue,
                 generation,
@@ -465,6 +499,18 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
                   !isDeepStrictEqual(launches[agentId], savedAssignment)
                 )
                   throw new IssueAuthorityError("This Builder already has a saved assignment.");
+                if (input.secondaryRecovery) {
+                  const transitions = ledger.secondaryBaseTransitions;
+                  if (
+                    transitions?.[savedAssignment.issue]?.nextGeneration !== generation ||
+                    transitions[savedAssignment.issue].to !== savedAssignment.headSha ||
+                    input.secondaryRecovery.generation !== generation
+                  )
+                    throw new IssueAuthorityError(
+                      "The secondary recovery changed during Builder launch.",
+                    );
+                  delete transitions[savedAssignment.issue];
+                }
                 launches[agentId] = savedAssignment;
               });
             }
@@ -565,7 +611,10 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
         return "The Builder's saved worktree could not be verified for quota recovery.";
       }
     },
-    async subscribe({ agentId, serverId }, listener) {
+    revokeIngress({ agentId }) {
+      deps.builderIngress?.revoke(agentId);
+    },
+    async subscribe({ agentId, serverId }, listener, subscribeOptions) {
       requireLocal(serverId);
       const stored = await agentStorage.get(agentId);
       if (!stored || stored.archivedAt) return null;
@@ -583,7 +632,7 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       const held = hold && !hold.releasedAt;
       if (!held) {
         await ensureUnarchivedAgentLoaded(agentId, loader);
-        await restoreBuilder(agentId, stored.workspaceId);
+        await restoreBuilder(agentId, stored.workspaceId, subscribeOptions?.initialOpen === true);
       } else {
         deps.builderIngress?.revoke(agentId);
       }
@@ -642,6 +691,20 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
       return runner.providerType === "codex" && reply?.startsWith(separator)
         ? reply.slice(separator.length)
         : reply;
+    },
+    async lastReplyReceipt(runner) {
+      requireLocal(runner.serverId);
+      if (!(await verifyPersistedRunner(runner))) return null;
+      const receipt = runner.privateAcceptance
+        ? await agentManager.readFactoryAcceptanceReplyReceipt(runner.agentId)
+        : await agentManager.getLastAssistantMessageReceipt(runner.agentId);
+      if (!receipt) return null;
+      const separator = "\n\n---\n\n";
+      const text =
+        runner.providerType === "codex" && receipt.text.startsWith(separator)
+          ? receipt.text.slice(separator.length)
+          : receipt.text;
+      return { text, id: receipt.id };
     },
     async readUsage({ serverId, agentId }) {
       requireLocal(serverId);

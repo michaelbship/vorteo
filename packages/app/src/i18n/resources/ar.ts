@@ -6,6 +6,28 @@ export const ar: TranslationResources = {
   previewStatus: previewStatus.ar,
   projectFactory: {
     ...en.projectFactory,
+    lean: {
+      ...en.projectFactory.lean,
+      policyPrimary: "الجهاز الرئيسي",
+      policyPrimaryHint: "يغيّر الجهاز الرئيسي لكل المسارات المحددة، بما فيها المسارات المثبّتة.",
+      policyBuilder: "مزوّد البناء",
+      policyBuilderHint: "اختر نوع المزوّد لعمليات البناء الجديدة.",
+      policyScratch: "تستخدم المشاريع التجريبية حسابًا واحدًا للأدوار الثلاثة.",
+      policyChanges: "التغييرات المقترحة",
+      policyInvalid: "راجع ملف السياسة بصيغة JSON. حدّد جهازًا رئيسيًا واحدًا ومزوّد بناء واحدًا.",
+      policyStale: "تغيّرت السياسة أو تعذّر تحديثها. انسخ تعديلاتك ثم أغلق المحرّر وافتحه مجددًا.",
+      policyUnavailable: "{{name}} (غير متاح محليًا)",
+      pendingBeta: "إصدار تجريبي قيد الانتظار",
+      betaWindow: "أقرب موعد للتسليم {{time}}",
+      betaHeld: "معلّق",
+      holdBeta: "إيقاف الإصدار التجريبي",
+      holdBetaHint:
+        "يؤدي الإيقاف إلى إلغاء هذه العملية. يمكن لدفعة لاحقة إضافة إصدار تجريبي جديد إلى قائمة الانتظار.",
+      confirmHoldBeta: "إلغاء عملية الإصدار التجريبي هذه",
+      holdingBeta: "جارٍ الإلغاء…",
+      betaCancelled: "أُلغيت عملية الإصدار التجريبي.",
+      unlockBeta: "افتح قفل عناصر التحكم في التثبيت لإيقاف هذا الإصدار التجريبي.",
+    },
     releases: {
       ...en.projectFactory.releases,
       recipeGrant: {
@@ -158,6 +180,28 @@ export const ar: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} يفتح هذه المحادثة، لذا لا يستطيع Vorteo الكتابة فيها. لم تُرسَل رسالتك وما زالت في مربع الكتابة.",
+      quitApp:
+        "أغلق ذلك التطبيق على الحاسوب الذي يعمل عليه، فإغلاق نافذته فقط قد لا يحرر المحادثة. ثم أعد المحاولة.",
+      closeThere: "أغلق المحادثة هناك، ثم أعد المحاولة.",
+      tryAgain: "إعادة المحاولة",
+      continueInCopy: "المتابعة في نسخة",
+      copyHint: "يواصل هذا المسار العمل على نسخة من المحادثة. تبقى مسودتك في مربع الإدخال.",
+      reconnect: "أعد الاتصال بالمضيف، ثم أعد المحاولة.",
+      holders: {
+        chatgpt_desktop: "تطبيق ChatGPT لسطح المكتب",
+        codex_desktop: "تطبيق Codex لسطح المكتب",
+        vscode_extension: "إضافة Codex في VS Code",
+        cursor_extension: "إضافة Codex في Cursor",
+        codex_daemon: "خادم تطبيقات Codex في الخلفية",
+        codex_cli: "جلسة Codex في الطرفية",
+        vorteo: "جلسة Vorteo أخرى",
+        other: "برنامج آخر ({{program}})",
+        unknown: "برنامج Codex آخر",
+      },
+    },
     placeholders: {
       desktop: "أرسل رسالة إلى الوكيل أو ضع علامة على @files أو استخدم /commands و /skills",
       mobile: "الرسالة، @files ، /commands",
@@ -335,6 +379,8 @@ export const ar: TranslationResources = {
     empty: "لا توجد جلسات بعد",
     noMatches: "لا توجد جلسات مطابقة",
     tooManyMatches: "نتائج كثيرة جدًا — ضيّق نطاق البحث",
+    messageSearchPartial_one: "تعذّر البحث في نص الرسائل لجلسة واحدة",
+    messageSearchPartial_other: "تعذّر البحث في نص الرسائل لـ {{count}} جلسة",
     hostLoadFailed: "{{host}}: تعذر تحميل السجل",
     searchPlaceholder: "البحث في السجل",
     actions: {
@@ -344,6 +390,10 @@ export const ar: TranslationResources = {
   },
   agentList: {
     fallbackTitle: "جلسة جديدة",
+    messageMatch: {
+      user: "أنت:",
+      assistant: "الرد:",
+    },
     dateSections: {
       recent: "مؤخرًا",
       today: "اليوم",
@@ -1263,7 +1313,8 @@ export const ar: TranslationResources = {
       failed: "فشل",
       readyToReview: "جاهزة للمراجعة",
       working: "قيد العمل",
-      done: "تم",
+      done: "عاطل",
+      waiting: "في الانتظار",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",
@@ -1353,12 +1404,6 @@ export const ar: TranslationResources = {
       sessions: "السجل",
       search: "بحث",
       schedules: "الجداول",
-    },
-    worktreeSetup: {
-      title: "إعداد البرامج النصية لشجرة العمل",
-      description:
-        "أضف أوامر الإعداد حتى تتمكن أشجار العمل الجديدة من تثبيت التبعيات وإعداد نفسها تلقائيًا.",
-      openProjectSettings: "افتح إعدادات المشروع",
     },
     focus: {
       focusItem: "التركيز على {{name}}",
@@ -2122,6 +2167,7 @@ export const ar: TranslationResources = {
     pillLabelMany: "{{count}} وكلاء فرعيين",
     pillLabelWorking: "{{count}} قيد التشغيل",
     pillLabelFailed: "{{count}} فشلت",
+    finishedCount: "{{count}} مكتمل",
     pillLabelNeedsInputOne: "واحد يحتاج إدخالاً",
     pillLabelNeedsInputMany: "{{count}} تحتاج إدخالاً",
     pillLabelReadyToReview: "{{count}} جاهزة للمراجعة",
@@ -2130,7 +2176,34 @@ export const ar: TranslationResources = {
     archiveAction: "أرشيف{{label}}",
     archiveTooltip: "أرشفة الوكيل الفرعي",
     archiveFinishedAction: "مسح المكتمل",
-    archiveFinishedRetry: "إعادة المحاولة ({{failed}}/{{total}})",
+  },
+  backgroundWork: {
+    title: "العمل في الخلفية",
+    runningCount: "{{count}} قيد التشغيل",
+    info: "الأوامر والمراقِبات التي تركها هذا الوكيل تعمل بعد انتهاء دوره. عندما ينتهي أحدها أو يبلّغ بشيء، يُبلَّغ الوكيل ويستيقظ هذا الخيط من تلقاء نفسه. تنتهي إذا أُعيد تشغيل بيئة تشغيل الوكيل.",
+    kind: {
+      command: "أمر في الخلفية",
+      monitor: "مراقِب",
+      other: "مهمة في الخلفية",
+    },
+    status: {
+      running: "قيد التشغيل",
+      completed: "انتهى",
+      failed: "فشل",
+      stopped: "أُوقف",
+      lost: "فُقد",
+      other: "غير معروف",
+    },
+    explain: {
+      commandRunning: "ما زال يعمل. عند انتهائه يُبلَّغ الوكيل ويستيقظ هذا الخيط من تلقاء نفسه.",
+      monitorRunning: "يراقب. كل بلاغ جديد يوقظ هذا الخيط ليتمكن الوكيل من الاستجابة.",
+      otherRunning: "ما زال يعمل. يُبلَّغ الوكيل عند انتهائه.",
+      completed: "انتهى دون خطأ. النتيجة لدى الوكيل.",
+      failed: "انتهى بخطأ. أُبلغ الوكيل.",
+      stopped: "أُنهي عمدًا. هذا ليس خطأ.",
+      lost: "أُعيد تشغيل بيئة تشغيل الوكيل وانتهى هذا معها. اطلب من الوكيل تشغيله مجددًا إن كنت ما زلت تحتاجه.",
+      other: "هذا الإصدار من التطبيق لا يتعرّف على حالته.",
+    },
   },
   panels: {
     draft: {
@@ -2192,6 +2265,32 @@ export const ar: TranslationResources = {
       subtitle: "ملفات مساحة العمل",
       tooltip: "تصفح ملفات مساحة العمل",
       chooseFile: "اختر ملفًا",
+    },
+    sharedFiles: {
+      incomplete: "تعذرت قراءة سجل بعض المحادثات.",
+      label: "الملفات المشتركة",
+      subtitle: "الملفات المشتركة في مساحة العمل هذه",
+      tooltip: "تصفح الملفات المشتركة في محادثات مساحة العمل هذه",
+      filterLabel: "النوع",
+      filterAll: "الكل",
+      filterImages: "الصور",
+      filterFiles: "الملفات",
+      searchPlaceholder: "ابحث في الملفات المشتركة",
+      clearSearch: "مسح البحث",
+      emptyTitle: "لا توجد ملفات مشتركة بعد",
+      emptyDescription: "تظهر هنا الملفات التي ترفعها والملفات التي يربطها الوكلاء في ردودهم.",
+      noMatches: "لا توجد ملفات مطابقة",
+      unsupported: "حدّث هذا المضيف لعرض الملفات المشتركة.",
+      loadFailed: "تعذر تحميل الملفات المشتركة.",
+      retry: "أعد المحاولة",
+      fromYou: "أنت",
+      fromAgent: "الوكيل",
+      detail: "{{sender}} · {{thread}}",
+      missing: "{{sender}} · {{thread}} · لم يعد موجودًا على المضيف",
+      open: "فتح {{name}}",
+      openThread: "فتح المحادثة {{thread}}",
+      untitledThread: "محادثة بلا عنوان",
+      truncated: "تُعرض أحدث الملفات فقط.",
     },
     pullRequest: {
       label: "طلب السحب",
@@ -2258,6 +2357,38 @@ export const ar: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "رفض",
+  },
+  buildQueue: {
+    counts: "قيد التشغيل: {{running}} · بانتظار الدور: {{waiting}}",
+    holdsUp: "يؤخر محادثات: {{n}}",
+    holdsUpOne: "يؤخر محادثة واحدة",
+    spoken: {
+      running: "قيد التشغيل",
+      position: "الترتيب {{n}} في الدور",
+      startedBy: "بدأته {{thread}}",
+      noThread: "لم يبدأ من محادثة",
+      opens: "يفتح المحادثة التي بدأته.",
+    },
+    title: "قائمة البناء",
+    scope: "كل المحادثات على هذا الجهاز",
+    scopeMany: "كل المحادثات على هذه الأجهزة",
+    idleLine: "خاملة",
+    asOf: "حتى {{time}}",
+    now: "الآن",
+    minutesAgo: "−{{n}} د",
+    running: "قيد التشغيل",
+    waiting: "بانتظار الدور، بالترتيب",
+    next: "التالي",
+    yours: "لك",
+    unknownThread: "محادثة غير معروفة",
+    noThread: "ليس من محادثة",
+    legendRunning: "قيد التشغيل",
+    legendWaiting: "بانتظار منذ",
+    reason: {
+      slot: "رقم 1 ينتظر {{job}}",
+      starting: "رقم 1 يبدأ",
+      memory: "متوقف: الذاكرة منخفضة",
+    },
   },
   contextWindow: {
     noData: "لا توجد بيانات للسياق",
@@ -2796,6 +2927,19 @@ export const ar: TranslationResources = {
         contentWidthAccessibility: "عرض المحتوى بالبكسل",
         reset: "إعادة تعيين",
         resetAccessibility: "إعادة عرض المحتوى إلى الافتراضي",
+        browserTitleBar: "شريط عنوان المتصفح",
+        browserTitleBarHidden: "مخفي",
+        browserTitleBarShown: "ظاهر",
+        browserTitleBarUnavailable: "غير متاح",
+        browserTitleBarHiddenHint:
+          "الصف العلوي في Vorteo هو أعلى هذه النافذة. لإظهار شريط العنوان مرة أخرى، انقر على السهم في أعلى اليمين.",
+        browserTitleBarShownHint:
+          "لإخفائه، انقر على السهم في يمين شريط العنوان. لا يوجد سهم؟ أغلق هذه النافذة وافتح Vorteo مرة أخرى.",
+        browserTitleBarTabHint:
+          "متاح عند تثبيت Vorteo كتطبيق من Chrome أو Edge أو Brave وفتحه في نافذته الخاصة.",
+        browserTitleBarUnsupportedHint:
+          "متاح في Chrome وEdge وBrave على الكمبيوتر، عند تثبيت Vorteo كتطبيق.",
+        browserTitleBarDesktopAppHint: "يرسم تطبيق Vorteo لسطح المكتب شريط العنوان الخاص به.",
       },
       syntax: {
         title: "بناء الجملة",

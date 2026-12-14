@@ -1,3 +1,5 @@
+import { createContext, useContext } from "react";
+
 /**
  * The surface something is drawn on top of.
  *
@@ -15,6 +17,7 @@ export type SurfaceBackdrop =
   | "surface0"
   | "surface1"
   | "surface2"
+  | "surfaceSelectedTab"
   | "surfaceSidebar"
   | "surfaceSidebarHover"
   | "surfaceSidebarSelected";
@@ -23,3 +26,14 @@ export type SidebarSurfaceBackdrop = Extract<
   SurfaceBackdrop,
   "surfaceSidebar" | "surfaceSidebarHover" | "surfaceSidebarSelected" | "surface2"
 >;
+
+/**
+ * True inside surfaces painted with `surfaceSidebar` (sidebar cards and global accordions) so
+ * ghost buttons and interactive rows use `surfaceSidebarHover` instead of the brighter
+ * `interactionHighlight` overlay meant for header/toolbar controls and raised `surface1` cards.
+ */
+export const SidebarSurfaceContext = createContext(false);
+
+export function useIsOnSidebarSurface(): boolean {
+  return useContext(SidebarSurfaceContext);
+}

@@ -6,6 +6,11 @@ import { z } from "zod";
 import { DashboardSampleSchema, type DashboardSample } from "@getpaseo/protocol/messages";
 import { writeJsonFileAtomic } from "./atomic-file.js";
 import { collectDashboardSources } from "./dashboard-sources.js";
+import {
+  dashboardScopedHistoryAvailable,
+  writeDashboardScopeHistory,
+  type DashboardScopedObservation,
+} from "./dashboard-scope-history.js";
 
 const HOUR = 3_600_000;
 const historyFile = (home: string) => path.join(home, "dashboard", "hourly.json");
@@ -42,6 +47,18 @@ function parseHistoryForCollection(raw: Buffer) {
   return { samples, corrupt: samples.length !== data.length };
 }
 
+type UsageValues = Record<string, number>;
+
+function addUsage(values: UsageValues, usage: UsageValues | undefined): void {
+  if (!usage) return;
+  if (usage.inputTokens !== undefined || usage.outputTokens !== undefined) {
+    values.tokens = (values.tokens ?? 0) + (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+    values.reporting = (values.reporting ?? 0) + 1;
+  }
+  const cost = usage.totalCostUsd ?? usage.estimatedCostUsd;
+  if (cost !== undefined) values.apiUsd = (values.apiUsd ?? 0) + cost;
+}
+
 export function summarizeDashboard(
   projects: readonly { archivedAt: string | null }[],
   workspaces: readonly { archivedAt: string | null }[],
@@ -52,16 +69,50 @@ export function summarizeDashboard(
     workspaces: workspaces.filter((workspace) => !workspace.archivedAt).length,
     reporting: 0,
   };
-  for (const { lastUsage: usage } of agents) {
-    if (!usage) continue;
-    if (usage.inputTokens !== undefined || usage.outputTokens !== undefined) {
-      values.tokens = (values.tokens ?? 0) + (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
-      values.reporting = (values.reporting ?? 0) + 1;
-    }
-    const cost = usage.totalCostUsd ?? usage.estimatedCostUsd;
-    if (cost !== undefined) values.apiUsd = (values.apiUsd ?? 0) + cost;
-  }
+  for (const agent of agents) addUsage(values, agent.lastUsage);
   return values;
+}
+
+interface ScopeWorkspaceRecord {
+  workspaceId: string;
+  archivedAt: string | null;
+}
+
+interface ScopeThreadRecord {
+  id: string;
+  workspaceId?: string;
+  archivedAt?: string | null;
+  lastUsage?: UsageValues;
+}
+
+export function* summarizeDashboardScopes(
+  workspaces: readonly ScopeWorkspaceRecord[],
+  threads: readonly ScopeThreadRecord[],
+): Iterable<DashboardScopedObservation> {
+  const workspaceValues = new Map<string, UsageValues>();
+  for (const workspace of workspaces) {
+    if (!workspace.archivedAt)
+      workspaceValues.set(workspace.workspaceId, { threads: 0, reporting: 0 });
+  }
+  for (const thread of threads) {
+    if (thread.archivedAt) continue;
+    const values = { threads: 1, reporting: 0 };
+    addUsage(values, thread.lastUsage);
+    const workspace = thread.workspaceId ? workspaceValues.get(thread.workspaceId) : undefined;
+    if (workspace) {
+      workspace.threads += 1;
+      addUsage(workspace, thread.lastUsage);
+    }
+    yield { scope: { kind: "thread", id: thread.id }, values };
+  }
+  for (const [id, values] of workspaceValues) {
+    yield { scope: { kind: "workspace", id }, values };
+  }
+}
+
+interface DashboardObservation {
+  values: UsageValues;
+  scopes?: Iterable<DashboardScopedObservation>;
 }
 
 export function createDashboardCollector(
@@ -70,7 +121,7 @@ export function createDashboardCollector(
     signal: AbortSignal,
     at: number,
     lastRecordedAt?: string,
-  ) => Promise<Record<string, number>>,
+  ) => Promise<DashboardObservation>,
   logger: Logger,
   collectSources = collectDashboardSources,
 ) {
@@ -86,12 +137,24 @@ export function createDashboardCollector(
     const recorded = samples.some((sample) => Math.floor(Date.parse(sample.at) / HOUR) === hour);
     if (recorded && !corrupt) return;
     const history = samples.filter((sample) => Date.parse(sample.at) > now - 90 * 24 * HOUR);
+    let observation: DashboardObservation | undefined;
     if (!recorded) {
       signal.throwIfAborted();
-      const values = await collect(signal, now, history.at(-1)?.at);
+      observation = await collect(signal, now, history.at(-1)?.at);
+      const { values } = observation;
       signal.throwIfAborted();
-      const unavailable = await collectSources(home, new Date(now), values, signal);
-      history.push({ at: new Date(now).toISOString(), values, unavailable });
+      const { unavailable, namedSources } = await collectSources(
+        home,
+        new Date(now),
+        values,
+        signal,
+      );
+      history.push({
+        at: new Date(now).toISOString(),
+        values,
+        unavailable,
+        ...(namedSources ? { namedSources } : {}),
+      });
     }
     signal.throwIfAborted();
     const file = historyFile(home);
@@ -103,6 +166,13 @@ export function createDashboardCollector(
     }
     signal.throwIfAborted();
     await writeJsonFileAtomic(file, history);
+    if (dashboardScopedHistoryAvailable && observation?.scopes) {
+      try {
+        await writeDashboardScopeHistory(home, now, observation.scopes, signal);
+      } catch (err) {
+        if (!signal.aborted) logger.warn({ err }, "Scoped dashboard collection failed");
+      }
+    }
   }
   function tick(signal: AbortSignal) {
     running ??= record(signal)

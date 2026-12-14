@@ -331,7 +331,8 @@ const posixTest = test.skipIf(process.platform === "win32");
 posixTest(
   "real HTTP routes isolate Host request access from owner-only exact buttons",
   async () => {
-    const { mkdtemp, rm, writeFile, realpath } = await import("node:fs/promises");
+    const { mkdtemp, mkdir, rm, writeFile, realpath, readFile, stat, chmod } =
+      await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const path = await import("node:path");
     const { createHash } = await import("node:crypto");
@@ -363,6 +364,7 @@ posixTest(
       },
       container: { endpoint: "127.0.0.1:6768", password: "dev-pass" },
     };
+    let writableMounts: string[] = [dir];
     const app = createInstallationServer(
       config,
       {
@@ -370,6 +372,7 @@ posixTest(
           throw Error("No daemon restart");
         },
         brokerCompatible: async () => true,
+        inspectPreviewMounts: async () => writableMounts,
         validateBrokerPlan: async () => {},
         installBroker: install,
       },
@@ -380,22 +383,27 @@ posixTest(
     const address = listener.address();
     if (!address || typeof address === "string") throw Error("Missing test address");
     config.listenPort = address.port;
+    let ownerCookie: string | undefined;
     const request = (
       route: string,
       token?: string,
       body?: unknown,
       origin = `http://127.0.0.1:${address.port}`,
-    ) =>
-      fetch(`http://127.0.0.1:${address.port}/api/installation/${route}`, {
+    ) => {
+      const headers: Record<string, string> = { origin, "content-type": "application/json" };
+      if (token === "owner" && ownerCookie) headers.cookie = ownerCookie;
+      else if (token) headers.authorization = `Bearer ${token}`;
+      return fetch(`http://127.0.0.1:${address.port}/api/installation/${route}`, {
         method: body === undefined ? "GET" : "POST",
-        headers: {
-          ...(token ? { authorization: `Bearer ${token}` } : {}),
-          origin,
-          "content-type": "application/json",
-        },
+        headers,
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
+    };
     try {
+      const unlocked = await request("owner/unlock", "owner", {});
+      expect(unlocked.status).toBe(200);
+      ownerCookie = unlocked.headers.get("set-cookie")?.split(";")[0];
+      expect(ownerCookie).toBeTruthy();
       const probe = compatibilityProbe(installationId);
       const input = { id: probe.id, reason: "Broker trust migration", plan: probe.plan };
       expect((await request("broker-rebind-requests", "guest", input)).status).toBe(401);
@@ -434,6 +442,184 @@ posixTest(
       const guestCapability = await (await request("capabilities", "guest")).json();
       expect(guestCapability.previewBroker.available).toBe(false);
       const submitted = await request("broker-rebind-requests", "host", input);
+      const releasePath = "owner/preview-reservations/release";
+      for (const agent of ["host", "guest"] as const) {
+        expect((await request(releasePath, agent, {})).status).toBe(401);
+      }
+      expect((await request(releasePath, "owner", {}, "https://foreign.example.test")).status).toBe(
+        403,
+      );
+      expect((await request(releasePath, "owner", {})).status).toBe(400);
+      const reservation = {
+        workspaceId: "wks_fixture",
+        service: "preview",
+        cwd: dir,
+        fingerprint: digest(JSON.stringify({ type: "service" })),
+        origin: "https://fixture.example.ts.net:45000",
+        generation: randomUUID(),
+        stoppedAt: 123,
+      };
+      expect(
+        (await request(releasePath, "owner", { decision: "release", reservation })).status,
+      ).toBe(409);
+      const nativeConfig = path.join(dir, "host-config.json");
+      const guestConfig = path.join(dir, "guest.json");
+      const channel = path.join(dir, "channel");
+      const channelIdentities: Record<string, number[]> = {};
+      for (const name of ["", "origins", "inbox", "receipts"]) {
+        const directory = path.join(channel, name);
+        await mkdir(directory);
+        const info = await stat(directory);
+        channelIdentities[name] = [info.dev, info.ino];
+      }
+      await writeFile(
+        nativeConfig,
+        JSON.stringify({
+          runtime: "native",
+          deployment: dir,
+          daemonHome: dir,
+          channel,
+          channelIdentities,
+          portStart: 45000,
+          portEnd: 45099,
+          workspacePolicy: "registered",
+          nodeId: "fixture",
+          hostname: "fixture.example.ts.net",
+          packetFilterHash: digest("[]"),
+          cliCommand: ["/fixture/cli"],
+          tailscale: "/fixture/tailscale",
+        }),
+      );
+      await writeFile(guestConfig, "{}");
+      await writeFile(path.join(dir, "https-broker.lock"), "", { mode: 0o600 });
+      await writeFile(
+        path.join(dir, "paseo.pid"),
+        JSON.stringify({ pid: 101, listen: "127.0.0.1:45001" }),
+      );
+      await writeFile(
+        path.join(dir, "paseo.json"),
+        JSON.stringify({ scripts: { preview: { type: "service" } } }),
+      );
+      const key = "wks_fixture.preview";
+      const ledger = path.join(dir, "https-broker-ledger.json");
+      await writeFile(
+        ledger,
+        JSON.stringify({
+          entries: {
+            [key]: {
+              ...reservation,
+              frontend: 45000,
+              desired: "stopped",
+              status: "stopped",
+            },
+          },
+          requests: {},
+        }),
+        { mode: 0o600 },
+      );
+      const pin = async (name: string, source: string) => {
+        const file = path.join(dir, name);
+        await writeFile(file, source, { mode: 0o600 });
+        return { path: file, sha256: digest(source) };
+      };
+      const production = async (name: string) =>
+        pin(
+          name,
+          await readFile(
+            new URL(`../../../../../docker/tailscale/${name}`, import.meta.url),
+            "utf8",
+          ),
+        );
+      const hostConfig = await production("host_config.py");
+      const identity = await production("channel_identity.py");
+      const consumer = await production("https_broker.py");
+      // Both Python processes run the pinned broker bytes. Supply only the macOS process
+      // identity, daemon CLI and Tailscale observations they would normally read.
+      const python = await pin(
+        "fixture-python",
+        `#!/usr/bin/python3 -I
+import json, sys
+from pathlib import Path
+root = str(Path(__file__).parent)
+def observed(config):
+    class FixtureRuntime(sys.modules['https_broker'].NativeRuntime):
+        def process_identity(self, pid):
+            assert pid == 101
+            return {'pid': pid, 'parent': 1, 'birth': '12:34'}
+
+        def command(self, argv, timeout=12):
+            replies = {
+                ('/fixture/tailscale', 'status', '--json'): {'Self': {'ID': 'fixture', 'DNSName': 'fixture.example.ts.net.'}},
+                ('/fixture/tailscale', 'debug', 'netmap'): {'PacketFilter': []},
+                ('/fixture/tailscale', 'serve', 'status', '--json'): {},
+                ('/fixture/cli', '--home', root, 'workspace', 'ls', '--json'): [{'workspaceId':'wks_fixture','cwd':root,'isolation':'local'}],
+                ('/fixture/cli', '--home', root, 'script', 'ls', '--workspace', 'wks_fixture', '--json'): [{'scriptName':'preview','type':'service','lifecycle':'stopped'}],
+                ('/fixture/cli', '--home', root, 'terminal', 'ls', '--workspace', 'wks_fixture', '--json'): [],
+            }
+            if argv == ['/usr/sbin/lsof','-nP','-a','-iTCP:45001','-sTCP:LISTEN','-Fpn']:
+                return 'p101\\nn127.0.0.1:45001\\n'
+            return json.dumps(replies[tuple(argv)])
+    return FixtureRuntime(config)
+
+assert sys.argv[1:3] == ['-I','-B']
+if sys.argv[3] == '-c':
+    namespace = {'__name__': 'fixture'}
+    exec(sys.argv[4], namespace)
+    print(json.dumps(namespace['issue_release'](observed)))
+else:
+    sys.argv = sys.argv[3:]
+    sys.path.insert(0, root)
+    import https_broker
+    assert sys.argv[0] == https_broker.__file__
+    https_broker.main(observed)
+`,
+      );
+      await chmod(python.path, 0o700);
+      config.previewBroker = {
+        configPaths: [nativeConfig, guestConfig],
+        consumerFiles: [identity, hostConfig, consumer],
+        python,
+        worker: consumer,
+        identityModule: identity,
+        evidenceRoot: dir,
+        docker: "/fixture/docker",
+        socket: "/fixture/socket",
+        containerId: "0".repeat(64),
+        recovery: { node: consumer, journal: consumer, queue: consumer, configModule: consumer },
+      };
+      config.deployment = { installRoot: dir, sourceDirectory: dir, hostHome: dir };
+      try {
+        const release = { decision: "release", reservation };
+        expect((await request(releasePath, "owner", release)).status).toBe(409);
+        writableMounts = [];
+        config.deployment.hostHome = "/different";
+        expect((await request(releasePath, "owner", release)).status).toBe(409);
+        config.deployment.hostHome = dir;
+        const { monitorCommand } = await import("./preview-monitor-executor.js");
+        const retire = () =>
+          monitorCommand({
+            executable: python.path,
+            args: ["-I", "-B", consumer.path, "retire-reservation"],
+            input: JSON.stringify(reservation),
+          });
+        expect(
+          (
+            await request(releasePath, "owner", {
+              decision: "release",
+              reservation: { ...reservation, fingerprint: digest("different") },
+            })
+          ).status,
+        ).toBe(409);
+        await expect(retire()).rejects.toThrow();
+        expect((await request(releasePath, "owner", release)).status).toBe(200);
+        expect(JSON.parse(await retire())).toEqual(reservation);
+        const retired = JSON.parse(await readFile(ledger, "utf8"));
+        expect(retired.entries).toEqual({});
+        expect(retired.retiredStops[key]).toBe(reservation.stoppedAt);
+      } finally {
+        delete config.previewBroker;
+        delete config.deployment;
+      }
       expect(submitted.status).toBe(201);
       const job = (await submitted.json()) as PreviewBrokerJob;
       expect(job.stage).toBe("prepared");

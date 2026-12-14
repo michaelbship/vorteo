@@ -1348,6 +1348,10 @@ class PluginAgentSession implements AgentSession {
     return { turnId };
   }
 
+  get ambiguousSteerAcknowledgement(): boolean {
+    return this.bridge.negotiatedCapabilities.includes("prompt.steer_ambiguous");
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
@@ -1365,6 +1369,9 @@ class PluginAgentSession implements AgentSession {
         : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
       clearPendingPermissions: options.clearPendingPermissions,
     });
+    if (result.type === "failed" && result.error.code === "steer_handoff_pending") {
+      return { status: "busy", message: result.error.message };
+    }
     return result.type === "steer" && result.turnId === options.expectedTurnId
       ? { status: "accepted" }
       : { status: "unavailable" };
@@ -1603,6 +1610,7 @@ class PluginAgentSession implements AgentSession {
       error: event.error?.message ?? "Provider turn failed",
       code: event.error?.code,
       diagnostic: event.error?.diagnostic,
+      ...(event.error?.usageLimit ? { usageLimit: event.error.usageLimit } : {}),
     };
   }
 
@@ -1710,6 +1718,7 @@ class PluginAgentSession implements AgentSession {
       error: error.message,
       code: error.code,
       diagnostic: error.diagnostic,
+      ...(error.usageLimit ? { usageLimit: error.usageLimit } : {}),
     };
   }
 

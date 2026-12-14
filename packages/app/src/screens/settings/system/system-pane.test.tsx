@@ -42,8 +42,18 @@ vi.mock("react-native", async (importOriginal) => ({
   ),
   Text: ({ children }: { children: ReactNode }) => <span>{children}</span>,
   ScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-  Pressable: ({ children, onPress }: { children: ReactNode; onPress: () => void }) => (
-    <button type="button" onClick={onPress}>
+  Pressable: ({
+    children,
+    onPress,
+    accessibilityLabel,
+    testID,
+  }: {
+    children: ReactNode;
+    onPress: () => void;
+    accessibilityLabel?: string;
+    testID?: string;
+  }) => (
+    <button type="button" aria-label={accessibilityLabel} data-testid={testID} onClick={onPress}>
       {children}
     </button>
   ),
@@ -137,7 +147,7 @@ it("renders both environments, one primary action and closed disclosures", () =>
 const recovery = <span>Recovery slot</span>;
 it("only mounts details on disclosure and keeps them open through status polls", () => {
   const { rerender } = render(<SystemPane restartRecovery={recovery} />);
-  fireEvent.click(screen.getByRole("button", { name: "Host Details" }));
+  fireEvent.click(screen.getByRole("button", { name: "Host" }));
   expect(screen.getByText("Connection check")).toBeTruthy();
   // Diagnostics fold away until asked for (#656).
   expect(screen.queryByText("PID: 42")).toBeNull();
@@ -163,7 +173,7 @@ it.each(["rejected", "missing"])(
     const { rerender } = render(<SystemPane restartRequestId="linked" />);
     expect(screen.getByText("Service queue and requests: host linked")).toBeTruthy();
     expect(screen.queryByText("Review linked")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Host Details" }));
+    fireEvent.click(screen.getByRole("button", { name: "Host" }));
     mocks.status = "attention";
     rerender(<SystemPane restartRequestId="linked" />);
     expect(screen.queryByText("Service queue and requests: host linked")).toBeNull();

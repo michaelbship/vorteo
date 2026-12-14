@@ -1,0 +1,361 @@
+import { describe, expect, it, vi } from "vitest";
+import type { ProviderUsage } from "@getpaseo/protocol/messages";
+import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import {
+  AccountQuotaGate,
+  FORCE_REFRESH_COOLDOWN_MS,
+  quotaBucketKey,
+  USAGE_LIMIT_GRACE_MS,
+  USAGE_LIMIT_UNKNOWN_RESET_MS,
+} from "./account-quota-gate.js";
+
+const MINUTE = 60_000;
+const T0 = Date.parse("2026-11-30T10:00:00.000Z");
+
+function makeUsage(
+  providerId: string,
+  windows: ProviderUsage["windows"],
+  status: ProviderUsage["status"] = "available",
+): ProviderUsage {
+  return {
+    providerId,
+    providerLabel: providerId,
+    status,
+    windows,
+    fetchedAt: new Date(T0).toISOString(),
+  } as ProviderUsage;
+}
+
+describe("AccountQuotaGate", () => {
+  it("blocks on live stops until expiry or clearLiveStop", async () => {
+    let now = T0;
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: (provider) => provider,
+      now: () => now,
+    });
+
+    const reset = new Date(T0 + 30 * MINUTE).toISOString();
+    gate.recordLiveStop("claude", { usageLimit: { resetsAt: reset } }, "claude-opus");
+    expect(await gate.check("claude", "claude-sonnet")).toEqual({
+      allowed: false,
+      source: "live_stop",
+      resetsAt: reset,
+    });
+
+    // Clearing releases immediately.
+    gate.clearLiveStop("claude");
+    expect(await gate.check("claude", "claude-sonnet")).toEqual({ allowed: true });
+
+    // Unknown reset expires after USAGE_LIMIT_UNKNOWN_RESET_MS.
+    gate.recordLiveStop("codex", {});
+    expect(await gate.check("codex")).toEqual({ allowed: false, source: "live_stop" });
+    now += USAGE_LIMIT_UNKNOWN_RESET_MS;
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+  });
+
+  it("blocks on persisted unreleased holds and ignores released or expired holds", async () => {
+    const now = T0;
+    const futureReset = new Date(T0 + 45 * MINUTE).toISOString();
+    const pastReset = new Date(T0 - 3 * MINUTE).toISOString();
+    const holds: Array<{ model?: string; hold: UsageLimitHold }> = [
+      {
+        hold: {
+          stoppedAt: new Date(T0 - 5 * MINUTE).toISOString(),
+          resetsAt: pastReset,
+          attempts: 0,
+        },
+      },
+      {
+        hold: {
+          stoppedAt: new Date(T0 - 5 * MINUTE).toISOString(),
+          resetsAt: futureReset,
+          attempts: 0,
+          releasedAt: new Date(T0 - MINUTE).toISOString(),
+        },
+      },
+    ];
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => holds,
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+
+    holds.push({
+      hold: {
+        stoppedAt: new Date(T0 - 2 * MINUTE).toISOString(),
+        resetsAt: futureReset,
+        attempts: 0,
+      },
+    });
+    expect(await gate.check("claude")).toEqual({
+      allowed: false,
+      source: "usage_hold",
+      resetsAt: futureReset,
+    });
+  });
+
+  it("blocks on exhausted 0% telemetry windows including missing resetsAt and allows past resetsAt", async () => {
+    const now = T0;
+    const futureReset = new Date(T0 + 20 * MINUTE).toISOString();
+    const pastReset = new Date(T0 - 3 * MINUTE).toISOString();
+    let usage: ProviderUsage = makeUsage("codex", [
+      { id: "5h", label: "5h", usedPct: 100, remainingPct: 0, resetsAt: futureReset },
+    ]);
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [usage],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "codex",
+      now: () => now,
+    });
+
+    expect(await gate.check("codex")).toEqual({
+      allowed: false,
+      source: "usage_telemetry",
+      resetsAt: futureReset,
+    });
+
+    // Window at 0% with no resetsAt still blocks.
+    usage = makeUsage("codex", [{ id: "5h", label: "5h", remainingPct: 0, resetsAt: null }]);
+    expect(await gate.check("codex")).toEqual({
+      allowed: false,
+      source: "usage_telemetry",
+    });
+
+    // Past resetsAt is treated as stale/recovered even if cached remainingPct is 0.
+    usage = makeUsage("codex", [{ id: "5h", label: "5h", remainingPct: 0, resetsAt: pastReset }]);
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+  });
+
+  it("scopes Antigravity gemini vs third_party buckets while holding orchestrator conservatively", async () => {
+    const now = T0;
+    const futureReset = new Date(T0 + 60 * MINUTE).toISOString();
+    const usage = makeUsage("antigravity", [
+      {
+        id: "gemini",
+        label: "Gemini",
+        remainingPct: 100,
+        usedPct: 0,
+        antigravityModelGroup: "gemini",
+      },
+      {
+        id: "third-party",
+        label: "Claude / GPT",
+        remainingPct: 0,
+        usedPct: 100,
+        resetsAt: futureReset,
+        antigravityModelGroup: "third_party",
+      },
+    ]);
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [usage],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "antigravity",
+      now: () => now,
+    });
+
+    expect(quotaBucketKey("antigravity", "gemini-2.5-pro")).toBe("gemini");
+    expect(quotaBucketKey("antigravity", "gemini_2_5_pro")).toBe("gemini");
+    expect(quotaBucketKey("antigravity", "claude-opus-4-6")).toBe("third_party");
+    expect(quotaBucketKey("antigravity", "claude_opus_4")).toBe("third_party");
+    expect(quotaBucketKey("antigravity", "o3-mini")).toBe("third_party");
+    expect(quotaBucketKey("antigravity", "o4-mini")).toBe("third_party");
+    expect(quotaBucketKey("antigravity", "gemini-pro-orchestrator-neon")).toBe("*");
+    expect(quotaBucketKey("claude", "claude-opus-4-6")).toBe("*");
+
+    // Gemini model passes even when third_party is exhausted.
+    expect(await gate.check("antigravity", "gemini-2.5-pro")).toEqual({ allowed: true });
+    // Claude/GPT is blocked.
+    expect(await gate.check("antigravity", "claude-opus-4-6")).toEqual({
+      allowed: false,
+      source: "usage_telemetry",
+      resetsAt: futureReset,
+    });
+    // Orchestrator checks all buckets conservatively.
+    expect(await gate.check("antigravity", "gemini-pro-orchestrator-neon")).toEqual({
+      allowed: false,
+      source: "usage_telemetry",
+      resetsAt: futureReset,
+    });
+
+    // Live stop on third_party does not block gemini, and vice versa.
+    const cleanGate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "antigravity",
+      now: () => now,
+    });
+    cleanGate.recordLiveStop("antigravity", { usageLimit: { resetsAt: futureReset } }, "claude-4");
+    expect(await cleanGate.check("antigravity", "gemini-2.5-pro")).toEqual({ allowed: true });
+    expect(await cleanGate.check("antigravity", "claude-4")).toEqual({
+      allowed: false,
+      source: "live_stop",
+      resetsAt: futureReset,
+    });
+    expect(await cleanGate.check("antigravity", "gemini-pro-orchestrator-neon")).toEqual({
+      allowed: false,
+      source: "live_stop",
+      resetsAt: futureReset,
+    });
+  });
+
+  it("fails open when usage telemetry is unavailable, errored, or throws", async () => {
+    let mode: "unavailable" | "error" | "throw" = "unavailable";
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async (): Promise<ProviderUsageListResult> => {
+        if (mode === "throw") throw new Error("fetch crashed");
+        return {
+          fetchedAt: new Date(T0).toISOString(),
+          providers: [makeUsage("claude", [{ id: "5h", label: "5h", remainingPct: 0 }], mode)],
+        };
+      },
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      now: () => T0,
+    });
+
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+    mode = "error";
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+    mode = "throw";
+    expect(await gate.check("claude")).toEqual({ allowed: true });
+  });
+
+  it("wakes waiting telemetry-paused agents when quota recovers and refreshes once on expired reset", async () => {
+    let now = T0;
+    let remainingPct = 0;
+    const resetAt = new Date(T0 + 10 * MINUTE).toISOString();
+    const readCachedUsage = vi.fn(
+      async (): Promise<ProviderUsageListResult> => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("antigravity", [
+            {
+              id: "third-party",
+              label: "Claude",
+              remainingPct,
+              usedPct: 100 - remainingPct,
+              resetsAt: resetAt,
+              antigravityModelGroup: "third_party",
+            },
+          ]),
+        ],
+      }),
+    );
+    const woken: string[] = [];
+    const recovered: string[] = [];
+
+    const gate = new AccountQuotaGate({
+      readCachedUsage,
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "antigravity",
+      onQueueWake: (agentId) => woken.push(agentId),
+      onProviderRecovered: (provider) => recovered.push(provider),
+      now: () => now,
+    });
+
+    gate.registerWaitingAgent("agent-1", "antigravity", "claude-opus-4-6", resetAt);
+    gate.registerWaitingAgent("agent-2", "antigravity", "claude-sonnet-4-5", resetAt);
+
+    // Before recovery & inside the 2-minute grace window: still blocked, no forceRefresh yet.
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual([]);
+    expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: false });
+
+    now = T0 + 10 * MINUTE + 30_000;
+    readCachedUsage.mockClear();
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual([]);
+    expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: false });
+
+    // After reset + grace window passes, forceRefresh runs once per provider cooldown.
+    now = T0 + 10 * MINUTE + USAGE_LIMIT_GRACE_MS;
+    remainingPct = 100;
+    readCachedUsage.mockClear();
+
+    await gate.recheckWaitingAgents();
+    expect(readCachedUsage.mock.calls).toEqual([
+      [{ forceRefresh: true }],
+      [{ forceRefresh: false }],
+    ]);
+    expect(woken).toEqual(["agent-1", "agent-2"]);
+    expect(recovered).toEqual(["antigravity"]);
+
+    // Subsequent recheck has nothing left waiting.
+    readCachedUsage.mockClear();
+    await gate.recheckWaitingAgents();
+    expect(readCachedUsage).not.toHaveBeenCalled();
+  });
+
+  it("ignores past resetsAt in recordLiveStop, clears older unknown peer holds on completion, and throttles forceRefresh", async () => {
+    let now = T0;
+    let remainingPct = 100;
+    const heldThreads: Array<{ model?: string; hold: UsageLimitHold }> = [];
+    const readCachedUsage = vi.fn(
+      async (): Promise<ProviderUsageListResult> => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("codex", [
+            {
+              id: "5h",
+              label: "5h",
+              remainingPct,
+              usedPct: 100 - remainingPct,
+              resetsAt: null,
+            },
+          ]),
+        ],
+      }),
+    );
+    const gate = new AccountQuotaGate({
+      readCachedUsage,
+      readHeldThreads: async () => heldThreads,
+      resolveProviderType: () => "codex",
+      now: () => now,
+    });
+
+    // Past resetsAt (past grace window) is ignored instead of registering a 1-hour fallback stop.
+    gate.recordLiveStop("codex", {
+      usageLimit: { resetsAt: new Date(T0 - 5 * MINUTE).toISOString() },
+    });
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+
+    // Unknown-reset peer hold is superseded by a later turn completion on the same account.
+    heldThreads.push({
+      hold: { stoppedAt: new Date(T0 - MINUTE).toISOString(), attempts: 3, gaveUp: true },
+    });
+    expect(await gate.check("codex")).toMatchObject({ allowed: false, source: "usage_hold" });
+    gate.clearLiveStop("codex", undefined, { recordCompletion: true });
+    expect(await gate.check("codex")).toEqual({ allowed: true });
+
+    // forceRefresh throttles repeated checks within FORCE_REFRESH_COOLDOWN_MS when still at 0%.
+    heldThreads.length = 0;
+    remainingPct = 0;
+    readCachedUsage.mockClear();
+    const expiredReset = new Date(T0 - 3 * MINUTE).toISOString();
+    gate.registerWaitingAgent("w1", "codex", undefined, expiredReset);
+    await gate.recheckWaitingAgents();
+    expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: true });
+
+    readCachedUsage.mockClear();
+    now += 60_000;
+    await gate.recheckWaitingAgents();
+    expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: false });
+
+    readCachedUsage.mockClear();
+    now += FORCE_REFRESH_COOLDOWN_MS;
+    await gate.recheckWaitingAgents();
+    expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: true });
+  });
+});

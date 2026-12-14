@@ -1469,14 +1469,17 @@ describe("delivery executor", () => {
     expect(failed.gates.map((gate) => gate.result)).toEqual(["pass", "fail", "not-run"]);
   });
 
-  it.each([
-    "registered",
-    "uncertain",
-    "first turn",
-    "legacy open",
-    "confirmed turn",
-    "pre-provider pause",
-  ] as const)("reconciles a %s Delivery launch through the runtime registry", async (outcome) => {
+  // This fixture uses the native runner's POSIX workspace custody check.
+  it
+    .skipIf(process.platform === "win32")
+    .each([
+      "registered",
+      "uncertain",
+      "first turn",
+      "legacy open",
+      "confirmed turn",
+      "pre-provider pause",
+    ] as const)("reconciles a %s Delivery launch through the runtime registry", async (outcome) => {
     const t = await harness();
     const repository = "fixture/project";
     const at = () => t.h.now.toISOString();
@@ -1491,6 +1494,7 @@ describe("delivery executor", () => {
       null;
     const timeline: AgentTimelineRow[] = [];
     let interruptedBeforeProvider = false;
+    const preProviderInterruption = new Error("Interrupted before calling Agent Manager.");
     const choose = vi.fn(async () => ({
       account: "claude:fixture",
       accountDefinition: "fixture-account",
@@ -1569,7 +1573,7 @@ describe("delivery executor", () => {
           async withFactoryDeliveryCreate(_id, authorize, create) {
             if (!interruptedBeforeProvider) {
               interruptedBeforeProvider = true;
-              throw new Error("Interrupted before calling Agent Manager.");
+              throw preProviderInterruption;
             }
             if (!(await authorize())) throw new Error("The provider call was withheld.");
             return create();
@@ -1668,7 +1672,9 @@ describe("delivery executor", () => {
     expect(createAgent).not.toHaveBeenCalled();
     t.pastNotice();
     runtime.tick();
-    await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(onError).toHaveBeenCalledExactlyOnceWith(preProviderInterruption),
+    );
     const interrupted = (await only(executor)).runner!;
     expect(interrupted.openAttemptedAt).not.toBeNull();
     expect(interrupted.providerCreateStartedAt).toBeUndefined();

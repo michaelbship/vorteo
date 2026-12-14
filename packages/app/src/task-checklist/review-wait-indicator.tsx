@@ -1,32 +1,37 @@
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useInsideWorkspaceHoverCard } from "@/components/workspace-hover-card-scope";
 import type { TodoEntry } from "@/types/stream";
 import { reviewWaitSummary } from "./review-wait";
-import { ReviewWaitHourglass } from "./review-wait-hourglass";
+import { StatusMark } from "@/components/status-mark";
+import { StatusKey } from "@/components/sidebar/status-key";
 
 /** Takes the row's status slot while its idle thread waits on a Review item. */
 export function ReviewWaitIndicator({
   tasks,
   muted = false,
+  focusable = true,
   slotStyle,
 }: {
   tasks: readonly TodoEntry[];
   muted?: boolean;
+  focusable?: boolean;
   slotStyle: StyleProp<ViewStyle>;
 }) {
+  const insideHoverCard = useInsideWorkspaceHoverCard();
   const summary = reviewWaitSummary(tasks);
   return (
-    <Tooltip>
+    <Tooltip enabledOnDesktop={!insideHoverCard}>
       <TooltipTrigger asChild>
         <View
           style={slotStyle}
           accessible
-          tabIndex={0}
+          tabIndex={focusable ? 0 : -1}
           accessibilityLabel={`${summary.heading}: ${summary.rows.map((row) => row.title).join(", ")}`}
           testID="workspace-status-indicator-review"
         >
-          <ReviewWaitHourglass muted={muted} />
+          <StatusMark state="waiting" tone={muted ? "calm" : undefined} />
         </View>
       </TooltipTrigger>
       <TooltipContent maxWidth={360}>
@@ -40,6 +45,7 @@ export function ReviewWaitIndicator({
           ))}
           {summary.more > 0 ? <Text style={styles.detail}>and {summary.more} more</Text> : null}
         </View>
+        <StatusKey current="waiting" />
       </TooltipContent>
     </Tooltip>
   );

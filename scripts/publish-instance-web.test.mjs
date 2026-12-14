@@ -17,6 +17,7 @@ import {
   assertIntegratedSource,
   digest,
   git,
+  hashFiles,
   readLiveState,
   sealArtifact,
   snapshotSource,
@@ -26,6 +27,20 @@ import {
 } from "./instance-web-artifact.mjs";
 const run = promisify(execFile);
 const publisher = path.resolve("scripts/publish-instance-web.mjs");
+
+test("manifest hashes preserve traversal order across batches and directories", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "manifest-order-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, "nested"));
+  const names = ["a", "b", "c", "d", "e", "nested/.build-manifest.json", "nested/z", "z"];
+  const content = (name) => (name === "b" ? name.repeat(600_000) : name);
+  for (const name of names.toReversed()) await fs.writeFile(path.join(root, name), content(name));
+  await fs.writeFile(path.join(root, ".build-manifest.json"), "previous manifest");
+  assert.deepEqual(
+    Object.entries(await hashFiles(root)),
+    names.map((name) => [name, digest(content(name))]),
+  );
+});
 
 test("entry script preload starts in the head and preserves its security attributes and execution order", () => {
   const script =

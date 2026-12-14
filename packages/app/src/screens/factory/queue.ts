@@ -1,5 +1,10 @@
 import { z } from "zod";
 import type { ProjectFactoryState } from "@/components/sidebar/factory-state";
+import {
+  AGENT_STATE_WORD_KEYS,
+  agentStateFromStatus,
+  type SidebarStateBucket,
+} from "@/utils/sidebar-agent-state";
 
 const QueueSchema = z.object({
   degraded: z.string().optional(),
@@ -27,6 +32,7 @@ const QueueSchema = z.object({
         z.object({
           role: z.enum(["lead", "worker", "reviewer"]),
           agentId: z.string(),
+          serverId: z.string().nullable().optional(),
           status: z.string(),
         }),
       ),
@@ -71,19 +77,24 @@ export async function loadFactoryQueue(
   }
 }
 
-const agentStatuses = [
-  "initializing",
-  "running",
-  "idle",
-  "error",
-  "stopped",
-  "completed",
-  "failed",
-  "canceled",
-] as const;
+const endedAgentStatuses = ["stopped", "completed", "canceled"] as const;
+/**
+ * A role's agent is a thread like any other, so it takes the shared state words. Only a role that
+ * has ended, which no thread state describes, keeps a word of its own.
+ */
 export function factoryAgentStatusKey(status: string) {
-  const known = agentStatuses.find((candidate) => candidate === status);
-  return `projectFactory.agentStatuses.${known ?? "unknown"}` as const;
+  const state = agentStateFromStatus(status);
+  if (state) return AGENT_STATE_WORD_KEYS[state];
+  const ended = endedAgentStatuses.find((candidate) => candidate === status);
+  return `projectFactory.agentStatuses.${ended ?? "unknown"}` as const;
+}
+
+/**
+ * The state whose mark a role's agent wears. An ended role keeps its own word but still needs a
+ * mark: one that completed went well, and one that was stopped or cancelled asks nothing.
+ */
+export function factoryAgentMarkState(status: string): SidebarStateBucket {
+  return agentStateFromStatus(status) ?? (status === "completed" ? "attention" : "done");
 }
 
 export type FactoryAssignedRole = "triage" | "releases";

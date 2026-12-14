@@ -15,6 +15,7 @@ export interface LeanViewReadiness {
   ownerAnswerRevision?: boolean;
   ownerPrivateFollowUps?: true;
   ownerRecipeGrant?: true;
+  ownerReprioritize?: true;
 }
 
 export type LeanViewDetails = Partial<Pick<FactoryLeanView, "machines" | "previews" | "recipe">>;
@@ -75,7 +76,7 @@ function describePendingBeta(pending: LeanDeliveryRun | null | undefined) {
   };
 }
 
-type ViewLedger = Pick<LeanLedger, "delivery" | "releases">;
+type ViewLedger = Pick<LeanLedger, "delivery" | "releases" | "priorityOrder">;
 
 export function describeReleaseHistory(ledger: ViewLedger, details?: LeanViewDetails | null) {
   const { releases } = ledger;
@@ -123,6 +124,7 @@ export function createLeanView(input: {
   details?: LeanViewDetails | null;
   deliverySnapshot?: LeanDeliverySnapshot | null;
   shadow?: readonly FactoryShadowObservation[];
+  localRunnerLimit?: number;
 }): FactoryLeanView {
   const { status, ledger, details, readiness, deliverySnapshot, shadow } = input;
   const run =
@@ -136,6 +138,10 @@ export function createLeanView(input: {
   const deliveryLock = describeDeliveryLock(ledger.delivery.lock, status.installation);
   return FactoryLeanViewSchema.parse({
     readiness,
+    ...(input.localRunnerLimit !== undefined && {
+      localRunnerLimit: input.localRunnerLimit,
+    }),
+    ...(ledger.priorityOrder?.length ? { priorityOrder: ledger.priorityOrder } : {}),
     shadow,
     pendingBeta: describePendingBeta(deliverySnapshot?.pendingBeta),
     delivery,

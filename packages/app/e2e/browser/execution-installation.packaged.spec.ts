@@ -138,7 +138,7 @@ async function openSystemRestart(page: Page, environment: "Host" | "Dev") {
 async function openSystemDetails(page: Page, environment: "Host" | "Dev") {
   const pane = await openSystemPane(page);
   if (!(await pane.getByText(`${environment} details`, { exact: true }).isVisible()))
-    await pane.getByRole("button", { name: `${environment} Details`, exact: true }).click();
+    await pane.getByRole("button", { name: environment, exact: true }).click();
   return pane.getByTestId(
     `system-installation-details-${environment === "Host" ? "host" : "container-daemon"}`,
   );
@@ -994,7 +994,7 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   await page.goto(`${origin}/settings/system`);
   await page
     .getByTestId("system-updates-row")
-    .getByRole("button", { name: "Details", exact: true })
+    .getByRole("button", { name: "Updates", exact: true })
     .click();
   await page.getByTestId("vorton-help-update").click();
   await expect(page).toHaveURL(new RegExp(`serverId=${daemons[1]!.serverId}`));
@@ -1116,7 +1116,7 @@ test("owner connects two environments, prepares host drafts, and approves a veri
   expect(await banner.count()).toBeLessThanOrEqual(1);
   await page.screenshot({ path: testInfo.outputPath("restart-queued-system.png"), fullPage: true });
   await page.reload();
-  await page.getByRole("button", { name: "Dev Details", exact: true }).click();
+  await page.getByRole("button", { name: "Dev", exact: true }).click();
   await expect(page.getByTestId(`restart-request-${job.id}`)).toContainText("Queued until idle");
   await activity.cancelAgent(blocker.id);
   await activity.close();
@@ -2140,7 +2140,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
     ).toBeVisible();
     await capture("explicit-incompatible");
     await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Explicit incompatible");
-    await dialog.getByTestId("agent-profile-save-button").click();
+    await page.getByTestId("agent-profile-save-button").click();
     await expect(dialog).not.toBeVisible();
     const saved = await readProfiles();
     const incompatible = saved.providers.claude.workflows.find(
@@ -2154,7 +2154,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
       modelField.getByText("Dev container does not support this model.", { exact: true }),
     ).toBeVisible();
     await capture("saved-incompatible");
-    await dialog.getByTestId("agent-profile-back-button").click();
+    await page.getByTestId("agent-profile-cancel-button").click();
     await expect(dialog).not.toBeVisible();
 
     await settings.getByTestId(`agent-profile-edit-${savedAliasId}`).click();
@@ -2163,7 +2163,7 @@ test("shared profile editor renders cross-environment model compatibility", asyn
     await expect(dialog).not.toContainText("compatibility is unknown");
     await capture("saved-alias");
     await dialog.getByRole("textbox", { name: "Name", exact: true }).fill("Saved alias reviewed");
-    await dialog.getByTestId("agent-profile-save-button").click();
+    await page.getByTestId("agent-profile-save-button").click();
     await expect(dialog).not.toBeVisible();
     const aliasSaved = await readProfiles();
     expect(
@@ -2419,6 +2419,8 @@ test("profile edits remain shared while environment exclusions change availabili
 test("shared instructions save once while daemons reject divergent edits and retain local paths", async ({
   page,
 }) => {
+  test.setTimeout(300_000);
+  const savedInstructions = "Shared instructions from the installation editor";
   await page.goto(origin);
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
@@ -2426,17 +2428,40 @@ test("shared instructions save once while daemons reject divergent edits and ret
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/agents`);
   await page.getByTestId("host-page-append-system-prompt-edit").click();
-  await page
-    .getByTestId("host-page-append-system-prompt-input")
-    .fill("Shared instructions from the installation editor");
+  await page.getByTestId("host-page-append-system-prompt-input").fill(savedInstructions);
+  const saveResponse = page.waitForResponse(
+    (response) =>
+      response.url() === `${origin}/api/installation/owner/settings` &&
+      response.request().method() === "PATCH" &&
+      response.request().postDataJSON()?.settings?.appendSystemPrompt === savedInstructions,
+  );
   await page.getByTestId("host-page-append-system-prompt-save").click();
+  const response = await saveResponse;
+  expect(response.ok()).toBe(true);
+  const saved = InstallationSettingsSnapshotSchema.parse(await response.json());
   await expect(page.getByTestId("host-page-append-system-prompt-sheet")).not.toBeVisible();
+  await waitForSettingsConvergence({
+    read: async () =>
+      InstallationSettingsSnapshotSchema.parse(
+        await (
+          await page.request.post(`${origin}/api/installation/owner/settings/read`, {
+            headers: { Origin: origin },
+            data: {},
+          })
+        ).json(),
+      ),
+    poll: expect.poll,
+    minimumRevision: saved.revision,
+    appendSystemPrompt: savedInstructions,
+    serverIds: config.public.environments.map((environment) => environment.serverId),
+    timeout: 120_000,
+  });
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
       await expect
         .poll(async () => (await client.getDaemonConfig()).config.appendSystemPrompt)
-        .toContain("Shared instructions from the installation editor");
+        .toContain(savedInstructions);
       const before = (await client.getDaemonConfig()).config;
       await expect(
         client.patchDaemonConfig({ appendSystemPrompt: "Divergent local policy" }),
@@ -2460,7 +2485,7 @@ test("shared instructions save once while daemons reject divergent edits and ret
   await page.reload();
   await page.getByTestId("host-page-append-system-prompt-edit").click();
   await expect(page.getByTestId("host-page-append-system-prompt-input")).toHaveValue(
-    "Shared instructions from the installation editor",
+    savedInstructions,
   );
 });
 
@@ -3209,7 +3234,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await expect(page.getByTestId("shared-skill-save")).toBeEnabled();
   await page
     .getByTestId("shared-skill-file-run.sh")
-    .getByRole("button", { name: "Inspect run.sh", exact: true })
+    .getByRole("button", { name: "run.sh", exact: true })
     .click();
   await expect(page.getByText("After: 14 bytes, executable", { exact: true })).toBeVisible();
   await page.screenshot({ path: info.outputPath("shared-skill-review.png"), fullPage: true });
@@ -3315,7 +3340,7 @@ test("shared skill catalog reviews files and preserves drafts through expired ow
   await expect(page.getByTestId("shared-skill-package-review")).toBeVisible();
   await page
     .getByTestId("shared-skill-file-SKILL.md")
-    .getByRole("button", { name: "Inspect SKILL.md", exact: true })
+    .getByRole("button", { name: "SKILL.md", exact: true })
     .click();
   await expect(
     page.getByText("Reviewed shared instructions", { exact: false }).last(),
@@ -4582,8 +4607,9 @@ test("catalog runtime enrollment reuses one disabled shared provider across both
   });
   expect(created.ok()).toBe(true);
   await page.goto(`${origin}/settings/providers`);
-  await page.getByTestId("shared-providers-available-toggle").click();
-  await expect(page.getByTestId("provider-family-auggie")).toBeVisible();
+  await expect(
+    page.getByTestId("shared-provider-off-list").getByTestId("provider-family-auggie"),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Add provider", exact: true }).click();
   for (const kind of ["host", "container"] as const) {
     // Installs run on Host by default; the Dev container is the explicit exception.
@@ -5473,53 +5499,92 @@ test("native helper recovery remains visible through refresh and locked controls
   const id = randomUUID();
   helperFailures.add(id);
   helperVerificationFailures.add(id);
-  const response = await request("helper-requests", hostToken, {
-    id,
-    reason: "Review isolated failed helper fixture",
-    plan: helperReviewFixture.plan,
-  });
-  expect(response.status).toBe(201);
-  await page.goto(`${origin}/settings/general?installation=1&restart=${id}`);
-  await openOwnerUnlock(page);
-  await page.getByTestId("installation-password").fill(ownerPassword);
-  await page.getByTestId("installation-unlock").click();
-  const card = page.getByTestId(`helper-request-${id}`);
-  await card.getByTestId(`helper-${id}-approve`).click();
-  await expect(card).toContainText("Needs recovery");
-  await expect(card.getByTestId(`helper-${id}-approve`)).toHaveCount(0);
-  await card.getByTestId(`helper-${id}-verify-installed`).click();
-  const error = page.getByRole("alert").filter({ hasText: "Installation request failed" });
-  await expect(error).toBeVisible();
-  // Owner requests travel through the daemon socket. Cross the five-second
-  // background refresh interval to check that the error survives polling.
-  await page.waitForTimeout(6000);
-  await expect(error).toBeVisible();
-  await page.getByRole("button", { name: "Dismiss", exact: true }).click();
-  await expect(error).toHaveCount(0);
-  await page.getByTestId("installation-lock").click();
-  await expect
-    .poll(async () => {
-      const summary = await fetch(`${origin}/api/installation/restart-summary`);
-      return (await summary.json()).nativeHelper.recovery;
-    })
-    .toBe(1);
-  await expect(card).toHaveCount(0);
-  await openOwnerUnlock(page);
-  await page.getByTestId("installation-password").fill(ownerPassword);
-  await page.getByTestId("installation-unlock").click();
-  await expect(card).toContainText("Needs recovery");
-  await card.screenshot({ path: info.outputPath("helper-needs-recovery.png") });
-  helperVerificationFailures.delete(id);
-  await card.getByTestId(`helper-${id}-verify-installed`).click();
-  await expect(card).toContainText(
-    "The installed helper is verified. The earlier failure remains in history.",
-  );
-  expect(helperInstallations.filter((value) => value === id)).toHaveLength(1);
-  await page.reload();
-  await expect(card).toContainText(
-    "The installed helper is verified. The earlier failure remains in history.",
-  );
-  expect(helperInstallations.filter((value) => value === id)).toHaveLength(1);
+  try {
+    const response = await request("helper-requests", hostToken, {
+      id,
+      reason: "Review isolated failed helper fixture",
+      plan: helperReviewFixture.plan,
+    });
+    expect(response.status).toBe(201);
+    await page.goto(`${origin}/settings/general?installation=1&restart=${id}`);
+    await openOwnerUnlock(page);
+    await page.getByTestId("installation-password").fill(ownerPassword);
+    await page.getByTestId("installation-unlock").click();
+    const hostDetails = page
+      .getByTestId("system-installation-details-host")
+      .filter({ visible: true });
+    const card = hostDetails.getByTestId(`helper-request-${id}`);
+    await card.getByTestId(`helper-${id}-approve`).click();
+    await expect(card).toContainText("Needs recovery");
+    await expect(card.getByTestId(`helper-${id}-approve`)).toHaveCount(0);
+    await card.getByTestId(`helper-${id}-verify-installed`).click();
+    const error = page.getByRole("alert").filter({ hasText: "Installation request failed" });
+    await expect(error).toBeVisible();
+    // Owner requests travel through the daemon socket. Cross the five-second
+    // background refresh interval to check that the error survives polling.
+    await page.waitForTimeout(6000);
+    await expect(error).toBeVisible();
+    await error.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect(error).toHaveCount(0);
+    // Keep the recovery link while revealing the owner controls on either width.
+    const advanced = page.getByTestId("settings-system-advanced").filter({ visible: true });
+    const toggle = advanced.getByTestId("settings-system-advanced-toggle");
+    await expect(toggle).toBeVisible();
+    if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const lock = advanced.getByTestId("installation-lock");
+    await expect(lock).toBeVisible();
+    await lock.click();
+    await expect(advanced.getByTestId("installation-locked")).toBeChecked();
+    await expect
+      .poll(async () => {
+        const summary = await fetch(`${origin}/api/installation/restart-summary`);
+        return (await summary.json()).nativeHelper.recovery;
+      })
+      .toBe(1);
+    await expect(hostDetails).toBeVisible();
+    await expect(card).toHaveCount(0);
+    await advanced.getByTestId("installation-owner-unlock").click();
+    await page.getByTestId("installation-password").fill(ownerPassword);
+    await page.getByTestId("installation-unlock").click();
+    await expect(card).toContainText("Needs recovery");
+    await card.screenshot({ path: info.outputPath("helper-needs-recovery.png") });
+    helperVerificationFailures.delete(id);
+    expect(helperVerificationFailures.has(id)).toBe(false);
+    const openHistory = async () => {
+      const pane = await openSystemPane(page);
+      const hostButton = pane.getByRole("button", { name: "Host", exact: true });
+      await expect(hostButton).toBeVisible();
+      if ((await hostButton.getAttribute("aria-expanded")) === "false") {
+        await hostButton.click();
+      }
+      await expect(hostDetails).toBeVisible();
+      const historyToggle = hostDetails.getByTestId("restart-history-toggle");
+      await expect(historyToggle).toBeEnabled();
+      if ((await historyToggle.getAttribute("aria-expanded")) === "false") {
+        await historyToggle.click();
+      }
+      await expect(hostDetails.getByTestId("restart-history-content")).toBeVisible();
+    };
+    await card.getByTestId(`helper-${id}-verify-installed`).click();
+    // Once verified, the recovered helper moves from active review into History.
+    await openHistory();
+    await expect(card).toContainText(
+      "The installed helper is verified. The earlier failure remains in history.",
+    );
+    expect(helperInstallations.filter((value) => value === id)).toHaveLength(1);
+    await page.reload();
+    await openHistory();
+    await expect(card).toContainText(
+      "The installed helper is verified. The earlier failure remains in history.",
+    );
+    expect(helperInstallations.filter((value) => value === id)).toHaveLength(1);
+  } finally {
+    helperFailures.delete(id);
+    helperVerificationFailures.delete(id);
+    expect(helperFailures.has(id)).toBe(false);
+    expect(helperVerificationFailures.has(id)).toBe(false);
+  }
 });
 
 for (const width of [1280, 390]) {

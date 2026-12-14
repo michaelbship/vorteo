@@ -15,6 +15,7 @@ import { useCallback, useMemo } from "react";
 import { Pause, Play, Trash2, Pencil } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
+import { LinkedText } from "@/components/ui/linked-text";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { goalStatusLabel, isGoalContinuationEnabled, formatGoalElapsed } from "./goal-presentation";
 import type { AgentGoalControl } from "./use-agent-goal";
@@ -84,9 +85,9 @@ export function GoalBar({ control, onExpand, queueNotice, onReviewMessages }: Go
             Pause goal prevents the goal from continuing automatically.
           </Text>
         ) : null}
-        <Text style={styles.objective} selectable>
+        <LinkedText style={styles.objective} selectable>
           {goal?.objective}
-        </Text>
+        </LinkedText>
         {control.error ? (
           <View style={styles.errorRow}>
             <Text accessibilityRole="alert" style={styles.error}>

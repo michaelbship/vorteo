@@ -1,10 +1,13 @@
-import { useCallback } from "react";
+import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { NativeSettingsRowContext } from "@/components/settings/reveal-context";
+import { useCallback, useContext } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
 import type {
   UpdateChannel,
   UpdateMode,
+  UpgradeWaitLimit,
   UpgradeStatus,
 } from "@getpaseo/protocol/installation-upgrades";
 import { Button } from "@/components/ui/button";
@@ -18,11 +21,14 @@ import { useInstallationOwnerClient } from "@/execution-installation/panel";
 import {
   InstallationUpgradeDetails,
   UpgradeAcknowledgeButton,
+  UpgradeDecisionButtons,
 } from "@/execution-installation/installation-upgrade-card";
 import { healthCardAnchorProps } from "@/execution-installation/health-cards";
 import type { InstallationUpgrade } from "@getpaseo/protocol/installation-upgrades";
 import {
   activeUpgrade,
+  failedUpgradeResolution,
+  failedUpgradeTitle,
   failedUpgradesNeedingReview,
   shownFinishedUpgrade,
   supportsUpdatePolicy,
@@ -46,6 +52,13 @@ const MODE_OPTIONS: SegmentedControlOption<UpdateMode>[] = [
   },
 ];
 
+const WAIT_LIMITS: SegmentedControlOption<UpgradeWaitLimit>[] = [
+  { value: "1h", label: "1 hour" },
+  { value: "6h", label: "6 hours" },
+  { value: "24h", label: "24 hours" },
+  { value: "off", label: "Off" },
+];
+
 const CHANNEL_OPTIONS: SegmentedControlOption<UpdateChannel>[] = [
   { value: "stable", label: "Stable", testID: "installation-update-channel-stable" },
   { value: "beta", label: "Beta", testID: "installation-update-channel-beta" },
@@ -59,6 +72,11 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
   const client = useInstallationOwnerClient();
   const status = useInstallationUpgradeStatus(client);
   const { create } = useInstallationUpgradeActions(client);
+  const register = useContext(NativeSettingsRowContext);
+  const statusRef = useCallback(
+    (row: View | null) => register?.("maintenance.updates.status", row),
+    [register],
+  );
   const offer = upgradeOffer({
     status: status.data,
     latestRelease: update?.latestRelease,
@@ -69,15 +87,16 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
   }, [create, offer]);
   if (!client || !status.data?.available) return null;
   const shown = activeUpgrade(status.data) ?? shownFinishedUpgrade(status.data);
-  const failures = failedUpgradesNeedingReview(status.data).filter(
-    (upgrade) => upgrade.id !== shown?.id,
-  );
+  const open = failedUpgradesNeedingReview(status.data);
+  const failures = open.filter((upgrade) => upgrade.id !== shown?.id);
+  const shownFailure = open.some((upgrade) => upgrade.id === shown?.id);
+  const anchorStatus = shownFailure && failures.length === 0;
   const policy = supportsUpdatePolicy(status.data);
   return (
     <View
       style={[styles.body, settingsStyles.rowBorder]}
       testID="installation-upgrade-section"
-      {...(failures.length ? null : healthCardAnchorProps("updates", "upgrades"))}
+      {...(failures.length || anchorStatus ? null : healthCardAnchorProps("updates", "upgrades"))}
     >
       {failures.length ? (
         <View
@@ -94,7 +113,11 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
           ))}
         </View>
       ) : null}
-      {policy ? <UpdatePolicyControls client={client} status={status.data} /> : null}
+      {policy ? (
+        <SettingsSection title="Installation preferences" flush>
+          <UpdatePolicyControls client={client} status={status.data} />
+        </SettingsSection>
+      ) : null}
       {offer ? (
         <>
           <Text style={styles.hint}>
@@ -113,9 +136,20 @@ export function InstallationUpgradeSection({ update }: { update: VortonUpdate | 
           </View>
         </>
       ) : null}
-      {shown ? (
-        <InstallationUpgradeDetails client={client} upgrade={shown} status={status.data} />
-      ) : null}
+      <View ref={statusRef} collapsable={false}>
+        <SettingsSection title="Installation status" flush>
+          {shown ? (
+            <View {...(anchorStatus ? healthCardAnchorProps("updates", "upgrades") : null)}>
+              <InstallationUpgradeDetails client={client} upgrade={shown} status={status.data} />
+              {shownFailure ? (
+                <FailureResolution client={client} upgrade={shown} status={status.data} />
+              ) : null}
+            </View>
+          ) : (
+            <Text style={styles.hint}>No installation in progress</Text>
+          )}
+        </SettingsSection>
+      </View>
       <SettingsStatusLine message={create.error ? toErrorMessage(create.error) : null} />
     </View>
   );
@@ -133,20 +167,38 @@ function FailedUpgrade({
 }) {
   return (
     <View style={styles.failure} testID={`installation-upgrade-failure-${upgrade.id}`}>
-      <Text style={settingsStyles.rowTitle}>
-        {upgrade.release ? `Upgrade to ${upgrade.release} failed` : "Upgrade failed"}
-      </Text>
+      <Text style={settingsStyles.rowTitle}>{failedUpgradeTitle(upgrade)}</Text>
       <Text selectable style={styles.hint}>
         {`${formatTimeAgo(new Date(upgrade.createdAt))}: ${upgradeFailureDetail(upgrade)}`}
       </Text>
+      {upgrade.safeWait && status && !activeUpgrade(status) ? (
+        <UpgradeDecisionButtons client={client} upgrade={upgrade} status={status} />
+      ) : null}
+      <FailureResolution client={client} upgrade={upgrade} status={status} />
+    </View>
+  );
+}
+
+function FailureResolution({
+  client,
+  upgrade,
+  status,
+}: {
+  client: InstallationClient;
+  upgrade: InstallationUpgrade;
+  status: UpgradeStatus | null | undefined;
+}) {
+  return (
+    <>
+      <Text style={styles.hint}>{failedUpgradeResolution(upgrade, status)}</Text>
       {upgradeCanBeDismissed(upgrade, status) ? (
         <UpgradeAcknowledgeButton
           client={client}
           upgrade={upgrade}
-          accessibilityLabel="Dismiss failed Vorteo upgrade"
+          accessibilityLabel="Dismiss failed Vorteo update"
         />
       ) : null}
-    </View>
+    </>
   );
 }
 
@@ -159,21 +211,24 @@ function UpdatePolicyControls({
   status: UpgradeStatus;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
-  const { changePolicy, check } = useInstallationUpgradeActions(client);
+  const { changePolicy } = useInstallationUpgradeActions(client);
   const setMode = useCallback((mode: UpdateMode) => changePolicy.mutate({ mode }), [changePolicy]);
   const setChannel = useCallback(
     (channel: UpdateChannel) => changePolicy.mutate({ channel }),
     [changePolicy],
   );
-  const checkNow = useCallback(() => check.mutate(), [check]);
+  const setLimit = useCallback(
+    (waitLimit: UpgradeWaitLimit) => changePolicy.mutate({ waitLimit }),
+    [changePolicy],
+  );
   const policy = status.policy;
   if (!policy) return null;
-  const error = changePolicy.error ?? check.error;
+  const error = changePolicy.error;
   return (
     <View style={styles.policy} testID="installation-update-policy">
       <View style={styles.control}>
         <View style={styles.controlText}>
-          <Text style={settingsStyles.rowTitle}>Updates</Text>
+          <Text style={settingsStyles.rowTitle}>Automatic installation</Text>
           <Text style={styles.hint}>
             Automatic installs wait for current work to finish. Security fixes follow the same
             choice.
@@ -189,7 +244,7 @@ function UpdatePolicyControls({
       </View>
       <View style={styles.control}>
         <View style={styles.controlText}>
-          <Text style={settingsStyles.rowTitle}>Channel</Text>
+          <Text style={settingsStyles.rowTitle}>Release channel</Text>
           <Text style={styles.hint}>Beta gets releases first.</Text>
         </View>
         <SegmentedControl
@@ -200,20 +255,28 @@ function UpdatePolicyControls({
           testID="installation-update-channel"
         />
       </View>
+      {policy.waitLimit ? (
+        <View style={styles.control}>
+          <View style={styles.controlText}>
+            <Text style={settingsStyles.rowTitle}>Installation wait limit</Text>
+            <Text style={styles.hint}>
+              Stop waiting for Host or Dev after this long without progress. Keep completed steps
+              and notify me to retry. Applies to current waits.
+            </Text>
+          </View>
+          <SegmentedControl
+            options={WAIT_LIMITS}
+            value={policy.waitLimit}
+            onValueChange={setLimit}
+            size={controlSize}
+            testID="installation-wait-limit"
+          />
+        </View>
+      ) : null}
       <View style={styles.control}>
         <Text style={[styles.hint, styles.controlText]} testID="installation-update-last-check">
           {lastCheckText(status)}
         </Text>
-        <Button
-          variant="outline"
-          size={controlSize}
-          onPress={checkNow}
-          loading={check.isPending}
-          disabled={check.isPending || changePolicy.isPending}
-          testID="installation-update-check"
-        >
-          Check now
-        </Button>
       </View>
       <SettingsStatusLine message={error ? toErrorMessage(error) : null} />
     </View>

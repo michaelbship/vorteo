@@ -93,7 +93,7 @@ test("shows progress while switching and closes when the daemon accepts", async 
   mount(switches);
   await expect.element(page.getByText("Switch to Codex 2", { exact: true })).toBeVisible();
   await expect
-    .element(page.getByText("starts a new session there", { exact: false }))
+    .element(page.getByText("the whole session moves with it", { exact: false }))
     .toBeVisible();
   await expect.element(page.getByText("Switch in this thread", { exact: true })).toBeVisible();
   await expect.element(page.getByTestId("profile-switch-busy")).not.toBeInTheDocument();

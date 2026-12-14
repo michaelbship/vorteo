@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NativeSessionRefusalSchema } from "@getpaseo/protocol/messages";
 import { SessionCallSchema } from "./session-contract.js";
 
 export type { SessionHostCall } from "./session-contract.js";
@@ -19,6 +20,9 @@ export const MAX_HELLO_FRAME_BYTES = 4 * 1024;
 const IdSchema = z.string().min(1).max(200);
 const JsonSchema = z.json();
 const SeqSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+// COMPAT(sessionHostNativeSessionBusy): the v1 hello is strict, so use its release label.
+export const NATIVE_SESSION_BUSY_HELLO_PREFIX = "[native-session-busy-v1] ";
+
 /**
  * The release label the host's own watchdog reports, with the host's pid, when it probes the
  * hello exchange. The host leaves such connections out of its audit log; both must match, so a
@@ -38,6 +42,9 @@ export const FACTORY_CLOSE_HELLO_SUFFIX = ` [factory-orphan-close-v1]${FACTORY_C
 // v2, which requires native transcript custody too. Older peers still negotiate the trailing
 // managed Codex and orphan close capabilities.
 export const FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX = ` [factory-private-acceptance-native-history-v2]${FACTORY_CLOSE_HELLO_SUFFIX}`;
+// COMPAT(claudeMemoryPool): added in 26.12. Remove after 2027-06-12 once both peers accept
+// extensible hello fields. Strict v1 peers need the release label and its existing suffixes.
+export const CLAUDE_MEMORY_POOL_HELLO_SUFFIX = ` [claude-memory-pool-v1]${FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX}`;
 export const FactoryCodexBoundarySchema = z.enum(["checkout-write", "no-tool-effects"]);
 export const FactoryCodexPlacementSchema = z
   .object({
@@ -244,6 +251,7 @@ export const SessionHostReplySchema = z.discriminatedUnion("type", [
       factoryManagedCodex: z.literal(true).optional(),
       factoryOrphanClose: z.literal(true).optional(),
       factoryPrivateAcceptance: z.literal(true).optional(),
+      claudeMemoryPool: z.literal(true).optional(),
     })
     .strict(),
   z.object({ type: z.literal("result"), requestId: IdSchema, value: JsonSchema }).strict(),
@@ -254,6 +262,9 @@ export const SessionHostReplySchema = z.discriminatedUnion("type", [
       requestId: IdSchema.nullable(),
       code: SessionHostErrorCodeSchema,
       message: z.string().max(2_000),
+      nativeSessionBusy: NativeSessionRefusalSchema.extend({
+        kind: z.literal("native_session_busy"),
+      }).optional(),
     })
     .strict(),
   z

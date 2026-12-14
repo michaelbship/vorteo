@@ -1,3 +1,4 @@
+import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import {
   withInitializationDiagnostic,
   type InitializationPhase,
@@ -1441,6 +1442,14 @@ async function initializeManagedBootstrapReview(
     throw new BootstrapRequestConflict(
       "Installed runner anchor cannot be a renewal execution snapshot",
     );
+  // The retained admission is tied to the old container's writable mounts. Its
+  // absence disables this authority; it never means that the mount set is empty.
+  const originalAdmission = BootstrapAdmissionSetupSchema.parse(
+    readPrivateBootstrapConfiguration(original.admissionSetupFile, uid),
+  );
+  const anchor = readBootstrapHostBinding(originalAdmission.configurationFile, daemonId);
+  if (readDevEnvironmentRecord(anchor.stateDirectory, anchor.binding.installationId))
+    return undefined;
   const reconstruct = () =>
     deriveBootstrapRenewal({
       setupFile,

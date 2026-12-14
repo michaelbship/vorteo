@@ -10,10 +10,7 @@ import type { LaunchLedger } from "../runners.js";
 import type { PausedCleanupOutcome } from "../runtime.js";
 import { createGitClaimStore, type GitClaimStoreOptions } from "./claim-git.js";
 import { readSavedHostClaim, releaseSavedHostClaim, type ClaimSnapshot } from "./claims.js";
-import {
-  inspectPausedWorktree,
-  verifyHostBuilderWorktreeCustody,
-} from "./host-worktree-custody.js";
+import { inspectPausedWorktree, verifiedHostBuilderPool } from "./host-worktree-custody.js";
 
 interface ReleaseIntent {
   pauseId: string;
@@ -33,7 +30,7 @@ interface PausedHostRetry {
   projectId: string;
   pauseId: string;
   installation: string;
-  host: Parameters<typeof verifyHostBuilderWorktreeCustody>[0]["host"];
+  host: Parameters<typeof verifiedHostBuilderPool>[0]["host"];
   state: LeanStateStore;
   now(): Date;
   git: GitClaimStoreOptions;
@@ -150,34 +147,36 @@ async function retryClaim(input: PausedHostRetry, lease: Lease): Promise<void> {
     const workspace = await input.workspaces.get(assignment.workspaceId);
     if (
       !stored ||
-      !workspace?.mainRepoRoot ||
+      !workspace ||
       !runner.installation ||
       assignment.branch !== branch ||
       assignment.account !== runner.account ||
       stored.cwd !== workspace.cwd ||
-      stored.factoryRunnerProjectId !== projectId ||
-      !(await verifyHostBuilderWorktreeCustody({
-        host,
-        projectId,
-        installation,
-        issue,
-        runner: { ...runner, installation: runner.installation },
-        workspace,
-        session: {
-          agentId: stored.id,
-          workspaceId: stored.workspaceId ?? null,
-          provider: stored.provider,
-        },
-      }))
-    ) {
+      stored.factoryRunnerProjectId !== projectId
+    )
+      throw new Error("Factory pause cannot verify the assigned Host worktree and runner.");
+    const paths = await verifiedHostBuilderPool({
+      host,
+      projectId,
+      installation,
+      issue,
+      runner: { ...runner, installation: runner.installation },
+      workspace,
+      session: {
+        agentId: stored.id,
+        workspaceId: stored.workspaceId ?? null,
+        provider: stored.provider,
+      },
+    });
+    if (!paths) {
       throw new Error("Factory pause cannot verify the assigned Host worktree and runner.");
     }
-    return { stored, cwd: workspace.cwd, mainRepoRoot: workspace.mainRepoRoot };
+    return { stored, ...paths };
   }
 
   async function inspectSavedHead() {
-    const { cwd, mainRepoRoot } = await inspectBuilder();
-    const head = await inspectPausedWorktree(cwd, mainRepoRoot, branch, git.repository);
+    const { cwd, repo } = await inspectBuilder();
+    const head = await inspectPausedWorktree(cwd, repo, branch, git.repository);
     if (head !== (await input.readWorkHead(issue)))
       throw new Error("The Builder checkout does not match the saved remote commit.");
     return head;

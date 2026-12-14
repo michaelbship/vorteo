@@ -87,7 +87,11 @@ export function AgentQueueCards({
   const goal = useAgentGoal(serverId, agentId);
   return (
     <>
-      <UsageLimitNotice serverId={serverId} agentId={agentId} />
+      <UsageLimitNotice
+        serverId={serverId}
+        agentId={agentId}
+        queuedCount={queue.snapshot?.items.length ?? 0}
+      />
       <LegacyQueueImport serverId={serverId} agentId={agentId} cwd={cwd} />
       <SharedQueueView
         serverId={serverId}

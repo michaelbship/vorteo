@@ -3,26 +3,46 @@ import { promisify } from "node:util";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { collectNewsletter } from "./dashboard-newsletter.js";
+import { collectNewsletterReport } from "./dashboard-newsletter-collection.js";
+import { createNewsletterAudienceCollector } from "./dashboard-newsletter-audience.js";
+import { collectMiraCampaign, miraCampaignRefSchema } from "./dashboard-mira-campaign.js";
 import { readDashboardFactory } from "./dashboard-factory.js";
 
 const run = promisify(execFile);
 const repositorySchema = z.string().regex(/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i);
+const newsletterProviderId = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9.-]{0,63}$/)
+  .optional();
 const configSchema = z.object({
   repositories: z.array(repositorySchema).max(64).default([]),
   factories: z.array(repositorySchema).max(32).default([]),
   newsletter: z
     .object({
       listId: z.number().int().positive(),
+      providerId: newsletterProviderId,
       apiKeyFile: z.string().min(1),
       sourceNames: z
         .array(z.string().regex(/^[a-z0-9][a-z0-9.-]{0,119}$/i))
         .max(64)
         .optional(),
     })
-    .optional(),
+    .optional()
+    .catch(() => undefined),
+  newsletterCampaign: z
+    .object({
+      campaignId: z.number().int().positive().optional(),
+      apiKeyFile: z.string().min(1),
+      providerId: newsletterProviderId,
+    })
+    .optional()
+    .catch(() => undefined),
   syn3h: z
-    .object({ accountId: z.string().regex(/^[0-9a-f]{32}$/i), tokenFile: z.string().min(1) })
+    .object({
+      accountId: z.string().regex(/^[0-9a-f]{32}$/i),
+      tokenFile: z.string().min(1),
+      campaignRef: z.unknown().optional(),
+    })
     .optional(),
 });
 type Sources = z.infer<typeof configSchema>;
@@ -50,21 +70,11 @@ async function github(repo: string, signal: AbortSignal): Promise<Values> {
   return { ["releases:" + repo]: data.repository.releases.totalCount };
 }
 
-async function syn3h(input: {
-  settings: NonNullable<Sources["syn3h"]>;
-  day: string;
-  signal: AbortSignal;
-  unavailable: string[];
-}): Promise<Values> {
-  const { settings, day, signal } = input;
+async function openMiraReader(settings: NonNullable<Sources["syn3h"]>, signal: AbortSignal) {
   const token = (await readFile(settings.tokenFile, { encoding: "utf8", signal })).trim();
   const url =
     "https://api.cloudflare.com/client/v4/accounts/" + settings.accountId + "/analytics_engine/sql";
-  const numeric = z
-    .union([z.string().min(1), z.number()])
-    .transform(Number)
-    .pipe(z.number().finite());
-  async function query(sql: string) {
+  return async (sql: string) => {
     const response = await fetch(url, {
       method: "POST",
       headers: { Authorization: "Bearer " + token },
@@ -72,11 +82,23 @@ async function syn3h(input: {
       signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       redirect: "error",
     });
-    if (!response.ok) throw new Error("Syn3h read failed");
+    if (!response.ok) throw new Error("Mira read failed");
     return z
       .object({ data: z.array(z.record(z.string(), z.unknown())) })
       .parse(await response.json()).data;
-  }
+  };
+}
+
+async function syn3h(input: {
+  query: Awaited<ReturnType<typeof openMiraReader>>;
+  day: string;
+  unavailable: string[];
+}): Promise<Values> {
+  const { query, day } = input;
+  const numeric = z
+    .union([z.string().min(1), z.number()])
+    .transform(Number)
+    .pipe(z.number().finite());
   const since = "blob2 = 'production' AND timestamp >= toDateTime('" + day + " 00:00:00')";
   const [events, players, presence, cohort] = await Promise.all([
     query(
@@ -103,9 +125,9 @@ async function syn3h(input: {
   const active = new Set(players.map((row) => z.string().parse(row.aid)));
   const values: Values = {};
   if (players.length >= 100000)
-    input.unavailable.push("Syn3h daily player and retention counts exceeded the query limit.");
+    input.unavailable.push("Mira daily player and retention counts exceeded the query limit.");
   else if (cohort.length >= 100000)
-    input.unavailable.push("Syn3h retention counts exceeded the first-seen query limit.");
+    input.unavailable.push("Mira retention counts exceeded the first-seen query limit.");
   if (players.length < 100000) {
     values.synPlayers = active.size;
   }
@@ -143,26 +165,62 @@ async function syn3h(input: {
   };
 }
 
+const OPTIONAL_SOURCES = [
+  "repositories",
+  "factories",
+  "newsletter",
+  "newsletterCampaign",
+  "syn3h",
+] as const satisfies readonly (keyof Sources)[];
+
+const sourceSettingsSchema = z.record(z.string(), z.unknown());
+
+/**
+ * Read once so warnings, collected values and source names describe the same settings.
+ * Missing settings name no sources. A file we cannot read leaves the names unknown.
+ */
+async function readSources(home: string, signal: AbortSignal, unavailable: string[]) {
+  let config: Sources = { repositories: [], factories: [] };
+  let namedSources: string[] | undefined;
+  try {
+    const raw = sourceSettingsSchema.parse(
+      JSON.parse(
+        await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
+      ),
+    );
+    namedSources = OPTIONAL_SOURCES.filter((key) => {
+      const value = raw[key];
+      const listSource = key === "repositories" || key === "factories";
+      return value !== undefined && !(listSource && Array.isArray(value) && value.length === 0);
+    });
+    config = configSchema.parse(raw);
+    if (namedSources.includes("newsletter") && !config.newsletter)
+      unavailable.push("Newsletter audience configuration is invalid.");
+    if (namedSources.includes("newsletterCampaign") && !config.newsletterCampaign)
+      unavailable.push("Newsletter campaign configuration is invalid.");
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") namedSources = [];
+    else unavailable.push("Dashboard source configuration could not be read.");
+  }
+  return { config, namedSources };
+}
+
+export interface DashboardSourceObservation {
+  unavailable: string[];
+  namedSources?: string[];
+}
+
 export async function collectDashboardSources(
   home: string,
   now: Date,
   values: Values,
   signal: AbortSignal,
   projects: readonly { projectId: string; archivedAt: string | null }[] = [],
-): Promise<string[]> {
-  let config: Sources = { repositories: [], factories: [] };
+  audienceCollector = createNewsletterAudienceCollector({ paseoHome: home }),
+): Promise<DashboardSourceObservation> {
   const unavailable: string[] = [];
-  try {
-    config = configSchema.parse(
-      JSON.parse(
-        await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
-      ),
-    );
-  } catch (error) {
-    signal.throwIfAborted();
-    if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
-      unavailable.push("Dashboard source configuration could not be read.");
-  }
+  const { config, namedSources } = await readSources(home, signal, unavailable);
   async function read(label: string, load: () => Promise<Values>) {
     if (signal.aborted) return;
     try {
@@ -179,7 +237,7 @@ export async function collectDashboardSources(
       );
     }
   }
-  const { newsletter: newsletterSettings, syn3h: syn3hSettings } = config;
+  const { newsletter: newsletterSettings, newsletterCampaign, syn3h: syn3hSettings } = config;
   const day = now.toISOString().slice(0, 10);
   async function factories() {
     const report = await readDashboardFactory({
@@ -222,15 +280,44 @@ export async function collectDashboardSources(
       }
     }
   }
-  if (!newsletterSettings) unavailable.push("Newsletter read credentials are not configured.");
-  if (!syn3hSettings) unavailable.push("Syn3h read credentials are not configured.");
+  const newsletterNamed =
+    namedSources === undefined ||
+    namedSources.includes("newsletter") ||
+    namedSources.includes("newsletterCampaign");
+  const miraNamed = namedSources === undefined || namedSources.includes("syn3h");
+  if (!newsletterSettings && newsletterNamed)
+    unavailable.push("Newsletter read credentials are not configured.");
+  if (!syn3hSettings && miraNamed) unavailable.push("Mira read credentials are not configured.");
+  signal.throwIfAborted();
+  const miraReader = syn3hSettings && openMiraReader(syn3hSettings, signal);
+  const parsedRef = miraCampaignRefSchema.optional().safeParse(syn3hSettings?.campaignRef);
+  if (!parsedRef.success) unavailable.push("Mira campaign ref is invalid.");
+  const campaignRef = parsedRef.data;
   await Promise.all([
-    newsletterSettings && read("Newsletter", () => collectNewsletter(newsletterSettings, signal)),
-    syn3hSettings &&
-      read("Syn3h", () => syn3h({ settings: syn3hSettings, day, signal, unavailable })),
+    read("Newsletter report", async () => {
+      await collectNewsletterReport(
+        home,
+        now,
+        newsletterSettings,
+        newsletterCampaign,
+        signal,
+        values,
+        unavailable,
+        audienceCollector,
+      );
+      return {};
+    }),
+    miraReader && read("Mira", async () => syn3h({ query: await miraReader, day, unavailable })),
+    miraReader &&
+      campaignRef &&
+      read("Mira campaign", async () => {
+        const result = await collectMiraCampaign({ campaignRef, now, query: await miraReader });
+        unavailable.push(...result.unavailable);
+        return result.values;
+      }),
     readRepositories(),
     factories(),
   ]);
   signal.throwIfAborted();
-  return unavailable;
+  return { unavailable, namedSources };
 }

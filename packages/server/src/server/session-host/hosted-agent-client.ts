@@ -1,3 +1,4 @@
+import { findNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "pino";
@@ -24,7 +25,10 @@ import {
   type HostedSessionLoss,
   type HostedSessionLossReason,
 } from "./hosted-agent-session.js";
-import type { FactoryManagedCodexAccount } from "../agent/providers/codex/factory-boundary.js";
+import type {
+  FactoryBuilderSession,
+  FactoryManagedCodexAccount,
+} from "../agent/providers/codex/factory-boundary.js";
 import type { ResolveFactoryManagedCodexAccount } from "../agent/provider-registry.js";
 import { FactoryManagedCodexBindingSchema, type FactoryManagedCodexBinding } from "./protocol.js";
 import type { HostedOpenRequest } from "./session-contract.js";
@@ -82,6 +86,14 @@ export class SessionHostUnresponsiveError extends Error {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref());
+}
+
+interface HostedOpenInput {
+  request: HostedOpenRequest;
+  agentId: string;
+  config: AgentSessionConfig;
+  launchContext: AgentLaunchContext;
+  requirePrivateAcceptance?: true;
 }
 
 interface EligibilityInput {
@@ -150,6 +162,15 @@ function resumeConfig(handle: AgentPersistenceHandle, overrides?: Partial<AgentS
   return { config, overrides };
 }
 
+/** The provider's own native session operations, which run outside the host. */
+function nativeSessionOperations(inner: AgentClient) {
+  return {
+    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
+    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
+  };
+}
+
 /**
  * Wraps a provider client so eligible sessions run in the session host when durable sessions are
  * enabled and the host answers. Everything else, including catalog discovery and every session the
@@ -161,19 +182,24 @@ export function createHostedAgentClient(input: {
   routing: HostedSessionRouting;
   /** The derived provider this client was built for, so the host builds the same one. */
   customProvider?: { id: string; label: string; extends: string };
-  factoryManagedAccount?(): Promise<FactoryManagedCodexAccount | null>;
+  factoryManagedAccount?(
+    builder?: FactoryBuilderSession,
+  ): Promise<FactoryManagedCodexAccount | null>;
 }): AgentClient {
   const { inner, routing } = input;
   const logger = routing.logger.child({ module: "session-host", provider: inner.provider });
 
   async function managedBinding(
+    agentId: string,
     config: AgentSessionConfig,
     client?: SessionHostClient,
   ): Promise<FactoryManagedCodexBinding | undefined> {
     if (config.factoryCodexBoundary === undefined) return undefined;
     if (client && client.factoryManagedCodex !== true)
       throw new Error("The session host does not support confined Codex accounts.");
-    const account = await input.factoryManagedAccount?.();
+    const builder =
+      config.factoryCodexBoundary === "checkout-write" ? { agentId, cwd: config.cwd } : undefined;
+    const account = await input.factoryManagedAccount?.(builder);
     const parsed = FactoryManagedCodexBindingSchema.safeParse({
       ...account,
       boundary: config.factoryCodexBoundary,
@@ -229,7 +255,7 @@ export function createHostedAgentClient(input: {
       const client = await routing.connector.connect({ force: true });
       if (!client) throw new HostedReattachPendingError("The session host is not answering yet.");
       if (expectedHost && client.host.id !== expectedHost) return null;
-      const factoryManagedCodex = await managedBinding(config, client);
+      const factoryManagedCodex = await managedBinding(agentId, config, client);
       const attach = (seq: number | null) =>
         client.attach({
           sessionId: agentId,
@@ -303,7 +329,7 @@ export function createHostedAgentClient(input: {
     requirePrivateAcceptance?: true;
   }): Promise<HostedAgentSession | null> {
     const { client, agentId, requirePrivateAcceptance } = params;
-    const factoryManagedCodex = await managedBinding(params.config, client);
+    const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const attach = (afterSeq: number | null) =>
       client.attach({
         sessionId: agentId,
@@ -435,16 +461,33 @@ export function createHostedAgentClient(input: {
     }
   }
 
-  async function open(
-    params: {
-      request: HostedOpenRequest;
-      agentId: string;
-      config: AgentSessionConfig;
-      launchContext: AgentLaunchContext;
-      requirePrivateAcceptance?: true;
-    },
-    retried = false,
-  ): Promise<AgentSession | null> {
+  async function attachBeforeUnsupportedPoolOpen(
+    client: SessionHostClient,
+    params: HostedOpenInput,
+  ): Promise<HostedAgentSession | null> {
+    const usesMemoryPool =
+      inner.provider === "claude" &&
+      input.runtimeSettings?.memoryPool !== undefined &&
+      !params.config.factoryReviewHead &&
+      params.config.toolAccess !== "none";
+    if (!usesMemoryPool || client.claudeMemoryPool) return null;
+
+    // An older host may already own this session. Preserve takeover before refusing a new open.
+    const existing = await attachExisting({
+      client,
+      agentId: params.agentId,
+      config: params.config,
+      launchEnv: params.launchContext.env,
+      requirePrivateAcceptance: params.requirePrivateAcceptance,
+    });
+    if (existing) return existing;
+    throw new SessionHostClientError(
+      "version",
+      "Update the session host to use Claude memory pools.",
+    );
+  }
+
+  async function open(params: HostedOpenInput, retried = false): Promise<AgentSession | null> {
     const client: SessionHostClient | null = await connectForOpen(params.agentId);
     if (!client) {
       if (params.requirePrivateAcceptance) throw privateHostRequired();
@@ -456,7 +499,9 @@ export function createHostedAgentClient(input: {
       }
       return null;
     }
-    const factoryManagedCodex = await managedBinding(params.config, client);
+    const existingPoolSession = await attachBeforeUnsupportedPoolOpen(client, params);
+    if (existingPoolSession) return existingPoolSession;
+    const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const request = factoryManagedCodex
       ? {
           ...params.request,
@@ -474,6 +519,8 @@ export function createHostedAgentClient(input: {
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
       });
     } catch (error) {
+      const busy = findNativeSessionBusyError(error);
+      if (busy) throw busy;
       // The host already runs this agent's session: take it over rather than start another.
       if (error instanceof SessionHostClientError && error.code === "conflict") {
         const existing = await attachExisting({
@@ -558,7 +605,7 @@ export function createHostedAgentClient(input: {
       config.factoryCodexBoundary === undefined
     )
       return null;
-    const factoryManagedCodex = await managedBinding(config);
+    const factoryManagedCodex = await managedBinding(agentId, config);
     if (!isDeepStrictEqual(adoption.factoryManagedCodex, factoryManagedCodex))
       throw new Error("The hosted Factory account binding changed before adoption.");
     const verified = await hasPrivateAttachment(
@@ -729,6 +776,8 @@ export function createHostedAgentClient(input: {
     listFeatures: inner.listFeatures?.bind(inner),
     listImportableSessions: inner.listImportableSessions?.bind(inner),
     importSession: inner.importSession?.bind(inner),
+    ...nativeSessionCarry(inner),
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
@@ -737,8 +786,17 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
-    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
-    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    ...nativeSessionOperations(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
+}
+
+/** An account switch carries a native session between account homes, outside the session host. */
+function nativeSessionCarry(inner: AgentClient): {
+  [K in "locateNativeSession" | "carryNativeSession"]: AgentClient[K];
+} {
+  return {
+    locateNativeSession: inner.locateNativeSession?.bind(inner),
+    carryNativeSession: inner.carryNativeSession?.bind(inner),
+  };
 }

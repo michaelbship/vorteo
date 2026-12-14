@@ -1,10 +1,13 @@
+import { canCombineAssistantText } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import {
   applyStreamEvent,
+  canInheritReplyMetadata,
   flushHeadToTail,
   hydrateStreamState,
   isAgentToolCallItem,
@@ -700,19 +703,39 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
   if (identityMerge) return identityMerge;
 
-  if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
+  const mergedAssistant = mergePrependedAssistantBoundary(olderLast, currentFirst);
+  if (!mergedAssistant) {
     return [...olderTail, ...currentTail];
   }
 
+  return [...olderTail.slice(0, -1), mergedAssistant, ...currentTail.slice(1)];
+}
+
+function mergePrependedAssistantBoundary(
+  olderLast: StreamItem | undefined,
+  currentFirst: StreamItem | undefined,
+): AssistantMessageItem | null {
+  if (
+    olderLast?.kind !== "assistant_message" ||
+    currentFirst?.kind !== "assistant_message" ||
+    !canCombineAssistantText(olderLast, currentFirst) ||
+    isQuotaExhaustionMessage(olderLast.text) ||
+    isQuotaExhaustionMessage(currentFirst.text)
+  ) {
+    return null;
+  }
+
+  const model = currentFirst.model ?? olderLast.model;
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,
     text: `${olderLast.text}${currentFirst.text}`,
+    ...(!currentFirst.turnId && olderLast.turnId ? { turnId: olderLast.turnId } : {}),
+    ...(model ? { model } : {}),
   };
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
     mergedAssistant.messageId = olderLast.messageId;
   }
-
-  return [...olderTail.slice(0, -1), mergedAssistant, ...currentTail.slice(1)];
+  return mergedAssistant;
 }
 
 function mergeTimelineIdentityBoundary(
@@ -777,12 +800,19 @@ function replaceLiveAssistantWithProjectedText(params: {
   if (!event.item.text.startsWith(current.text)) {
     return null;
   }
+  const { model: currentModel, turnId: currentTurnId, ...row } = current;
+  const inheritMetadata = canInheritReplyMetadata(current, event.item.messageId, event.turnId);
+  const model = event.item.model ?? (inheritMetadata ? currentModel : undefined);
+  const turnId = event.turnId ?? (inheritMetadata ? currentTurnId : undefined);
   const next = [...head];
   next[index] = {
-    ...current,
+    ...row,
     text: event.item.text,
     timestamp,
     timelineCursor,
+    ...(turnId !== undefined ? { turnId } : {}),
+    ...(event.item.messageId ? { messageId: event.item.messageId } : {}),
+    ...(model !== undefined ? { model } : {}),
   };
   return next;
 }
@@ -805,6 +835,7 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
+  const projectedTurnId = unit.event.turnId;
   const projectedText = unit.event.item.text;
   const projectedMessageId = unit.event.item.messageId;
   const matches = (item: StreamItem) => {
@@ -825,11 +856,20 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
+  const inheritMetadata = canInheritReplyMetadata(
+    match.current,
+    projectedMessageId,
+    projectedTurnId,
+  );
+  const turnId = projectedTurnId ?? (inheritMetadata ? match.current.turnId : undefined);
   const messageId = projectedMessageId ?? match.current.messageId;
+  const model = unit.event.item.model ?? (inheritMetadata ? match.current.model : undefined);
   const replacement: AssistantMessageItem = {
     kind: "assistant_message",
     id: match.current.id,
+    ...(turnId !== undefined ? { turnId } : {}),
     ...(messageId !== undefined ? { messageId } : {}),
+    ...(model !== undefined ? { model } : {}),
     text: projectedText,
     timestamp: unit.timestamp,
     timelineCursor: { epoch: params.epoch, seq: unit.seqEnd },
@@ -996,10 +1036,12 @@ function applyCanonicalForwardUnit(params: {
     event.item.messageId !== undefined &&
     event.item.messageId !== activeAssistant?.messageId
   ) {
+    const nextTail = flushHeadToTail(params.tail, params.head);
     return {
-      tail: flushHeadToTail(params.tail, params.head),
+      tail: nextTail,
       head: reduceStreamUpdate([], event, timestamp, {
         source: "canonical",
+        reservedItemIds: new Set(nextTail.map((item) => item.id)),
         timelineCursor,
       }),
       acknowledgedClientMessageIds: [],
@@ -1156,7 +1198,7 @@ function applyAcceptedTimelinePage(input: {
     })),
     {
       source: "canonical",
-      reservedItemIds: new Set(currentTail.map((item) => item.id)),
+      reservedItemIds: new Set([...currentTail, ...currentHead].map((item) => item.id)),
     },
   );
   return {
@@ -1599,6 +1641,29 @@ function processTimelineSequencingGate(input: {
   };
 }
 
+function overlayReservedItemIds(
+  currentTail: readonly StreamItem[],
+  currentHead: readonly StreamItem[],
+  event: AgentStreamEventPayload,
+): ReadonlySet<string> | undefined {
+  if (
+    currentTail.length === 0 ||
+    event.type !== "timeline" ||
+    event.item.type !== "assistant_message"
+  ) {
+    return undefined;
+  }
+  const lastHead = currentHead.at(-1);
+  if (
+    lastHead?.kind === "assistant_message" &&
+    (event.item.messageId === undefined || lastHead.messageId === event.item.messageId) &&
+    canCombineAssistantText(lastHead, event.item, lastHead.turnId, event.turnId)
+  ) {
+    return undefined;
+  }
+  return new Set(currentTail.map((item) => item.id));
+}
+
 export function processAgentStreamEvent(
   input: ProcessAgentStreamEventInput,
 ): ProcessAgentStreamEventOutput {
@@ -1648,9 +1713,12 @@ export function processAgentStreamEvent(
       });
     } else {
       // Before history arrives, the overlay is one ordered stream. Reducing it
-      // directly keeps consecutive reasoning chunks in the same row.
+      // directly keeps consecutive reasoning chunks in the same row. Reserve
+      // painted tail IDs so multi-segment assistant updates never collide with
+      // cached history before the authoritative timeline arrives.
       const overlay = reduceStreamUpdate(currentHead, event, timestamp, {
         source: "live",
+        reservedItemIds: overlayReservedItemIds(currentTail, currentHead, event),
         timelineCursor,
       });
       streamResult = {

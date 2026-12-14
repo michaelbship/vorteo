@@ -126,8 +126,7 @@ export function canMakeFactoryForeman(input: {
 const PROJECT_FACTORY_INSTALLATION_PREFIX = "project-factory:";
 
 /**
- * Hosts whose part of the project already has a per-project Factory member. Only these read
- * Factory state in the sidebar; an ordinary project makes no Factory requests at all.
+ * Hosts with a per-project Factory member can supply state before the host Factory list arrives.
  */
 export function projectFactoryTargets<Host extends { serverId: string; projectId: string }>(
   hosts: readonly Host[],

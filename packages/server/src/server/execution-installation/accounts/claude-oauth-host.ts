@@ -134,8 +134,11 @@ interface HostCliOptions {
   tempRoot?: string;
 }
 
-async function packagedLaunch(): Promise<{ executable: string; args: string[] }> {
-  const launch = await resolveProviderLaunch({ defaultBinary: "claude" });
+export async function resolveHostClaudeLaunch(): Promise<{ executable: string; args: string[] }> {
+  const launch = await resolveProviderLaunch({
+    defaultBinary: "claude",
+    includeFallbackDirs: true,
+  });
   const available = await checkProviderLaunchAvailable(launch);
   if (!available.resolvedPath) throw new Error("Claude Code is unavailable on this host.");
   return { executable: available.resolvedPath, args: launch.args };
@@ -151,7 +154,7 @@ function accountEnvironment(configDir: string) {
 export function createClaudeHostCli(options: HostCliOptions = {}) {
   const run = options.run ?? execCommand;
   const runRefresh = options.runRefresh ?? execWithoutInput;
-  const resolveLaunch = options.resolveLaunch ?? packagedLaunch;
+  const resolveLaunch = options.resolveLaunch ?? resolveHostClaudeLaunch;
   return {
     /** Option A. Success is judged by re-reading the grant, not by this request's result. */
     async refresh(configDir: string): Promise<void> {

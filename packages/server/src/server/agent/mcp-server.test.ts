@@ -49,6 +49,7 @@ import {
   createAgentMcpServer,
   serveStatelessAgentMcpRequest,
 } from "./mcp-server.js";
+import { PaseoToolInputError } from "./tools/types.js";
 
 import { AgentManager, type ManagedAgent } from "./agent-manager.js";
 import { createHostResolver } from "./host-operations/index.js";
@@ -9442,6 +9443,7 @@ describe("thread checklist MCP tools", () => {
       registry: storage,
       logger,
     });
+    agentManager.setChecklistWakeConditionsReadiness(() => true);
     const agent = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
@@ -9454,10 +9456,81 @@ describe("thread checklist MCP tools", () => {
     });
     const client = await connectInMemoryMcpClient(server);
     try {
+      const assertOnlyNullableAnyOf = (node: unknown) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const item of node) assertOnlyNullableAnyOf(item);
+          return;
+        }
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+          if (key === "anyOf") {
+            expect(Array.isArray(value)).toBe(true);
+            const branches = value as unknown[];
+            expect(branches).toHaveLength(2);
+            expect(
+              branches.some(
+                (branch) =>
+                  typeof branch === "object" &&
+                  branch !== null &&
+                  (branch as { type?: unknown }).type === "null",
+              ),
+            ).toBe(true);
+          }
+          assertOnlyNullableAnyOf(value);
+        }
+      };
       const { tools } = await client.listTools();
-      expect(tools.find((tool) => tool.name === "update_checklist")?.inputSchema.type).toBe(
-        "object",
-      );
+      for (const toolName of ["update_checklist", "update_questions"]) {
+        const schema = tools.find((tool) => tool.name === toolName)?.inputSchema;
+        expect(schema?.type).toBe("object");
+        const serialized = JSON.stringify(schema);
+        expect(serialized).not.toContain('"oneOf"');
+        expect(Buffer.byteLength(serialized, "utf8")).toBeLessThan(4096);
+        assertOnlyNullableAnyOf(schema);
+      }
+      const catalog = await createPaseoToolCatalog({
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: agent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      await expect(
+        catalog.executeTool("update_checklist", { mutation: { operation: "create" } }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      await expect(
+        catalog.executeTool("update_checklist", { mutations: [{ operation: "create" }] }),
+      ).rejects.toMatchObject({
+        name: "PaseoToolInputError",
+        message: expect.stringContaining("Mutation 1 of 1 is invalid"),
+        issues: expect.arrayContaining([expect.objectContaining({ path: ["text"] })]),
+      });
+      await expect(
+        catalog.executeTool("update_questions", {
+          mutation: { operation: "ask", id: "55555555-5555-4555-8555-555555555555" },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      await expect(
+        catalog.executeTool("update_questions", {
+          mutation: {
+            operation: "ask",
+            id: "88888888-8888-4888-8888-888888888888",
+            question: "Prototype key?",
+            why: "Verify inherited property names fail as input errors.",
+            recommendedDefault: "No",
+            input: { kind: "toString" },
+          },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+      await expect(
+        catalog.executeTool("update_checklist", {
+          mutation: {
+            operation: "create",
+            text: "Prototype wake key",
+            wakeCondition: { kind: "toString" },
+          },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
       const created = await client.callTool({
         name: "update_checklist",
         arguments: {
@@ -9472,16 +9545,71 @@ describe("thread checklist MCP tools", () => {
       expect(created.isError).not.toBe(true);
       const blocked = await client.callTool({
         name: "update_checklist",
-        arguments: { mutation: { operation: "update", id: "verify", status: "blocked" } },
+        arguments: {
+          mutation: {
+            operation: "update",
+            id: "verify",
+            status: "blocked",
+            wakeCondition: {
+              kind: "deadline",
+              at: "2027-01-01T00:00:00Z",
+              number: null,
+              extraNestedKey: "stripped",
+            },
+          },
+        },
       });
       expect(blocked.isError).not.toBe(true);
       expect(agentManager.readChecklist(agent.id)[0]).toMatchObject({
         status: "blocked",
         completed: false,
+        wakeCondition: { kind: "deadline", at: "2027-01-01T00:00:00Z" },
+      });
+      const textQuestionWithOtherVariantField = await catalog.executeTool("update_questions", {
+        mutation: {
+          operation: "ask",
+          id: "77777777-7777-4777-8777-777777777777",
+          question: "Notes?",
+          why: "Verify cross-variant field stripping on text input.",
+          recommendedDefault: "None",
+          input: {
+            kind: "text",
+            options: null,
+            extraInputKey: "stripped",
+          },
+        },
+      });
+      expect(textQuestionWithOtherVariantField.isError).not.toBe(true);
+      await catalog.executeTool("update_questions", {
+        mutation: { operation: "withdraw", id: "77777777-7777-4777-8777-777777777777" },
+      });
+      const questionWithExtraNestedKey = await catalog.executeTool("update_questions", {
+        mutation: {
+          operation: "ask",
+          id: "66666666-6666-4666-8666-666666666666",
+          question: "Ship?",
+          why: "Verify nested option extra key stripping.",
+          recommendedDefault: "Yes",
+          recommendedOptionIds: ["yes"],
+          input: {
+            kind: "choice",
+            extraInputKey: "stripped",
+            options: [
+              { id: "yes", label: "Yes", extraOptionKey: "stripped" },
+              { id: "no", label: "No" },
+            ],
+          },
+        },
+      });
+      expect(questionWithExtraNestedKey.isError).not.toBe(true);
+      await catalog.executeTool("update_questions", {
+        mutation: { operation: "withdraw", id: "66666666-6666-4666-8666-666666666666" },
       });
       const completed = await client.callTool({
         name: "update_checklist",
-        arguments: { mutation: { operation: "update", id: "verify", status: "completed" } },
+        arguments: {
+          mutation: { operation: "update", id: "verify", status: "completed", wakeCondition: null },
+        },
       });
       expect(completed.isError).not.toBe(true);
       const read = await client.callTool({ name: "get_checklist", arguments: { id: "verify" } });
@@ -9530,12 +9658,175 @@ describe("thread checklist MCP tools", () => {
         arguments: { mutation: { operation: "update", id: "two", text: "Two" }, mutations: null },
       });
       expect(withNull.isError).not.toBe(true);
+      const withNullMutation = await client.callTool({
+        name: "update_checklist",
+        arguments: {
+          mutation: null,
+          mutations: [{ operation: "update", id: "two", text: "Two updated" }],
+        },
+      });
+      expect(withNullMutation.isError).not.toBe(true);
+      await expect(
+        catalog.executeTool("update_checklist", {
+          mutation: { operation: "update", id: "two", text: "Extra" },
+          unexpectedTopKey: true,
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
       expect((await storage.get(agent.id))?.tasks?.map((item) => item.id)).toEqual([
         "verify",
         "one",
         "two",
       ]);
     } finally {
+      await client.close();
+      await server.close();
+      await agentManager.closeAgent(agent.id);
+      await agentManager.flush();
+      await rm(workdir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps every advertised MCP tool compact and union-free, including respond_to_permission", async () => {
+    const logger = createTestLogger();
+    const workdir = await mkdtemp(join(tmpdir(), "mcp-catalog-compact-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const agentManager = new AgentManager({
+      clients: createTestAgentClients(),
+      registry: storage,
+      logger,
+    });
+    const agent = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const respondSpy = vi
+      .spyOn(agentManager, "respondToPermission")
+      .mockImplementation(async () => undefined);
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage: storage,
+      callerAgentId: agent.id,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      browserToolsEnabled: true,
+      browserToolsBroker: new FakeBrowserToolsBroker({
+        requestId: "req-compact",
+        ok: true,
+        result: { command: "list_tabs", tabs: [] },
+      }) as BrowserToolsBroker,
+      paseoHome: workdir,
+      logger,
+    });
+    const client = await connectInMemoryMcpClient(server);
+    try {
+      const assertOnlyNullableAnyOf = (node: unknown) => {
+        if (!node || typeof node !== "object") return;
+        if (Array.isArray(node)) {
+          for (const item of node) assertOnlyNullableAnyOf(item);
+          return;
+        }
+        for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+          if (key === "anyOf") {
+            expect(Array.isArray(value)).toBe(true);
+            const branches = value as unknown[];
+            expect(branches).toHaveLength(2);
+            expect(
+              branches.some(
+                (branch) =>
+                  typeof branch === "object" &&
+                  branch !== null &&
+                  (branch as { type?: unknown }).type === "null",
+              ),
+            ).toBe(true);
+          }
+          assertOnlyNullableAnyOf(value);
+        }
+      };
+
+      const { tools } = await client.listTools();
+      expect(tools.length).toBeGreaterThanOrEqual(70);
+      for (const tool of tools) {
+        expect(tool.inputSchema.type, `${tool.name} root schema must be object`).toBe("object");
+        const serializedSchema = JSON.stringify(tool.inputSchema);
+        expect(serializedSchema, `${tool.name} must not emit oneOf`).not.toContain('"oneOf"');
+        assertOnlyNullableAnyOf(tool.inputSchema);
+        const totalBytes = Buffer.byteLength(
+          JSON.stringify({
+            name: tool.name,
+            description: tool.description,
+            parameters: tool.inputSchema,
+          }),
+          "utf8",
+        );
+        expect(totalBytes, `${tool.name} exceeds 4096 bytes (${totalBytes})`).toBeLessThan(4096);
+      }
+
+      const checklistSchema = tools.find((tool) => tool.name === "update_checklist")?.inputSchema
+        .properties as Record<string, { type?: unknown; anyOf?: unknown }> | undefined;
+      expect(checklistSchema?.mutation?.type).toBe("object");
+      expect(checklistSchema?.mutation?.anyOf).toBeUndefined();
+      expect(checklistSchema?.mutations?.type).toBe("array");
+      expect(checklistSchema?.mutations?.anyOf).toBeUndefined();
+
+      const permissionSchema = tools.find((tool) => tool.name === "respond_to_permission")
+        ?.inputSchema.properties?.response as
+        | { type?: unknown; properties?: Record<string, unknown> }
+        | undefined;
+      expect(permissionSchema?.type).toBe("object");
+      expect(Object.keys(permissionSchema?.properties ?? {}).sort()).toEqual([
+        "behavior",
+        "interrupt",
+        "message",
+        "selectedActionId",
+        "updatedInput",
+        "updatedPermissions",
+      ]);
+
+      const catalog = await createPaseoToolCatalog({
+        agentManager,
+        agentStorage: storage,
+        callerAgentId: agent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        logger,
+      });
+      await expect(
+        catalog.executeTool("respond_to_permission", {
+          agentId: agent.id,
+          requestId: "req-proto",
+          response: { behavior: "toString" },
+        }),
+      ).rejects.toBeInstanceOf(PaseoToolInputError);
+
+      await catalog.executeTool("respond_to_permission", {
+        agentId: agent.id,
+        requestId: "req-allow",
+        response: {
+          behavior: "allow",
+          updatedInput: { ok: true },
+          message: "stripped-from-allow",
+          interrupt: true,
+        },
+      });
+      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-allow", {
+        behavior: "allow",
+        updatedInput: { ok: true },
+      });
+
+      await catalog.executeTool("respond_to_permission", {
+        agentId: agent.id,
+        requestId: "req-deny",
+        response: {
+          behavior: "deny",
+          message: "No",
+          interrupt: false,
+          updatedInput: { stripped: true },
+        },
+      });
+      expect(respondSpy).toHaveBeenLastCalledWith(agent.id, "req-deny", {
+        behavior: "deny",
+        message: "No",
+        interrupt: false,
+      });
+    } finally {
+      respondSpy.mockRestore();
       await client.close();
       await server.close();
       await agentManager.closeAgent(agent.id);

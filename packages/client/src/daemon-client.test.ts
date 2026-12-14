@@ -204,6 +204,45 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("guarded worker archive sends the parent and returns the daemon's refusal reason", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "guarded-archive-test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: { guardedWorkerArchive: true } });
+  await connecting;
+
+  const parent = { serverId: "srv_test_1", agentId: "parent" };
+  const archiving = client.archiveFinishedWorker("worker", parent);
+  await expect.poll(() => mock.sent.length).toBe(1);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "archive_agent_request",
+    agentId: "worker",
+    ifFinishedWorkerOf: parent,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "rpc_error",
+      payload: {
+        requestId: request.requestId,
+        requestType: "archive_agent_request",
+        code: "archive_worker_failed",
+        error: "Not archived: this worker failed.",
+      },
+    }),
+  );
+  await expect(archiving).resolves.toEqual({
+    refused: "failed",
+    message: "Not archived: this worker failed.",
+  });
+});
+
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {
   const mock = createMockTransport();
   const recorder = createTraceRecorder();
@@ -434,6 +473,35 @@ test.each([
   },
 );
 
+test("keeps aggregate dashboard metrics working when a host has no scoped capability", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "legacy-dashboard",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { dashboardMetrics: true } });
+  await connecting;
+
+  await expect(
+    client.getDashboardScopedMetrics({ scope: { kind: "workspace", id: "workspace" } }),
+  ).rejects.toThrow(/does not support scoped dashboard metrics/);
+  expect(transport.sent).toEqual([]);
+  const aggregate = client.getDashboardMetrics();
+  const request = parseSentFrame(transport.sent[0]);
+  expect(request).toMatchObject({ type: "dashboard.get_metrics.request" });
+  transport.triggerMessage(
+    wrapSessionMessage({
+      type: "dashboard.get_metrics.response",
+      payload: { requestId: request.requestId, samples: [], error: null },
+    }),
+  );
+  await expect(aggregate).resolves.toMatchObject({ samples: [], error: null });
+});
+
 test.each([{ git: { createWorktree: true } }, { worktreeName: "legacy-worktree" }])(
   "legacy agent creation preserves placement %j",
   async (placement) => {
@@ -563,6 +631,26 @@ test("connection errors preserve legacy outcome flags and upstream context", () 
   expect(isRequestOutcomeUnknown(error)).toBe(true);
   expect(error.serverId).toBe("server-1");
   expect(error.cause).toBe(cause);
+});
+
+test("closing a client with a submitted owner command preserves the unknown outcome", async () => {
+  const transport = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "owner-command-transport-replaced",
+    transportFactory: () => transport.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  transport.triggerOpen({ features: { ownerCommand: true, ownerCommandSubmissionKey: true } });
+  await connecting;
+  const request = client
+    .runOwnerCommand("sample", "printf sample", "in-flight")
+    .catch((error: unknown) => error);
+  expect(parseSentFrame(transport.sent[0])).toMatchObject({ requestId: "in-flight" });
+  await client.close();
+  expect(isRequestOutcomeUnknown(await request)).toBe(true);
 });
 
 test("a message whose reply is lost to a dropped connection has an unknown outcome", async () => {
@@ -801,6 +889,15 @@ class FakeDaemon {
 
   daemonClosesWith(reason: string): void {
     this.onClose({ reason });
+  }
+
+  daemonSendsFrame(): void {
+    this.onMessage(
+      wrapSessionMessage({
+        type: "pong",
+        payload: { requestId: "unrelated", clientSentAt: 0, serverReceivedAt: 0, serverSentAt: 0 },
+      }),
+    );
   }
 
   triggerError(event?: unknown): void {
@@ -2994,6 +3091,42 @@ test("foreground verification preserves a healthy socket and deduplicates simult
   expect(client.getConnectionState()).toEqual({ status: "connected" });
   expect(daemon.pingTimestamps()).toEqual(["0s"]);
   expect(daemon.closesFromClient()).toEqual([]);
+});
+
+test("foreground verification keeps a socket that delivers frames while its pong is late", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  let attempts = 0;
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "busy-resume",
+    logger: noopLogger,
+    transportFactory: () => {
+      attempts += 1;
+      return daemon.transport;
+    },
+  });
+  clients.push(client);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(1_000);
+  daemon.daemonSendsFrame();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(client.getConnectionState()).toEqual({ status: "connected" });
+  expect(attempts).toBe(1);
+  expect(daemon.closesFromClient()).toEqual([]);
+
+  // The check was inconclusive, so the next one runs, and a silent socket is still replaced.
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(attempts).toBe(2);
+  expect(daemon.closesFromClient()).toEqual([
+    { code: 1001, reason: "Connection verification failed" },
+  ]);
 });
 
 test("an obsolete foreground probe cannot close a replacement connection", async () => {

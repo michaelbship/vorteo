@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Text, View, Pressable, type LayoutChangeEvent } from "react-native";
+import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { isWeb } from "@/constants/platform";
+import { SettingsDisclosure } from "@/components/settings/disclosure";
 import { settingsStyles } from "@/styles/settings";
 import { useOnHealthCardReveal } from "@/execution-installation/health-cards";
 import {
@@ -65,55 +65,49 @@ function EnvironmentRow({ row, first }: { row: SystemEnvironmentRow; first: bool
   const act = useCallback(() => {
     if (row.action) row.onAction(row.action);
   }, [row]);
-  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
   const displayedAction = row.action ?? row.pendingAction;
-  // React Native Web drops `accessibilityState.expanded`; pass it as ARIA too.
-  const webExpanded = useMemo(
-    () => (isWeb ? ({ "aria-expanded": expanded } as const) : null),
-    [expanded],
+  const badge = useMemo(
+    () => <StatusBadge label={labels[row.status]} variant={badgeVariants[row.status]} />,
+    [row.status],
   );
   const target = ROW_TARGETS[row.name];
   return (
     <View nativeID={maintenanceAnchorId(target)}>
-      {/* One line per environment: name, status, its action, the menu and Details. */}
-      <View style={rowStyle} onLayout={retainRowHeight}>
-        <View style={styles.line}>
-          <Text style={settingsStyles.rowTitle}>{row.name}</Text>
-          <StatusBadge label={labels[row.status]} variant={badgeVariants[row.status]} />
-          <View style={styles.spacer} />
-          {displayedAction ? (
-            <Button
-              onPress={act}
-              disabled={row.disabled || !row.action}
-              testID={
-                displayedAction.kind === "update"
-                  ? "host-page-update-button"
-                  : `system-primary-${row.name.toLowerCase()}`
-              }
-            >
-              {displayedAction.label}
-            </Button>
-          ) : null}
-          {row.restartMenu ? <View style={styles.menu}>{row.restartMenu}</View> : null}
-          <Pressable
-            {...webExpanded}
-            accessibilityRole="button"
-            accessibilityState={accessibilityState}
-            onPress={toggle}
-            style={styles.details}
-          >
-            <Text style={styles.detailsText}>{`${row.name} Details`}</Text>
-          </Pressable>
-        </View>
-        {row.reason ? <Text style={styles.reason}>{row.reason}</Text> : null}
-        {/* Running maintenance: its step, times, what a hold waits on and overdue (#720). */}
-        <MaintenanceOperationDetail target={target} />
-      </View>
-      {/* Details grow with the page rather than scrolling inside it, so a jump to a card inside
-          them scrolls one container and lands on the card on phones and desktops alike. */}
-      {expanded ? (
-        <View testID={`system-details-${row.name.toLowerCase()}`}>{row.details}</View>
-      ) : null}
+      <SettingsDisclosure
+        label={row.name}
+        expanded={expanded}
+        onToggle={toggle}
+        headerStyle={rowStyle}
+        onHeaderLayout={retainRowHeight}
+        bodyTestID={`system-details-${row.name.toLowerCase()}`}
+        accessory={badge}
+        actions={
+          <>
+            {displayedAction ? (
+              <Button
+                onPress={act}
+                disabled={row.disabled || !row.action}
+                testID={
+                  displayedAction.kind === "update"
+                    ? "host-page-update-button"
+                    : `system-primary-${row.name.toLowerCase()}`
+                }
+              >
+                {displayedAction.label}
+              </Button>
+            ) : null}
+            {row.restartMenu ? <View style={styles.menu}>{row.restartMenu}</View> : null}
+          </>
+        }
+        belowHeader={
+          <>
+            {row.reason ? <Text style={styles.reason}>{row.reason}</Text> : null}
+            <MaintenanceOperationDetail target={target} />
+          </>
+        }
+      >
+        {row.details}
+      </SettingsDisclosure>
     </View>
   );
 }
@@ -177,22 +171,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[3],
   },
-  // Wraps on narrow panes rather than clipping the action or menu.
-  line: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    minHeight: 44,
-    gap: theme.spacing[2],
-  },
-  spacer: { flexGrow: 1 },
   servicesTitle: { flexGrow: 1, flexShrink: 1 },
   servicesReason: { width: "100%" },
   reason: { lineHeight: 20, color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   // The overflow trigger sizes to its label instead of truncating to an ellipsis.
   menu: { minWidth: 72, flexShrink: 0 },
-  details: { minHeight: 44, justifyContent: "center", paddingHorizontal: theme.spacing[2] },
-  detailsText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   services: {
     minHeight: 44,
     paddingVertical: theme.spacing[3],

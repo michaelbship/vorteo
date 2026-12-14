@@ -1,3 +1,7 @@
+import {
+  SidebarProjectDepthContext,
+  useWorkspaceRowDepthLimit,
+} from "@/components/sidebar/workspace-row-budget";
 import { SidebarDisclosureBody } from "./sidebar/disclosure-body";
 import { ProjectMenuItem, type ProjectMenuSurface } from "./sidebar/project-menu-item";
 import { FactoryProjectActions } from "./sidebar/factory-project-actions";
@@ -26,6 +30,10 @@ import {
   useWorkspaceProjectDrop,
 } from "@/workspace/project-move/drop-context";
 import { SidebarCountBadge } from "@/components/sidebar/sidebar-count-badge";
+import {
+  diffStatExplanation,
+  projectWorkspacesExplanation,
+} from "@/components/sidebar/explanations";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
@@ -46,6 +54,7 @@ import { ScrollView } from "@/components/ui/scroll-view";
 import {
   memo,
   useCallback,
+  useContext,
   useMemo,
   useState,
   useEffect,
@@ -162,7 +171,6 @@ import {
 import {
   sidebarWorkspaceRowStyles,
   SIDEBAR_WORKSPACE_HOVER_GROUP,
-  sidebarMenuBackdrop,
   SidebarWorkspaceRowFrame,
   SidebarWorkspaceRowContent,
   SidebarWorkspaceShortcutBadge,
@@ -952,6 +960,7 @@ function WorkspaceRowRightGroup({
   const {
     trailingPresentation,
     showKebab: showKebabInSlot,
+    reserveMenuSpace,
     renderSlot,
   } = resolveTrailingActionVisibility({
     workspace,
@@ -961,13 +970,14 @@ function WorkspaceRowRightGroup({
     showShortcut,
   });
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
-  const menuBackdrop = sidebarMenuBackdrop(backdrop, kebab.menuProps.open);
 
   return (
     <>
       {sessionMenu.sheet}
       {isCreating ? (
-        <Text style={styles.workspaceCreatingText}>{t("sidebar.workspace.status.creating")}</Text>
+        <Text style={styles.workspaceCreatingText} numberOfLines={1}>
+          {t("sidebar.workspace.status.creating")}
+        </Text>
       ) : null}
       {renderSlot ? (
         <SidebarWorkspaceTrailingActionSlot>
@@ -977,14 +987,15 @@ function WorkspaceRowRightGroup({
           <SidebarWorkspaceTrailingDetails workspace={workspace} showPinMarker={showPinMarker} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
+            reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
-            backdrop={menuBackdrop}
+            backdrop={backdrop}
           >
             {onArchive ? (
               <SidebarWorkspaceMenu
                 {...sessionMenu}
                 {...kebab.menuProps}
-                backdrop={menuBackdrop}
+                backdrop={backdrop}
                 workspaceKey={workspace.workspaceKey}
                 projectViewKey={workspace.projectViewKey}
                 workspaceTitle={workspace.name}
@@ -1099,6 +1110,33 @@ function NewWorktreeButton({
   );
 }
 
+function FolderWorkspaceButton({
+  project,
+  target,
+  folder,
+  onBeforeNavigate,
+}: {
+  project: SidebarProjectEntry;
+  target: SidebarProjectHostTarget;
+  folder: { id: string; name: string };
+  onBeforeNavigate?: () => void;
+}) {
+  const onPress = useSidebarNewWorkspaceRoute({
+    project,
+    displayName: project.projectName,
+    target,
+    folderId: folder.id,
+    onBeforeNavigate,
+  });
+  return (
+    <NewWorktreeButton
+      displayName={folder.name}
+      onPress={onPress}
+      testID={`sidebar-folder-new-workspace-${folder.id}`}
+    />
+  );
+}
+
 const ghostRowPlusIconProps = densityIconProps("sm", currentColorMapping);
 const ghostRowPlusIconPressedProps = densityIconProps("sm", foregroundColorMapping);
 
@@ -1176,11 +1214,17 @@ function ProjectTaskSummaryView({
   if (summary.count === 0 && summary.additions === 0 && summary.deletions === 0) return null;
   return (
     <View style={styles.projectTaskSummary} testID={`sidebar-project-summary-${projectViewKey}`}>
-      <DiffStat additions={summary.additions} deletions={summary.deletions} hideZero />
+      <DiffStat
+        additions={summary.additions}
+        deletions={summary.deletions}
+        hideZero
+        hint={diffStatExplanation(summary.additions, summary.deletions)}
+      />
       {summary.count > 0 && (
         <SidebarCountBadge
           label={String(summary.count)}
           accessibilityLabel={`${summary.count} open tasks`}
+          hint={projectWorkspacesExplanation(summary.count)}
         />
       )}
     </View>
@@ -1528,9 +1572,23 @@ function WorkspaceRowInner({
 
   const accessibilityState = useMemo(() => ({ selected }), [selected]);
 
+  const showPinMarker = Boolean(isPinned) && !leadingProjectName;
+
   return (
-    <SidebarWorkspaceRowFrame workspace={workspace} isDragging={isDragging}>
-      {({ contextMenuOpen, onContextMenuOpenChange }) => {
+    <SidebarWorkspaceRowFrame
+      workspace={workspace}
+      loading={isArchiving || isCreating}
+      showProjectIcon={Boolean(leadingProjectName)}
+      isDragging={isDragging}
+      showPinMarker={showPinMarker}
+      indentLevel={indentLevel}
+    >
+      {({
+        contextMenuOpen,
+        onContextMenuOpenChange,
+        indentLevel: visibleIndentLevel,
+        rowInset,
+      }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
         const workspaceRowStyle = getProjectWorkspaceRowStyle({
@@ -1571,7 +1629,7 @@ function WorkspaceRowInner({
               aria-selected={selected}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
-              style={[workspaceRowStyle, density, sidebarIndentStyle(indentLevel)]}
+              style={[workspaceRowStyle, density, sidebarIndentStyle(visibleIndentLevel, rowInset)]}
               highlightStyle={styles.workspaceRowPressed}
               onPressIn={handleWorkspacePressIn}
               onTouchMove={interaction.handleTouchMove}
@@ -2239,11 +2297,27 @@ function SidebarFocusActions({
   onWorkspacePress?: () => void;
   part: FocusActionPart;
 }) {
-  // Folders and sections have no create action; their menu stays hover-revealed.
-  if (part === "create" && focus.kind !== "project") return null;
   if (focus.kind === "folder") {
     const folder = world.folders[focus.folderId];
-    return folder ? <SidebarFolderMenuButton folder={folder} /> : null;
+    if (!folder) return null;
+    if (part === "menu") return <SidebarFolderMenuButton folder={folder} />;
+    const scope = folder.scope;
+    if (scope.kind !== "project") return null;
+    const project = projects.find((entry) => entry.viewKey === scope.projectKey);
+    if (!project) return null;
+    const { trailingAction } = buildSidebarProjectRowModel({
+      project,
+      collapsed: false,
+      supportsMultiplicityByServerId,
+    });
+    return trailingAction.kind === "new_workspace" ? (
+      <FolderWorkspaceButton
+        project={project}
+        target={trailingAction.target}
+        folder={folder}
+        onBeforeNavigate={onWorkspacePress}
+      />
+    ) : null;
   }
   if (focus.kind === "section" || focus.kind === "pinned") return null;
   const project = projects.find((entry) => entry.viewKey === focus.projectKey);
@@ -2317,6 +2391,8 @@ function ProjectBlock({
   hideEmptyFolders: boolean;
   focus: SidebarProjectBlockFocus | null;
 }) {
+  const outerDepth = useContext(SidebarProjectDepthContext);
+  const depthLimit = useWorkspaceRowDepthLimit();
   const externalDrop = useWorkspaceProjectDrop(project.viewKey);
   const folderScope = useMemo(() => projectFolderScope(project.viewKey), [project.viewKey]);
   const workExternalDrop = useMemo(() => treeRowExternalDrop(externalDrop), [externalDrop]);
@@ -2326,8 +2402,8 @@ function ProjectBlock({
   );
   const showTaskSummary = collapsed;
   const factoryHostIds = useMemo(
-    () => Array.from(new Set(project.workspaces.map((workspace) => workspace.serverId))),
-    [project.workspaces],
+    () => Array.from(new Set(project.hosts.map((host) => host.serverId))),
+    [project.hosts],
   );
   const supportsFactory = useHostFeatureMap(factoryHostIds, "factoryWorkspaceMembership");
   const factoryTargets = useMemo(
@@ -2549,11 +2625,24 @@ function ProjectBlock({
           <SidebarFolderRow
             row={row}
             scope={folderScope}
-            level={childLevel + row.depth}
+            level={Math.max(
+              0,
+              Math.min(outerDepth.logical + childLevel + row.depth, depthLimit) -
+                outerDepth.applied,
+            )}
             drag={rowDrag}
             isDragging={isActive}
             dragHandleProps={rowDragHandleProps}
-          />
+          >
+            {rowModel.trailingAction.kind === "new_workspace" && (
+              <FolderWorkspaceButton
+                project={project}
+                target={rowModel.trailingAction.target}
+                folder={row.folder}
+                onBeforeNavigate={onWorkspacePress}
+              />
+            )}
+          </SidebarFolderRow>
         );
       }
       return renderWorkspaceRow(row.item, {
@@ -2563,7 +2652,16 @@ function ProjectBlock({
         indentLevel: childLevel + row.depth,
       });
     },
-    [childLevel, folderScope, renderWorkspaceRow],
+    [
+      childLevel,
+      depthLimit,
+      outerDepth,
+      folderScope,
+      onWorkspacePress,
+      project,
+      renderWorkspaceRow,
+      rowModel.trailingAction,
+    ],
   );
 
   const describeWorkRow = useMemo(() => workRowDescriber(project.viewKey), [project.viewKey]);
@@ -2686,32 +2784,6 @@ function ProjectBlock({
               testID={`sidebar-project-show-more-${project.viewKey}`}
             />
           ) : null}
-          {isSidebarSectionShown(focus, "factory")
-            ? factoryCards.map((card) => (
-                <FactorySection
-                  key={card.key}
-                  card={card}
-                  entries={workspaceEntriesByKey}
-                  projectName={null}
-                  level={childLevel}
-                  activeWorkspaceSelection={activeWorkspaceSelection}
-                  selectionEnabled={selectionEnabled}
-                  canPinWorkspace={supportsPinningByServerId.get(card.serverId) === true}
-                  onToggleWorkspacePin={onToggleWorkspacePin}
-                  onWorkspacePress={onWorkspacePress}
-                />
-              ))
-            : null}
-          <ProjectSection
-            projectKey={project.viewKey}
-            section="standing"
-            title="Standing"
-            items={groups.standing}
-            focus={focus}
-            level={sectionLevel}
-            itemLevel={sectionItemLevel}
-            renderList={renderStandingList}
-          />
         </>
       );
     } else if (rowModel.trailingAction.kind === "new_workspace") {
@@ -2763,7 +2835,35 @@ function ProjectBlock({
         </ProjectDropTarget>
       ) : null}
 
-      <SidebarDisclosureBody expanded={!collapsed}>{projectChildren}</SidebarDisclosureBody>
+      <SidebarDisclosureBody expanded={!collapsed}>
+        {projectChildren}
+        {isSidebarSectionShown(focus, "factory")
+          ? factoryCards.map((card) => (
+              <FactorySection
+                key={card.key}
+                card={card}
+                entries={workspaceEntriesByKey}
+                projectName={null}
+                level={childLevel}
+                activeWorkspaceSelection={activeWorkspaceSelection}
+                selectionEnabled={selectionEnabled}
+                canPinWorkspace={supportsPinningByServerId.get(card.serverId) === true}
+                onToggleWorkspacePin={onToggleWorkspacePin}
+                onWorkspacePress={onWorkspacePress}
+              />
+            ))
+          : null}
+        <ProjectSection
+          projectKey={project.viewKey}
+          section="standing"
+          title="Standing"
+          items={groups.standing}
+          focus={focus}
+          level={sectionLevel}
+          itemLevel={sectionItemLevel}
+          renderList={renderStandingList}
+        />
+      </SidebarDisclosureBody>
     </View>
   );
 }
@@ -3105,7 +3205,7 @@ function useProjectModeView(input: {
   const focusHostIds = useMemo(
     () =>
       Array.from(
-        new Set(projects.flatMap((project) => project.workspaces.map((entry) => entry.serverId))),
+        new Set(projects.flatMap((project) => project.hosts.map((host) => host.serverId))),
       ),
     [projects],
   );
@@ -3160,10 +3260,14 @@ function useProjectModeView(input: {
     () =>
       buildSidebarFocusWorld({
         folderState: folderState ?? EMPTY_SIDEBAR_FOLDER_STATE,
-        projects: projectGroups.map(({ project, groups }) => {
+        projects: projectGroups.map(({ project, groups, states }) => {
           const sections: SidebarFocusSection[] = [];
           if (groups.standing.length > 0) sections.push("standing");
-          if (groups.factory.length > 0) sections.push("factory");
+          if (
+            groups.factory.length > 0 ||
+            states.some((state) => state.state === "on" || state.state === "paused")
+          )
+            sections.push("factory");
           return {
             key: project.viewKey,
             name: project.projectName,
@@ -3251,6 +3355,26 @@ function useProjectModeView(input: {
   };
 }
 
+function NestedSidebarProject({
+  depth,
+  appliedDepth,
+  children,
+}: {
+  depth: number;
+  appliedDepth: number;
+  children: ReactNode;
+}) {
+  const projectDepth = useMemo(
+    () => ({ logical: depth, applied: appliedDepth }),
+    [appliedDepth, depth],
+  );
+  return (
+    <SidebarProjectDepthContext.Provider value={projectDepth}>
+      <View style={sidebarNestingStyle(appliedDepth)}>{children}</View>
+    </SidebarProjectDepthContext.Provider>
+  );
+}
+
 function ProjectModeListContent({
   onContentSizeChange,
   onScrolledChange,
@@ -3298,6 +3422,7 @@ function ProjectModeListContent({
   onToggleWorkspacePin: ToggleSidebarWorkspacePin;
   onPinnedWorkspaceReorder: (workspaces: SidebarWorkspacePlacement[]) => void;
 }) {
+  const depthLimit = useWorkspaceRowDepthLimit();
   const onScroll = useScrollReporter(onScrolledChange);
   const pinnedExternalDrop = useWorkspaceProjectDrop();
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
@@ -3632,12 +3757,13 @@ function ProjectModeListContent({
       dragHandleProps,
     }: DraggableRenderItemInfo<SidebarTreeRow<SidebarProjectEntry>>) => {
       const depth = row.depth + rootFocusOffset;
+      const applied = Math.min(depth, depthLimit);
       if (row.kind === "folder") {
         return (
           <SidebarFolderRow
             row={row}
             scope={ROOT_FOLDER_SCOPE}
-            level={depth}
+            level={applied}
             drag={drag}
             isDragging={isActive}
             dragHandleProps={dragHandleProps}
@@ -3649,9 +3775,15 @@ function ProjectModeListContent({
         isDragging: isActive,
         dragHandleProps,
       });
-      return depth > 0 ? <View style={sidebarNestingStyle(depth)}>{block}</View> : block;
+      return depth > 0 ? (
+        <NestedSidebarProject depth={depth} appliedDepth={applied}>
+          {block}
+        </NestedSidebarProject>
+      ) : (
+        block
+      );
     },
-    [renderProjectBlock, rootFocusOffset],
+    [depthLimit, renderProjectBlock, rootFocusOffset],
   );
 
   const renderPinnedChatRow = useCallback(
@@ -4033,7 +4165,10 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 0,
   },
   calmTitle: { color: theme.colors.foregroundExtraMuted },
-  calmTrailing: { opacity: SIDEBAR_CALM_OPACITY },
+  calmTrailing: {
+    opacity: SIDEBAR_CALM_OPACITY,
+    _web: { "_has(:focus-visible)": { opacity: 1 } },
+  },
   projectTitle: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
@@ -4245,7 +4380,8 @@ const styles = StyleSheet.create((theme) => ({
   workspaceCreatingText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    flexShrink: 0,
+    flexShrink: 1000,
+    minWidth: 0,
   },
   kebabButton: {
     padding: 2,

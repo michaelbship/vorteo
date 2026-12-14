@@ -3,7 +3,11 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { afterEach, describe, expect, it } from "vitest";
-import { createAntigravityProvider } from "./provider.js";
+import {
+  classifyAntigravityQuotaMessage,
+  createAntigravityProvider,
+  parseAntigravityResetDurationMs,
+} from "./provider.js";
 import { AntigravityUsage, stripAcpSubcommand } from "./usage.js";
 
 const directories: string[] = [];
@@ -794,6 +798,679 @@ it("completes the turn when a recurring schedule stays in progress after end_tur
   }
 });
 
+it("completes the turn when a one-shot schedule timer stays in progress after end_turn", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt": {
+          const args = { DurationSeconds: 14400, Prompt: "Check PR status", TimerCondition: "any" };
+          update({
+            sessionUpdate: "tool_call", toolCallId: "timer-1", name: "schedule",
+            args, status: "in_progress", kind: "other", title: "Schedule timer", rawInput: args,
+          });
+          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking back in 4 hours." } });
+          update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
+          send({ id, result: { stopReason: "end_turn" } });
+          break;
+        }
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open",
+      sessionId: "test-oneshot",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(
+        expect.objectContaining({ type: "session.ready", sessionId: "test-oneshot" }),
+      );
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-oneshot",
+      prompt: {
+        clientMessageId: "oneshot-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Wait 4 hours" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.turn",
+        sessionId: "test-oneshot",
+        turnId: "acp:oneshot-turn",
+        state: "completed",
+      });
+  } finally {
+    await connection.close();
+  }
+});
+
+it("wakes and steers an in-flight prompt sleeping on a one-shot schedule timer", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let pendingPromptId = null;
+    let promptCount = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method, params } = JSON.parse(line);
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt": {
+          promptCount += 1;
+          if (promptCount === 1) {
+            pendingPromptId = id;
+            const args = { DurationSeconds: 14400, Prompt: "Check PR status", TimerCondition: "any" };
+            update({
+              sessionUpdate: "tool_call", toolCallId: "sleep-timer", name: "schedule",
+              args, status: "in_progress", kind: "other", title: "Schedule timer", rawInput: args,
+            });
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking back in 4 hours." } });
+            update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
+            // Leave session/prompt open while the one-shot timer sleeps, matching agy 1.5.21.
+          } else {
+            // A new prompt ends the sleeping one, as agy 1.5.18 does (trace, 10 December 2026).
+            if (pendingPromptId !== null) send({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+            pendingPromptId = null;
+            const promptText = params.prompt.map((part) => part.text || "").join("");
+            // Run and finish a normal qualifying tool before ending the steered turn so stale
+            // post-prompt wire sequence state cannot trigger a deferred settle stall.
+            update({
+              sessionUpdate: "tool_call", toolCallId: "save-note", name: "write_file",
+              status: "in_progress", kind: "edit", title: "Save handoff note",
+              rawInput: { Path: "handoff.md" },
+            });
+            update({ sessionUpdate: "tool_call_update", toolCallId: "save-note", status: "completed" });
+            update({
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Wrapping up after steer: " + promptText },
+            });
+            send({ id, result: { stopReason: "end_turn" } });
+          }
+          break;
+        }
+        case "session/cancel":
+          if (pendingPromptId !== null) {
+            const canceledId = pendingPromptId;
+            pendingPromptId = null;
+            update({ sessionUpdate: "tool_call_update", toolCallId: "sleep-timer", status: "failed" });
+            send({ id: canceledId, result: { stopReason: "cancelled" } });
+          }
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-sleep",
+      sessionId: "test-sleep",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test-sleep" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-sleep",
+      prompt: {
+        clientMessageId: "sleep-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Wait 4 hours" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.usage", sessionId: "test-sleep" }));
+
+    // A restart-drain steer wakes the sleeping timer prompt and finishes cleanly in the same turn.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-sleep",
+      prompt: {
+        clientMessageId: "restart-steer",
+        delivery: "steer",
+        input: {
+          type: "message",
+          content: [{ type: "text", text: "Owner approved a restart; finish this turn." }],
+        },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.prompt_result",
+        sessionId: "test-sleep",
+        clientMessageId: "restart-steer",
+        result: { type: "steer", turnId: "acp:sleep-turn" },
+      });
+    await expect
+      .poll(() => events)
+      .toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: expect.stringContaining("Wrapping up after steer: Owner approved a restart"),
+          }),
+        }),
+      );
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.turn",
+        sessionId: "test-sleep",
+        turnId: "acp:sleep-turn",
+        state: "completed",
+      });
+  } finally {
+    await connection.close();
+  }
+});
+
+describe("a message while agy waits on background work", () => {
+  // agy 1.5.18 as traced on 10 December 2026: it backgrounds the tool, replies, sends
+  // usage_update and keeps session/prompt open until the work ends. A new session/prompt ends the
+  // waiting prompt with end_turn and keeps the work; session/cancel kills it.
+  const backgroundTools = {
+    command: {
+      name: "run_command",
+      kind: "execute",
+      rawInput: { CommandLine: "sleep 20; echo bg-done", WaitMsBeforeAsync: 500 },
+    },
+    timer: {
+      name: "schedule",
+      kind: "other",
+      rawInput: { DurationSeconds: 15, Prompt: "Reply: fired." },
+    },
+  };
+
+  function promptResult(events: ProviderEvent[], clientMessageId: string) {
+    return events.find(
+      (event) =>
+        event.type === "session.prompt_result" && event.clientMessageId === clientMessageId,
+    );
+  }
+
+  async function waitingSession(
+    tool: keyof typeof backgroundTools,
+    behavior: "normal" | "reject-first" | "batch-responses" | "hold-overlap" = "normal",
+    supportsOverlap = true,
+  ) {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      const tool = ${JSON.stringify(backgroundTools[tool])};
+      const behavior = ${JSON.stringify(behavior)};
+      let waitingId = null;
+      let overlapId = null;
+      let promptCount = 0;
+      let cancelCount = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+        const text = (text) => update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
+        switch (method) {
+          case "initialize":
+            send({ id, result: { protocolVersion: 1 } });
+            break;
+          case "session/new":
+            send({ id, result: { sessionId: "agy-session", modes: {
+              currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+            } } });
+            update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+            break;
+          case "session/prompt":
+            promptCount += 1;
+            if (promptCount === 1) {
+              waitingId = id;
+              update({
+                sessionUpdate: "tool_call", toolCallId: "bg", name: tool.name, kind: tool.kind,
+                title: "Background work", status: "in_progress", rawInput: tool.rawInput,
+              });
+              text("started");
+              update({ sessionUpdate: "usage_update", used: 10, size: 1000 });
+              break;
+            }
+            if (behavior === "reject-first" && promptCount === 2) {
+              send({ id, error: { code: -32000, message: "Background prompt still busy" } });
+              break;
+            }
+            if (behavior === "hold-overlap") {
+              overlapId = id;
+              text("Both prompts are in flight");
+              break;
+            }
+            const sentBatch = behavior === "batch-responses" && waitingId !== null;
+            if (sentBatch) {
+              process.stdout.write([waitingId, id].map((requestId) => JSON.stringify({
+                jsonrpc: "2.0", id: requestId, result: { stopReason: "end_turn" },
+              })).join("\\n") + "\\n");
+            } else if (waitingId !== null) {
+              send({ id: waitingId, result: { stopReason: "end_turn" } });
+            }
+            waitingId = null;
+            text("ok: " + params.prompt.map((part) => part.text || "").join(""));
+            update({ sessionUpdate: "usage_update", used: 20, size: 1000 });
+            setTimeout(() => {
+              update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "completed" });
+              text(" background done, cancels=" + cancelCount);
+              update({ sessionUpdate: "usage_update", used: 30, size: 1000 });
+              if (!sentBatch) send({ id, result: { stopReason: "end_turn" } });
+            }, 50);
+            break;
+          case "session/cancel":
+            cancelCount += 1;
+            if (waitingId !== null) {
+              update({ sessionUpdate: "tool_call_update", toolCallId: "bg", status: "failed" });
+              send({ id: waitingId, result: { stopReason: "cancelled" } });
+              waitingId = null;
+            }
+            if (overlapId !== null) {
+              send({ id: overlapId, result: { stopReason: "cancelled" } });
+              overlapId = null;
+            }
+            break;
+          case "session/close":
+            send({ id, result: {} });
+            break;
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: supportsOverlap
+        ? ["prompt.message", "prompt.steer", "prompt.steer_ambiguous"]
+        : ["prompt.message", "prompt.steer"],
+    });
+    expect(connection.capabilities.includes("prompt.steer_ambiguous")).toBe(supportsOverlap);
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    await connection.send({
+      type: "session.open",
+      requestId: "open-bg",
+      sessionId: "test-bg",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test-bg" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-bg",
+      prompt: {
+        clientMessageId: "bg-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Start it" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.usage", sessionId: "test-bg" }));
+    const rowStatuses = () =>
+      events.flatMap((event) =>
+        event.type === "timeline.item" && event.item.type === "tool_call" && event.item.id === "bg"
+          ? [event.item.status]
+          : [],
+      );
+    const followUp = (clientMessageId = "owner-message") =>
+      connection.send({
+        type: "session.prompt",
+        sessionId: "test-bg",
+        prompt: {
+          clientMessageId,
+          delivery: "steer",
+          input: { type: "message", content: [{ type: "text", text: "How is it going?" }] },
+        },
+      });
+    return { connection, events, rowStatuses, followUp };
+  }
+
+  it.each(["command", "timer"] as const)(
+    "delivers the message without cancelling the background %s",
+    async (tool) => {
+      const { connection, events, rowStatuses, followUp } = await waitingSession(tool);
+      try {
+        await followUp();
+        await expect
+          .poll(() => promptResult(events, "owner-message"))
+          .toMatchObject({ result: { type: "steer", turnId: "acp:bg-turn" } });
+        await expect
+          .poll(() => events)
+          .toContainEqual({
+            type: "session.turn",
+            sessionId: "test-bg",
+            turnId: "acp:bg-turn",
+            state: "completed",
+          });
+        // agy got the message as a new prompt, no session/cancel, and the work finished.
+        expect(
+          events.some(
+            (event) =>
+              event.type === "timeline.item" &&
+              event.item.type === "assistant_message" &&
+              event.item.text.includes("background done, cancels=0"),
+          ),
+        ).toBe(true);
+        expect(rowStatuses()).not.toContain("failed");
+        expect(rowStatuses().at(-1)).toBe("completed");
+      } finally {
+        await connection.close();
+      }
+    },
+  );
+
+  it("preserves command steering behavior when the host does not negotiate overlap", async () => {
+    const { connection, events, rowStatuses, followUp } = await waitingSession(
+      "command",
+      "normal",
+      false,
+    );
+    try {
+      await followUp();
+      await expect
+        .poll(() => promptResult(events, "owner-message"))
+        .toMatchObject({ result: { type: "failed" } });
+      expect(rowStatuses()).toEqual(["running"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("reports a refused overlap and allows another follow-up while the command waits", async () => {
+    const { connection, events, rowStatuses, followUp } = await waitingSession(
+      "command",
+      "reject-first",
+    );
+    try {
+      await followUp("refused");
+      await expect
+        .poll(() => promptResult(events, "refused"))
+        .toMatchObject({
+          result: { type: "steer", turnId: "acp:bg-turn" },
+        });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "session.notice",
+            notice: expect.objectContaining({
+              severity: "error",
+              title: "Follow-up prompt failed",
+              description: "Background prompt still busy",
+            }),
+          }),
+        );
+      expect(rowStatuses()).toEqual(["running"]);
+
+      await followUp("retry");
+      await expect
+        .poll(() => promptResult(events, "retry"))
+        .toMatchObject({
+          result: { type: "steer", turnId: "acp:bg-turn" },
+        });
+      await expect.poll(rowStatuses).toEqual(["running", "completed"]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("settles the command after both prompt results arrive in one wire batch", async () => {
+    const { connection, events, followUp } = await waitingSession("command", "batch-responses");
+    try {
+      await followUp();
+      await expect
+        .poll(() => events, { timeout: 5_000 })
+        .toContainEqual({
+          type: "session.turn",
+          sessionId: "test-bg",
+          turnId: "acp:bg-turn",
+          state: "completed",
+        });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("cancels both prompts before ending a turn stopped during the overlap", async () => {
+    const { connection, events, rowStatuses, followUp } = await waitingSession(
+      "command",
+      "hold-overlap",
+    );
+    try {
+      await followUp();
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "timeline.item",
+            item: expect.objectContaining({
+              type: "assistant_message",
+              text: "Both prompts are in flight",
+            }),
+          }),
+        );
+      await followUp("second-owner-message");
+      await expect
+        .poll(() => promptResult(events, "second-owner-message"))
+        .toMatchObject({ result: { type: "failed", error: { code: "steer_handoff_pending" } } });
+      expect(rowStatuses()).toEqual(["running"]);
+
+      await connection.send({ type: "session.interrupt", requestId: "stop", sessionId: "test-bg" });
+      await expect
+        .poll(() => events)
+        .toContainEqual({
+          type: "session.turn",
+          sessionId: "test-bg",
+          turnId: "acp:bg-turn",
+          state: "canceled",
+        });
+      expect(rowStatuses()).toContain("failed");
+      expect(promptResult(events, "owner-message")).toMatchObject({
+        result: { type: "steer", turnId: "acp:bg-turn" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("still cancels the waiting prompt and its background work on Stop", async () => {
+    const { connection, events, rowStatuses } = await waitingSession("command");
+    try {
+      await connection.send({ type: "session.interrupt", requestId: "stop", sessionId: "test-bg" });
+      await expect
+        .poll(() => events)
+        .toContainEqual({
+          type: "session.turn",
+          sessionId: "test-bg",
+          turnId: "acp:bg-turn",
+          state: "canceled",
+        });
+      expect(rowStatuses()).toContain("failed");
+    } finally {
+      await connection.close();
+    }
+  });
+});
+
+it("refuses to steer before an assistant reply settles and handles schedule calls with null input", async () => {
+  const { directory, launch } = await launchAgent(`
+    const { createInterface } = require("node:readline");
+    const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+    let pendingPromptId = null;
+    let cancelCount = 0;
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const { id, method } = JSON.parse(line);
+      const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+      switch (method) {
+        case "initialize":
+          send({ id, result: { protocolVersion: 1 } });
+          break;
+        case "session/new":
+          send({ id, result: { sessionId: "agy-session", modes: {
+            currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+          } } });
+          update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+          break;
+        case "session/prompt":
+          pendingPromptId = id;
+          // Emit schedule with rawInput: null and an immediate step-end usage_update without
+          // any assistant reply text, simulating active model generation between tool steps.
+          update({
+            sessionUpdate: "tool_call", toolCallId: "sched-null", name: "schedule",
+            status: "in_progress", kind: "other", title: "Schedule timer", rawInput: null,
+          });
+          update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
+          setTimeout(() => {
+            if (pendingPromptId === id) {
+              pendingPromptId = null;
+              update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Finished normally, cancels=" + cancelCount },
+              });
+              send({ id, result: { stopReason: "end_turn" } });
+            }
+          }, 150);
+          break;
+        case "session/cancel":
+          cancelCount += 1;
+          if (pendingPromptId !== null) {
+            const canceledId = pendingPromptId;
+            pendingPromptId = null;
+            send({ id: canceledId, result: { stopReason: "cancelled" } });
+          }
+          break;
+        case "session/close":
+          send({ id, result: {} });
+          break;
+      }
+    });
+  `);
+  const connection = await createAntigravityProvider().connect({
+    launch,
+    versions: [1],
+    capabilities: ["prompt.message", "prompt.steer"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  try {
+    await connection.send({
+      type: "session.open",
+      requestId: "open-active",
+      sessionId: "test-active",
+      history: "skip",
+      config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.ready", sessionId: "test-active" }));
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-active",
+      prompt: {
+        clientMessageId: "active-turn",
+        delivery: "auto",
+        input: { type: "message", content: [{ type: "text", text: "Run schedule then reply" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(expect.objectContaining({ type: "session.usage", sessionId: "test-active" }));
+
+    // Steer arriving before any assistant reply chunk must be refused without cancelling the turn.
+    await connection.send({
+      type: "session.prompt",
+      sessionId: "test-active",
+      prompt: {
+        clientMessageId: "early-steer",
+        delivery: "steer",
+        input: { type: "message", content: [{ type: "text", text: "Do not cancel active step" }] },
+      },
+    });
+    await expect
+      .poll(() => events)
+      .toContainEqual(
+        expect.objectContaining({
+          type: "session.prompt_result",
+          sessionId: "test-active",
+          clientMessageId: "early-steer",
+          result: expect.objectContaining({ type: "failed" }),
+        }),
+      );
+    await expect
+      .poll(() => events)
+      .toContainEqual(
+        expect.objectContaining({
+          type: "timeline.item",
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "Finished normally, cancels=0",
+          }),
+        }),
+      );
+    await expect
+      .poll(() => events)
+      .toContainEqual({
+        type: "session.turn",
+        sessionId: "test-active",
+        turnId: "acp:active-turn",
+        state: "completed",
+      });
+  } finally {
+    await connection.close();
+  }
+});
+
 it("keeps a turn open for backgrounded run_command calls but not IsDaemon commands", async () => {
   const { directory, launch } = await launchAgent(`
     const { createInterface } = require("node:readline");
@@ -1352,4 +2029,349 @@ it("adds legacy thinking aliases during discovery only for non-empty legacy leve
   } finally {
     await connection.close();
   }
+});
+
+describe("antigravity quota classification", () => {
+  it("parses relative reset durations and classifies quota refusals", () => {
+    const now = Date.parse("2026-11-30T11:45:00.000Z");
+    const expectedMs = ((104 * 60 + 56) * 60 + 6) * 1000;
+    expect(parseAntigravityResetDurationMs("Resets in 104h56m6s.")).toBe(expectedMs);
+    expect(parseAntigravityResetDurationMs("Resets in 1d 2h 3m 4s")).toBe(
+      (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 1000,
+    );
+    expect(parseAntigravityResetDurationMs("Resets in soon")).toBeNull();
+    expect(parseAntigravityResetDurationMs("Resets in 0s")).toBeNull();
+
+    expect(
+      classifyAntigravityQuotaMessage(
+        "⚠️ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 104h56m6s.",
+        now,
+      ),
+    ).toEqual({
+      message:
+        "⚠️ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 104h56m6s.",
+      resetsAt: new Date(now + expectedMs).toISOString(),
+    });
+  });
+
+  it("promotes an unproductive Individual quota reached end_turn to quota_exhausted failure", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method, params } = JSON.parse(line);
+        if (method === "initialize") send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+        if (method === "session/new") {
+          send({
+            id,
+            result: {
+              sessionId: "native",
+              modes: {
+                currentModeId: "default",
+                availableModes: [{ id: "default", name: "Default" }],
+              },
+            },
+          });
+          send({
+            method: "session/update",
+            params: {
+              sessionId: "native",
+              update: { sessionUpdate: "available_commands_update", availableCommands: [] },
+            },
+          });
+        }
+        if (method === "session/prompt") {
+          const text = params.prompt.map((part) => part.text ?? "").join("");
+          if (text.includes("capacity")) {
+            send({ method: "session/update", params: { sessionId: "native", update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "⚠ Our servers are experiencing high traffic right now, please try again in a minute. (UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high on the server)" },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+            return;
+          }
+          if (text.includes("explain")) {
+            send({ method: "session/update", params: { sessionId: "native", update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "The screenshot shows Individual quota reached.\\n\\nHere is why that happens." },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+            return;
+          }
+          if (text.includes("after-tool")) {
+            send({ method: "session/update", params: { sessionId: "native", update: {
+              sessionUpdate: "tool_call", toolCallId: "t1", name: "read", title: "Read", status: "completed", kind: "read",
+            } } });
+            send({ method: "session/update", params: { sessionId: "native", update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "⚠️ Individual quota reached. Resets in 1h0m0s." },
+            } } });
+            send({ id, result: { stopReason: "end_turn" } });
+            return;
+          }
+          if (text.includes("rpc-quota-with-text")) {
+            send({ method: "session/update", params: { sessionId: "native", update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Individual quota reached. Resets in 2h0m0s." },
+            } } });
+            send({
+              id,
+              error: {
+                code: -32603,
+                message: "Individual quota reached. Resets in 2h0m0s.",
+              },
+            });
+            return;
+          }
+          send({ method: "session/update", params: { sessionId: "native", update: {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: "⚠️ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 104h56m6s.",
+            },
+          } } });
+          send({ id, result: { stopReason: "end_turn" } });
+        }
+        if (method === "session/close") send({ id, result: {} });
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open",
+        sessionId: "s1",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      const findReady = () =>
+        events.find((event) => event.type === "session.ready" || event.type === "request.failed");
+      const findFailed = () =>
+        events.find((event) => event.type === "session.turn" && event.state === "failed");
+      const findCompleted = () =>
+        events.filter((event) => event.type === "session.turn" && event.state === "completed");
+
+      await expect.poll(findReady, { timeout: 3_000 }).toMatchObject({ type: "session.ready" });
+
+      const beforeMs = Date.now();
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "m1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "trigger quota" }] },
+        },
+      });
+      await expect.poll(findFailed).toMatchObject({
+        type: "session.turn",
+        state: "failed",
+        error: {
+          code: "quota_exhausted",
+          message: expect.stringContaining("Individual quota reached"),
+          usageLimit: {
+            unproductive: true,
+            resetsAt: expect.any(String),
+          },
+        },
+      });
+      const failedEvent = events.find(
+        (event): event is Extract<ProviderEvent, { type: "session.turn" }> =>
+          event.type === "session.turn" && event.state === "failed",
+      )!;
+      const resetMs = Date.parse(failedEvent.error!.usageLimit!.resetsAt!);
+      const expectedDurationMs = ((104 * 60 + 56) * 60 + 6) * 1000;
+      expect(resetMs).toBeGreaterThanOrEqual(beforeMs + expectedDurationMs - 1000);
+      expect(resetMs).toBeLessThanOrEqual(Date.now() + expectedDurationMs + 1000);
+
+      // Normal multi-paragraph explanation mentioning quota stays completed.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "m2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "explain this" }] },
+        },
+      });
+      await expect.poll(findCompleted).toHaveLength(1);
+
+      // Turn that already ran tools stays completed.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "m3",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "after-tool" }] },
+        },
+      });
+      await expect.poll(findCompleted).toHaveLength(2);
+
+      // RPC error after streamed single-paragraph quota text remains unproductive.
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "m4",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "rpc-quota-with-text" }] },
+        },
+      });
+      const failedTurns = () =>
+        events.filter((event) => event.type === "session.turn" && event.state === "failed");
+      await expect.poll(failedTurns).toHaveLength(2);
+      expect(failedTurns()[1]).toMatchObject({
+        type: "session.turn",
+        state: "failed",
+        error: {
+          code: "quota_exhausted",
+          usageLimit: { unproductive: true },
+        },
+      });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s1",
+        prompt: {
+          clientMessageId: "m5",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "trigger capacity" }] },
+        },
+      });
+      await expect.poll(failedTurns).toHaveLength(3);
+      expect(failedTurns()[2]).toMatchObject({
+        state: "failed",
+        error: { code: "provider_unavailable" },
+      });
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("classifies a completed quota refusal after waking a sleeping schedule timer without marking the turn unproductive", async () => {
+    const { directory, launch } = await launchAgent(`
+      const { createInterface } = require("node:readline");
+      const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+      let pendingPromptId = null;
+      let promptCount = 0;
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id, method } = JSON.parse(line);
+        const update = (update) => send({ method: "session/update", params: { sessionId: "agy-session", update } });
+        switch (method) {
+          case "initialize":
+            send({ id, result: { protocolVersion: 1 } });
+            break;
+          case "session/new":
+            send({ id, result: { sessionId: "agy-session", modes: {
+              currentModeId: "default", availableModes: [{ id: "default", name: "Default" }],
+            } } });
+            update({ sessionUpdate: "available_commands_update", availableCommands: [] });
+            break;
+          case "session/prompt":
+            promptCount += 1;
+            if (promptCount === 1) {
+              pendingPromptId = id;
+              const args = { DurationSeconds: 14400, Prompt: "Check PR status", TimerCondition: "any" };
+              update({
+                sessionUpdate: "tool_call", toolCallId: "sleep-timer", name: "schedule",
+                args, status: "in_progress", kind: "other", title: "Schedule timer", rawInput: args,
+              });
+              update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Checking back in 4 hours." } });
+              update({ sessionUpdate: "usage_update", used: 12915, size: 1048576 });
+            } else {
+              // A new prompt ends the sleeping one, as agy 1.5.18 does (trace, 10 December 2026).
+              if (pendingPromptId !== null) send({ id: pendingPromptId, result: { stopReason: "end_turn" } });
+              pendingPromptId = null;
+              update({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: "Individual quota reached. Resets in 2h15m." },
+              });
+              send({ id, result: { stopReason: "end_turn" } });
+            }
+            break;
+          case "session/cancel":
+            if (pendingPromptId !== null) {
+              const canceledId = pendingPromptId;
+              pendingPromptId = null;
+              update({ sessionUpdate: "tool_call_update", toolCallId: "sleep-timer", status: "failed" });
+              send({ id: canceledId, result: { stopReason: "cancelled" } });
+            }
+            break;
+          case "session/close":
+            send({ id, result: {} });
+            break;
+        }
+      });
+    `);
+    const connection = await createAntigravityProvider().connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.steer"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-sleep-quota",
+        sessionId: "s-sleep-quota",
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({ type: "session.ready", sessionId: "s-sleep-quota" }),
+        );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s-sleep-quota",
+        prompt: {
+          clientMessageId: "sleep-quota-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Wait 4 hours" }] },
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({ type: "session.usage", sessionId: "s-sleep-quota" }),
+        );
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "s-sleep-quota",
+        prompt: {
+          clientMessageId: "wake-steer",
+          delivery: "steer",
+          input: { type: "message", content: [{ type: "text", text: "Wrap up for restart." }] },
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "session.turn",
+            sessionId: "s-sleep-quota",
+            turnId: "acp:sleep-quota-turn",
+            state: "failed",
+            error: expect.objectContaining({
+              code: "quota_exhausted",
+              usageLimit: expect.objectContaining({
+                unproductive: false,
+                resetsAt: expect.any(String),
+              }),
+            }),
+          }),
+        );
+    } finally {
+      await connection.close();
+    }
+  });
 });

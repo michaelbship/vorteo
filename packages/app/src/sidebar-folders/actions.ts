@@ -81,6 +81,17 @@ export function moveSidebarEntry(input: {
   if (patch) commitSidebarPatch(patch);
 }
 
+/** The folder may be deleted or the selected project changed while creation is open. */
+export function placeCreatedWorkspaceInFolder(input: {
+  folderId: string;
+  projectKey: string;
+  workspaceKey: string;
+}): void {
+  const folder = useSidebarFolderStore.getState().sidebarFolders[input.folderId];
+  if (folder?.scope.kind !== "project" || folder.scope.projectKey !== input.projectKey) return;
+  moveSidebarEntry({ scope: folder.scope, entry: input.workspaceKey, targetFolderId: folder.id });
+}
+
 /** Places an entry where a sidebar drop resolved it, keeping siblings a filter hides in order. */
 export function placeSidebarEntry(input: {
   scope: SidebarFolderScope;

@@ -1,76 +1,120 @@
 # Documentation index
 
-Use this index to find the document that owns your task. Read relevant subjects before editing; planned work lives in the roadmap. Agent entry points: [repository rules](../AGENTS.md), [app rules](../packages/app/AGENTS.md), and [writing rules](writing.md).
+Use this index to find the document that owns your task. Read relevant subjects before editing; planned work lives in the [roadmap](roadmap.md). Agent entry points: [repository rules](../AGENTS.md), [app rules](../packages/app/AGENTS.md), and [writing rules](writing.md).
 
-| Doc                                                             | What's in it                                                                                                                   |
-| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| [Vorteo customizations](vorteo-customizations.md)               | Cumulative fork features, limitations and comparison with integrated Paseo                                                     |
-| [docs/roadmap.md](roadmap.md)                                   | How planned work is tracked: prioritized GitHub issues                                                                         |
-| [docs/product.md](product.md)                                   | What Vorteo is, who it's for, where it's going                                                                                 |
-| [docs/architecture.md](architecture.md)                         | System design, package layering, WebSocket protocol, agent lifecycle, data flow                                                |
-| [docs/agent-lifecycle.md](agent-lifecycle.md)                   | Agent states, parent/child relationships, archive semantics, tabs vs archive, subagents track                                  |
-| [Task delivery](task-delivery.md)                               | Task worktrees, publishing to main, Host delivery, archive readiness and worktree cleanup scripts                              |
-| [docs/data-model.md](data-model.md)                             | File-based JSON persistence, Zod schemas, atomic writes, no migrations                                                         |
-| [docs/glossary.md](glossary.md)                                 | Authoritative terminology — UI label wins, no synonyms                                                                         |
-| [docs/coding-standards.md](coding-standards.md)                 | Type hygiene, error handling, state design, React patterns, file organization                                                  |
-| [docs/design.md](design.md)                                     | Design system — tokens, buttons, hierarchy, density, alignment rails, states, what's forbidden                                 |
-| [docs/forms.md](forms.md)                                       | Form architecture — non-React form model, form kit, load-state gating; the schedule form is the golden example                 |
-| [docs/hover.md](hover.md)                                       | Hover — the canonical pattern (plain View + onPointerEnter/Leave, separate inner Pressable) and the three ways agents break it |
-| [docs/unistyles.md](unistyles.md)                               | Unistyles gotchas — `useUnistyles()` is forbidden, alternatives in order                                                       |
-| [docs/floating-panels.md](floating-panels.md)                   | Anchored popovers — Portal/Modal escape for Android, lifecycle gates, keyboard-shared-value, status-bar offset, the flash      |
-| [docs/menus.md](menus.md)                                       | The menu engine — popover vs sheet, submenu pages, hover intent, when a decision earns a submenu                               |
-| [docs/expo-router.md](expo-router.md)                           | Expo Router route ownership, startup restore, and native blank-screen gotchas                                                  |
-| [docs/file-icons.md](file-icons.md)                             | Material icon theme integration for the file explorer                                                                          |
-| [docs/providers.md](providers.md)                               | Adding a new agent provider end-to-end                                                                                         |
-| [docs/forge-providers.md](forge-providers.md)                   | Adding a git forge: registry/manifest, drop-in checklist, self-host/GHES, the two facts tiers                                  |
-| [docs/custom-providers.md](custom-providers.md)                 | Custom provider config: Z.AI, Alibaba/Qwen, ACP agents, profiles, custom binaries                                              |
-| [docs/plugins.md](plugins.md)                                   | Local plugin manifest, directory source config, RPCs, native surfaces, and attachment sources                                  |
-| [Per-project Factory](factory.md)                               | Per-project role agents, heartbeats, instructions, models and workspace membership                                             |
-| [Vorteo System project](system-project.md)                      | Protected per-daemon project for standing upkeep, adoption, source setup and settings                                          |
-| [docs/service-proxy.md](service-proxy.md)                       | Service proxy: exposing workspace scripts at public URLs, DNS setup, reverse proxy config                                      |
-| [docs/development.md](development.md)                           | Dev server, build sync gotchas, CLI reference, agent state, Playwright MCP                                                     |
-| [docs/rpc-namespacing.md](rpc-namespacing.md)                   | WebSocket RPC naming convention — dotted namespaces and `.request`/`.response` pairs                                           |
-| [docs/protocol-compatibility.md](protocol-compatibility.md)     | Why app/daemon versions drift, protocol vs feature contract, capability gating, COMPAT tagging                                 |
-| [docs/protocol-validation.md](protocol-validation.md)           | zod-aot generated inbound WebSocket validation, patched compiler regressions, schema-purity rules                              |
-| [docs/permissions.md](permissions.md)                           | Semantic daemon permissions, principals, credentials, pairing invitations, and Hub authority                                   |
-| [docs/terminal-performance.md](terminal-performance.md)         | Terminal latency pipeline, coalescing/backpressure invariants, benchmark + perf spec usage                                     |
-| [docs/agent-stream-performance.md](agent-stream-performance.md) | Assistant text pipeline — coalescing window, paced reveal, why arrival lumps are smoothed at render                            |
-| [docs/file-observation.md](file-observation.md)                 | Recursive watcher ownership, Linux constraints, teardown invariants, and Parcel comparison                                     |
-| [docs/testing.md](testing.md)                                   | TDD workflow, determinism, real dependencies over mocks, test organization                                                     |
-| [docs/qa.md](qa.md)                                             | QA evidence bar for pull requests — platform matrix, version drift, performance, UI proof                                      |
-| [docs/mobile-testing.md](mobile-testing.md)                     | Maestro and mobile test workflows                                                                                              |
-| [docs/mobile-panels.md](mobile-panels.md)                       | Compact left/center/right panel ownership, worklet motion, gesture revisions, and Fabric constraints                           |
-| [docs/explorer-sidebar.md](explorer-sidebar.md)                 | Explorer sidebar and ordinary side-pane host contracts, lifecycle, placement, and routing preferences                          |
-| [docs/ad-hoc-daemon-testing.md](ad-hoc-daemon-testing.md)       | Isolated in-process daemon test harness                                                                                        |
-| [docs/browser-capture-harness.md](browser-capture-harness.md)   | Real-Electron browser screenshot harness and compositor-surface gotcha                                                         |
-| [docs/android.md](android.md)                                   | App variants, local/cloud builds, EAS workflows, version codes, F-Droid source builds and store metadata                       |
-| [docs/docker.md](docker.md)                                     | Running the daemon and bundled web UI in Docker, volumes, agent images, security                                               |
-| [docs/container-tailscale.md](container-tailscale.md)           | Reusable single-container Tailscale architecture and private installation boundaries                                           |
-| [docs/private-domain.md](private-domain.md)                     | Optional custom-domain gateway: private Tailscale endpoint, Caddy templates, DNS, verification and removal                     |
-| [docs/host-handoff.md](host-handoff.md)                         | Team handoff entry point, fresh installation, migration and acceptance                                                         |
-| [docs/instance-continuity.md](instance-continuity.md)           | Persistent web publication and active-instance development                                                                     |
-| [docs/live-dev-mode.md](live-dev-mode.md)                       | Live dev delivery mode: the live checkout, dev server proxy, safe interface and live checkout commands                         |
-| [docs/agent-presets.md](agent-presets.md)                       | Saved presets, managed workers, quota lifecycle and implementation status                                                      |
-| [iOS Home Screen toolbar](ios-home-screen.md)                   | Native top blur, installation metadata, viewport ownership and acceptance                                                      |
-| [docs/vorton-touch-audit.md](vorton-touch-audit.md)             | Vorteo touch contract, historical checks and physical-device limits                                                            |
-| [docs/publication-hygiene.md](publication-hygiene.md)           | Public source boundaries, secret checks and history cleanup                                                                    |
-| [docs/release.md](release.md)                                   | Release playbook, draft releases, completion checklist                                                                         |
-| [docs/desktop-auto-builds.md](desktop-auto-builds.md)           | Proposed private desktop build and update pipeline, findings, acceptance work, and effort estimate                             |
-| [docs/terminal-activity.md](terminal-activity.md)               | Terminal activity indicators — source-agnostic tracker, agent hook reporting, adding a new hook provider                       |
-| [SECURITY.md](../SECURITY.md)                                   | Relay threat model, E2E encryption, DNS rebinding, agent auth                                                                  |
-| [public-docs/hub/security.md](../public-docs/hub/security.md)   | Public Hub guide — trust boundaries, untrusted triggers, provider controls, and output authority                               |
+## Core architecture & product
 
-Host and container setup, trust boundaries, restart requests and removal: [Host and container execution](execution-installation.md).
+| Doc                                               | What's in it                                                                                            |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| [Product](product.md)                             | What Vorteo is, who it is for, and where it is going                                                    |
+| [Vorteo customizations](vorteo-customizations.md) | Cumulative fork features, limitations and comparison with upstream Paseo                                |
+| [System architecture](architecture.md)            | System design, package layering, WebSocket protocol, agent lifecycle and data flow                      |
+| [Workers (`vorteo-worker`)](workers.md)           | Remote Workers: Wire v1 mTLS API spec, DRF QoS scheduler, pressure ladder, OS isolation and audit chain |
+| [Agent lifecycle](agent-lifecycle.md)             | Agent states, parent/child relationships, archive semantics, tabs vs archive and subagents              |
+| [Data model](data-model.md)                       | File-based JSON persistence, Zod schemas, atomic writes and replica row store                           |
+| [Timeline sync](timeline-sync.md)                 | Live stream vs authoritative `fetch_agent_timeline_request` history and client replica resume           |
+| [Glossary](glossary.md)                           | Authoritative terminology — UI label wins, no synonyms                                                  |
+| [Roadmap](roadmap.md)                             | How planned work is tracked in prioritized GitHub issues                                                |
 
-- [Shared Voice credentials](voice-credential-sync.md): installation ownership, adoption, endpoint validation and conflict handling.
+## Installation, hosting & operations
 
-- [Skill library](skill-library.md): inventory, ownership, reviewed changes, and profile selection.
+| Doc                                                                   | What's in it                                                                                                      |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [Host and container execution](execution-installation.md)             | Host-only default, optional Dev container, trust boundaries, network gate, restart controls, upgrades and removal |
+| [Container operations](docker.md)                                     | Optional Dev container reference, manual builds, volumes, updates, legacy Dev migration and troubleshooting       |
+| [Container Tailscale](container-tailscale.md)                         | Single-container Tailscale architecture and private installation boundaries                                       |
+| [Private custom domains](private-domain.md)                           | Optional Tailscale + Caddy custom HTTPS gateway, DNS validation, verification and removal                         |
+| [Installation network checks](network-connectivity.md)                | Browser-to-Host paths, Tailscale relay fallback and daily maintenance diagnostics                                 |
+| [Team handoff and host migration](host-handoff.md)                    | Supported operations first, installation handoff and live deployment acceptance                                   |
+| [Instance continuity](instance-continuity.md)                         | Guarded web publication and active-instance development                                                           |
+| [Live dev mode](live-dev-mode.md)                                     | Live dev delivery mode, dev server proxy and safe live-checkout commands                                          |
+| [Preview broker maintenance](preview-broker-maintenance.md)           | Preview broker channel identity repair, retired reservations and capacity limits                                  |
+| [Managed preview monitor replacement](preview-monitor-maintenance.md) | Reviewed monitor byte exchange, container identity checks and ambiguous-outcome fencing                           |
+| [Service proxy](service-proxy.md)                                     | Exposing workspace scripts at public URLs, DNS setup and reverse proxy config                                     |
+| [macOS code signing](macos-signing.md)                                | Developer ID Application identities and moving signing certificates to the Host Mac                               |
+| [Native macOS permission helper](macos-permission-helper.md)          | Signed native helper for scoped Host Safari automation and TCC attribution                                        |
 
-Factory worker retention and deferred configurable cleanup: [Factory follow-on updates](factory-future-updates.md).
+## Protocol, security & connectivity
 
-- [Previews gallery and review toolbar](preview-gallery.md): publishing, frozen versions, browser review and the forgery boundary.
-- [Managed preview monitor replacement](preview-monitor-maintenance.md): exact review, retained bytes and uncertain-outcome handling.
+| Doc                                                   | What's in it                                                                             |
+| ----------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [SECURITY.md](../SECURITY.md)                         | Relay threat model, end-to-end encryption, DNS rebinding and agent auth                  |
+| [Daemon permissions](permissions.md)                  | Semantic permissions, principals, service credentials, agent grants and tool-less agents |
+| [RPC namespacing](rpc-namespacing.md)                 | Dotted WebSocket RPC names and `.request`/`.response`/`.update` shapes                   |
+| [Protocol compatibility](protocol-compatibility.md)   | App/daemon version drift, capability gating and `COMPAT` tagging                         |
+| [Protocol validation](protocol-validation.md)         | `zod-aot` inbound WebSocket validation and schema-purity rules                           |
+| [Connected hosts](connected-hosts.md)                 | Daemon-owned outbound host connections, routing and authority boundaries                 |
+| [Vorteo Hub](hub.md)                                  | Opt-in daemon-to-Hub connection, authorization, persistence and lifecycle                |
+| [Public Hub security](../public-docs/hub/security.md) | Hub trust boundaries, untrusted triggers, provider controls and output authority         |
+| [Relay endpoint security](relay-endpoint-security.md) | Noise `NK` protected relay session, legacy NaCl fallback and enforcement flags           |
 
-- [Nova integration](nova-integration.md): private bridge source, operation and event contracts, and live acceptance requirements.
+## Agents, providers, plugins & workflows
 
-[Installation network checks](network-connectivity.md) covers browser-to-Host paths, Tailscale relay fallback and daily maintenance diagnostics.
+| Doc                                                                 | What's in it                                                                            |
+| ------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| [Accounts and presets](agent-presets.md)                            | Saved presets, managed workers, quota stops, successors and implementation status       |
+| [Adding a provider](providers.md)                                   | Adding a new agent provider end-to-end and installation account connections             |
+| [Custom providers](custom-providers.md)                             | Custom provider configs: Z.AI, Alibaba/Qwen, ACP agents, profiles and custom binaries   |
+| [OpenCode global event baseline](opencode-global-event-baseline.md) | OpenCode global event verification baseline and protocol behavior                       |
+| [Forge providers](forge-providers.md)                               | Adding a git forge: registry/manifest, drop-in checklist, self-host/GHES and fact tiers |
+| [Plugins](plugins.md)                                               | Local plugin manifest, built-ins, RPCs, native surfaces and attachment sources          |
+| [Per-project Factory](factory.md)                                   | Crew and Lean modes, role agents, heartbeats, instructions and workspace membership     |
+| [Factory follow-on updates](factory-future-updates.md)              | Factory worker retention and deferred configurable cleanup                              |
+| [Model and role guidance](model-roles.md)                           | Provider, model and reasoning guidance for coordinator, builder and reviewer roles      |
+| [Vorteo System project](system-project.md)                          | Protected per-daemon project for standing upkeep, adoption and live source updates      |
+| [Skill library](skill-library.md)                                   | Skill inventory, ownership, reviewed changes and profile selection                      |
+| [Shared Voice credentials](voice-credential-sync.md)                | Installation voice ownership, adoption, endpoint validation and conflict handling       |
+| [Nova integration](nova-integration.md)                             | Private bridge source, operation/event contracts and live acceptance requirements       |
+| [Previews gallery](preview-gallery.md)                              | Publishing frozen artifacts, browser review toolbar and forgery boundaries              |
+
+## App UI, design & native surfaces
+
+| Doc                                               | What's in it                                                                        |
+| ------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| [Design system](design.md)                        | Tokens, buttons, hierarchy, density, alignment rails, states and forbidden patterns |
+| [Forms](forms.md)                                 | Non-React form model, form kit, load-state gating and the schedule form reference   |
+| [Hover](hover.md)                                 | Canonical hover pattern (`View` + `onPointerEnter/Leave`) and common mistakes       |
+| [Unistyles](unistyles.md)                         | Unistyles gotchas (`useUnistyles()` is forbidden) and approved alternatives         |
+| [Floating panels](floating-panels.md)             | Anchored popovers, Portal/Modal escape on Android and keyboard/status-bar offsets   |
+| [Menus](menus.md)                                 | Popover vs sheet, submenu pages, hover intent and submenu criteria                  |
+| [Expo Router](expo-router.md)                     | Route ownership, startup restore and native blank-screen gotchas                    |
+| [Explorer sidebar](explorer-sidebar.md)           | Explorer sidebar and side-pane host contracts, lifecycle, placement and routing     |
+| [Mobile panels](mobile-panels.md)                 | Compact left/center/right panel ownership, worklet motion and Fabric constraints    |
+| [iOS Home Screen toolbar](ios-home-screen.md)     | Native top blur, installation metadata, viewport ownership and acceptance           |
+| [Vorteo touch audit](vorton-touch-audit.md)       | Touch contract, historical checks and physical-device limits                        |
+| [Markdown rendering](markdown-renderer.md)        | `MarkdownRenderer`, native/web image resolution, code blocks and paced streaming    |
+| [Native text selection](native-text-selection.md) | Single native text view selection across assistant prose and Android inverted chat  |
+| [Keyboard shortcuts](keyboard-shortcuts.md)       | Shared binding table, platform key sources, badges and routing                      |
+| [Notifications](notifications.md)                 | OS notification tap handling, deduplication, startup readiness and acknowledgement  |
+| [File icons](file-icons.md)                       | Material icon theme integration for the file explorer                               |
+| [App i18n](i18n.md)                               | Client UI translation catalog (`packages/app/src/i18n`) and supported locales       |
+| [Website i18n](website-i18n.md)                   | Marketing site (`packages/website`) English and Simplified Chinese translations     |
+| [Android builds](android.md)                      | App variants, local/cloud EAS builds, version codes and F-Droid store metadata      |
+
+## Terminals, streaming & performance
+
+| Doc                                                     | What's in it                                                                              |
+| ------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| [Terminal worker](terminal-worker.md)                   | Detached PTY process model surviving daemon restarts, crashes and upgrades                |
+| [Terminal rendering](terminal-rendering.md)             | xterm.js on web/Electron and CoreText/Canvas native terminal views on mobile              |
+| [Terminal performance](terminal-performance.md)         | Terminal latency pipeline, coalescing/backpressure invariants and benchmarks              |
+| [Terminal activity](terminal-activity.md)               | Source-agnostic activity indicators, agent hook reporting and adding hook providers       |
+| [Agent stream performance](agent-stream-performance.md) | Assistant text coalescing window, paced reveal and native parsing cost                    |
+| [File observation](file-observation.md)                 | Recursive watcher ownership, Linux constraints, teardown invariants and Parcel comparison |
+
+## Development, testing & release
+
+| Doc                                                   | What's in it                                                                      |
+| ----------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [Development guide](development.md)                   | Dev server, build sync gotchas, heavy-job queue, CLI reference and Playwright MCP |
+| [Coding standards](coding-standards.md)               | Type hygiene, error handling, state design, React patterns and file organization  |
+| [Writing rules](writing.md)                           | House documentation style, forbidden filler words and single-owner rules          |
+| [Testing](testing.md)                                 | TDD workflow, determinism, real dependencies over mocks and PR test routing       |
+| [QA evidence bar](qa.md)                              | Pull request QA requirements across platform matrix, version drift and UI proof   |
+| [Ad-hoc daemon testing](ad-hoc-daemon-testing.md)     | Isolated in-process daemon test harness                                           |
+| [Browser capture harness](browser-capture-harness.md) | Real-Electron browser screenshot harness and compositor-surface gotcha            |
+| [Mobile testing](mobile-testing.md)                   | Maestro and mobile test workflows                                                 |
+| [Task delivery](task-delivery.md)                     | Task worktrees, Builds handoff, shared dependency installs and archive readiness  |
+| [Publication hygiene](publication-hygiene.md)         | Public source boundaries, secret checks and history cleanup                       |
+| [Release playbook](release.md)                        | Versioning, beta/stable promotion, draft releases and completion checklist        |
+| [Desktop auto-builds](desktop-auto-builds.md)         | Proposed private desktop build/update pipeline, findings and effort estimate      |

@@ -57,6 +57,10 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
     agent: "request-broker-consumer-deployment",
   },
   "/api/installation/owner/broker-rebinds/decision": { agent: "request-broker-channel-rebind" },
+  "/api/installation/owner/preview-reservations/release": {
+    excluded: "preview-reservation-release",
+    why: "Only the owner can release a reserved preview address.",
+  },
   "/api/installation/owner/monitors/decision": { agent: "request-monitor" },
   "/api/installation/owner/helpers/decision": { agent: "request-helper" },
   "/api/installation/owner/session-host/decision": { agent: "request-session-host" },
@@ -125,6 +129,10 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
   "/api/installation/owner/name": { agent: "request-installation-change" },
   "/api/installation/owner/custom-domain/change": { agent: "request-installation-change" },
   "/api/installation/owner/installation-type/change": { agent: "request-installation-change" },
+  "/api/installation/owner/dev-environment/change": {
+    excluded: "dev-environment-lifecycle",
+    why: "Changes which environment can run agents or permanently removes its managed container.",
+  },
   "/api/installation/owner/live-dev/change": { agent: "request-installation-change" },
   "/api/installation/owner/settings": { agent: "request-installation-change" },
   "/api/installation/owner/queued-actions/:id/decision": { agent: "request-installation-change" },

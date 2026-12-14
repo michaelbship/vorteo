@@ -52,10 +52,15 @@ ENV ONNXRUNTIME_NODE_INSTALL=skip
 ARG PASEO_BUILD_COMMIT
 COPY --from=packs / /tmp/paseo-packs
 # BuildKit keeps npm's download cache between releases; it never enters the output.
+# Drop @anthropic-ai/claude-agent-sdk's unused ~230 MB bundled CLI binaries; Vorteo resolves
+# `claude` from PATH and passes pathToClaudeCodeExecutable.
 RUN --mount=type=cache,id=vorteo-dev-release-npm,target=/root/.npm \
     set -eux; \
     echo "${PASEO_BUILD_COMMIT:-}" | grep -Eqx '[a-f0-9]{40}'; \
     npm install -g --prefix /opt/vorteo-release /tmp/paseo-packs/*.tgz; \
+    rm -rf \
+      /opt/vorteo-release/lib/node_modules/@anthropic-ai/claude-agent-sdk-* \
+      /opt/vorteo-release/lib/node_modules/@getpaseo/server/node_modules/@anthropic-ai/claude-agent-sdk-*; \
     entry=/opt/vorteo-release/lib/node_modules/@getpaseo/server/dist/scripts/supervisor-entrypoint.js; \
     node --check "$entry"; \
     test -s "$(dirname "$entry")/../server/web-ui/index.html"; \
@@ -103,7 +108,7 @@ RUN set -eux; \
 # Fork and downstream images can add one agent package without copying this
 # Dockerfile or baking provider credentials into an image layer.
 ARG PASEO_EXTRA_NPM_PACKAGE="@openai/codex@0.167.2"
-ARG PASEO_CLAUDE_PACKAGE="@anthropic-ai/claude-code@2.1.246"
+ARG PASEO_CLAUDE_PACKAGE="@anthropic-ai/claude-code"
 ARG PASEO_PI_PACKAGE="@earendil-works/pi-coding-agent@0.84.4"
 RUN set -eux; \
     if [ -n "$PASEO_EXTRA_NPM_PACKAGE" ]; then \
@@ -179,8 +184,12 @@ COPY --from=packs / /tmp/paseo-packs
 RUN set -eux; \
 	npm install -g /tmp/paseo-packs/*.tgz; \
     rm -rf /tmp/paseo-packs; \
+    global_root="$(npm root -g)"; \
+    rm -rf \
+      "$global_root/@anthropic-ai/claude-agent-sdk-"* \
+      "$global_root/@getpaseo/server/node_modules/@anthropic-ai/claude-agent-sdk-"*; \
     npm cache clean --force; \
-    server_entry="$(npm root -g)/@getpaseo/server/dist/scripts/supervisor-entrypoint.js"; \
+    server_entry="$global_root/@getpaseo/server/dist/scripts/supervisor-entrypoint.js"; \
     test -f "$server_entry"; \
     printf '%s\n' "$server_entry" > /etc/paseo-server-entry; \
     node --check "$server_entry"; \

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ContextType } from "react";
 import { SidebarWorkspaceList } from "@/components/sidebar-workspace-list";
 import type {
   SidebarProjectEntry,
@@ -7,12 +7,14 @@ import type {
 import { resolveSidebarProjectIconTargets } from "@/utils/sidebar-project-row-model";
 import { SidebarWidthContext } from "./sidebar-width";
 import { SidebarInsetContext } from "./sidebar-separator";
+import { SidebarWorkspaceMetricsContext } from "./workspace-row-budget";
 
 /** The compact flyout uses the same project, workspace and managed-group controls as the sidebar. */
 export function ProjectRailList({
   project,
   workspaceEntries,
   width,
+  rowMetrics,
   onNavigate,
   onFocused,
   onContentSizeChange,
@@ -20,6 +22,7 @@ export function ProjectRailList({
   project: SidebarProjectEntry;
   workspaceEntries: ReadonlyMap<string, SidebarWorkspaceEntry>;
   width: number;
+  rowMetrics: ContextType<typeof SidebarWorkspaceMetricsContext>;
   onNavigate: () => void;
   /** After a Focus button focuses its item in the sidebar. */
   onFocused: () => void;
@@ -42,23 +45,25 @@ export function ProjectRailList({
   return (
     <SidebarWidthContext.Provider value={width}>
       <SidebarInsetContext.Provider value={2}>
-        <SidebarWorkspaceList
-          onContentSizeChange={onContentSizeChange}
-          workspaceGroups={EMPTY_GROUPS}
-          projectIconTargets={targets}
-          pinnedGroups={pinned}
-          projects={projects}
-          hasProjectsBeforeFilter
-          hasActiveProjectFilter={false}
-          workspaceEntriesByKey={workspaceEntries}
-          collapsedProjectKeys={collapsed}
-          onToggleProjectCollapsed={toggle}
-          shortcutIndexByWorkspaceKey={EMPTY_SHORTCUTS}
-          groupMode="project"
-          onWorkspacePress={onNavigate}
-          rootFolders={false}
-          onFocusElsewhere={onFocused}
-        />
+        <SidebarWorkspaceMetricsContext.Provider value={rowMetrics}>
+          <SidebarWorkspaceList
+            onContentSizeChange={onContentSizeChange}
+            workspaceGroups={EMPTY_GROUPS}
+            projectIconTargets={targets}
+            pinnedGroups={pinned}
+            projects={projects}
+            hasProjectsBeforeFilter
+            hasActiveProjectFilter={false}
+            workspaceEntriesByKey={workspaceEntries}
+            collapsedProjectKeys={collapsed}
+            onToggleProjectCollapsed={toggle}
+            shortcutIndexByWorkspaceKey={EMPTY_SHORTCUTS}
+            groupMode="project"
+            onWorkspacePress={onNavigate}
+            rootFolders={false}
+            onFocusElsewhere={onFocused}
+          />
+        </SidebarWorkspaceMetricsContext.Provider>
       </SidebarInsetContext.Provider>
     </SidebarWidthContext.Provider>
   );

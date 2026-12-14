@@ -2380,6 +2380,7 @@ describe("AntigravityQuotaProvider", () => {
       expect.objectContaining({
         id: "gemini-5h",
         label: "5-hour · Gemini",
+        antigravityModelGroup: "gemini",
         usedPct: 75,
         remainingPct: 25,
         resetsAt: "2026-11-28T01:39:17.000Z",
@@ -2388,6 +2389,7 @@ describe("AntigravityQuotaProvider", () => {
       expect.objectContaining({
         id: "gemini-weekly",
         label: "Weekly · Gemini",
+        antigravityModelGroup: "gemini",
         usedPct: 10,
         remainingPct: 90,
         resetsAt: "2026-12-04T20:39:17.000Z",
@@ -2396,6 +2398,7 @@ describe("AntigravityQuotaProvider", () => {
       expect.objectContaining({
         id: "3p-5h",
         label: "5-hour · Claude and GPT",
+        antigravityModelGroup: "third_party",
         usedPct: 0,
         remainingPct: 100,
         resetsAt: null,
@@ -2404,6 +2407,7 @@ describe("AntigravityQuotaProvider", () => {
       expect.objectContaining({
         id: "3p-weekly",
         label: "Weekly · Claude and GPT",
+        antigravityModelGroup: "third_party",
         usedPct: 0,
         remainingPct: 100,
         resetsAt: null,
@@ -2644,5 +2648,39 @@ describe("AntigravityQuotaProvider", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("ProviderUsageService.peekCachedUsage", () => {
+  it("returns null on a cold cache, returns the fresh cached snapshot without fetching, and expires after TTL", async () => {
+    let now = 1_700_000_000_000;
+    const fetchUsage = vi.fn(
+      async (): Promise<ProviderUsage> => ({
+        providerId: "claude",
+        providerLabel: "Claude",
+        status: "available",
+        windows: [{ id: "5h", label: "5h", remainingPct: 0, usedPct: 100 }],
+        fetchedAt: new Date(now).toISOString(),
+      }),
+    );
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      fetchers: [{ providerId: "claude", providerLabel: "Claude", fetchUsage }],
+      cacheTtlMs: 60_000,
+      now: () => now,
+      historyFile: null,
+    });
+
+    expect(service.peekCachedUsage()).toBeNull();
+    expect(fetchUsage).not.toHaveBeenCalled();
+
+    const fetched = await service.listUsage();
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+    expect(service.peekCachedUsage()).toEqual(fetched);
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
+
+    now += 60_000;
+    expect(service.peekCachedUsage()).toBeNull();
+    expect(fetchUsage).toHaveBeenCalledTimes(1);
   });
 });

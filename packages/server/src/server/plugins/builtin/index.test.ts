@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, expect, test, vi } from "vitest";
 import { hashDaemonPassword } from "../../auth.js";
+import { createLeanGitHubClient } from "../../factory/lean/github-client.js";
 import { compilePlugin } from "../compiler.js";
 import { readPluginManifest } from "../manifest.js";
 import { DaemonClient } from "../../test-utils/daemon-client.js";
@@ -231,20 +232,14 @@ test("Lean setup capability and approval reach the real authenticated Host WebSo
     "origin",
     "https://github.com/fixture/app.git",
   ]);
-  const bin = path.join(root, "bin");
-  await mkdir(bin);
-  await writeFile(
-    path.join(bin, "gh"),
-    '#!/bin/sh\n[ "$1 $2" = "auth token" ] || exit 98\nprintf fixture-token\\n\n',
-    { mode: 0o700 },
-  );
-  vi.stubEnv("PATH", bin + path.delimiter + (process.env.PATH ?? ""));
+  const token = "fixture-token";
   const commit = "a".repeat(40);
   const tree = "b".repeat(40);
-  vi.stubGlobal("fetch", async (input: string | URL) => {
+  vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin !== "https://api.github.com" || !url.pathname.startsWith("/repos/fixture/app"))
       throw new Error(`Unexpected setup fixture request ${url.pathname}`);
+    expect(new Headers(init?.headers).get("Authorization")).toBe(`Bearer ${token}`);
     if (url.pathname === "/repos/fixture/app")
       return Response.json({ full_name: "fixture/app", default_branch: "main" });
     if (url.pathname.endsWith("/git/ref/heads/main"))
@@ -260,6 +255,8 @@ test("Lean setup capability and approval reach the real authenticated Host WebSo
     pluginsEnabled: false,
     auth: { password: hashDaemonPassword("fixture-password") },
     builtinPlugins: new BuiltinPluginLoader(resolveBuiltinPluginsRoot(), ["factory"]),
+    createLeanGitHub: (readMachineCount) =>
+      createLeanGitHubClient(readMachineCount, async () => token),
   });
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${daemon.port}/ws`,
@@ -301,6 +298,5 @@ test("Lean setup capability and approval reach the real authenticated Host WebSo
     await client.close();
     await daemon.close();
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
   }
 }, 60_000);

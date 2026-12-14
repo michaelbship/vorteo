@@ -69,7 +69,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "List browser tabs",
       description:
-        "List open Vorteo browser tabs for this agent's workspace across connected browser automation hosts. Use returned browserId values with tab-scoped tools.",
+        "List open Vorteo browser tabs for this workspace. Use returned browserId values with tab-scoped browser_* tools.",
       inputSchema: {},
     },
     async () => {
@@ -96,7 +96,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Create browser tab",
       description:
-        "Create a new Vorteo browser tab in this agent's workspace on the most recently connected browser automation host, opened in the background without switching the user's view. Pass an http(s) URL or a scheme-less host URL, which is treated as http; the returned browserId is used by tab-scoped tools.",
+        "Open a background Vorteo browser tab in this workspace (http/https or scheme-less host URL treated as http) and return its browserId.",
       inputSchema: {
         url: BrowserHttpUrlInputSchema.optional(),
       },
@@ -125,7 +125,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Snapshot browser page",
       description:
-        "Return a model-readable snapshot of a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+        "Return a model-readable snapshot of a browser tab with element refs (@eN) for browser_* actions; refs expire when the page changes.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
       },
@@ -152,8 +152,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_click",
     {
       title: "Click browser element",
-      description:
-        "Click an element in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Click a snapshot ref in a browser tab.",
       inputSchema: {
         ref: BrowserRefInputSchema,
         browserId: BrowserAutomationBrowserIdSchema,
@@ -188,8 +187,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_fill",
     {
       title: "Fill browser element",
-      description:
-        "Fill an input-like element in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Fill an input-like element by snapshot ref.",
       inputSchema: {
         ref: BrowserRefInputSchema,
         value: z.string(),
@@ -221,7 +219,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Wait for browser condition",
       description:
-        "Wait until a Vorteo browser tab contains text or reaches a URL fragment. Use browserId from browser_new_tab or browser_list_tabs; waits up to 5s by default on the browser host.",
+        "Wait until a browser tab contains text or matches a URL fragment (default 5s timeout).",
       inputSchema: BrowserWaitInputSchema,
     },
     async ({ text, url, timeoutMs, browserId }) => {
@@ -250,8 +248,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_type",
     {
       title: "Type into browser",
-      description:
-        "Type text into an element, or into the focused element when ref is omitted. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Type text into a snapshot ref, or the focused element when ref is omitted.",
       inputSchema: {
         text: z.string(),
         ref: BrowserRefInputSchema.optional(),
@@ -283,7 +280,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Press browser key",
       description:
-        "Dispatch a keypress to an element, or to the focused element when ref is omitted. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+        "Dispatch a keypress to a snapshot ref, or the focused element when ref is omitted.",
       inputSchema: {
         key: z.string().min(1),
         ref: BrowserRefInputSchema.optional(),
@@ -315,7 +312,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Navigate browser",
       description:
-        "Navigate a Vorteo browser tab to a URL. Use browserId from browser_new_tab or browser_list_tabs; pass an http(s) URL or a scheme-less host URL, which is treated as http.",
+        "Navigate a browser tab to an http/https URL (or scheme-less host URL treated as http).",
       inputSchema: { url: BrowserHttpUrlInputSchema, browserId: BrowserAutomationBrowserIdSchema },
     },
     async ({ url, browserId }) => {
@@ -342,22 +339,19 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       name: "browser_back",
       command: "back",
       title: "Browser back",
-      description:
-        "Go back in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+      description: "Go back in a browser tab.",
     },
     {
       name: "browser_forward",
       command: "forward",
       title: "Browser forward",
-      description:
-        "Go forward in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+      description: "Go forward in a browser tab.",
     },
     {
       name: "browser_reload",
       command: "reload",
       title: "Browser reload",
-      description:
-        "Reload a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs.",
+      description: "Reload a browser tab.",
     },
   ] as const) {
     options.registerTool(
@@ -390,8 +384,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_screenshot",
     {
       title: "Capture browser screenshot",
-      description:
-        "Capture a PNG screenshot of a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs. Set fullPage to true to capture the full page.",
+      description: "Capture a PNG screenshot of a browser tab (set fullPage true for full page).",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         fullPage: z.boolean().default(false),
@@ -420,8 +413,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_upload",
     {
       title: "Upload files in browser",
-      description:
-        "Set workspace files on a file input in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Set workspace filePaths on a file input by snapshot ref.",
       inputSchema: {
         ref: BrowserRefInputSchema,
         filePaths: z.array(z.string().min(1)).min(1),
@@ -453,8 +445,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
       name: "browser_hover",
       command: "hover",
       title: "Hover browser element",
-      description:
-        "Hover an element in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Hover a snapshot ref in a browser tab.",
     },
   ] as const) {
     options.registerTool(
@@ -488,8 +479,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_select",
     {
       title: "Select browser option",
-      description:
-        "Set a select element in a Vorteo browser tab to a value. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Set a select element by snapshot ref to value.",
       inputSchema: {
         ref: BrowserRefInputSchema,
         value: z.string(),
@@ -520,8 +510,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_drag",
     {
       title: "Drag browser element",
-      description:
-        "Drag one element onto another in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; refs come from the latest browser_snapshot of the same tab and expire when the page changes.",
+      description: "Drag sourceRef onto targetRef in a browser tab.",
       inputSchema: {
         sourceRef: BrowserRefInputSchema,
         targetRef: BrowserRefInputSchema,
@@ -552,8 +541,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_logs",
     {
       title: "Read browser logs",
-      description:
-        "Read recent console messages and browser performance network entries for a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; maxEntries defaults to 50.",
+      description: "Read recent console and network entries for a browser tab (default 50).",
       inputSchema: {
         maxEntries: z.number().int().positive().max(200).optional(),
         browserId: BrowserAutomationBrowserIdSchema,
@@ -583,7 +571,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Evaluate browser JavaScript",
       description:
-        "Evaluate a JavaScript function in a Vorteo browser tab. Use browserId from browser_new_tab or browser_list_tabs; when ref is provided, refs come from the latest browser_snapshot and the resolved element is passed as the first argument.",
+        "Evaluate a JS function in a browser tab (optional snapshot ref passed as first arg).",
       inputSchema: {
         function: z.string().min(1),
         ref: BrowserRefInputSchema.optional(),
@@ -615,7 +603,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     {
       title: "Scroll browser",
       description:
-        "Scroll a Vorteo browser tab by deltaX/deltaY CSS pixels. Use browserId from browser_new_tab or browser_list_tabs; optional ref comes from the latest browser_snapshot and centers the wheel input over that element.",
+        "Scroll a browser tab by deltaX/deltaY CSS pixels (optional snapshot ref centers wheel).",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         ref: BrowserRefInputSchema.optional(),
@@ -648,8 +636,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_resize",
     {
       title: "Resize browser viewport",
-      description:
-        "Resize a Vorteo browser tab's resident webview viewport. Use browserId from browser_new_tab or browser_list_tabs.",
+      description: "Resize a browser tab viewport to width x height.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
         width: z.number().int().positive(),
@@ -680,8 +667,7 @@ export function registerBrowserTools(options: RegisterBrowserToolsOptions): void
     "browser_close_tab",
     {
       title: "Close browser tab",
-      description:
-        "Close a Vorteo browser tab, remove its resident webview, and unregister it from the browser automation host. Use browserId from browser_new_tab or browser_list_tabs.",
+      description: "Close and unregister a browser tab.",
       inputSchema: {
         browserId: BrowserAutomationBrowserIdSchema,
       },

@@ -4,6 +4,7 @@ import Svg, { Circle, Line, Path, Rect, Text as SvgText } from "react-native-svg
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { StatusMark } from "@/components/status-mark";
 import { ScrollView } from "@/components/ui/scroll-view";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -30,7 +31,7 @@ import {
   type FactoryTrackState,
   type UsageTotals,
 } from "./overview-model";
-import { factoryAgentStatusKey } from "./queue";
+import { factoryAgentMarkState, factoryAgentStatusKey } from "./queue";
 
 // ---------------------------------------------------------------------------------------------
 // Color. Categorical slots follow the validated reference order (adjacent CVD ΔE ≥ 8 in both
@@ -713,6 +714,12 @@ export interface CardContext {
   startedAt?: Map<string, Date | null>;
   /** Show per-issue cost and age on the card. */
   ledger?: boolean;
+  /** Optional machine friendly name per issue number (e.g., "M2", "VortLab M5"). */
+  machineBadges?: ReadonlyMap<number, string>;
+  /** Optional one-click reprioritization callback moving an issue to the top of the queue. */
+  onMoveToTop?: (issueNumber: number) => void;
+  /** Issue currently submitting a reprioritization update. */
+  reprioritizingIssue?: number | null;
 }
 
 export function Lane({
@@ -769,6 +776,11 @@ export function IssueCard({
   const open = useCallback(() => {
     void openExternalUrl(issue.url).catch(console.error);
   }, [issue.url]);
+  const moveToTop = useCallback(() => {
+    context.onMoveToTop?.(issue.number);
+  }, [context, issue.number]);
+  const machineBadge = context.machineBadges?.get(issue.number) ?? null;
+  const busy = context.reprioritizingIssue === issue.number;
   return (
     <View style={[styles.card, stripeStyles[lane]]} testID={`factory-issue-${issue.number}`}>
       {issue.origin ? (
@@ -782,24 +794,48 @@ export function IssueCard({
           {issue.title}
         </Text>
       </PressHighlight>
-      <IssueMeta issue={issue} />
+      <IssueMeta issue={issue} machineBadge={machineBadge} />
       {issue.agents.length ? <AgentChips issue={issue} openAgent={context.openAgent} /> : null}
       <View style={styles.cardFooter}>
         <TrackBoxes issue={issue} />
-        {context.ledger ? <IssueCost issue={issue} context={context} /> : null}
+        <View style={styles.cardFooterTrailing}>
+          {context.onMoveToTop ? (
+            <PressHighlight
+              onPress={moveToTop}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel={`Move issue #${issue.number} to top of queue`}
+              testID={`factory-issue-prioritize-${issue.number}`}
+              style={[styles.prioritizeButton, styles.prioritizeButtonHover]}
+            >
+              <Text style={styles.prioritizeLabel}>{busy ? "…" : "Top"}</Text>
+            </PressHighlight>
+          ) : null}
+          {context.ledger ? <IssueCost issue={issue} context={context} /> : null}
+        </View>
       </View>
     </View>
   );
 }
 
-function IssueMeta({ issue }: { issue: FactoryIssue }) {
+function IssueMeta({ issue, machineBadge }: { issue: FactoryIssue; machineBadge?: string | null }) {
   const { t } = useTranslation();
   const decision = issue.pr?.reviewDecision ?? null;
   const foreign = issue.claim && !issue.claim.local;
-  const hasMeta = issue.pr || issue.stage === "repair" || issue.label === "human-review" || foreign;
+  const hasMeta =
+    issue.pr ||
+    issue.stage === "repair" ||
+    issue.label === "human-review" ||
+    foreign ||
+    Boolean(machineBadge);
   if (!hasMeta) return null;
   return (
     <View style={styles.meta}>
+      {machineBadge ? (
+        <View testID={`factory-issue-machine-${issue.number}`}>
+          <StatusBadge size="xs" variant="muted" label={machineBadge} />
+        </View>
+      ) : null}
       {issue.label === "human-review" ? (
         <StatusBadge size="xs" variant="warning" label={t("projectFactory.board.needsYou")} />
       ) : null}
@@ -869,27 +905,12 @@ function AgentChips({
           agentId={agent.agentId}
           role={agent.role}
           status={agent.status}
-          serverId={issue.origin?.serverId}
-          openAgent={openAgent}
+          serverId={agent.serverId ?? issue.origin?.serverId}
+          openAgent={agent.serverId === null ? undefined : openAgent}
         />
       ))}
     </View>
   );
-}
-
-function statusDotStyle(status: string) {
-  switch (status) {
-    case "running":
-    case "initializing":
-      return styles.dotRunning;
-    case "completed":
-      return styles.dotDone;
-    case "error":
-    case "failed":
-      return styles.dotFailed;
-    default:
-      return styles.dotIdle;
-  }
 }
 
 function AgentChip({
@@ -921,7 +942,7 @@ function AgentChip({
       style={[styles.chip, openAgent ? styles.chipHover : null]}
       hitSlop={6}
     >
-      <View style={[styles.dot, statusDotStyle(status)]} />
+      <StatusMark state={factoryAgentMarkState(status)} surface="surface2" />
       <Text style={styles.chipRole}>{roleLabel}</Text>
       <Text style={styles.chipStatus}>{statusLabel}</Text>
     </PressHighlight>
@@ -1239,16 +1260,31 @@ const styles = StyleSheet.create((theme) => ({
   chipHover: hoverStyle({ backgroundColor: theme.colors.interactionHighlight }),
   chipRole: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   chipStatus: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  dot: { width: 6, height: 6, borderRadius: 3 },
-  dotRunning: { backgroundColor: theme.colors.statusDotRunning },
-  dotDone: { backgroundColor: theme.colors.statusDotSuccess },
-  dotFailed: { backgroundColor: theme.colors.statusDotDanger },
-  dotIdle: { backgroundColor: theme.colors.foregroundExtraMuted },
   cardFooter: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: theme.spacing[2],
+  },
+  cardFooterTrailing: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    flexShrink: 1,
+  },
+  prioritizeButton: {
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: 2,
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  prioritizeButtonHover: hoverStyle({
+    backgroundColor: theme.colors.surface3,
+  }),
+  prioritizeLabel: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
   },
   track: { flexDirection: "row", gap: 2, flexShrink: 0 },
   trackBox: { width: 14, height: 5, borderRadius: 1.5 },

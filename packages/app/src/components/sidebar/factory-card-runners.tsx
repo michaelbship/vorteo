@@ -5,7 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { CircleAlert } from "lucide-react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipText, TooltipTrigger } from "@/components/ui/tooltip";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { factoryAgentStatusKey } from "@/screens/factory/queue";
 import { hoverStyle } from "@/styles/hover";
 import {
@@ -215,7 +215,6 @@ const IdleRow = memo(function IdleRow({
             serverId={workspace.serverId}
             workspaceId={workspace.workspaceId}
             bucket={workspace.statusBucket}
-            workspaceKind={workspace.workspaceKind}
             muted
           />
         </View>
@@ -279,7 +278,7 @@ const RunnerRow = memo(function RunnerRow({
                 <ThemedCircleAlert size={14} uniProps={dangerColor} />
               ) : (
                 <View style={styles.ring}>
-                  <StatusRing variant="task" tempo="calm" />
+                  <StatusMark state="running" tone="lit" />
                 </View>
               )}
             </View>
@@ -316,6 +315,14 @@ const RunnerRow = memo(function RunnerRow({
 
 function RunnerTooltip({ issue }: { issue: RunnerIssue }) {
   const { t } = useTranslation();
+  const track = factoryRunnerTrack(issue);
+  const stage = t(`projectFactory.stages.${issue.stage}`);
+  const statusLabel = track.step
+    ? t(track.danger ? "sidebar.factoryCard.trackDanger" : "sidebar.factoryCard.trackCurrent", {
+        step: t(`sidebar.factoryCard.steps.${track.step}`),
+        stage,
+      })
+    : stage;
   const lines: string[] = issue.tag ? [issue.tag] : [];
   if (issue.pr) {
     lines.push(
@@ -337,10 +344,22 @@ function RunnerTooltip({ issue }: { issue: RunnerIssue }) {
   }
   if (issue.agents.length === 0) lines.push(t("sidebar.factoryCard.noAgents"));
   return (
-    <TooltipText
-      label={t("sidebar.factoryCard.issue", { number: issue.number, title: issue.title })}
-      description={lines.join("\n")}
-    />
+    <View style={styles.runnerTooltip}>
+      <TooltipText
+        label={t("sidebar.factoryCard.issue", { number: issue.number, title: issue.title })}
+        description={lines.join("\n")}
+      />
+      <View style={styles.runnerTooltipIconRow}>
+        <View style={styles.runnerTooltipIconSlot}>
+          {track.danger ? (
+            <ThemedCircleAlert size={12} uniProps={dangerColor} />
+          ) : (
+            <StatusMark state="running" surface="popover" />
+          )}
+        </View>
+        <Text style={styles.runnerTooltipIconLabel}>{statusLabel}</Text>
+      </View>
+    </View>
   );
 }
 
@@ -414,4 +433,12 @@ const styles = StyleSheet.create((theme) => ({
   current: { backgroundColor: theme.colors.accent },
   danger: { backgroundColor: theme.colors.statusDanger },
   pending: { backgroundColor: theme.colors.border },
+  runnerTooltip: { gap: theme.spacing[1.5] },
+  runnerTooltipIconRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1.5] },
+  runnerTooltipIconSlot: { width: 16, height: 16, alignItems: "center", justifyContent: "center" },
+  runnerTooltipIconLabel: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+  },
 }));

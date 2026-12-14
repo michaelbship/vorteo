@@ -12,6 +12,7 @@ import {
 import { ToolCallSheetModal, useToolCallSheetContextBridge } from "@/components/tool-call-sheet";
 import { useToolCallExpansionContextBridge } from "@/tool-calls/expansion-context";
 import type { Theme } from "@/styles/theme";
+import { useStickToBottomScroll } from "./stick-to-bottom";
 
 interface OverviewToolCallGroupSheetProps {
   visible: boolean;
@@ -45,16 +46,16 @@ export function OverviewToolCallGroupSheet({
     onClose,
   });
 
-  const scrollToLatest = useCallback(() => {
-    scrollRef.current?.scrollToEnd({ animated: false });
-  }, []);
+  const { handleScroll, handleContentSizeChange, scrollToLatestIfSticky, resetStickToBottom } =
+    useStickToBottomScroll(scrollRef);
   useEffect(() => {
     if (!visible) {
+      resetStickToBottom();
       return;
     }
-    const frame = requestAnimationFrame(scrollToLatest);
+    const frame = requestAnimationFrame(() => scrollToLatestIfSticky());
     return () => cancelAnimationFrame(frame);
-  }, [children, scrollToLatest, visible]);
+  }, [children, resetStickToBottom, scrollToLatestIfSticky, visible]);
 
   return (
     <ToolCallSheetModal
@@ -90,7 +91,12 @@ export function OverviewToolCallGroupSheet({
             <ThemedX size={20} uniProps={foregroundMutedMapping} />
           </Pressable>
         </View>
-        <BottomSheetScrollView ref={scrollRef} style={styles.content}>
+        <BottomSheetScrollView
+          ref={scrollRef}
+          style={styles.content}
+          onScroll={handleScroll}
+          onContentSizeChange={handleContentSizeChange}
+        >
           <View style={styles.contentContainer}>{children}</View>
         </BottomSheetScrollView>
       </View>

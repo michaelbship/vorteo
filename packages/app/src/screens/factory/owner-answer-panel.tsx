@@ -72,7 +72,7 @@ function ProjectOwnerQuestions({ entry }: { entry: FactoryScopeEntry }) {
   const canAnswer = ready && access.status === "unlocked" && !mutation.isPending;
   const revision = status.data?.revision;
   return (
-    <SettingsSection title="Needs you" testID="factory-owner-answers">
+    <SettingsSection title="Needs you" testID="factory-owner-answers" flush>
       <SettingsCard>
         <View style={styles.content}>
           <Text style={styles.project}>{entry.name}</Text>

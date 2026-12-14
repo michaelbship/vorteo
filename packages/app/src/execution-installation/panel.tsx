@@ -1,3 +1,5 @@
+import { LabPageStatus, labPageDescription } from "./lab-page-status";
+import { disclosureProps } from "@/components/settings/disclosure";
 import { toErrorMessage } from "@/utils/error-messages";
 import { publishMaintenanceSource } from "./maintenance-model-source";
 import { SettingsStatusLine } from "@/components/settings/settings-status-line";
@@ -44,8 +46,7 @@ import {
   type HelperReviewAction,
 } from "./helper-review";
 import type { SessionHostJob } from "@getpaseo/protocol/session-host-maintenance";
-import type { InstructionRequestQuery } from "@getpaseo/protocol/instruction-requests";
-import { diffInstructionLines } from "./instruction-diff";
+import { InstructionRequestReview, type InstructionRequest } from "./instruction-request-review";
 import { maintenanceHeadline } from "./maintenance-dashboard-model";
 import {
   instructionOwnerState,
@@ -72,6 +73,7 @@ import {
 import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import {
   sessionHostActionDisabledReason,
+  sessionHostFailureResolved,
   sessionHostOperationTitle,
   sessionHostPlanLines,
   sessionHostRequestDisabledReason,
@@ -95,15 +97,7 @@ import {
   type ReactNode,
 } from "react";
 import { Pressable, Text, View } from "react-native";
-import {
-  CheckSquare,
-  Square,
-  Info,
-  ChevronDown,
-  ChevronUp,
-  Copy,
-  TriangleAlert,
-} from "lucide-react-native";
+import { CheckSquare, Square, Info, Copy, TriangleAlert } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { Field, FormTextInput } from "@/components/ui/form-field";
@@ -117,7 +111,10 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { JoinedField } from "@/components/settings/joined-field";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Button } from "@/components/ui/button";
+import { CountBadge } from "@/components/ui/count-badge";
 import { Alert } from "@/components/ui/alert";
+import { SidebarSectionButton } from "@/agent-stream/card-disclosure";
+import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { useTranslation } from "react-i18next";
 
 import { getHostRuntimeStore, useHostRegistryLoaded } from "@/runtime/host-runtime";
@@ -162,12 +159,6 @@ import type {
   RestartJob,
 } from "@getpaseo/protocol/execution-installation";
 import { restartOperationView } from "./restart-operations";
-
-const expandedDisclosure = { leftIcon: ChevronUp, accessibilityState: { expanded: true } };
-const collapsedDisclosure = { leftIcon: ChevronDown, accessibilityState: { expanded: false } };
-function disclosureProps(expanded: boolean) {
-  return expanded ? expandedDisclosure : collapsedDisclosure;
-}
 
 let panelModel: InstallationPanelModel | null = null;
 // The owner client behind the panel model, shared with owner cards outside the panel.
@@ -396,7 +387,9 @@ function InstallationSession({ model }: { model: InstallationPanelModel }) {
     const inSettings = pathname === "/settings" || pathname.startsWith("/settings/");
     if (!inSettings) router.replace(state.unlocked ? "/settings/general" : "/welcome");
   }, [model, pathname, router, state.busy, state.initialized, state.visible, state.unlocked]);
-  return null;
+  return state.unlocked && state.liveDev?.mode === "live" && !isDemoSession() ? (
+    <LabPageStatus ready={state.liveDev.server.state === "ready"} />
+  ) : null;
 }
 
 /** A restart's badge; a failure the owner dismissed reads Dismissed in history. */
@@ -1334,6 +1327,7 @@ function InstallationServiceRequests({
           job={job}
           model={model}
           busy={state.busy}
+          helperJobs={helperJobs}
           anchored={job.id === helperAnchor}
           superseded={isSupersededFailure(job, helperJobs, byTarget)}
           dismissQueue={dismissible ? "native-helper" : null}
@@ -1840,7 +1834,6 @@ export function RestartRequest({
 // Status badges inside request cards, not settings rows.
 const SUPERSEDED_BADGE = "Superseded";
 const DISMISSED_BADGE = "Dismissed";
-const STALE_BADGE = "Stale";
 
 /** A request's status, or "Superseded" for a failure a later success replaced. */
 function RequestStatusBadge({
@@ -2181,6 +2174,7 @@ function HelperRequest({
   job,
   model,
   busy,
+  helperJobs,
   anchored = false,
   superseded = false,
   dismissQueue = null,
@@ -2188,6 +2182,7 @@ function HelperRequest({
   job: NativeHelperJob;
   model: InstallationPanelModel;
   busy: boolean;
+  helperJobs: readonly NativeHelperJob[];
   /** Where this queue's Health Fix lands. */
   anchored?: boolean;
   /** Failed, then replaced by a later success on the same target. */
@@ -2215,7 +2210,7 @@ function HelperRequest({
         superseded={superseded}
         model={model}
         busy={busy}
-        dismissQueue={dismissQueue}
+        dismissQueue={job.stage === "recovered" ? null : dismissQueue}
         noun="native helper request"
       />
       <Text style={styles.text}>{helperReviewSummary(job)}</Text>
@@ -2244,7 +2239,14 @@ function HelperRequest({
       ) : null}
       <ActionFooter style={styles.actions}>
         {actions.map((action) => (
-          <HelperActionButton key={action} job={job} model={model} busy={busy} action={action} />
+          <HelperActionButton
+            key={action}
+            job={job}
+            model={model}
+            busy={busy}
+            helperJobs={helperJobs}
+            action={action}
+          />
         ))}
       </ActionFooter>
     </View>
@@ -2255,11 +2257,13 @@ function HelperActionButton({
   job,
   model,
   busy,
+  helperJobs,
   action,
 }: {
   job: NativeHelperJob;
   model: InstallationPanelModel;
   busy: boolean;
+  helperJobs: readonly NativeHelperJob[];
   action: HelperReviewAction;
 }) {
   const size = useVortonTouch() ? "md" : "sm";
@@ -2276,7 +2280,7 @@ function HelperActionButton({
       testID={`helper-${job.id}-${action}`}
       size={size}
       variant={action === "approve" ? "destructive" : "outline"}
-      disabledReason={helperActionDisabledReason(job, action, { busy, unlocked: true })}
+      disabledReason={helperActionDisabledReason(job, action, { busy, unlocked: true, helperJobs })}
       onPress={onPress}
     >
       {labels[action]}
@@ -2355,15 +2359,21 @@ function InstructionRequestsCard({
           </Button>
         </>
       ) : null}
-      {ordered.map((request) => (
+      {ordered.map((request, index) => (
         <InstructionRequestReview
           key={request.id}
           request={request}
           current={overview.appendSystemPrompt ?? ""}
           stale={isStale(request)}
-          model={model}
-          busy={state.busy}
-        />
+          divided={index > 0}
+        >
+          <InstructionRequestActions
+            request={request}
+            stale={isStale(request)}
+            model={model}
+            busy={state.busy}
+          />
+        </InstructionRequestReview>
       ))}
       {recent.map((request) => (
         <Text key={request.id} style={styles.text} testID={`instruction-${request.id}-settled`}>
@@ -2374,17 +2384,13 @@ function InstructionRequestsCard({
   );
 }
 
-type InstructionRequest = InstructionRequestQuery["requests"][number];
-
-function InstructionRequestReview({
+function InstructionRequestActions({
   request,
-  current,
   stale,
   model,
   busy,
 }: {
   request: InstructionRequest;
-  current: string;
   /** Written against older instructions: the coordinator would refuse to apply it. */
   stale: boolean;
   model: InstallationPanelModel;
@@ -2397,84 +2403,29 @@ function InstructionRequestReview({
   const reject = useCallback(() => {
     void model.decideInstructionRequest(request, "reject");
   }, [model, request]);
-  const changes = useMemo(
-    () => diffInstructionLines(current, request.appendSystemPrompt),
-    [current, request.appendSystemPrompt],
-  );
-  // The source comes from the submitting credential, never from agent-written text.
-  const fromDev = request.environment === "container";
   return (
-    <View testID={`instruction-${request.id}`} style={styles.historyItem}>
-      <View style={styles.requestHeader}>
-        <StatusBadge
-          label={fromDev ? "From Dev (untrusted)" : "From Host"}
-          variant={fromDev ? "error" : "muted"}
-        />
-        {stale ? <StatusBadge label={STALE_BADGE} variant="muted" /> : null}
-      </View>
-      {stale ? (
-        <Text style={styles.text} testID={`instruction-${request.id}-stale`}>
-          Instructions changed after this request, so it can no longer be applied. Reject it; the
-          agent can send a new one.
-        </Text>
-      ) : null}
-      <Text selectable style={styles.text} numberOfLines={1}>
-        {`Requester (as named by the agent): ${request.requester}`}
-      </Text>
-      <Text selectable style={styles.text}>{`Reason: ${request.reason}`}</Text>
-      <Text style={settingsStyles.rowTitle}>Changes</Text>
-      <View testID={`instruction-${request.id}-changes`}>
-        {changes.map((line, index) => (
-          <Text
-            // Diff lines have no identity beyond position.
-            // eslint-disable-next-line react/no-array-index-key
-            key={index}
-            selectable
-            style={line.kind === "added" ? styles.diffAdded : styles.diffRemoved}
-          >
-            {`${line.kind === "added" ? "+ " : "- "}${line.text}`}
-          </Text>
-        ))}
-      </View>
-      <Text style={settingsStyles.rowTitle}>Full proposed instructions (applied exactly)</Text>
-      <SettingsExpansion testID={`instruction-${request.id}-proposed`}>
-        <Text selectable style={styles.text}>
-          {request.appendSystemPrompt || "(empty)"}
-        </Text>
-      </SettingsExpansion>
-      <Text style={settingsStyles.rowTitle}>Current instructions</Text>
-      <SettingsExpansion>
-        <Text selectable style={styles.text}>
-          {current || "(empty)"}
-        </Text>
-      </SettingsExpansion>
-      <Text style={styles.text}>
-        New agent sessions use the applied text. Running Cursor, Copilot, Kimi and Kiro sessions
-        keep the instructions they started with.
-      </Text>
-      <ActionFooter style={styles.actions}>
+    <ActionFooter style={styles.actions}>
+      <RestartActionButton
+        testID={`instruction-${request.id}-reject`}
+        size={size}
+        variant="outline"
+        disabledReason={busy ? "Another installation action is running" : null}
+        onPress={reject}
+      >
+        Reject
+      </RestartActionButton>
+      {stale ? null : (
         <RestartActionButton
-          testID={`instruction-${request.id}-reject`}
+          testID={`instruction-${request.id}-approve`}
           size={size}
-          variant="outline"
+          variant="destructive"
           disabledReason={busy ? "Another installation action is running" : null}
-          onPress={reject}
+          onPress={approve}
         >
-          Reject
+          Apply to all agents
         </RestartActionButton>
-        {stale ? null : (
-          <RestartActionButton
-            testID={`instruction-${request.id}-approve`}
-            size={size}
-            variant="destructive"
-            disabledReason={busy ? "Another installation action is running" : null}
-            onPress={approve}
-          >
-            Apply to all agents
-          </RestartActionButton>
-        )}
-      </ActionFooter>
-    </View>
+      )}
+    </ActionFooter>
   );
 }
 
@@ -2511,6 +2462,37 @@ function DeliveryModeSettingBody({ model }: { model: InstallationPanelModel }) {
   return <DeliveryModeCard state={state} />;
 }
 
+/** What a Lab is serving, or the one thing that stops it, then any notes. */
+function LiveServingLines({ status }: { status: LiveDevStatus }) {
+  // The coordinator orders the list, so the first unmet requirement is the one to fix.
+  const unmet = status.requirements?.find((requirement) => !requirement.met);
+  // A met requirement with a detail is a note: live mode runs, and something is worth knowing.
+  const notes = (status.requirements ?? []).filter(
+    (requirement) => requirement.met && requirement.detail,
+  );
+  // A coordinator without the list still reports an address it cannot use.
+  const unavailable = !unmet && !status.available ? status.reason : null;
+  return (
+    <>
+      {unmet ? (
+        <Text style={styles.text} testID="delivery-mode-blocker">
+          {`Not live yet. ${unmet.detail ?? `${unmet.label} is pending.`}`}
+        </Text>
+      ) : (
+        <Text style={styles.text} testID="delivery-mode-server">
+          {status.server.detail ?? LIVE_SERVER_TEXT[status.server.state]}
+        </Text>
+      )}
+      {unavailable ? <Text style={styles.text}>{unavailable}</Text> : null}
+      {notes.map((note) => (
+        <Text key={note.id} style={styles.text} testID={`delivery-mode-note-${note.id}`}>
+          {note.detail}
+        </Text>
+      ))}
+    </>
+  );
+}
+
 /**
  * Live development status. Lab serves the Host's live checkout and Stable the published
  * interface, so the installation type is the only switch; this card reports what is served.
@@ -2524,15 +2506,13 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
       <Text style={settingsStyles.rowTitle}>Live development</Text>
       <Text style={styles.text}>
         {live
-          ? "On, because this is a Lab installation. Your browser runs the interface from the Host's live checkout, and edits there appear within seconds. Other browsers keep the published interface."
+          ? (labPageDescription() ?? "This Lab serves the live interface to signed-in browsers.")
           : "Off. Every browser runs the published interface. Choose Lab as the installation type to turn on live development."}
       </Text>
-      {live ? (
-        <Text style={styles.text} testID="delivery-mode-server">
-          {status.server.detail ?? LIVE_SERVER_TEXT[status.server.state]}
-        </Text>
+      {live ? <LiveServingLines status={status} /> : null}
+      {!live && !status.available && status.reason ? (
+        <Text style={styles.text}>{status.reason}</Text>
       ) : null}
-      {!status.available && status.reason ? <Text style={styles.text}>{status.reason}</Text> : null}
       {!live && status.available ? (
         <Text style={styles.text}>
           Live development runs uncommitted edits by Host agents in your signed-in browser without a
@@ -2658,7 +2638,11 @@ function sessionHostJobs(
   const overview = state.sessionHost;
   if (!overview) return [];
   const jobs = withDismissals(overview.jobs, state.healthDismissals, "session-host");
-  const counted = new Set(recordsNeedingReview(jobs, byTargetAndOperation).map((job) => job.id));
+  const counted = new Set(
+    recordsNeedingReview(jobs, byTargetAndOperation)
+      .filter((job) => !sessionHostFailureResolved(job, overview.status))
+      .map((job) => job.id),
+  );
   const decided = new Set(state.decidedIds);
   return jobs
     .filter((job) => inShown(jobOwnerState(job, counted.has(job.id)), decided.has(job.id), only))
@@ -2713,7 +2697,7 @@ function SessionHostCard({
             model={model}
             busy={state.busy}
             superseded={isSupersededFailure(job, jobs, byTargetAndOperation)}
-            dismissQueue={dismissQueue}
+            dismissQueue={sessionHostFailureResolved(job, overview.status) ? null : dismissQueue}
           />
         ))}
       </>
@@ -3384,14 +3368,22 @@ export function useRestartsAwaitingApproval(): number {
   return state.unlocked ? state.pendingJobs.length : (state.restartSummary?.requested ?? 0);
 }
 
+const SYSTEM_ATTENTION_ICON = <TaskCardIcon kind="systemAttention" size={14} />;
+
 export function InstallationRestartBanner({
   placement = "sidebar",
+  onBeforeNavigate,
 }: {
   placement?: "floating" | "sidebar" | "rail";
+  onBeforeNavigate?: () => void;
 }) {
   const model = useInstallationSystemModel();
   return model && placement !== "floating" ? (
-    <SystemAttentionNoticeBody model={model} rail={placement === "rail"} />
+    <SystemAttentionNoticeBody
+      model={model}
+      rail={placement === "rail"}
+      onBeforeNavigate={onBeforeNavigate}
+    />
   ) : null;
 }
 export const SystemAttentionNotice = InstallationRestartBanner;
@@ -3399,25 +3391,40 @@ export const SystemAttentionNotice = InstallationRestartBanner;
 function SystemAttentionNoticeBody({
   model,
   rail,
+  onBeforeNavigate,
 }: {
   model: InstallationPanelModel;
   rail: boolean;
+  onBeforeNavigate?: () => void;
 }) {
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const router = useRouter();
   // An open settings page scrolls to the health list and focuses it. Pushing a route there would
   // stack a second settings page over the first, and do nothing when System is already named.
   const open = useCallback(() => {
+    onBeforeNavigate?.();
     if (!requestSettingsJump(SYSTEM_HEALTH_TARGET)) router.push(SYSTEM_HEALTH_ROUTE);
-  }, [router]);
+  }, [onBeforeNavigate, router]);
   const client = useInstallationOwnerClient();
   const upgrades = useInstallationUpgradeStatus(client);
   // The Health list's rows: the installation rows read here, plus the provider, primary
   // connection and update rows the list last published. No provider query runs from here.
   const extras = useHealthExtrasCount();
-  const count = systemHealthItems(state, upgradesStillOpen(upgrades.data)).length + extras;
-  if (!count) return null;
+  const count =
+    systemHealthItems(state, upgradesStillOpen(upgrades.data), upgrades.data).length + extras;
   const label = `System needs attention (${count})`;
+  const badge = useMemo(
+    () => (
+      <CountBadge
+        count={count}
+        label={String(count)}
+        accessibilityLabel={label}
+        testID="installation-restart-banner-count"
+      />
+    ),
+    [count, label],
+  );
+  if (!count) return null;
   if (rail)
     return (
       <Tooltip delayDuration={300}>
@@ -3436,21 +3443,20 @@ function SystemAttentionNoticeBody({
       </Tooltip>
     );
   return (
-    <Button
-      variant="ghost"
-      onPress={open}
-      leftIcon={TriangleAlert}
-      textStyle={styles.systemNoticeText}
+    <SidebarSectionButton
+      icon={SYSTEM_ATTENTION_ICON}
+      title="System needs attention"
+      count={badge}
+      accessibilityLabel={label}
       accessibilityHint="Opens the System health list"
+      onPress={open}
       testID="installation-restart-banner"
-    >
-      {label}
-    </Button>
+    />
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foreground },
+  systemNoticeText: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   reviewControl: (touch: boolean) => ({
     minHeight: touch ? CONTROL_HEIGHTS.md.xs : CONTROL_HEIGHTS.md.md,
   }),
@@ -3547,16 +3553,6 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
   },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  diffAdded: {
-    color: theme.colors.diffAddition,
-    fontSize: theme.fontSize.sm,
-    fontFamily: "monospace",
-  },
-  diffRemoved: {
-    color: theme.colors.diffDeletion,
-    fontSize: theme.fontSize.sm,
-    fontFamily: "monospace",
-  },
   error: { color: theme.colors.destructive, fontSize: theme.fontSize.base },
   actions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2] },
 }));

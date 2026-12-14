@@ -43,6 +43,11 @@ function projectActiveTurn(agent: Agent): Pick<AgentSnapshotPayload, "activeTurn
   };
 }
 
+/** The carried switch the host offers to replace with recorded context, while it does. */
+function failedCarryField(agent: { failedCarrySwitchId?: string }) {
+  return agent.failedCarrySwitchId ? { failedCarrySwitchId: agent.failedCarrySwitchId } : {};
+}
+
 /** The daemon-recorded creator, when the host reports one. */
 function creatorField(agent: {
   createdByAgentId?: string | null;
@@ -76,6 +81,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     tasks: agent.tasks,
     journal: agent.journal,
     questions: agent.questions,
+    backgroundWork: agent.backgroundWork,
     ...(agent.goalState ? { goalState: agent.goalState } : {}),
     provider: agent.provider,
     providerUnavailable: agent.providerUnavailable,
@@ -102,6 +108,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.usageLimitHold ? { usageLimitHold: agent.usageLimitHold } : {}),
     ...(agent.hosted ? { hosted: true } : {}),
     ...creatorField(agent),
+    ...failedCarryField(agent),
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
@@ -111,7 +118,11 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   };
 }
 
-export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId: string) {
+export function normalizeAgentSnapshot(
+  snapshot: AgentSnapshotPayload,
+  serverId: string,
+  options?: { summary?: boolean },
+) {
   const createdAt = new Date(snapshot.createdAt);
   const updatedAt = new Date(snapshot.updatedAt);
   const lastUserMessageAt = snapshot.lastUserMessageAt
@@ -134,6 +145,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     tasks: snapshot.tasks,
     journal: snapshot.journal,
     questions: snapshot.questions,
+    backgroundWork: snapshot.backgroundWork,
     goalState: snapshot.goalState,
     provider: snapshot.provider,
     providerUnavailable: snapshot.providerUnavailable,
@@ -154,6 +166,7 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     profile: snapshot.profile,
     quotaPausedAt: snapshot.quotaPausedAt,
     usageLimitHold: snapshot.usageLimitHold,
+    failedCarrySwitchId: snapshot.failedCarrySwitchId,
     hosted: snapshot.hosted,
     createdByAgentId: snapshot.createdByAgentId,
     permissionWatchedByCreator: snapshot.permissionWatchedByCreator,
@@ -169,5 +182,86 @@ export function normalizeAgentSnapshot(snapshot: AgentSnapshotPayload, serverId:
     archivedAt,
     parentAgentId,
     labels: snapshot.labels,
+    ...(options?.summary ? { isSummary: true } : {}),
+  };
+}
+
+function mergeSummaryQuestions(
+  existingQuestions: Agent["questions"],
+  incomingQuestions: Agent["questions"],
+): Agent["questions"] {
+  if (!existingQuestions) return incomingQuestions;
+  const incomingList = incomingQuestions ?? [];
+  const incomingIds = new Set(incomingList.map((question) => question.id));
+  const preservedClosed = existingQuestions.filter(
+    (question) => question.status !== "open" && !incomingIds.has(question.id),
+  );
+  if (preservedClosed.length === 0) return incomingQuestions;
+  return [...incomingList, ...preservedClosed];
+}
+
+function mergeSummaryTasks(
+  existingTasks: Agent["tasks"],
+  incomingTasks: Agent["tasks"],
+): Agent["tasks"] {
+  if (!existingTasks || !incomingTasks) return incomingTasks;
+  const existingById = new Map<string, NonNullable<Agent["tasks"]>[number]>();
+  for (const task of existingTasks) {
+    if (task.id) existingById.set(task.id, task);
+  }
+  if (existingById.size === 0) return incomingTasks;
+  return incomingTasks.map((task) => {
+    if (!task.id) return task;
+    const previous = existingById.get(task.id);
+    if (!previous) return task;
+    return {
+      ...task,
+      ...(task.description === undefined && previous.description !== undefined
+        ? { description: previous.description }
+        : {}),
+      ...(task.metadata === undefined && previous.metadata !== undefined
+        ? { metadata: previous.metadata }
+        : {}),
+      ...(task.activeForm === undefined && previous.activeForm !== undefined
+        ? { activeForm: previous.activeForm }
+        : {}),
+      ...(task.owner === undefined && previous.owner !== undefined
+        ? { owner: previous.owner }
+        : {}),
+      ...(task.blockedBy === undefined && previous.blockedBy !== undefined
+        ? { blockedBy: previous.blockedBy }
+        : {}),
+      ...(task.wakeCondition === undefined && previous.wakeCondition !== undefined
+        ? { wakeCondition: previous.wakeCondition }
+        : {}),
+    };
+  });
+}
+
+/**
+ * Preserves previously hydrated detail (journal, closed questions, heavy task
+ * fields) when a lightweight directory summary snapshot or update merges into
+ * an existing store record, while keeping isSummary=true and bumping
+ * summaryRevision because server journal and question mutations do not always
+ * advance agent.updatedAt.
+ */
+export function mergeSummaryAgentDetail(existing: Agent | undefined, incoming: Agent): Agent {
+  if (!incoming.isSummary || !existing) {
+    return incoming;
+  }
+  const journal =
+    incoming.journal === undefined && existing.journal !== undefined
+      ? existing.journal
+      : incoming.journal;
+  const questions = mergeSummaryQuestions(existing.questions, incoming.questions);
+  const tasks = mergeSummaryTasks(existing.tasks, incoming.tasks);
+
+  return {
+    ...incoming,
+    journal,
+    questions,
+    tasks,
+    isSummary: true,
+    summaryRevision: (existing.summaryRevision ?? 0) + 1,
   };
 }

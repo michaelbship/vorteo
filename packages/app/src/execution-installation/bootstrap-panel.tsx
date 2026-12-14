@@ -1,3 +1,4 @@
+import { disclosureProps } from "@/components/settings/disclosure";
 import { isWeb } from "@/constants/platform";
 import { ClaimedRepairClient } from "./claimed-repair-client";
 import { SettingsExpansion } from "@/components/settings/settings-expansion";
@@ -37,8 +38,6 @@ import type {
   BootstrapClaimedRecoveryRequestView,
 } from "@getpaseo/protocol/coordinator-bootstrap";
 
-const expanded = { expanded: true };
-const collapsed = { expanded: false };
 const models = new Map<string, BootstrapPanelModel>();
 type RecoveryPanelModel = BootstrapPanelModel<BootstrapPreclaimRecoveryRequest>;
 const recoveryModels = new Map<string, RecoveryPanelModel>();
@@ -501,7 +500,7 @@ function BootstrapRequestCard({
           take several minutes. Do not submit it again. Host and Dev tasks keep running.
         </Text>
       ) : null}
-      <Button variant="ghost" onPress={toggle} accessibilityState={details ? expanded : collapsed}>
+      <Button variant="ghost" onPress={toggle} {...disclosureProps(details)}>
         {details ? "Hide details" : "Details"}
       </Button>
       {details ? (
@@ -788,7 +787,7 @@ function PreclaimRecoveryCard<Request extends BootstrapRecoveryRequest>({
           Verify outcome without repeating effects
         </Button>
       ) : null}
-      <Button variant="ghost" onPress={toggle} accessibilityState={details ? expanded : collapsed}>
+      <Button variant="ghost" onPress={toggle} {...disclosureProps(details)}>
         Exact recovery details
       </Button>
       {details ? (

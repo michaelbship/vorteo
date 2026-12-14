@@ -3,18 +3,11 @@ import type { AgentUsage } from "@getpaseo/protocol/agent-types";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { deriveSidebarStateBucket, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
+import { agentStateWord, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
-import { isFinishedSubagent } from "./archive-finished";
-import { providerSubagentLifecycleStatus } from "./provider-store";
+import { subagentRowBucket, subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
-function presentationStatus(row: SubagentRow) {
-  if (row.kind === "paseo") {
-    if (row.turn.phase === "open") return "running";
-    return row.status === "running" ? "idle" : row.status;
-  }
-  return providerSubagentLifecycleStatus(row.status);
-}
+export { subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
 export interface SubagentRowPresentationData {
   key: string;
@@ -42,18 +35,71 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
   const label = repeatsTitle ? title : (description ?? title);
   const secondaryTitle = description && !repeatsTitle ? title : null;
   const subtitle = resolveRowLabel(row.subtitle) ?? secondaryTitle;
-  const status = presentationStatus(row);
   return {
     key: `${row.kind}_subagent_${row.id}`,
     kind: "agent",
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSidebarStateBucket({
-      status,
-      requiresAttention: false,
-    }),
+    statusBucket: subagentRowBucket(row),
   };
+}
+
+/**
+ * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label,
+ * the Clear button, its confirmation and the rows Clear archives all read it. A failed row has
+ * stopped too, but it is under `needsYou`, so nothing calls it finished while it still asks for
+ * the reader. A worker whose idle session was released (`closed`) is still finished.
+ */
+export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
+
+/** Splits rows by group. Each group keeps the order it was given, which is creation order. */
+export function groupSubagentRows(rows: readonly SubagentRow[]): GroupedSubagentRows {
+  const groups: GroupedSubagentRows = { needsYou: [], working: [], finished: [] };
+  for (const row of rows) groups[subagentRowGroup(row)].push(row);
+  return groups;
+}
+
+/**
+ * Finished rows fold behind one line once there are more than this many and something is still
+ * live. A few finished rows cost no more room than the line that would hide them.
+ */
+export const FINISHED_FOLD_THRESHOLD = 3;
+
+export function foldsFinishedSubagents(groups: GroupedSubagentRows): boolean {
+  const live = groups.needsYou.length + groups.working.length;
+  return live > 0 && groups.finished.length > FINISHED_FOLD_THRESHOLD;
+}
+
+export function pageSubagentRows(
+  groups: GroupedSubagentRows,
+  visibleCount: number,
+  finishedOpen: boolean,
+) {
+  const live = [...groups.needsYou, ...groups.working];
+  const folds = foldsFinishedSubagents(groups);
+  const showFold = folds && live.length <= visibleCount;
+  const finishedRows = folds && !finishedOpen ? [] : groups.finished;
+  // Opening the fold must reveal finished workers even when live rows fill the page.
+  const minimumFinishedCount = showFold && finishedOpen ? FINISHED_FOLD_THRESHOLD + 1 : 0;
+  const finished = finishedRows.slice(
+    0,
+    Math.max(minimumFinishedCount, visibleCount - live.length),
+  );
+  return {
+    live: live.slice(0, visibleCount),
+    showFold,
+    finished,
+    remaining: Math.max(0, live.length - visibleCount) + finishedRows.length - finished.length,
+  };
+}
+
+/**
+ * The state a worker is described as, in the words every thread uses. A provider's own sub-agent
+ * runs once and ends, so it has no thread state and keeps the provider's status.
+ */
+export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
+  return row.kind === "paseo" ? subagentRowBucket(row) : null;
 }
 
 /**
@@ -62,10 +108,8 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
  */
 export function buildSubagentRowDetails(t: TFunction, row: SubagentRow): string[] {
   const data = buildSubagentRowPresentationData(row);
-  const status =
-    row.kind === "provider"
-      ? t(`subagents.providerStatus.${row.status}`)
-      : t(`subagents.rowStatus.${data.statusBucket ?? "done"}`);
+  const state = row.kind === "paseo" ? data.statusBucket : null;
+  const status = state ? agentStateWord(state, t) : t(`subagents.providerStatus.${row.status}`);
   // Provider rows are named by their task; the worker type ("Explore") is the other title.
   const workerType = row.kind === "provider" ? resolveRowLabel(row.title) : null;
   const lines = [
@@ -122,9 +166,9 @@ export interface SubagentPillPresentation {
  * "1 failed" over a child that is still working says the fan-out has stopped. Every state present
  * gets its own mark and its own count, in the order the sidebar's status groups list them.
  *
- * It stays one line because subagent rows only ever reach three states — see
- * `buildSubagentRowPresentationData`, which reports no attention of its own — so the pill is two
- * segments at worst, and falls back to naming what it opens once nothing is happening.
+ * It stays one line because subagent rows never report "ready to review" — see
+ * `buildSubagentRowPresentationData` — so the pill is three short segments at worst, and falls
+ * back to naming what it opens once nothing is happening.
  */
 export function buildSubagentPillPresentation(
   t: TFunction,
@@ -175,10 +219,6 @@ function summarizeSubagentStatus(rows: readonly SubagentRow[]): SubagentStatusCo
   });
 }
 
-export function countFinishedSubagents(rows: readonly SubagentRow[]): number {
-  return rows.filter(isFinishedSubagent).length;
-}
-
 export function resolveRowLabel(title: string | null | undefined): string | null {
   if (typeof title !== "string") {
     return null;
@@ -200,4 +240,18 @@ function formatTrackCost(usage: AgentUsage): string | null {
     return `~$${usage.estimatedCostUsd.toFixed(2)} (estimate)`;
   }
   return null;
+}
+
+/**
+ * Whether a subagents group shows: it has rows, a Clear is running, or the managed card holds the
+ * last Clear's result line. That line stays until it is dismissed, Clear runs again or the thread
+ * is left, even when the workers it names have all left the card.
+ */
+export function showsSubagentsGroup(input: {
+  kind: SubagentRow["kind"];
+  rowCount: number;
+  clearing: boolean;
+  hasResult: boolean;
+}): boolean {
+  return input.rowCount > 0 || input.clearing || (input.kind === "paseo" && input.hasResult);
 }

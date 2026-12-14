@@ -1,8 +1,13 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  canCombineAssistantText,
+  continuesTimelineTurn,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem, ToolCallDetail } from "./agent-sdk-types.js";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
+import { isUsageLimitStopRowText } from "./quota-error.js";
 
 export type TimelineProjectionMode = "canonical" | "projected";
 
@@ -262,13 +267,21 @@ function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
       { type: "assistant_message" }
     >;
     const entryAssistant = entry.item as Extract<AgentTimelineItem, { type: "assistant_message" }>;
-    if (
+    const hasUsageLimitStop =
+      isUsageLimitStopRowText(previousAssistant.text) ||
+      isUsageLimitStopRowText(entryAssistant.text);
+    const differentMessages =
       entryAssistant.messageId !== undefined &&
-      previousAssistant.messageId !== entryAssistant.messageId
+      previousAssistant.messageId !== entryAssistant.messageId;
+    if (
+      hasUsageLimitStop ||
+      differentMessages ||
+      !canCombineAssistantText(previousAssistant, entryAssistant, previous.turnId, entry.turnId)
     ) {
       output.push(entry);
       continue;
     }
+    const model = previousAssistant.model ?? entryAssistant.model;
 
     const collapsedKinds = new Set<TimelineProjectionKind>([
       ...previous.collapsed,
@@ -282,6 +295,7 @@ function mergeAssistantChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
         type: "assistant_message",
         text: `${previousAssistant.text}${entryAssistant.text}`,
         ...(previousAssistant.messageId ? { messageId: previousAssistant.messageId } : {}),
+        ...(model ? { model } : {}),
       },
       timestamp: entry.timestamp,
       seqEnd: entry.seqEnd,

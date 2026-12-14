@@ -46,6 +46,12 @@ export type PrivatePlanProposal = z.infer<typeof proposalSchema>;
 export const privatePlanMessage = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("ready"), binding: binding.omit({ planRevision: true }) }),
   z.strictObject({ kind: z.literal("propose"), proposal: proposalSchema }),
+  z.strictObject({
+    kind: z.literal("review-plan"),
+    proposal: proposalSchema,
+    head: commit,
+    pullNumber: z.number().int().positive(),
+  }),
   z.strictObject({ kind: z.literal("approval"), request: requestSchema }),
   z.strictObject({ kind: z.literal("send-back"), decision: sendBackSchema }),
 ]);
@@ -75,6 +81,7 @@ export function privatePlanMessageIssue(
     case "ready":
       scope = message.binding;
       break;
+    case "review-plan":
     case "propose":
       scope = message.proposal.binding;
       break;
@@ -91,7 +98,10 @@ export function privatePlanMessageIssue(
 }
 
 interface PeerPlanLedger extends LeanLedger {
-  foreignPrivatePlans?: Record<string, { proposal: PrivatePlanProposal; approved: boolean }>;
+  foreignPrivatePlans?: Record<
+    string,
+    { proposal: PrivatePlanProposal; approved: boolean; direct?: boolean }
+  >;
   receivedPeerSendBacks?: Record<string, { digest: string; delivered: boolean }>;
 }
 
@@ -153,7 +163,7 @@ export function createPeerPlanStore(state: LeanStateStore, projectId: string, is
       const ledger: PeerPlanLedger = await state.read(projectId);
       return ledger.foreignPrivatePlans?.[issue];
     },
-    async record(proposal: PrivatePlanProposal): Promise<boolean> {
+    async record(proposal: PrivatePlanProposal, direct = false): Promise<boolean> {
       const before: PeerPlanLedger = await state.read(projectId);
       const prior = before.foreignPrivatePlans?.[issue]?.proposal.binding;
       const { generation, config } = proposal.binding;
@@ -161,7 +171,11 @@ export function createPeerPlanStore(state: LeanStateStore, projectId: string, is
       await state.mutate(
         projectId,
         (ledger: PeerPlanLedger) => {
-          (ledger.foreignPrivatePlans ??= {})[issue] = { proposal, approved: false };
+          (ledger.foreignPrivatePlans ??= {})[issue] = {
+            proposal,
+            approved: direct,
+            ...(direct ? { direct: true } : {}),
+          };
         },
         before.revision,
       );

@@ -1,0 +1,256 @@
+import { z } from "zod";
+
+export const NodeExecutionProfileSchema = z.enum([
+  "full-user",
+  "scoped-user",
+  "multi-tenant-system",
+]);
+export type NodeExecutionProfile = z.infer<typeof NodeExecutionProfileSchema>;
+
+export const NodeAuditModeSchema = z.enum(["strict", "buffered"]);
+export type NodeAuditMode = z.infer<typeof NodeAuditModeSchema>;
+
+export const NodePrioritySchema = z.enum(["urgent", "normal", "background"]);
+export type NodePriority = z.infer<typeof NodePrioritySchema>;
+
+export const NodeDirectionSchema = z.enum(["inbound", "outbound", "both"]);
+export type NodeDirection = z.infer<typeof NodeDirectionSchema>;
+
+export const NodeStatusSchema = z.enum(["online", "offline", "connecting", "revoked", "error"]);
+export type NodeStatus = z.infer<typeof NodeStatusSchema>;
+
+export const NodePressureLevelSchema = z.enum(["green", "degraded", "critical"]);
+export type NodePressureLevel = z.infer<typeof NodePressureLevelSchema>;
+
+export const NodeTelemetrySchema = z.object({
+  cpuCores: z.number(),
+  load1: z.number(),
+  load5: z.number(),
+  totalMemoryMiB: z.number(),
+  freeMemoryMiB: z.number(),
+  reservedMemoryMiB: z.number(),
+  availableMemoryMiB: z.number(),
+  diskFreeBytes: z.number(),
+  minFreeDiskBytes: z.number().optional(),
+  gpuDescription: z.string().optional(),
+  pressure: NodePressureLevelSchema,
+  vmPressure: NodePressureLevelSchema.optional(),
+  ladderRung: z.number(),
+  activeJobs: z.number(),
+  queuedJobs: z.number(),
+});
+export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
+
+export const NodeQueueStatsSchema = z.object({
+  completed1h: z.number(),
+  memGiBCompleted1h: z.number(),
+  medianRunSec24h: z.number(),
+  p90RunSec24h: z.number(),
+  totalQueued: z.number(),
+});
+export type NodeQueueStats = z.infer<typeof NodeQueueStatsSchema>;
+
+export const NodeFairShareSchema = z.object({
+  tenant: z.string(),
+  shareFraction: z.number(),
+  decayedUsage: z.number(),
+  activeJobs: z.number(),
+  queuedJobs: z.number(),
+  borrowedJobs: z.number(),
+  pausedJobs: z.number(),
+  diskUsedBytes: z.number().optional(),
+  diskQuotaBytes: z.number().optional(),
+});
+export type NodeFairShare = z.infer<typeof NodeFairShareSchema>;
+
+export const NodeSummarySchema = z.object({
+  nodeId: z.string(),
+  label: z.string(),
+  endpoint: z.string(),
+  direction: NodeDirectionSchema,
+  fingerprint: z.string(),
+  profile: NodeExecutionProfileSchema,
+  auditMode: NodeAuditModeSchema,
+  os: z.string(),
+  arch: z.string(),
+  version: z.string(),
+  channel: z.string(),
+  wireVersion: z.number(),
+  status: NodeStatusSchema,
+  capabilities: z.array(z.string()),
+  allowedRoots: z.array(z.string()).optional(),
+  defaultRoot: z.string().optional(),
+  toolchains: z.record(z.string(), z.string()).optional(),
+  telemetry: NodeTelemetrySchema.optional(),
+  fairShare: NodeFairShareSchema.optional(),
+  queueStats: NodeQueueStatsSchema.optional(),
+  auditHeadSeq: z.number(),
+  auditHeadId: z.string().optional(),
+  draining: z.boolean(),
+  tailscaleWarning: z.string().optional(),
+  lastSeenAt: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type NodeSummary = z.infer<typeof NodeSummarySchema>;
+
+export const NodePairingOfferSchema = z.object({
+  token: z.string(),
+  command: z.string(),
+  hostId: z.string(),
+  hostLabel: z.string(),
+  hostFingerprint: z.string(),
+  expiresAt: z.string(),
+});
+export type NodePairingOffer = z.infer<typeof NodePairingOfferSchema>;
+
+export const NODE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+
+export const NodeRegisterInputSchema = z.object({
+  nodeId: z
+    .string()
+    .regex(
+      NODE_ID_REGEX,
+      "nodeId must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-' (max 96 chars)",
+    )
+    .optional(),
+  label: z.string().min(1).max(128),
+  endpoint: z.string().max(512),
+  nodeCertPem: z.string().min(32).max(16384),
+  direction: NodeDirectionSchema.optional(),
+  profile: NodeExecutionProfileSchema.optional(),
+  allowedRoots: z.array(z.string().max(1024)).optional(),
+  defaultRoot: z.string().max(1024).optional(),
+});
+export type NodeRegisterInput = z.infer<typeof NodeRegisterInputSchema>;
+
+export const NodeAuditEntrySchema = z.object({
+  seq: z.number(),
+  prev: z.string(),
+  bootId: z.string(),
+  nodeId: z.string(),
+  nodeFp: z.string(),
+  ts: z.number(),
+  action: z.string(),
+  decision: z.string(),
+  reason: z.string().optional(),
+  tenant: z.string().optional(),
+  workspaceId: z.string().optional(),
+  agentId: z.string().optional(),
+  threadId: z.string().optional(),
+  jobId: z.string().optional(),
+  transferId: z.string().optional(),
+  path: z.string().optional(),
+  commandSummary: z.string().optional(),
+  exitCode: z.number().optional(),
+  bytes: z.number().optional(),
+  sha256: z.string().optional(),
+});
+export type NodeAuditEntry = z.infer<typeof NodeAuditEntrySchema>;
+
+// Dotted RPC requests
+export const NodesListRequestSchema = z.object({
+  type: z.literal("nodes.list.request"),
+  requestId: z.string(),
+});
+
+export const NodesPairCreateRequestSchema = z.object({
+  type: z.literal("nodes.pair.create.request"),
+  requestId: z.string(),
+  hostEndpoint: z.string().max(512).optional(),
+  direction: NodeDirectionSchema.optional(),
+  ttlMinutes: z.number().int().min(1).max(120).optional(),
+});
+
+export const NodesRegisterRequestSchema = z.object({
+  type: z.literal("nodes.register.request"),
+  requestId: z.string(),
+  input: NodeRegisterInputSchema,
+});
+
+export const NodesRemoveRequestSchema = z.object({
+  type: z.literal("nodes.remove.request"),
+  requestId: z.string(),
+  nodeId: z.string().min(1).max(128),
+});
+
+export const NodesRefreshRequestSchema = z.object({
+  type: z.literal("nodes.refresh.request"),
+  requestId: z.string(),
+  nodeId: z.string().min(1).max(128).optional(),
+});
+
+export const NodesAuditListRequestSchema = z.object({
+  type: z.literal("nodes.audit.list.request"),
+  requestId: z.string(),
+  nodeId: z.string().min(1).max(128),
+  limit: z.number().int().min(1).max(500).optional(),
+});
+
+export const NodesDrainRequestSchema = z.object({
+  type: z.literal("nodes.drain.request"),
+  requestId: z.string(),
+  nodeId: z.string().min(1).max(128),
+  draining: z.boolean(),
+});
+
+// Dotted RPC responses
+export const NodesListResponseSchema = z.object({
+  type: z.literal("nodes.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    nodes: z.array(NodeSummarySchema),
+  }),
+});
+
+export const NodesPairCreateResponseSchema = z.object({
+  type: z.literal("nodes.pair.create.response"),
+  payload: z.object({
+    requestId: z.string(),
+    offer: NodePairingOfferSchema,
+  }),
+});
+
+export const NodesRegisterResponseSchema = z.object({
+  type: z.literal("nodes.register.response"),
+  payload: z.object({
+    requestId: z.string(),
+    node: NodeSummarySchema,
+  }),
+});
+
+export const NodesRemoveResponseSchema = z.object({
+  type: z.literal("nodes.remove.response"),
+  payload: z.object({
+    requestId: z.string(),
+    nodeId: z.string(),
+  }),
+});
+
+export const NodesRefreshResponseSchema = z.object({
+  type: z.literal("nodes.refresh.response"),
+  payload: z.object({
+    requestId: z.string(),
+    nodes: z.array(NodeSummarySchema),
+  }),
+});
+
+export const NodesAuditListResponseSchema = z.object({
+  type: z.literal("nodes.audit.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    nodeId: z.string(),
+    verified: z.boolean(),
+    headSeq: z.number(),
+    headId: z.string().nullable(),
+    entries: z.array(NodeAuditEntrySchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const NodesDrainResponseSchema = z.object({
+  type: z.literal("nodes.drain.response"),
+  payload: z.object({
+    requestId: z.string(),
+    node: NodeSummarySchema,
+  }),
+});

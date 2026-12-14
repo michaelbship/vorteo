@@ -30,6 +30,14 @@ describe("composer viewport", () => {
     });
     expect(resolveComposerSlotCapacity(open, { compact: true, fullscreen: true })).toBe(582);
     expect(resolveComposerSlotCapacity(open, { compact: true, fullscreen: false })).toBe(147);
+    expect(
+      resolveComposerSlotCapacity(open, {
+        compact: true,
+        fullscreen: false,
+        reserveConversationSpace: false,
+      }),
+    ).toBe(245);
+    expect(resolveInlineComposerCapacity(open.capacity, true, false)).toBe(245);
     expect(resolveComposerSlotCapacity(undefined, { compact: true, fullscreen: true })).toBe(
       undefined,
     );

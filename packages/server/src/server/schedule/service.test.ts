@@ -4636,4 +4636,145 @@ describe("ScheduleService", () => {
       expect((await restarted.inspect(created.id)).governorPreparation).toBeUndefined();
     },
   );
+
+  test("holds due schedules on exhausted quota, throttles rechecks, staggers behind queue, and fires one coalesced catch-up run across restarts", async () => {
+    vi.restoreAllMocks();
+    const mgr = new AgentManager({ logger: createTestLogger() });
+    const targetAgentId = "11111111-1111-4111-8111-111111111112";
+    await agentStorage.upsert({
+      ...buildAgentRecord({ id: targetAgentId, cwd: tempDir, iso: now.toISOString() }),
+      provider: "antigravity",
+      config: { modeId: "default", model: "claude-opus-4-6" },
+    });
+
+    let quotaAllowed = false;
+    let queueWaiting = false;
+    let agentBusy = false;
+    vi.spyOn(mgr, "hasInFlightRun").mockImplementation(() => agentBusy);
+    const ran: string[] = [];
+    const checkCalls: Array<{ provider: string; model?: string | null }> = [];
+    const options: TestScheduleServiceOptions = {
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: mgr,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      checkAccountQuota: async (input) => {
+        checkCalls.push(input);
+        return quotaAllowed
+          ? { allowed: true }
+          : { allowed: false, resetsAt: "2026-01-01T02:00:00.000Z" };
+      },
+      isAgentQueueWaiting: async () => queueWaiting,
+      runner: async (schedule) => {
+        ran.push(schedule.nextRunAt ?? "none");
+        return { agentId: targetAgentId, output: "caught-up" };
+      },
+    };
+
+    const service = createScheduleService(options);
+    const created = await service.create({
+      name: "Hourly check",
+      prompt: "Deliver summary",
+      cadence: { type: "every", everyMs: 60_000 },
+      runOnCreate: false,
+      target: { type: "agent", agentId: targetAgentId },
+    });
+    const scheduledSlot = created.nextRunAt!;
+
+    // First due tick holds without creating a run and persists quotaState once.
+    now = new Date("2026-01-01T00:01:05.000Z");
+    await service.tick();
+    expect(ran).toEqual([]);
+    expect(checkCalls).toEqual([{ provider: "antigravity", model: "claude-opus-4-6" }]);
+    const firstHold = await service.inspect(created.id);
+    expect(firstHold.runs).toEqual([]);
+    expect(firstHold.nextRunAt).toBe(scheduledSlot);
+    expect(firstHold.quotaState).toMatchObject({
+      state: "held",
+      reason: "account_quota_exhausted",
+    });
+
+    // Ticks within 30s recheck window are throttled and do not hammer quota checks or disk writes.
+    now = new Date("2026-01-01T00:01:20.000Z");
+    await service.tick();
+    expect(checkCalls).toHaveLength(1);
+    expect((await service.inspect(created.id)).quotaState?.checkedAt).toBe(
+      firstHold.quotaState?.checkedAt,
+    );
+
+    // After 30s recheck passes while still exhausted, quota is checked again without rewriting identical hold.
+    now = new Date("2026-01-01T00:01:36.000Z");
+    await service.tick();
+    expect(checkCalls).toHaveLength(2);
+    expect((await service.inspect(created.id)).quotaState?.checkedAt).toBe(
+      firstHold.quotaState?.checkedAt,
+    );
+
+    // Daemon restart while held preserves the overdue nextRunAt rather than skipping intervals.
+    now = new Date("2026-01-01T00:05:30.000Z");
+    const restarted = createScheduleService(options);
+    await restarted.start();
+    await restarted.stop();
+    expect((await restarted.inspect(created.id)).nextRunAt).toBe(scheduledSlot);
+
+    // Even after quota resets, catch-up waits while queued user messages or the resumed turn run.
+    quotaAllowed = true;
+    queueWaiting = true;
+    restarted.notifyQuotaRecovered("antigravity");
+    await restarted.tick();
+    expect(ran).toEqual([]);
+    expect((await restarted.inspect(created.id)).nextRunAt).toBe(scheduledSlot);
+
+    queueWaiting = false;
+    agentBusy = true;
+    now = new Date("2026-01-01T00:05:36.000Z");
+    await restarted.tick();
+    expect(ran).toEqual([]);
+
+    // Once the user queue & active turn drain, exactly ONE coalesced catch-up run fires.
+    agentBusy = false;
+    now = new Date("2026-01-01T00:05:42.000Z");
+    await restarted.tick();
+    expect(ran).toHaveLength(1);
+    const afterCatchUp = await restarted.inspect(created.id);
+    expect(afterCatchUp.quotaState).toBeUndefined();
+    expect(afterCatchUp.runs).toHaveLength(1);
+    expect(afterCatchUp.runs[0]?.status).toBe("succeeded");
+    expect(Date.parse(afterCatchUp.nextRunAt!)).toBeGreaterThan(now.getTime());
+
+    // pause, resume, and config updates clear stale account_quota_exhausted quotaState.
+    quotaAllowed = false;
+    now = new Date(afterCatchUp.nextRunAt!);
+    await restarted.tick();
+    expect((await restarted.inspect(created.id)).quotaState?.reason).toBe(
+      "account_quota_exhausted",
+    );
+    const paused = await restarted.pause(created.id);
+    expect(paused.quotaState).toBeUndefined();
+    const resumed = await restarted.resume(created.id);
+    expect(resumed.quotaState).toBeUndefined();
+
+    // Update clears stale quotaState on a new-agent target too.
+    const newAgentSched = await restarted.create({
+      cadence: { type: "every", everyMs: 60_000 },
+      runOnCreate: false,
+      prompt: "New agent check",
+      target: {
+        type: "new-agent",
+        config: { provider: "antigravity", model: "claude-opus-4-6", cwd: tempDir },
+      },
+    });
+    now = new Date(newAgentSched.nextRunAt!);
+    await restarted.tick();
+    expect((await restarted.inspect(newAgentSched.id)).quotaState?.reason).toBe(
+      "account_quota_exhausted",
+    );
+    const updated = await restarted.update({
+      id: newAgentSched.id,
+      newAgentConfig: { model: "gemini-2.5-pro" },
+    });
+    expect(updated.quotaState).toBeUndefined();
+  });
 });

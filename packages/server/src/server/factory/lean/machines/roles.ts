@@ -20,7 +20,12 @@ const roleConfig = z.object({
   lanes: z.record(z.string(), z.unknown()).optional(),
   claimers: z.array(z.string()).optional(),
   machines: z.unknown().optional(),
-  runners: z.object({ placement: z.string().optional() }).optional(),
+  runners: z
+    .object({
+      placement: z.string().optional(),
+      secondaryDispatch: z.enum(["direct", "primary"]).optional(),
+    })
+    .optional(),
 });
 
 const machineKey = z
@@ -51,6 +56,7 @@ export interface MachineRoles {
   readonly here: Installation;
   readonly primary: Installation;
   readonly canClaim: boolean;
+  readonly directSecondary: boolean;
   readonly enrolledInstallations: readonly Installation[];
   readonly listsMachine: (installation: Installation) => boolean;
   readonly publicKeyFor: (installation: Installation) => string | null;
@@ -108,6 +114,14 @@ export function resolveMachineRoles(
       here,
       primary,
       listsMachine: (installation) => machines.has(installation),
+      get directSecondary() {
+        return (
+          host &&
+          here !== primary &&
+          this.canClaim &&
+          config.runners?.secondaryDispatch === "direct"
+        );
+      },
       canClaim: (!host || machines.has(here)) && (config.claimers?.includes(here) ?? true),
       enrolledInstallations: [...machines.keys()],
       publicKeyFor: (installation) => machines.get(installation)?.publicKey ?? null,

@@ -91,6 +91,7 @@ import {
   type OpenCodeEventSource,
   type OpenCodeEventSourceInput,
 } from "./opencode/event-consumer.js";
+import { hasColdOpenCodeBridge } from "./opencode/cold-bridge.js";
 import { resolveOpenCodeHomeDir } from "./opencode/paths.js";
 import {
   formatProviderDiagnostic,
@@ -1470,18 +1471,19 @@ export class OpenCodeAgentClient implements AgentClient {
     );
 
     try {
-      // Creating the first session for a directory is part of OpenCode coming up, so it
-      // shares the server startup budget instead of a shorter one that fails agent
-      // creation on contended cold starts.
+      // A cold bridge loads OpenCode's plugin dependencies before session.create can
+      // return. Keep this extra allowance confined to that first installation.
+      const startupTimeoutMs =
+        this.bridge && (await hasColdOpenCodeBridge(connection.environment))
+          ? 120_000
+          : OPENCODE_SERVER_STARTUP_TIMEOUT_MS;
       const response = await withTimeout(
         client.session.create({
           directory: openCodeConfig.cwd,
           ...(permission ? { permission } : {}),
         }),
-        OPENCODE_SERVER_STARTUP_TIMEOUT_MS,
-        `OpenCode session.create timed out after ${Math.round(
-          OPENCODE_SERVER_STARTUP_TIMEOUT_MS / 1000,
-        )}s`,
+        startupTimeoutMs,
+        `OpenCode session.create timed out after ${Math.round(startupTimeoutMs / 1000)}s`,
       );
 
       if (response.error) {
@@ -1642,9 +1644,16 @@ export class OpenCodeAgentClient implements AgentClient {
     let acquisition: OpenCodeServerAcquisition | undefined;
     try {
       await runProviderRefreshActivity(context, "server.acquire", async () => {
-        acquisition = options.force
-          ? await this.serverManager.acquireNew(context?.signal)
-          : await this.serverManager.acquireCurrent(context?.signal);
+        if (this.bridge && this.serverManager.acquireCatalog) {
+          acquisition = await this.serverManager.acquireCatalog({
+            force: options.force,
+            signal: context?.signal,
+          });
+        } else {
+          acquisition = options.force
+            ? await this.serverManager.acquireNew(context?.signal)
+            : await this.serverManager.acquireCurrent(context?.signal);
+        }
       });
       if (!acquisition) throw new Error("OpenCode server acquisition did not complete");
       context?.signal.throwIfAborted();

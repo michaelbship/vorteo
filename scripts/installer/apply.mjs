@@ -1,6 +1,7 @@
 // Executes a plan step by step, and the lifecycle commands that work from its journal.
 // Every line written through `emit` is one JSON object: {step, status, message, fix?},
 // with status "start", "done", "skip" or "fail".
+import { effectiveConfigModule, installedDevParticipation } from "./dev-participation.mjs";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { installCommand } from "./command.mjs";
@@ -223,7 +224,9 @@ export async function installationStatus(context) {
   } catch {
     /* not listening */
   }
-  const devHealth = plan.devContainer && state.outputs.instance ? await dockerHealth(state) : null;
+  const participation = await installedDevParticipation(plan);
+  const devHealth =
+    participation.enabled && state.outputs.instance ? await dockerHealth(state) : null;
   const result = installResult(plan, state.outputs);
   return {
     installationId: plan.installationId,
@@ -235,7 +238,9 @@ export async function installationStatus(context) {
     steps: journal.data.steps,
     services,
     coordinator: { ready: coordinatorReady },
-    environments: statusEnvironments(plan, state.outputs, coordinatorReady, devHealth),
+    environments: statusEnvironments(plan, state.outputs, coordinatorReady, devHealth).filter(
+      (env) => participation.enabled || env.kind === "host",
+    ),
     ...(devHealth !== null
       ? {
           dev: { deployment: plan.paths.container, health: devHealth },
@@ -437,6 +442,11 @@ export async function uninstall(context, { keepData }, emit) {
 /** Rewrites and re-registers the services, then reruns the idempotent checks and routes. */
 export async function repair(context, emit) {
   const state = loadInstallation(context);
+  const participation = await installedDevParticipation(state.plan);
+  if (!participation.enabled && state.plan.devContainer) {
+    state.plan = { ...state.plan, devContainer: false };
+    state.effectiveConfig = participation.config;
+  }
   const { plan, manager } = state;
   if (!existsSync(plan.paths.record))
     throw new InstallerError(
@@ -469,7 +479,9 @@ export async function repair(context, emit) {
   });
   // dev-create and dev-adopt start an existing deployment again instead of creating one.
   const steps = [
-    ...plan.steps.filter((step) => ["dev-create", "dev-adopt", "dev-identity"].includes(step)),
+    ...(plan.devContainer
+      ? plan.steps.filter((step) => ["dev-create", "dev-adopt", "dev-identity"].includes(step))
+      : []),
     ...(plan.devContainer ? ["projects-access"] : []),
     "ready",
     ...(plan.remote.mode === "tailscale" ? ["remote"] : []),
@@ -522,6 +534,11 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
         JSON.stringify({ revision, builtAt: context.now().toISOString() }) + "\n",
       );
     }
+    const participation = await installedDevParticipation(plan);
+    if (participation.revision && !existsSync(path.join(release, effectiveConfigModule)))
+      throw new Error(
+        "The target Host release does not support the current Dev participation setting.",
+      );
     if (buildOnly) {
       report({
         status: "succeeded",

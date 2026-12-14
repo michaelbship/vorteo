@@ -157,6 +157,35 @@ export async function matchablePreviewOrigins(
   return matchable;
 }
 
+/**
+ * Every reservation of one workspace, by service, returning `null` when the origins directory
+ * is unreadable, truncated, or contains an unreadable reservation file for this workspace.
+ * A missing (`ENOENT`) origins directory is positively empty and returns an empty `Map`.
+ */
+export async function readWorkspacePreviewOriginsChecked(
+  workspaceId: string,
+  directory = ORIGINS_DIRECTORY,
+): Promise<Map<string, string> | null> {
+  const origins = new Map<string, string>();
+  if (!/^[a-zA-Z0-9_-]+$/.test(workspaceId)) return null;
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    return missing(error) ? origins : null;
+  }
+  const prefix = `${workspaceId}.`;
+  const matching = names.filter((entry) => entry.startsWith(prefix) && entry.endsWith(".json"));
+  if (matching.length > 64) return null;
+  for (const name of matching) {
+    const service = name.slice(prefix.length, -".json".length);
+    const origin = await readWorkspacePreviewOrigin(workspaceId, service, directory);
+    if (!origin) return null;
+    origins.set(service, origin);
+  }
+  return origins;
+}
+
 /** Every reservation of one workspace, by service, for a synchronous projection. */
 export async function readWorkspacePreviewOrigins(
   workspaceId: string,

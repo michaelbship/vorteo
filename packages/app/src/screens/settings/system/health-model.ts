@@ -1,4 +1,8 @@
-import type { InstallationUpgrade } from "@getpaseo/protocol/installation-upgrades";
+import type { InstallationUpgrade, UpgradeStatus } from "@getpaseo/protocol/installation-upgrades";
+import {
+  failedUpgradeResolution,
+  failedUpgradeTitle,
+} from "@/execution-installation/installation-upgrades-model";
 import {
   byTarget,
   byTargetAndOperation,
@@ -11,7 +15,9 @@ import {
 } from "@/execution-installation/failure-review";
 import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals";
 import type { HealthCard, HealthCardHost } from "@/execution-installation/health-cards";
+import { helperVerificationSuperseded } from "@/execution-installation/helper-review";
 import { restartOwnerState } from "@/execution-installation/owner-waiting";
+import { sessionHostFailureResolved } from "@/execution-installation/session-host-review";
 import { currentSystemRestarts, type InstallationSystemState } from "./system-adapter-model";
 
 /**
@@ -24,6 +30,8 @@ export interface SystemHealthItem {
   label: string;
   status: string;
   count: number;
+  recoveryStep?: RecoveryStep;
+  jobCounts?: JobCounts;
   /** Catalog entry whose row the Fix button jumps to. */
   settingId?: string;
   /** Pane the Fix button jumps to when no single row owns the fix. */
@@ -39,23 +47,97 @@ export interface SystemHealthItem {
 }
 
 type ReviewableJob = ReviewableRecord;
+type RecoveryStep = "verify" | "rollback-waiting" | "rollback-approved" | "checking" | "host-agent";
+
+function recoveryInstruction(step: RecoveryStep, count: number): string {
+  switch (step) {
+    case "verify":
+      return "Verify the installed helper";
+    case "rollback-waiting":
+      return "Review the prepared rollback";
+    case "rollback-approved":
+      return "A rollback is approved";
+    case "checking":
+      return "Vorteo is checking whether the change took effect";
+    case "host-agent":
+      return `Ask a Host agent to review ${count === 1 ? "it" : "them"}`;
+  }
+}
+
+function helperRecoveryStep(state: InstallationSystemState): RecoveryStep | undefined {
+  let step: RecoveryStep | undefined;
+  for (const failed of state.helperJobs) {
+    if (failed.stage !== "recovery_required" || failed.status !== "failed") continue;
+    const rollbacks = state.helperJobs.filter(
+      (candidate) =>
+        candidate.operation === "native-helper-rollback" &&
+        candidate.plan.recoveryOf?.id === failed.id,
+    );
+    const superseded = helperVerificationSuperseded(failed, state.helperJobs);
+    if (
+      !superseded &&
+      rollbacks.some((job) => job.status === "pending" && job.stage === "prepared")
+    )
+      return "rollback-waiting";
+    if (rollbacks.some((job) => job.status === "approved" || job.status === "running"))
+      step ??= "rollback-approved";
+    else if (!superseded) step = "verify";
+  }
+  return step;
+}
+
+function brokerRecoveryStep(state: InstallationSystemState): RecoveryStep | undefined {
+  let step: RecoveryStep | undefined;
+  for (const job of state.brokerJobs) {
+    if (job.stage !== "recovery_required") continue;
+    if (
+      !job.approvedAt ||
+      job.observation?.kind === "precommit-held" ||
+      job.observation?.kind === "unresolved"
+    )
+      return "host-agent";
+    step = "checking";
+  }
+  return step;
+}
 
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** "2 waiting for approval, 1 failed", from the jobs that need review. */
-function jobStatus(jobs: readonly ReviewableJob[]): string {
-  const counts = new Map<string, number>();
+interface JobCounts {
+  recovery: number;
+  preparing: number;
+  waiting: number;
+  failed: number;
+}
+
+function countJobs(jobs: readonly ReviewableJob[]): JobCounts {
+  const counts = { recovery: 0, preparing: 0, waiting: 0, failed: 0 };
   for (const job of jobs) {
-    let label = "failed";
-    if (job.stage === "recovery_required") label = "needs recovery";
-    else if (job.status === "pending") label = "waiting for approval";
-    counts.set(label, (counts.get(label) ?? 0) + 1);
+    if (job.stage === "recovery_required") counts.recovery++;
+    else if (job.status === "pending" && job.stage === "preparing") counts.preparing++;
+    else if (job.status === "pending") counts.waiting++;
+    else counts.failed++;
   }
-  const parts = [...counts].map(([label, count]) => `${count} ${label}`);
-  const text = parts.join(", ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
+  return counts;
+}
+
+function jobStatus(counts: JobCounts, recoveryStep?: RecoveryStep): string {
+  const parts = [
+    counts.recovery ? recoveryStatus(counts.recovery) : null,
+    counts.preparing ? `${counts.preparing} preparing` : null,
+    counts.waiting ? `${counts.waiting} waiting for approval` : null,
+    counts.failed ? `${counts.failed} failed` : null,
+  ];
+  const status = parts.filter(Boolean).join(", ");
+  if (!recoveryStep) return status;
+  const clears = counts.recovery === 1 ? "it clears" : "they clear";
+  return `${status}. ${recoveryInstruction(recoveryStep, counts.recovery)}; restarts wait until ${clears}.`;
+}
+
+function recoveryStatus(count: number): string {
+  return `${count} ${count === 1 ? "needs" : "need"} recovery`;
 }
 
 interface QueueDefinition {
@@ -70,6 +152,7 @@ interface QueueDefinition {
   targetKey: TargetKey<ReviewableJob>;
   /** Where the owner's dismissals of this queue's failures are recorded. */
   dismissalQueue?: HealthDismissalQueue;
+  recoveryStep?: (state: InstallationSystemState) => RecoveryStep | undefined;
   card: HealthCard;
   pane: string;
 }
@@ -108,6 +191,7 @@ const QUEUES: readonly QueueDefinition[] = [
     targetKey: byTarget as TargetKey<ReviewableJob>,
     card: "helper",
     pane: "system.overview",
+    recoveryStep: helperRecoveryStep,
   },
   {
     id: "broker",
@@ -117,6 +201,7 @@ const QUEUES: readonly QueueDefinition[] = [
     targetKey: byTarget as TargetKey<ReviewableJob>,
     card: "broker",
     pane: "system.overview",
+    recoveryStep: brokerRecoveryStep,
   },
   {
     id: "monitor",
@@ -126,6 +211,8 @@ const QUEUES: readonly QueueDefinition[] = [
     targetKey: byTarget as TargetKey<ReviewableJob>,
     card: "monitor",
     pane: "system.overview",
+    recoveryStep: (state) =>
+      state.monitorJobs.some((job) => job.stage === "recovery_required") ? "host-agent" : undefined,
   },
   {
     id: "services",
@@ -140,7 +227,11 @@ const QUEUES: readonly QueueDefinition[] = [
     id: "session-host",
     dismissalQueue: "session-host",
     noun: "session host request",
-    jobs: (state) => state.sessionHost?.jobs ?? [],
+    // A failure the live status shows was resolved without a new request no longer counts.
+    jobs: (state) =>
+      (state.sessionHost?.jobs ?? []).filter(
+        (job) => !sessionHostFailureResolved(job, state.sessionHost?.status),
+      ),
     targetKey: byTargetAndOperation as TargetKey<ReviewableJob>,
     card: "session-host",
     pane: "system.overview",
@@ -169,6 +260,29 @@ export function upgradesNeedingReview(
   upgrades: readonly InstallationUpgrade[],
 ): InstallationUpgrade[] {
   return recordsNeedingReview(upgrades, upgradeTarget);
+}
+
+/**
+ * The Health row for upgrades that need the owner. One failed update names its release and what
+ * clears it, as its card does; several are counted by status.
+ */
+function upgradeItem(
+  upgrades: readonly InstallationUpgrade[],
+  upgradeStatus: UpgradeStatus | null | undefined,
+): SystemHealthItem | null {
+  const open = upgradesNeedingReview(upgrades);
+  if (!open.length) return null;
+  const failure = open.length === 1 && open[0].status === "failed" ? open[0] : null;
+  return {
+    id: "upgrades",
+    label: failure ? failedUpgradeTitle(failure) : plural(open.length, "Vorteo update"),
+    status: failure ? failedUpgradeResolution(failure, upgradeStatus) : jobStatus(countJobs(open)),
+    count: open.length,
+    pane: "system.overview",
+    card: "upgrades",
+    cardHost: "updates",
+    needsUnlock: true,
+  };
 }
 
 type PublicSummary = NonNullable<InstallationSystemState["restartSummary"]>;
@@ -214,7 +328,7 @@ function lockedItems(summary: PublicSummary | null | undefined): SystemHealthIte
     if (!count) continue;
     const parts = [
       requested ? `${requested} requested` : null,
-      recovery ? `${recovery} need recovery` : null,
+      recovery ? recoveryStatus(recovery) : null,
       attention ? `${attention} need attention` : null,
     ].filter(Boolean);
     items.push({
@@ -239,6 +353,8 @@ function lockedItems(summary: PublicSummary | null | undefined): SystemHealthIte
 export function systemHealthItems(
   state: InstallationSystemState | null,
   upgrades: readonly InstallationUpgrade[] = [],
+  /** The upgrade status the upgrades came from, so a lone failure can say what clears it. */
+  upgradeStatus?: UpgradeStatus | null,
 ): SystemHealthItem[] {
   if (!state) return [];
   if (!state.unlocked) return lockedItems(state.restartSummary);
@@ -251,10 +367,14 @@ export function systemHealthItems(
     );
     const jobs = recordsNeedingReview(records, queue.targetKey);
     if (!jobs.length) continue;
+    const recoveryStep = queue.recoveryStep?.(state);
+    const jobCounts = countJobs(jobs);
     items.push({
       id: queue.id,
       label: plural(jobs.length, queue.noun),
-      status: jobStatus(jobs),
+      status: jobStatus(jobCounts, recoveryStep),
+      jobCounts,
+      ...(recoveryStep ? { recoveryStep } : {}),
       count: jobs.length,
       pane: queue.pane,
       card: queue.card,
@@ -264,18 +384,8 @@ export function systemHealthItems(
       cardInSheet: queue.id === "restarts" && jobs.some((job) => job.status !== "failed"),
     });
   }
-  const unacknowledged = upgradesNeedingReview(upgrades);
-  if (unacknowledged.length)
-    items.push({
-      id: "upgrades",
-      label: plural(unacknowledged.length, "Vorteo upgrade"),
-      status: jobStatus(unacknowledged),
-      count: unacknowledged.length,
-      pane: "system.overview",
-      card: "upgrades",
-      cardHost: "updates",
-      needsUnlock: true,
-    });
+  const upgrade = upgradeItem(upgrades, upgradeStatus);
+  if (upgrade) items.push(upgrade);
   for (const service of state.enrollmentStatus?.services ?? []) {
     if (service.readiness !== "blocked") continue;
     items.push({
@@ -300,14 +410,21 @@ export function systemHealthItems(
       cardHost: "host",
       needsUnlock: true,
     });
-  if (state.liveDev?.mode === "live" && state.liveDev.server.state === "failed")
-    items.push({
-      id: "live-dev",
-      label: "Live development server",
-      status: "Failed",
-      count: 1,
-      settingId: "maintenance.installation.deliveryMode",
-      pane: "system.overview",
-    });
+  const live = liveDevHealthItem(state.liveDev);
+  if (live) items.push(live);
   return items;
+}
+
+/** A Lab that cannot run live mode at all is as much a fault as a failed dev server. */
+function liveDevHealthItem(liveDev: InstallationSystemState["liveDev"]): SystemHealthItem | null {
+  if (liveDev?.mode !== "live") return null;
+  if (liveDev.available && liveDev.server.state !== "failed") return null;
+  return {
+    id: "live-dev",
+    label: liveDev.available ? "Live development server" : "Live development",
+    status: liveDev.available ? "Failed" : "Unavailable",
+    count: 1,
+    settingId: "maintenance.installation.deliveryMode",
+    pane: "system.overview",
+  };
 }

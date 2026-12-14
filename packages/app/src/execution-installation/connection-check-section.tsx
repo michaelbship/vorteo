@@ -1,3 +1,4 @@
+import { disclosureProps } from "@/components/settings/disclosure";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Linking, Text, View } from "react-native";
 import { isWeb } from "@/constants/platform";
@@ -240,7 +241,12 @@ export function InstallationConnectionCheckSection({
               <Button variant="outline" size="md" onPress={copy} disabled={checking}>
                 Copy diagnostic report
               </Button>
-              <Button variant="outline" size="md" onPress={toggleReport} aria-expanded={showReport}>
+              <Button
+                variant="outline"
+                size="md"
+                onPress={toggleReport}
+                {...disclosureProps(showReport)}
+              >
                 {showReport ? "Hide report" : "Show report"}
               </Button>
             </View>

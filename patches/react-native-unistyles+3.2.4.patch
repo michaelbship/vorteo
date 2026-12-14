@@ -1312,3 +1312,70 @@ diff --git a/node_modules/react-native-unistyles/src/web/listener.ts b/node_modu
          for (const dependency of dependencies) {
              const stylesheetListeners = this.stylesheetListeners[dependency] ?? []
  
+diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
+index 5957aa5..8905143 100644
+--- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
++++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
+@@ -191,7 +191,6 @@ class UnistylesRuntime {
+     }
+     const newTheme = updater(oldTheme);
+     this.services.state.themes.set(themeName, newTheme);
+-    this.services.listener.emitChange(_NativePlatform.UnistyleDependency.Theme);
+     if (this.services.state.CSSVars) {
+       this.services.state.cssThemes.set(themeName, Object.fromEntries(Object.entries(newTheme).map(([key, value]) => {
+         return (0, _utils.convertTheme)(key, value);
+@@ -199,6 +198,9 @@ class UnistylesRuntime {
+       this.services.registry.css.addTheme(themeName, newTheme);
+       this.services.registry.css.recreate();
+     }
++    // Vorteo: announce after refreshing the CSS-variable copy, which restyling reads, so an
++    // in-place update of the active theme restyles numeric tokens from the new values.
++    this.services.listener.emitChange(_NativePlatform.UnistyleDependency.Theme);
+   };
+   getTheme = (themeName = this.themeName, CSSVars = false) => {
+     const hasSomeThemes = this.services.state.themes.size > 0;
+diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
+index c487bee..6eb266a 100644
+--- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
++++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
+@@ -187,7 +187,6 @@ export class UnistylesRuntime {
+     }
+     const newTheme = updater(oldTheme);
+     this.services.state.themes.set(themeName, newTheme);
+-    this.services.listener.emitChange(UnistyleDependency.Theme);
+     if (this.services.state.CSSVars) {
+       this.services.state.cssThemes.set(themeName, Object.fromEntries(Object.entries(newTheme).map(([key, value]) => {
+         return convertTheme(key, value);
+@@ -195,6 +194,9 @@ export class UnistylesRuntime {
+       this.services.registry.css.addTheme(themeName, newTheme);
+       this.services.registry.css.recreate();
+     }
++    // Vorteo: announce after refreshing the CSS-variable copy, which restyling reads, so an
++    // in-place update of the active theme restyles numeric tokens from the new values.
++    this.services.listener.emitChange(UnistyleDependency.Theme);
+   };
+   getTheme = (themeName = this.themeName, CSSVars = false) => {
+     const hasSomeThemes = this.services.state.themes.size > 0;
+diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
+index 6519858..9ccfbdc 100644
+--- a/node_modules/react-native-unistyles/src/web/runtime.ts
++++ b/node_modules/react-native-unistyles/src/web/runtime.ts
+@@ -235,7 +235,6 @@ export class UnistylesRuntime {
+         const newTheme = updater(oldTheme)
+ 
+         this.services.state.themes.set(themeName, newTheme)
+-        this.services.listener.emitChange(UnistyleDependency.Theme)
+ 
+         if (this.services.state.CSSVars) {
+             this.services.state.cssThemes.set(
+@@ -249,6 +248,10 @@ export class UnistylesRuntime {
+             this.services.registry.css.addTheme(themeName, newTheme)
+             this.services.registry.css.recreate()
+         }
++
++        // Vorteo: announce after refreshing the CSS-variable copy, which restyling reads, so an
++        // in-place update of the active theme restyles numeric tokens from the new values.
++        this.services.listener.emitChange(UnistyleDependency.Theme)
+     }
+ 
+     getTheme = (themeName = this.themeName, CSSVars = false) => {

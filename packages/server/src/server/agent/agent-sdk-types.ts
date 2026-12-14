@@ -30,9 +30,11 @@ import type {
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
 export type {
+  AgentBackgroundWorkItem,
   AgentFeature,
   AgentFeatureSelect,
   AgentFeatureToggle,
@@ -155,6 +157,9 @@ export interface ProviderSnapshotEntry {
   enabled: boolean;
   source?: "builtin" | "custom";
   error?: string;
+  hostCredentialUnavailable?: boolean;
+  /** Coordinator-observed expiry in epoch milliseconds. Missing expiry gives no current evidence. */
+  hostGrantExpiresAt?: number;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
   fetchedAt?: string;
@@ -214,6 +219,24 @@ export interface AgentPersistenceHandle {
   metadata?: AgentMetadata;
 }
 
+/** Where one account keeps a native session, for another account of its family to carry. */
+export interface NativeSessionLocation {
+  handle: AgentPersistenceHandle;
+  /** The account's own home for native sessions. Provider-defined; never a credential. */
+  home: string;
+  /**
+   * Names the service the account talks to, in a form the provider defines. Another service
+   * may refuse history this one produced, so a target on a different one declines the carry.
+   */
+  backend: string;
+  /**
+   * True when the account's own settings file could not be read with certainty, so `backend`
+   * counts the launch environment alone. Only a target in the same home, whose file cannot
+   * differ, then takes the session.
+   */
+  backendUnsure?: boolean;
+}
+
 export type AgentPromptContentBlock =
   | { type: "text"; text: string }
   | { type: "image"; data: string; mimeType: string }
@@ -225,11 +248,18 @@ export type AgentPromptInput = string | AgentPromptContentBlock[];
 export interface UsageLimitReport {
   resetsAt?: string;
   window?: string;
+  /** True when the turn failed before running tools or producing substantive work. */
+  unproductive?: boolean;
 }
 
 export interface AgentRunOptions {
   /** Trusted runtime-only authority, checked immediately before native dispatch. Never wire input. */
   automaticRecoveryPermit?: QuotaAdmissionPermit;
+  /**
+   * Trusted runtime-only: this hand-off is the daemon's own delivery of these finished owner
+   * commands. Checked and removed immediately before native dispatch. Never wire input.
+   */
+  ownerCommandDelivery?: import("./agent-messages/envelope.js").OwnerCommandDelivery;
   origin?: "agent";
   queuedMessage?: import("@getpaseo/protocol/message-queue").QueueItem;
   intent?: "goal";
@@ -248,7 +278,8 @@ export interface AgentSteerOptions extends AgentRunOptions {
 // mints one. Rewinding to the message needs it.
 export type SteerResult =
   | { status: "accepted"; providerMessageId?: string }
-  | { status: "unavailable" };
+  | { status: "unavailable" }
+  | { status: "busy"; message: string };
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
@@ -452,13 +483,20 @@ export type AgentTimelineItem =
       origin?: "agent";
       queue?: import("@getpaseo/protocol/message-queue").QueuePresentation;
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      /** The model the provider reported for this reply; absent when it reported none. */
+      model?: string;
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }
   | { type: "error"; message: string }
   | {
       type: "notification";
+      id?: string;
       level: "info" | "warning" | "error";
       message: string;
       /** Optional longer text the client shows on request, such as a full command. */
@@ -473,6 +511,17 @@ export type AgentStreamEvent =
       type: "goal_changed";
       provider: AgentProvider;
       state: import("@getpaseo/protocol/agent-goals").AgentGoalState;
+    }
+  /**
+   * The provider's complete current list of background work, sent whenever it changes. It
+   * replaces the previous list; a missed event cannot leave a stale row behind.
+   */
+  | {
+      type: "background_work";
+      provider: AgentProvider;
+      items: AgentBackgroundWorkItem[];
+      /** The worker sampled the attached host instead of receiving a provider report. */
+      fromHostSnapshot?: true;
     }
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
@@ -643,10 +692,31 @@ export interface ImportProviderSessionInput {
   cwd: string;
 }
 
+/**
+ * A conversation's last model and reasoning level, read from its own session file. Absent fields
+ * are unknown: the file recorded none, or could not be read.
+ */
+export interface ConversationSettingsReading {
+  /** The ids the last reply recorded for its model, the most specific first. */
+  modelIds?: string[];
+  thinkingOptionId?: string;
+}
+
+/** The recorded settings an import applies: only what the provider's catalog advertises. */
+export interface ConversationSettings {
+  model?: string;
+  defaultModelId?: string;
+  thinkingOptionId?: string;
+}
+
 export interface ImportProviderSessionContext {
   config: AgentSessionConfig;
   storedConfig: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
+  /** Checks a conversation's recorded settings against the provider's catalog. */
+  resolveConversationSettings?(
+    reading: ConversationSettingsReading | null,
+  ): ConversationSettings | Promise<ConversationSettings>;
 }
 
 export interface ImportedTimelineEntry {
@@ -660,6 +730,8 @@ export interface ImportedProviderSession {
   persistence: AgentPersistenceHandle;
   timeline: ImportedTimelineEntry[];
   providerSubagentEvents?: Extract<AgentStreamEvent, { type: "provider_subagent" }>[];
+  /** The conversation's own settings the import applied, when the provider reads them. */
+  conversationSettings?: ConversationSettings;
 }
 
 export interface AgentSessionConfig {
@@ -688,6 +760,11 @@ export interface AgentSessionConfig {
   daemonAppendSystemPrompt?: string;
   modeId?: string;
   model?: string;
+  /**
+   * The model this thread was given because its imported conversation recorded none. Clients mark
+   * the model as a default while the thread still runs it.
+   */
+  defaultModelId?: string;
   thinkingOptionId?: string;
   featureValues?: Record<string, unknown>;
   title?: string | null;
@@ -704,6 +781,10 @@ export interface AgentSessionConfig {
   factoryReviewHead?: string;
   /** Internal macOS Factory policy. No wire input may set it. */
   factoryCodexBoundary?: "checkout-write" | "no-tool-effects";
+  /** Linked Execution Node IDs scoped to this thread. */
+  attachedNodeIds?: string[];
+  /** Optional primary remote Execution Node ID for remote-first workspace framing. */
+  primaryNodeId?: string;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.
@@ -895,6 +976,8 @@ export interface AgentSession {
    * An optional additional veto: missing methods use daemon baseline eligibility;
    * implemented checks that reject or return false keep the runtime resident. */
   canStopRuntime?(): Promise<boolean>;
+  /** Current runtime-owned background commands and monitors, when the provider tracks them. */
+  getBackgroundWork?(): AgentBackgroundWorkItem[];
   /**
    * Runtime-only, optional: true while a just-started provider process may still be doing startup
    * work, such as refreshing its sign-in, that stopping it would lose. Idle release and session
@@ -1051,6 +1134,28 @@ export interface AgentClient {
     input: ImportProviderSessionInput,
     context: ImportProviderSessionContext,
   ): Promise<ImportedProviderSession>;
+  /**
+   * Account switching. Names where this account keeps a native session. It never opens,
+   * resumes or changes the session. Null when this account cannot locate it.
+   */
+  locateNativeSession?(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null>;
+  /**
+   * Account switching. Makes a session held by another account of this provider's family
+   * resumable by this account, leaving the source untouched, and returns the handle to resume.
+   * Null when it cannot be carried; the switch then starts a new session with recorded context.
+   */
+  carryNativeSession?(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null>;
+  /** Read saved settings after verifying that the provider session is public. */
+  readConversationSettings?(
+    input: ImportProviderSessionInput,
+    launchEnv?: Record<string, string>,
+  ): Promise<ConversationSettingsReading | null>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,
@@ -1079,6 +1184,14 @@ export interface AgentClient {
    * Called before Paseo clears its archived flag so provider resume can succeed.
    */
   unarchiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * Copy a native session into a new one with its whole history, without taking the original
+   * from whichever program writes it. Returns the copy's handle; it is resumed as usual.
+   */
+  forkNativeSession?(
+    handle: AgentPersistenceHandle,
+    options: { cwd: string; env?: Record<string, string> },
+  ): Promise<AgentPersistenceHandle>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon

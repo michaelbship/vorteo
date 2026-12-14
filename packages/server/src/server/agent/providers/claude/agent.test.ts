@@ -1,3 +1,4 @@
+import { isPrivateAcceptanceNativeSession } from "../../private-acceptance-workspace.js";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -20,11 +21,14 @@ import {
   convertClaudeHistoryEntry,
   normalizeClaudeAskUserQuestionRequestInput,
   normalizeClaudeAskUserQuestionUpdatedInput,
+  resolveClaudeBinary,
   resolveClaudeCodeVersion,
   toClaudeSdkMcpConfig,
 } from "./agent.js";
 import type { AutoAnswerSetting } from "./auto-answer.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
+import { claudeMemoryPoolDirectory } from "./memory-pool.js";
+import { projectTimelineRows } from "../../timeline-projection.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 
 // The Chrome toggle depends on a native host manifest in the owner's home directory. Keep tests
@@ -43,6 +47,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { buildAgentPrompt, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { ProviderOptionsValidationError } from "../../provider-options.js";
 
 interface TestClaudeSession {
   translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
@@ -140,6 +145,65 @@ describe("convertClaudeHistoryEntry", () => {
     expect(await convertClaudeHistoryEntry(entry, mapPersistedToolResultBlocks)).toEqual(
       completedToolCall,
     );
+  });
+
+  test.each([
+    { label: "with a transcript UUID", uuid: "limit-reply-1" },
+    { label: "without a transcript UUID", uuid: undefined },
+  ])("rebuilds a usage-limit stop from Claude's stored limit reply $label", async ({ uuid }) => {
+    const text =
+      "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles). Switch to another model, or manage usage credits at https://claude.ai/settings/usage to continue.";
+    // The stored shape of a real stop in Claude Code's transcript.
+    const entry = {
+      type: "assistant",
+      uuid,
+      isApiErrorMessage: true,
+      error: "rate_limit",
+      message: {
+        id: "msg-limit-1",
+        role: "assistant",
+        model: "<synthetic>",
+        content: [{ type: "text", text }],
+        usage: { input_tokens: 0, output_tokens: 0 },
+      },
+    };
+    const mapBlocks = vi.fn().mockReturnValue([{ type: "assistant_message", text }]);
+
+    const items = await convertClaudeHistoryEntry(entry, mapBlocks);
+    expect(items).toEqual([
+      {
+        type: "assistant_message",
+        text: `[System Error] ${text}\n\ncode: quota_exhausted`,
+        ...(uuid ? { messageId: uuid } : {}),
+      },
+    ]);
+
+    const history: AgentTimelineItem[] = [
+      { type: "assistant_message", text: "The build is running.", messageId: "reply" },
+      ...items,
+      { type: "assistant_message", text: "The build finished." },
+    ];
+    const rows = history.map((item, index) => ({
+      seq: index + 1,
+      timestamp: new Date(1000 + index).toISOString(),
+      item,
+    }));
+    expect(projectTimelineRows({ rows, mode: "projected" }).map((row) => row.item)).toEqual(
+      history,
+    );
+  });
+
+  test("keeps a reply that only quotes a limit message as an ordinary reply", async () => {
+    const text = "Claude told the other thread: You've hit your Fable limit · resets 6am";
+    const entry = {
+      type: "assistant",
+      uuid: "reply-quoting-limit",
+      message: { role: "assistant", model: "claude-opus-5-5", content: [{ type: "text", text }] },
+    };
+    const mapBlocks = vi.fn().mockReturnValue([{ type: "assistant_message", text }]);
+
+    const [row] = await convertClaudeHistoryEntry(entry, mapBlocks);
+    expect(row).toMatchObject({ type: "assistant_message", text });
   });
 
   test("returns user messages when no tool blocks exist", async () => {
@@ -1370,6 +1434,182 @@ describe("ClaudeAgentSession features", () => {
 
     await internalSession.close();
     await userSession.close();
+  });
+
+  // Without a pool, every combination is launched exactly as before memory pools existed.
+  test("a memory pool adds its folder to each launch setting combination and changes nothing else", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-memory-pool-"));
+    try {
+      const paseoHome = path.join(root, "home");
+      const cwd = path.join(root, "project");
+      await fs.mkdir(cwd);
+      const userSettings = path.join(root, "settings.json");
+      await fs.writeFile(userSettings, JSON.stringify({ env: { ENABLE_TOOL_SEARCH: "false" } }));
+      const ownMemory = path.join(root, "own-memory.json");
+      await fs.writeFile(ownMemory, JSON.stringify({ autoMemoryDirectory: "/owner/notes" }));
+      const pool = await claudeMemoryPoolDirectory({ paseoHome, pool: "team", cwd });
+      const sonnet = "claude-sonnet-4-6";
+      const opus = "claude-opus-4-8";
+      const cases = [
+        {
+          name: "a model without fast mode",
+          config: { model: sonnet },
+          today: { settings: undefined, extraArgs: undefined },
+          pooled: { settings: { autoMemoryDirectory: pool }, extraArgs: undefined },
+        },
+        {
+          name: "fast mode on",
+          config: { model: opus, featureValues: { fast_mode: true } },
+          today: { settings: { fastMode: true }, extraArgs: undefined },
+          pooled: { settings: { fastMode: true, autoMemoryDirectory: pool }, extraArgs: undefined },
+        },
+        {
+          name: "fast mode off",
+          config: { model: opus },
+          today: { settings: { fastMode: false }, extraArgs: undefined },
+          pooled: {
+            settings: { fastMode: false, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "ultracode",
+          config: { model: opus, thinkingOptionId: "ultracode" },
+          today: { settings: { fastMode: false, ultracode: true }, extraArgs: undefined },
+          pooled: {
+            settings: { fastMode: false, ultracode: true, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "an internal agent",
+          config: { model: sonnet, internal: true },
+          today: { settings: { disableAllHooks: true }, extraArgs: undefined },
+          pooled: { settings: { disableAllHooks: true }, extraArgs: undefined },
+        },
+        {
+          name: "the user's settings option",
+          config: {
+            model: sonnet,
+            providerOptions: { settings: { permissions: { deny: ["X"] } } },
+          },
+          today: { settings: { permissions: { deny: ["X"] } }, extraArgs: undefined },
+          pooled: {
+            settings: { permissions: { deny: ["X"] }, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "the user's --settings alone",
+          config: { model: sonnet, providerOptions: { extraArgs: { settings: userSettings } } },
+          today: { settings: undefined, extraArgs: { settings: userSettings } },
+          pooled: {
+            settings: { env: { ENABLE_TOOL_SEARCH: "false" }, autoMemoryDirectory: pool },
+            extraArgs: {},
+          },
+        },
+        {
+          name: "the user's --settings with fast mode",
+          config: { model: opus, providerOptions: { extraArgs: { settings: userSettings } } },
+          today: {
+            settings: { env: { ENABLE_TOOL_SEARCH: "false" }, fastMode: false },
+            extraArgs: {},
+          },
+          pooled: {
+            settings: {
+              env: { ENABLE_TOOL_SEARCH: "false" },
+              fastMode: false,
+              autoMemoryDirectory: pool,
+            },
+            extraArgs: {},
+          },
+        },
+        {
+          name: "the user's own memory folder",
+          config: { model: sonnet, providerOptions: { extraArgs: { settings: ownMemory } } },
+          today: { settings: undefined, extraArgs: { settings: ownMemory } },
+          pooled: { settings: undefined, extraArgs: { settings: ownMemory } },
+        },
+        {
+          name: "the user's own memory folder with fast mode",
+          config: { model: opus, providerOptions: { extraArgs: { settings: ownMemory } } },
+          today: {
+            settings: { autoMemoryDirectory: "/owner/notes", fastMode: false },
+            extraArgs: {},
+          },
+          pooled: {
+            settings: { autoMemoryDirectory: "/owner/notes", fastMode: false },
+            extraArgs: {},
+          },
+        },
+      ];
+      type LaunchConfig = Omit<
+        Parameters<ClaudeAgentClient["createSession"]>[0],
+        "provider" | "cwd"
+      >;
+      async function launch(config: LaunchConfig, memoryPool?: string) {
+        const { queryFactory } = createQueryMock();
+        const session = await new ClaudeAgentClient({
+          logger,
+          queryFactory,
+          resolveBinary: async () => "/test/claude/bin",
+          paseoHome,
+          ...(memoryPool ? { runtimeSettings: { memoryPool } } : {}),
+        }).createSession({ provider: "claude", cwd, ...config });
+        try {
+          await session.startTurn("hello");
+          const { settings, extraArgs } = queryFactory.mock.calls[0]![0].options;
+          return { settings, extraArgs };
+        } finally {
+          await session.close();
+        }
+      }
+
+      for (const { name, config, today } of cases) {
+        expect(await launch(config), name).toEqual(today);
+      }
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+      // A thread without tools launches with fixed settings that drop a memory folder, so the
+      // pool makes no folder for it and its launch is the same with or without the pool.
+      const toolLess = { model: sonnet, toolAccess: "none" as const };
+      expect(await launch(toolLess, "team")).toEqual(await launch(toolLess));
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+      for (const { name, config, pooled } of cases) {
+        expect(await launch(config, "team"), name).toEqual(pooled);
+      }
+      const poolStats = await fs.stat(pool);
+      expect(poolStats.isDirectory()).toBe(true);
+      if (process.platform !== "win32") expect(poolStats.mode & 0o777).toBe(0o700);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The first return path merges the pool over the settings option. That option accepts only
+  // permissions and sandbox, so no memory folder of the user's can reach it to be overridden.
+  test("a user's settings option cannot name a memory folder for the pool to override", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-memory-option-"));
+    try {
+      const paseoHome = path.join(root, "home");
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        paseoHome,
+        runtimeSettings: { memoryPool: "team" },
+      });
+      await expect(
+        client.createSession({
+          provider: "claude",
+          cwd: root,
+          providerOptions: { settings: { autoMemoryDirectory: "/owner/notes" } },
+        }),
+      ).rejects.toThrow(ProviderOptionsValidationError);
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   test("checks the session's own Claude config folder before keeping built-in skills", async () => {
@@ -4427,6 +4667,106 @@ describe("ClaudeAgentSession context window usage", () => {
     }
   });
 
+  test("each reply carries the model Claude reported for it, not the configured model", async () => {
+    const session = await createSessionForTurns(
+      [
+        [
+          createInitMessage(),
+          {
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: { id: "msg-opus", model: "claude-opus-4-7", usage: {} },
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "stream_event",
+            event: {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Streamed reply." },
+            },
+            session_id: "session-1",
+          },
+          { type: "stream_event", event: { type: "message_stop" }, session_id: "session-1" },
+          createSuccessResult(),
+        ],
+        [
+          {
+            type: "assistant",
+            message: {
+              id: "msg-haiku",
+              role: "assistant",
+              model: "claude-haiku-4-5",
+              content: [{ type: "text", text: "Whole reply." }],
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "assistant",
+            message: {
+              id: "msg-placeholder",
+              role: "assistant",
+              model: "<synthetic>",
+              content: [{ type: "text", text: "No inference." }],
+            },
+            session_id: "session-1",
+          },
+          createSuccessResult(),
+        ],
+      ],
+      { model: "claude-sonnet-4-6" },
+    );
+
+    try {
+      const replies = (timeline: AgentTimelineItem[]) =>
+        timeline.filter((item) => item.type === "assistant_message");
+      // The model switches between turns; each reply keeps the one Claude reported for it.
+      expect(replies((await session.run("first")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Streamed reply.",
+          messageId: "msg-opus",
+          model: "claude-opus-4-7",
+        },
+      ]);
+      expect(replies((await session.run("second")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Whole reply.",
+          messageId: "msg-haiku",
+          model: "claude-haiku-4-5",
+        },
+        { type: "assistant_message", text: "No inference.", messageId: "msg-placeholder" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a resumed reply keeps the model its transcript recorded", async () => {
+    const entry = {
+      type: "assistant",
+      uuid: "history-reply",
+      message: {
+        role: "assistant",
+        model: "claude-opus-4-7",
+        content: [{ type: "text", text: "From the transcript." }],
+      },
+    };
+    const mapBlocks = () => [{ type: "assistant_message" as const, text: "From the transcript." }];
+
+    expect(await convertClaudeHistoryEntry(entry, mapBlocks)).toEqual([
+      {
+        type: "assistant_message",
+        text: "From the transcript.",
+        messageId: "history-reply",
+        model: "claude-opus-4-7",
+      },
+    ]);
+  });
+
   test("result.result is surfaced as an assistant message when no model output was produced", async () => {
     const session = await createSessionForTest();
 
@@ -4513,7 +4853,11 @@ describe("ClaudeAgentSession context window usage", () => {
         type: "turn_failed",
         code: "quota_exhausted",
         error: "You've hit your session limit · resets 11am (America/Los_Angeles)",
-        usageLimit: { resetsAt: new Date(1_792_000_000_000).toISOString(), window: "five_hour" },
+        usageLimit: {
+          resetsAt: new Date(1_792_000_000_000).toISOString(),
+          window: "five_hour",
+          unproductive: true,
+        },
       }),
     );
   });
@@ -4534,7 +4878,11 @@ describe("ClaudeAgentSession context window usage", () => {
     );
 
     expect(events).toContainEqual(
-      expect.objectContaining({ type: "turn_failed", code: "quota_exhausted", usageLimit: {} }),
+      expect.objectContaining({
+        type: "turn_failed",
+        code: "quota_exhausted",
+        usageLimit: { unproductive: true },
+      }),
     );
   });
 
@@ -5215,4 +5563,31 @@ test("compaction parsing keeps later valid records after a corrupt row", () => {
     ["retained", "  Preserved summary\n"],
   ]);
 });
-import { isPrivateAcceptanceNativeSession } from "../../private-acceptance-workspace.js";
+
+test.runIf(process.platform !== "win32")(
+  "provider env.PATH overrides the daemon PATH when resolving claude and its version",
+  async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "claude-path-env-")));
+    const daemonDir = path.join(root, "daemon-bin");
+    const providerDir = path.join(root, "provider-bin");
+    await fs.mkdir(daemonDir, { recursive: true });
+    await fs.mkdir(providerDir, { recursive: true });
+    const daemonClaude = path.join(daemonDir, "claude");
+    const providerClaude = path.join(providerDir, "claude");
+    await fs.writeFile(daemonClaude, "#!/bin/sh\necho '2.1.280 (Claude Code)'\n", { mode: 0o755 });
+    await fs.writeFile(providerClaude, "#!/bin/sh\necho '2.1.321 (Claude Code)'\n", {
+      mode: 0o755,
+    });
+    const previousPath = process.env.PATH;
+    process.env.PATH = daemonDir;
+    try {
+      const runtimeSettings = { env: { PATH: providerDir } };
+      await expect(resolveClaudeBinary(runtimeSettings)).resolves.toBe(providerClaude);
+      await expect(resolveClaudeCodeVersion(runtimeSettings)).resolves.toBe("2.1.321");
+    } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  },
+);

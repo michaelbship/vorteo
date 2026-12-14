@@ -66,6 +66,9 @@ test("workspace file search stays geometrically stable through delayed loading a
     const panel = page.getByTestId("command-center-panel");
     await expect(panel).toBeVisible({ timeout: 30_000 });
     await expect(panel.getByRole("button", { name: "Files" })).toBeVisible();
+    // Sidebar edits publish syncing before awaiting persistence. Wait for the
+    // save notice to disappear before measuring document-wide layout shifts.
+    await expect(page.getByTestId("sidebar-sync-pending")).toBeHidden();
     await startCommandCenterLayoutObservation(page);
 
     await panel.getByTestId("command-center-input").fill(FILE_NAME);

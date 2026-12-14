@@ -5,6 +5,8 @@ import path from "node:path";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { PreviewVersion } from "@getpaseo/protocol/previews";
+import { AgentStorage } from "../agent/agent-storage.js";
+import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createPreviewsRouter, SNAPSHOT_CSP } from "./routes.js";
 import { PreviewsService } from "./service.js";
 import { isAllowedThumbnailRequest } from "./thumbnail-worker.js";
@@ -315,6 +317,84 @@ test("previews stay inside the workspace they were published in", async () => {
   expect(feedback.versions.map((version) => version.versionId)).toEqual([b.id]);
 });
 
+test("an unloaded thread keeps its saved artifact scope when storage reopens", async () => {
+  const storagePath = path.join(root, "threads");
+  const previousStorage = new AgentStorage(storagePath, createTestLogger());
+  const description = new Map([
+    ["a1", { title: "Author", workspaceId: "wks_a" }],
+    ["a2", { title: "Reviewer", workspaceId: "wks_a" }],
+    ["b1", { title: "Other author", workspaceId: "wks_b" }],
+  ]);
+  const time = "2026-12-01T00:00:00.000Z";
+  for (const [id, thread] of description) {
+    await previousStorage.upsert({
+      id,
+      ...thread,
+      cwd: root,
+      provider: "codex",
+      createdAt: time,
+      updatedAt: time,
+      labels: {},
+      lastStatus: "closed",
+    });
+  }
+
+  const options = {
+    store,
+    describeAgent: (id: string) => description.get(id) ?? null,
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  };
+  const previous = new PreviewsService(options);
+  const html = path.join(root, "deck.html");
+  await writeFile(html, "<h1>Welcome</h1>");
+  const deck = { title: "Deck", kind: "deck", lineage: "deck", path: html } as const;
+  const a = await previous.publish(deck, "a1");
+  const b = await previous.publish(deck, "b1");
+
+  const storage = new AgentStorage(storagePath, createTestLogger());
+  await storage.initialize();
+  const service = new PreviewsService({
+    ...options,
+    store: new PreviewStore(path.join(root, "store")),
+    describeAgent: () => null,
+    describeStoredAgent: (id) => storage.getLoadedRecord(id),
+  });
+  const ids = async (id: string) => (await service.galleryFor(id)).versions.map((v) => v.id);
+
+  expect(await ids("a2")).toEqual([a.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+  const next = await service.publish(deck, "a2");
+  expect(next).toMatchObject({ workspaceId: "wks_a", number: 2, agentTitle: "Reviewer" });
+  expect(await ids("a1")).toEqual([a.id, next.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+
+  await expect(service.act({ kind: "remove", versionId: b.id }, "a2")).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await expect(service.removeArtifact({ versionId: b.id }, "a2")).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await service.act({ kind: "remove", versionId: next.id }, "a2");
+  expect(await ids("a1")).toEqual([a.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+  await service.publish(deck, "a2");
+  expect(await service.clearArtifacts({ scope: "thread" }, "a2")).toEqual({ removed: 1 });
+  expect(await ids("a1")).toEqual([a.id]);
+  expect(await ids("b1")).toEqual([b.id]);
+  await service.act({ kind: "clear", scope: "workspace" }, "a2");
+  expect(await ids("a1")).toEqual([]);
+  expect(await ids("b1")).toEqual([b.id]);
+
+  await service.publish(deck, "a1");
+  expect(await service.removeArtifact({ lineage: "deck" }, "a2")).toEqual({ removed: 1 });
+  expect(await ids("b1")).toEqual([b.id]);
+  await service.publish(deck, "a1");
+  expect(await service.clearArtifacts({ scope: "workspace" }, "a2")).toEqual({ removed: 1 });
+  expect(await ids("b1")).toEqual([b.id]);
+});
+
 test("retention removes only old versions the owner never touched", () => {
   const version = (number: number, extra: Partial<PreviewVersion> = {}): PreviewVersion => ({
     id: `version-${String(number).padStart(12, "0")}`,
@@ -349,4 +429,248 @@ test("retention removes only old versions the owner never touched", () => {
   ];
   // Twelve versions; three protected, the newest always kept, seven more unrated kept.
   expect(selectPrunable({ versions, variantSets })).toEqual([versions[3]!.id]);
+});
+
+test("question media freezes privately outside the artifacts gallery and serves over HTTP", async () => {
+  const img = path.join(root, "choice-a.png");
+  const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  await writeFile(img, pngHeader);
+  const frozen = await store.freezeQuestionMedia(img);
+  expect(frozen.id).toMatch(/^[A-Za-z0-9_-]{16,64}$/);
+  expect(frozen.mimeType).toBe("image/png");
+  // Question media never appears in the Artifacts gallery.
+  expect((await store.gallery()).versions).toHaveLength(0);
+  // Served cleanly via the question-media route.
+  const response = await fetch(`${baseUrl}/api/previews/question-media/${frozen.id}`);
+  expect(response.status).toBe(200);
+  expect(response.headers.get("content-type")).toBe("image/png");
+  expect(Buffer.from(await response.arrayBuffer())).toEqual(pngHeader);
+  const clip = path.join(root, "sample.mp3");
+  await writeFile(clip, Buffer.from("abcdef"));
+  const media = await store.freezeQuestionMedia(clip);
+  const url = baseUrl + "/api/previews/question-media/" + media.id;
+  const metadata = await fetch(url, { method: "HEAD" });
+  expect(metadata.headers.get("X-Vorteo-Filename")).toBe("sample.mp3");
+  const range = await fetch(url, { headers: { Range: "bytes=2-4" } });
+  expect(range.status).toBe(206);
+  expect(await range.text()).toBe("cde");
+  await writeFile(clip, "changed");
+  expect((await fetch(url)).status).toBe(410);
+  const missing = await fetch(baseUrl + "/api/previews/question-media/not-a-valid-media-token");
+  expect(missing.status).toBe(404);
+});
+
+test("artifact removal, bulk clearing, and global live preview listing work cleanly", async () => {
+  const service = new PreviewsService({
+    store,
+    describeAgent: (agentId) => ({
+      workspaceId: agentId.startsWith("a") ? "wks_a" : "wks_b",
+    }),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const html = path.join(root, "deck.html");
+  await writeFile(html, "<h1>Deck</h1>");
+  await service.publish(
+    { title: "Deck", description: "Quarterly slides", kind: "deck", lineage: "deck", path: html },
+    "a1",
+  );
+  await service.publish(
+    { title: "Deck", description: "Updated slides", kind: "deck", lineage: "deck", path: html },
+    "a1",
+  );
+  const liveA = await service.publish(
+    {
+      title: "App Preview",
+      description: "Main storefront live server",
+      kind: "url",
+      lineage: "live-app",
+      url: "https://preview-a.example.ts.net:8443",
+    },
+    "a1",
+  );
+  await service.publish(
+    {
+      title: "Docs Preview",
+      description: "Docs live server",
+      kind: "url",
+      lineage: "live-docs",
+      url: "https://preview-b.example.ts.net:8444",
+    },
+    "b1",
+  );
+
+  // Global live URLs list only kind=url across workspaces, never frozen snapshots.
+  const globalLive = await service.globalLiveUrls();
+  expect(globalLive.versions.map((v) => v.title).sort()).toEqual(["App Preview", "Docs Preview"]);
+  expect(liveA.description).toBe("Main storefront live server");
+
+  // Bulk clear removes frozen artifacts in scope while preserving live URLs by default.
+  const cleared = await service.act({ kind: "clear", scope: "thread" }, "a1");
+  expect(cleared.gallery.versions.map((v) => v.id)).toEqual([liveA.id]);
+
+  // Removing by url removes the destroyed live preview row cleanly.
+  const removed = await service.removeArtifact(
+    { url: "https://preview-a.example.ts.net:8443/some/path" },
+    "a1",
+  );
+  expect(removed.removed).toBe(1);
+  expect((await service.galleryFor("a1")).versions).toHaveLength(0);
+});
+
+test("kind url with thumbnailPath freezes the thumbnail, serves /thumb, and blocks /snap", async () => {
+  const localService = new PreviewsService({
+    store,
+    describeAgent: () => ({ workspaceId: "wks_a" }),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const thumbFile = path.join(root, "live-thumb.png");
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02]);
+  await writeFile(thumbFile, pngBytes);
+  const notAnImage = path.join(root, "notes.txt");
+  await writeFile(notAnImage, "plain text");
+
+  const version = await localService.publish(
+    {
+      title: "App with Thumb",
+      description: "Live dev server",
+      kind: "url",
+      lineage: "live-thumb",
+      url: "https://preview.example.ts.net:44444/",
+      thumbnailPath: thumbFile,
+    },
+    "a1",
+  );
+  expect(version.hasThumbnail).toBe(true);
+  expect(version.sizeBytes).toBe(pngBytes.length);
+
+  const thumbRes = await fetch(`${baseUrl}/api/previews/thumb/${version.id}`);
+  expect(thumbRes.status).toBe(200);
+  expect(thumbRes.headers.get("content-type")).toBe("image/png");
+  expect(Buffer.from(await thumbRes.arrayBuffer())).toEqual(pngBytes);
+
+  const snapRes = await fetch(`${baseUrl}/api/previews/snap/${version.id}/`);
+  expect(snapRes.status).toBe(404);
+
+  await expect(
+    localService.publish(
+      {
+        title: "Bad Thumb",
+        kind: "url",
+        lineage: "live-bad-thumb",
+        url: "https://preview.example.ts.net:44445/",
+        thumbnailPath: notAnImage,
+      },
+      "a1",
+    ),
+  ).rejects.toThrow();
+});
+
+test("global owner delete removes artifacts across workspaces even when authoring threads are unloaded or deleted", async () => {
+  const workspaces: Record<string, string | undefined> = {
+    a1: "wks_a",
+    b1: "wks_b",
+  };
+  const service = new PreviewsService({
+    store,
+    describeAgent: (agentId) => (workspaces[agentId] ? { workspaceId: workspaces[agentId] } : null),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const aV1 = await service.publish(
+    {
+      title: "Preview A v1",
+      kind: "url",
+      lineage: "shared-slug",
+      url: "https://h:32768/",
+    },
+    "a1",
+  );
+  const aV2 = await service.publish(
+    {
+      title: "Preview A v2",
+      kind: "url",
+      lineage: "shared-slug",
+      url: "https://h:32768/",
+    },
+    "a1",
+  );
+  const bV1 = await service.publish(
+    {
+      title: "Preview B v1",
+      kind: "url",
+      lineage: "shared-slug",
+      url: "https://h:32769/",
+    },
+    "b1",
+  );
+
+  // Simulate both authoring threads being unloaded/purged (e.g. multi-day-old previews).
+  delete workspaces.a1;
+  delete workspaces.b1;
+
+  // Mismatched versionId and lineage is refused without modifying either lineage.
+  const otherInA = await service.publish(
+    {
+      title: "Sibling A",
+      kind: "url",
+      lineage: "other-slug",
+      url: "https://h:32771/",
+    },
+    "a1",
+  );
+  await expect(
+    service.actGlobal({ kind: "removeLineage", lineage: "other-slug", versionId: aV2.id }),
+  ).rejects.toThrow(/does not match/);
+  expect(await store.getVersion(otherInA.id)).not.toBeNull();
+  expect(await store.getVersion(aV2.id)).not.toBeNull();
+
+  // Global lineage delete uses versionId to scope strictly to wks_a, leaving wks_b intact.
+  const afterGlobal = await service.actGlobal({
+    kind: "removeLineage",
+    lineage: "shared-slug",
+    versionId: aV2.id,
+  });
+  expect(afterGlobal.gallery.versions.map((v) => v.id)).toEqual([bV1.id, otherInA.id]);
+  expect(await store.getVersion(aV1.id)).toBeNull();
+  expect(await store.getVersion(aV2.id)).toBeNull();
+
+  // Global lineage delete without versionId is refused so sibling workspaces cannot collide.
+  await expect(
+    service.actGlobal({ kind: "removeLineage", lineage: "shared-slug" }),
+  ).rejects.toThrow(/versionId/);
+
+  // Without explicit owner fallback authorization, unloaded-author cross-scope delete is refused.
+  await expect(
+    service.act({ kind: "removeLineage", lineage: "shared-slug" }, "b1"),
+  ).rejects.toThrow(/not in this workspace/);
+  expect(await store.getVersion(bV1.id)).not.toBeNull();
+
+  // With authenticated owner fallback authorization, legacy clients can delete unloaded-author artifacts.
+  await service.act({ kind: "removeLineage", lineage: "shared-slug" }, "b1", {
+    allowUnloadedAuthorFallback: true,
+  });
+  expect(await store.getVersion(bV1.id)).toBeNull();
+  expect(await store.getVersion(otherInA.id)).not.toBeNull();
+  await service.actGlobal({ kind: "remove", versionId: otherInA.id });
+  expect((await service.globalLiveUrls()).versions).toHaveLength(0);
+
+  // removeWorkspaceLiveUrls cleans only url artifacts in the archived workspace.
+  workspaces.a1 = "wks_a";
+  const html = path.join(root, "keep.html");
+  await writeFile(html, "<p>keep</p>");
+  await service.publish(
+    { title: "Live A", kind: "url", lineage: "live", url: "https://h:32770/" },
+    "a1",
+  );
+  const snapA = await service.publish(
+    { title: "Snap A", kind: "web", lineage: "snap", path: html },
+    "a1",
+  );
+  expect(await service.removeWorkspaceLiveUrls("wks_a")).toBe(1);
+  expect((await service.galleryFor("a1")).versions.map((v) => v.id)).toEqual([snapA.id]);
 });

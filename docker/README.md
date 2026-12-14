@@ -1,7 +1,3 @@
-# Container installation
+# Optional Dev container
 
-Use the [multiplex installer](multiplex/README.md) for Vorteo.
-
-`base/Dockerfile` builds the single runtime image, including provider tools and Tailscale. `multiplex/compose.yaml` is the deployment configuration. `tailscale/` contains runtime support and optional host administration tools, not another installation recipe.
-
-See [container operations](../docs/docker.md) for source builds, updates and backups.
+Optional Docker Dev container assets (`base/Dockerfile`, `multiplex/`, `gate/`, and `tailscale/`). Fresh Host installations do not require Docker; see [docs/docker.md](../docs/docker.md), [docs/execution-installation.md](../docs/execution-installation.md), and [docs/workers.md](../docs/workers.md).

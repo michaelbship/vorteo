@@ -1950,7 +1950,7 @@ VORTEO_BANNER
   esac
 
   heading "Questions"
-  ask dev-container yes "Provision a Dev container where agents work? It needs Docker."
+  ask dev-container no "Provision an optional Docker Dev container? (Default: no — Host-only, link remote Nodes anytime)"
   ask name Vorteo "Installation name?"
   ask projects-folder "$projects_default" "Projects folder?"
   ask remote tailscale "Remote access: tailscale (recommended, open it from your other devices) or local (this machine only)?"
@@ -2917,8 +2917,8 @@ async function runDemo({
   line("\nQuestions");
   const dev = await question(
     "dev-container",
-    "Provision a Dev container where agents work? It needs Docker.",
-    "yes",
+    "Provision an optional Docker Dev container? (Default: no \u2014 Host-only, link remote Nodes anytime)",
+    "no",
     (v) => ["yes", "no"].includes(v)
   );
   const name = await question("name", "Installation name?", "Vorteo", (v) => v.length <= 64);

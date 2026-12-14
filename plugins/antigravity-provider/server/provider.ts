@@ -34,6 +34,56 @@ const builtInCommands = new Set([
 const LEGACY_THINKING_LEVELS = ["xhigh", "high", "medium", "low", "minimal"] as const;
 const LEGACY_THINKING_LEVEL_SET = new Set<string>(LEGACY_THINKING_LEVELS);
 const LEGACY_MODEL_SUFFIX = new RegExp(`^(.*)-(${LEGACY_THINKING_LEVELS.join("|")})$`);
+const ANTIGRAVITY_CAPACITY_REFUSAL =
+  /^(?:⚠️?\s*)?(?:Our servers are experiencing high traffic right now, please try again in a minute\.\s*\()?UNAVAILABLE \(code 503\): No capacity available for model [\w.-]+ on the server\)?\.?$/i;
+const ANTIGRAVITY_QUOTA_MAX_REFUSAL_CHARS = 600;
+const ANTIGRAVITY_QUOTA_PATTERNS = [
+  /\bindividual\s+quota\s+reached\b/i,
+  /\b(?:account|model|usage)\s+(?:quota|limit)\s+(?:reached|exceeded)\b/i,
+  /\bquota\s+(?:limit\s+)?(?:reached|exceeded)\b.*\b(?:resets\s+in|upgrade\s+your\s+subscription)\b/is,
+] as const;
+const ANTIGRAVITY_COMPLETED_REFUSAL_START =
+  /^(?:⚠️|⚠)?\s*(?:individual\s+quota\s+reached\b|(?:account|model|usage)\s+(?:quota|limit)\s+(?:reached|exceeded)\b|quota\s+(?:limit\s+)?(?:reached|exceeded)\b)/i;
+const ANTIGRAVITY_RESET_DURATION_PATTERN =
+  /\bresets\s+in\s+(?:(?<days>\d+)d\s*)?(?:(?<hours>\d+)h\s*)?(?:(?<minutes>\d+)m\s*)?(?:(?<seconds>\d+)s)?/i;
+
+/** Parses Antigravity relative reset durations like `Resets in 104h56m6s.` into milliseconds. */
+export function parseAntigravityResetDurationMs(text: string): number | null {
+  const match = ANTIGRAVITY_RESET_DURATION_PATTERN.exec(text);
+  const groups = match?.groups;
+  if (!groups) return null;
+  if (!groups.days && !groups.hours && !groups.minutes && !groups.seconds) return null;
+  const days = groups.days ? Number(groups.days) : 0;
+  const hours = groups.hours ? Number(groups.hours) : 0;
+  const minutes = groups.minutes ? Number(groups.minutes) : 0;
+  const seconds = groups.seconds ? Number(groups.seconds) : 0;
+  const totalMs = (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+  return Number.isFinite(totalMs) && totalMs > 0 ? totalMs : null;
+}
+
+/** Classifies an Antigravity quota refusal message and computes its reset timestamp when present. */
+export function classifyAntigravityQuotaMessage(
+  text: string,
+  nowMs: number,
+): { message: string; resetsAt?: string } | null {
+  const trimmed = text.trim();
+  if (!trimmed || !ANTIGRAVITY_QUOTA_PATTERNS.some((pattern) => pattern.test(trimmed))) {
+    return null;
+  }
+  const durationMs = parseAntigravityResetDurationMs(trimmed);
+  return {
+    message: trimmed,
+    ...(durationMs !== null ? { resetsAt: new Date(nowMs + durationMs).toISOString() } : {}),
+  };
+}
+
+function isSingleParagraphQuotaRefusal(trimmed: string): boolean {
+  if (trimmed.length === 0 || trimmed.length > ANTIGRAVITY_QUOTA_MAX_REFUSAL_CHARS) return false;
+  if (trimmed.includes("```")) return false;
+  if (!ANTIGRAVITY_COMPLETED_REFUSAL_START.test(trimmed)) return false;
+  const withoutWarning = trimmed.replace(/^(?:⚠️|⚠)\s*/, "");
+  return !withoutWarning.includes("\n\n");
+}
 
 const antigravity: AcpTransformer = {
   command(command) {
@@ -90,6 +140,59 @@ const antigravity: AcpTransformer = {
       }
     }
     return "pass";
+  },
+  turnOutcome({
+    state,
+    assistantText,
+    toolCallCount,
+    lastPromptAssistantText,
+    lastPromptToolCallCount,
+    error,
+    now,
+  }) {
+    const trimmedAssistant = assistantText.trim();
+    if (state === "failed" && error?.message) {
+      if (ANTIGRAVITY_CAPACITY_REFUSAL.test(error.message.trim())) {
+        return { state: "failed", error: { ...error, code: "provider_unavailable" } };
+      }
+      const classified = classifyAntigravityQuotaMessage(error.message, now());
+      if (!classified) return null;
+      return {
+        state: "failed",
+        error: {
+          ...error,
+          code: "quota_exhausted",
+          usageLimit: {
+            ...(classified.resetsAt ? { resetsAt: classified.resetsAt } : {}),
+            unproductive:
+              toolCallCount === 0 &&
+              (trimmedAssistant.length === 0 || isSingleParagraphQuotaRefusal(trimmedAssistant)),
+          },
+        },
+      };
+    }
+    const responseText = (lastPromptAssistantText ?? assistantText).trim();
+    const responseToolCallCount = lastPromptToolCallCount ?? toolCallCount;
+    if (state === "completed" && responseToolCallCount === 0) {
+      if (ANTIGRAVITY_CAPACITY_REFUSAL.test(responseText)) {
+        return { state: "failed", error: { message: responseText, code: "provider_unavailable" } };
+      }
+      if (!isSingleParagraphQuotaRefusal(responseText)) return null;
+      const classified = classifyAntigravityQuotaMessage(responseText, now());
+      if (!classified) return null;
+      return {
+        state: "failed",
+        error: {
+          message: classified.message,
+          code: "quota_exhausted",
+          usageLimit: {
+            ...(classified.resetsAt ? { resetsAt: classified.resetsAt } : {}),
+            unproductive: toolCallCount === 0,
+          },
+        },
+      };
+    }
+    return null;
   },
 };
 
@@ -207,17 +310,21 @@ export function createAntigravityProvider(usage?: AntigravityUsage): ProviderReg
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
         keepsTurnOpen(toolCall) {
+          // agy leaves scheduled timers and recurring crons in progress after registering them.
+          // Treating any schedule call as non-turn-keeping prevents sleeping timers from making
+          // a thread look active for hours or blocking restart drains, even before input arrives.
+          if (toolCall.name === "schedule") return false;
           const input = toolCall.input;
           if (typeof input !== "object" || input === null || Array.isArray(input)) return true;
           if (input.IsDaemon === true) return false;
-
-          // agy leaves recurring schedules in progress after registering them.
-          const recurringSchedule =
-            toolCall.name === "schedule" &&
-            typeof input.CronExpression === "string" &&
-            input.CronExpression.trim().length > 0;
-          return !recurringSchedule;
+          return true;
         },
+        // agy 1.5.18 keeps session/prompt open while a background command or timer runs, after
+        // replying. A new session/prompt then ends that prompt and keeps the work running, while
+        // session/cancel kills it (trace of 10 December 2026). So a message is delivered without
+        // a cancel whenever the prompt only waits on such work.
+        sleepsOn: (toolCall) => toolCall.name === "run_command" || toolCall.name === "schedule",
+        steerWithoutCancel: true,
       },
       autoAcceptMode: {
         mode: {

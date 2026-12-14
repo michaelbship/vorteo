@@ -107,3 +107,28 @@ it("accepts text only as the next user turn within the bound, for text-only item
     kind: "ambiguous",
   });
 });
+
+it("matches an explicit expectedClientMessageId for retried dispatches", () => {
+  const retryEcho: AgentStreamEvent = {
+    type: "timeline",
+    provider: "codex",
+    turnId: "turn-retry",
+    timestamp: "2026-09-17T00:01:02Z",
+    item: {
+      type: "user_message",
+      messageId: "native-retry",
+      clientMessageId: `${item.id}:retry:1`,
+      text: item.text,
+    },
+  };
+  expect(classifyQueueAcceptance(item, undefined, [echo, retryEcho], `${item.id}:retry:1`)).toEqual(
+    {
+      kind: "accepted",
+      evidence: {
+        turnId: "turn-retry",
+        providerMessageId: "native-retry",
+        acceptedAt: "2026-09-17T00:01:02Z",
+      },
+    },
+  );
+});

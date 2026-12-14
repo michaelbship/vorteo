@@ -279,6 +279,32 @@ export function hasContainer(config: InstallationConfig): config is ContainerIns
   return config.container !== undefined;
 }
 
+/** Use the ordinary Host-only runtime while retaining the owner's raw configuration for restore. */
+export function projectHostOnlyConfig(config: InstallationConfig): InstallationConfig {
+  const {
+    container: _container,
+    containerSourceUpdates: _containerSourceUpdates,
+    nativeHelper: _nativeHelper,
+    previewMonitor: _previewMonitor,
+    previewBroker: _previewBroker,
+    previewBrokerDeployment: _previewBrokerDeployment,
+    access,
+    deployment,
+    ...host
+  } = config;
+  const publicConfig = {
+    ...config.public,
+    environments: config.public.environments.filter((env) => env.kind === "host"),
+  };
+  const projected: InstallationConfig = { ...host, public: publicConfig };
+  if (access) projected.access = { remote: access.remote };
+  if (deployment) {
+    const { containerDirectory: _directory, containerHome: _home, ...hostDeployment } = deployment;
+    projected.deployment = hostDeployment;
+  }
+  return projected;
+}
+
 /** Dev settings for container-only paths. Host-only installations refuse them plainly. */
 export function requireContainer(config: InstallationConfig): ContainerDaemonConfig {
   if (!config.container) throw new Error("This installation has no Dev container");

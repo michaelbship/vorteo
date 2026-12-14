@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
+import { isWeb } from "@/constants/platform";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 
 function SidebarEmptyStateCard({
@@ -129,6 +130,8 @@ const styles = StyleSheet.create((theme) => ({
   },
   actionText: {
     flexShrink: 1,
+    minWidth: 0,
+    ...(isWeb ? { overflowWrap: "anywhere" as const } : {}),
   },
   title: {
     color: theme.colors.foreground,

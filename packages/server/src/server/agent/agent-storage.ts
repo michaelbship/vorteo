@@ -78,6 +78,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
     controllerExecutionId: z.string().uuid().optional(),
     modeId: z.string().nullable().optional(),
     model: z.string().nullable().optional(),
+    defaultModelId: z.string().optional(),
     thinkingOptionId: z.string().nullable().optional(),
     featureValues: z.record(z.string(), z.unknown()).nullable().optional(),
     providerOptions: z.record(z.string(), z.unknown()).nullable().optional(),
@@ -104,6 +105,8 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
       .optional(),
+    attachedNodeIds: z.array(z.string().min(1)).optional(),
+    primaryNodeId: z.string().min(1).optional(),
   })
   .nullable()
   .optional();
@@ -163,6 +166,7 @@ const STORED_AGENT_SCHEMA = z.object({
   factoryRunnerProjectId: z.string().min(1).optional(),
   factoryPrivateAcceptance: z.literal(true).optional(),
   factoryAcceptanceReply: z.string().max(65536).optional(),
+  factoryAcceptanceReplySeq: z.number().int().nonnegative().optional(),
   workerGovernance: WorkerGovernanceSchema.optional(),
   tasks: z.array(AgentTaskItemSchema).optional(),
   checklistWakeGenerations: z.array(ChecklistWakeGenerationSchema).optional(),
@@ -178,6 +182,7 @@ const STORED_AGENT_SCHEMA = z.object({
   createdAt: z.string(),
   updatedAt: z.string(),
   lastActivityAt: z.string().optional(),
+  providerLimitReviewAt: z.string().datetime().optional(),
   lastBlockedReviewAt: z.string().datetime().optional(),
   // Reviews spent in the current blocked stretch; see blockedReviewsUsed.
   blockedReviewCount: z.number().int().nonnegative().optional(),
@@ -223,6 +228,7 @@ export type SerializableAgentConfig = Pick<
   | "controllerExecutionId"
   | "modeId"
   | "model"
+  | "defaultModelId"
   | "thinkingOptionId"
   | "featureValues"
   | "providerOptions"
@@ -238,6 +244,8 @@ export type SerializableAgentConfig = Pick<
   | "toolAccess"
   | "factoryReviewHead"
   | "factoryCodexBoundary"
+  | "attachedNodeIds"
+  | "primaryNodeId"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;
@@ -463,6 +471,25 @@ export class AgentStorage {
     return committed ? structuredClone(committed) : null;
   }
 
+  /**
+   * Points the thread at a copied native session, only while it still uses `expectedSessionId`.
+   * Only the saved session changes, so anything saved while the copy was made is kept.
+   */
+  async replaceNativeSession(
+    agentId: string,
+    expectedSessionId: string,
+    persistence: NonNullable<StoredAgentRecord["persistence"]>,
+  ): Promise<boolean> {
+    await this.load();
+    let replaced = false;
+    await this.queueRecordMutation(agentId, (current) => {
+      if (!current || current.persistence?.sessionId !== expectedSessionId) return null;
+      replaced = true;
+      return { ...current, persistence, updatedAt: new Date().toISOString() };
+    });
+    return replaced;
+  }
+
   async updateQueueGoalHold(
     agentId: string,
     queueGoalHold: QueueGoalHold | undefined,
@@ -514,6 +541,18 @@ export class AgentStorage {
     return this.queueRecordMutation(record.id, () => record);
   }
 
+  async setProviderLimitReviewAt(agentId: string, at: string | undefined): Promise<void> {
+    await this.load();
+    await this.queueRecordMutation(
+      agentId,
+      (record) =>
+        record && record.providerLimitReviewAt !== at
+          ? { ...record, providerLimitReviewAt: at }
+          : null,
+      { blockedReviewWrite: true },
+    );
+  }
+
   async claimBlockedReview(agentId: string, now: number): Promise<boolean> {
     await this.load();
     let claimed = false;
@@ -524,6 +563,7 @@ export class AgentStorage {
         claimed = true;
         return {
           ...record,
+          providerLimitReviewAt: undefined,
           lastBlockedReviewAt: new Date(now).toISOString(),
           blockedReviewCount: blockedReviewsUsed(record) + 1,
         };
@@ -729,8 +769,15 @@ export class AgentStorage {
       (record) => {
         if (!record?.factoryPrivateAcceptance || record.archivedAt)
           throw new Error("Private Acceptance reply has no active sealed registration.");
-        if (record.factoryAcceptanceReply === reply) return null;
-        return { ...record, factoryAcceptanceReply: reply };
+        if (reply === undefined) {
+          if (record.factoryAcceptanceReply === undefined) return null;
+          return { ...record, factoryAcceptanceReply: undefined };
+        }
+        return {
+          ...record,
+          factoryAcceptanceReply: reply,
+          factoryAcceptanceReplySeq: (record.factoryAcceptanceReplySeq ?? 0) + 1,
+        };
       },
       { factoryAcceptanceReplyWrite: true },
     );
@@ -1130,6 +1177,7 @@ export class AgentStorage {
       if (!record) return undefined;
       preserveOwnedRecordFields({ record, existing, options });
       preserveToolAccess(record, existing);
+      preserveCopiedNativeSession(record, existing);
       // Loading sessions and metadata writers can hold snapshots from before
       // a reserve transition. All writes preserve the newest durable revision.
       const reserve = existing?.config?.quotaReserve;
@@ -1587,8 +1635,10 @@ function preserveLaunchProvenance({ record, existing, options }: OwnedRecordFiel
     record.factoryRunnerProjectId = existing?.factoryRunnerProjectId;
   if (!options.factoryRunnerWrite || existing?.factoryPrivateAcceptance)
     record.factoryPrivateAcceptance = existing?.factoryPrivateAcceptance;
-  if (!options.factoryAcceptanceReplyWrite)
+  if (!options.factoryAcceptanceReplyWrite) {
     record.factoryAcceptanceReply = existing?.factoryAcceptanceReply;
+    record.factoryAcceptanceReplySeq = existing?.factoryAcceptanceReplySeq;
+  }
   if (!options.workerGovernanceWrite || existing?.workerGovernance)
     record.workerGovernance = existing?.workerGovernance;
 }
@@ -1609,8 +1659,28 @@ function preserveOwnedRecordFields({ record, existing, options }: OwnedRecordFie
   // The creator is recorded with the thread's first write and never changes afterwards (#659).
   if (existing.createdByAgentId !== undefined) record.createdByAgentId = existing.createdByAgentId;
   if (!options.blockedReviewWrite) {
+    record.providerLimitReviewAt = existing.providerLimitReviewAt;
     record.lastBlockedReviewAt = existing.lastBlockedReviewAt;
     record.blockedReviewCount = existing.blockedReviewCount;
+  }
+}
+
+/**
+ * A write still holding the session a native copy replaced (read before the copy, written after)
+ * keeps the copy, so it never points the thread back at the original another program holds.
+ */
+function preserveCopiedNativeSession(
+  record: StoredAgentRecord,
+  existing: StoredAgentRecord | null,
+): void {
+  const copy = existing?.persistence;
+  const forkedFrom = copy?.metadata?.forkedFrom;
+  if (!copy || typeof forkedFrom !== "string" || !record.persistence) return;
+  if (record.persistence.provider !== copy.provider) return;
+  if (record.persistence.sessionId === copy.sessionId) {
+    record.persistence.metadata = { ...record.persistence.metadata, forkedFrom };
+  } else if (record.persistence.sessionId === forkedFrom) {
+    record.persistence = copy;
   }
 }
 

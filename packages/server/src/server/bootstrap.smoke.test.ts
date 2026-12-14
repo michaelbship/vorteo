@@ -250,7 +250,7 @@ describe("paseo daemon bootstrap", () => {
         await aborted;
         values.projects = 42;
         sourceFinished = true;
-        return [];
+        return { unavailable: [] };
       },
     });
     let stopping: Promise<void> | undefined;
@@ -332,6 +332,47 @@ describe("paseo daemon bootstrap", () => {
         rm(agentCwd, { recursive: true, force: true }),
       ]);
     }
+  });
+
+  test("lists a thread's workspace artifacts after a restart before the thread loads", async () => {
+    const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-artifacts-restart-"));
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-artifacts-agent-"));
+    onTestFinished(async () => {
+      await Promise.all([
+        rm(paseoHomeRoot, { recursive: true, force: true }),
+        rm(agentCwd, { recursive: true, force: true }),
+      ]);
+    });
+    const staticDir = path.join(paseoHomeRoot, "static");
+    await mkdir(staticDir);
+    const options = { paseoHomeRoot, staticDir, cleanup: false };
+    const first = await createTestPaseoDaemon(options);
+    let agentId: string;
+    try {
+      const agent = await first.daemon.agentManager.createAgent(
+        { provider: "codex", cwd: agentCwd, title: "Mock author" },
+        undefined,
+        { workspaceId: "wks_artifacts" },
+      );
+      agentId = agent.id;
+      await first.daemon.agentManager.previews!.publish(
+        { title: "Mock", kind: "url", lineage: "mock", url: "https://h:1/" },
+        agentId,
+      );
+    } finally {
+      await first.close();
+    }
+
+    const second = await createTestPaseoDaemon(options);
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${second.port}/ws` });
+    onTestFinished(async () => {
+      await client.close();
+      await second.close();
+    });
+    await client.connect();
+    expect(second.daemon.agentManager.getAgent(agentId)).toBeNull();
+    const gallery = await client.listPreviews(agentId);
+    expect(gallery.versions.map((version) => version.title)).toEqual(["Mock"]);
   });
 
   test("reload applies live HTTP, MCP, Git, provider, relay, and app policies", async () => {

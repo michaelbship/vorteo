@@ -1,6 +1,8 @@
 # Container operations
 
-This page is the reference for Vorteo's Dev container. Install and upgrade with the one-command installer on the computer that runs Docker:
+This page is the reference for Vorteo's optional Dev container. Fresh Host installations default to **Host-only** without requiring Docker; pass `--dev-container=yes` to provision Dev, or attach remote macOS and Linux **Workers** instead (see [Workers](workers.md)). Existing Dev container installations can migrate conversations to Home and either delete Dev or replace its daemon with a supervised Worker in **Settings → System → Workers**; see [Migrating off legacy Dev containers](#migrating-off-legacy-dev-containers).
+
+Install and upgrade with the one-command installer on the computer that runs Docker:
 
 ```sh
 curl -fsSL https://github.com/terran-labs/vorteo/releases/latest/download/install.sh | bash
@@ -37,7 +39,7 @@ docker compose exec --user paseo paseo gh auth login
 docker compose exec --user paseo paseo bash
 ```
 
-For additional Claude accounts, use **Settings → Providers → Add provider → Claude Code (Claude account)**. Start sign-in, open the browser link, and paste the returned code into the account panel. Each account gets its own configuration directory. New images install Claude Code with the pinned `PASEO_CLAUDE_PACKAGE` build argument.
+For additional Claude accounts, use **Settings → Providers → Add provider → Claude Code (Claude account)**. Start sign-in, open the browser link, and paste the returned code into the account panel. Each account gets its own configuration directory. New images install Claude Code with the `PASEO_CLAUDE_PACKAGE` build argument (unpinned by default).
 
 For the built-in Claude Code provider, open the container shell above and run `claude auth login`, then `claude auth status`. Open the URL printed by Claude in your browser and follow its prompts. You can also use Vorteo's Terminal, which already runs inside the container. If `claude` is missing, install Claude Code inside the container as `paseo` using the [official installation instructions](https://code.claude.com/docs/en/setup). Signing in on the Docker host does not sign in the container. Return to Claude's provider details and select Refresh after login.
 
@@ -101,3 +103,25 @@ Applying recreates this container. It preserves the existing home, workspace and
 In **Add project**, choose **Open a folder**, **New project folder** or a GitHub clone. Each opens the same folder browser. Shared folders are listed by host path; container storage appears as Container home and Container workspace. Open subfolders, then open the current folder, type a name to create a folder there, or clone into it. You can enter a host path such as `~/Documents/MyProject` after configuring shares; `~` means the host home. Agents still use the container paths. Symlinks leaving a shared root require sharing their targets separately.
 
 For an existing installation, copy `share-folder.sh`, `shared-folders.mjs` and the updated `common.sh` from `docker/multiplex` into the private deployment directory after reviewing local lifecycle customizations. Update the daemon before using the new browser. Older daemons retain their existing path input; the app does not infer host sharing from a path string. Docker Desktop must permit sharing the source folder, and the non-root container user needs directory access. The command does not change ownership or permissions recursively.
+
+## Migrating off legacy Dev containers
+
+Installations created before the Docker-free Host default can move conversations to Home through **Settings → System → Workers → Migrate & retire...** (backed by the owner-only `/api/installation/owner/dev-environment/change` route in `packages/protocol/src/dev-environment.ts` and `packages/server/src/server/execution-installation/dev-migration.ts`).
+
+1. **Inspect (`inspect-migration`):** Walks the legacy Dev mount without following symlinks, hashes actual file contents (SHA-256 via inherited `dir_fd`) into `sourceDigest`, and reports conversations, journals, uploads, creations, projects, schedules, `.jsonl` provider transcripts, skipped symlinks, skipped non-inert files, and any unreadable entries.
+2. **Migrate Data (`migrate-data`):**
+   - **Inert-only allowlist:** Copies only `.paseo/` JSON/attachment buckets (`agents`, `agent-journals`, `agent-requests`, `agent-switch-history`, `uploads`, `creations`, `projects`, `schedules`, `message-queues`, `message-queue-attachments`) and `.jsonl` transcripts under `.claude/projects`, `.codex/sessions`, and `.pi/agent/sessions`. Explicitly excludes executable, config, and secret paths (`skill-library`, `.agents`, `.pi/extensions`, `.pi/settings.json`, `local-credential`, `server-id`, daemon keypairs).
+   - **Descriptor-bound I/O & conflict detection:** Reads, backs up (timestamped `0700` directory), and writes strictly through inherited `dir_fd` (`O_NOFOLLOW`, `O_CREAT | O_EXCL`, mode `0600`). Existing Host files are SHA-256 compared: identical files skip cleanly; differing files record `conflictsCount` / `conflictPaths` without overwriting.
+   - **Confined `cwd` remapping:** Normalizes container workspace paths (`/workspace/...`, `/home/paseo/projects/...`, `/home/paseo/...`) with `path.posix.normalize`, confirms containment inside the real Host projects root, and records `vorteo.migrated-from` and `vorteo.legacy-cwd` labels.
+   - **Verified manifest receipt:** Atomically writes `dev-migration-receipt.json` containing the content-hashed `sourceDigest` and a per-file manifest (`scope`, `relPath`, `sourceSha256`, `hostSha256`, `backupSubdir`).
+3. **Destructive Cutover (`remove` or `convert-to-node`):**
+   - **Pre-cutover verification (`verifyMigrationReceiptAndBackup`):** Before either `convert-to-node` or `remove` (for readable Dev data or configured container homes), the Host recomputes content SHA-256 across Dev (catching even same-size/same-mtime edits), parses `dev-migration-receipt.json`, and verifies every manifest entry's bytes in both the backup directory and Host destination. Unresolved conflicts, unreadable entries, empty backups, corrupt receipts, or unavailable sources fail closed.
+   - **Option A — Delete Dev container (`remove`):** Commits a Docker recovery image (`vorteo-dev-recovery:<containerId>`), removes the container by exact ID (never `-v`), and transitions to `removed`.
+   - **Option B — Keep container as a Worker (`convert-to-node`):**
+     1. Probes container OS/arch (`uname -sm`) and `supervisord.conf`.
+     2. Resolves a **version-pinned, SHA-256-verified** Linux Worker payload for the Host's exact `package.json` version — either from a pre-staged Host payload directory (`<installRoot>/worker-payloads/<version>`, `<installRoot>/worker-payloads`, `VORTEO_WORKER_PAYLOAD_DIR`, or `<sourceDir>/dist/vorteo-worker`) containing `VERSION`, `SHA256SUMS.txt`, `install-node.sh`, and `vorteo-node-linux-<arch>`, **or** by cross-compiling from `<sourceDir>/tools/vorteo-node` when Go 1.24+ is installed on the Host. Fails closed before touching legacy `paseo` if neither is available.
+     3. Stages the payload into the container and runs `install-node.sh --payload-dir ... --version <ver> --sha256 <hex> --profile <profile> [--roots /workspace,/home/paseo] --listen 0.0.0.0:9443 --no-service`.
+     4. Captures the durable Docker recovery image (`preserveDevLayer`) **before** modifying `supervisord` or stopping legacy `paseo`.
+     5. Writes a managed `[program:vorteo-worker]` block into `supervisord.conf`, runs `supervisorctl reread && update`, stops legacy `paseo`, starts `vorteo-worker`, verifies `supervisorctl status vorteo-worker` is `RUNNING` both before and after `vorteo-worker doctor --live --expect-profile <profile>` confirms matching live `nodeId`, `fingerprint`, and `profile`.
+     6. On any verification failure, stops `vorteo-worker`, runs `supervisorctl start paseo`, verifies `supervisorctl status paseo` is `RUNNING`, and either confirms verified restoration (staying retryable) or explicitly surfaces recovery failure along with the preserved `recoveryImageId`.
+4. **Receipt:** Transitions to `removed` or `converted` while all primary conversations continue running on Home.

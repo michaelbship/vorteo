@@ -38,6 +38,7 @@ export function classifyQueueAcceptance(
   item: QueueItem,
   providerMessageId: string | undefined,
   history: readonly AgentStreamEvent[],
+  expectedClientMessageId?: string,
 ): QueueAcceptance {
   if (item.delivery.status !== "uncertain") return { kind: "none" };
   const uncertain = item as QueueItem & { delivery: { status: "uncertain" } };
@@ -48,7 +49,7 @@ export function classifyQueueAcceptance(
   let next: { at: number; event: AgentStreamEvent & { type: "timeline" } } | null = null;
   for (const event of history) {
     if (event.type !== "timeline" || event.item.type !== "user_message") continue;
-    if (identifies(event.item, item.id, providerMessageId)) {
+    if (identifies(event.item, expectedClientMessageId ?? item.id, providerMessageId)) {
       identified.set(...evidenceOf(uncertain, event));
       continue;
     }
@@ -70,12 +71,12 @@ export function classifyQueueAcceptance(
 
 function identifies(
   message: { clientMessageId?: string; messageId?: string },
-  itemId: string,
+  expectedClientId: string,
   providerMessageId: string | undefined,
 ): boolean {
   return (
-    message.clientMessageId === itemId ||
-    message.messageId === itemId ||
+    message.clientMessageId === expectedClientId ||
+    message.messageId === expectedClientId ||
     (providerMessageId !== undefined && message.messageId === providerMessageId)
   );
 }
@@ -95,7 +96,13 @@ export function findQueueAcceptanceEvidence(
   item: QueueItem,
   providerMessageId: string | undefined,
   history: readonly AgentStreamEvent[],
+  expectedClientMessageId?: string,
 ): QueueAcceptanceEvidence | null {
-  const acceptance = classifyQueueAcceptance(item, providerMessageId, history);
+  const acceptance = classifyQueueAcceptance(
+    item,
+    providerMessageId,
+    history,
+    expectedClientMessageId,
+  );
   return acceptance.kind === "accepted" ? acceptance.evidence : null;
 }

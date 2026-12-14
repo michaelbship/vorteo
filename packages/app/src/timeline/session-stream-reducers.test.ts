@@ -2040,10 +2040,62 @@ describe("processTimelineResponse", () => {
     expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["Hello"]);
   });
 
+  it.each([
+    {
+      name: "a command error and its own history row",
+      live: { item: { type: "assistant_message", text: "[Error] Command failed" } },
+      entry: { item: { type: "assistant_message", text: "[Error] Command failed" } },
+      expected: { kind: "assistant_message", text: "[Error] Command failed" },
+    },
+    {
+      name: "a reply whose model arrives with its history row",
+      live: {
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Hel", messageId: "reply-1" },
+      },
+      entry: {
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Hello", messageId: "reply-1", model: "opus" },
+      },
+      expected: { text: "Hello", messageId: "reply-1", turnId: "turn-1", model: "opus" },
+    },
+  ])("replaces a live row with its own catch-up row once: $name", ({ live, entry, expected }) => {
+    const currentCursor = { epoch: "epoch-1", startSeq: 1, endSeq: 2 };
+    const streamed = processAgentStreamEvent({
+      ...baseStreamInput,
+      ...makeStreamReducerEvent(
+        { type: "timeline", provider: "claude", ...live } as AgentStreamEventPayload,
+        3,
+      ),
+      currentCursor,
+      hasAuthoritativeBaseline: false,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: streamed.tail,
+      currentHead: streamed.head,
+      currentCursor,
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [{ ...makeTimelineEntry(3, ""), ...entry } as TimelineResponseEntry],
+      },
+    });
+    const rows = [...result.tail, ...result.head];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: streamed.head[0]?.id,
+      ...expected,
+      timelineCursor: { epoch: "epoch-1", seq: 3 },
+    });
+  });
+
   it("reconciles an identified projection with an overlapping anonymous live prefix", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
-      currentHead: [makeAssistantItem("Hel")],
+      currentTail: [{ ...makeSubmittedUserMessage("Hi"), turnId: "turn" }],
+      currentHead: [{ ...makeAssistantItem("Hel"), turnId: "turn", model: "opus" }],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
       payload: {
         ...baseTimelineInput.payload,
@@ -2053,6 +2105,7 @@ describe("processTimelineResponse", () => {
         entries: [
           {
             ...makeTimelineEntry(2, "Hello", "assistant_message", 3),
+            turnId: "turn",
             sourceSeqRanges: [{ startSeq: 2, endSeq: 3 }],
             item: {
               type: "assistant_message",
@@ -2068,7 +2121,72 @@ describe("processTimelineResponse", () => {
       (item) => item.kind === "assistant_message",
     );
     expect(assistants).toHaveLength(1);
-    expect(assistants[0]).toMatchObject({ text: "Hello", messageId: "answer-1" });
+    expect(assistants[0]).toMatchObject({
+      text: "Hello",
+      messageId: "answer-1",
+      turnId: "turn",
+      model: "opus",
+    });
+  });
+
+  it("keeps the second reply's model unset when distinct replies match by prefix", () => {
+    const earlier = { messageId: "reply-1", turnId: "turn-1", model: "opus" };
+    const later = { messageId: "reply-2", turnId: "turn-2" };
+    const currentCursor = { epoch: "epoch-1", startSeq: 1, endSeq: 2 };
+    const forward = processTimelineResponse({
+      ...baseTimelineInput,
+      currentCursor,
+      currentHead: [{ ...makeAssistantItem("Hel"), ...earlier }],
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(3, "Hello"),
+            turnId: later.turnId,
+            item: { type: "assistant_message", text: "Hello", messageId: later.messageId },
+          },
+        ],
+      },
+    });
+    const replacement = processTimelineResponse({
+      ...baseTimelineInput,
+      currentCursor,
+      currentHead: [
+        {
+          ...makeAssistantItem("Hello"),
+          ...later,
+          timelineCursor: { epoch: "epoch-1", seq: 3 },
+        },
+      ],
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: true,
+        startCursor: { seq: 2 },
+        endCursor: { seq: 2 },
+        entries: [
+          {
+            ...makeTimelineEntry(2, "Hel"),
+            turnId: earlier.turnId,
+            item: {
+              type: "assistant_message",
+              text: "Hel",
+              messageId: earlier.messageId,
+              model: earlier.model,
+            },
+          },
+        ],
+      },
+    });
+
+    for (const { tail, head } of [forward, replacement]) {
+      const rows = [...tail, ...head];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ kind: "assistant_message", ...later });
+      expect(rows[0]).not.toHaveProperty("model");
+    }
   });
 
   it("replaces the whole live assistant message when reconciling projected history", () => {
@@ -3362,6 +3480,36 @@ describe("processTimelineResponse", () => {
       startSeq: 1,
       endSeq: 5,
     });
+  });
+
+  it("keeps a reconstructed usage-limit stop separate when prepending older history", () => {
+    const notice = "[System Error] Claude usage limit reached\n\ncode: quota_exhausted";
+    const currentTail = [
+      {
+        ...makeAssistantItem("The build finished."),
+        timelineCursor: { epoch: "epoch-1", seq: 3 },
+      },
+    ];
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentCursor: { epoch: "epoch-1", startSeq: 3, endSeq: 3 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [makeTimelineEntry(1, "The build is running."), makeTimelineEntry(2, notice)],
+      },
+    });
+
+    expect(getAssistantTexts(result.tail)).toEqual([
+      "The build is running.",
+      notice,
+      "The build finished.",
+    ]);
   });
 
   it("coalesces tool call lifecycle rows across the older-page prepend boundary", () => {
@@ -4698,5 +4846,123 @@ describe("createAgentStreamReducerQueue", () => {
 
     expect(commits).toEqual(["agent-1:queued"]);
     expect(scheduler.size).toBe(0);
+  });
+
+  it("reserves tail IDs when canonical forward catch-up starts a new assistant segment after a head thought", () => {
+    const sharedMessageId = "7383009d-833e-49a7-8342-d5fe381a85dc";
+    const currentTail = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", messageId: sharedMessageId, text: "Cycle 1" },
+          },
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+      ],
+      { source: "canonical" },
+    );
+    const currentHead = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "reasoning", text: "Thinking before Cycle 2" },
+          },
+          timestamp: new Date(2000),
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+      ],
+      { source: "live" },
+    );
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail,
+      currentHead,
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            seqStart: 3,
+            seqEnd: 3,
+            timestamp: new Date(3000).toISOString(),
+            provider: "claude",
+            item: {
+              type: "assistant_message",
+              messageId: sharedMessageId,
+              text: "Cycle 2 after thought",
+            },
+          },
+        ],
+      },
+    });
+
+    const combinedIds = [...result.tail, ...result.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(result.tail[0]?.id).toBe(sharedMessageId);
+    expect(result.head[0]?.id).toMatch(new RegExp(`^${sharedMessageId}:segment:`));
+  });
+
+  it("reserves painted tail IDs for live assistant deltas arriving before the authoritative baseline", () => {
+    const sharedMessageId = "7383009d-833e-49a7-8342-d5fe381a85dc";
+    const paintedTail = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: { type: "assistant_message", messageId: sharedMessageId, text: "Cycle 1" },
+          },
+          timestamp: new Date(1000),
+          timelineCursor: { epoch: "epoch-1", seq: 1 },
+        },
+        {
+          event: {
+            type: "timeline",
+            provider: "claude",
+            item: {
+              type: "tool_call",
+              callId: "tool-1",
+              name: "read_file",
+              status: "completed",
+              error: null,
+              detail: { type: "unknown", input: {}, output: null },
+            },
+          },
+          timestamp: new Date(2000),
+          timelineCursor: { epoch: "epoch-1", seq: 2 },
+        },
+      ],
+      { source: "canonical" },
+    );
+
+    const result = processAgentStreamEvent({
+      event: {
+        type: "timeline",
+        provider: "claude",
+        item: { type: "assistant_message", messageId: sharedMessageId, text: "Cycle 2 live" },
+      },
+      seq: 3,
+      epoch: "epoch-1",
+      currentTail: paintedTail,
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
+      timestamp: new Date(3000),
+      hasAuthoritativeBaseline: false,
+    });
+
+    const combinedIds = [...result.tail, ...result.head].map((item) => item.id);
+    expect(new Set(combinedIds).size).toBe(combinedIds.length);
+    expect(result.tail[0]?.id).toBe(sharedMessageId);
+    expect(result.head[0]?.id).toMatch(new RegExp(`^${sharedMessageId}:segment:`));
   });
 });

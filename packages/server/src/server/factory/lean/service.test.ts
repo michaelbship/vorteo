@@ -12,6 +12,7 @@ import { expect, it, vi } from "vitest";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { localAccountPolicy, projectGitHub } from "./bootstrap.js";
+import { releasePausedLease } from "./issue-comments.js";
 import type { ClaimState } from "../project/state.js";
 import { boundPrivatePlan, makePrivatePlan, type PlanLedger } from "./private-plan.js";
 import { createLeanStateStore } from "./state.js";
@@ -1585,19 +1586,31 @@ it("accepts a private plan only from the primary for this claim and fresh reques
   ).resolves.toBeNull();
 });
 
-it.each(["go", "receive", "disclose"] as const)(
-  "checks an issue hold at the final peer %s effect",
+const secondaryEffects = [
+  "go",
+  "receive",
+  "disclose",
+  "direct",
+  "needs-review",
+  "sensitive",
+  "review-plan",
+  "deliver-plan",
+] as const;
+it.each(secondaryEffects)(
+  "enforces the secondary Builder's dispatch and private handoff authority for %s",
   async (effect) => {
     const home = await mkdtemp(path.join(os.tmpdir(), "factory-peer-hold-"));
+    const direct = effect === "direct" || effect === "needs-review" || effect === "sensitive";
+    const building = direct || effect === "go";
     const issue = 7;
     const projectId = "project";
     const repository = "fixture/repository";
     const primary = "primary/project";
     const claimant = "secondary/project";
-    const here = effect === "disclose" ? primary : claimant;
+    const here = effect === "disclose" || effect === "review-plan" ? primary : claimant;
     const branch = "factory/issue-7";
     const base = "a".repeat(40);
-    const head = effect === "go" ? base : "b".repeat(40);
+    const head = building ? base : "b".repeat(40);
     const generation = "72faabf5-f529-4127-847c-01801862edac";
     const now = () => new Date(0);
     const at = now().toISOString();
@@ -1659,7 +1672,10 @@ it.each(["go", "receive", "disclose"] as const)(
         {
           number: issue,
           title: "Issue",
-          labels: ["factory:ready"],
+          labels:
+            effect === "needs-review"
+              ? ["factory:ready", "factory:needs-plan-review"]
+              : ["factory:ready"],
           trust: { trusted: true, reason: "fixture" },
           heavy: false,
           priority: false,
@@ -1670,22 +1686,21 @@ it.each(["go", "receive", "disclose"] as const)(
           sendBacks: [],
         },
       ],
-      pulls:
-        effect === "go"
-          ? []
-          : [
-              {
-                number: 9,
-                head,
-                branch,
-                sameRepo: true,
-                files: plan.record.files,
-                checks: "passing",
-                mergeable: true,
-                trustedThreadsOpen: 0,
-                labels: [],
-              },
-            ],
+      pulls: building
+        ? []
+        : [
+            {
+              number: 9,
+              head,
+              branch,
+              sameRepo: true,
+              files: plan.record.files,
+              checks: "passing",
+              mergeable: true,
+              trustedThreadsOpen: 0,
+              labels: [],
+            },
+          ],
       verdicts: [],
       acceptances: [],
       merged: [],
@@ -1774,6 +1789,7 @@ it.each(["go", "receive", "disclose"] as const)(
           runtimeGo?: Record<
             string,
             {
+              direct?: boolean;
               plan: typeof plan.record;
               at: string;
               builderAgentId: string;
@@ -1813,11 +1829,12 @@ it.each(["go", "receive", "disclose"] as const)(
           workspaceId: "workspace",
         };
         data.privatePlans = { [issue]: plan };
-        if (effect === "receive") {
+        if (effect === "receive" || effect === "deliver-plan") {
           data.runtimeGo = {
             [issue]: {
               plan: plan.record,
               at,
+              direct: effect === "deliver-plan",
               builderAgentId: "builder",
               claimGeneration: generation,
             },
@@ -1872,7 +1889,13 @@ it.each(["go", "receive", "disclose"] as const)(
               version: 1,
               mode: "lean",
               order: [primary],
-              runners: { placement: "host" },
+              runners: {
+                placement: "host",
+                ...(direct || effect === "review-plan" || effect === "deliver-plan"
+                  ? { secondaryDispatch: "direct" }
+                  : {}),
+              },
+              sensitivePaths: effect === "sensitive" ? ["src/**"] : [],
               machines: { [primary]: {}, [claimant]: {} },
             },
           };
@@ -1887,12 +1910,14 @@ it.each(["go", "receive", "disclose"] as const)(
             return { status: 200, body: { ref: "refs/heads/" + branch, object: { sha: head } } };
           },
         },
-        privatePlanPeer: {
-          installation: here,
-          exchange,
-          hasPeer: () => true,
-          listen: async () => async () => {},
-        },
+        privatePlanPeer: direct
+          ? undefined
+          : {
+              installation: here,
+              exchange,
+              hasPeer: () => true,
+              listen: async () => async () => {},
+            },
         hostDispatch: {
           isPrimary: () => here === primary,
           refs: {
@@ -1925,7 +1950,34 @@ it.each(["go", "receive", "disclose"] as const)(
       const bind = group.bind.bind(group);
       const bindIssue = vi.spyOn(group, "bind").mockImplementation(bind);
       runtime = createLeanRuntime(options, group);
-      if (effect === "go") await runtime.reconcile();
+      if (effect === "deliver-plan") {
+        exchange.mockRejectedValueOnce(new Error("Primary offline"));
+        exchange.mockResolvedValue({ authenticatedPeer: primary, payload: true });
+        await runtime.reconcile();
+        await runtime.reconcile();
+        await runtime.reconcile();
+        expect(exchange.mock.calls).toEqual(
+          Array(2).fill([primary, { kind: "review-plan", proposal, head, pullNumber: 9 }]),
+        );
+        return;
+      }
+      if (effect === "review-plan") {
+        const message = { kind: "review-plan" as const, proposal, head, pullNumber: 9 };
+        const store = createPeerPlanStore(state, projectId, issue);
+        expect(await runtime.receivePrivatePlan(claimant, { ...message, head: base })).toBe(false);
+        expect(await store.read()).toBeUndefined();
+        expect(await runtime.receivePrivatePlan(claimant, message)).toBe(true);
+        expect(await runtime.receivePrivatePlan(claimant, message)).toBe(true);
+        expect(await store.read()).toEqual({ proposal, approved: true, direct: true });
+        expect(enqueue).not.toHaveBeenCalled();
+        return;
+      }
+      if (building) await runtime.reconcile();
+      if (direct) {
+        expect(exchange).not.toHaveBeenCalled();
+        expect(enqueue).toHaveBeenCalledTimes(effect === "direct" ? 1 : 0);
+        return;
+      }
       if (effect === "receive") {
         await expect(
           runtime.receivePrivatePlan(primary, { kind: "send-back", decision }),
@@ -2888,6 +2940,398 @@ it("binds rehearsal comments to their issue, purpose and confirmed lease comment
       /Reviewer used the Builder's account.*\n\n<!-- factory-runtime v1 receipt=[a-f0-9]{64} -->$/s,
     );
     expect(calls.at(-1)).toEqual("POST repos/fixture/scratch/issues/7/comments");
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("live lease comments record identity and paused cleanup resolves pre-existing held live leases strictly", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lean-live-lease-pause-"));
+  try {
+    const repository = "fixture/mira";
+    const projectId = "prj_mira";
+    const here = "srv_host/prj_mira";
+    const issue = 157;
+    const at = new Date("2026-12-02T22:39:42.000Z");
+    const expiresAt = "2026-12-02T22:40:42.000Z";
+    const issueUrl = `https://api.github.com/repos/${repository}/issues/${issue}`;
+    const state = createLeanStateStore(home);
+    const receipt = JSON.stringify([repository, here, issue]);
+    const held: ClaimState = {
+      branch: `factory/issue-${issue}`,
+      status: "held",
+      baseSha: "a".repeat(40),
+      attemptId: "attempt-live-157",
+      startedAt: at.toISOString(),
+      archivesAtClaim: [],
+    };
+    const activeBody = [
+      "(AI Generated)",
+      "",
+      `<!-- factory-lease v1 installation=${here} protocol=1 expires=${expiresAt} -->`,
+      "Factory holds the issue lease.",
+    ].join("\n");
+
+    let actor = { id: 42, login: "aubrey" };
+    let listedComments: Array<Record<string, unknown>> = [];
+    let commentBody = activeBody;
+    let listedCalls = 0;
+    const updatedBodies: string[] = [];
+
+    const backend = {
+      async rest(method: string, route: string, body?: unknown) {
+        if (method === "GET" && route === "user") return { status: 200, body: actor };
+        if (method === "GET" && route === `repos/${repository}`)
+          return { status: 200, body: { owner: { login: "aubrey", type: "User" } } };
+        if (
+          method === "GET" &&
+          route === `repos/${repository}/contents/.github/delivery-approvers.json`
+        )
+          return { status: 404, body: {} };
+        if (method === "POST" && route === `repos/${repository}/issues/${issue}/comments`) {
+          commentBody = (body as { body: string }).body;
+          return {
+            status: 201,
+            body: {
+              id: 7001,
+              node_id: "IC_live_7001",
+              issue_url: issueUrl,
+              user: actor,
+              body: commentBody,
+            },
+          };
+        }
+        if (
+          method === "GET" &&
+          route === `repos/${repository}/issues/${issue}/comments?per_page=100&page=1`
+        ) {
+          listedCalls += 1;
+          return { status: 200, body: listedComments };
+        }
+        if (method === "GET" && route === `repos/${repository}/issues/comments/7001`) {
+          return {
+            status: 200,
+            body: {
+              id: 7001,
+              node_id: "IC_live_7001",
+              issue_url: issueUrl,
+              user: actor,
+              body: commentBody,
+            },
+          };
+        }
+        if (method === "POST" && route === "graphql") {
+          const vars = (body as { variables: { id: string; body: string } }).variables;
+          commentBody = vars.body;
+          updatedBodies.push(vars.body);
+          return {
+            status: 200,
+            body: { data: { updateIssueComment: { issueComment: { id: vars.id } } } },
+          };
+        }
+        throw new Error(`unexpected ${method} ${route}`);
+      },
+    };
+
+    const seedHeldLease = async (
+      rehearsalLeaseComments?: Record<
+        string,
+        { id: number; nodeId: string; issueUrl: string; authorId: number } | null
+      >,
+    ) => {
+      await state.mutate(
+        projectId,
+        (
+          ledger: LaunchLedger & {
+            runtimeClaims?: Record<string, ClaimState>;
+            rehearsalLeaseComments?: Record<
+              string,
+              { id: number; nodeId: string; issueUrl: string; authorId: number } | null
+            >;
+          },
+        ) => {
+          ledger.runtimeClaims = { [issue]: held };
+          ledger.leases[issue] = {
+            issue,
+            branch: held.branch,
+            installation: here,
+            protocol: 1,
+            expiresAt,
+            renewedAt: at.toISOString(),
+            seenUnchangedSince: at.toISOString(),
+            released: false,
+          };
+          if (rehearsalLeaseComments === undefined) delete ledger.rehearsalLeaseComments;
+          else ledger.rehearsalLeaseComments = rehearsalLeaseComments;
+        },
+      );
+    };
+
+    // 1. New live lease creation records its comment identity immediately so pause releases without listing.
+    await seedHeldLease();
+    const liveClient = projectGitHub(backend, repository, async () => "live", {
+      issue,
+      readClaim: async () => held,
+      comments: {
+        here,
+        projectId,
+        state,
+        now: () => at,
+        leaseTtlMs: 60_000,
+        sameAccountAllowed: () => false,
+      },
+    });
+    const created = await liveClient.writeIssueComment!({
+      kind: "lease",
+      issue,
+      previous: null,
+      release: false,
+    });
+    expect(created.body).toBe(activeBody);
+    await releasePausedLease(backend, {
+      issue,
+      projectId,
+      repository,
+      here,
+      state,
+      now: new Date("2026-12-02T23:59:07.000Z"),
+      operatorRetry: false,
+      requirePaused: async () => {},
+    });
+    expect(listedCalls).toBe(0);
+    expect((await state.read(projectId)).leases[issue].released).toBe(true);
+    expect(updatedBodies.at(-1)).toContain("Factory released the issue lease.");
+
+    // 2. Rehearsal sentinel null stays fail-closed and is never overwritten by fallback lookup.
+    commentBody = activeBody;
+    listedComments = [
+      { id: 7001, node_id: "IC_live_7001", issue_url: issueUrl, user: actor, body: activeBody },
+    ];
+    await seedHeldLease({ [receipt]: null });
+    await expect(
+      releasePausedLease(backend, {
+        issue,
+        projectId,
+        repository,
+        here,
+        state,
+        now: new Date("2026-12-02T23:59:08.000Z"),
+        operatorRetry: false,
+        requirePaused: async () => {},
+      }),
+    ).rejects.toThrow(/recorded claim and exact lease comment/);
+
+    // 3. Pre-existing held live lease (no local mapping): refuse untrusted author, wrong issue_url, wrong body, and ambiguity.
+    await seedHeldLease(undefined);
+    actor = { id: 99, login: "stranger" };
+    await expect(
+      releasePausedLease(backend, {
+        issue,
+        projectId,
+        repository,
+        here,
+        state,
+        now: new Date("2026-12-02T23:59:08.000Z"),
+        operatorRetry: false,
+        requirePaused: async () => {},
+      }),
+    ).rejects.toThrow(/authenticated lease author/);
+    actor = { id: 42, login: "aubrey" };
+
+    // Wrong issue_url fails closed.
+    listedComments = [
+      {
+        id: 7001,
+        node_id: "IC_live_7001",
+        issue_url: `https://api.github.com/repos/${repository}/issues/999`,
+        user: actor,
+        body: activeBody,
+      },
+    ];
+    await expect(
+      releasePausedLease(backend, {
+        issue,
+        projectId,
+        repository,
+        here,
+        state,
+        now: new Date("2026-12-02T23:59:08.000Z"),
+        operatorRetry: false,
+        requirePaused: async () => {},
+      }),
+    ).rejects.toThrow(/uniquely identify/);
+
+    // Ambiguity (two lease comments for this installation by the actor) fails closed.
+    listedComments = [
+      { id: 7001, node_id: "IC_live_7001", issue_url: issueUrl, user: actor, body: activeBody },
+      {
+        id: 7002,
+        node_id: "IC_live_7002",
+        issue_url: issueUrl,
+        user: actor,
+        body: [
+          "(AI Generated)",
+          "",
+          `<!-- factory-lease v1 installation=${here} protocol=1 expires=2026-12-02T21:00:00.000Z released=2026-12-02T21:00:00.000Z -->`,
+          "Factory released the issue lease.",
+        ].join("\n"),
+      },
+    ];
+    await expect(
+      releasePausedLease(backend, {
+        issue,
+        projectId,
+        repository,
+        here,
+        state,
+        now: new Date("2026-12-02T23:59:08.000Z"),
+        operatorRetry: false,
+        requirePaused: async () => {},
+      }),
+    ).rejects.toThrow(/uniquely identify/);
+
+    // Unique exact match by trusted actor resolves, persists mapping, updates GitHub, and releases lease.
+    listedComments = [
+      { id: 7001, node_id: "IC_live_7001", issue_url: issueUrl, user: actor, body: activeBody },
+    ];
+    await releasePausedLease(backend, {
+      issue,
+      projectId,
+      repository,
+      here,
+      state,
+      now: new Date("2026-12-02T23:59:09.000Z"),
+      operatorRetry: false,
+      requirePaused: async () => {},
+    });
+    const after = (await state.read(projectId)) as LaunchLedger & {
+      rehearsalLeaseComments?: Record<string, { id: number; nodeId: string } | null>;
+    };
+    expect(after.leases[issue].released).toBe(true);
+    expect(after.rehearsalLeaseComments?.[receipt]).toMatchObject({
+      id: 7001,
+      nodeId: "IC_live_7001",
+    });
+    expect(commentBody).toContain("released=2026-12-02T23:59:09.000Z");
+
+    // 4. Delayed live POST response from an older claim attempt must not overwrite a newer attempt's receipt.
+    await seedHeldLease(undefined);
+    let markPostDispatched!: () => void;
+    const postDispatched = new Promise<void>((resolve) => {
+      markPostDispatched = resolve;
+    });
+    let releaseDeferredPost!: () => void;
+    const deferredPost = new Promise<void>((resolve) => {
+      releaseDeferredPost = resolve;
+    });
+    const delayedBackend = {
+      async rest(method: string, route: string, body?: unknown) {
+        if (method === "POST" && route === `repos/${repository}/issues/${issue}/comments`) {
+          markPostDispatched();
+          await deferredPost;
+          return {
+            status: 201,
+            body: {
+              id: 7001,
+              node_id: "IC_stale_7001",
+              issue_url: issueUrl,
+              user: actor,
+              body: (body as { body: string }).body,
+            },
+          };
+        }
+        return backend.rest(method, route, body);
+      },
+    };
+    const delayedClient = projectGitHub(delayedBackend, repository, async () => "live", {
+      issue,
+      readClaim: async () => held,
+      comments: {
+        here,
+        projectId,
+        state,
+        now: () => at,
+        leaseTtlMs: 60_000,
+        sameAccountAllowed: () => false,
+      },
+    });
+    const pendingCreate = delayedClient.writeIssueComment!({
+      kind: "lease",
+      issue,
+      previous: null,
+      release: false,
+    });
+    await postDispatched;
+    await state.mutate(
+      projectId,
+      (
+        ledger: LaunchLedger & {
+          runtimeClaims?: Record<string, ClaimState>;
+          rehearsalLeaseComments?: Record<
+            string,
+            { id: number; nodeId: string; issueUrl: string; authorId: number } | null
+          >;
+        },
+      ) => {
+        ledger.runtimeClaims = {
+          [issue]: { ...held, attemptId: "attempt-live-157-newer" },
+        };
+        ledger.rehearsalLeaseComments = {
+          [receipt]: {
+            id: 7099,
+            nodeId: "IC_newer_7099",
+            issueUrl,
+            authorId: actor.id,
+          },
+        };
+      },
+    );
+    releaseDeferredPost();
+    await pendingCreate;
+    const preserved = (await state.read(projectId)) as LaunchLedger & {
+      rehearsalLeaseComments?: Record<string, { id: number; nodeId: string } | null>;
+    };
+    expect(preserved.rehearsalLeaseComments?.[receipt]).toMatchObject({
+      id: 7099,
+      nodeId: "IC_newer_7099",
+    });
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("only lets the verified Host owner change this project's runner capacity", async () => {
+  const home = await mkdtemp(path.join(os.tmpdir(), "lean-owner-capacity-"));
+  try {
+    const fixture = operationalFixture(home, () => new Date());
+    const runtime = fixture.open().runtime;
+    const handlers = createLeanHandlers(
+      (id) => (id === "fixture" ? runtime : null),
+      () => new Date(),
+      {
+        ownerIngressReady: async () => true,
+      },
+    );
+    const method = "factory.lean.local.set";
+    const input = { projectId: "fixture", runners: 2 };
+    await expect(
+      handlers.invokeSocket(method, input, {
+        principalId: "owner",
+        credential: "password",
+      }),
+    ).rejects.toThrow();
+    await expect(handlers.invokeOwner(method, input, async () => false)).rejects.toThrow();
+    await expect(
+      handlers.invokeOwner(method, { ...input, projectId: "elsewhere" }, async () => true),
+    ).rejects.toThrow();
+    expect((await fixture.state.read("fixture")).local.runners).toBe(1);
+    await expect(handlers.invokeOwner(method, input, async () => true)).resolves.toMatchObject({
+      runners: 2,
+    });
+    expect((await createLeanStateStore(home).read("fixture")).local).toEqual({
+      runners: 2,
+      heavyQueueLimit: 0,
+    });
   } finally {
     await rm(home, { recursive: true, force: true });
   }

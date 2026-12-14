@@ -7585,4 +7585,250 @@ describe("respectful ACP probing defaults and hygiene", () => {
       await connection.close();
     }
   });
+
+  it("lets turnOutcome inspect assistant text, tool counts, and RPC errors to emit usageLimit failures", async () => {
+    const observed: Array<{
+      state: string;
+      assistantText: string;
+      toolCallCount: number;
+      errorCode?: string;
+    }> = [];
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        const { prompt } = request.params as { prompt: Array<{ type: string; text?: string }> };
+        const text = prompt.find((part) => part.type === "text")?.text ?? "";
+        if (text === "first") {
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "quota stop" },
+            },
+          });
+          instance.respond(request, { stopReason: "end_turn" });
+          return true;
+        }
+        if (text === "second") {
+          instance.reject(request, "quota rpc error");
+          return true;
+        }
+        return false;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "turn-outcome-test",
+      label: "Turn Outcome Test",
+      connector: harness.connector,
+      transformers: [
+        {
+          turnOutcome({ state, assistantText, toolCallCount, error }) {
+            observed.push({ state, assistantText, toolCallCount, errorCode: error?.code });
+            if (state === "completed" && toolCallCount === 0 && assistantText === "quota stop") {
+              return {
+                state: "failed",
+                error: {
+                  message: assistantText,
+                  code: "quota_exhausted",
+                  usageLimit: { resetsAt: "2026-12-01T00:00:00.000Z", unproductive: true },
+                },
+              };
+            }
+            if (state === "failed" && error?.message.includes("quota rpc")) {
+              return {
+                state: "failed",
+                error: {
+                  ...error,
+                  code: "quota_exhausted",
+                  usageLimit: { unproductive: toolCallCount === 0 },
+                },
+              };
+            }
+            return null;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "c1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "first" }] },
+        },
+      });
+
+      const findFailed = () =>
+        events.find((event) => event.type === "session.turn" && event.state === "failed");
+      const failedCount = () =>
+        events.filter((event) => event.type === "session.turn" && event.state === "failed").length;
+
+      await expect.poll(findFailed).toMatchObject({
+        type: "session.turn",
+        state: "failed",
+        error: {
+          message: "quota stop",
+          code: "quota_exhausted",
+          usageLimit: { resetsAt: "2026-12-01T00:00:00.000Z", unproductive: true },
+        },
+      });
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "c2",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "second" }] },
+        },
+      });
+
+      await expect.poll(failedCount).toBe(2);
+      expect(observed).toEqual([
+        { state: "completed", assistantText: "quota stop", toolCallCount: 0, errorCode: undefined },
+        { state: "failed", assistantText: "", toolCallCount: 0, errorCode: "-32603" },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("does not send a sleeping-timer steer follow-up when its cancel write rejects after prompt resolution", async () => {
+    let pendingPrompt: ConnectorRequest | null = null;
+    let promptCount = 0;
+    const harness = connectorHarness({
+      handleRequest(instance, request) {
+        if (request.method !== "session/prompt") return false;
+        promptCount += 1;
+        if (promptCount === 1) {
+          pendingPrompt = request;
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "sleep-timer",
+              name: "schedule",
+              status: "in_progress",
+              kind: "other",
+              title: "Schedule timer",
+              rawInput: { DurationSeconds: 14400 },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Sleeping on timer." },
+            },
+          });
+          instance.notify("session/update", {
+            sessionId: "connector-session",
+            update: { sessionUpdate: "usage_update", used: 100, size: 1000 },
+          });
+          return true;
+        }
+        instance.respond(request, { stopReason: "end_turn" });
+        return true;
+      },
+    });
+    const connector = async () => {
+      const inner = await harness.connector();
+      const writer = inner.writable.getWriter();
+      const writable = new WritableStream<AcpStreamMessage>({
+        async write(message) {
+          if ("method" in message && message.method === "session/cancel") {
+            const instance = harness.instances[harness.instances.length - 1]!;
+            if (pendingPrompt) {
+              const req = pendingPrompt;
+              pendingPrompt = null;
+              instance.respond(req, { stopReason: "end_turn" });
+            }
+            await new Promise((resolve) => setTimeout(resolve, 25));
+            throw new Error("cancel write failed");
+          }
+          await writer.write(message);
+        },
+        close: () => writer.close(),
+        abort: (reason) => writer.abort(reason),
+      });
+      return { readable: inner.readable, writable };
+    };
+    const registration = runAcpProvider({
+      id: "cancel-race-test",
+      label: "Cancel Race Test",
+      connector,
+      acpOptions: {
+        deferTurnOnRunningTools: {
+          keepsTurnOpen(toolCall) {
+            return toolCall.name !== "schedule";
+          },
+        },
+      },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "prompt.steer"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "sleep-1",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "Wait on timer" }] },
+        },
+      });
+      await waitForEvent(events, (event) => event.type === "session.usage");
+
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "steer-fail",
+          delivery: "steer",
+          input: { type: "message", content: [{ type: "text", text: "Wake up" }] },
+        },
+      });
+      await expect
+        .poll(() => events)
+        .toContainEqual(
+          expect.objectContaining({
+            type: "session.notice",
+            notice: expect.objectContaining({
+              id: "acp:steer-error:steer-fail",
+              severity: "error",
+              title: "Follow-up prompt failed",
+            }),
+          }),
+        );
+      await expect
+        .poll(() => events)
+        .toContainEqual({
+          type: "session.turn",
+          sessionId: "session-1",
+          turnId: "acp:sleep-1",
+          state: "completed",
+        });
+      expect(promptCount).toBe(1);
+    } finally {
+      await connection.close();
+    }
+  });
 });

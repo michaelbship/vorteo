@@ -1,12 +1,12 @@
 import { ActionFooter } from "@/components/ui/action-footer";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { useFocusEffect } from "expo-router/react-navigation";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, MoreVertical, Pencil, Plus } from "lucide-react-native";
+import { MoreVertical, Pencil, Plus } from "lucide-react-native";
 import { ProjectIconView } from "@/components/project-icon-view";
 import type {
   PaseoConfigRaw,
@@ -107,14 +107,12 @@ export interface ProjectSettingsScreenProps {
   serverId: string;
   projectId: string;
   onBackToProjects: () => void;
-  showBackToProjects: boolean;
 }
 
 export default function ProjectSettingsScreen({
   serverId,
   projectId,
   onBackToProjects,
-  showBackToProjects,
 }: ProjectSettingsScreenProps) {
   const { projects } = useProjects();
   const project = useMemo(
@@ -162,12 +160,9 @@ export default function ProjectSettingsScreen({
 
   if (!project || !selectedHost || !client) {
     return (
-      <NoEditableTarget
-        projectName={project?.projectName ?? null}
-        reason={target}
-        onBackToProjects={onBackToProjects}
-        showBackToProjects={showBackToProjects}
-      />
+      <ProjectSettingsSheet title={project?.projectName} onClose={onBackToProjects}>
+        <NoEditableTarget projectName={project?.projectName ?? null} reason={target} />
+      </ProjectSettingsSheet>
     );
   }
 
@@ -178,16 +173,41 @@ export default function ProjectSettingsScreen({
       client={client}
       isHostGone={isHostGone}
       onBackToProjects={onBackToProjects}
-      showBackToProjects={showBackToProjects}
     />
   );
 }
 
+function ProjectSettingsSheet({
+  title,
+  onClose,
+  children,
+  footer,
+}: {
+  title?: string;
+  onClose: () => void;
+  children: ReactNode;
+  footer?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const header = useMemo(() => ({ title: title ?? t("settings.projects") }), [title, t]);
+  return (
+    <AdaptiveModalSheet
+      visible
+      header={header}
+      onClose={onClose}
+      footer={footer}
+      desktopMaxWidth={720}
+      testID="project-settings-modal"
+    >
+      {children}
+    </AdaptiveModalSheet>
+  );
+}
+type RenderProjectSheet = (content: ReactNode, footer?: ReactNode) => ReactNode;
+
 function NoEditableTarget({
   projectName,
   reason,
-  onBackToProjects,
-  showBackToProjects,
 }: {
   projectName?: string | null;
   reason?: ProjectHostTargetResult<{
@@ -197,8 +217,6 @@ function NoEditableTarget({
     rootPath: string;
     entry: ProjectHostEntry;
   }>;
-  onBackToProjects: () => void;
-  showBackToProjects: boolean;
 }) {
   const { t } = useTranslation();
   // Say why nothing is editable when the project is known; otherwise keep the generic line.
@@ -215,35 +233,9 @@ function NoEditableTarget({
     message = t("projectHostTarget.settingsNoFolder", { project: projectName });
   }
   return (
-    <View style={styles.noTargetContainer}>
-      {showBackToProjects ? <BackToProjectsButton onPress={onBackToProjects} /> : null}
+    <View style={styles.noTargetContainer} testID="project-no-editable-target">
       <Text style={styles.noTargetText}>{message}</Text>
-      {showBackToProjects ? (
-        <Button
-          testID="project-settings-back-button"
-          onPress={onBackToProjects}
-          variant="secondary"
-        >
-          {t("settings.project.backToProjects")}
-        </Button>
-      ) : null}
     </View>
-  );
-}
-
-function BackToProjectsButton({ onPress }: { onPress: () => void }) {
-  const { t } = useTranslation();
-  return (
-    <Button
-      testID="project-settings-back-link"
-      accessibilityLabel={t("settings.project.backToProjects")}
-      onPress={onPress}
-      variant="ghost"
-      leftIcon={ArrowLeft}
-      style={styles.backButton}
-    >
-      {t("settings.project.backToProjects")}
-    </Button>
   );
 }
 
@@ -253,7 +245,6 @@ interface ProjectSettingsBodyProps {
   client: DaemonClient;
   isHostGone: boolean;
   onBackToProjects: () => void;
-  showBackToProjects: boolean;
 }
 
 function ProjectSettingsBody({
@@ -262,7 +253,6 @@ function ProjectSettingsBody({
   client,
   isHostGone,
   onBackToProjects,
-  showBackToProjects,
 }: ProjectSettingsBodyProps) {
   const { t } = useTranslation();
   const [isEditSheetOpen, setIsEditSheetOpen] = useState(false);
@@ -327,79 +317,87 @@ function ProjectSettingsBody({
     void readQuery.refetch();
   }, [readQuery]);
 
-  return (
-    <View role="main" style={styles.body}>
-      {showBackToProjects ? <BackToProjectsButton onPress={onBackToProjects} /> : null}
-
-      <View style={styles.headerBlock}>
-        <View style={styles.titleRow}>
-          <ProjectTitleIcon
-            iconDataUri={projectIconDataUri}
-            projectName={selectedHost.projectName}
-            projectViewKey={project.viewKey}
-          />
-          <Text style={styles.projectTitle} numberOfLines={1}>
-            {selectedHost.projectName}
-          </Text>
-          {systemProject && !supportsCustomIcon ? null : (
-            <Pressable
-              testID="project-edit-button"
-              accessibilityRole="button"
-              accessibilityLabel={t("settings.project.edit.title")}
-              onPress={openEditSheet}
-              hitSlop={8}
-              style={styles.editButton}
-            >
-              <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
-            </Pressable>
-          )}
+  const renderSheet: RenderProjectSheet = (content, footer) => (
+    <ProjectSettingsSheet
+      title={selectedHost.projectName}
+      onClose={onBackToProjects}
+      footer={footer}
+    >
+      <View role="main" style={styles.body}>
+        <View style={styles.headerBlock}>
+          <View style={styles.titleRow}>
+            <ProjectTitleIcon
+              iconDataUri={projectIconDataUri}
+              projectName={selectedHost.projectName}
+              projectViewKey={project.viewKey}
+            />
+            <Text style={styles.projectTitle} numberOfLines={1}>
+              {selectedHost.projectName}
+            </Text>
+            {systemProject && !supportsCustomIcon ? null : (
+              <Pressable
+                testID="project-edit-button"
+                accessibilityRole="button"
+                accessibilityLabel={t("settings.project.edit.title")}
+                onPress={openEditSheet}
+                hitSlop={8}
+                style={styles.editButton}
+              >
+                <Pencil size={ICON_SIZE} color={styles.iconColor.color} />
+              </Pressable>
+            )}
+          </View>
+          {systemProject ? (
+            <Alert
+              size="sm"
+              variant="info"
+              testID="system-project-note"
+              title={t("settings.project.system.title")}
+              description={t("settings.project.system.description")}
+            />
+          ) : null}
         </View>
-        {systemProject ? (
-          <Alert
-            size="sm"
-            variant="info"
-            testID="system-project-note"
-            title={t("settings.project.system.title")}
-            description={t("settings.project.system.description")}
-          />
-        ) : null}
+
+        <ProjectEditSheet
+          // A new instance per open seeds the form from the project as it stands now.
+          key={`${selectedHost.serverId}:${selectedHost.projectId}:${editSessionId}`}
+          visible={isEditSheetOpen}
+          onClose={closeEditSheet}
+          serverId={selectedHost.serverId}
+          projectId={selectedHost.projectId}
+          projectViewKey={project.viewKey}
+          client={client}
+          supportsCustomIcon={supportsCustomIcon}
+          nameLockedReason={systemProject ? t("settings.project.edit.nameLockedSystem") : null}
+          snapshot={editSnapshot}
+        />
+
+        {content}
+        <ProjectExclusionsSection
+          rootPath={selectedHost.repoRoot}
+          serverId={selectedHost.serverId}
+        />
       </View>
-
-      <ProjectEditSheet
-        // A new instance per open seeds the form from the project as it stands now.
-        key={`${selectedHost.serverId}:${selectedHost.projectId}:${editSessionId}`}
-        visible={isEditSheetOpen}
-        onClose={closeEditSheet}
-        serverId={selectedHost.serverId}
-        projectId={selectedHost.projectId}
-        projectViewKey={project.viewKey}
-        client={client}
-        supportsCustomIcon={supportsCustomIcon}
-        nameLockedReason={systemProject ? t("settings.project.edit.nameLockedSystem") : null}
-        snapshot={editSnapshot}
-      />
-
-      {renderContent({
-        readQuery,
-        loadedConfig,
-        loadedRevision,
-        hasUncommittedWorktreeSetupChanges,
-        readError,
-        selectedHost,
-        queryKey,
-        client,
-        onReload: handleReload,
-        isHostGone,
-        onBackToProjects,
-        showBackToProjects,
-      })}
-
-      <ProjectExclusionsSection rootPath={selectedHost.repoRoot} serverId={selectedHost.serverId} />
-    </View>
+    </ProjectSettingsSheet>
   );
+  return renderContent({
+    renderSheet,
+
+    readQuery,
+    loadedConfig,
+    loadedRevision,
+    hasUncommittedWorktreeSetupChanges,
+    readError,
+    selectedHost,
+    queryKey,
+    client,
+    onReload: handleReload,
+    isHostGone,
+  });
 }
 
 interface RenderContentInput {
+  renderSheet: RenderProjectSheet;
   readQuery: ReturnType<typeof useQuery<ReadProjectConfigData>>;
   loadedConfig: PaseoConfigRaw | null;
   loadedRevision: PaseoConfigRevision | null;
@@ -410,11 +408,10 @@ interface RenderContentInput {
   client: DaemonClient;
   onReload: () => void;
   isHostGone: boolean;
-  onBackToProjects: () => void;
-  showBackToProjects: boolean;
 }
 
 function renderContent({
+  renderSheet,
   readQuery,
   loadedConfig,
   loadedRevision,
@@ -425,39 +422,34 @@ function renderContent({
   client,
   onReload,
   isHostGone,
-  onBackToProjects,
-  showBackToProjects,
 }: RenderContentInput) {
   if (readQuery.isLoading) {
-    return (
+    return renderSheet(
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
-      </View>
+      </View>,
     );
   }
 
   if (readQuery.isError) {
-    return <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />;
-  }
-
-  if (readError) {
-    return <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />;
-  }
-
-  if (isHostGone) {
-    return (
-      <NoEditableTarget
-        onBackToProjects={onBackToProjects}
-        showBackToProjects={showBackToProjects}
-      />
+    return renderSheet(
+      <ReadFailureCallout kind="transport" error={readQuery.error} onReload={onReload} />,
     );
   }
 
+  if (readError) {
+    return renderSheet(
+      <ReadFailureCallout kind={readError.code} error={null} onReload={onReload} />,
+    );
+  }
+
+  if (isHostGone) return renderSheet(<NoEditableTarget />);
+
   if (!loadedConfig) {
-    return (
+    return renderSheet(
       <View style={styles.centered}>
         <LoadingSpinner color={ResolveSpinnerColor()} />
-      </View>
+      </View>,
     );
   }
 
@@ -465,6 +457,7 @@ function renderContent({
   return (
     <ProjectConfigForm
       key={formKey}
+      renderSheet={renderSheet}
       baseConfig={loadedConfig}
       revision={loadedRevision}
       hasUncommittedWorktreeSetupChanges={hasUncommittedWorktreeSetupChanges}
@@ -545,6 +538,7 @@ function errorToDetail(error: unknown): string | null {
 }
 
 interface ProjectConfigFormProps {
+  renderSheet: RenderProjectSheet;
   baseConfig: PaseoConfigRaw;
   revision: PaseoConfigRevision | null;
   hasUncommittedWorktreeSetupChanges: boolean;
@@ -555,6 +549,7 @@ interface ProjectConfigFormProps {
 }
 
 function ProjectConfigForm({
+  renderSheet,
   baseConfig,
   revision,
   hasUncommittedWorktreeSetupChanges,
@@ -763,7 +758,7 @@ function ProjectConfigForm({
   const isWriteFailed = writeError?.code === "write_failed";
   const saveDisabled = saveMutation.isPending || isStale || hasInvalidScripts;
 
-  return (
+  return renderSheet(
     <View>
       <SettingsGroup
         title={t("settings.project.worktree.title")}
@@ -884,21 +879,6 @@ function ProjectConfigForm({
         </View>
       ) : null}
 
-      <ActionFooter style={styles.footer}>
-        <Button
-          testID="save-button"
-          accessibilityLabel={t("settings.project.actions.save")}
-          variant="default"
-          disabled={saveDisabled}
-          loading={saveMutation.isPending}
-          onPress={handleSave}
-        >
-          {saveMutation.isPending
-            ? t("settings.project.actions.saving")
-            : t("settings.project.actions.save")}
-        </Button>
-      </ActionFooter>
-
       {editingScript ? (
         <ScriptEditModal
           script={editingScript}
@@ -907,7 +887,21 @@ function ProjectConfigForm({
           onSave={handleSaveEditing}
         />
       ) : null}
-    </View>
+    </View>,
+    <ActionFooter style={styles.footer}>
+      <Button
+        testID="save-button"
+        accessibilityLabel={t("settings.project.actions.save")}
+        variant="default"
+        disabled={saveDisabled}
+        loading={saveMutation.isPending}
+        onPress={handleSave}
+      >
+        {saveMutation.isPending
+          ? t("settings.project.actions.saving")
+          : t("settings.project.actions.save")}
+      </Button>
+    </ActionFooter>,
   );
 }
 
@@ -1195,10 +1189,6 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     padding: theme.spacing[4],
     gap: theme.spacing[2],
-  },
-  backButton: {
-    alignSelf: "flex-start",
-    paddingHorizontal: 0,
   },
   headerBlock: {
     marginTop: theme.spacing[2],
