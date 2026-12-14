@@ -85,13 +85,37 @@ it("resolves the account from the saved definition before picker rows arrive", (
 });
 
 it.each([
-  [undefined, "High", "C3 · Sol · High", undefined, undefined],
-  ["previous", "High", "C3 · Sol · High", undefined, undefined],
-  ["previous", "Low", "C3 L · Low", undefined, undefined],
-  ["previous", "Low", "Read only · C3 · Sol · Low", "read-only", "C3 · Sol · Low · Read only"],
+  [
+    undefined,
+    "High",
+    "Sol · High · C3",
+    undefined,
+    "Current settings: model Sol, reasoning High, account Codex 3 (Studio)",
+  ],
+  [
+    "previous",
+    "High",
+    "Sol · High · C3",
+    undefined,
+    "Current settings: model Sol, reasoning High, account Codex 3 (Studio)",
+  ],
+  [
+    "previous",
+    "Low",
+    "Sol · Low · L",
+    undefined,
+    "Profile (Low, Sol · Low · L), account Codex 3 (Studio)",
+  ],
+  [
+    "previous",
+    "Low",
+    "Sol · Low · Read only · C3",
+    "read-only",
+    "Current settings: model Sol, reasoning Low, permissions Read only, account Codex 3 (Studio)",
+  ],
 ] as const)(
   "uses the effective conversation settings for %s at %s with caption %s",
-  (selectedProfileId, level, caption, currentModeId, configuration) => {
+  (selectedProfileId, level, caption, currentModeId, accessibilityLabel) => {
     const definitions = [
       { id: "previous", name: "Low", provider: "managed", model: "Sol", thinkingOptionId: "low" },
     ];
@@ -129,16 +153,12 @@ it.each([
       now: 0,
     });
     expect(result.triggerLabel).toBe(caption);
-    expect(result.accessibilityLabel).toBe(
-      caption.includes("Sol")
-        ? `Choose profile, current configuration: ${configuration ?? caption}, account Codex 3 (Studio)`
-        : "Profile (Low, C3 L · Low), account Codex 3 (Studio)",
-    );
+    expect(result.accessibilityLabel).toBe(accessibilityLabel);
   },
 );
 
 it.each([
-  ["codex-third", "codex", "codex-third", "Choose profile, current configuration: codex-third"],
+  ["codex-third", "codex", "codex-third", "Current settings: account codex-third"],
   [undefined, undefined, "Choose profile", "Choose profile"],
 ])(
   "keeps the known account or uses the empty caption",
@@ -309,7 +329,7 @@ it.each([
       view: { kind: "loading" },
       now: 0,
     });
-    expect(caption.accessibilityLabel).toMatch(canSave ? /current configuration/ : /^Profile/);
+    expect(caption.accessibilityLabel).toMatch(canSave ? /^Current settings:/ : /^Profile/);
     expect(Boolean(settings.saveSeed)).toBe(canSave);
   },
 );
@@ -525,4 +545,135 @@ it.each([
     entries: [entry],
   });
   expect(settings.saveSeed?.modelId).toBe("model");
+});
+
+it.each([
+  ["claude-opus-4-1-20250805", "Opus 4.1"],
+  ["claude-3-5-sonnet-20241022", "Sonnet 3.5"],
+  ["claude-haiku-5-5", "Haiku 5.5"],
+  ["gpt-5.1-codex-max", "GPT-5.1 Codex Max"],
+  ["gpt-5.2", "GPT-5.2"],
+  ["unfamiliar-model-v2", "unfamiliar-model-v2"],
+])("shortens unlisted model id %s to %s in running conversation captions", (model, label) => {
+  const settings = presentationChoices({
+    existingConversation: true,
+    definitions: [],
+    entries: [{ provider: "claude-work", enabled: true, status: "ready", models: [] }],
+    currentProvider: "claude-work",
+    currentModel: model,
+    providers: {},
+    accountIndependent: false,
+  });
+  expect(settings.conversation?.modelLabel).toBe(label);
+  expect(settings.runningModelLabel).toBe(label);
+});
+
+it.each([
+  {
+    name: "recorded model and level",
+    input: { reasoningLabel: "High" },
+    wide: "Fable 5.2 · High · Bypass · Work",
+    narrow: "Fable 5.2 · High",
+  },
+  {
+    name: "a level nothing recorded",
+    input: { reasoningLabel: "Medium", reasoningIsDefault: true },
+    wide: "Fable 5.2 · Medium (default) · Bypass · Work",
+    narrow: "Fable 5.2 · Medium (default)",
+  },
+  {
+    name: "a model and level nothing recorded",
+    input: { reasoningLabel: "Medium", reasoningIsDefault: true, modelIsDefault: true },
+    wide: "Fable 5.2 (default) · Medium (default) · Bypass · Work",
+    narrow: "Fable 5.2 (default) · Medium (default)",
+  },
+])("leads with model and level for $name, keeping only them on a phone", (row) => {
+  for (const [compactName, expected] of [
+    [false, row.wide],
+    [true, row.narrow],
+  ] as const) {
+    const result = selectedPresetPresentation({
+      currentProvider: "claude-work",
+      entries: [{ provider: "claude-work", label: "Work" }],
+      definitions: [],
+      view: { kind: "loading" },
+      now: 0,
+      compactName,
+      ...row.input,
+      conversation: { modelLabel: "Fable 5.2", modeLabel: "Bypass" },
+    });
+    expect(result.triggerLabel).toBe(expected);
+    expect(result.accessibilityLabel).not.toContain("Choose profile");
+  }
+});
+
+it("leads with model and level for a matched profile and keeps profile-first one switch away", () => {
+  const base = {
+    selectedProfileId: "fable-h",
+    selectedProfileName: "Fable H",
+    currentProvider: "claude-work",
+    entries: [{ provider: "claude-work", label: "Work" }],
+    definitions: [{ id: "fable-h", name: "Fable H", provider: "claude-work" }],
+    view: { kind: "loading" as const },
+    now: 0,
+    compactName: false,
+    reasoningLabel: "High",
+    runningModelLabel: "Fable 5.2",
+  };
+  const modelFirst = selectedPresetPresentation(base);
+  expect(modelFirst.triggerLabel).toBe("Fable 5.2 · High · Fable H");
+  expect(modelFirst.accessibilityLabel).toBe(
+    "Profile (Fable H, Fable 5.2 · High · Fable H), account Work",
+  );
+  expect(selectedPresetPresentation({ ...base, compactName: true }).triggerLabel).toBe(
+    "Fable 5.2 · High",
+  );
+  expect(
+    selectedPresetPresentation({ ...base, profileCaption: "profile-first" }).triggerLabel,
+  ).toBe("Work Fable H · High");
+});
+
+it("names a matching saved profile without attaching it when settings match", () => {
+  const entry: ProviderSnapshotEntry = {
+    provider: "claude-work",
+    enabled: true,
+    status: "ready",
+    defaultModeId: "plan",
+    modes: [{ id: "plan", label: "Plan" }],
+    models: [
+      {
+        provider: "claude-work",
+        id: "claude-sonnet",
+        label: "Sonnet",
+        defaultThinkingOptionId: "high",
+      },
+    ],
+  };
+  const settings = presentationChoices({
+    existingConversation: true,
+    currentProvider: "claude-work",
+    currentModel: "claude-sonnet",
+    currentThinkingOptionId: "high",
+    currentModeId: "plan",
+    accountIndependent: true,
+    providers: { "claude-work": { extends: "claude" } },
+    entries: [entry],
+    threadSettings: { entry, model: "claude-sonnet", thinkingOptionId: "high", features: [] },
+    definitions: [{ id: "saved", name: "Review", provider: "claude" }],
+  });
+  expect(settings.saveSeed).toBeUndefined();
+  expect(settings.conversation?.matchingProfileName).toBe("Review");
+  const result = selectedPresetPresentation({
+    ...settings,
+    currentProvider: "claude-work",
+    entries: [{ provider: "claude-work", label: "Work" }],
+    definitions: [{ id: "saved", name: "Review", provider: "claude" }],
+    view: { kind: "loading" },
+    now: 0,
+    compactName: false,
+  });
+  expect(result.triggerLabel).toBe("Sonnet · High · Plan · Work · matches Review");
+  expect(result.accessibilityLabel).toBe(
+    "Current settings: model Sonnet, reasoning High, permissions Plan, account Work, matches profile Review",
+  );
 });

@@ -4,6 +4,7 @@ import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { findModelByReference } from "@/provider-selection/model-catalog";
 import { permissionModeLabel, profilePermissionMismatch } from "./permission-mismatch";
 import { effectiveModel, effectiveReasoning } from "./shared-choices";
+import { shortModelName } from "./model-name";
 import type { AgentProfileSeed } from "./internal/profile-form-model";
 
 export interface ThreadProfileSettings {
@@ -45,10 +46,23 @@ export function presentationChoices(input: PresentationInput) {
       ? input.currentThinkingOptionId
       : (input.currentThinkingOptionId ?? definition?.thinkingOptionId),
   });
+  const runningModelLabel = input.existingConversation
+    ? resolveConversationModelLabel(entry, input.currentModel)
+    : undefined;
   return {
     ...runningConversationPresentation(input, definition, entry, reasoning?.id),
+    runningModelLabel,
     reasoningLabel: reasoning?.label,
   };
+}
+
+function resolveConversationModelLabel(
+  entry: ProviderSnapshotEntry | undefined,
+  currentModel: string | null | undefined,
+): string | undefined {
+  const modelId = currentModel?.trim();
+  if (!modelId) return undefined;
+  return findModelByReference(entry?.models ?? null, modelId)?.label ?? shortModelName(modelId);
 }
 
 function runningConversationPresentation(
@@ -61,7 +75,18 @@ function runningConversationPresentation(
   const comparison = conversationProfileComparison(input);
   const linkedMatch =
     definition && comparison?.catalogReady ? comparison.match(definition, true) : "unknown";
-  const conversation = unmatchedConversation(input, definition, entry, reasoningId, linkedMatch);
+  const matchedProfile =
+    !definition && comparison
+      ? input.definitions?.find((profile) => comparison.match(profile) === "match")
+      : undefined;
+  const conversation = unmatchedConversation(
+    input,
+    definition,
+    entry,
+    reasoningId,
+    linkedMatch,
+    matchedProfile?.name,
+  );
   const saveSeed =
     conversation &&
     (!definition || linkedMatch === "differs") &&
@@ -286,9 +311,10 @@ function unmatchedConversation(
   entry: ProviderSnapshotEntry | undefined,
   reasoningId?: string,
   linkedMatch: ProfileMatch = "unknown",
+  matchingProfileName?: string,
 ) {
   const { currentProvider, currentModel, currentModeId } = input;
-  const modelId = currentModel ?? "";
+  const modelId = currentModel?.trim() ?? "";
   const models = entry?.models ?? null;
   const model = findModelByReference(models, modelId);
   const providerType = currentProvider && resolveProviderType(currentProvider, input.providers);
@@ -302,8 +328,9 @@ function unmatchedConversation(
   }
   return {
     providerLabel: providerType?.split("-account-")[0],
-    modelLabel: model?.label ?? modelId,
+    modelLabel: model?.label ?? (modelId ? shortModelName(modelId) : undefined),
     modeLabel: currentModeId ? permissionModeLabel(currentModeId, entry) : undefined,
+    ...(matchingProfileName ? { matchingProfileName } : {}),
   };
 }
 

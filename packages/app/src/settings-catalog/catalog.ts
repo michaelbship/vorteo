@@ -656,13 +656,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["reorder", "drag", "priority"],
     scope: installation,
   },
-  {
-    id: "accounts.profiles.default",
-    pane: "workspaces.newWorkspace",
-    label: "Default profile",
-    keywords: ["preset", "default configuration"],
-    scope: installation,
-  },
+  // No "Default profile" here: it led to the per-account default profiles in New workspace.
   {
     id: "accounts.profiles.list",
     pane: "accounts.profiles",
@@ -1035,12 +1029,13 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["new workspace", "host", "where new chats run"],
     scope: installation,
   },
+  // No "Default account": a workspace default account is no longer offered.
   {
-    id: "workspaces.newWorkspace.account",
+    id: "workspaces.newWorkspace.newThreadProvider",
     pane: "workspaces.newWorkspace",
-    label: "Default account",
-    keywords: ["new chat", "provider", "claude", "codex"],
-    scope: installation,
+    label: "New threads open on",
+    keywords: ["new chat", "last used", "subscription", "gateway", "account"],
+    scope: device,
   },
   {
     id: "workspaces.newWorkspace.relatedSuggestions",
@@ -1049,13 +1044,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     keywords: ["duplicate", "related", "new chat", "same subject", "merge"],
     scope: installation,
   },
-  {
-    id: "workspaces.newWorkspace.profile",
-    pane: "workspaces.newWorkspace",
-    label: "Default profile",
-    keywords: ["new chat", "preset", "model"],
-    scope: installation,
-  },
+  // No per-account "Default profile" rows.
   {
     id: "workspaces.projects.list",
     pane: "workspaces.projects",

@@ -16,13 +16,11 @@ import {
   useLastUsedProfile,
 } from "@/create-agent-preferences/last-used-profile";
 import { useAppSettings } from "@/hooks/use-settings";
-import {
-  installationProviderReference,
-  localInstallationProvider,
-} from "@getpaseo/protocol/installation-settings";
+import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { defaultProfile } from "@/agent-profiles/internal/default-profile";
+import { libraryStartProfile } from "@/agent-profiles/internal/default-profile";
+import { useLibraryStart, type LibraryStart } from "@/execution-installation/library-start";
 import {
   memo,
   useCallback,
@@ -84,6 +82,7 @@ import {
   getFeatureTooltip,
   getAgentControlHintKey,
   resolveAgentModelSelection,
+  resolveSettingDefaults,
 } from "@/composer/agent-controls/utils";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
@@ -433,8 +432,21 @@ type AgentControlsSlice = {
   features: AgentFeature[] | undefined;
   runtimeThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
+  defaultModelId: string | undefined;
+  supportsDefaultModel: boolean;
   lastUsage: unknown;
 } | null;
+
+/** Which of the thread's settings the caption marks as defaults. */
+function agentSettingDefaults(
+  agent: AgentControlsSlice,
+  activeModelId: string | null,
+  models: readonly AgentModelDefinition[] | null,
+) {
+  if (!agent) return { modelIsDefault: false, reasoningIsDefault: false };
+  const catalogDefaultModelId = models?.find((model) => model.isDefault)?.id ?? null;
+  return resolveSettingDefaults({ ...agent, activeModelId, catalogDefaultModelId });
+}
 
 function selectAgentControlsSlice(
   state: ReturnType<typeof useSessionStore.getState>,
@@ -454,6 +466,9 @@ function selectAgentControlsSlice(
     features: currentAgent.features,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
+    defaultModelId: currentAgent.defaultModelId,
+    supportsDefaultModel:
+      state.sessions[serverId]?.serverInfo?.features?.agentDefaultModel === true,
     lastUsage: currentAgent.lastUsage,
   };
 }
@@ -1689,6 +1704,7 @@ export const AgentControls = memo(function AgentControls({
     runtimeThinkingOptionId: agent?.runtimeThinkingOptionId,
     explicitThinkingOptionId: agent?.thinkingOptionId,
   });
+  const settingDefaults = agentSettingDefaults(agent, modelSelection.activeModelId, models);
 
   const modelOptions = useMemo<AgentControlOption[]>(() => {
     return (models ?? []).map((model) => ({ id: model.id, label: model.label }));
@@ -1906,6 +1922,8 @@ export const AgentControls = memo(function AgentControls({
           currentModel={modelSelection.activeModelId}
           currentModeId={agent.currentModeId}
           currentThinkingOptionId={modelSelection.selectedThinkingId}
+          currentModelIsDefault={settingDefaults.modelIsDefault}
+          currentThinkingIsDefault={settingDefaults.reasoningIsDefault}
           threadSettings={threadProfileSettings(agent, snapshotSelectedEntry)}
           onEdit={handleEditAgentProfiles}
           onSaveOwnSettings={profileEditor.openCreateFromModel}
@@ -2040,7 +2058,6 @@ export function DraftAgentControls({
       selectedProvider,
       selectedProfileId,
       settingsLoading,
-      workspaceAccount: settings.workspaceDefaults.account,
     }),
     { poll: false },
   );
@@ -2050,10 +2067,11 @@ export function DraftAgentControls({
   const appliedDefaultRef = useRef<string | null>(null);
   // The server and account this draft started on through the first-account rule, if it did.
   const firstAccountStartRef = useRef<string | null>(null);
-  // The owner's standing choice this draft started on (the workspace default account or the
-  // remembered pay-per-use account), kept here only: the form state carries the one flag.
-  // It goes once the draft has been on that account and leaves it, by any path, and on any
-  // press in the menu.
+  // The shared list's one default and order, when the list can be read (see useLibraryStart).
+  const libraryStart = useLibraryStart();
+  // The owner's standing choice this draft started on (the remembered pay-per-use account), kept
+  // here only: the form state carries the one flag. It goes once the draft has been on that
+  // account and leaves it, by any path, and on any press in the menu.
   const [standing, setStanding] = useState<{
     key: string;
     provider: string;
@@ -2061,12 +2079,9 @@ export function DraftAgentControls({
     seen: boolean;
   } | null>(null);
   const rememberedAccount = rememberedAccountFor(lastUsed, newThreadSetting);
-  const workspaceAccount = settings.workspaceDefaults.account
-    ? localInstallationProvider(settings.workspaceDefaults.account, profileConfig?.providers ?? {})
-    : null;
   const currentStanding = useCallback(
-    () => standingAccount({ workspaceAccount, rememberedAccount, offered: profileProviders }),
-    [workspaceAccount, rememberedAccount, profileProviders],
+    () => standingAccount({ rememberedAccount, offered: profileProviders }),
+    [rememberedAccount, profileProviders],
   );
   const fitsAccount = useCallback(
     (profileId: string, account: string) =>
@@ -2100,10 +2115,7 @@ export function DraftAgentControls({
   // Nothing used yet on this device: the first account in the owner's order, on its defaults.
   useEffect(() => {
     if (!presetPicker?.applyAccountDefaults || selectedProvider || selectedProfileId) return;
-    // A workspace default account is the owner's own choice; the effect below starts the draft
-    // there, on the remembered profile if there is one, else that account's default profile.
     if (isModelLoading || settingsLoading || lastUsedLoading) return;
-    if (settings.workspaceDefaults.account) return;
     const start = newThreadStartFor(accountOrder, {
       lastUsedProfileId: lastUsedProfileFor(lastUsed, newThreadSetting),
       availableProfileIds: presetPicker.rows.map((row) => row.id),
@@ -2151,8 +2163,8 @@ export function DraftAgentControls({
     // The owner chose this account (an account press, perhaps on its own defaults because no
     // saved profile fits it): a default profile here would replace that choice and drop the flag.
     if (accountChosenByOwner) return;
-    const defaults = settings.workspaceDefaults;
-    if (!selectedProvider && !defaults.account) return;
+    const defaults = withoutWorkspaceAccount(settings.workspaceDefaults);
+    if (!selectedProvider) return;
     // A first session started on the first account's own defaults (option C); a profile here
     // would replace them. Once the owner changes account, that account's default applies.
     if (firstAccountStartRef.current === `${modelSelectorServerId}:${selectedProvider}`) return;
@@ -2160,8 +2172,8 @@ export function DraftAgentControls({
       lastUsedProfileFor(lastUsed, newThreadSetting),
       presetPicker.rows,
     );
-    // The workspace default account first, then the remembered pay-per-use account: the
-    // remembered profile runs there when it fits, else that account's default profile.
+    // The remembered pay-per-use account: the remembered profile runs there when it fits, else
+    // the library's default profile for that account, or the first that fits.
     const start = startTarget({
       remembered,
       choice: currentStanding(),
@@ -2174,6 +2186,7 @@ export function DraftAgentControls({
           selectedProvider,
           savedProfiles,
           rows: presetPicker.rows,
+          library: libraryStart,
         }),
     });
     if (!start) return;
@@ -2203,6 +2216,7 @@ export function DraftAgentControls({
     currentStanding,
     fitsAccount,
     noteStanding,
+    libraryStart,
   ]);
   // Any press in the menu replaces a standing choice with the owner's press.
   const menuPicker = useMemo(
@@ -2365,11 +2379,10 @@ function accountOrderServerId(input: {
   selectedProvider: string | null | undefined;
   selectedProfileId: string | undefined;
   settingsLoading: boolean;
-  workspaceAccount: string | null | undefined;
 }): string | null {
   if (!input.presetPicker?.applyAccountDefaults) return null;
   if (input.selectedProvider || input.selectedProfileId) return null;
-  if (input.settingsLoading || input.workspaceAccount) return null;
+  if (input.settingsLoading) return null;
   return input.serverId;
 }
 
@@ -2387,14 +2400,38 @@ function rememberedProfileId(
   return start.kind === "profile" ? start.profileId : undefined;
 }
 
-/** Today's choice for a provider: the workspace default account's or the provider's default profile. */
+/**
+ * The workspace defaults a new thread uses: never the default account (dropped as vestigial);
+ * account order and "New threads open on" decide.
+ * KNOWN-LIMITATION(workspace-default-account-ignored): a stored workspace default account stays in
+ * the app settings, untouched, and this build ignores it; accepted because an older build after a
+ * rollback still reads and uses it, and nothing new is written; to close: a later settings
+ * cleanup removes the stored `workspaceDefaults.account`.
+ */
+function withoutWorkspaceAccount<T extends { account?: string | null }>(defaults: T): T {
+  return { ...defaults, account: null };
+}
+
+/**
+ * The profile a draft on the selected account starts on when the owner chose none and no
+ * remembered profile applies: the library's one default profile when it fits that account, else
+ * the first that fits in the list's order (libraryStartProfile). A per-provider group default is
+ * never used; the stored group defaults stay as they are, for older builds.
+ *
+ * KNOWN-LIMITATION(account-default-profiles-ignored): a default profile per account stored
+ * (`workspaceDefaults.profilesByAccount`) stays in the app settings, untouched, and this build
+ * ignores it, here and on an account press (agent-profiles/environment-preset-menu.tsx); accepted
+ * because the owner dropped them and an older build after a rollback still reads and uses them; to
+ * close: a later settings cleanup removes the stored `workspaceDefaults.profilesByAccount`.
+ */
 function providerDefaultProfile(input: {
-  defaults: { account?: string | null; profilesByAccount: Record<string, string | undefined> };
+  defaults: { account?: string | null };
   providers: Parameters<typeof localInstallationProvider>[1];
   profileProviders: readonly string[];
   selectedProvider: string | null | undefined;
   savedProfiles: readonly AgentProfile[] | null | undefined;
   rows: readonly { id: string }[];
+  library: LibraryStart | undefined;
 }): { id: string; provider: string | undefined } | undefined {
   const { defaults, providers, rows } = input;
   const preferred = defaults.account
@@ -2409,8 +2446,7 @@ function providerDefaultProfile(input: {
         entry.provider === resolveProviderType(provider, providers)) &&
       rows.some((row) => row.id === entry.id),
   );
-  const account = provider ? installationProviderReference(provider, providers) : "";
-  const profile = defaultProfile(available, defaults.profilesByAccount[account]);
+  const profile = libraryStartProfile(available, input.library);
   if (!profile || !rows.some((row) => row.id === profile.id)) return undefined;
   return { id: profile.id, provider: provider ?? undefined };
 }

@@ -1,10 +1,9 @@
 import { pressedAccount, withPressedAccount } from "./internal/owner-account-choice";
 import { isProviderSelectable, areProvidersDetecting } from "./provider-availability";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
-import { useAppSettings } from "@/hooks/use-settings";
-import { installationProviderReference } from "@getpaseo/protocol/installation-settings";
 import { profileLaunchSummary, sharedChoiceState } from "./shared-choices";
-import { defaultProfile } from "./internal/default-profile";
+import { libraryStartProfile } from "./internal/default-profile";
+import { useLibraryStart } from "@/execution-installation/library-start";
 import {
   isSharedWorkflowProfile,
   sharedWorkflowProfileId,
@@ -60,7 +59,7 @@ function supportsEnvironmentSelection(profiles: AgentProfilePicker): boolean {
 }
 
 export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
-  const { settings } = useAppSettings();
+  const libraryStart = useLibraryStart();
   const [inspectedServerId, setServerId] = useState(props.serverId);
   const serverId = props.profiles.selectEnvironment ? props.serverId : inspectedServerId;
   const selectEnvironment = useCallback(
@@ -260,9 +259,11 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
             account?.rows.some((row) => row.id === profile.id) &&
             !sharedChoiceState({ profile, choices: {}, entry }).unavailable,
         );
-        const reference = installationProviderReference(provider, config?.providers ?? {});
-        const preferredId = settings.workspaceDefaults.profilesByAccount[reference];
-        const profile = defaultProfile(compatible, preferredId);
+        // The shared list's one default when it fits this account, else the first that fits in
+        // the list's order; never a per-provider group default (libraryStartProfile).
+        // KNOWN-LIMITATION(account-default-profiles-ignored): a stored per-account default is
+        // ignored; see providerDefaultProfile in composer/agent-controls.
+        const profile = libraryStartProfile(compatible, libraryStart);
         // The owner pressed this account: mark it so the launch carries the choice.
         if (profile) apply(profile.id, { provider, chosenByOwner: true });
         // No saved profile fits this account (a gateway whose catalog lacks their models, say):
@@ -291,9 +292,8 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       props.inline,
       entries,
       definitions,
-      config,
-      settings,
       accountDefaultsReady,
+      libraryStart,
       props.profiles,
       apply,
     ],

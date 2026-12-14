@@ -5,12 +5,35 @@ import { quotaReading } from "@/provider-usage/quota-reading";
 import { resetCountLabel } from "@/provider-usage/reset-state";
 import { presetNickname } from "./nickname";
 
+type CaptionPart = string | null | undefined;
+
+/**
+ * A thread with a profile attached leads with its model and level ("Opus 5.5 · High · Deep
+ * work"), or, as before, with the account and profile ("Personal Deep work · High"). One switch,
+ * so the owner can choose between them.
+ */
+export type ProfileCaptionOrder = "model-first" | "profile-first";
+export const PROFILE_CAPTION: ProfileCaptionOrder = "model-first";
+
 interface SelectionInput {
   selectedProfileId?: string;
   selectedProfileName?: string;
   currentProvider?: string;
   /** Supplied only for a running conversation without a matching preset. */
-  conversation?: { providerLabel?: string; modelLabel?: string; modeLabel?: string };
+  conversation?: {
+    providerLabel?: string;
+    modelLabel?: string;
+    modeLabel?: string;
+    /** A saved profile with the same settings. It is named, never attached. */
+    matchingProfileName?: string | null;
+  };
+  /** The running conversation's model label, also when its attached profile matches. */
+  runningModelLabel?: string | null;
+  /** The model or level is a default nothing recorded, so the caption marks it. */
+  modelIsDefault?: boolean;
+  reasoningIsDefault?: boolean;
+  /** Overrides PROFILE_CAPTION, the order of a profile-attached thread's caption. */
+  profileCaption?: ProfileCaptionOrder;
   selected?: { name: string; provider: string };
   definitions: AgentProfile[] | null;
   compactName?: boolean;
@@ -22,45 +45,96 @@ interface SelectionInput {
   /** The effective reasoning level for this launch, such as "Medium". */
   reasoningLabel?: string | null;
 }
+
+const emptyLabel = "Choose profile";
+
+const joined = (parts: CaptionPart[], separator: string) => parts.filter(Boolean).join(separator);
+
+const prefixed = (prefix: string, value: CaptionPart) => (value ? `${prefix} ${value}` : null);
+
+const markDefault = (label: CaptionPart, isDefault: boolean | undefined) =>
+  label && isDefault ? `${label} (default)` : label;
+
 export function selectedPresetPresentation(input: SelectionInput) {
-  const emptyLabel = "Choose profile";
   const fullName = input.selectedProfileName ?? input.selected?.name ?? emptyLabel;
   const definition = input.definitions?.find((row) => row.id === input.selectedProfileId);
   const providerId = input.currentProvider ?? input.selected?.provider ?? definition?.provider;
   const account = selectedAccountCaption(input, providerId);
   const resetLabel = selectedResetLabel(input, providerId);
   const accountLabel = account?.caption;
-  const settings = input.conversation && conversationLabel(input, accountLabel);
-  // The picker caps its width even in wide composers.
-  const triggerLabel = input.conversation
-    ? [input.conversation.modeLabel, settings].filter(Boolean).join(" · ") || emptyLabel
-    : profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
+  const conversation = input.conversation ? conversationCaptions(input, account) : null;
+  const triggerLabel =
+    conversation?.triggerLabel ??
+    profileTriggerLabel(input, fullName, definition, accountLabel, resetLabel);
   const reading = quotaReading(input.view, providerId, input.now);
   const { remaining, statusLabel } = reading;
   const showWarning = Boolean(input.selectedProfileId) && Boolean(reading.authRecovery);
   const showRing = Boolean(input.selectedProfileId) && Boolean(reading.window);
-  let accessibilityLabel = captionAccessibility(input, triggerLabel, fullName, settings, account);
-  if (account && !input.conversation) accessibilityLabel += `, account ${account.name}`;
-  if (resetLabel) accessibilityLabel += `, ${resetLabel} available`;
-  if (showWarning) accessibilityLabel += ", account disconnected, open profiles to reconnect";
-  if (showRing) accessibilityLabel += usageAccessibilityLabel(remaining, statusLabel);
+  const baseAccessibility =
+    conversation?.accessibilityLabel ??
+    (input.selectedProfileId ? `Profile (${fullName}, ${triggerLabel})` : emptyLabel);
+  const accessibilityLabel = appendAccessibilityDetails(baseAccessibility, {
+    account: input.conversation ? null : account,
+    resetLabel,
+    showWarning,
+    showRing,
+    remaining,
+    statusLabel,
+  });
   return { triggerLabel, showWarning, showRing, remaining, statusLabel, accessibilityLabel };
 }
 
-function captionAccessibility(
+function appendAccessibilityDetails(
+  base: string,
+  details: {
+    account: ReturnType<typeof selectedAccountCaption>;
+    resetLabel: string | null;
+    showWarning: boolean;
+    showRing: boolean;
+    remaining: number | null;
+    statusLabel: string | null;
+  },
+): string {
+  let label = base;
+  if (details.account) label += `, account ${details.account.name}`;
+  if (details.resetLabel) label += `, ${details.resetLabel} available`;
+  if (details.showWarning) label += ", account disconnected, open profiles to reconnect";
+  if (details.showRing) label += usageAccessibilityLabel(details.remaining, details.statusLabel);
+  return label;
+}
+
+function conversationCaptions(
   input: SelectionInput,
-  triggerLabel: string,
-  fullName: string,
-  settings: string | undefined,
   account: ReturnType<typeof selectedAccountCaption>,
 ) {
-  if (input.conversation) {
-    const configuration = [settings, input.conversation.modeLabel].filter(Boolean).join(" · ");
-    if (!configuration) return "Choose profile";
-    const detail = account && account.name !== account.caption ? `, account ${account.name}` : "";
-    return `Choose profile, current configuration: ${configuration}${detail}`;
-  }
-  return input.selectedProfileId ? `Profile (${fullName}, ${triggerLabel})` : "Choose profile";
+  const conversation = input.conversation!;
+  const accountCaption = account?.caption ?? input.currentProvider ?? conversation.providerLabel;
+  const accountName = account?.name ?? input.currentProvider ?? conversation.providerLabel;
+  const lead = [
+    markDefault(conversation.modelLabel, input.modelIsDefault),
+    markDefault(input.reasoningLabel, input.reasoningIsDefault),
+  ];
+  const rest = [
+    conversation.modeLabel,
+    accountCaption,
+    prefixed("matches", conversation.matchingProfileName),
+  ];
+  const short = input.compactName === true && lead.some(Boolean);
+  const triggerLabel = joined(short ? lead : [...lead, ...rest], " · ") || emptyLabel;
+  const settings = joined(
+    [
+      prefixed("model", lead[0]),
+      prefixed("reasoning", lead[1]),
+      prefixed("permissions", conversation.modeLabel),
+      prefixed("account", accountName),
+      prefixed("matches profile", conversation.matchingProfileName),
+    ],
+    ", ",
+  );
+  return {
+    triggerLabel,
+    accessibilityLabel: settings ? `Current settings: ${settings}` : emptyLabel,
+  };
 }
 
 function profileTriggerLabel(
@@ -74,23 +148,15 @@ function profileTriggerLabel(
     input.compactName !== false && input.selectedProfileId
       ? presetNickname({ name: fullName, nickname: definition?.nickname })
       : fullName;
-  return [
-    account ? `${account} ${profileLabel}` : profileLabel,
-    selectedReasoningLabel(input),
-    reset,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-}
-
-function conversationLabel(input: SelectionInput, account?: string) {
-  return [
-    account ?? input.currentProvider ?? input.conversation?.providerLabel,
-    input.conversation?.modelLabel,
-    input.reasoningLabel,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+  const reasoning = selectedReasoningLabel(input);
+  const modelFirst = (input.profileCaption ?? PROFILE_CAPTION) === "model-first";
+  if (modelFirst && input.runningModelLabel && input.selectedProfileId) {
+    const model = markDefault(input.runningModelLabel, input.modelIsDefault);
+    const level = markDefault(reasoning, input.reasoningIsDefault);
+    const parts = input.compactName === true ? [model, level] : [model, level, profileLabel, reset];
+    return joined(parts, " · ");
+  }
+  return joined([account ? `${account} ${profileLabel}` : profileLabel, reasoning, reset], " · ");
 }
 
 function selectedAccountCaption(input: SelectionInput, providerId: string | undefined) {

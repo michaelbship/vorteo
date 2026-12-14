@@ -128,6 +128,9 @@ interface PresetControlsProps {
   currentModeId?: string | null;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
+  /** The running thread's model or level is a default nothing recorded. */
+  currentModelIsDefault?: boolean;
+  currentThinkingIsDefault?: boolean;
   threadSettings?: ThreadProfileSettings;
   quotaPausedAt?: string;
   onEdit?: () => void;
@@ -223,6 +226,8 @@ export function PresetControls({
   currentModel,
   currentModeId,
   currentThinkingOptionId,
+  currentModelIsDefault,
+  currentThinkingIsDefault,
   threadSettings,
   disabled,
   openRequested = false,
@@ -331,6 +336,8 @@ export function PresetControls({
       view,
       now,
       resetCounts,
+      modelIsDefault: currentModelIsDefault,
+      reasoningIsDefault: currentThinkingIsDefault,
       ...presentation,
     });
   const fit = usePickerFit(desktopPlacement, anchorRef, setOpen);
