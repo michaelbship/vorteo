@@ -1302,6 +1302,7 @@ test("advertises client capabilities in hello", async () => {
       owned_subscriptions: true,
       binary_chunking_v1: true,
       compact_provider_snapshots: true,
+      conversation_import_keep_alive: true,
       custom_mode_icons: true,
       project_updates: true,
       provider_subagents: true,
@@ -6358,6 +6359,45 @@ test("detaches an agent through the namespaced detach RPC", async () => {
   );
 
   await expect(promise).resolves.toBeUndefined();
+});
+
+test("moves a thread with the namespaced request and reports a refusal", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const promise = client.moveAgent("thread-1", "wks_destination");
+
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "agent.move.request",
+    agentId: "thread-1",
+    workspaceId: "wks_destination",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.move.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "thread-1",
+        accepted: false,
+        error: "That workspace uses another folder.",
+        refusal: "different-folder",
+      },
+    }),
+  );
+
+  await expect(promise).rejects.toThrow("That workspace uses another folder.");
 });
 
 test("sends active-scoped fetch_agents_request", async () => {
@@ -11839,4 +11879,109 @@ test("omitting create_agent_request worktree base-ref fields preserves legacy wi
   );
 
   await expect(createPromise).rejects.toThrow("legacy git shape sentinel");
+});
+
+test("a batch import stays open while results or keep-alives arrive, asks the host to stop, and gives up only after a quiet spell", async () => {
+  useHeartbeatClock();
+  try {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_conversation_import",
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({
+      features: {
+        ownedSubscriptions: true,
+        conversationImport: true,
+        conversationImportCancel: true,
+      },
+    });
+    await connecting;
+
+    const stop = new AbortController();
+    const delivered: string[] = [];
+    const run = client.importConversations(
+      { conversations: [{ providerId: "claude", providerHandleId: "a" }] },
+      { stopSignal: stop.signal, onItem: (item) => delivered.push(String(item?.providerHandleId)) },
+    );
+    let settled = false;
+    const outcome = run.then(
+      () => {
+        settled = true;
+        return null;
+      },
+      (error: unknown) => {
+        settled = true;
+        return error;
+      },
+    );
+    // Heartbeat pings share the wire; only session messages matter here.
+    const sentMessages = () =>
+      mock.sent
+        .filter(
+          (frame) =>
+            typeof frame === "string" &&
+            (JSON.parse(frame) as { type?: string }).type === "session",
+        )
+        .map((frame) => parseSentFrame(frame));
+    const request = sentMessages().find(
+      (message) => message.type === "agent.import.import_conversations.request",
+    );
+    const requestId = String(request?.requestId);
+
+    // A result every ten minutes keeps a run open well past the old one-hour limit.
+    for (let reported = 1; reported <= 9; reported += 1) {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "agent.import.import_conversations.update",
+          payload: {
+            requestId,
+            item: {
+              providerId: "claude",
+              providerHandleId: `done-${reported}`,
+              programId: "claude",
+              title: null,
+              outcome: "imported",
+            },
+            completed: reported,
+            total: 20,
+          },
+        }),
+      );
+    }
+
+    expect(delivered).toHaveLength(9);
+
+    // A long conversation sends no result for half an hour, only keep-alives without an item.
+    for (let beat = 1; beat <= 3; beat += 1) {
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "agent.import.import_conversations.update",
+          payload: { requestId, completed: 9, total: 20 },
+        }),
+      );
+    }
+    expect(settled).toBe(false);
+    expect(delivered).toHaveLength(9);
+
+    stop.abort();
+    expect(sentMessages()).toContainEqual(
+      expect.objectContaining({
+        type: "agent.import.cancel_conversations.request",
+        importRequestId: requestId,
+      }),
+    );
+
+    // Then fifteen quiet minutes: the client stops waiting, and says the outcome is open.
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    expect(await outcome).toMatchObject({ code: "DAEMON_REQUEST_TIMEOUT" });
+  } finally {
+    vi.useRealTimers();
+  }
 });

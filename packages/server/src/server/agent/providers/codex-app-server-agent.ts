@@ -9059,6 +9059,12 @@ export class CodexAppServerAgentClient implements AgentClient {
     };
   }
 
+  async describeServiceBackend(
+    launchEnv?: Record<string, string>,
+  ): Promise<{ backend: string; unsure: boolean }> {
+    return this.nativeSessionBackend(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
+  }
+
   /** Copies another Codex account's thread into this account's `CODEX_HOME`. */
   async carryNativeSession(
     source: NativeSessionLocation,

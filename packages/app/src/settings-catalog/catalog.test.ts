@@ -26,6 +26,7 @@ const PANE_SOURCES: Record<string, readonly string[]> = {
   ],
   "general.about": ["screens/settings/general/help-section.tsx"],
   "workspaces.newWorkspace": ["screens/settings/general/workspace-defaults-section.tsx"],
+  "workspaces.importConversations": ["screens/settings/import-conversations-section.tsx"],
   "chat.sending": ["screens/settings/general/sending-section.tsx"],
   "general.notifications": ["desktop/components/desktop-notifications-section.tsx"],
   "chat.chat": ["screens/settings/chat/chat-section.tsx"],

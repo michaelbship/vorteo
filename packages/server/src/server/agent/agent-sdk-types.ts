@@ -1162,6 +1162,14 @@ export interface AgentClient {
     input: ImportProviderSessionInput,
     launchEnv?: Record<string, string>,
   ): Promise<ConversationSettingsReading | null>;
+  /**
+   * Names the service this account talks to, in the form `NativeSessionLocation.backend` uses.
+   * Two accounts of one family with equal names reach the same vendor. `unsure` when the
+   * account's own settings could not be read with certainty. Never a credential.
+   */
+  describeServiceBackend?(
+    launchEnv?: Record<string, string>,
+  ): Promise<{ backend: string; unsure?: boolean }>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,

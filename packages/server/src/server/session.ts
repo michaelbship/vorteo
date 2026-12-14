@@ -221,6 +221,7 @@ import { buildWorkspaceSharedFileIndex, isExistingFile } from "./agent/timeline-
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
   AgentManagerEvent,
+  AgentMovedEvent,
   AgentTimelineCursor,
   AgentTimelineFetchDirection,
   AgentTimelineFetchOptions,
@@ -243,6 +244,7 @@ import {
   type PresetFenceRequest,
 } from "./agent/lead-launch/fence.js";
 import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
+import { admitOwnerHistoryAnswer } from "./agent/history/owner-answer.js";
 import {
   FACTORY_OWNER_ONLY_CODE,
   FactoryRefusal,
@@ -260,6 +262,8 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
+import { moveAgentCommand } from "./agent/move/command.js";
+import { AgentMoveRefusal } from "./agent/move/refusal.js";
 import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
@@ -281,6 +285,15 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import {
+  CONVERSATION_IMPORT_KEEPALIVE_MS,
+  type ConversationImportDeps,
+  findImportableConversations,
+  importConversations,
+  stopConversationImportRun,
+  toConversationPayload,
+  trackConversationImportRun,
+} from "./agent/import-conversations.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import {
   checkoutLiteFromGitSnapshot,
@@ -2389,7 +2402,7 @@ export class Session {
       this.unsubscribeAgentEvents();
     }
 
-    this.unsubscribeAgentEvents = this.agentManager.subscribe(
+    const unsubscribeEvents = this.agentManager.subscribe(
       (event) => {
         if (event.type === "timeline_replacement") {
           this.deliverTimelineReplacement(event.agentId, this.rewindInitiators.get(event.agentId));
@@ -2510,6 +2523,13 @@ export class Session {
       // listings see them; everything else above filters them out.
       { replayState: false, includeInternal: true },
     );
+    const unsubscribeMoves = this.agentManager.onAgentMoved((event) => {
+      void this.forwardAgentMove(event);
+    });
+    this.unsubscribeAgentEvents = () => {
+      unsubscribeEvents();
+      unsubscribeMoves();
+    };
   }
 
   private emitProviderSubagentWorkspaceUpdate(event: ProviderSubagentManagerEvent): void {
@@ -3156,9 +3176,23 @@ export class Session {
   ): Promise<void> | undefined {
     return (
       this.dispatchAgentRewindMessage(msg, source) ??
-      this.dispatchAgentRelationshipMessage(msg) ??
-      this.dispatchAgentTimelineMessage(msg, source)
+      this.dispatchAgentRelationshipMessage(msg, source) ??
+      this.dispatchAgentTimelineMessage(msg, source) ??
+      this.dispatchConversationImportMessage(msg)
     );
+  }
+
+  private dispatchConversationImportMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "agent.import.find_conversations.request":
+        return this.handleFindImportConversationsRequest(msg);
+      case "agent.import.import_conversations.request":
+        return this.handleImportConversationsRequest(msg);
+      case "agent.import.cancel_conversations.request":
+        return this.handleCancelImportConversationsRequest(msg);
+      default:
+        return undefined;
+    }
   }
 
   private dispatchHostServiceMessage(
@@ -3685,14 +3719,21 @@ export class Session {
     }
   }
 
-  private dispatchAgentRelationshipMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentRelationshipMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
       case "agent.native_session.continue_in_copy.request":
         return this.handleContinueInNativeCopyRequest(msg);
+      case "agent.move.request":
+        return this.handleMoveAgentRequest(msg);
       case "agent.profile.switch.request":
-        return this.handleAgentProfileSwitchRequest(msg);
+        return this.handleAgentProfileSwitchRequest(msg, source);
+      case "agent.history_lookup.disable.request":
+        return this.handleHistoryLookupDisableRequest(msg);
       default:
         return undefined;
     }
@@ -4841,6 +4882,64 @@ export class Session {
           error: message,
         },
       });
+    }
+  }
+
+  private async handleMoveAgentRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.move.request" }>,
+  ): Promise<void> {
+    const { agentId, workspaceId, requestId } = msg;
+    try {
+      const moved = await moveAgentCommand(
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          workspaceRegistry: this.workspaceRegistry,
+          artifacts: this.agentManager.previews,
+        },
+        {
+          agentId,
+          workspaceId,
+          requester: msg.callerAgentId
+            ? { kind: "agent", agentId: msg.callerAgentId }
+            : { kind: "owner" },
+        },
+      );
+      if ("failed" in moved.artifacts)
+        this.sessionLogger.warn(
+          { agentId, requestId, reason: moved.artifacts.failed },
+          "Thread moved but its artifacts did not",
+        );
+      this.emit({
+        type: "agent.move.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      const refused = error instanceof AgentMoveRefusal;
+      if (!refused)
+        this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to move agent");
+      this.emit({
+        type: "agent.move.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to move this thread"),
+          ...(refused ? { refusal: error.code } : {}),
+        },
+      });
+    }
+  }
+
+  /** A moved thread leaves one workspace's list and joins another's; both need a fresh view. */
+  private async forwardAgentMove(event: AgentMovedEvent): Promise<void> {
+    try {
+      if (event.stored) await this.agentUpdates.emitStoredRecord(event.stored);
+      const workspaceIds = [event.toWorkspaceId];
+      if (event.fromWorkspaceId) workspaceIds.push(event.fromWorkspaceId);
+      await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+    } catch (error) {
+      this.sessionLogger.error({ err: error, agentId: event.agentId }, "Failed to emit agent move");
     }
   }
 
@@ -6087,12 +6186,64 @@ export class Session {
     }
   }
 
+  /**
+   * The owner's answer to the switch confirmation's history-lookup question, when this socket may
+   * give one. Any other answer is dropped, so the switch counts as one nobody confirmed.
+   */
+  private ownerHistoryLookupAnswer(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    source: object | undefined,
+  ): boolean | undefined {
+    if (msg.historyLookups === undefined) return undefined;
+    if (
+      admitOwnerHistoryAnswer({
+        principalId: this.principalId,
+        credential: this.credentialFor(source),
+        routed: this.hostLinkFor(source) !== null,
+        callerAgentId: msg.callerAgentId,
+      })
+    )
+      return msg.historyLookups;
+    this.sessionLogger.warn(
+      { agentId: msg.agentId, requestId: msg.requestId, credential: this.credentialFor(source) },
+      "session: history lookup answer ignored; it did not come from the owner's app",
+    );
+    return undefined;
+  }
+
+  private async handleHistoryLookupDisableRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.history_lookup.disable.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    try {
+      const result = await this.agentManager.disableHistoryLookups(agentId);
+      if (!result.live) await this.agentUpdates.emitStoredRecord(result.record);
+      this.sessionLogger.info({ agentId }, "session: history lookups turned off");
+      this.emit({
+        type: "agent.history_lookup.disable.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.history_lookup.disable.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to turn off history lookups"),
+        },
+      });
+    }
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    socket?: object,
   ): Promise<void> {
     const { agentId, requestId } = msg;
     const logFields = { agentId, requestId, provider: msg.provider, profileId: msg.profileId };
     this.sessionLogger.info(logFields, "session: agent.profile.switch.request");
+    const ownerHistoryLookups = this.ownerHistoryLookupAnswer(msg, socket);
     try {
       if (msg.callerAgentId && !msg.dryRun)
         await this.sessionPresetFence("session_switch_agent_profile", msg.callerAgentId, {
@@ -6122,6 +6273,7 @@ export class Session {
         {
           includeResult: true,
           actor: { kind: "principal", id: actorId, label: actorLabel },
+          ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
           // Only requests that carry a source precondition check scope.
           validateScope: sourceScope
             ? async (source) => {
@@ -6839,6 +6991,121 @@ export class Session {
         },
       });
     }
+  }
+
+  private conversationImportDeps(): ConversationImportDeps {
+    return {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      workspaceProvisioning: this.workspaceProvisioning,
+      workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
+      providerLabel: (provider) => this.providerSnapshotManager.getProviderLabel(provider),
+      isDirectory: (path) => this.filesystem.isDirectory(path),
+      logger: this.sessionLogger,
+    };
+  }
+
+  private async handleFindImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.find_conversations.request" }>,
+  ): Promise<void> {
+    const deps = this.conversationImportDeps();
+    try {
+      const found = await findImportableConversations(deps);
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: found.conversations.map((conversation) =>
+            toConversationPayload(deps, conversation),
+          ),
+          limitedProviders: found.limitedProviders,
+          providerErrors: found.providerErrors,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to find conversations to import");
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: [],
+          limitedProviders: [],
+          providerErrors: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.import_conversations.request" }>,
+  ): Promise<void> {
+    // A real run can be stopped, from this connection or one that replaced it.
+    const run = msg.dryRun ? null : trackConversationImportRun(msg.requestId);
+    // A long conversation, or a run waiting behind another batch, sends no results for a while;
+    // a client that understands keep-alives hears every minute that the run is still going.
+    const progress = { completed: 0, total: 0 };
+    const keepAlive =
+      run && this.clientCapabilities.has(CLIENT_CAPS.conversationImportKeepAlive)
+        ? setInterval(
+            () =>
+              this.emit({
+                type: "agent.import.import_conversations.update",
+                payload: { requestId: msg.requestId, ...progress },
+              }),
+            CONVERSATION_IMPORT_KEEPALIVE_MS,
+          )
+        : null;
+    try {
+      const result = await importConversations(this.conversationImportDeps(), msg, {
+        onItem: (item, completed, total) => {
+          progress.completed = completed;
+          progress.total = total;
+          this.emit({
+            type: "agent.import.import_conversations.update",
+            payload: { requestId: msg.requestId, item, completed, total },
+          });
+        },
+        onWorkspaceCreated: (workspace) => this.registerWorkspaceForImportedAgent(workspace),
+        ...(run ? { shouldStop: run.shouldStop } : {}),
+      });
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: { requestId: msg.requestId, ...result, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to import conversations");
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          dryRun: msg.dryRun === true,
+          items: [],
+          projects: [],
+          otherProjectCount: 0,
+          sources: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    } finally {
+      if (keepAlive) clearInterval(keepAlive);
+      run?.release();
+    }
+  }
+
+  private async handleCancelImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.cancel_conversations.request" }>,
+  ): Promise<void> {
+    this.emit({
+      type: "agent.import.cancel_conversations.response",
+      payload: {
+        requestId: msg.requestId,
+        stopping: stopConversationImportRun(msg.importRequestId),
+        error: null,
+      },
+    });
   }
 
   private async handleRefreshAgentRequest(
