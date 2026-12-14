@@ -1,4 +1,10 @@
-import type { PreviewGallery, PreviewVersion, PreviewsAction } from "@getpaseo/protocol/previews";
+import type {
+  OrphanedPreviewReservation,
+  PreviewBrokerCapacity,
+  PreviewGallery,
+  PreviewVersion,
+  PreviewsAction,
+} from "@getpaseo/protocol/previews";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo } from "react";
 import { useFetchQuery } from "@/data/query";
@@ -79,9 +85,16 @@ export function usePreviewsGallery(serverId: string, agentId: string, enabled: b
   return query;
 }
 
+export type GlobalLivePreviewsResult = PreviewGallery & {
+  brokerSupportsRetire?: boolean;
+  brokerCapacity?: PreviewBrokerCapacity;
+  orphanedReservations?: OrphanedPreviewReservation[];
+};
+
 /**
- * Live preview URL metadata registered across every workspace on one host. Used to enrich
- * the global Live Previews sidebar accordion with agent-authored titles and descriptions.
+ * Live preview URL metadata (plus optional broker slot capacity and orphaned reservations)
+ * registered across every workspace on one host. Used to enrich the global Live Previews
+ * sidebar accordion with agent-authored titles, descriptions, and real slot cleanup.
  */
 export function useGlobalLivePreviews(serverId: string, enabled: boolean) {
   const client = useHostRuntimeClient(serverId);
@@ -93,7 +106,7 @@ export function useGlobalLivePreviews(serverId: string, enabled: boolean) {
     staleTimeMs: 30_000,
     queryKey,
     enabled: enabled && connected && client !== null,
-    queryFn: async (): Promise<PreviewGallery> => {
+    queryFn: async (): Promise<GlobalLivePreviewsResult> => {
       if (!client) return { revision: 0, versions: [], variantSets: [] };
       return client.listGlobalLivePreviews();
     },
@@ -102,7 +115,7 @@ export function useGlobalLivePreviews(serverId: string, enabled: boolean) {
     if (!enabled || !client || !connected) return;
     return client.on("previews.changed", ({ payload }) => {
       const key = globalLivePreviewsQueryKey(serverId);
-      const current = queryClient.getQueryData<PreviewGallery>(key);
+      const current = queryClient.getQueryData<GlobalLivePreviewsResult>(key);
       if (current && current.revision >= payload.revision) return;
       void queryClient.invalidateQueries({ queryKey: key });
     });

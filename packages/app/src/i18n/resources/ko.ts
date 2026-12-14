@@ -154,6 +154,28 @@ export const ko: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}}에서 이 대화를 열고 있어 Vorteo가 쓸 수 없습니다. 메시지는 전송되지 않았으며 입력란에 그대로 있습니다.",
+      quitApp:
+        "해당 앱이 실행 중인 컴퓨터에서 앱을 종료하세요. 창만 닫으면 대화가 해제되지 않을 수 있습니다. 그런 다음 다시 시도하세요.",
+      closeThere: "그곳에서 대화를 닫은 다음 다시 시도하세요.",
+      tryAgain: "다시 시도",
+      continueInCopy: "사본에서 계속",
+      copyHint: "대화의 복사본에서 이 스레드를 계속합니다. 초안은 입력란에 남습니다.",
+      reconnect: "호스트에 다시 연결한 다음 다시 시도하세요.",
+      holders: {
+        chatgpt_desktop: "ChatGPT 데스크톱 앱",
+        codex_desktop: "Codex 데스크톱 앱",
+        vscode_extension: "VS Code의 Codex 확장",
+        cursor_extension: "Cursor의 Codex 확장",
+        codex_daemon: "Codex 백그라운드 앱 서버",
+        codex_cli: "터미널의 Codex 세션",
+        vorteo: "다른 Vorteo 세션",
+        other: "다른 프로그램({{program}})",
+        unknown: "다른 Codex 프로그램",
+      },
+    },
     placeholders: {
       desktop: "에이전트에게 메시지를 보내거나 @files 태그, /commands, /skills를 사용하세요",
       mobile: "메시지, @files, /commands",
@@ -2192,7 +2214,6 @@ export const ko: TranslationResources = {
     archiveAction: "{{label}} 보관",
     archiveTooltip: "서브에이전트 보관",
     archiveFinishedAction: "완료 항목 정리",
-    archiveFinishedRetry: "다시 시도 ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "백그라운드 작업",
@@ -2376,6 +2397,38 @@ export const ko: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "닫기",
+  },
+  buildQueue: {
+    counts: "실행 중 {{running}} · 대기 중 {{waiting}}",
+    holdsUp: "스레드 {{n}}개 대기 중",
+    holdsUpOne: "스레드 1개 대기 중",
+    spoken: {
+      running: "실행 중",
+      position: "대기 순서 {{n}}번",
+      startedBy: "{{thread}}에서 시작",
+      noThread: "스레드 밖에서 시작됨",
+      opens: "시작한 스레드를 엽니다.",
+    },
+    title: "빌드 대기열",
+    scope: "이 컴퓨터의 모든 스레드",
+    scopeMany: "이 컴퓨터들의 모든 스레드",
+    idleLine: "유휴",
+    asOf: "{{time}} 기준",
+    now: "지금",
+    minutesAgo: "−{{n}}분",
+    running: "실행 중",
+    waiting: "대기 중, 순서대로",
+    next: "다음",
+    yours: "내 작업",
+    unknownThread: "알 수 없는 스레드",
+    noThread: "스레드에서 시작되지 않음",
+    legendRunning: "실행 중",
+    legendWaiting: "대기 시작",
+    reason: {
+      slot: "1번은 {{job}} 종료 대기",
+      starting: "1번 시작 중",
+      memory: "보류: 메모리 부족",
+    },
   },
   contextWindow: {
     noData: "컨텍스트 데이터 없음",
@@ -2881,6 +2934,19 @@ export const ko: TranslationResources = {
         contentWidthAccessibility: "콘텐츠 너비(픽셀)",
         reset: "재설정",
         resetAccessibility: "콘텐츠 너비를 기본값으로 재설정",
+        browserTitleBar: "브라우저 제목 표시줄",
+        browserTitleBarHidden: "숨김",
+        browserTitleBarShown: "표시",
+        browserTitleBarUnavailable: "사용할 수 없음",
+        browserTitleBarHiddenHint:
+          "Vorteo의 상단 행이 이 창의 맨 위입니다. 제목 표시줄을 다시 표시하려면 오른쪽 위의 화살표를 클릭하세요.",
+        browserTitleBarShownHint:
+          "숨기려면 제목 표시줄 오른쪽의 화살표를 클릭하세요. 화살표가 없나요? 이 창을 닫고 Vorteo를 다시 여세요.",
+        browserTitleBarTabHint:
+          "Chrome, Edge 또는 Brave에서 Vorteo를 앱으로 설치하고 자체 창에서 열면 사용할 수 있습니다.",
+        browserTitleBarUnsupportedHint:
+          "컴퓨터의 Chrome, Edge, Brave에서 Vorteo를 앱으로 설치하면 사용할 수 있습니다.",
+        browserTitleBarDesktopAppHint: "Vorteo 데스크톱 앱은 자체 제목 표시줄을 그립니다.",
       },
       syntax: {
         title: "구문",

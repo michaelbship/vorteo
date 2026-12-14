@@ -19,6 +19,12 @@ export function useSidebarRowTone(): SidebarRowTone | null {
 /** The title's opacity on a lit row; icons sit at the same strength. */
 export const SIDEBAR_LIT_OPACITY = 0.76;
 
+/** How far calm rows dim icons that have no muted color of their own. */
+export const SIDEBAR_CALM_OPACITY = 0.55;
+
+/** Browser hover group shared by the workspace row and its menu. */
+export const SIDEBAR_WORKSPACE_HOVER_GROUP = "sidebar-workspace";
+
 export function sidebarRowToneColor(theme: Theme, tone: SidebarRowTone): string {
   return tone === "calm" ? theme.colors.foregroundExtraMuted : theme.colors.foreground;
 }

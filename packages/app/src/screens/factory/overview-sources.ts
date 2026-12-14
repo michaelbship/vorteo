@@ -1,7 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { projectNameForWorkspace } from "@/hooks/sidebar-workspaces-view-model";
 import { useFetchQueries } from "@/data/query";
 import {
   ProjectFactoryStateSchema,
@@ -9,7 +8,6 @@ import {
 } from "@/components/sidebar/factory-state";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { useHosts } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import {
   ProjectFactoryListSchema,
@@ -21,6 +19,7 @@ import {
   loadFactoryList,
   OWNER_STOP_REASON,
 } from "./factory-reads";
+import { useProjectNames } from "./project-names";
 import {
   factoryScopeKey,
   canResumeHost,
@@ -193,23 +192,8 @@ export function useAllFactories(active: boolean): {
   return { entries, loading, updatedAt, hosts };
 }
 
-/** The sidebar's display name for a project on a host. */
-export function useProjectNames(): (serverId: string, projectId: string) => string | undefined {
-  const sessions = useSessionStore((store) => store.sessions);
-  return useCallback(
-    (serverId: string, projectId: string) => {
-      const session = sessions[serverId];
-      const workspace = Array.from(session?.workspaces.values() ?? []).find(
-        (entry) => entry.projectId === projectId,
-      );
-      const project = session?.projects.get(projectId);
-      return workspace
-        ? projectNameForWorkspace(workspace)
-        : (project?.projectCustomName ?? project?.projectDisplayName);
-    },
-    [sessions],
-  );
-}
+/** The sidebar's display name for a project on a host; kept here for existing callers. */
+export { useProjectNames };
 
 export interface StopAllControls {
   /** Some host has Factories running that nobody else holds. */

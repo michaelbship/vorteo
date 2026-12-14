@@ -11,6 +11,7 @@ import {
   activeUpgrade,
   canRetryUpgradeWait,
   coordinatorFollowView,
+  failedUpgradesNeedingReview,
   DELEGATION_VISIBLE_POLL_MS,
   installationChangesPollMs,
   sourceUpgradesPollMs,
@@ -19,6 +20,7 @@ import {
   pendingUpgradeDecisions,
   upgradeDecisions,
   restoreProgress,
+  shownFinishedUpgrade,
   snapshotPartsSummary,
   snapshotReasonLabel,
   snapshotRestorePlan,
@@ -184,19 +186,111 @@ describe("release upgrades", () => {
     expect(upgradesStillOpen(upgrades([failed], installed))).toHaveLength(open);
   });
 
-  it("measures a source update ahead of a release from that release", () => {
+  it("clears a forward failure across all views using the legacy ahead-of tag", () => {
     const failed = {
       ...upgrade("failed", "2026-11-06T00:00:00.000Z", "release-26.11.600-beta"),
       automatic: true,
     };
-    const status = upgrades([failed], null);
-    status.current = {
-      sourceCommit: "c".repeat(40),
-      release: null,
-      aheadOf: "release-26.11.600-beta",
+    const status: UpgradeStatus = {
+      ...upgrades([failed], null),
+      current: {
+        sourceCommit: "c".repeat(40),
+        release: null,
+        aheadOf: "release-26.11.600-beta",
+      },
+      policy: { mode: "automatic", channel: "beta" },
     };
-    expect(upgradesStillOpen(status)).toHaveLength(0);
+
+    expect({
+      warnings: failedUpgradesNeedingReview(status),
+      finished: shownFinishedUpgrade(status),
+      notice: installationUpdateEntry(status),
+    }).toEqual({ warnings: [], finished: null, notice: null });
     expect(upgradesStillOpen(upgrades([failed], null))).toHaveLength(1);
+  });
+
+  describe("a failed upgrade the installation was installed past another way", () => {
+    const before = "1".repeat(40);
+    const release = "a".repeat(40);
+    const other = "c".repeat(40);
+    const steps = ["snapshot", "fetch", "host", "coordinator", "dev"] as const;
+    function failedAt(
+      step: (typeof steps)[number],
+      origin: InstallationUpgrade["origin"] = "update-check",
+    ): InstallationUpgrade {
+      const failed = steps.indexOf(step);
+      return {
+        ...upgrade("failed", "2026-12-07T18:53:25.000Z", "release-26.12.700"),
+        origin,
+        sourceCommit: release,
+        previousCommit: before,
+        steps: steps.map((name, index) => {
+          let status: InstallationUpgrade["steps"][number]["status"] =
+            index < failed ? "succeeded" : "skipped";
+          if (index === failed) status = "failed";
+          return { name, status, detail: "" };
+        }),
+      };
+    }
+    function installed(
+      sourceCommit: string,
+      version: string | undefined,
+    ): UpgradeStatus["current"] {
+      return { sourceCommit, release: null, ...(version ? { version } : {}) };
+    }
+
+    it("keeps a failed rollback in the warnings and finished summary after a newer Host install", () => {
+      const rollback = failedAt("snapshot", "owner");
+      const status = { ...upgrades([rollback], null), current: installed(other, "26.12.800") };
+
+      expect({
+        warnings: failedUpgradesNeedingReview(status),
+        finished: shownFinishedUpgrade(status),
+      }).toEqual({ warnings: [rollback], finished: rollback });
+    });
+
+    it("keeps a Dev failure visible while the Host still runs the build the update installed", () => {
+      const failed = { ...failedAt("dev"), effectiveCommit: other };
+      const status = { ...upgrades([failed], null), current: installed(other, "26.12.700") };
+
+      expect({
+        warnings: failedUpgradesNeedingReview(status),
+        finished: shownFinishedUpgrade(status),
+      }).toEqual({ warnings: [failed], finished: failed });
+    });
+
+    // Where the Host is now: still on the commit the upgrade started from, on the release's own
+    // commit, or on another commit installed since.
+    const hosts = { "its start": before, "the release": release, "another build": other };
+    it.each([
+      ["snapshot", "update-check", "another build", "26.12.700", 0],
+      ["fetch", "update-check", "the release", "26.12.700", 0],
+      ["snapshot", "update-check", "another build", "26.12.800", 0],
+      ["snapshot", "update-check", "its start", "26.12.600", 1],
+      ["snapshot", "update-check", "another build", "26.12.600", 1],
+      ["snapshot", "update-check", "another build", undefined, 1],
+      ["host", "update-check", "the release", "26.12.700", 1],
+      ["host", "update-check", "another build", "26.12.700", 0],
+      ["dev", "update-check", "the release", "26.12.700", 1],
+      ["dev", "update-check", "another build", "26.12.700", 0],
+    ] as const)(
+      "failed at %s (%s), Host now on %s at version %s: %i still open",
+      (step, origin, host, version, open) => {
+        const failed = failedAt(step, origin);
+        const status = { ...upgrades([failed], null), current: installed(hosts[host], version) };
+        expect(upgradesStillOpen(status)).toHaveLength(open);
+        expect(failedUpgradesNeedingReview(status)).toHaveLength(open);
+        // Resolved, it no longer sits beside the Updates status or in Open questions.
+        expect(shownFinishedUpgrade(status) === null).toBe(open === 0);
+        const automatic = { ...status, upgrades: [{ ...failed, automatic: true }] };
+        expect(
+          installationUpdateEntry({
+            ...automatic,
+            policy: { mode: "automatic", channel: "stable" },
+          })?.kind ?? null,
+        ).toBe(open ? "notice" : null);
+      },
+    );
   });
 
   it("finds the active and the latest finished upgrade", () => {

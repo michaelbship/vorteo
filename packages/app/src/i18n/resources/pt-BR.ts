@@ -185,6 +185,29 @@ export const ptBR: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} está com esta conversa aberta, então o Vorteo não pode escrever nela. Sua mensagem não foi enviada e continua na caixa.",
+      quitApp:
+        "Encerre esse aplicativo no computador em que ele é executado; fechar só a janela pode não liberar a conversa. Depois, tente novamente.",
+      closeThere: "Feche a conversa lá e tente novamente.",
+      tryAgain: "Tentar novamente",
+      continueInCopy: "Continuar em uma cópia",
+      copyHint:
+        "Continue este tópico em uma cópia da conversa. Seu rascunho fica na caixa de texto.",
+      reconnect: "Reconecte-se ao host e tente novamente.",
+      holders: {
+        chatgpt_desktop: "O aplicativo ChatGPT para desktop",
+        codex_desktop: "O aplicativo Codex para desktop",
+        vscode_extension: "A extensão do Codex no VS Code",
+        cursor_extension: "A extensão do Codex no Cursor",
+        codex_daemon: "O servidor de apps do Codex em segundo plano",
+        codex_cli: "Uma sessão do Codex em um terminal",
+        vorteo: "Outra sessão do Vorteo",
+        other: "Outro programa ({{program}})",
+        unknown: "Outro programa do Codex",
+      },
+    },
     placeholders: {
       desktop: "Envie uma mensagem ao agente, marque @files ou use /commands e /skills",
       mobile: "Mensagem, @files, /commands",
@@ -2247,7 +2270,6 @@ export const ptBR: TranslationResources = {
     archiveAction: "Arquivar {{label}}",
     archiveTooltip: "Arquivar subagente",
     archiveFinishedAction: "Limpar concluídos",
-    archiveFinishedRetry: "Tentar novamente ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Trabalho em segundo plano",
@@ -2432,6 +2454,38 @@ export const ptBR: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "Dispensar",
+  },
+  buildQueue: {
+    counts: "{{running}} em execução · {{waiting}} aguardando",
+    holdsUp: "segura {{n}} conversas",
+    holdsUpOne: "segura 1 conversa",
+    spoken: {
+      running: "em execução",
+      position: "nº {{n}} na fila",
+      startedBy: "iniciado por {{thread}}",
+      noThread: "não iniciado por uma conversa",
+      opens: "Abre a conversa que o iniciou.",
+    },
+    title: "Fila de builds",
+    scope: "Todas as conversas deste computador",
+    scopeMany: "Todas as conversas destes computadores",
+    idleLine: "ociosa",
+    asOf: "às {{time}}",
+    now: "agora",
+    minutesAgo: "−{{n}} min",
+    running: "Em execução",
+    waiting: "Aguardando, na ordem",
+    next: "próximo",
+    yours: "seu",
+    unknownThread: "Conversa desconhecida",
+    noThread: "Não veio de uma conversa",
+    legendRunning: "em execução",
+    legendWaiting: "aguardando desde",
+    reason: {
+      slot: "O nº 1 espera {{job}}",
+      starting: "O nº 1 está começando",
+      memory: "Em espera: pouca memória",
+    },
   },
   contextWindow: {
     noData: "Sem dados de contexto",
@@ -2938,6 +2992,20 @@ export const ptBR: TranslationResources = {
         contentWidthAccessibility: "Largura do conteúdo em pixels",
         reset: "Redefinir",
         resetAccessibility: "Redefinir a largura do conteúdo",
+        browserTitleBar: "Barra de título do navegador",
+        browserTitleBarHidden: "Oculta",
+        browserTitleBarShown: "Visível",
+        browserTitleBarUnavailable: "Indisponível",
+        browserTitleBarHiddenHint:
+          "A linha superior do Vorteo é o topo desta janela. Para mostrar a barra de título de novo, clique na seta no canto superior direito.",
+        browserTitleBarShownHint:
+          "Para ocultá-la, clique na seta à direita da barra de título. Sem seta? Feche esta janela e abra o Vorteo de novo.",
+        browserTitleBarTabHint:
+          "Disponível quando o Vorteo está instalado como app pelo Chrome, Edge ou Brave e aberto na própria janela.",
+        browserTitleBarUnsupportedHint:
+          "Disponível no Chrome, Edge e Brave em um computador, com o Vorteo instalado como app.",
+        browserTitleBarDesktopAppHint:
+          "O app de desktop do Vorteo desenha a própria barra de título.",
       },
       syntax: {
         title: "Sintaxe",

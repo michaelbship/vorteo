@@ -1,3 +1,4 @@
+import { sidebarIndentStyle } from "./indent";
 import { useWorkspaceSessionMenu } from "@/workspace/use-workspace-session-menu";
 import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-density";
 import { useVortonTouch } from "@/vorton-touch";
@@ -33,7 +34,6 @@ import {
   SidebarWorkspaceRowFrame,
   SidebarWorkspaceRowContent,
   resolveTrailingActionVisibility,
-  sidebarMenuBackdrop,
   SidebarWorkspaceTrailingActionBase,
   SidebarWorkspaceMenuReveal,
   SidebarWorkspaceTrailingActionSlot,
@@ -284,7 +284,7 @@ function WorkspaceRowBody({
       loading={isArchiving || isCreating}
       isDragging={isDragging}
     >
-      {({ contextMenuOpen, onContextMenuOpenChange }) => {
+      {({ contextMenuOpen, onContextMenuOpenChange, indentLevel, rowInset }) => {
         const isDesktop = !isTouchPlatform;
         const serviceSummary = isDesktop ? selectWorkspaceServiceSummary(workspace.scripts) : null;
         const workspaceRowStyle = getWorkspaceRowStyle({
@@ -325,7 +325,7 @@ function WorkspaceRowBody({
               aria-selected={selected}
               accessibilityRole="button"
               accessibilityState={accessibilityState}
-              style={[workspaceRowStyle, density]}
+              style={[workspaceRowStyle, density, sidebarIndentStyle(indentLevel, rowInset)]}
               highlightStyle={styles.workspaceRowPressed}
               onPressIn={handleWorkspacePressIn}
               onTouchMove={draggable ? interaction.handleTouchMove : undefined}
@@ -414,6 +414,7 @@ function WorkspaceRowTrailingActions({
   const {
     trailingPresentation,
     showKebab: showKebabInSlot,
+    reserveMenuSpace,
     renderSlot,
   } = resolveTrailingActionVisibility({
     workspace,
@@ -424,7 +425,6 @@ function WorkspaceRowTrailingActions({
   });
   const sessionMenu = useWorkspaceSessionMenu(workspace.serverId, workspace.workspaceId);
   const kebab = useOpenKebabMenuVisibility(showKebabInSlot);
-  const menuBackdrop = sidebarMenuBackdrop(backdrop, kebab.menuProps.open);
 
   return (
     <>
@@ -440,14 +440,15 @@ function WorkspaceRowTrailingActions({
           <SidebarWorkspaceTrailingDetails workspace={workspace} />
           <SidebarWorkspaceMenuReveal
             visible={kebab.showKebab}
+            reserved={reserveMenuSpace}
             pinned={kebab.menuProps.open}
-            backdrop={menuBackdrop}
+            backdrop={backdrop}
           >
             {kebab.showKebab && onArchive ? (
               <SidebarWorkspaceMenu
                 {...sessionMenu}
                 {...kebab.menuProps}
-                backdrop={menuBackdrop}
+                backdrop={backdrop}
                 workspaceKey={workspace.workspaceKey}
                 serverId={workspace.serverId}
                 workspaceId={workspace.workspaceId}

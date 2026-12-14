@@ -1,3 +1,4 @@
+import { DevMigrationStateSchema } from "@getpaseo/protocol/dev-environment";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath, rename, rm } from "node:fs/promises";
@@ -17,13 +18,14 @@ const recordSchema = z.strictObject({
   installationId: z.string().min(1),
   environmentId: z.string().min(1),
   revision: z.uuid(),
-  state: z.enum(["active", "ignored", "removing", "removed"]),
+  state: z.enum(["active", "ignored", "removing", "removed", "converted"]),
   target: target.optional(),
   recoveryImageId: z
     .string()
     .regex(/^sha256:[a-f0-9]{64}$/)
     .optional(),
   detail: z.string().optional(),
+  migration: DevMigrationStateSchema.optional(),
 });
 export type DevEnvironmentRecord = z.infer<typeof recordSchema>;
 export type DevContainerTarget = z.infer<typeof target>;

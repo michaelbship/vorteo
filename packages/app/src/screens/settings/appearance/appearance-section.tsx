@@ -42,13 +42,14 @@ import {
   ICON_SIZE,
   type Theme,
 } from "@/styles/theme";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { settingsStyles } from "@/styles/settings";
 import { Button } from "@/components/ui/button";
 import { clearDataSaverOverride, useDataSaver, useDataSaverOverride } from "@/network-preferences";
 import { ThemePreviewGrid } from "./theme-preview-grid";
 import { AppearancePreview } from "./appearance-preview";
 import { ResetGroupButton } from "./reset-group-button";
+import { BrowserTitleBarRow } from "./browser-title-bar-row";
 
 // ---------------------------------------------------------------------------
 // Theme-reactive leaf icons (withUnistyles + uniProps color mapping — no
@@ -678,6 +679,11 @@ export function AppearanceSection() {
             value={settings.contentMaxWidth}
             onChange={handleContentMaxWidthChange}
           />
+          {isWeb ? (
+            <View style={settingsStyles.rowBorder}>
+              <BrowserTitleBarRow />
+            </View>
+          ) : null}
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.statusLine.title")} trailing={statusLineReset}>

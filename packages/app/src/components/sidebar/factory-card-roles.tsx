@@ -296,7 +296,6 @@ function WorkspaceChip({
                   serverId={workspace.serverId}
                   workspaceId={workspace.workspaceId}
                   bucket={workspace.statusBucket}
-                  workspaceKind={workspace.workspaceKind}
                   loading={actions.isArchiving}
                   muted={calm}
                   lit={!calm}

@@ -2,13 +2,18 @@ import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
 import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
 import { selectSystemManaged } from "@/workspace/lifecycle/system-membership";
-import { workspaceChecklistProgress } from "./progress";
+import { workspaceChecklistProgress, type ChecklistProgress } from "./progress";
 import { ChecklistProgressFlower } from "./progress-flower";
 
-export function useWorkspaceChecklistProgress(serverId: string, workspaceId: string) {
+export function useWorkspaceChecklistProgress(
+  serverId: string,
+  workspaceId: string,
+  enabled = true,
+) {
   const pending = usePendingArchiveAgentIds(serverId);
   return useSessionStore(
     useShallow((state) => {
+      if (!enabled) return null;
       const session = state.sessions[serverId];
       if (!session?.serverInfo?.features?.agentTaskSnapshots) return null;
       // System-managed workspaces stay out of completion progress.
@@ -21,12 +26,12 @@ export function useWorkspaceChecklistProgress(serverId: string, workspaceId: str
 export function WorkspaceChecklistProgress({
   serverId,
   workspaceId,
+  progress,
 }: {
   serverId: string;
   workspaceId: string;
+  progress: ChecklistProgress;
 }) {
-  const progress = useWorkspaceChecklistProgress(serverId, workspaceId);
-  if (!progress) return null;
   return (
     <ChecklistProgressFlower
       {...progress}

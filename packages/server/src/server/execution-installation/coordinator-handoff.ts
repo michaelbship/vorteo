@@ -16,6 +16,7 @@ import {
   type SnapshotRestoreStatus,
 } from "@getpaseo/protocol/installation-upgrades";
 import { writePrivateFileAtomicSync } from "../private-files.js";
+import { readLabInstallerConflict } from "./lab-installer-conflict.js";
 import { ManagedServicesSchema, type ServiceControl } from "./service-control.js";
 import {
   executeRestore,
@@ -51,6 +52,7 @@ export const CoordinatorSwapPlanSchema = z.strictObject({
   health: HealthSchema,
   outcomeFile: z.string().startsWith("/"),
   timeoutMs: z.number().int().positive(),
+  labInstallRoot: z.string().startsWith("/").optional(),
 });
 export type CoordinatorSwapPlan = z.infer<typeof CoordinatorSwapPlanSchema>;
 
@@ -170,6 +172,17 @@ export interface SwapPorts extends HandoffPorts {
   pointLink(link: string, target: string): void;
 }
 
+async function waitForLabRestoreWindow(root: string, ports: SwapPorts): Promise<boolean> {
+  // An installer may hold the lock just long enough to discover the active Lab handoff.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const conflict = await readLabInstallerConflict(root);
+    if (!conflict) return true;
+    if (conflict.kind !== "starting" && conflict.kind !== "running") return false;
+    await ports.sleep(500);
+  }
+  return !(await readLabInstallerConflict(root));
+}
+
 /**
  * Selects the new coordinator release and restarts the service. If the new
  * coordinator does not answer in time, selects the previous release again and
@@ -185,6 +198,8 @@ export async function runCoordinatorSwap(
     detail,
     finishedAt: ports.now().toISOString(),
   });
+  if (plan.labInstallRoot && (await readLabInstallerConflict(plan.labInstallRoot)))
+    return finish("failed", "Installer or Dev environment work prevented the coordinator switch.");
   const current = ports.readLink(plan.releaseLink);
   if (current !== plan.previous && current !== plan.next)
     return finish("failed", "The coordinator release link changed. Nothing was replaced.");
@@ -195,8 +210,18 @@ export async function runCoordinatorSwap(
     return finish("succeeded", `The coordinator now runs ${plan.next}.`);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
-    ports.pointLink(plan.releaseLink, plan.previous);
     try {
+      if (plan.labInstallRoot && !(await waitForLabRestoreWindow(plan.labInstallRoot, ports)))
+        return finish(
+          "failed",
+          `The new coordinator failed (${reason}). Installer or Dev environment work prevented restoring the coordinator release.`,
+        );
+      if (ports.readLink(plan.releaseLink) !== plan.next)
+        return finish(
+          "failed",
+          `The new coordinator failed (${reason}). The coordinator selection changed and was left in place.`,
+        );
+      ports.pointLink(plan.releaseLink, plan.previous);
       await ports.services.restart("coordinator");
       await waitForCoordinator(plan.health, plan.timeoutMs, ports, null);
       return finish(

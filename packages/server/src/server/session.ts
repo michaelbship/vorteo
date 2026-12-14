@@ -1,4 +1,6 @@
 import { readDashboardHistory } from "./dashboard-history.js";
+import type { ExecutionNodeRegistry } from "./nodes/registry.js";
+import { ExecutionNodeSession } from "./nodes/session.js";
 import { readDashboardScopeHistory } from "./dashboard-scope-history.js";
 import type { DashboardGetScopedRequest, DashboardSample } from "@getpaseo/protocol/messages";
 import { readNewsletterReport } from "./dashboard-newsletter-store.js";
@@ -58,6 +60,11 @@ import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js"
 import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageDelivery } from "./agent/agent-messages/index.js";
+import {
+  admitOwnerCommand,
+  OwnerCommandRefusal,
+  type OwnerCommandService,
+} from "./owner-command/owner-command-service.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { ConnectedHostSession } from "./connected-hosts/index.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
@@ -98,6 +105,8 @@ import {
   type WorkspaceScriptStartRequest,
   type WorkspaceScriptStopRequest,
   type WorkspaceScriptRestartPreviewRequest,
+  type AgentOwnerCommandRunRequest,
+  type AgentOwnerCommandCancelRequest,
   type CloseItemsRequest,
   type DirectorySuggestionsRequest,
   type ProjectPlacementPayload,
@@ -162,6 +171,22 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
+import {
+  archiveWorkerRefusalCode,
+  type ArchiveWorkerRefusal,
+} from "@getpaseo/protocol/archive-worker-refusal";
+
+/** Why Clear finished left a worker, in words a client can show as they are. */
+const ARCHIVE_WORKER_REFUSAL_MESSAGES: Record<ArchiveWorkerRefusal, string> = {
+  not_finished: "This worker is no longer eligible for Clear finished.",
+  needs_you: "Not archived: this worker is waiting for you to answer.",
+  working: "Not archived: this worker started working again.",
+  failed: "Not archived: this worker failed. Archive it once you have seen what happened.",
+  waiting: "Not archived: this worker is waiting on something that will wake it.",
+  subagents: "Not archived: a subagent it started has not finished.",
+  moved: "Not archived: this worker no longer belongs to this thread.",
+  gone: "Not archived: this worker no longer exists.",
+};
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
@@ -275,6 +300,7 @@ import {
   type WorkspaceRegistry,
 } from "./workspace-registry.js";
 import { wrapSpokenInput } from "./voice-config.js";
+import { sharedHeavyJobStatusReader } from "./heavy-jobs/status-reader.js";
 import { isVoicePermissionAllowed } from "./voice-permission-policy.js";
 import {
   ProjectIconReader,
@@ -386,7 +412,11 @@ import {
 import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { readWorkspacePreviewOrigin } from "./workspace-preview-origin.js";
-import { previewServiceKey, readPreviewBrokerStatus } from "./preview-broker-status.js";
+import {
+  previewBrokerSupportsRetire,
+  previewServiceKey,
+  readPreviewBrokerStatus,
+} from "./preview-broker-status.js";
 import { admitPreviewRestart, previewBrokerRestarter } from "./preview-broker-restart.js";
 import {
   SessionAuthorization,
@@ -407,6 +437,7 @@ import {
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
 import { runGitCommand } from "../utils/run-git-command.js";
+import { findNativeSessionBusyError, nativeCopyRefusal } from "./agent/native-session-busy.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
 
@@ -639,6 +670,7 @@ export interface SessionOptions {
   coordinatorBootstrap?: BootstrapReviewService;
   messageQueue?: MessageQueueService;
   connectedHosts?: ConnectedHosts;
+  executionNodes?: ExecutionNodeRegistry;
   sourceId?: string;
   routed?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
@@ -671,6 +703,10 @@ export interface SessionOptions {
   agentStorage: AgentStorage;
   messageReceipts: Pick<MessageReceipts, "send">;
   agentMessages: AgentMessageDelivery;
+  ownerCommands?: Pick<
+    OwnerCommandService,
+    "start" | "cancel" | "closeThread" | "forgetThread" | "reserveIdleThreadForNativeCopy"
+  >;
   creationService: Pick<CreationService, "create" | "subscribe">;
   projectRegistry: ProjectRegistry;
   workspaceRegistry: WorkspaceRegistry;
@@ -926,6 +962,7 @@ interface ClientActivity {
 
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
+  private readonly executionNodeSession: ExecutionNodeSession | null;
   private routed = false;
   isRouted(): boolean {
     return this.routed;
@@ -1009,6 +1046,7 @@ export class Session {
   private readonly sessionLogger: pino.Logger;
   private readonly paseoHome: string;
   private readonly projectIcons: ProjectIconReader;
+  private readonly heavyJobStatus: ReturnType<typeof sharedHeavyJobStatusReader>;
   private readonly worktreesRoot: string | undefined;
   private readonly projectsFolder: ProjectsFolderPolicy | null;
   private readonly rewindInitiators = new Map<string, object | undefined>();
@@ -1108,6 +1146,7 @@ export class Session {
   private readonly workspaceScripts: WorkspaceScriptsService;
   private readonly messageReceipts: Pick<MessageReceipts, "send">;
   private readonly agentMessages: AgentMessageDelivery;
+  private readonly ownerCommands: SessionOptions["ownerCommands"];
   private readonly createAgentLifecycleDispatch: CreateAgentLifecycleDispatch;
   private readonly creationService: Pick<CreationService, "create" | "subscribe">;
 
@@ -1201,6 +1240,9 @@ export class Session {
     this.sessionId = uuidv4();
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
+    this.executionNodeSession = createExecutionNodeSession(options.executionNodes, (message) =>
+      this.publish(message),
+    );
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource
       ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
@@ -1216,8 +1258,11 @@ export class Session {
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
+    this.ownerCommands = options.ownerCommands;
     this.creationService = options.creationService;
     this.projectIcons = new ProjectIconReader(paseoHome);
+    // One reader per daemon home, shared by every connection, so a slow disk is read once.
+    this.heavyJobStatus = sharedHeavyJobStatusReader(paseoHome);
     this.worktreesRoot = worktreesRoot;
     this.projectsFolder = projectsFolderPolicyFor(options.projectsFolder);
     this.pluginRuntime = pluginRuntime;
@@ -3034,9 +3079,13 @@ export class Session {
     return undefined;
   }
 
+  private dispatchHostAndNodeMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    return this.connectedHostSession?.dispatch(msg) ?? this.executionNodeSession?.dispatch(msg);
+  }
+
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
-      this.connectedHostSession?.dispatch(msg) ??
+      this.dispatchHostAndNodeMessage(msg) ??
       this.dispatchSubscriptionMessage(msg, source) ??
       this.dispatchVoiceAndControlMessage(msg) ??
       this.dispatchAgentObservationMessage(msg, source) ??
@@ -3053,7 +3102,7 @@ export class Session {
       this.dispatchPluginMessage(msg) ??
       this.dispatchPluginRpcMessage(msg, source) ??
       this.dispatchHostServiceMessage(msg, source) ??
-      this.dispatchMiscMessage(msg);
+      this.dispatchMiscMessage(msg, source);
     if (promise) await promise;
   }
 
@@ -3640,6 +3689,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.native_session.continue_in_copy.request":
+        return this.handleContinueInNativeCopyRequest(msg);
       case "agent.profile.switch.request":
         return this.handleAgentProfileSwitchRequest(msg);
       default:
@@ -3754,7 +3805,7 @@ export class Session {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.ifFinishedWorkerOf);
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
@@ -4215,6 +4266,10 @@ export class Session {
         return this.handleWorkspaceScriptStopRequest(msg);
       case "workspace.script.restart_preview.request":
         return this.handleWorkspaceScriptRestartPreviewRequest(msg, source);
+      case "agent.owner_command.run.request":
+        return this.handleOwnerCommandRunRequest(msg, source);
+      case "agent.owner_command.cancel.request":
+        return this.handleOwnerCommandCancelRequest(msg, source);
       default:
         return this.terminalController.dispatch(msg, this.delivery);
     }
@@ -4278,7 +4333,7 @@ export class Session {
     }
   }
 
-  private async dispatchMiscMessage(msg: SessionInboundMessage): Promise<void> {
+  private async dispatchMiscMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     switch (msg.type) {
       case "agent.queue.attachment.get.request":
         return this.handleQueueAttachmentRequest(msg);
@@ -4294,13 +4349,15 @@ export class Session {
         return this.handleQuestionRequest(msg);
       case "previews.list.request":
       case "previews.action.request":
-        return this.handlePreviewsRequest(msg);
+        return this.handlePreviewsRequest(msg, source);
       case "agent.goal.get.request":
       case "agent.goal.set.request":
       case "agent.goal.clear.request":
         return this.handleAgentGoalRequest(msg);
       case "agent.context.get_breakdown.request":
         return this.handleAgentContextBreakdownRequest(msg);
+      case "heavy_jobs.get_status.request":
+        return this.handleHeavyJobStatusRequest(msg);
       case "agent.usage_limit.set_resume.request":
         return this.handleAgentUsageLimitResumeRequest(msg);
       case "list_commands_request":
@@ -4583,29 +4640,41 @@ export class Session {
       if (workspace) assertWorkspaceNotSystemManaged(workspace);
     }
 
-    // File-backed storage still needs an early delete fence before closeAgent().
-    beginAgentDeleteIfSupported(this.agentStorage, agentId);
+    // Closed to new commands, then stopped, before the thread closes: its last entry is
+    // written while the thread exists, and nothing can start in it from here on.
+    const releaseCommands = knownAgent ? await this.ownerCommands?.closeThread(agentId) : undefined;
 
     try {
-      await closeAgentCommand({ agentManager: this.agentManager }, agentId);
-    } catch (error) {
-      this.sessionLogger.warn(
-        { err: error, agentId },
-        `Failed to close agent ${agentId} during delete`,
-      );
-    }
+      // File-backed storage still needs an early delete fence before closeAgent().
+      beginAgentDeleteIfSupported(this.agentStorage, agentId);
 
-    // Drain queued persistence from the just-closed agent before removing its
-    // durable snapshot, otherwise an in-flight background write can recreate it.
-    await this.agentManager.flush();
+      try {
+        await closeAgentCommand({ agentManager: this.agentManager }, agentId);
+      } catch (error) {
+        this.sessionLogger.warn(
+          { err: error, agentId },
+          `Failed to close agent ${agentId} during delete`,
+        );
+      }
 
-    try {
-      await this.agentStorage.remove(agentId);
-      await this.agentManager.deleteAgentState(agentId);
-      // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
-      if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
-    } catch (error) {
-      this.sessionLogger.error({ err: error, agentId }, `Failed to fully delete agent ${agentId}`);
+      // Drain queued persistence from the just-closed agent before removing its
+      // durable snapshot, otherwise an in-flight background write can recreate it.
+      await this.agentManager.flush();
+
+      try {
+        await this.agentStorage.remove(agentId);
+        await this.agentManager.deleteAgentState(agentId);
+        if (knownAgent) await this.ownerCommands?.forgetThread(agentId);
+        // Directory removal is daemon-wide; agent_deleted below stays a source-scoped RPC reply.
+        if (knownAgent) this.agentManager.notifyAgentRemoved(knownAgent);
+      } catch (error) {
+        this.sessionLogger.error(
+          { err: error, agentId },
+          `Failed to fully delete agent ${agentId}`,
+        );
+      }
+    } finally {
+      releaseCommands?.();
     }
 
     this.emit({
@@ -4617,18 +4686,35 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    ifFinishedWorkerOf?: { serverId: string; agentId: string },
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
-
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
-
+    const result = ifFinishedWorkerOf
+      ? await this.agentManager.archiveAgent(agentId, {
+          parent: ifFinishedWorkerOf,
+          workerServerId: this.serverId ?? "",
+        })
+      : await this.archiveAgentForClose(agentId);
+    if ("refused" in result) {
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: "archive_agent_request",
+          code: archiveWorkerRefusalCode(result.refused),
+          error: ARCHIVE_WORKER_REFUSAL_MESSAGES[result.refused],
+        },
+      });
+      return;
+    }
+    if (ifFinishedWorkerOf)
+      await this.emitArchivedAgentRecord(await this.agentStorage.get(agentId));
     this.emit({
       type: "agent_archived",
-      payload: {
-        agentId,
-        archivedAt,
-        requestId,
-      },
+      payload: { agentId, archivedAt: result.archivedAt, requestId },
     });
   }
 
@@ -4644,14 +4730,67 @@ export class Session {
       agentId,
     );
 
-    if (archivedRecord && this.agentUpdates.hasSubscription()) {
-      const payload = await this.agentUpdates.emitStoredRecord(archivedRecord);
+    await this.emitArchivedAgentRecord(archivedRecord);
+    return { agentId, archivedAt };
+  }
+
+  private async emitArchivedAgentRecord(record: StoredAgentRecord | null): Promise<void> {
+    if (record && this.agentUpdates.hasSubscription()) {
+      const payload = await this.agentUpdates.emitStoredRecord(record);
       if (payload.workspaceId) {
         await this.emitWorkspaceUpdateForWorkspaceId(payload.workspaceId);
       }
     }
+  }
 
-    return { agentId, archivedAt };
+  /**
+   * The owner's answer to a native session another program writes: copy it and continue here.
+   * The copy is loaded before answering, so a failure shows on the button that asked for it.
+   */
+  private async handleContinueInNativeCopyRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.native_session.continue_in_copy.request" }>,
+  ): Promise<void> {
+    const respond = (agentId: string, error: string | null) =>
+      this.emit({
+        type: "agent.native_session.continue_in_copy.response",
+        payload: { requestId: msg.requestId, agentId, accepted: error === null, error },
+      });
+    if (this.isServicePrincipal()) {
+      // The same scope as an account switch or archive: refused to service principals only.
+      respond(msg.agentId, "A service principal cannot continue a thread in a copy.");
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(msg.agentId);
+    if (!resolved.ok) {
+      respond(msg.agentId, resolved.error);
+      return;
+    }
+    let releaseCommands: (() => void) | undefined;
+    try {
+      // Reserve admission before taking the lifecycle lock. An in-flight command needs the
+      // runtime to finish its timeline write, which an archive can be waiting for.
+      releaseCommands = this.ownerCommands?.reserveIdleThreadForNativeCopy(resolved.agentId);
+      await this.agentManager.continueInNativeCopy(resolved.agentId, {
+        expectedSessionId: msg.expectedSessionId,
+      });
+      await ensureAgentLoaded(resolved.agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+      respond(resolved.agentId, null);
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, agentId: resolved.agentId },
+        "Failed to continue a thread in a native copy",
+      );
+      respond(
+        resolved.agentId,
+        findNativeSessionBusyError(error)?.message ?? errorToFriendlyMessage(error),
+      );
+    } finally {
+      releaseCommands?.();
+    }
   }
 
   private async handleDetachAgentRequest(agentId: string, requestId: string): Promise<void> {
@@ -6488,7 +6627,7 @@ export class Session {
       throw new Error(`Caller agent ${request.callerAgentId} not found`);
     }
 
-    let config = request.config;
+    let config: AgentSessionConfig = request.config;
 
     const intent = await resolveCreateAgentIntent({
       explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? request.workspaceId,
@@ -6518,6 +6657,13 @@ export class Session {
       }),
     });
     config = { ...config, cwd: intent.cwd };
+    const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
+    if (nodeBinding.attachedNodeIds !== undefined) {
+      config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
+    }
+    if (nodeBinding.primaryNodeId) {
+      config = { ...config, primaryNodeId: nodeBinding.primaryNodeId };
+    }
 
     return {
       config,
@@ -7186,11 +7332,65 @@ export class Session {
     }
   }
 
+  /** Per-request authenticated owner check on the exact socket that sent the message. */
+  private isAuthenticatedOwnerRequest(source: object | undefined): boolean {
+    return (
+      isOwnerAppClient(this.clientType) &&
+      this.principalId === "owner" &&
+      this.credentialFor(source) === "password"
+    );
+  }
+
+  private orphanReservationState(entry: { desired?: string; status?: string }): string {
+    if (entry.desired !== "running") return "stopped";
+    if (entry.status === "ready") return "ready";
+    if (entry.status === "pending") return "starting";
+    return "not_responding";
+  }
+
+  private async loadGlobalLiveBrokerSnapshot(): Promise<{
+    brokerSupportsRetire?: boolean;
+    brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
+    orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
+  }> {
+    const brokerStatus = await readPreviewBrokerStatus().catch(() => null);
+    if (!brokerStatus) return { brokerSupportsRetire: false };
+    const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
+    const activeWorkspaces = new Set(
+      (await this.listActiveWorkspaceRefs()).map((workspace) => workspace.workspaceId),
+    );
+    const orphanedReservations: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[] =
+      [];
+    for (const entry of brokerStatus.services.values()) {
+      if (activeWorkspaces.has(entry.workspaceId)) continue;
+      const origin = await readWorkspacePreviewOrigin(entry.workspaceId, entry.service).catch(
+        () => null,
+      );
+      orphanedReservations.push({
+        workspaceId: entry.workspaceId,
+        service: entry.service,
+        ...(origin ? { origin } : {}),
+        state: this.orphanReservationState(entry),
+        ...(entry.stopReason ? { stopReason: entry.stopReason } : {}),
+        ...(entry.stoppedAt && entry.stoppedAt > 0
+          ? { stoppedAt: new Date(entry.stoppedAt * 1000).toISOString() }
+          : {}),
+        ...(entry.error ? { error: entry.error } : {}),
+      });
+    }
+    return {
+      brokerSupportsRetire,
+      ...(brokerStatus.capacity ? { brokerCapacity: brokerStatus.capacity } : {}),
+      orphanedReservations,
+    };
+  }
+
   private async handlePreviewsRequest(
     msg: Extract<
       SessionInboundMessage,
       { type: "previews.list.request" | "previews.action.request" }
     >,
+    source?: object,
   ): Promise<void> {
     const previews = this.agentManager.previews;
     try {
@@ -7204,11 +7404,14 @@ export class Session {
         } else {
           gallery = { revision: 0, versions: [], variantSets: [] };
         }
+        const brokerSnapshot =
+          msg.scope === "globalLiveUrls" ? await this.loadGlobalLiveBrokerSnapshot() : {};
         this.emit({
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
             gallery,
+            ...brokerSnapshot,
             error: null,
           },
         });
@@ -7216,10 +7419,26 @@ export class Session {
       }
       // Ratings, picks and pairing tickets are the owner's. Agent bridges, tools and hubs
       // share the daemon credential but never speak for the owner.
-      if (this.clientType !== "mobile" && this.clientType !== "browser")
+      if (!isOwnerAppClient(this.clientType))
         throw new Error("Rate and review previews from the Vorteo app.");
+      const ownerAuthorized = this.isAuthenticatedOwnerRequest(source);
+      if (msg.scope === "global") {
+        if (!ownerAuthorized) {
+          throw new Error(
+            "Only an authenticated owner app session can delete artifacts across workspaces.",
+          );
+        }
+        const { gallery } = await previews.actGlobal(msg.action);
+        this.emit({
+          type: "previews.action.response",
+          payload: { requestId: msg.requestId, gallery, error: null },
+        });
+        return;
+      }
       if (!msg.agentId) throw new Error("Reload Vorteo to use Previews.");
-      const { gallery, ticket } = await previews.act(msg.action, msg.agentId);
+      const { gallery, ticket } = await previews.act(msg.action, msg.agentId, {
+        allowUnloadedAuthorFallback: ownerAuthorized,
+      });
       this.emit({
         type: "previews.action.response",
         payload: { requestId: msg.requestId, gallery, ...(ticket ? { ticket } : {}), error: null },
@@ -7328,6 +7547,16 @@ export class Session {
     } catch (error) {
       reply(null, error instanceof Error ? error.message : "The thread could not be updated.");
     }
+  }
+
+  private async handleHeavyJobStatusRequest(
+    msg: Extract<SessionInboundMessage, { type: "heavy_jobs.get_status.request" }>,
+  ): Promise<void> {
+    const result = await this.heavyJobStatus.read();
+    this.emit({
+      type: "heavy_jobs.get_status.response",
+      payload: { requestId: msg.requestId, ...result, readAt: Date.now() },
+    });
   }
 
   private async handleAgentContextBreakdownRequest(
@@ -10073,44 +10302,205 @@ export class Session {
     }
   }
 
+  private async executePreviewRetire(
+    restarter: NonNullable<ReturnType<typeof previewBrokerRestarter>>,
+    workspaceId: string,
+    scriptName: string,
+  ): Promise<{
+    accepted: boolean;
+    error: string | null;
+    outcome: "retired" | "failed" | "unconfirmed";
+  }> {
+    const terminal = await restarter.submitAndWait(
+      workspaceId,
+      scriptName,
+      "retire",
+      this.getSessionId(),
+    );
+    if (terminal.status === "retired") {
+      return { accepted: true, error: null, outcome: "retired" };
+    }
+    if (terminal.status === "failed") {
+      return {
+        accepted: false,
+        error: terminal.error ?? "Could not retire preview reservation",
+        outcome: "failed",
+      };
+    }
+    return {
+      accepted: false,
+      error: "Preview retirement was not confirmed by the broker",
+      outcome: "unconfirmed",
+    };
+  }
+
   private async handleWorkspaceScriptRestartPreviewRequest(
     request: WorkspaceScriptRestartPreviewRequest,
     source?: object,
   ): Promise<void> {
     const { requestId, workspaceId, scriptName } = request;
-    const respond = (accepted: boolean, refusalCode: string | null, error: string | null) =>
+    const respond = (
+      accepted: boolean,
+      refusalCode: string | null,
+      error: string | null,
+      outcome?: "retired" | "failed" | "unconfirmed",
+    ) =>
       this.emit({
         type: "workspace.script.restart_preview.response",
-        payload: { requestId, workspaceId, scriptName, accepted, refusalCode, error },
+        payload: {
+          requestId,
+          workspaceId,
+          scriptName,
+          accepted,
+          refusalCode,
+          ...(outcome ? { outcome } : {}),
+          error,
+        },
       });
     try {
+      const mode = request.mode ?? "start";
+      if (mode === "retire" && !this.isAuthenticatedOwnerRequest(source)) {
+        respond(false, "owner_app_only", "Only the owner's app can retire a preview here");
+        return;
+      }
       const restarter = previewBrokerRestarter();
+      const brokerStatus = await readPreviewBrokerStatus();
+      const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
       const refusal = admitPreviewRestart({
         credential: this.credentialFor(source),
         restarter,
         brokerAvailable: (await restarter?.available()) ?? false,
+        brokerSupportsRetire,
         workspace: (await this.workspaceRegistry.get(workspaceId)) ?? null,
         hasReservation: (await readWorkspacePreviewOrigin(workspaceId, scriptName)) !== null,
-        broker:
-          (await readPreviewBrokerStatus())?.services.get(
-            previewServiceKey(workspaceId, scriptName),
-          ) ?? null,
+        broker: brokerStatus?.services.get(previewServiceKey(workspaceId, scriptName)) ?? null,
         workspaceId,
         scriptName,
         requester: this.getSessionId(),
-        mode: request.mode ?? "start",
+        mode,
       });
       if (refusal || !restarter) {
         respond(false, refusal?.code ?? "broker_unavailable", refusal?.message ?? null);
         return;
       }
-      await restarter.submit(workspaceId, scriptName, request.mode ?? "start", this.getSessionId());
+      if (mode === "retire") {
+        const result = await this.executePreviewRetire(restarter, workspaceId, scriptName);
+        respond(result.accepted, null, result.error, result.outcome);
+        return;
+      }
+      await restarter.submit(workspaceId, scriptName, mode, this.getSessionId());
       respond(true, null, null);
     } catch (error) {
       respond(
         false,
         null,
         error instanceof Error ? error.message : "Failed to restart the preview",
+      );
+    }
+  }
+
+  /**
+   * Null when this socket may run an owner command. Every input is the socket's own: the
+   * credential its hello proved and whether it is a channel another daemon opened. The
+   * session-wide routed flag comes from a hello, which any socket resuming this client's
+   * session can send, so it is not consulted.
+   */
+  ownerCommandRefusal(source: object | undefined): OwnerCommandRefusal | null {
+    return admitOwnerCommand({
+      principalId: this.principalId,
+      credential: this.credentialFor(source),
+      routed: this.hostLinkFor(source) !== null,
+    });
+  }
+
+  private async handleOwnerCommandRunRequest(
+    request: AgentOwnerCommandRunRequest,
+    source?: object,
+  ): Promise<void> {
+    const { requestId } = request;
+    const respond = (agentId: string, commandId: string | null, refusal?: unknown) => {
+      const failure = refusal instanceof Error ? refusal.message : "Failed to run the command";
+      this.emit({
+        type: "agent.owner_command.run.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: commandId !== null && refusal === undefined,
+          commandId,
+          refusalCode: refusal instanceof OwnerCommandRefusal ? refusal.code : null,
+          error: commandId !== null && refusal === undefined ? null : failure,
+        },
+      });
+    };
+    // Checked before the thread is looked up, so a refused caller learns nothing about it.
+    const refusal = this.ownerCommandRefusal(source);
+    if (refusal || !this.ownerCommands) {
+      respond(request.agentId, null, refusal ?? new Error("Owner commands are not available"));
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(request.agentId);
+    if (!resolved.ok) {
+      respond(request.agentId, null, new Error(resolved.error));
+      return;
+    }
+    try {
+      const { commandId } = await this.ownerCommands.start({
+        agentId: resolved.agentId,
+        command: request.command,
+        submissionKey: request.submissionKey,
+        caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
+        // Written before the command starts: the receipt shows the daemon saw this command
+        // from a password-admitted owner session, and a command with no receipt never runs.
+        recordReceipt: (id, command) =>
+          this.ownerEvidence.record({
+            taskId: resolved.agentId,
+            principalId: this.principalId,
+            clientId: this.clientId,
+            messageId: id,
+            text: `! ${command}`,
+          }),
+      });
+      respond(resolved.agentId, commandId);
+    } catch (error) {
+      respond(
+        resolved.agentId,
+        error instanceof OwnerCommandRefusal ? (error.commandId ?? null) : null,
+        error,
+      );
+    }
+  }
+
+  private async handleOwnerCommandCancelRequest(
+    request: AgentOwnerCommandCancelRequest,
+    source?: object,
+  ): Promise<void> {
+    const { requestId, commandId } = request;
+    const respond = (agentId: string, canceled: boolean, error: string | null) =>
+      this.emit({
+        type: "agent.owner_command.cancel.response",
+        payload: { requestId, agentId, commandId, canceled, error },
+      });
+    const refusal = this.ownerCommandRefusal(source);
+    if (refusal || !this.ownerCommands) {
+      respond(request.agentId, false, refusal?.message ?? "Owner commands are not available");
+      return;
+    }
+    const resolved = await this.resolveAgentIdentifier(request.agentId);
+    if (!resolved.ok) {
+      respond(request.agentId, false, resolved.error);
+      return;
+    }
+    try {
+      respond(
+        resolved.agentId,
+        this.ownerCommands.cancel({ agentId: resolved.agentId, commandId }),
+        null,
+      );
+    } catch (error) {
+      respond(
+        resolved.agentId,
+        false,
+        error instanceof Error ? error.message : "The command could not be stopped.",
       );
     }
   }
@@ -11316,15 +11706,33 @@ export class Session {
     } catch (error) {
       if (this.delivery.requestSignal.aborted) return;
       this.handleAgentRunError(resolved.agentId, error, "Failed to send agent message");
+      const busy = findNativeSessionBusyError(error);
+      // A copy is offered only where the copy request would be accepted.
+      const copyAllowed =
+        busy?.canContinueInCopy === true &&
+        (await this.agentStorage.get(resolved.agentId).then(
+          (record) => (record ? nativeCopyRefusal(record) === null : false),
+          () => false,
+        ));
       this.emit({
         type: "send_agent_message_response",
         payload: {
           requestId: msg.requestId,
           agentId: resolved.agentId,
           accepted: false,
-          error: errorToFriendlyMessage(error),
+          error: busy?.message ?? errorToFriendlyMessage(error),
           // Additive: older apps read only `error` and keep showing the generic failure.
           ...(isRestartHoldError(error) ? { errorCode: "restart_hold" as const } : {}),
+          ...(busy
+            ? {
+                refusal: {
+                  kind: "native_session_busy",
+                  sessionId: busy.sessionId,
+                  holder: busy.holder,
+                  canContinueInCopy: copyAllowed,
+                },
+              }
+            : {}),
         },
       });
     }
@@ -11869,4 +12277,95 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
+}
+
+function createExecutionNodeSession(
+  registry: ExecutionNodeRegistry | undefined,
+  emit: (message: SessionOutboundMessage) => void,
+): ExecutionNodeSession | null {
+  return registry ? new ExecutionNodeSession(registry, emit) : null;
+}
+
+function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  if (primaryNodeId && !seen.has(primaryNodeId)) {
+    out.unshift(primaryNodeId);
+  }
+  return out;
+}
+
+function inheritCallerExecutionNodeBinding(callerConfig?: {
+  attachedNodeIds?: readonly string[];
+  primaryNodeId?: string;
+}): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  if (callerConfig === undefined) {
+    return {};
+  }
+  const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
+    ? callerConfig.attachedNodeIds
+    : [];
+  const callerSet = new Set(callerAttached);
+  const primaryNodeId =
+    callerConfig.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
+      ? callerConfig.primaryNodeId
+      : undefined;
+  return {
+    attachedNodeIds: [...callerAttached],
+    ...(primaryNodeId ? { primaryNodeId } : {}),
+  };
+}
+
+function scopeExplicitExecutionNodeBinding(
+  normalized: string[],
+  requestedPrimary: string | undefined,
+  callerAttached: readonly string[],
+): { attachedNodeIds: string[]; primaryNodeId?: string } {
+  const callerSet = new Set(callerAttached);
+  const scoped = normalized.filter((id) => callerSet.has(id));
+  if (normalized.length > 0 && scoped.length === 0) {
+    throw new Error("Requested execution nodes are outside the caller's attached node scope");
+  }
+  const primary =
+    requestedPrimary && callerSet.has(requestedPrimary) ? requestedPrimary : undefined;
+  return {
+    attachedNodeIds: scoped,
+    ...(primary ? { primaryNodeId: primary } : {}),
+  };
+}
+
+export function resolveThreadExecutionNodeBinding(
+  request: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
+  callerConfig?: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
+): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  const requestedPrimary = request.primaryNodeId?.trim() || undefined;
+  if (!requestedPrimary && request.attachedNodeIds === undefined) {
+    return inheritCallerExecutionNodeBinding(callerConfig);
+  }
+
+  const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
+  // Any non-undefined callerConfig represents a parent agent (including restored/legacy
+  // parents whose attachedNodeIds field is absent); require affirmative parent authorization.
+  if (callerConfig !== undefined) {
+    const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
+      ? callerConfig.attachedNodeIds
+      : [];
+    return scopeExplicitExecutionNodeBinding(normalized, requestedPrimary, callerAttached);
+  }
+
+  if (request.attachedNodeIds !== undefined && normalized.length === 0) {
+    return { attachedNodeIds: [] };
+  }
+
+  return {
+    ...(normalized.length ? { attachedNodeIds: normalized } : {}),
+    ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
+  };
 }

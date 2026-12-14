@@ -3,7 +3,7 @@
 // suites, dependency installs) through one machine-wide slot.
 //
 //   node scripts/heavy-job.mjs run [--label <text>] [--priority low|normal|high] -- <command> [args...]
-//   node scripts/heavy-job.mjs status
+//   node scripts/heavy-job.mjs status [--json]
 //   node scripts/heavy-job.mjs recover --confirm <record> --docker <path> --socket <path>
 //
 // Foreground commands only: the slot follows the original job process group.
@@ -90,7 +90,7 @@ function bootId() {
   return bootIdentity;
 }
 
-export function processIdentity(pid) {
+export function processIdentity(pid, { forStatus = false } = {}) {
   if (!processAlive(pid)) return null;
   try {
     const result = execFileSync("ps", ["-o", "stat=,lstart=", "-p", String(pid)], {
@@ -99,10 +99,28 @@ export function processIdentity(pid) {
       stdio: ["ignore", "pipe", "ignore"],
     }).trim();
     if (!result || result.startsWith("Z")) return null;
-    return { pid, boot: bootId(), start: result.replace(/^\S+\s+/, "") };
+    const start = result.replace(/^\S+\s+/, "");
+    const statusStart = forStatus ? statusProcessStart(pid) : undefined;
+    return { pid, boot: bootId(), start, statusStart };
   } catch (error) {
     if (error.status === 1) return null;
     throw error;
+  }
+}
+
+// The existing ticket start stays in its original format for older queue wrappers.
+function statusProcessStart(pid) {
+  try {
+    return (
+      execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf8",
+        env: { ...process.env, LC_ALL: "C", TZ: "UTC0" },
+        stdio: ["ignore", "pipe", "ignore"],
+        timeout: 1_000,
+      }).trim() || undefined
+    );
+  } catch {
+    return undefined;
   }
 }
 
@@ -246,7 +264,14 @@ function writeTicket(file, ticket) {
 /** Adds a ticket and returns its path. Ticket order is advisory, not a lock. */
 export function enqueue(
   dir,
-  { label, pid = process.pid, now = Date.now(), identity, priority = "normal" } = {},
+  {
+    label,
+    pid = process.pid,
+    now = Date.now(),
+    identity,
+    priority = "normal",
+    agentId = process.env.PASEO_AGENT_ID || undefined,
+  } = {},
 ) {
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, ticketName(now, pid, priority));
@@ -255,6 +280,8 @@ export function enqueue(
     label: label || "heavy job",
     cwd: process.cwd(),
     queuedAt: now,
+    // The Vorteo thread that started the job, so the Build queue card can name and open it.
+    agentId,
     identity,
     // What the caller asked for. The filename holds the class it currently waits in.
     priority,
@@ -365,7 +392,15 @@ export function readQueue(dir, { gateMarker = defaultGateMarker(), alive = proce
   const gate = readJson(gateMarker);
   const first =
     gate && alive(gate.pid)
-      ? [{ file: gateMarker, pid: gate.pid, label: "Builds install gate", gate: true }]
+      ? [
+          {
+            file: gateMarker,
+            pid: gate.pid,
+            label: "Builds install gate",
+            gate: true,
+            buildsGateStartedAt: gate.startedAt,
+          },
+        ]
       : [];
   const native = observeNativeRun(dir);
   if (native) {
@@ -553,6 +588,7 @@ async function clearObservedNativeRun(dir, fingerprint, inspect, allowDamaged = 
     ) {
       await new Promise((resolve) => setTimeout(resolve, guardPollMs));
     }
+    refreshQueueStatus(dir);
     return true;
   } finally {
     release();
@@ -672,18 +708,22 @@ export async function tryReserveHeavyJob({
     } finally {
       nativeReservations.delete(dir);
       if (ticket) fs.rmSync(ticket, { force: true });
+      // The gate runs inside the long-lived daemon, whose pid never ends, so only this rewrite
+      // takes it off the Build queue card.
+      if (ticket) refreshQueueStatus(dir, { gateMarker });
     }
   };
   try {
     if (memoryDeferral(await memory()) || read().length) return null;
-    const identity = processIdentity(process.pid);
+    const identity = processIdentity(process.pid, { forStatus: true });
     if (!identity) return null;
     ticket = enqueue(dir, { label: "Factory heavy gate", identity });
     if (read()[0]?.file !== ticket) return null;
     release = acquireSlot(dir, { ticket });
     if (!release || read().some((entry) => entry.gate || (entry.startedAt && !entry.identity)))
       return null;
-    writeTicket(ticket, { ...readJson(ticket), startedAt: Date.now() });
+    writeTicket(ticket, { ...readJson(ticket), startedAt: Date.now(), nativeReservation: true });
+    refreshQueueStatus(dir, { gateMarker });
     granted = true;
     const finish = () => {
       if (!granted) return;
@@ -707,6 +747,7 @@ export async function tryReserveHeavyJob({
       if (!granted || binding || nativeRunExists(dir)) return false;
       binding = { ...run, owner: identity, token: randomUUID(), boundAt: Date.now() };
       writeBinding(binding);
+      refreshQueueStatus(dir, { gateMarker });
       // Old queue clients already honor foreground process-group ownership. The guard
       // retains that ownership after daemon death until the exact run is reconciled.
       const guard = spawn(
@@ -731,6 +772,7 @@ export async function tryReserveHeavyJob({
       fs.unlinkSync(file);
       binding = undefined;
       syncDirectory(dir);
+      refreshQueueStatus(dir, { gateMarker });
       await guardDone;
     };
     return finish;
@@ -823,6 +865,164 @@ function describePriority(entry) {
   return ` [priority ${current}${current === declared ? "" : moved[declared]}, declared]`;
 }
 
+/** One row per job: compatibility guards and child claims fold into the ticket they came from. */
+function liveJobs(entries) {
+  const jobs = new Map();
+  for (const entry of entries) {
+    const key = entry.originTicket || entry.file;
+    const previous = jobs.get(key);
+    // Prefer the live wrapper ticket; if it died, show its surviving child.
+    const primary = entry.file === key;
+    const survivingChild = previous?.slotGuard && entry.identity?.group;
+    if (!previous || primary || survivingChild) {
+      jobs.set(key, { ...entry, startedAt: entry.startedAt || previous?.startedAt });
+    }
+  }
+  return [...jobs.values()];
+}
+
+/**
+ * The status file this queue keeps current for the Vorteo daemon: a "heavy-job status v1"
+ * document (packages/protocol/src/heavy-jobs.ts). Not a .json name, so no copy of this script
+ * mistakes it for a ticket.
+ */
+export const STATUS_FILE = "heavy-job-status.v1";
+
+function linuxProcessNamespace() {
+  if (process.platform !== "linux") return undefined;
+  try {
+    return fs.readlinkSync("/proc/self/ns/pid");
+  } catch {
+    // A reader without namespace evidence will omit these process-backed rows.
+    return undefined;
+  }
+}
+
+function buildsGateEvidence(entry) {
+  if (!entry.gate || entry.native) return null;
+  try {
+    const stat = fs.lstatSync(entry.file);
+    if (!stat.isFile()) return null;
+    const value = entry.buildsGateStartedAt;
+    let startedAt = NaN;
+    if (typeof value === "string") startedAt = Date.parse(value);
+    if (typeof value === "number") startedAt = value < 100_000_000_000 ? value * 1_000 : value;
+    const start = statusProcessStart(entry.pid);
+    const processTime = start ? Date.parse(`${start} UTC`) : NaN;
+    const legacy = !Number.isFinite(startedAt) || !Number.isFinite(processTime);
+    return {
+      processStart: !legacy && processTime <= startedAt ? start : undefined,
+      buildsGateStamp: [stat.dev, stat.ino, stat.mtimeMs, stat.ctimeMs].join(":"),
+      buildsGateLegacy: legacy || undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function ticketProcessStart(identity) {
+  if (!identity || identity.statusStart) return identity?.statusStart;
+  // A newer writer may encounter a live ticket from before UTC starts were recorded.
+  // Carry it forward only after rechecking the earlier boot and start fingerprint.
+  const current = processIdentity(identity.pid, { forStatus: true });
+  return current && current.boot === identity.boot && current.start === identity.start
+    ? current.statusStart
+    : undefined;
+}
+
+/** The queue in `entries` (from readQueue) as a heavy-job status v1 document. */
+export function queueStatus(entries, now = Date.now()) {
+  const groups = new Map();
+  for (const entry of entries) {
+    if (entry.identity?.group) groups.set(entry.originTicket || entry.file, entry.identity);
+  }
+  const hasNativeMarker = entries.some((entry) => entry.native);
+  const live = liveJobs(entries).filter((entry) => !hasNativeMarker || !entry.nativeReservation);
+  const deferrals = new Map(
+    live.map((entry) => [path.basename(entry.originTicket || entry.file), entry.deferredBy]),
+  );
+  const jobs = live.map((entry) => {
+    const group = groups.get(entry.originTicket || entry.file);
+    const gate = buildsGateEvidence(entry);
+    return {
+      id: path.basename(entry.originTicket || entry.file),
+      label: entry.label,
+      state: entry.startedAt || entry.gate ? "running" : "waiting",
+      arrivedAt: entry.queuedAt ?? null,
+      startedAt: entry.startedAt ?? null,
+      pid: entry.native ? null : (entry.pid ?? null),
+      processGroupId: group?.pid,
+      processStart: gate?.processStart ?? ticketProcessStart(group ?? entry.identity),
+      buildsGateStamp: gate?.buildsGateStamp,
+      buildsGateLegacy: gate?.buildsGateLegacy,
+      agentId: entry.agentId ?? null,
+    };
+  });
+  const running = jobs.filter((job) => job.state === "running");
+  const waiting = jobs.filter((job) => job.state === "waiting");
+  for (const [index, job] of waiting.entries()) {
+    if (index > 0) job.wait = { reason: "slot", text: `Behind "${waiting[0].label}".` };
+    else if (running.length > 0) {
+      job.wait = { reason: "slot", text: `Waiting for "${running[0].label}" to finish.` };
+    } else if (deferrals.get(job.id)) {
+      job.wait = { reason: "memory", text: deferrals.get(job.id) };
+    } else job.wait = { reason: "starting", text: "First in line; starting." };
+  }
+  const processNamespace = linuxProcessNamespace();
+  return {
+    version: 1,
+    kind: "slot",
+    observedAt: now,
+    processIdentityVersion: 1,
+    processNamespace,
+    jobs: [...running, ...waiting],
+  };
+}
+
+/** Rewrites the status file atomically. It is a courtesy to the interface: never fail a job for it. */
+export function writeQueueStatus(dir, entries, now = Date.now()) {
+  const file = path.join(dir, STATUS_FILE);
+  const temp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    const { dev, ino } = fs.statSync(dir, { bigint: true });
+    const queueId = createHash("sha256").update(`${bootId()}:${dev}:${ino}`).digest("hex");
+    const snapshot = { ...queueStatus(entries, now), queueId };
+    fs.writeFileSync(temp, JSON.stringify(snapshot), { mode: 0o600, flag: "wx" });
+    fs.renameSync(temp, file);
+  } catch {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // A temporary file left behind is not a ticket and nothing reads it.
+    }
+  }
+}
+
+function refreshQueueStatus(dir, options) {
+  try {
+    writeQueueStatus(dir, readQueue(dir, options));
+  } catch {
+    // The next waiter's poll rewrites it.
+  }
+}
+
+/**
+ * Records on a waiter's own ticket why the memory guard holds its start back, or clears it with
+ * null, so the status file can say so. Only the waiter's process writes its ticket. A courtesy
+ * like the status file: a failed write never fails the job.
+ */
+export function noteDeferral(file, reason) {
+  try {
+    const ticket = readJson(file);
+    if (!ticket) return;
+    if (reason) ticket.deferredBy = reason;
+    else delete ticket.deferredBy;
+    writeTicket(file, ticket);
+  } catch {
+    // The card shows no reason until a later note succeeds.
+  }
+}
+
 /** Waits for the slot. `waiter.file` follows the ticket through its promotions. */
 async function waitForSlot(dir, waiter, log) {
   let last = "";
@@ -830,6 +1030,7 @@ async function waitForSlot(dir, waiter, log) {
     if (message !== last) log(message);
     last = message;
   };
+  let deferred = null;
   for (;;) {
     const queue = readQueue(dir);
     // Rename and bookkeeping share one synchronous step, so a signal handler
@@ -843,6 +1044,7 @@ async function waitForSlot(dir, waiter, log) {
       else log("An older-format waiter arrived first; waiting behind it in arrival order.");
       continue;
     }
+    writeQueueStatus(dir, queue);
     const ticket = waiter.file;
     const position = queue.findIndex((entry) => entry.file === ticket);
     if (position === -1) throw new Error("heavy-job ticket disappeared from the queue");
@@ -852,6 +1054,12 @@ async function waitForSlot(dir, waiter, log) {
       continue;
     }
     const reason = memoryDeferral(await sampleMemory());
+    if (reason !== deferred) {
+      // Status only: the Build queue card shows why the first job waits. Admission is unchanged.
+      deferred = reason;
+      noteDeferral(waiter.file, reason);
+      refreshQueueStatus(dir);
+    }
     // The memory sample takes a poll interval. A waiter that arrived or moved
     // ahead meanwhile goes first; one that lands after this check loses the
     // atomic claim below or waits for this job, like any arrival after a start.
@@ -897,13 +1105,21 @@ async function runQueuedCommand(args) {
   }
   const dir = defaultQueueDir();
   const waiter = {
-    file: enqueue(dir, { label, priority, identity: processIdentity(process.pid) }),
+    file: enqueue(dir, {
+      label,
+      priority,
+      identity: processIdentity(process.pid, { forStatus: true }),
+    }),
     priority,
   };
   let releaseSlot;
+  let released = false;
   const release = () => {
+    if (released) return;
+    released = true;
     releaseSlot?.();
     fs.rmSync(waiter.file, { force: true });
+    refreshQueueStatus(dir);
   };
   process.on("exit", release);
   const log = (message) => console.error(`[heavy-job] ${message}`);
@@ -940,13 +1156,17 @@ async function runQueuedCommand(args) {
       resolve(code ?? (signal ? 128 + os.constants.signals[signal] : 1)),
     );
   });
-  const job = child.pid ? { ...processIdentity(child.pid), group: true } : null;
+  const job = child.pid
+    ? { ...processIdentity(child.pid, { forStatus: true }), group: true }
+    : null;
   if (job?.pid) {
     releaseSlot.addChild(job);
     child.stdio[3].end("go\n");
   } else {
     child.stdio[3]?.destroy();
   }
+  // After the job is on its way, so reading the queue does not delay its start.
+  refreshQueueStatus(dir);
   process.removeListener("SIGINT", stop);
   process.removeListener("SIGTERM", stop);
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
@@ -965,19 +1185,13 @@ async function runQueuedCommand(args) {
   return code;
 }
 
-function status() {
-  const jobs = new Map();
-  for (const entry of readQueue(defaultQueueDir())) {
-    const key = entry.originTicket || entry.file;
-    const previous = jobs.get(key);
-    // Prefer the live wrapper ticket; if it died, show its surviving child.
-    const primary = entry.file === key;
-    const survivingChild = previous?.slotGuard && entry.identity?.group;
-    if (!previous || primary || survivingChild) {
-      jobs.set(key, { ...entry, startedAt: entry.startedAt || previous?.startedAt });
-    }
+function status(args = []) {
+  const entries = readQueue(defaultQueueDir());
+  if (args.includes("--json")) {
+    console.log(JSON.stringify(queueStatus(entries), null, 2));
+    return 0;
   }
-  const queue = [...jobs.values()];
+  const queue = liveJobs(entries);
   if (queue.length === 0) {
     console.log("The heavy slot is free.");
     return 0;
@@ -994,7 +1208,7 @@ function status() {
 if (isMainModule(import.meta.url)) {
   const [subcommand, ...rest] = process.argv.slice(2);
   if (subcommand === "run") process.exit(await runQueuedCommand(rest));
-  if (subcommand === "status") process.exit(status());
+  if (subcommand === "status") process.exit(status(rest));
   if (subcommand === "recover") {
     try {
       process.exit(await recoverCommand(rest));

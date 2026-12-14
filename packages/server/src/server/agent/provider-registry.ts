@@ -605,10 +605,17 @@ function accountClientOperations(inner: AgentClient) {
   };
 }
 
-function nativeSessionOperations(inner: AgentClient) {
+function nativeSessionOperations(provider: AgentProvider, inner: AgentClient) {
   const archive = inner.archiveNativeSession?.bind(inner);
   const unarchive = inner.unarchiveNativeSession?.bind(inner);
+  const fork = inner.forkNativeSession?.bind(inner);
   return {
+    forkNativeSession: fork
+      ? async (
+          handle: AgentPersistenceHandle,
+          options: { cwd: string; env?: Record<string, string> },
+        ) => ({ ...(await fork({ ...handle, provider: inner.provider }, options)), provider })
+      : undefined,
     readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     archiveNativeSession: archive
@@ -767,7 +774,7 @@ function wrapClientProvider(
           };
         }
       : undefined,
-    ...nativeSessionOperations(inner),
+    ...nativeSessionOperations(provider, inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),

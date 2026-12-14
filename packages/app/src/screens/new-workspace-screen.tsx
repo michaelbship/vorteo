@@ -18,6 +18,10 @@ import { buildWorkspaceDraftAgentConfig } from "./workspace/workspace-draft-agen
 import { useAppSettings } from "@/hooks/use-settings";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import {
+  clearAttachedNodes,
+  getAttachedNodesSelection,
+} from "@/task-environments/attached-nodes-store";
+import {
   readExecutionInstallation,
   installationDefaultServerId,
 } from "@/execution-installation/policy";
@@ -1019,6 +1023,17 @@ async function transferNewWorkspaceFiles(
   return result;
 }
 
+function buildAttachedNodeOptions(serverId: string): {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string;
+} {
+  const { attachedNodeIds, primaryNodeId } = getAttachedNodesSelection(serverId);
+  return {
+    ...(attachedNodeIds.length > 0 ? { attachedNodeIds: [...attachedNodeIds] } : {}),
+    ...(primaryNodeId ? { primaryNodeId } : {}),
+  };
+}
+
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
   const { payload, composerState, ensureWorkspace, serverId, clearDraft } = input;
   const clearConsumedDraft = captureWorkspaceDraftCleanup(input);
@@ -1063,6 +1078,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     clientMessageId: `${input.draftId}:initial-message`,
     images: images?.length ? images : undefined,
     attachments: wirePayload.attachments?.length ? wirePayload.attachments : undefined,
+    ...buildAttachedNodeOptions(serverId),
   };
   const execute = async (requestedAgent = initialAgent): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
@@ -1107,6 +1123,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
       },
     });
     if (!agent) throw new Error("Workspace creation returned no agent");
+    clearAttachedNodes(serverId);
     return agent;
   };
   const agentCreation = {

@@ -57,6 +57,16 @@ export function useDashboardSources(hosts: readonly { serverId: string; label: s
       }),
     ),
   );
+  // COMPAT(dashboardNamedSources): added 2026-12-12. Remove once the minimum supported daemon
+  // advertises Dashboard source names.
+  const namedSourcesReported = useSessionStore(
+    useShallow((state) =>
+      hosts.map(
+        ({ serverId }) =>
+          state.sessions[serverId]?.serverInfo?.features?.dashboardNamedSources === true,
+      ),
+    ),
+  );
   const inputs = hosts.map((host, index) => {
     const snapshot = snapshots[index] ?? null;
     const availability = dashboardAvailability(snapshot, capabilities[index]);
@@ -91,7 +101,14 @@ export function useDashboardSources(hosts: readonly { serverId: string; label: s
       availability !== "rejected" && availability !== "unsupported" && data?.access === "granted"
         ? data.samples
         : EMPTY_SAMPLES;
-    return { serverId, label, availability, query, samples };
+    return {
+      serverId,
+      label,
+      availability,
+      query,
+      samples,
+      namedSourcesReported: namedSourcesReported[index] === true,
+    };
   });
 }
 

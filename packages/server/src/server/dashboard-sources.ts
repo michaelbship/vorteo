@@ -165,30 +165,50 @@ async function syn3h(input: {
   };
 }
 
+const OPTIONAL_SOURCES = [
+  "repositories",
+  "factories",
+  "newsletter",
+  "newsletterCampaign",
+  "syn3h",
+] as const satisfies readonly (keyof Sources)[];
+
+const sourceSettingsSchema = z.record(z.string(), z.unknown());
+
 /**
- * Reads the private source settings. An optional source is the owner's to fix only once the file
- * names it. An unreadable file names nothing we can check, so every optional source counts.
+ * Read once so warnings, collected values and source names describe the same settings.
+ * Missing settings name no sources. A file we cannot read leaves the names unknown.
  */
 async function readSources(home: string, signal: AbortSignal, unavailable: string[]) {
   let config: Sources = { repositories: [], factories: [] };
-  let named = (_key: keyof Sources) => true;
+  let namedSources: string[] | undefined;
   try {
-    const raw = JSON.parse(
-      await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
+    const raw = sourceSettingsSchema.parse(
+      JSON.parse(
+        await readFile(path.join(home, "dashboard", "sources.json"), { encoding: "utf8", signal }),
+      ),
     );
-    if (typeof raw === "object" && raw !== null && !Array.isArray(raw))
-      named = (key) => raw[key] !== undefined;
+    namedSources = OPTIONAL_SOURCES.filter((key) => {
+      const value = raw[key];
+      const listSource = key === "repositories" || key === "factories";
+      return value !== undefined && !(listSource && Array.isArray(value) && value.length === 0);
+    });
     config = configSchema.parse(raw);
-    if (named("newsletter") && !config.newsletter)
+    if (namedSources.includes("newsletter") && !config.newsletter)
       unavailable.push("Newsletter audience configuration is invalid.");
-    if (named("newsletterCampaign") && !config.newsletterCampaign)
+    if (namedSources.includes("newsletterCampaign") && !config.newsletterCampaign)
       unavailable.push("Newsletter campaign configuration is invalid.");
   } catch (error) {
     signal.throwIfAborted();
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") named = () => false;
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") namedSources = [];
     else unavailable.push("Dashboard source configuration could not be read.");
   }
-  return { config, named };
+  return { config, namedSources };
+}
+
+export interface DashboardSourceObservation {
+  unavailable: string[];
+  namedSources?: string[];
 }
 
 export async function collectDashboardSources(
@@ -198,9 +218,9 @@ export async function collectDashboardSources(
   signal: AbortSignal,
   projects: readonly { projectId: string; archivedAt: string | null }[] = [],
   audienceCollector = createNewsletterAudienceCollector({ paseoHome: home }),
-): Promise<string[]> {
+): Promise<DashboardSourceObservation> {
   const unavailable: string[] = [];
-  const { config, named } = await readSources(home, signal, unavailable);
+  const { config, namedSources } = await readSources(home, signal, unavailable);
   async function read(label: string, load: () => Promise<Values>) {
     if (signal.aborted) return;
     try {
@@ -260,10 +280,14 @@ export async function collectDashboardSources(
       }
     }
   }
-  if (!newsletterSettings && (named("newsletter") || named("newsletterCampaign")))
+  const newsletterNamed =
+    namedSources === undefined ||
+    namedSources.includes("newsletter") ||
+    namedSources.includes("newsletterCampaign");
+  const miraNamed = namedSources === undefined || namedSources.includes("syn3h");
+  if (!newsletterSettings && newsletterNamed)
     unavailable.push("Newsletter read credentials are not configured.");
-  if (!syn3hSettings && named("syn3h"))
-    unavailable.push("Mira read credentials are not configured.");
+  if (!syn3hSettings && miraNamed) unavailable.push("Mira read credentials are not configured.");
   signal.throwIfAborted();
   const miraReader = syn3hSettings && openMiraReader(syn3hSettings, signal);
   const parsedRef = miraCampaignRefSchema.optional().safeParse(syn3hSettings?.campaignRef);
@@ -295,5 +319,5 @@ export async function collectDashboardSources(
     factories(),
   ]);
   signal.throwIfAborted();
-  return unavailable;
+  return { unavailable, namedSources };
 }

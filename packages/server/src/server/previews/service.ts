@@ -218,6 +218,19 @@ export class PreviewsService {
     return { removed };
   }
 
+  /** Clean up live preview URL cards when a workspace is archived (optionally filtered). */
+  async removeWorkspaceLiveUrls(
+    workspaceId: string,
+    options?: { filter?: (version: PreviewVersion) => boolean },
+  ): Promise<number> {
+    const removed = await this.options.store.removeByWorkspace(workspaceId, {
+      liveUrlsOnly: true,
+      ...(options?.filter ? { filter: options.filter } : {}),
+    });
+    if (removed > 0) await this.changed();
+    return removed;
+  }
+
   async publish(input: PublishPreviewInput, agentId: string): Promise<PreviewVersion> {
     const described = this.describeAgent(agentId);
     const version = await this.options.store.publish(input, {
@@ -302,9 +315,91 @@ export class PreviewsService {
     };
   }
 
+  /**
+   * Owner-initiated deletion from a global surface (such as the global Live previews sidebar).
+   * Caller must have already verified per-request authenticated owner authority.
+   * Targets artifacts directly by versionId, requiring versionId and lineage to agree on
+   * removeLineage so another lineage in the same workspace can never be deleted by mismatch.
+   */
+  async actGlobal(action: PreviewsAction): Promise<{ gallery: PreviewGallery }> {
+    const store = this.options.store;
+    if (action.kind === "remove") {
+      await store.remove(action.versionId);
+      await this.changed();
+      return { gallery: await this.globalLiveUrls() };
+    }
+    if (action.kind === "removeLineage") {
+      if (!action.versionId) {
+        throw new PreviewError(
+          "invalid",
+          "Global lineage removal requires a versionId to identify the target workspace.",
+        );
+      }
+      const target = await store.getVersion(action.versionId);
+      if (!target) {
+        throw new PreviewError("not_found", "That preview version no longer exists.");
+      }
+      if (target.lineage !== action.lineage) {
+        throw new PreviewError(
+          "invalid",
+          "That artifact version does not match the requested lineage.",
+        );
+      }
+      const removed = await store.removeLineage(previewScope(target), target.lineage);
+      if (removed === 0) {
+        throw new PreviewError("not_found", "That preview version no longer exists.");
+      }
+      await this.changed();
+      return { gallery: await this.globalLiveUrls() };
+    }
+    throw new PreviewError("invalid", "Only artifact removal is supported in global scope.");
+  }
+
+  private async removeLineageScoped(
+    action: Extract<PreviewsAction, { kind: "removeLineage" }>,
+    agentId: string,
+    before: PreviewGallery,
+    allowUnloadedAuthorFallback: boolean,
+  ): Promise<void> {
+    const store = this.options.store;
+    if (action.versionId) {
+      const scopedTarget = before.versions.find((version) => version.id === action.versionId);
+      if (scopedTarget && scopedTarget.lineage !== action.lineage) {
+        throw new PreviewError(
+          "invalid",
+          "That artifact version does not match the requested lineage.",
+        );
+      }
+    }
+    const agentKnown = this.describeAgent(agentId) !== null;
+    let removed = await store.removeLineage(this.scopeOf(agentId), action.lineage);
+    if (removed === 0 && allowUnloadedAuthorFallback && !agentKnown) {
+      const full = await store.gallery();
+      const target = action.versionId
+        ? full.versions.find(
+            (version) => version.id === action.versionId && version.agentId === agentId,
+          )
+        : full.versions.find(
+            (version) => version.agentId === agentId && version.lineage === action.lineage,
+          );
+      if (target && target.lineage !== action.lineage) {
+        throw new PreviewError(
+          "invalid",
+          "That artifact version does not match the requested lineage.",
+        );
+      }
+      if (target) {
+        removed = await store.removeLineage(previewScope(target), target.lineage);
+      }
+    }
+    if (removed === 0)
+      throw new PreviewError("not_found", "That artifact is not in this workspace.");
+  }
+
   async act(
     action: PreviewsAction,
     agentId: string,
+    options?: { allowUnloadedAuthorFallback?: boolean },
   ): Promise<{ gallery: PreviewGallery; ticket?: string }> {
     const store = this.options.store;
     const before = await this.galleryFor(agentId);
@@ -317,17 +412,26 @@ export class PreviewsService {
       });
       return { gallery: this.scoped(await this.changed(), agentId) };
     }
+    const allowFallback = options?.allowUnloadedAuthorFallback === true;
     if (action.kind === "removeLineage") {
-      const removed = await store.removeLineage(this.scopeOf(agentId), action.lineage);
-      if (removed === 0)
-        throw new PreviewError("not_found", "That artifact is not in this workspace.");
+      await this.removeLineageScoped(action, agentId, before, allowFallback);
       return { gallery: this.scoped(await this.changed(), agentId) };
     }
-    // An action reaches only what the acting thread's card can show.
-    const inScope =
+    // An action reaches only what the acting thread's card can show. Cross-scope fallback for
+    // unloaded authoring threads is enabled only when the caller holds authenticated owner authority.
+    let inScope =
       action.kind === "pick"
         ? before.variantSets.some((set) => set.id === action.variantSetId)
         : before.versions.some((version) => version.id === action.versionId);
+    if (
+      !inScope &&
+      action.kind === "remove" &&
+      allowFallback &&
+      this.describeAgent(agentId) === null
+    ) {
+      const target = await store.getVersion(action.versionId);
+      if (target && target.agentId === agentId) inScope = true;
+    }
     if (!inScope) throw new PreviewError("not_found", "That artifact is not in this workspace.");
     if (action.kind === "rate") await store.rate(action.versionId, action.rating);
     else if (action.kind === "approve") await store.approve(action.versionId, action.approved);

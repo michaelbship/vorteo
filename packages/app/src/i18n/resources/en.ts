@@ -600,6 +600,29 @@ export const en = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} has this conversation open, so Vorteo can't write to it. Your message was not sent and is still in the box.",
+      quitApp:
+        "Quit that app on the computer it runs on; closing only its window may not let go of the conversation. Then try again.",
+      closeThere: "Close the conversation there, then try again.",
+      tryAgain: "Try again",
+      continueInCopy: "Continue in a copy",
+      copyHint:
+        "Continue this thread on a copy of the conversation. Your draft stays in the composer.",
+      reconnect: "Reconnect to the host, then try again.",
+      holders: {
+        chatgpt_desktop: "The ChatGPT desktop app",
+        codex_desktop: "The Codex desktop app",
+        vscode_extension: "The Codex extension in VS Code",
+        cursor_extension: "The Codex extension in Cursor",
+        codex_daemon: "Codex's background app server",
+        codex_cli: "A Codex session in a terminal",
+        vorteo: "Another Vorteo session",
+        other: "Another program ({{program}})",
+        unknown: "Another Codex program",
+      },
+    },
     placeholders: {
       desktop: "Message the agent, tag @files, or use /commands and /skills",
       mobile: "Message, @files, /commands",
@@ -2762,7 +2785,6 @@ export const en = {
       failed: "Failed",
       canceled: "Canceled",
     },
-    archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Background work",
@@ -2945,6 +2967,38 @@ export const en = {
   },
   sidebarCallout: {
     dismiss: "Dismiss",
+  },
+  buildQueue: {
+    counts: "{{running}} running · {{waiting}} waiting",
+    holdsUp: "holds up {{n}} threads",
+    holdsUpOne: "holds up 1 thread",
+    spoken: {
+      running: "running",
+      position: "number {{n}} in line",
+      startedBy: "started by {{thread}}",
+      noThread: "not started from a thread",
+      opens: "Opens the thread that started it.",
+    },
+    title: "Build queue",
+    scope: "All threads on this computer",
+    scopeMany: "All threads on these computers",
+    idleLine: "idle",
+    asOf: "as of {{time}}",
+    now: "now",
+    minutesAgo: "−{{n}}m",
+    running: "Running",
+    waiting: "Waiting, in turn order",
+    next: "next",
+    yours: "yours",
+    unknownThread: "Unknown thread",
+    noThread: "Not from a thread",
+    legendRunning: "running",
+    legendWaiting: "waiting since",
+    reason: {
+      slot: "#1 waits for {{job}}",
+      starting: "#1 is starting",
+      memory: "Held: memory is low",
+    },
   },
   contextWindow: {
     noData: "No context data",
@@ -3594,6 +3648,19 @@ export const en = {
         contentWidthAccessibility: "Content width in pixels",
         reset: "Reset",
         resetAccessibility: "Reset content width to default",
+        browserTitleBar: "Browser title bar",
+        browserTitleBarHidden: "Hidden",
+        browserTitleBarShown: "Shown",
+        browserTitleBarUnavailable: "Not available",
+        browserTitleBarHiddenHint:
+          "Vorteo's top row is the top of this window. To show the title bar again, click the arrow at the top right (Show title bar).",
+        browserTitleBarShownHint:
+          "To hide it, click the arrow at the right of the title bar (Hide title bar). No arrow? Close this window and open Vorteo again.",
+        browserTitleBarTabHint:
+          "Available when Vorteo is installed as an app from Chrome, Edge or Brave and opened in its own window.",
+        browserTitleBarUnsupportedHint:
+          "Available in Chrome, Edge and Brave on a computer, with Vorteo installed as an app.",
+        browserTitleBarDesktopAppHint: "The Vorteo desktop app draws its own title bar.",
       },
       syntax: {
         title: "Syntax",

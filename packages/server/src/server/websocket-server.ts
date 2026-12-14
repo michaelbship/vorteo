@@ -1,4 +1,5 @@
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
+import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -24,10 +25,18 @@ import {
   sendPreparedPromptToAgent,
   waitForAgentRunStartWithTimeout,
 } from "./agent/agent-prompt.js";
+import { ensureAgentLoaded } from "./agent/agent-loading.js";
+import {
+  OwnerCommandService,
+  ownerCommandAccount,
+  ownerCommandEnvOverrides,
+} from "./owner-command/owner-command-service.js";
+import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
+import { ExecutionNodeRegistry } from "./nodes/registry.js";
 import { stat } from "node:fs/promises";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
@@ -217,7 +226,13 @@ interface WebSocketConnectionIdentity {
   appVersion?: string;
 }
 
+function ownerCommandLedgerFor(config: WebSocketServerConfig, paseoHome: string) {
+  return config.ownerCommandLedger ?? new OwnerCommandLedger(paseoHome);
+}
+
 interface WebSocketServerConfig {
+  /** Loaded by the daemon before any thread is shown; a server built without one starts empty. */
+  ownerCommandLedger?: OwnerCommandLedger;
   maintenanceRestart?: SessionOptions["maintenanceRestart"];
   coordinatorBootstrap?: SessionOptions["coordinatorBootstrap"];
   allowedOrigins?: Set<string>;
@@ -676,6 +691,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly agentStorage: AgentStorage;
   private readonly messageReceipts: MessageReceipts;
   readonly agentMessages: AgentMessageDelivery;
+  readonly ownerCommands: OwnerCommandService;
   private readonly creationService: CreationService;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -689,6 +705,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly sidebarState: SidebarStateStore;
   private readonly paseoHome: string;
   private readonly connectedHosts: ConnectedHosts;
+  readonly executionNodes: ExecutionNodeRegistry;
   private readonly servicePrincipals: ServicePrincipalStore;
   private readonly servicePrincipalManagement: ServicePrincipalManagement;
 
@@ -857,6 +874,8 @@ export class VoiceAssistantWebSocketServer {
       this.queueAttachments,
     );
     this.agentStorage = agentStorage;
+    const ownerCommandLedger = ownerCommandLedgerFor(wsConfig, paseoHome);
+    agentManager.setOwnerCommandRecords(ownerCommandLedger);
     this.agentMessages = createAgentMessageDelivery({
       dispatch: async (batch) => {
         // Owner messages go first at a turn boundary. Without this, a coordinator with busy
@@ -869,7 +888,7 @@ export class VoiceAssistantWebSocketServer {
           (await this.messageQueue.hasPendingItems(batch.recipientId))
         )
           return "yield_to_owner";
-        const { disposition } = await sendPreparedPromptToAgent({
+        const { disposition, skipped } = await sendPreparedPromptToAgent({
           agentManager,
           agentStorage,
           agentId: batch.recipientId,
@@ -879,11 +898,24 @@ export class VoiceAssistantWebSocketServer {
           clearPendingPermissions: batch.clearPendingPermissions,
           unarchive: batch.unarchive,
           deferWhenBusy: batch.deferWhenBusy,
-          runOptions: { clientMessageId: batch.messageIds[0] },
+          runOptions: {
+            clientMessageId: batch.messageIds[0],
+            // The only place a delivery permit is made: this batch came from the daemon's
+            // own queue, and its owner command sources were set by the daemon's own service.
+            ...(batch.ownerCommandIds.length > 0
+              ? {
+                  ownerCommandDelivery: ownerCommandLedger.permitDelivery(
+                    batch.recipientId,
+                    batch.ownerCommandIds,
+                    batch.onOwnerCommandSettled,
+                  ),
+                }
+              : {}),
+          },
           onDispatch: batch.onDispatch,
           logger: this.logger,
         });
-        if (disposition === "turn_started")
+        if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
       },
@@ -899,6 +931,28 @@ export class VoiceAssistantWebSocketServer {
               { err, agentId: batch.recipientId, messageIds: batch.messageIds },
               "Agent message batch dispatch failed",
             ),
+    });
+    this.ownerCommands = new OwnerCommandService({
+      ledger: ownerCommandLedger,
+      threadRecord: (agentId) =>
+        agentManager.getAgent(agentId)?.internal ? null : agentStorage.getLoadedRecord(agentId),
+      resolveCwd: async (agentId) =>
+        (await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger })).cwd,
+      appendTimelineItem: (agentId, item) => agentManager.appendTimelineItem(agentId, item),
+      appendFinalTimelineItem: async (agentId, item) => {
+        if (!agentManager.getAgent(agentId)) {
+          await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger: this.logger });
+        }
+        return agentManager.appendTimelineItem(agentId, item);
+      },
+      emitLiveTimelineItem: (agentId, item) => agentManager.emitLiveTimelineItem(agentId, item),
+      // A steer: the record joins a running turn, or starts one when the thread is idle. It
+      // never brings back a thread the owner archived while the command ran.
+      deliver: (message) =>
+        this.agentMessages.enqueue({ ...message, activeTurnBehavior: "steer", unarchive: false })
+          .dispatched,
+      logger: this.logger.child({ module: "owner-command" }),
+      envOverrides: ownerCommandEnvOverrides(process.env),
     });
     this.messageReceipts = new MessageReceipts(join(paseoHome, "agent-requests"));
     this.creationService = new CreationService(
@@ -930,6 +984,7 @@ export class VoiceAssistantWebSocketServer {
       onChanged: (snapshot) => this.publishSidebarStateChanged(snapshot),
     });
     this.connectedHosts = new ConnectedHosts(paseoHome, { serverId, label: getHostName() });
+    this.executionNodes = new ExecutionNodeRegistry(paseoHome, { serverId, label: getHostName() });
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
     this.servicePrincipalManagement = {
       list: () => this.servicePrincipals.list(),
@@ -1518,9 +1573,16 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
+  /** Owner commands stop first, so none finishes into a delivery queue that is closing. */
+  public async closeAgentDeliveries(): Promise<void> {
+    await this.ownerCommands.close();
+    await this.agentMessages.close();
+    await this.ownerCommands.flushDeliveryWrites();
+  }
+
   public async close(): Promise<void> {
     this.prepareForShutdown();
-    await this.agentMessages.close();
+    await this.closeAgentDeliveries();
     await this.connectedHosts.close();
     this.unsubscribeSpeechReadiness?.();
     this.unsubscribeSpeechReadiness = null;
@@ -1665,7 +1727,7 @@ export class VoiceAssistantWebSocketServer {
 
   private sendHelloResponse(ws: WebSocketLike, session: Session, hello: WSHelloMessage): void {
     // The peer learns our support from this ordinary response before receiving chunks.
-    this.sendToClient(ws, this.createServerInfoMessage(session));
+    this.sendToClient(ws, this.createServerInfoMessage(session, ws));
     this.chunkedSocket(ws).enabled = hello.capabilities?.[CLIENT_CAPS.binaryChunkingV1] === true;
   }
 
@@ -2003,6 +2065,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private createSessionConnection(params: {
+    sessionKey: string;
     ws: WebSocketLike;
     clientId: string;
     appVersion: string | null;
@@ -2090,7 +2153,7 @@ export class VoiceAssistantWebSocketServer {
       session,
       principalId: admission.principalId,
       hubExecutionAgents: admission.hubExecutionAgents,
-      sessionKey: sessionConnectionKey(admission.principalId, clientId),
+      sessionKey: params.sessionKey,
       clientId,
       appVersion,
       clientCapabilities,
@@ -2132,6 +2195,7 @@ export class VoiceAssistantWebSocketServer {
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,
+      executionNodes: this.executionNodes,
       getConnectedHostBufferedAmount: () => {
         let total = 0;
         for (const socket of this.sessions.keys()) {
@@ -2178,6 +2242,7 @@ export class VoiceAssistantWebSocketServer {
       agentStorage: this.agentStorage,
       messageReceipts: this.messageReceipts,
       agentMessages: this.agentMessages,
+      ownerCommands: this.ownerCommands,
       creationService: this.creationService,
       projectRegistry: this.projectRegistry,
       workspaceRegistry: this.workspaceRegistry,
@@ -2328,7 +2393,11 @@ export class VoiceAssistantWebSocketServer {
     if (message.appVersion) {
       pending.identity.appVersion = message.appVersion;
     }
-    const sessionKey = sessionConnectionKey(admitted.principalId, clientId);
+    const sessionKey = sessionConnectionKey(
+      admitted.principalId,
+      clientId,
+      message.sessionPermissions,
+    );
     const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
     this.runtimeMetrics.traffic.hello({
       connectionId: pending.identity.connectionId,
@@ -2345,6 +2414,7 @@ export class VoiceAssistantWebSocketServer {
     const connectionLogger = pending.connectionLogger.child({ clientId });
     this.incrementRuntimeCounter("helloNew");
     const connection = this.createSessionConnection({
+      sessionKey,
       ws,
       clientId,
       appVersion: message.appVersion ?? null,
@@ -2541,8 +2611,44 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
-  private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
+  private previewControlFeatures(): Record<string, boolean> {
+    if (!this.passwordHash) return {};
+    return {
+      previewRestart: true,
+      previewStop: true,
+      previewStopOutcome: true,
+      ...(cachedPreviewBrokerSupportsRetire() ? { previewRetire: true } : {}),
+    };
+  }
+
+  /**
+   * Offered, with the account's name, only to a connection that could run a command: the
+   * owner's app, signed in with the daemon password, connected directly.
+   */
+  private ownerCommandOffer(
+    session: Session,
+    socket: WebSocketLike,
+  ): {
+    account: { ownerCommandAccount?: string };
+    feature: { ownerCommand?: true; ownerCommandSubmissionKey?: true };
+  } {
+    const offered =
+      !!this.passwordHash &&
+      session.allowsPermission("workspace.write") &&
+      session.ownerCommandRefusal(socket) === null;
+    if (!offered) return { account: {}, feature: {} };
+    return {
+      account: { ownerCommandAccount: ownerCommandAccount() },
+      feature: { ownerCommand: true, ownerCommandSubmissionKey: true },
+    };
+  }
+
+  private buildServerInfoStatusPayload(
+    session: Session,
+    socket: WebSocketLike,
+  ): ServerInfoStatusPayload {
     const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
+    const ownerCommand = this.ownerCommandOffer(session, socket);
     return {
       status: "server_info",
       protocolVersion: WS_PROTOCOL_VERSION,
@@ -2558,6 +2664,7 @@ export class VoiceAssistantWebSocketServer {
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
+      ...ownerCommand.account,
       features: {
         // COMPAT(workspaceTitleSuggestions): added in v0.7.2, remove gate after 2027-03-10.
         // Advertise RPC support independently of catalog freshness.
@@ -2568,6 +2675,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceMatchSuggestions: true,
         connectedHosts: true,
         hostMultiplexing: true,
+        executionNodes: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -2607,9 +2715,11 @@ export class VoiceAssistantWebSocketServer {
         // has no session that could use it.
         // COMPAT(previewStopOutcome): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Outcomes name their mode, so a client can word a failed stop as a stop.
-        ...(this.passwordHash
-          ? { previewRestart: true, previewStop: true, previewStopOutcome: true }
-          : {}),
+        // COMPAT(previewRetire): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // Advertised only when the running broker consumer positively reports `capabilities.retire`.
+        ...this.previewControlFeatures(),
+        // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
+        ...ownerCommand.feature,
         workspaceSetupObservation: true,
         workspaceSortTimes: true,
         // COMPAT(providersSnapshot): keep optional until all clients rely on snapshot flow.
@@ -2646,6 +2756,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         dashboardMetrics: true,
         dashboardScopedMetrics: dashboardScopedHistoryAvailable,
+        // COMPAT(dashboardNamedSources): added 2026-12-12; samples carry `namedSources`.
+        dashboardNamedSources: true,
         ...(this.advertiseDaemonStatusRpc ? { daemonStatusRpc: true } : {}),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: true,
@@ -2780,8 +2892,11 @@ export class VoiceAssistantWebSocketServer {
         ).some((client) => Boolean(client?.openAccountLoginSession)),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: true,
+        guardedWorkerArchive: true,
+        finishedWorkerArchive: true,
         agentGoals: true,
         agentContextBreakdown: true,
+        heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
@@ -2839,6 +2954,8 @@ export class VoiceAssistantWebSocketServer {
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
+        previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
         projectedSubagentTimeline: true,
         wholeTurnTimeline: true,
@@ -2930,16 +3047,18 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitchFullerRecord: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
+        // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
+        agentNativeSessionCopy: true,
       },
     };
   }
 
-  private createServerInfoMessage(session: Session): WSOutboundMessage {
+  private createServerInfoMessage(session: Session, socket: WebSocketLike): WSOutboundMessage {
     return {
       type: "session",
       message: {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(session),
+        payload: this.buildServerInfoStatusPayload(session, socket),
       },
     };
   }
@@ -2966,16 +3085,12 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private broadcastCapabilitiesUpdate(): void {
-    for (const connection of new Set(this.sessions.values())) {
-      if (
-        ![...connection.sockets].some((socket) =>
-          connection.session.wantsSourceEvent(socket, "status.server_info"),
-        )
-      )
-        continue;
-      connection.session.publish({
+    // Sockets sharing a session can have different credentials and command offers.
+    for (const [socket, { session }] of this.sessions) {
+      if (!session.wantsSourceEvent(socket, "status.server_info")) continue;
+      session.publishToSource(socket, {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(connection.session),
+        payload: this.buildServerInfoStatusPayload(session, socket),
       });
     }
   }
@@ -3858,7 +3973,16 @@ function servicesHelloIsCompatible(
   );
 }
 
-function sessionConnectionKey(principalId: string, clientId: string): string {
+function sessionConnectionKey(
+  principalId: string,
+  clientId: string,
+  ceiling: readonly DaemonPermission[] | undefined,
+): string {
+  // Authorization covers the whole session, including request and response delivery.
+  // Only resume an owner session with the same permission ceiling as the original hello.
+  if (principalId === "owner" && ceiling) {
+    return JSON.stringify([principalId, clientId, [...new Set(ceiling)].sort()]);
+  }
   return JSON.stringify([principalId, clientId]);
 }
 

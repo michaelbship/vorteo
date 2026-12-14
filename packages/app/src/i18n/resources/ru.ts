@@ -158,6 +158,28 @@ export const ru: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "Этот разговор открыт в другой программе ({{holder}}), поэтому Vorteo не может в него писать. Сообщение не отправлено и осталось в поле ввода.",
+      quitApp:
+        "Закройте это приложение на компьютере, где оно запущено; закрытие только окна может не освободить разговор. Затем повторите попытку.",
+      closeThere: "Закройте разговор там и повторите попытку.",
+      tryAgain: "Повторить",
+      continueInCopy: "Продолжить в копии",
+      copyHint: "Эта ветка продолжится в копии беседы. Черновик останется в поле ввода.",
+      reconnect: "Переподключитесь к хосту и повторите попытку.",
+      holders: {
+        chatgpt_desktop: "Приложение ChatGPT для компьютера",
+        codex_desktop: "Приложение Codex для компьютера",
+        vscode_extension: "Расширение Codex в VS Code",
+        cursor_extension: "Расширение Codex в Cursor",
+        codex_daemon: "Фоновый сервер приложений Codex",
+        codex_cli: "Сеанс Codex в терминале",
+        vorteo: "Другой сеанс Vorteo",
+        other: "Другая программа: {{program}}",
+        unknown: "Другая программа Codex",
+      },
+    },
     placeholders: {
       desktop: "Напишите агенту сообщение, отметьте @files или используйте /commands и /skills.",
       mobile: "Сообщение,@files,/commands",
@@ -2224,7 +2246,6 @@ export const ru: TranslationResources = {
     archiveAction: "Архивировать {{label}}",
     archiveTooltip: "Архивировать субагента",
     archiveFinishedAction: "Убрать завершённые",
-    archiveFinishedRetry: "Повторить ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Фоновая работа",
@@ -2410,6 +2431,38 @@ export const ru: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "Закрыть",
+  },
+  buildQueue: {
+    counts: "выполняется: {{running}} · ждут: {{waiting}}",
+    holdsUp: "задерживает веток: {{n}}",
+    holdsUpOne: "задерживает 1 ветку",
+    spoken: {
+      running: "выполняется",
+      position: "№{{n}} в очереди",
+      startedBy: "запустила ветка «{{thread}}»",
+      noThread: "запущено не из ветки",
+      opens: "Открывает ветку, которая запустила задачу.",
+    },
+    title: "Очередь сборок",
+    scope: "Все ветки на этом компьютере",
+    scopeMany: "Все ветки на этих компьютерах",
+    idleLine: "простой",
+    asOf: "на {{time}}",
+    now: "сейчас",
+    minutesAgo: "−{{n}} мин",
+    running: "Выполняются",
+    waiting: "Ждут, по очереди",
+    next: "следующая",
+    yours: "ваша",
+    unknownThread: "Неизвестная ветка",
+    noThread: "Не из ветки",
+    legendRunning: "выполняется",
+    legendWaiting: "ждёт с",
+    reason: {
+      slot: "№1 ждёт {{job}}",
+      starting: "№1 запускается",
+      memory: "Пауза: мало памяти",
+    },
   },
   contextWindow: {
     noData: "Нет данных о контексте",
@@ -2923,6 +2976,20 @@ export const ru: TranslationResources = {
         contentWidthAccessibility: "Ширина содержимого в пикселях",
         reset: "Сбросить",
         resetAccessibility: "Сбросить ширину содержимого",
+        browserTitleBar: "Строка заголовка браузера",
+        browserTitleBarHidden: "Скрыта",
+        browserTitleBarShown: "Показана",
+        browserTitleBarUnavailable: "Недоступно",
+        browserTitleBarHiddenHint:
+          "Верхняя строка Vorteo находится в самом верху этого окна. Чтобы снова показать строку заголовка, нажмите стрелку в правом верхнем углу.",
+        browserTitleBarShownHint:
+          "Чтобы скрыть её, нажмите стрелку справа в строке заголовка. Стрелки нет? Закройте это окно и снова откройте Vorteo.",
+        browserTitleBarTabHint:
+          "Доступно, если Vorteo установлен как приложение из Chrome, Edge или Brave и открыт в отдельном окне.",
+        browserTitleBarUnsupportedHint:
+          "Доступно в Chrome, Edge и Brave на компьютере, если Vorteo установлен как приложение.",
+        browserTitleBarDesktopAppHint:
+          "Настольное приложение Vorteo рисует собственную строку заголовка.",
       },
       syntax: {
         title: "Синтаксис",
