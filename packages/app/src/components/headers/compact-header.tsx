@@ -16,6 +16,8 @@ import {
 } from "@/components/ui/icon-button-chrome";
 import { HEADER_INNER_HEIGHT_MOBILE, HEADER_TOP_PADDING_MOBILE } from "@/constants/layout";
 import type { ShortcutKey } from "@/utils/format-shortcut";
+import { TitlebarDragRegion } from "@/components/desktop/titlebar-drag-region";
+import { useWindowChromeSource, WindowChromeSafeArea } from "@/utils/desktop-window";
 
 const ThemedArrowLeft = withUnistyles(ArrowLeft);
 
@@ -80,7 +82,7 @@ export function CompactHeader({
     <IconButtonChromeProvider value="header-island">
       <View>
         <View style={rootStyle}>
-          <View style={styles.row}>
+          <CompactHeaderRow>
             <View style={styles.island}>
               {navigation === "menu" ? <SidebarMenuToggle /> : <BackButton onBack={onBack} />}
             </View>
@@ -95,11 +97,26 @@ export function CompactHeader({
               )}
             </View>
             {actions ? <View style={styles.island}>{actions}</View> : null}
-          </View>
+          </CompactHeaderRow>
         </View>
         <MaintenancePhoneBar />
       </View>
     </IconButtonChromeProvider>
+  );
+}
+
+/**
+ * In a browser app window with its title bar hidden, the row keeps clear of the window's buttons
+ * and its empty part moves the window. Phones and the desktop app keep the plain row.
+ */
+function CompactHeaderRow({ children }: { children: ReactNode }) {
+  const besideWindowButtons = useWindowChromeSource() === "browser";
+  if (!besideWindowButtons) return <View style={styles.row}>{children}</View>;
+  return (
+    <WindowChromeSafeArea placement="inline" style={styles.row}>
+      <TitlebarDragRegion />
+      {children}
+    </WindowChromeSafeArea>
   );
 }
 

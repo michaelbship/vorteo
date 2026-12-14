@@ -76,11 +76,32 @@ function useWebContentEntering({
 }): void {
   useLayoutEffect(() => {
     if (!isWeb || !placed || typeof document === "undefined") return undefined;
+    // Reduced motion shows the placed surface at once. Reanimated follows the system setting on
+    // native, but a Web Animation does not, so check it here. Nothing waits for the animation to
+    // finish: focus and placement run on `placed`, so skipping it changes only the movement.
+    if (prefersReducedMotion()) return undefined;
     const animation = document
       .getElementById(surfaceNativeID)
       ?.animate(WEB_CONTENT_ENTERING_KEYFRAMES, CONTENT_ENTERING_DURATION_MS);
+    // Closing the surface turns `placed` false, and unmounting runs this cleanup too: either
+    // cancels a running entrance, so it never finishes after the surface has gone. Moving an
+    // open surface (content that grows) neither restarts nor cancels it.
     return () => animation?.cancel();
   }, [placed, surfaceNativeID]);
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+}
+
+/**
+ * The floating surface's key across placement. Native remounts when the surface is placed, which
+ * starts its entering animation from the final position. Web starts its own animation on
+ * placement (`useWebContentEntering`) and keeps one surface: a new key there rebuilt every menu
+ * item a second time before the first visible frame, so measuring and showing share one tree.
+ */
+function surfaceKey(placed: boolean): "placed" | "measuring" {
+  return isWeb || placed ? "placed" : "measuring";
 }
 
 /**
@@ -275,8 +296,8 @@ export function AnchoredSurface({
 
   // The surface is placed once both measurements land. Until then it sits off-screen so it can
   // be measured, and it must not animate: an entering animation that ran there would be over
-  // before anyone saw the menu. Remounting on placement starts the native animation from the
-  // final position; web starts its own animation on placement.
+  // before anyone saw the menu. See `surfaceKey` for why native remounts on placement and web
+  // does not.
   const placed = position !== null;
 
   useWebContentEntering({ placed, surfaceNativeID });
@@ -360,7 +381,7 @@ export function AnchoredSurface({
         />
       ) : null}
       <FloatingSurface
-        key={placed ? "placed" : "measuring"}
+        key={surfaceKey(placed)}
         collapsable={false}
         tabIndex={-1}
         nativeID={surfaceNativeID}

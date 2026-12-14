@@ -12,8 +12,7 @@ import {
   installationHostServerId,
   readExecutionInstallation,
 } from "@/execution-installation/policy";
-import { collectThreadQuestions } from "@/open-questions/global-model";
-import { useSessionStore } from "@/stores/session-store";
+import { useProjectThreadQuestions } from "../session-reads";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { factoryScopeKey, type FactoryScopeEntry } from "../all-factories-model";
 import {
@@ -76,31 +75,8 @@ function buildLeanFloorData(
   };
 }
 
-const EMPTY_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
-
 function ProjectQuestionCards({ serverId, projectId }: { serverId: string; projectId: string }) {
-  const session = useSessionStore((store) => store.sessions[serverId]);
-  const projectThreads = useMemo(() => {
-    if (!session) return [];
-    const workspaceIds = new Set<string>();
-    for (const [workspaceId, workspace] of session.workspaces.entries()) {
-      if (workspace.projectId === projectId) workspaceIds.add(workspaceId);
-    }
-    if (workspaceIds.size === 0) return [];
-    const projectAgents = [...session.agents.values()].filter(
-      (agent) => agent.workspaceId && workspaceIds.has(agent.workspaceId),
-    );
-    if (projectAgents.length === 0) return [];
-    return collectThreadQuestions([
-      {
-        serverId,
-        hostLabel: "",
-        agents: projectAgents,
-        workspaces: session.workspaces,
-        pendingArchive: EMPTY_PENDING_ARCHIVE,
-      },
-    ]);
-  }, [projectId, serverId, session]);
+  const projectThreads = useProjectThreadQuestions(serverId, projectId);
 
   if (projectThreads.length === 0) return null;
 

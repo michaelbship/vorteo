@@ -1,9 +1,17 @@
 import { PluginTranslationRuntime } from "@getpaseo/plugin/client/host";
 import { QueryClient } from "@tanstack/react-query";
 import type { PluginThemeContribution } from "@getpaseo/plugin";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
-import { collectPluginThemes, rememberPluginThemeHost } from "./themes";
+import {
+  collectPluginThemes,
+  parsePluginThemeContribution,
+  pluginThemeSnapshot,
+  rememberPluginThemeHost,
+  resolveSelectedPluginTheme,
+  type PluginThemeOption,
+} from "./themes";
+import { createMarkdownStyles } from "@/components/markdown/styles";
 import { toPluginTheme } from "./theme";
 import type { InstalledPlugin } from "./types";
 
@@ -133,11 +141,156 @@ describe("plugin theme palettes", () => {
     expect(theme.colors.accentBright).toBe("#cdd6f4");
   });
 
+  // The primary button's hover sits under `accentForeground`; `accentHover` lets a theme give it a
+  // fill without moving the dark themes' accent text, which `accentBright` also drives.
+  it("maps accentHover to the primary hover token, falling back to accentBright", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.colors.accentHover).toBe(plain.colors.accentBright);
+
+    const hover = "#2a7f55";
+    // Through the parser `addTheme` uses, so a schema that dropped the field would fail here.
+    const { colors } = parsePluginThemeContribution({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, accentHover: hover },
+    });
+    const withHover = { ...MOCHA, colors };
+    const theme = collectPluginThemes([installed("host-a", [withHover])], hosts)[0].theme;
+    expect(theme.colors.accentHover).toBe(hover);
+    expect(theme.colors.accentBright).toBe(plain.colors.accentBright);
+  });
+
   it("keeps the status and syntax tokens the built-in dark themes use", () => {
     const theme = collectPluginThemes([installed("host-a", [MOCHA])], new Set(["host-a"]))[0].theme;
 
     expect(theme.colors.statusDanger).toBe(darkTheme.colors.statusDanger);
     expect(theme.colors.syntax).toEqual(darkTheme.colors.syntax);
+  });
+
+  it("keeps a plain palette's defaults, and colored marks follow the theme's status family", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.colors.footnoteDanger).toBe(plain.colors.foregroundExtraMuted);
+    expect(plain.fontFamily.ui).toBe(darkTheme.fontFamily.ui);
+
+    const colored: PluginThemeContribution = {
+      ...MOCHA,
+      status: { success: "#a6e3a1", danger: "#f38ba8", warning: "#f9e2af", merged: "#cba6f7" },
+      signalMarks: "colored",
+    };
+    const theme = collectPluginThemes([installed("host-a", [colored])], hosts)[0].theme;
+    expect(theme.colors.footnoteDanger).toBe(theme.colors.statusDanger);
+  });
+
+  // `selection` tints the selected sidebar row and the active tab; `panel` is the cards' surface.
+  // Left out, each keeps the colour the theme had before.
+  it("keeps today's selection and panel colours unless a theme sets them", () => {
+    const hosts = new Set(["host-a"]);
+    const plain = collectPluginThemes([installed("host-a", [MOCHA])], hosts)[0].theme;
+    expect(plain.colors.surfaceSelectedTab).toBe(plain.colors.surface2);
+    expect(plain.colors.surfacePanel).toBe(plain.colors.surfaceSidebar);
+
+    const tinted: PluginThemeContribution = {
+      ...MOCHA,
+      colors: { ...MOCHA.colors, selection: "#2f3a33", panel: "#26283a" },
+    };
+    const theme = collectPluginThemes([installed("host-a", [tinted])], hosts)[0].theme;
+    expect([theme.colors.surfaceSidebarSelected, theme.colors.surfaceSelectedTab]).toEqual([
+      "#2f3a33",
+      "#2f3a33",
+    ]);
+    expect(theme.colors.surfacePanel).toBe("#26283a");
+  });
+
+  // Every installed theme is built while the app renders, selected or not, so a theme that
+  // cannot build must not take the interface down with it.
+  it("builds every hex form the schema accepts, and a theme that cannot build fails only itself", () => {
+    const hexForms: PluginThemeContribution = {
+      ...MOCHA,
+      id: "hex-forms",
+      colors: {
+        ...MOCHA.colors,
+        foreground: "#cdd6f4ff",
+        border: "#313244ff",
+        accent: "#cba6f7ff",
+      },
+      status: { success: "#0f0", danger: "#f38ba8ff", warning: "#f9e2af", merged: "#cba6f7" },
+    };
+    expect(() => parsePluginThemeContribution(hexForms)).not.toThrow();
+    const broken = { ...MOCHA, id: "broken", colors: { ...MOCHA.colors, border: "not a color" } };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const themes = collectPluginThemes(
+        [installed("host-a", [hexForms, broken, MOCHA])],
+        new Set(["host-a"]),
+      );
+      expect(themes.map((option) => option.id)).toEqual([
+        "catppuccin/theme/hex-forms",
+        "catppuccin/theme/mocha",
+      ]);
+      // Badge tints are the status color with alpha appended, whatever hex form it came in.
+      const { statusSuccessTint, statusDangerTint } = themes[0].theme.colors;
+      expect([statusSuccessTint, statusDangerTint]).toEqual([
+        expect.stringMatching(/^#[0-9a-f]{8}$/i),
+        expect.stringMatching(/^#[0-9a-f]{8}$/i),
+      ]);
+      // Blockquotes add 80% alpha to the foreground; the result must still be a valid colour.
+      const { markdownStyle } = createMarkdownStyles(themes[0].theme, { blockGap: 8 });
+      expect(markdownStyle.blockquote?.color).toMatch(/^#[0-9a-f]{8}$/i);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("takes a compact shape within bounds and fills what it leaves out", () => {
+    const compact = {
+      sidebarControlHeight: 24,
+      headerHeight: 36,
+      splitButtonHeight: 26,
+      tabHeight: 28,
+    };
+    expect(parsePluginThemeContribution({ ...MOCHA, shape: compact }).shape).toEqual(compact);
+    for (const shape of [
+      { sidebarControlHeight: 10 },
+      { sidebarControlHeight: 60 },
+      { headerHeight: 26 },
+      { headerHeight: 30, sidebarControlHeight: 32 },
+    ]) {
+      expect(
+        () => parsePluginThemeContribution({ ...MOCHA, shape }),
+        JSON.stringify(shape),
+      ).toThrow();
+    }
+
+    // A field present but undefined keeps its default instead of reaching the tab layout as NaN.
+    const { shape: sparseShape } = parsePluginThemeContribution({
+      ...MOCHA,
+      shape: { tabHeight: 28, tabContentGap: undefined },
+    });
+    const sparse = { ...MOCHA, shape: sparseShape };
+    const theme = collectPluginThemes([installed("host-a", [sparse])], new Set(["host-a"]))[0]
+      .theme;
+    expect(theme.shape.tabHeight).toBe(28);
+    expect(theme.shape.tabContentGap).toBe(darkTheme.shape.tabContentGap);
+  });
+
+  it("loads a theme written for a newer Vorteo, dropping the fields it does not know", () => {
+    const parsed = parsePluginThemeContribution({
+      ...MOCHA,
+      colors: { ...MOCHA.colors, futureTone: "#000000" },
+      status: {
+        success: "#a6e3a1",
+        danger: "#f38ba8",
+        warning: "#f9e2af",
+        merged: "#cba6f7",
+        info: "#89b4fa",
+      },
+      futureField: { anything: true },
+    });
+    expect(parsed).not.toHaveProperty("futureField");
+    expect(parsed.colors).not.toHaveProperty("futureTone");
+    expect(parsed.status).not.toHaveProperty("info");
   });
 
   it("derives a complete light theme from the same palette contract", () => {
@@ -218,5 +371,153 @@ describe("collectPluginThemes", () => {
     const withoutHostZ = collectPluginThemes([installed("host-a", [MOCHA])], SUPPORTED);
     expect(withoutHostZ[0]?.serverId).toBe("host-a");
     expect(withoutHostZ[0]?.theme.colors.surface0).toBe("#1e1e2e");
+  });
+
+  // Every daemon offers the built-in themes, so several hosts usually answer one theme id. The rule,
+  // in order: the host picked this session, else the newest daemon (a valid version beats a missing
+  // one), else registry order. The pick is
+  // module state that a reload clears, so this runs the whole rule in one test on its own theme id.
+  it("picks a theme's host: picked this session, else newest daemon, else registry order", () => {
+    const LATTE_FORK = { ...LATTE, colors: { ...LATTE.colors, background: "#fafafa" } };
+    const plugins = [installed("host-a", [LATTE]), installed("host-z", [LATTE_FORK])];
+    const versions = new Map([
+      ["host-a", "26.12.1006"],
+      ["host-z", "26.12.1100"],
+    ]);
+
+    const newest = collectPluginThemes(plugins, SUPPORTED, versions);
+    expect(newest[0]?.serverId).toBe("host-z");
+    expect(newest[0]?.theme.colors.surface0).toBe("#fafafa");
+
+    // A valid version beats a missing one, whatever the registry order.
+    const unknownFirst = collectPluginThemes(
+      plugins,
+      SUPPORTED,
+      new Map([
+        ["host-a", null],
+        ["host-z", "26.12.1006"],
+      ]),
+    );
+    expect(unknownFirst[0]?.serverId).toBe("host-z");
+
+    // Equal versions, such as two source revisions of one release, keep registry order.
+    const tie = collectPluginThemes(
+      plugins,
+      SUPPORTED,
+      new Map([
+        ["host-a", "26.12.1006"],
+        ["host-z", "26.12.1006"],
+      ]),
+    );
+    expect(tie[0]?.serverId).toBe("host-a");
+
+    const olderHost = collectPluginThemes([installed("host-a", [LATTE])], SUPPORTED, versions);
+    expect(olderHost[0]).toBeDefined();
+    rememberPluginThemeHost(olderHost[0]);
+    const picked = collectPluginThemes(plugins, SUPPORTED, versions);
+    expect(picked[0]?.serverId).toBe("host-a");
+    expect(picked[0]?.theme.colors.surface0).toBe("#eff1f5");
+  });
+});
+
+// A plugin theme arrives only after its host's plugin catalog loads, so a reload painted the
+// default theme first. The selected theme is remembered and painted until that host answers.
+describe("resolveSelectedPluginTheme", () => {
+  const shaped = {
+    ...MOCHA,
+    shape: { sidebarControlHeight: 28, headerHeight: 36, splitButtonHeight: 26, tabHeight: 28 },
+  };
+  const [live] = collectPluginThemes([installed("host-a", [shaped])], new Set(["host-a"]));
+  const snapshot = pluginThemeSnapshot(live, "26.12.1100");
+  const input = {
+    pluginThemeId: live.id,
+    snapshot,
+    options: [] as PluginThemeOption[],
+    snapshotHostStatus: "loading" as const,
+    configuredHosts: new Set(["host-a"]) as ReadonlySet<string> | null,
+  };
+  const resolve = (overrides: Partial<Parameters<typeof resolveSelectedPluginTheme>[0]>) =>
+    resolveSelectedPluginTheme({ ...input, ...overrides });
+
+  it("paints the copy until its host answers, and clears it only for a definite reason", () => {
+    const loading = resolve({});
+    expect(loading.option?.theme.colors.surface0).toBe(live.theme.colors.surface0);
+    expect(loading.option?.theme.shape).toEqual(live.theme.shape);
+    // A failed catalog request has not answered either; it is asked again on reconnect.
+    expect(resolve({ snapshotHostStatus: "error" }).option?.id).toBe(live.id);
+    // Until the host list itself has loaded, the copy still paints.
+    expect(resolve({ configuredHosts: null }).option?.id).toBe(live.id);
+    expect(resolve({ options: [live] })).toEqual({ option: live, discardSnapshot: false });
+
+    // Answered without the theme, removed from this device (or back under a new id), or a copy
+    // this version cannot validate: nothing to paint, and the copy is cleared.
+    for (const gone of [
+      resolve({ snapshotHostStatus: "ready" }),
+      resolve({ configuredHosts: new Set(["host-b"]) }),
+      resolve({
+        snapshot: { ...snapshot, contribution: { ...snapshot.contribution, colors: "x" } },
+      }),
+    ]) {
+      expect(gone).toEqual({ option: null, discardSnapshot: true });
+    }
+    // Another theme selected: the copy is neither painted nor cleared.
+    expect(resolve({ pluginThemeId: "other/theme/x" })).toEqual({
+      option: null,
+      discardSnapshot: false,
+    });
+    // A translated name longer than a contribution name may be still restores.
+    const longName = "A very long translated theme name that runs past sixty characters";
+    expect(resolve({ snapshot: { ...snapshot, name: longName } }).option?.name).toBe(longName);
+  });
+
+  // Two hosts answer the same id with different palettes. After a reload the remembered host wins
+  // only a tie between equal or unknown daemon versions; a newer daemon always wins.
+  it("lets the remembered host break a version tie, never outrank a newer daemon", () => {
+    // Its own plugin id, so no host picked earlier in this file applies.
+    const fresh = (serverId: string, theme: PluginThemeContribution) => ({
+      ...installed(serverId, [theme]),
+      id: "peer-test",
+    });
+    const remembered = pluginThemeSnapshot(
+      collectPluginThemes([fresh("host-z", MOCHA_FORK)], new Set(["host-z"]))[0],
+      "26.12.1100",
+    );
+    const both = new Set(["host-b", "host-z"]);
+    const fallback = new Map([[remembered.id, "host-z"]]);
+    const equal = new Map([
+      ["host-b", "26.12.1100"],
+      ["host-z", "26.12.1100"],
+    ]);
+    const newerB = new Map([
+      ["host-b", "26.12.1200"],
+      ["host-z", "26.12.1100"],
+    ]);
+    const base = { pluginThemeId: remembered.id, snapshot: remembered, configuredHosts: both };
+
+    // host-b answers first while host-z has not connected, so only host-b's version is live and
+    // host-z's is the one recorded with the copy. The copy stays unless host-b is strictly newer.
+    const [peerOnly] = collectPluginThemes([fresh("host-b", MOCHA)], both);
+    const peerFirst = (peerVersion: string, copyVersion: string | null | undefined) =>
+      resolve({
+        ...base,
+        snapshot: { ...remembered, daemonVersion: copyVersion },
+        options: [peerOnly],
+        hostVersions: new Map([["host-b", peerVersion]]),
+      }).option?.serverId;
+    expect(peerFirst("26.12.1100", "26.12.1200")).toBe("host-z");
+    expect(peerFirst("26.12.1100", "26.12.1100")).toBe("host-z");
+    expect(peerFirst("26.12.1200", "26.12.1100")).toBe("host-b");
+    // A copy saved without the version (an older app) counts as an unknown, older version.
+    expect(peerFirst("26.12.1100", undefined)).toBe("host-b");
+
+    // Both answered. host-b sorts first, so without the tie-break it would win the tie.
+    const plugins = [fresh("host-b", MOCHA), fresh("host-z", MOCHA_FORK)];
+    const tie = collectPluginThemes(plugins, both, equal, fallback);
+    const answered = resolve({ ...base, options: tie, snapshotHostStatus: "ready" });
+    expect(answered.option?.serverId).toBe("host-z");
+    expect(answered.option?.theme.colors.surface0).toBe(
+      resolve({ ...base, options: [peerOnly], hostVersions: equal }).option?.theme.colors.surface0,
+    );
+    expect(collectPluginThemes(plugins, both, newerB, fallback)[0]?.serverId).toBe("host-b");
   });
 });

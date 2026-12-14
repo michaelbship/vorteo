@@ -1,6 +1,6 @@
 import { useOverlayRegistration, hasActiveOverlay, type KeyboardInputEvent } from "@/keyboard";
 import { getInterfaceScale } from "@/appearance/interface-zoom";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { View } from "react-native";
 import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { useBottomSheetModalInternal } from "@gorhom/bottom-sheet";
@@ -14,6 +14,7 @@ import { useVortonTouch } from "@/vorton-touch";
 import { OVERLAY_Z, OverlayLayerProvider } from "@/lib/overlay-root";
 import { isWeb } from "@/constants/platform";
 import { ProjectRailList } from "./project-rail-list";
+import { SidebarWorkspaceMetricsContext } from "./workspace-row-budget";
 import type {
   SidebarProjectEntry,
   SidebarWorkspaceEntry,
@@ -36,6 +37,7 @@ export function ProjectRailPreview({
   onFocused: () => void;
 }) {
   const bottomSheetInternal = useBottomSheetModalInternal(true);
+  const rowMetrics = useContext(SidebarWorkspaceMetricsContext);
   const triggerRef = useRef<View>(null);
   const contentRef = useRef<View>(null);
   const restoringFocus = useRef(false);
@@ -213,6 +215,7 @@ export function ProjectRailPreview({
                   project={project}
                   workspaceEntries={workspaceEntries}
                   width={previewWidth - 16}
+                  rowMetrics={rowMetrics}
                   onNavigate={close}
                   onFocused={focused}
                   onContentSizeChange={measureContent}

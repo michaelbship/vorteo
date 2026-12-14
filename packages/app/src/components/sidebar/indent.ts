@@ -11,12 +11,12 @@ export const SIDEBAR_INDENT_UNIT = 12;
 export const SIDEBAR_ROW_INSET = 6;
 
 /** Left padding of a row at `level`, measured from the sidebar list's edge. */
-export function sidebarIndent(level: number): number {
-  return SIDEBAR_ROW_INSET + level * SIDEBAR_INDENT_UNIT;
+export function sidebarIndent(level: number, inset = SIDEBAR_ROW_INSET): number {
+  return inset + level * SIDEBAR_INDENT_UNIT;
 }
 
-export function sidebarIndentStyle(level: number) {
-  return inlineUnistylesStyle({ paddingLeft: sidebarIndent(level) });
+export function sidebarIndentStyle(level: number, inset = SIDEBAR_ROW_INSET) {
+  return inlineUnistylesStyle({ paddingLeft: sidebarIndent(level, inset) });
 }
 
 /** Shifts a whole block, such as a project inside root folders, by `levels` units. */

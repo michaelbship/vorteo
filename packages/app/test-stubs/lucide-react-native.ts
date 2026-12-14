@@ -172,3 +172,4 @@ export const CirclePause = StubIcon;
 export const Factory = StubIcon;
 export const LockKeyhole = StubIcon;
 export const Repeat2 = StubIcon;
+export const LayoutDashboard = StubIcon;
