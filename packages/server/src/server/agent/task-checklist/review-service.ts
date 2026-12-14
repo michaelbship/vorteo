@@ -1,3 +1,4 @@
+import { quotaModelForThread } from "../account-pool/model-windows.js";
 import type { Logger } from "pino";
 import type { AgentManager } from "../agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
@@ -113,16 +114,16 @@ export class BlockedTaskReviewService {
           this.attempts.set(record.id, now);
           continue;
         }
-        const limitKey = `${record.provider}::${record.config?.model ?? ""}`;
+        const model = quotaModelForThread(
+          record,
+          this.options.agentManager.resolveProviderType(record.provider),
+        );
+        const limitKey = `${record.provider}::${model ?? ""}`;
         if (!limited.has(limitKey))
           limited.set(
             limitKey,
-            !(
-              await this.options.agentManager.isAccountQuotaAllowed(
-                record.provider,
-                record.config?.model,
-              )
-            ).allowed,
+            !(await this.options.agentManager.isAccountQuotaAllowed(record.provider, model))
+              .allowed,
           );
         if (limited.get(limitKey)) continue;
         this.attempts.set(record.id, now);

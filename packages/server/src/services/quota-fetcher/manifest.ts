@@ -1,4 +1,5 @@
 import type {
+  ProviderUsageConfigMap,
   ProviderUsageFetcher,
   ProviderUsageFetcherFactoryOptions,
   ProviderUsageFetcherManifestEntry,
@@ -120,6 +121,8 @@ function createBuiltinUsageFetcher(
   entry: ProviderUsageFetcherManifestEntry,
   options: ProviderUsageFetcherFactoryOptions,
 ): ProviderUsageFetcher | null {
+  // A provider switched off gets no reader, so nothing reads its account on any schedule.
+  if (options.providers?.[entry.providerId]?.enabled === false) return null;
   if (entry.providerId === "claude") {
     return createClaudeFetcher("claude", options.providers?.claude, false, options);
   }
@@ -162,4 +165,17 @@ export function createProviderUsageFetchers(
     if (fetcher) fetchers.push(fetcher);
   }
   return fetchers;
+}
+
+/**
+ * The reader configuration with every provider out of use switched off, so it gets no reader:
+ * switched off in the config, or a found sign-in nobody chose that is not ready.
+ */
+export function withProvidersOff(
+  providers: ProviderUsageConfigMap | undefined,
+  outOfUse: readonly string[],
+): ProviderUsageConfigMap {
+  const result: ProviderUsageConfigMap = { ...providers };
+  for (const providerId of outOfUse) result[providerId] = { ...result[providerId], enabled: false };
+  return result;
 }

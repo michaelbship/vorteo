@@ -1,3 +1,5 @@
+import type { ProviderDetection } from "@getpaseo/protocol/agent-types";
+import type { ClaudeModelFamily } from "@getpaseo/protocol/usage-limit";
 import type { CompactionInspection } from "@getpaseo/protocol/messages";
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
@@ -167,6 +169,8 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /** Why a provider's own sign-in cannot be used; see the protocol's ProviderSnapshotEntry. */
+  detected?: ProviderDetection;
 }
 
 export interface AgentCreateConfigParent {
@@ -248,6 +252,8 @@ export type AgentPromptInput = string | AgentPromptContentBlock[];
 export interface UsageLimitReport {
   resetsAt?: string;
   window?: string;
+  /** The Claude model family the limit named, such as Fable, when it named one. */
+  claudeModelFamily?: ClaudeModelFamily;
   /** True when the turn failed before running tools or producing substantive work. */
   unproductive?: boolean;
 }

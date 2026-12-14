@@ -14,21 +14,21 @@ import { createProviderSnapshot, findByType } from "../../test-utils/session-stu
 import type { SessionOutboundMessage } from "../../messages.js";
 import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
-  type ProviderSnapshotManager,
+  ProviderSnapshotManager,
   type ProviderSnapshot,
   type ProviderSnapshotTransition,
 } from "../../agent/provider-snapshot-manager.js";
-import type { ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
+import type { AgentClient, ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
 import { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../../../services/quota-fetcher/governor-service.js";
 import { expandProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-codec";
-import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import { MutableDaemonConfigSchema, type ProviderUsage } from "@getpaseo/protocol/messages";
 import { previewAutomaticPrimary } from "../../system-project/launch-selection.js";
 
 type SnapshotChangeHandler = (transition: ProviderSnapshotTransition) => void;
 
 interface MakeOptions {
-  usage?: Pick<ProviderUsageService, "listUsage">;
+  usage?: Partial<Pick<ProviderUsageService, "listUsage" | "withoutSwitchedOff" | "isSwitchedOff">>;
   hostSignedIn?: (providerId: string) => Promise<boolean | undefined>;
   quota?: Pick<ProviderQuotaObservationService, "read">;
   reset?: ProviderResetService;
@@ -86,7 +86,11 @@ function makeSubsystem(options: MakeOptions = {}) {
     host,
     providerSnapshotManager,
     hostSignedIn: options.hostSignedIn,
-    providerUsageService: createStub<ProviderUsageService>(options.usage ?? {}),
+    providerUsageService: createStub<ProviderUsageService>({
+      withoutSwitchedOff: (providers: readonly ProviderUsage[]) => [...providers],
+      isSwitchedOff: () => false,
+      ...options.usage,
+    }),
     providerQuotaObservationService: options.quota,
     providerResetService: options.reset,
     logger: pino({ level: "silent" }),
@@ -347,6 +351,70 @@ describe("ProviderCatalogSession", () => {
 
     const res = findByType(emitted, "list_provider_models_response");
     expect(res?.payload.error).toBe("Provider codex is disabled");
+  });
+
+  it("waits for a found sign-in's first check instead of refusing it as disabled", async () => {
+    let available!: (value: boolean) => void;
+    const claude: AgentClient = {
+      provider: "claude",
+      capabilities: {
+        supportsStreaming: false,
+        supportsSessionPersistence: false,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      getCatalogCacheKey: async () => "host",
+      async createSession() {
+        throw new Error("not implemented");
+      },
+      async resumeSession() {
+        throw new Error("not implemented");
+      },
+      // Ready only after the request has started.
+      isAvailable: () => new Promise<boolean>((resolve) => (available = resolve)),
+      fetchCatalog: async () => ({
+        models: [{ provider: "claude", id: "fixture-model", label: "Fixture" }],
+        modes: [],
+      }),
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: pino({ level: "silent" }),
+      isInstallation: () => true,
+      // Every other built-in is off, so no real provider program is asked.
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+        pi: { enabled: false },
+      },
+      extraClients: { claude },
+    });
+    const { subsystem, emitted } = makeSubsystem({
+      visibleProviders: new Set(["claude"]),
+      snapshot: {
+        getSnapshot: (cwd?: string) => manager.getSnapshot(cwd),
+        warmUpSnapshotForCwd: (
+          options: Parameters<ProviderSnapshotManager["warmUpSnapshotForCwd"]>[0],
+        ) => manager.warmUpSnapshotForCwd(options),
+      },
+    });
+    try {
+      const request = subsystem.handleListProviderModelsRequest({
+        type: "list_provider_models_request",
+        provider: "claude",
+        requestId: "m1",
+      });
+      await vi.waitFor(() => expect(available).toBeDefined());
+      available(true);
+      await request;
+      const res = findByType(emitted, "list_provider_models_response");
+      expect(res?.payload.error).toBeNull();
+      expect(res?.payload.models?.map((model) => model.id)).toEqual(["fixture-model"]);
+    } finally {
+      manager.destroy();
+    }
   });
 
   it("hides compatibility-only entries from list_provider_models", async () => {
@@ -731,6 +799,143 @@ describe("ProviderCatalogSession", () => {
     expect(refreshSettingsSnapshot).toHaveBeenCalledExactlyOnceWith({
       providers: [blocked.providerId],
     });
+  });
+
+  it("leaves out a provider switched off while a Host access check is pending", async () => {
+    const start = Date.now();
+    const blocked: ProviderUsage = {
+      providerId: "claude-account-example",
+      displayName: "Claude",
+      status: "unavailable",
+      planLabel: null,
+      windows: [],
+      credentialsMissing: true,
+    };
+    const cursor: ProviderUsage = {
+      providerId: "cursor",
+      displayName: "Cursor",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    };
+    const snapshot = createProviderSnapshot([
+      {
+        provider: blocked.providerId,
+        status: "error",
+        enabled: true,
+        hostCredentialUnavailable: true,
+        hostGrantExpiresAt: start + 600_000,
+        error: "Host access error",
+      },
+    ]);
+    let providers: Record<string, { enabled?: boolean }> = {};
+    const usage = new ProviderUsageService({
+      logger: pino({ level: "silent" }),
+      historyFile: null,
+      getProviderConfigs: () => providers,
+      fetchers: [blocked, cursor].map((reading) => ({
+        providerId: reading.providerId,
+        displayName: reading.displayName,
+        fetchUsage: async () => reading,
+      })),
+    });
+    let finishCheck: (signedIn: boolean | undefined) => void = () => {};
+    const hostSignedIn = vi.fn(
+      () =>
+        new Promise<boolean | undefined>((resolve) => {
+          finishCheck = resolve;
+        }),
+    );
+    const previews: string[][] = [];
+    const { subsystem, emitted } = makeSubsystem({
+      hostSignedIn,
+      snapshot: { getCachedGlobalSnapshot: () => snapshot },
+      usage: {
+        listUsage: (options) => usage.listUsage(options),
+        withoutSwitchedOff: (list) => usage.withoutSwitchedOff(list),
+        isSwitchedOff: (providerId) => usage.isSwitchedOff(providerId),
+      },
+      host: {
+        previewAutomaticPrimary: async (list) => {
+          previews.push(list.map((provider) => provider.providerId));
+          if (previews.length === 1) return null;
+          if (previews.length === 2) {
+            // The account this preview picks, which has no usage reader, is switched off meanwhile.
+            providers = { cursor: { enabled: false }, "codex-picked": { enabled: false } };
+            return { providerId: "codex-picked", label: "Picked" };
+          }
+          return { providerId: blocked.providerId, label: "Claude" };
+        },
+      },
+    });
+
+    const reply = subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "switch-during-check",
+    });
+    await vi.waitFor(() => expect(hostSignedIn).toHaveBeenCalledOnce());
+    providers = { cursor: { enabled: false } };
+    finishCheck(true);
+    await reply;
+
+    const response = findByType(emitted, "provider.usage.list.response");
+    expect(response?.payload.providers.map((provider) => provider.providerId)).toEqual([
+      blocked.providerId,
+    ]);
+    expect(previews.at(-1)).toEqual([blocked.providerId]);
+    expect(response?.payload.automaticPrimary).toEqual({
+      providerId: blocked.providerId,
+      label: "Claude",
+    });
+  });
+
+  it("sends nothing for a provider switched off between the last check and the send", async () => {
+    const reading = (providerId: string): ProviderUsage => ({
+      providerId,
+      displayName: providerId,
+      status: "available",
+      planLabel: null,
+      windows: [],
+    });
+    let providers: Record<string, { enabled?: boolean }> = {};
+    const usage = new ProviderUsageService({
+      logger: pino({ level: "silent" }),
+      historyFile: null,
+      getProviderConfigs: () => providers,
+      fetchers: ["claude-a", "claude-b"].map((providerId) => ({
+        providerId,
+        displayName: providerId,
+        fetchUsage: async () => reading(providerId),
+      })),
+    });
+    let checks = 0;
+    const { subsystem, emitted } = makeSubsystem({
+      usage: {
+        listUsage: (options) => usage.listUsage(options),
+        withoutSwitchedOff: (list) => {
+          checks += 1;
+          // A settings update lands after the reply's rows are checked, before they are sent.
+          if (checks === 2)
+            queueMicrotask(() => {
+              providers = { "claude-a": { enabled: false } };
+            });
+          return usage.withoutSwitchedOff(list);
+        },
+        isSwitchedOff: (providerId) => usage.isSwitchedOff(providerId),
+      },
+      host: { previewAutomaticPrimary: async () => ({ providerId: "claude-a", label: "A" }) },
+    });
+
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "switch-before-send",
+    });
+
+    const response = findByType(emitted, "provider.usage.list.response");
+    expect(response?.payload.providers.map((provider) => provider.providerId)).toEqual([
+      "claude-b",
+    ]);
+    expect(response?.payload.automaticPrimary).toBeUndefined();
   });
 
   it("rechecks sign-out after an overlapping forced usage refresh", async () => {

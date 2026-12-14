@@ -460,7 +460,7 @@ interface UsageAccount {
 }
 
 type UsageScope =
-  | { kind: "global" }
+  | { kind: "global"; switchedOff?: string[] }
   | { kind: "session"; provider: string; model?: string; env: Record<string, string> };
 
 interface UsageSourceRegistration {
@@ -492,6 +492,14 @@ type UsageProblem =
 Session discovery returns only the login that agent runs on. The agent popover uses only those
 inputs; it never tries logins from global discovery or other agents. For any other provider,
 return `[]`. Global discovery lists every account, including expired logins.
+
+A global scope's `switchedOff` lists the providers switched off in the daemon's settings. Leave
+out every login that belongs to one of them, and keep the logins of the other harnesses your source
+covers. `isSwitchedOff(scope, ...providerIds)` from `@getpaseo/plugin/server/usage` says whether a
+global scope switches off any of those providers; it is always false for a session scope. Older
+daemons send no `switchedOff`, and their SDK has no `isSwitchedOff`, so a source that must run on
+them should read `scope.switchedOff?.includes(id)` directly and treat a missing list as nothing
+switched off.
 
 Resolve the session account from that session's launch environment. Return `[]` when no login exists.
 Never scan default stores from session discovery or scan agents from global discovery. Discovery is a query, with no agent
@@ -608,7 +616,8 @@ metadata or JWT claims. Pi and OMP logins remain discoverable when expired. OMP 
 `node:sqlite`.
 
 `usage.list_reports` discovers accounts when called without IDs. With IDs, it refreshes known
-accounts without rediscovering identity. If a store switches accounts, the existing card shows the
+accounts without rediscovering identity, unless the providers switched off have changed since the
+last discovery, which runs discovery again first. If a store switches accounts, the existing card shows the
 new login's quota until the next discovery. Reports are cached for five minutes; `forceRefresh`
 bypasses that cache. Entries carry `id`, `account.label`, and `fetchedAt`. Failed accounts also carry optional
 `loginErrors` entries with `harness` and each login's failed `report`. Clients gate the feature

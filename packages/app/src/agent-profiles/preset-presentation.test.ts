@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import type { ProviderUsageView } from "@/provider-usage/types";
 import { generatedPresetNickname, presetNickname } from "./nickname";
 import { selectedPresetPresentation } from "./selected-preset-presentation";
 
@@ -44,4 +45,49 @@ it("generates nicknames and preserves separately editable overrides", () => {
   expect(generatedPresetNickname("Local Fast")).toBe("LF");
   expect(presetNickname({ name: "Codex 2 Astra Medium", nickname: " My coder " })).toBe("My coder");
   expect(presetNickname({ name: "Codex 2 Astra Medium", nickname: " " })).toBe("C2-AM");
+});
+
+it("reads the thread's effective model when it differs from the profile", () => {
+  const view: ProviderUsageView = {
+    kind: "ready",
+    isRefreshing: false,
+    payload: {
+      requestId: "test",
+      fetchedAt: new Date(0).toISOString(),
+      providers: [
+        {
+          providerId: "claude-example",
+          displayName: "Claude",
+          status: "available",
+          planLabel: null,
+          windows: [
+            {
+              id: "weekly_model_fable",
+              label: "Weekly · Fable",
+              remainingPct: 0,
+              claudeModelFamily: "fable",
+            },
+            {
+              id: "weekly_model_opus",
+              label: "Weekly · Opus",
+              remainingPct: 75,
+              claudeModelFamily: "opus",
+            },
+          ],
+        },
+      ],
+    },
+  };
+  const input = {
+    selectedProfileId: "profile",
+    definitions: [{ id: "profile", name: "Fable", provider: "claude-example", model: "fable" }],
+    view,
+    now: 0,
+  };
+  expect(selectedPresetPresentation(input).remaining).toBe(0);
+  expect(selectedPresetPresentation({ ...input, currentModel: "opus" })).toMatchObject({
+    remaining: 75,
+    showRing: true,
+  });
+  expect(selectedPresetPresentation({ ...input, currentModel: "sonnet" }).showRing).toBe(false);
 });

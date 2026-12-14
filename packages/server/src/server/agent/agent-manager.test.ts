@@ -3280,6 +3280,253 @@ test("blocked-work reviews follow a three-step ladder that only a real prompt re
   expect(blockedReviewDue({ ...conditioned, tasks: [] }, at(5).getTime(), available)).toBe(true);
 });
 
+test("a Claude family stop keeps its scope through team holds and queued admission", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-family-"));
+  const storageDir = join(workdir, "agents");
+  const storage = new AgentStorage(storageDir, logger);
+  const sessions: SteeringTestSession[] = [];
+  class LimitSession extends SteeringTestSession {
+    constructor(
+      config: AgentSessionConfig,
+      private readonly defaultModel: string,
+    ) {
+      super(config);
+    }
+
+    override async getRuntimeInfo() {
+      const info = await super.getRuntimeInfo();
+      return { ...info, model: info.model ?? this.defaultModel };
+    }
+  }
+  class LimitClient extends TestAgentClient {
+    override async fetchCatalog() {
+      return { models: [], modes: [] };
+    }
+
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const defaultModel = sessions.length ? "claude-opus-5-5" : "claude-fable-5-2";
+      const session = new LimitSession(config, defaultModel);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { claude: new LimitClient("claude") },
+    registry: storage,
+    logger,
+  });
+  const gate = new AccountQuotaGate({
+    readCachedUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
+    readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+    resolveProviderType: (provider) => manager.resolveProviderType(provider),
+  });
+  manager.setMessageQueueControl(usageLimitQueue([]));
+  manager.setAccountQuotaGate(gate, () => true);
+  manager.setUsageLimitObserver((provider, event, model) =>
+    gate.recordLiveStop(provider, event, model),
+  );
+  try {
+    const root = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        profileLaunch: {
+          profile: { id: "team", name: "Team", provider: "claude", maxWorkers: 1 },
+          worker: { id: "worker", name: "Worker", provider: "claude", model: "claude-opus-5-5" },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const teammate = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model: "claude-opus-5-5" },
+      undefined,
+      { workspaceId: undefined, labels: { [PARENT_AGENT_ID_LABEL]: root.id } },
+    );
+    const unrelated = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(unrelated.config.model).toBeUndefined();
+    expect(unrelated.runtimeInfo?.model).toBe("claude-opus-5-5");
+    const run = manager.streamAgent(teammate.id, "Work");
+    const drain = (async () => {
+      for await (const event of run) void event;
+    })();
+    await vi.waitFor(() => expect(sessions[1].startCount).toBe(1));
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "claude",
+      code: "quota_exhausted",
+      error: "You've hit your Fable limit",
+      usageLimit: { window: "seven_day_overage_included", claudeModelFamily: "fable" },
+    });
+
+    await vi.waitFor(() => expect(sessions[1].interruptCount).toBe(1));
+    await drain;
+    expect(() => manager.assertNoQuotaLatch(teammate.id)).toThrow("Quota exhausted");
+    expect(await manager.admitQueuedMessageQuota(unrelated.id)).toBe(true);
+    expect(await gate.check("claude", "claude-fable-5-2")).toMatchObject({
+      allowed: false,
+      source: "live_stop",
+    });
+
+    // Reopen the registry and use a fresh gate so only persisted holds affect admission.
+    await manager.flush();
+    const restored = new AgentManager({
+      clients: {},
+      registry: new AgentStorage(storageDir, logger),
+      logger,
+    });
+    const restoredGate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
+      readHeldThreads: (provider) => restored.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+    });
+    expect(await restoredGate.check("claude", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await restoredGate.check("claude", "claude-fable-5-2")).toMatchObject({
+      allowed: false,
+      source: "usage_hold",
+    });
+    expect(await restored.readHeldThreadsForProvider("claude")).toEqual(
+      expect.arrayContaining([
+        {
+          model: "claude-fable-5-2",
+          hold: expect.objectContaining({ claudeModelFamily: "fable" }),
+        },
+        { model: "claude-opus-5-5", hold: expect.objectContaining({ claudeModelFamily: "fable" }) },
+      ]),
+    );
+
+    // Resume now on the runtime-selected Fable thread leaves the separate Sonnet stop live.
+    expect(root.config.model).toBeUndefined();
+    gate.recordLiveStop(
+      "claude",
+      { usageLimit: { claudeModelFamily: "sonnet" } },
+      "claude-sonnet-4-6",
+    );
+    expect(
+      await manager.resumeAfterUsageLimit(root.id, { manual: true, text: "Continue." }),
+    ).toMatchObject({ releasedAt: expect.any(String) });
+    expect(await gate.check("claude", "claude-sonnet-4-6")).toMatchObject({
+      allowed: false,
+      source: "live_stop",
+    });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    reset: "known reset followed by a shared stop",
+    resetMinute: 15,
+    releaseMinute: 18,
+    readyMinute: 32,
+  },
+  {
+    reset: "unknown reset with a one-hour fallback",
+    resetMinute: undefined,
+    releaseMinute: 30,
+    readyMinute: 60,
+  },
+])(
+  "a Claude automatic continuation obeys quota admission for $reset",
+  async ({ resetMinute, releaseMinute, readyMinute }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-retry-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const sessions: SteeringTestSession[] = [];
+    class RetryClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new SteeringTestSession(config);
+        sessions.push(session);
+        return session;
+      }
+    }
+
+    const t0 = Date.parse("2026-12-07T18:00:00.000Z");
+    const minute = 60_000;
+    let now = t0;
+    const model = "claude-fable-5-2";
+    const manager = new AgentManager({
+      clients: { claude: new RetryClient("claude") },
+      registry: storage,
+      logger,
+      now: () => now,
+    });
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+      now: () => now,
+    });
+    manager.setAccountQuotaGate(gate);
+    manager.setMessageQueueControl(usageLimitQueue([]));
+    try {
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {
+          workspaceId: undefined,
+        },
+      );
+      const resetsAt =
+        resetMinute === undefined ? undefined : new Date(t0 + resetMinute * minute).toISOString();
+      await manager.updateUsageLimitHold(agent.id, () => ({
+        stoppedAt: new Date(now).toISOString(),
+        attempts: 0,
+        claudeModelFamily: "fable",
+        resetsAt,
+      }));
+      gate.recordLiveStop(
+        "claude",
+        { usageLimit: { claudeModelFamily: "fable", resetsAt } },
+        model,
+      );
+      if (resetMinute !== undefined) {
+        now = t0 + (resetMinute + 1) * minute;
+        gate.recordLiveStop(
+          "claude",
+          { usageLimit: { resetsAt: new Date(t0 + 30 * minute).toISOString() } },
+          model,
+        );
+      }
+      now = t0 + releaseMinute * minute;
+
+      const continuation = "Continue.";
+      expect(
+        await manager.resumeAfterUsageLimit(agent.id, { manual: false, text: continuation }),
+      ).toMatchObject({ attempts: 1 });
+      expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(false);
+      expect(await manager.isAccountQuotaAllowed("claude", model)).toMatchObject({
+        allowed: false,
+        source: "live_stop",
+      });
+      now = t0 + readyMinute * minute;
+      expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(true);
+
+      const stream = manager.startQueuedMessage(agent.id, continuation, {
+        id: "usage-retry",
+        revision: 0,
+        createdAt: new Date(now).toISOString(),
+        delivery: { status: "queued" },
+        text: continuation,
+        attachments: [],
+      });
+      if (!stream) throw new Error("The released continuation could not start");
+      const drain = (async () => {
+        for await (const event of stream) void event;
+      })();
+      await vi.waitFor(() => expect(sessions[0].startCount).toBe(1));
+      await manager.cancelAgentRun(agent.id);
+      await drain;
+    } finally {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("a usage limit holds a standalone thread for its reset without pausing it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-hold-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -3320,6 +3567,15 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       }),
     );
     expect(stops).toEqual([{ provider: "claude", error: "You've hit your session limit" }]);
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: expect.stringMatching(/^\[System Error\]/),
+          messageId: expect.stringMatching(/^system-error-[0-9a-f-]{36}$/),
+        }),
+      ),
+    );
     expect(manager.getAgent(agent.id)?.config.quotaPausedAt).toBeUndefined();
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(await manager.usageLimitedUntil("claude")).toBe(
@@ -13084,7 +13340,11 @@ test.each([
         clientMessageId: "rejected-prompt",
         messageId: "rejected-prompt",
       },
-      { type: "assistant_message", text: "[System Error] Invalid request: missing field `text`" },
+      {
+        type: "assistant_message",
+        text: "[System Error] Invalid request: missing field `text`",
+        messageId: expect.stringMatching(/^system-error-/),
+      },
     ],
   },
   {
@@ -17430,6 +17690,8 @@ test("usage session is a pure read of the live adapter and disappears on close",
   try {
     expect(manager.usageSession(agent.id)).toBe(descriptor);
     expect(manager.usageSession(agent.id)).toBe(descriptor);
+    // The session names its harness; the account it was launched on comes from the launch.
+    expect(manager.usageAccount(agent.id)).toBe("codex");
   } finally {
     await manager.closeAgent(agent.id);
   }

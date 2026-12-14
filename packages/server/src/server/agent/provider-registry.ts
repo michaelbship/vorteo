@@ -36,6 +36,10 @@ import type {
 } from "./provider-launch-config.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
 import {
+  claudeManagedAccountEnvironment,
+  isManagedClaudeAccount,
+} from "./providers/claude/sign-in-mode.js";
+import {
   createHostedAgentClient,
   type HostedSessionRouting,
 } from "../session-host/hosted-agent-client.js";
@@ -219,7 +223,14 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
     });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
     return options?.sessionHost
-      ? createHostedAgentClient({ inner: client, runtimeSettings, routing: options.sessionHost })
+      ? createHostedAgentClient({
+          inner: client,
+          runtimeSettings,
+          routing: options.sessionHost,
+          // The account only: a custom provider in the request would change how the host builds
+          // Claude.
+          accountId: options?.customProvider?.id,
+        })
       : client;
   },
   codex: (logger, runtimeSettings, options) => {
@@ -1051,8 +1062,19 @@ function addDerivedProviders(
       );
     }
 
+    const ownRuntimeSettings = toRuntimeSettings(override);
+    // A managed Claude account's stored defaults sit beneath only its own values, never beneath
+    // the base provider's or the daemon's, so a lost default cannot let their key through.
     const mergedRuntimeSettings = withOwnMemoryPool(
-      mergeRuntimeSettings(baseProvider.runtimeSettings, toRuntimeSettings(override)),
+      mergeRuntimeSettings(
+        baseProvider.runtimeSettings,
+        isManagedClaudeAccount(providerId, baseProviderId, override.env)
+          ? {
+              ...ownRuntimeSettings,
+              env: { ...claudeManagedAccountEnvironment(), ...ownRuntimeSettings?.env },
+            }
+          : ownRuntimeSettings,
+      ),
       override,
     );
     const baseDefinition = baseProvider.definition;

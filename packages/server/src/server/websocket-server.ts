@@ -2796,6 +2796,9 @@ export class VoiceAssistantWebSocketServer {
         blockedWorkReviewSetting: true,
         // COMPAT(accountQuotaPolicy): added 2026-11-20, retain until 2027-05-20. Storage only.
         accountQuotaPolicy: true,
+        // COMPAT(claudeModelFamilyLimits): added 2026-12-07, retain until 2027-06-07. Holds and
+        // the account gate scope a Claude limit to the model family it names.
+        claudeModelFamilyLimits: true,
         // COMPAT(presetFenceSetting): added 2026-11-23, retain until 2027-05-23. The daemon reads
         // `presetFence` and accepts changes only from the owner's app.
         presetFenceSetting: true,
@@ -2863,6 +2866,9 @@ export class VoiceAssistantWebSocketServer {
         fileByteWrites: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: true,
+        // COMPAT(foundAccounts): added 2026-12-12; a found sign-in nobody chose that is not ready
+        // is published as unavailable and off with `detected`, and nothing reads its login.
+        foundAccounts: true,
         providerResetManagement: true,
         providerResetCreditSelection: true,
         codexAccountCreation: true,
@@ -2892,6 +2898,8 @@ export class VoiceAssistantWebSocketServer {
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
+        // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
+        providerUsageForecast: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27.
@@ -3037,6 +3045,8 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitchPreview: true,
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: true,
+        // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12.
+        agentProfileSwitchFullerRecord: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.

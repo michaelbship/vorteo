@@ -67,6 +67,8 @@ export interface HostedAdoption {
   throughSeq: number;
   lossy: boolean;
   deliveryOnly?: true;
+  /** The account the session was opened for, when its owner was recorded. */
+  account?: string;
   /** Receives the adopted session, so startup can release its held events. */
   onAdopted?(session: HostedAgentSession): void;
 }
@@ -83,6 +85,21 @@ export class SessionHostUnresponsiveError extends Error {
     this.name = "SessionHostUnresponsiveError";
   }
 }
+
+/**
+ * The host answered that it already holds this agent's session, but neither lists nor closes it:
+ * an open is still in flight there. Taking it over could drive another account's session, and
+ * starting the provider in the worker would put a second one on the conversation.
+ */
+export class SessionHostOpeningError extends Error {
+  constructor(readonly agentId: string) {
+    super("The session host may still be opening this thread's session. Try again shortly.");
+    this.name = "SessionHostOpeningError";
+  }
+}
+
+/** Codes only the host sends, never the client on its own. */
+const HOST_REFUSALS: ReadonlySet<string> = new Set(["failed", "unauthorized"]);
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref());
@@ -172,6 +189,18 @@ function nativeSessionOperations(inner: AgentClient) {
 }
 
 /**
+ * The id an agent's record stores as its provider, which names its account, so it can be compared
+ * with the owner recorded for a hosted session.
+ */
+function clientAccount(input: {
+  inner: AgentClient;
+  customProvider?: { id: string };
+  accountId?: string;
+}): string {
+  return input.accountId ?? input.customProvider?.id ?? input.inner.provider;
+}
+
+/**
  * Wraps a provider client so eligible sessions run in the session host when durable sessions are
  * enabled and the host answers. Everything else, including catalog discovery and every session the
  * host cannot take, uses the wrapped client unchanged.
@@ -182,12 +211,18 @@ export function createHostedAgentClient(input: {
   routing: HostedSessionRouting;
   /** The derived provider this client was built for, so the host builds the same one. */
   customProvider?: { id: string; label: string; extends: string };
+  /**
+   * The registered provider id this client runs, which names its account. Defaults to the
+   * derived provider's id, then the base provider.
+   */
+  accountId?: string;
   factoryManagedAccount?(
     builder?: FactoryBuilderSession,
   ): Promise<FactoryManagedCodexAccount | null>;
 }): AgentClient {
   const { inner, routing } = input;
   const logger = routing.logger.child({ module: "session-host", provider: inner.provider });
+  const ownAccount = clientAccount(input);
 
   async function managedBinding(
     agentId: string,
@@ -305,7 +340,12 @@ export function createHostedAgentClient(input: {
         }) as Record<string, string>,
       },
       applied: routing.applied
-        ? { store: routing.applied, agentId: params.agentId, hostId: params.hostId }
+        ? {
+            store: routing.applied,
+            agentId: params.agentId,
+            hostId: params.hostId,
+            account: ownAccount,
+          }
         : undefined,
       rebuild: params.rebuild,
       onLost:
@@ -317,8 +357,59 @@ export function createHostedAgentClient(input: {
   }
 
   /**
+   * The accounts that may have opened this agent's session on this host. The host runs a session
+   * with the settings it was opened with, whoever attaches later, so a session another account
+   * may have opened is never driven: it was left by a worker that died between opening it and
+   * saving the agent's record during an account switch, or by a close that never reached the host.
+   * None means an older worker opened it, or nothing did; such a session is attached as before.
+   */
+  async function ownerAccounts(client: SessionHostClient, agentId: string): Promise<string[]> {
+    const owner = await routing.applied?.readOwner(agentId);
+    return owner && owner.hostId === client.host.id ? owner.accounts : [];
+  }
+
+  function foreignAccounts(accounts: readonly string[]): string[] {
+    return accounts.filter((account) => account !== ownAccount);
+  }
+
+  /**
+   * Closes the session another account may have opened for this agent. True once the host closed
+   * it; false when the host does not list it, which also holds while its open is still in flight,
+   * so that account stays recorded until a later close or a successful open settles it. Throws
+   * when the host did not answer the close.
+   */
+  async function closeForeign(
+    client: SessionHostClient,
+    agentId: string,
+    foreign: readonly string[],
+    requirePrivateAcceptance?: true,
+  ): Promise<boolean> {
+    try {
+      // No Factory binding: the host refuses this attach for a confined Codex session, so the
+      // load fails rather than closing it. Factory threads do not switch accounts.
+      const channel = await client.attach({
+        sessionId: agentId,
+        afterSeq: null,
+        requirePrivateAcceptance,
+      });
+      await channel.call({ method: "close" });
+    } catch (error) {
+      if (!(error instanceof SessionHostClientError) || error.code !== "not_found") throw error;
+      return false;
+    }
+    await routing.applied?.remove(agentId);
+    await routing.applied?.removeOwner(agentId, { hostId: client.host.id, accounts: foreign });
+    logger.warn(
+      { agentId, account: ownAccount, sessionAccounts: foreign },
+      "Closed a hosted session opened for another account",
+    );
+    return true;
+  }
+
+  /**
    * Attaches to a session the host already runs for this agent and rebuilds it like a startup
-   * takeover. Null when the host does not run it after all.
+   * takeover. Null when the host does not run it after all, or ran it for another account and
+   * closed it now.
    */
   async function attachExisting(params: {
     client: SessionHostClient;
@@ -328,6 +419,11 @@ export function createHostedAgentClient(input: {
     requirePrivateAcceptance?: true;
   }): Promise<HostedAgentSession | null> {
     const { client, agentId, requirePrivateAcceptance } = params;
+    const foreign = foreignAccounts(await ownerAccounts(client, agentId));
+    if (foreign.length > 0) {
+      await closeForeign(client, agentId, foreign, requirePrivateAcceptance);
+      return null;
+    }
     const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const attach = (afterSeq: number | null) =>
       client.attach({
@@ -394,15 +490,36 @@ export function createHostedAgentClient(input: {
     agentId: string | undefined,
     config: AgentSessionConfig,
     launchEnv: Record<string, string> | undefined,
-    requirePrivateAcceptance?: true,
-  ): Promise<HostedAgentSession | null> {
-    if (!agentId || !routing.applied || !(await routing.applied.read(agentId))) return null;
+    requirePrivateAcceptance: true | undefined,
+    settle: (() => Promise<AgentSession | null>) | undefined,
+  ): Promise<AgentSession | null> {
+    if (!agentId || !routing.applied) return null;
+    // An owner alone counts: a session can be open with no event applied yet.
+    const evidence =
+      (await routing.applied.read(agentId)) ?? (await routing.applied.readOwner(agentId));
+    if (!evidence) return null;
     const client = await connectWhileHostLives(agentId);
     const session = client
       ? await attachExisting({ client, agentId, config, launchEnv, requirePrivateAcceptance })
       : null;
     if (!session) await routing.applied.remove(agentId);
-    return session;
+    if (!client) {
+      // A host that is gone took its sessions along, whoever opened them.
+      await routing.applied.removeOwner(agentId);
+      return null;
+    }
+    if (session) return session;
+    // An account still recorded may have an open in flight that the host does not list yet. One
+    // hosted open settles it, even with durable sessions off: success proves nothing is in flight
+    // and a conflict fails the load. Only a crash or a lost reply leaves such a record, and the
+    // worker would otherwise run beside the session that open may still start.
+    if ((await ownerAccounts(client, agentId)).length === 0) return null;
+    if (!settle) throw new SessionHostOpeningError(agentId);
+    const settled = await settle();
+    // Only a conclusive answer may leave the worker to run the provider.
+    if (!settled && (await routing.applied.readOwner(agentId)))
+      throw new SessionHostOpeningError(agentId);
+    return settled;
   }
 
   /** Hosted providers outlive this worker, so their tool server uses the host's token. */
@@ -460,6 +577,133 @@ export function createHostedAgentClient(input: {
     }
   }
 
+  /**
+   * Closes a session another account may have left for this agent, then records this account
+   * before the host hears of its open: a worker that dies before it saves the agent's record, as
+   * in the middle of an account switch, leaves the session's account behind. A failed write fails
+   * the load rather than falling back to the worker, since the host may still run this agent's
+   * session for this account and a worker provider would be a second one. Returns the accounts
+   * recorded before this open.
+   */
+  /**
+   * A claim on this agent's session leaves only on a conclusive answer: the host's own refusal, a
+   * successful open or close, or a host that is gone. Any other failure leaves the outcome
+   * unknown, since the host may run or still be opening the session it was asked for. The claim
+   * then stays and the load fails rather than starting the provider in the worker beside it.
+   */
+  async function unknownOutcome(agentId: string): Promise<void> {
+    if ((await routing.connector.hostState()) === "gone") {
+      // A host that is gone took its sessions and opens along, whoever started them.
+      await routing.applied?.removeOwner(agentId);
+      return;
+    }
+    throw new SessionHostOpeningError(agentId);
+  }
+
+  /**
+   * Settles a failed open. Only the host sends these codes, so they answer this open; a code the
+   * client also raises on its own, such as a malformed or oversized reply or a dropped
+   * connection, does not. A refusal proves the host held no session or open for this agent when
+   * it checked, but it can follow installing the session, so one left behind is closed first.
+   */
+  async function settleFailedOpen(
+    error: unknown,
+    client: SessionHostClient,
+    agentId: string,
+    requirePrivateAcceptance?: true,
+  ): Promise<void> {
+    if (!(error instanceof SessionHostClientError) || !HOST_REFUSALS.has(error.code)) {
+      await unknownOutcome(agentId);
+      return;
+    }
+    try {
+      const channel = await client.attach({
+        sessionId: agentId,
+        afterSeq: null,
+        requirePrivateAcceptance,
+      });
+      await channel.call({ method: "close" });
+    } catch (probe) {
+      if (!(probe instanceof SessionHostClientError) || probe.code !== "not_found") throw probe;
+    }
+    const accounts = await ownerAccounts(client, agentId);
+    await routing.applied?.removeOwner(agentId, { hostId: client.host.id, accounts });
+  }
+
+  /**
+   * No host answered the open. A claim recorded for this agent may describe a session or open the
+   * host still holds, so without proof that the host is gone the load fails instead of running in
+   * the worker.
+   */
+  async function noHostForOpen(params: {
+    agentId: string;
+    config: AgentSessionConfig;
+    requirePrivateAcceptance?: true;
+  }): Promise<void> {
+    if (params.requirePrivateAcceptance) throw privateHostRequired();
+    if (await routing.applied?.readOwner(params.agentId)) await unknownOutcome(params.agentId);
+    if (
+      params.config.factoryCodexBoundary !== undefined &&
+      (await routing.connector.hostState()) !== "gone"
+    )
+      throw new SessionHostUnresponsiveError(params.agentId);
+  }
+
+  /**
+   * A session the host runs with no owner recorded was opened by an older worker. It is taken over
+   * before this account claims anything, so a worker that dies in between cannot leave this
+   * account recorded as the owner of a session it did not open.
+   */
+  async function takeOverUnowned(
+    client: SessionHostClient,
+    params: Parameters<typeof takeOverConflict>[1],
+    recorded: readonly string[],
+  ): Promise<HostedAgentSession | null> {
+    return recorded.length === 0 ? takeOverConflict(client, params, false) : null;
+  }
+
+  async function claimOwner(
+    client: SessionHostClient,
+    agentId: string,
+    recorded: readonly string[],
+    requirePrivateAcceptance?: true,
+  ): Promise<readonly string[]> {
+    const foreign = foreignAccounts(recorded);
+    if (foreign.length > 0) await closeForeign(client, agentId, foreign, requirePrivateAcceptance);
+    await routing.applied?.addOwner(agentId, client.host.id, ownAccount);
+    return recorded;
+  }
+
+  /**
+   * Takes over the session a conflicting open met, unless another account may own it. One no
+   * owner was recorded for was opened by an older worker: its account stays unknown rather than
+   * taken to be this one.
+   */
+  async function takeOverConflict(
+    client: SessionHostClient,
+    params: {
+      agentId: string;
+      config: AgentSessionConfig;
+      launchContext: AgentLaunchContext;
+      requirePrivateAcceptance?: true;
+    },
+    legacy: boolean,
+  ): Promise<HostedAgentSession | null> {
+    const existing = await attachExisting({
+      client,
+      agentId: params.agentId,
+      config: params.config,
+      launchEnv: params.launchContext.env,
+      requirePrivateAcceptance: params.requirePrivateAcceptance,
+    });
+    if (existing && legacy)
+      await routing.applied?.removeOwner(params.agentId, {
+        hostId: client.host.id,
+        accounts: [ownAccount],
+      });
+    return existing;
+  }
+
   async function attachBeforeUnsupportedPoolOpen(
     client: SessionHostClient,
     params: HostedOpenInput,
@@ -486,16 +730,15 @@ export function createHostedAgentClient(input: {
     );
   }
 
-  async function open(params: HostedOpenInput, retried = false): Promise<AgentSession | null> {
+  async function open(
+    params: HostedOpenInput,
+    retried = false,
+    /** The accounts recorded before the first attempt, which the retry would otherwise see as ours. */
+    prior?: readonly string[],
+  ): Promise<AgentSession | null> {
     const client: SessionHostClient | null = await connectForOpen(params.agentId);
     if (!client) {
-      if (params.requirePrivateAcceptance) throw privateHostRequired();
-      if (
-        params.config.factoryCodexBoundary !== undefined &&
-        (await routing.connector.hostState()) !== "gone"
-      ) {
-        throw new SessionHostUnresponsiveError(params.agentId);
-      }
+      await noHostForOpen(params);
       return null;
     }
     const existingPoolSession = await attachBeforeUnsupportedPoolOpen(client, params);
@@ -508,6 +751,10 @@ export function createHostedAgentClient(input: {
           runtimeSettings: managedRuntimeSettings(),
         }
       : withHostToken(params.request, client.mcpToken);
+    const recorded = await ownerAccounts(client, params.agentId);
+    const unowned = retried ? null : await takeOverUnowned(client, params, recorded);
+    if (unowned) return unowned;
+    await claimOwner(client, params.agentId, recorded, params.requirePrivateAcceptance);
     let channel: HostedSession;
     try {
       channel = await client.open({
@@ -518,23 +765,20 @@ export function createHostedAgentClient(input: {
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
       });
     } catch (error) {
-      const busy = findNativeSessionBusyError(error);
-      if (busy) throw busy;
       // The host already runs this agent's session: take it over rather than start another.
       if (error instanceof SessionHostClientError && error.code === "conflict") {
-        const existing = await attachExisting({
-          client,
-          agentId: params.agentId,
-          config: params.config,
-          launchEnv: params.launchContext.env,
-          requirePrivateAcceptance: params.requirePrivateAcceptance,
-        });
+        const known = prior ?? recorded;
+        const existing = await takeOverConflict(client, params, known.length === 0);
         if (existing) return existing;
         // It ended between the open and the attach: open once more, never loop.
-        if (!retried) return open(params, true);
-        if (factoryManagedCodex || params.requirePrivateAcceptance) throw error;
-        return null;
+        if (!retried) return open(params, true, known);
+        // The host still holds an open it does not list yet, ours or another account's. Neither
+        // taking it over nor starting the provider in the worker is safe until it settles.
+        throw new SessionHostOpeningError(params.agentId);
       }
+      await settleFailedOpen(error, client, params.agentId, params.requirePrivateAcceptance);
+      const busy = findNativeSessionBusyError(error);
+      if (busy) throw busy;
       if (factoryManagedCodex || params.requirePrivateAcceptance) throw error;
       logger.warn(
         { err: error, agentId: params.agentId },
@@ -543,6 +787,8 @@ export function createHostedAgentClient(input: {
       return null;
     }
     logger.info({ agentId: params.agentId, kind: params.request.kind }, "Opened a hosted session");
+    // The open succeeded, so no other account's open is pending or running for this agent.
+    await routing.applied?.confirmOwner(params.agentId, client.host.id, ownAccount);
     return hostedSession({
       channel,
       agentId: params.agentId,
@@ -594,6 +840,21 @@ export function createHostedAgentClient(input: {
     const { agentId, config, requirePrivateAcceptance, deliveryOnly } = params;
     const adoption = routing.adoptions?.get(agentId);
     if (!adoption) return null;
+    if (adoption.account !== undefined && adoption.account !== ownAccount) {
+      // Startup closes these already; this guards an adoption registered any other way.
+      routing.adoptions?.delete(agentId);
+      await adoption.channel.call({ method: "close" });
+      await routing.applied?.remove(agentId);
+      await routing.applied?.removeOwner(agentId, {
+        hostId: adoption.hostId,
+        accounts: [adoption.account],
+      });
+      logger.warn(
+        { agentId, account: ownAccount, sessionAccount: adoption.account },
+        "Closed an adopted hosted session opened for another account",
+      );
+      return null;
+    }
     if (deliveryOnly && !(await hasDeliveryAttachment(agentId, config, adoption))) return null;
     if (!deliveryOnly && adoption.deliveryOnly)
       throw new Error("Factory Delivery owns this hosted session attachment.");
@@ -665,22 +926,27 @@ export function createHostedAgentClient(input: {
       persistSession: options?.persistSession,
       requirePrivateAcceptance,
     };
-    if ((requirePrivateAcceptance || routing.isEnabled()) && isHostable(eligibility)) {
-      const hosted = await open({
-        agentId: eligibility.launchContext.agentId,
-        config,
-        launchContext: eligibility.launchContext,
-        requirePrivateAcceptance,
-        request: {
-          kind: "create",
-          agentId: eligibility.launchContext.agentId,
-          config: toJson(config),
-          launchEnv: launchContext?.env,
-          runtimeSettings: input.runtimeSettings ? toJson(input.runtimeSettings) : undefined,
-          persistSession: options?.persistSession,
-          ...(input.customProvider ? { customProvider: input.customProvider } : {}),
-        },
-      });
+    const context = isHostable(eligibility) ? eligibility.launchContext : undefined;
+    const openHosted =
+      context &&
+      (() =>
+        open({
+          agentId: context.agentId,
+          config,
+          launchContext: context,
+          requirePrivateAcceptance,
+          request: {
+            kind: "create",
+            agentId: context.agentId,
+            config: toJson(config),
+            launchEnv: launchContext?.env,
+            runtimeSettings: input.runtimeSettings ? toJson(input.runtimeSettings) : undefined,
+            persistSession: options?.persistSession,
+            ...(input.customProvider ? { customProvider: input.customProvider } : {}),
+          },
+        }));
+    if ((requirePrivateAcceptance || routing.isEnabled()) && openHosted) {
+      const hosted = await openHosted();
       if (hosted) return hosted;
     }
     const existing = await remnant(
@@ -688,6 +954,7 @@ export function createHostedAgentClient(input: {
       config,
       launchContext?.env,
       requirePrivateAcceptance,
+      openHosted,
     );
     if (existing) return existing;
     if (requirePrivateAcceptance) throw privateHostRequired();
@@ -732,15 +999,19 @@ export function createHostedAgentClient(input: {
     const adopted = await adopt(config, launchContext, requirePrivateAcceptance);
     if (adopted) return adopted;
     const eligibility = { config, launchContext, requirePrivateAcceptance };
-    if ((requirePrivateAcceptance || routing.isEnabled()) && isHostable(eligibility)) {
-      const context = eligibility.launchContext;
-      const hosted = await open({
-        agentId: context.agentId,
-        config,
-        launchContext: context,
-        requirePrivateAcceptance,
-        request: resumeRequest(handle, config, overrides, context),
-      });
+    const context = isHostable(eligibility) ? eligibility.launchContext : undefined;
+    const openHosted =
+      context &&
+      (() =>
+        open({
+          agentId: context.agentId,
+          config,
+          launchContext: context,
+          requirePrivateAcceptance,
+          request: resumeRequest(handle, config, overrides, context),
+        }));
+    if ((requirePrivateAcceptance || routing.isEnabled()) && openHosted) {
+      const hosted = await openHosted();
       if (hosted) return hosted;
     }
     const existing = await remnant(
@@ -748,6 +1019,7 @@ export function createHostedAgentClient(input: {
       config,
       launchContext?.env,
       requirePrivateAcceptance,
+      openHosted,
     );
     if (existing) return existing;
     if (requirePrivateAcceptance) throw privateHostRequired();

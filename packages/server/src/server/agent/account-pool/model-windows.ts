@@ -1,5 +1,31 @@
+import { ClaudeModelFamilySchema, type ClaudeModelFamily } from "@getpaseo/protocol/usage-limit";
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
 import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
+
+/** The family of a Claude model ("opus", "fable", ...), whose usage Claude may limit on its own. */
+export function claudeModelFamily(model: string | null | undefined): ClaudeModelFamily | null {
+  const family = ClaudeModelFamilySchema.safeParse(
+    normalizeClaudeManifestModelId(model)?.split("-")[1],
+  );
+  return family.success ? family.data : null;
+}
+
+interface ThreadQuotaModel {
+  config?: { model?: string | null } | null;
+  runtimeInfo?: { model?: string | null; provider: string };
+}
+
+/**
+ * Existing Claude threads can resolve a default model after launch. Pass the provider type: a
+ * connected Claude account's runtime provider is its own id, not "claude".
+ */
+export function quotaModelForThread(
+  thread: ThreadQuotaModel,
+  providerType = thread.runtimeInfo?.provider,
+): string | undefined {
+  if (providerType === "claude" && thread.runtimeInfo?.model) return thread.runtimeInfo.model;
+  return thread.config?.model ?? undefined;
+}
 
 /** Classifies an Antigravity model ID into its quota bucket when unambiguous. */
 export function antigravityTargetGroup(
@@ -27,11 +53,26 @@ export function usageForLaunchModel(
     return windows.length === reading.windows.length ? reading : { ...reading, windows };
   }
   if (providerType !== "claude") return reading;
-  const canonical = normalizeClaudeManifestModelId(model);
-  if (!canonical) return reading;
-  const family = canonical.split("-")[1];
+  return usageForClaudeFamily(reading, claudeModelFamily(model));
+}
+
+/** A retry reads the originating family's usage when known, then falls back to the thread's model. */
+export function usageForClaudeRetry(
+  reading: ProviderUsage,
+  model: string | null | undefined,
+  reportedFamily: string | undefined,
+): ProviderUsage {
+  const family = ClaudeModelFamilySchema.safeParse(reportedFamily);
+  return usageForClaudeFamily(reading, family.success ? family.data : claudeModelFamily(model));
+}
+
+function usageForClaudeFamily(
+  reading: ProviderUsage,
+  family: ClaudeModelFamily | null,
+): ProviderUsage {
+  if (!family) return reading;
   const windows = reading.windows.filter(
-    ({ claudeModelFamily }) => !claudeModelFamily || claudeModelFamily === family,
+    (window) => !window.claudeModelFamily || window.claudeModelFamily === family,
   );
   return windows.length === reading.windows.length ? reading : { ...reading, windows };
 }

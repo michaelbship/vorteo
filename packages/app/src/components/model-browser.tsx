@@ -865,7 +865,7 @@ function AgentProfilePickerRowView({
     () => <AgentProfileGlyph icon={row.icon} color={row.color} size={ICON_SIZE.sm} />,
     [row.color, row.icon],
   );
-  const usageSummary = formatProviderUsageCompactSummary(usage);
+  const usageSummary = formatProviderUsageCompactSummary(usage, row.modelId);
   const resetSlot = useMemo(
     () => <ProviderResetControl serverId={serverId} providerId={row.provider} name={row.name} />,
     [serverId, row.provider, row.name],

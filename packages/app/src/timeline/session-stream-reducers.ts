@@ -1,7 +1,7 @@
 import { canCombineAssistantText } from "@getpaseo/protocol/timeline-turn";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
-import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
+import { isSystemErrorRow } from "@/agent-stream/quota-notice";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
@@ -719,8 +719,8 @@ function mergePrependedAssistantBoundary(
     olderLast?.kind !== "assistant_message" ||
     currentFirst?.kind !== "assistant_message" ||
     !canCombineAssistantText(olderLast, currentFirst) ||
-    isQuotaExhaustionMessage(olderLast.text) ||
-    isQuotaExhaustionMessage(currentFirst.text)
+    isSystemErrorRow(olderLast) ||
+    isSystemErrorRow(currentFirst)
   ) {
     return null;
   }
@@ -1656,6 +1656,8 @@ function overlayReservedItemIds(
   const lastHead = currentHead.at(-1);
   if (
     lastHead?.kind === "assistant_message" &&
+    !isSystemErrorRow(lastHead) &&
+    !isSystemErrorRow(event.item) &&
     (event.item.messageId === undefined || lastHead.messageId === event.item.messageId) &&
     canCombineAssistantText(lastHead, event.item, lastHead.turnId, event.turnId)
   ) {

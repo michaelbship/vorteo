@@ -809,7 +809,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
                 {`This conversation uses ${profileLaunchSummary({ entry, profile: current })}. The saved profile uses ${profileLaunchSummary({ entry, profile: definition })}.`}
               </Text>
             ) : null}
-            {props.compact && inspected ? props.renderRail(inspected) : null}
+            {inspected ? props.renderRail(inspected) : null}
             <View onLayout={measureList} style={[styles.profileList, grid && styles.profileGrid]}>
               {rows.map((row, index) => (
                 <ChooserReveal
@@ -868,7 +868,6 @@ function ProfileSummary(
           profiles to review their requirements.
         </Text>
       ) : null}
-      {props.inspected?.localEndpoint ? props.renderRail(props.inspected) : null}
       {!props.inline && props.definition ? (
         <ProfileDetailsView serverId={props.serverId} profile={props.definition} compact />
       ) : null}

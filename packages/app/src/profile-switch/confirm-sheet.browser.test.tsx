@@ -3,7 +3,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
-import { ProfileSwitchSheet, type ProfileSwitchRequest } from "./confirm-sheet";
+import {
+  ProfileSwitchSheet,
+  type ProfileSwitchCarry,
+  type ProfileSwitchRequest,
+} from "./confirm-sheet";
 
 // The sheet's overlay layers belong to the shared component; this suite covers the
 // switch states rendered inside it.
@@ -55,10 +59,14 @@ function Harness({
   switches,
   onNewTask,
   busy,
+  carries = "record",
+  fullerRecord = true,
 }: {
   switches: Deferred[];
   onNewTask: () => void;
   busy: boolean;
+  carries?: ProfileSwitchCarry;
+  fullerRecord?: boolean;
 }) {
   const [open, setOpen] = useState(true);
   const close = useCallback(() => setOpen(false), []);
@@ -74,6 +82,8 @@ function Harness({
     <ProfileSwitchSheet
       profileName="Codex 2"
       busy={busy}
+      carries={carries}
+      fullerRecord={fullerRecord}
       onSwitch={switchThread}
       onNewTask={onNewTask}
       onClose={close}
@@ -92,9 +102,6 @@ test("shows progress while switching and closes when the daemon accepts", async 
   const switches: Deferred[] = [];
   mount(switches);
   await expect.element(page.getByText("Switch to Codex 2", { exact: true })).toBeVisible();
-  await expect
-    .element(page.getByText("the whole session moves with it", { exact: false }))
-    .toBeVisible();
   await expect.element(page.getByText("Switch in this thread", { exact: true })).toBeVisible();
   await expect.element(page.getByTestId("profile-switch-busy")).not.toBeInTheDocument();
   await switchButton().click();
@@ -134,6 +141,45 @@ test("keeps the daemon's refusal visible and lets the user retry", async () => {
   await act(async () => switches[1].resolve());
   await expect.element(page.getByText("Sheet closed", { exact: true })).toBeVisible();
 });
+
+// The body lists only what is true of the move in hand: a move that may keep the whole session
+// lists it, conditionally when the outcome is unknown, with what changes if it cannot move; a new
+// session lists what stays behind and the sensitive-text warning; and summary and tool activity
+// appear only where the host records them.
+test.each([
+  { carries: "session" as const, fullerRecord: true },
+  { carries: "record" as const, fullerRecord: true },
+  { carries: "record" as const, fullerRecord: false },
+  { carries: "unknown" as const, fullerRecord: true },
+])(
+  "lists what applies to a move that carries the $carries, fuller record $fullerRecord",
+  async ({ carries, fullerRecord }) => {
+    const record = carries === "record";
+    const present = (testID: string, expected: boolean) =>
+      expected
+        ? expect.element(page.getByTestId(testID)).toBeVisible()
+        : expect.element(page.getByTestId(testID)).not.toBeInTheDocument();
+    act(() =>
+      root.render(
+        <Harness
+          switches={[]}
+          onNewTask={vi.fn()}
+          busy={false}
+          carries={carries}
+          fullerRecord={fullerRecord}
+        />,
+      ),
+    );
+    await present("profile-switch-goes", true);
+    await present("profile-switch-goes-session", carries === "session");
+    await present("profile-switch-goes-unknown", carries === "unknown");
+    await present("profile-switch-fallback-stays", !record);
+    await present("profile-switch-goes-record", record);
+    await present("profile-switch-goes-tool-activity", record && fullerRecord);
+    await present("profile-switch-stays", record);
+    await present("profile-switch-sensitive", record);
+  },
+);
 
 test("offers the successor flow instead", async () => {
   const onNewTask = mount([]);

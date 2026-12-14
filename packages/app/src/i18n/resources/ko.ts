@@ -522,7 +522,55 @@ export const ko: TranslationResources = {
       withTokens: "컨텍스트가 압축되었습니다 ({{tokens}}K 토큰)",
       completed: "컨텍스트가 압축되었습니다",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "{{name}}(으)로 전환",
+        lead: {
+          session: "이 스레드는 대화 전체와 함께 {{name}}(으)로 이동합니다",
+          record: "이 스레드는 {{name}}의 새 세션에서 계속됩니다",
+          unknown: "이 스레드는 {{name}}(으)로 이동합니다",
+        },
+        goes: {
+          label: "스레드와 함께 이동",
+          session: "세션 전체: 모든 메시지, 도구 결과, 이전 컨텍스트",
+          sessionIfMovable: "제공자가 옮길 수 있으면 세션 전체",
+          sessionFallback: "제공자가 옮길 수 없으면 스레드 기록으로 새 세션이 시작됩니다",
+          sessionFallbackStays:
+            "이 경우 도구 결과, 첨부 파일, 이전 제공자의 비공개 세션 상태는 남겨지며, 메시지와 요약에는 여전히 민감한 내용이 포함될 수 있습니다",
+          recentMessages: "최근 메시지(크기 한도까지)",
+          messages: "최근 메시지의 제한된 기록과 최신 요약(있는 경우)",
+          toolActivity: "도구 활동: 각 단계의 유형과 상태, 그리고 셸 명령의 종료 코드",
+          thread: "체크리스트, 저널, 열린 질문",
+        },
+        stays: {
+          label: "남는 것",
+          toolResults: "도구 결과(읽은 파일, 명령 출력 등)",
+          attachments: "첨부 파일",
+          providerState: "이전 제공자의 비공개 세션 상태",
+        },
+        mind: {
+          label: "유의할 점",
+          sensitive: "메시지와 요약에는 여전히 민감한 내용이 포함될 수 있습니다",
+          tokens: "새 계정이 대화를 다시 읽으므로 토큰이 추가로 사용됩니다",
+          when: "평소가 아니라 계정이 한도에 도달했을 때 적합합니다",
+        },
+        busy: {
+          title: "이 스레드는 아직 작업 중입니다",
+          lead: "'턴 중지 후 전환'은 '중지'처럼 동작합니다",
+          cancels: "현재 턴을 취소합니다",
+          declines: "열려 있는 권한 요청을 거부합니다",
+          pauses: "활성 목표를 일시 중지합니다",
+          resume: "계속하려면 전환 후 다시 시작하세요",
+        },
+        switch: "이 스레드에서 전환",
+        switching: "전환 중...",
+        stopAndSwitch: "턴 중지 후 전환",
+        stopping: "턴 중지 중...",
+        newTask: "대신 새 작업",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

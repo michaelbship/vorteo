@@ -640,7 +640,58 @@ export const es: TranslationResources = {
       withTokens: "Contexto compactado (tokens{{tokens}}K)",
       completed: "Contexto compactado",
     },
-    profileSwitch: en.message.profileSwitch,
+    // The switch marker and recorded-context notes stay English; the dialog has its own wording.
+    profileSwitch: {
+      ...en.message.profileSwitch,
+      confirm: {
+        title: "Cambiar a {{name}}",
+        lead: {
+          session: "Este hilo pasa a {{name}} con toda su conversación",
+          record: "Este hilo continúa en {{name}} en una sesión nueva",
+          unknown: "Este hilo pasa a {{name}}",
+        },
+        goes: {
+          label: "Va con el hilo",
+          session: "La sesión completa: cada mensaje, resultado de herramienta y contexto anterior",
+          sessionIfMovable: "La sesión completa, si el proveedor puede moverla",
+          sessionFallback:
+            "Si el proveedor no puede moverla, allí empieza una sesión nueva a partir de un registro del hilo",
+          sessionFallbackStays:
+            "Entonces los resultados de herramientas, los adjuntos y el estado privado de sesión del proveedor anterior se quedan atrás, y los mensajes y resúmenes aún pueden contener texto sensible",
+          recentMessages: "Mensajes recientes, hasta un límite de tamaño",
+          messages: "Un registro limitado de los mensajes recientes y el último resumen, si lo hay",
+          toolActivity:
+            "Actividad de herramientas: el tipo y el estado de cada paso, más el código de salida de los comandos de shell",
+          thread: "Lista de tareas, diario y preguntas abiertas",
+        },
+        stays: {
+          label: "Se queda atrás",
+          toolResults: "Resultados de herramientas, como archivos leídos y salidas de comandos",
+          attachments: "Adjuntos",
+          providerState: "El estado privado de sesión del proveedor anterior",
+        },
+        mind: {
+          label: "Ten en cuenta",
+          sensitive: "Los mensajes y resúmenes aún pueden contener texto sensible",
+          tokens:
+            "La nueva cuenta vuelve a leer la conversación, lo que consume tokens adicionales",
+          when: "Conviene cuando una cuenta llega a su límite, no como rutina",
+        },
+        busy: {
+          title: "Este hilo sigue trabajando",
+          lead: "Detener turno y cambiar funciona como Detener",
+          cancels: "Cancela el turno actual",
+          declines: "Rechaza las solicitudes de permiso abiertas",
+          pauses: "Pone en pausa un objetivo activo",
+          resume: "Reanúdalo después de cambiar si quieres que continúe",
+        },
+        switch: "Cambiar en este hilo",
+        switching: "Cambiando...",
+        stopAndSwitch: "Detener turno y cambiar",
+        stopping: "Deteniendo turno...",
+        newTask: "Mejor una tarea nueva",
+      },
+    },
   },
   importSession: {
     chooseHostTitle: en.importSession.chooseHostTitle,

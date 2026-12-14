@@ -381,3 +381,24 @@ test("captured governed clients reject replacement and disabled providers withou
   expect(() => active.assertCurrent()).toThrow("changed");
   expect(() => manager.captureGovernedExecutionClient("codex")).toThrow("unavailable");
 });
+
+test("governed quota reads refuse a provider that is out of use", () => {
+  const client = createTestAgentClient("codex");
+  client.openQuotaGovernedSession = async () => {
+    throw new Error("Not reached");
+  };
+  let outOfUse = true;
+  const manager = new AgentManager({
+    logger: pino({ level: "silent" }),
+    clients: { codex: client },
+    isProviderOutOfUse: (provider) => outOfUse && provider === "codex",
+  });
+  // A found sign-in nobody chose that is not ready stays on in the registry, so the switch
+  // alone does not refuse it.
+  expect(manager.getQuotaObservationClient("codex")).toBeNull();
+  expect(() => manager.captureGovernedExecutionClient("codex")).toThrow(
+    "Governed provider execution is unavailable.",
+  );
+  outOfUse = false;
+  expect(manager.getQuotaObservationClient("codex")).not.toBeNull();
+});

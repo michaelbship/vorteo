@@ -537,11 +537,19 @@ Coordinators with live dev mode add the owner routes `POST /api/installation/own
 
 On the canonical origin, coordinators with a `recoveryOrigin` write it to the served page as `window.__VORTEO_RECOVERY_ORIGIN__`, next to the installation descriptor. It is a separate global because interfaces validate the descriptor strictly, so a new descriptor field would fail older interfaces at startup. The boot page shows Open recovery only when the global is an HTTPS origin other than the current one. Older coordinators omit it and the link stays hidden; older interfaces ignore it. `COMPAT(recoveryOriginGlobal)` marks the injection.
 
+## Quota pace forecast
+
+Daemons advertise optional `features.providerUsageForecast` and then add two optional fields to usage windows in `provider.usage.list.response`: `lengthMs`, the window's length when the provider states it, and `forecast`, `{ pctPerHour, runsOutAt }`, the daemon's pace from its recorded usage history. The same daemon sets the existing `runsOutAt` and `shortfallPct` from that forecast, so an older app or the CLI, which ignore the new fields, show the same run-out a newer app draws. The app reads the capability in one place, where it builds the usage view: with it, the forecast is a window's only pace and a window without one stays level; without it, the app keeps the earlier rule of the daemon's run-out or the window's average since it opened. `COMPAT(providerUsageForecast)` marks the advertisement, the schema flag and the app's earlier rule; remove them after 2027-06-06.
+
 ## Account quota policy
 
 The optional `accountQuotaPolicy` key on the mutable daemon config and its patch, and the optional `accountQuotaPolicy` feature, mean the daemon stores the policy. They do not mean it enforces floors or pool membership. The wire and persisted shape checks only that the policy is an object with a numeric `version`, so a later version or a non-number entry still loads and stays readable to clients. A missing or non-number `version`, or an array or null as the policy, stops a daemon from starting, as any other invalid config entry does. A daemon reads a later version, or a version 1 policy that fails the strict version 1 shape, as unusable, and refuses a patch in any shape other than the strict, bounded version 1. Older clients ignore the key and the feature. `COMPAT(accountQuotaPolicy)` marks both.
 
 The persisted `daemon` config schema is strict, so a daemon older than this change refuses to start while the key is stored: clear it, by patching `accountQuotaPolicy: null` or removing it from `config.json`, before rolling back to an earlier daemon. A daemon with no stored policy needs no preparation.
+
+## Claude model-family limits
+
+`server_info.features.claudeModelFamilyLimits` means the daemon scopes a Claude usage limit to a model family when the report names the family of the stopped thread. The optional `UsageLimitHold.claudeModelFamily` carries the family as a string so future family names stay readable. The gate treats an absent or unrecognized family as account-wide. A continuation hold copied to a teammate retains the originating stop’s scope. Older clients ignore the field, and older daemons drop it when rewriting a hold and apply their account-wide behavior. An app that displays family-specific scope should check the feature and recognize the family before showing it. `COMPAT(claudeModelFamilyLimits)` marks this contract.
 
 ## Provider memory pools
 

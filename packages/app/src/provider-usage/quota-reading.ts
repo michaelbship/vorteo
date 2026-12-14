@@ -1,4 +1,4 @@
-import { formatAmount, formatResetIn } from "./format";
+import { formatAmount, formatPct, formatResetIn } from "./format";
 import type {
   ProviderUsage,
   ProviderUsageBalance,
@@ -49,17 +49,141 @@ function compareResets(left: ProviderUsageWindow, right: ProviderUsageWindow): n
   return leftTime < rightTime ? -1 : 1;
 }
 
-/** The window with the least left. On a tie, the one that resets soonest. */
-export function limitingWindow(usage: ProviderUsage | undefined) {
-  const windows = readableWindows(usage).sort(
-    (left, right) => left.remainingPct - right.remainingPct || compareResets(left, right),
-  );
-  return windows[0] ?? null;
+function compareRemaining(left: ReadableWindow, right: ReadableWindow): number {
+  return left.remainingPct - right.remainingPct || compareResets(left, right);
 }
 
-/** The earliest known reset across the account's windows, excluding code review. */
-export function nextReset(usage: ProviderUsage | undefined): NextReset | null {
+/** The window with the least left. On a tie, the one that resets soonest. */
+export function limitingWindow(usage: ProviderUsage | undefined) {
+  return readableWindows(usage).sort(compareRemaining)[0] ?? null;
+}
+
+type ClaudeModelFamily = NonNullable<ProviderUsageWindow["claudeModelFamily"]>;
+
+const CLAUDE_MODEL_FAMILIES: readonly ClaudeModelFamily[] = [
+  "opus",
+  "sonnet",
+  "haiku",
+  "fable",
+  "mythos",
+];
+
+/**
+ * The Claude model family a model id belongs to, such as "fable" for `claude-fable-5-2` or the
+ * bare alias `opus`. Null for other providers' models and for ids that name no family.
+ */
+function claudeModelFamilyOf(model: string | null | undefined): ClaudeModelFamily | null {
+  const words = model?.toLowerCase().split(/[^a-z]+/) ?? [];
+  return CLAUDE_MODEL_FAMILIES.find((family) => words.includes(family)) ?? null;
+}
+
+interface ModelAwareLimits {
+  /** The window that limits this model: the account's, or the model's own when that is lower. */
+  window: ReadableWindow | null;
+  /** The account's own limit, ignoring any one model's limit. */
+  accountWindow: ReadableWindow | null;
+  /** The selected family's window when it determines the reading. */
+  modelLimit: ReadableWindow | null;
+  /** Family windows below the account limit, or all family windows if no account limit is known. */
+  modelLimits: ReadableWindow[];
+}
+
+function familyOnlyAccountWindow(
+  usage: ProviderUsage | undefined,
+  windows: ReadableWindow[],
+): ReadableWindow | null {
+  const families = new Set<ClaudeModelFamily>();
+  for (const window of windows) {
+    const family = window.claudeModelFamily;
+    if (!family || families.has(family)) continue;
+    // The sorted first window for a family determines whether that family still has room.
+    families.add(family);
+    if (window.remainingPct > 0) return window;
+  }
+  // A reading from a limit message names only the family that stopped; the others are unknown.
+  const unknownFamily =
+    isLimitObservation(usage) ||
+    usage?.windows.some(
+      (window) => window.claudeModelFamily && !families.has(window.claudeModelFamily),
+    );
+  return unknownFamily ? null : (windows[0] ?? null);
+}
+
+/**
+ * Claude accounts report some limits per model family ("Weekly · Fable"). One model running out
+ * leaves the account's other models working, so it must not read as the whole account running
+ * out. With a model, the reading is that model's: the account's limits and its own family's.
+ * Without a model or a shared window, read the lowest family that still has usage left.
+ * An account with only family windows shows zero once every reported family is exhausted.
+ * A named model can only fall back to a shared account-wide window.
+ */
+export function modelAwareLimits(
+  usage: ProviderUsage | undefined,
+  model?: string | null,
+): ModelAwareLimits {
+  const windows = readableWindows(usage).sort(compareRemaining);
+  const accountWindow = windows.find((window) => !window.claudeModelFamily) ?? null;
+  const modelLimits = windows.filter(
+    (window) =>
+      window.claudeModelFamily &&
+      (!accountWindow || window.remainingPct < accountWindow.remainingPct),
+  );
+  const family = claudeModelFamilyOf(model);
+  const familyWindow = family
+    ? (windows.find((window) => window.claudeModelFamily === family) ?? null)
+    : null;
+  const modelLimit =
+    familyWindow && (!accountWindow || compareRemaining(familyWindow, accountWindow) < 0)
+      ? familyWindow
+      : null;
+  const fallback = model?.trim() || accountWindow ? null : familyOnlyAccountWindow(usage, windows);
+  return {
+    window: modelLimit ?? accountWindow ?? fallback,
+    accountWindow,
+    modelLimit,
+    modelLimits,
+  };
+}
+
+function familyName(family: ClaudeModelFamily): string {
+  return family.charAt(0).toUpperCase() + family.slice(1);
+}
+
+/** "Fable out · back in 3 days", or "Fable 4% left · resets in 3 days", for an account's row. */
+function modelLimitNote(window: ProviderUsageWindow): string {
+  const name = window.claudeModelFamily ? familyName(window.claudeModelFamily) : window.label;
+  const left = window.remainingPct ?? 0;
+  const when = formatResetIn(window.resetsAt);
+  if (left <= 0) return when ? `${name} out · back ${when}` : `${name} out`;
+  const own = `${name} ${formatPct(left)} left`;
+  return when ? `${own} · resets ${when}` : own;
+}
+
+/**
+ * The line under a usage reading, led by a model's own limit: the shown model's when that is what
+ * limits it, otherwise the first model whose limit is below the account's, then `rest`.
+ */
+export function withModelNote(
+  reading: Pick<ModelAwareLimits, "modelLimit" | "modelLimits">,
+  rest: string | null,
+): string | null {
+  if (reading.modelLimit) return modelLimitNote(reading.modelLimit);
+  const other = reading.modelLimits[0];
+  return other ? [modelLimitNote(other), rest].filter(Boolean).join(" · ") : rest;
+}
+
+/** The earliest known reset across applicable windows, excluding code review. */
+export function nextReset(
+  usage: ProviderUsage | undefined,
+  model?: string | null,
+): NextReset | null {
+  const family = claudeModelFamilyOf(model);
+  const includeAllFamilies = !model?.trim();
   const [window] = readableWindows(usage)
+    .filter(
+      (entry) =>
+        includeAllFamilies || !entry.claudeModelFamily || entry.claudeModelFamily === family,
+    )
     .filter((entry) => resetTime(entry) !== null)
     .sort(compareResets);
   return window?.resetsAt ? { window, resetsAt: window.resetsAt } : null;
@@ -78,35 +202,42 @@ function namedReset(window: ReadableWindow, when: string): string {
 }
 
 /** When the limiting window resets, falling back to the account's next known reset. */
-export function resetDescription(usage: ProviderUsage | undefined, window: ReadableWindow): string {
+export function resetDescription(
+  usage: ProviderUsage | undefined,
+  window: ReadableWindow,
+  model?: string | null,
+): string {
   const own = formatResetIn(window.resetsAt);
   if (own) return namedReset(window, own);
-  const next = nextReset(usage);
+  const next = nextReset(usage, model);
   const other = next ? formatResetIn(next.resetsAt) : null;
   if (next && other) return namedReset(next.window, other);
   if (isUnstartedSession(window)) return "Session not started";
   return "Reset time unavailable";
 }
 
-export function quotaReading(view: ProviderUsageView, providerId: string | undefined, now: number) {
+export function quotaReading(
+  view: ProviderUsageView,
+  providerId: string | undefined,
+  now: number,
+  options: {
+    /** The thread's or profile's model, so its own limit is the one read. */
+    model?: string | null;
+    /** Read every window as the account's, as the Quotas card still does. */
+    allModels?: boolean;
+  } = {},
+) {
   const usage =
     view.kind === "ready"
       ? view.payload.providers.find((entry) => entry.providerId === providerId)
       : undefined;
-  const window = limitingWindow(usage);
-  const fetchedAt =
-    usage?.fetchedAt ?? (view.kind === "ready" ? view.payload.fetchedAt : undefined);
-  const age = fetchedAt ? now - Date.parse(fetchedAt) : NaN;
-  const stale = !Number.isFinite(age) || age < 0 || age > PROVIDER_USAGE_DISPLAY_STALE_MS;
-  const issue = view.kind === "ready" ? (view.refreshError ?? usage?.refreshError) : undefined;
-  let statusLabel: string | null = null;
-  if (usage?.authRecovery) statusLabel = "Account disconnected";
-  else if (!window) statusLabel = missingUsageLabel(view, usage);
-  else if (issue) statusLabel = "Last known usage; refresh unavailable";
-  else if (stale) statusLabel = "Last known usage";
+  const limits = modelAwareLimits(usage, options.model);
+  const window = options.allModels ? limitingWindow(usage) : limits.window;
+  const statusLabel = readingStatus(view, usage, window, now);
   const remaining = window?.remainingPct ?? null;
   const prepaidLabel = prepaidBalanceLabel(usage, remaining);
-  const observed = window !== null && isLimitObservation(usage);
+  // A family's stop shown only as a model note still names its source.
+  const observed = (window !== null || limits.modelLimits.length > 0) && isLimitObservation(usage);
   return {
     prepaidLabel,
     observed,
@@ -114,8 +245,28 @@ export function quotaReading(view: ProviderUsageView, providerId: string | undef
     authRecovery: usage?.authRecovery,
     window,
     remaining,
+    accountRemaining: limits.accountWindow?.remainingPct ?? null,
+    modelLimit: limits.modelLimit,
+    modelLimits: limits.modelLimits,
     statusLabel,
   };
+}
+
+function readingStatus(
+  view: ProviderUsageView,
+  usage: ProviderUsage | undefined,
+  window: ReadableWindow | null,
+  now: number,
+): string | null {
+  if (usage?.authRecovery) return "Account disconnected";
+  if (!window) return missingUsageLabel(view, usage);
+  const issue = view.kind === "ready" ? (view.refreshError ?? usage?.refreshError) : undefined;
+  if (issue) return "Last known usage; refresh unavailable";
+  const fetchedAt =
+    usage?.fetchedAt ?? (view.kind === "ready" ? view.payload.fetchedAt : undefined);
+  const age = fetchedAt ? now - Date.parse(fetchedAt) : NaN;
+  const stale = !Number.isFinite(age) || age < 0 || age > PROVIDER_USAGE_DISPLAY_STALE_MS;
+  return stale ? "Last known usage" : null;
 }
 
 function isLimitObservation(usage: ProviderUsage | undefined): boolean {
