@@ -9,6 +9,7 @@ import { AgentStorage } from "../agent/agent-storage.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createPreviewsRouter, SNAPSHOT_CSP } from "./routes.js";
 import { PreviewsService } from "./service.js";
+import { createPreviewTools } from "./tools.js";
 import { isAllowedThumbnailRequest } from "./thumbnail-worker.js";
 import {
   KEEP_UNRATED_PER_LINEAGE,
@@ -566,6 +567,36 @@ test("artifact removal, bulk clearing, and global live preview listing work clea
   );
   expect(removed.removed).toBe(1);
   expect((await service.galleryFor("a1")).versions).toHaveLength(0);
+});
+
+test("publishing hands the agent a link it can write in its reply", async () => {
+  const service = new PreviewsService({
+    store,
+    describeAgent: () => ({ workspaceId: "wks_a" }),
+    onChanged: () => undefined,
+    loopbackBaseUrl: () => null,
+    warn: () => undefined,
+  });
+  const publish = createPreviewTools(service, "agent-1").find(
+    (tool) => tool.name === "publish_artifact",
+  )!;
+  const html = path.join(root, "mock.html");
+  await writeFile(html, "<h1>Mock</h1>");
+  const result = await publish.handler(
+    {
+      title: "Settings mock [v2]",
+      kind: "web",
+      lineage: "settings",
+      path: html,
+    },
+    {},
+  );
+  const value = result.structuredContent as Record<string, string>;
+  // The link names the version, not an address, so the app resolves it wherever it runs.
+  expect(value.link).toBe(`vorteo-artifact:${value.versionId}`);
+  expect(value.markdown).toBe(`[Settings mock \\[v2\\]](${value.link})`);
+  expect(value.next).toContain(value.markdown);
+  expect(value.link).not.toContain("127.0.0.1");
 });
 
 test("kind url with thumbnailPath freezes the thumbnail, serves /thumb, and blocks /snap", async () => {

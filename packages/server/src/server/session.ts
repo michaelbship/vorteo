@@ -225,7 +225,6 @@ import {
 import {
   AgentManager,
   AgentRunCancellationError,
-  isLabelPatchApplied,
   type ProviderSubagentHistoryEvent,
 } from "./agent/agent-manager.js";
 import { isRestartHoldError } from "./agent/restart-hold.js";
@@ -5286,15 +5285,8 @@ export class Session {
       "session: update_agent_request",
     );
 
-    // A live agent's label write that changes nothing is not broadcast (AgentManager.writeLabels).
-    // Its sender's view of the agent is stale, so this session alone gets the agent back. A retry
-    // after a failed save is saved and broadcast as well; the sender's extra copy is harmless.
-    const liveBefore = this.agentManager.getAgent(agentId);
-    const resendsLabels =
-      !name?.trim() && labels !== undefined && Object.keys(labels).length > 0 && liveBefore
-        ? isLabelPatchApplied(liveBefore.labels, labels)
-        : false;
-
+    // The connection that sent the request; other tabs can share this session.
+    const requester = this.delivery.currentSource;
     try {
       const result = await updateAgentCommand(
         { agentManager: this.agentManager },
@@ -5314,8 +5306,16 @@ export class Session {
         return;
       }
 
-      const liveAfter = resendsLabels ? this.agentManager.getAgent(agentId) : null;
-      if (liveAfter) void this.agentUpdates.forwardLiveAgent(liveAfter);
+      // A label write that changed nothing was neither saved nor broadcast
+      // (AgentManager.writeLabels). The sender's view of the agent is stale, so only the sending
+      // connection's agent subscriptions get it back.
+      const live = result.labelWriteSkipped ? this.agentManager.getAgent(agentId) : null;
+      if (live && requester) {
+        void this.agentUpdates.refreshLiveAgent(
+          live,
+          new Set(this.delivery.subscriptionIds(requester, "agents")),
+        );
+      }
       this.emit({
         type: "update_agent_response",
         payload: { requestId, agentId, accepted: true, error: null },
@@ -10968,15 +10968,16 @@ export class Session {
         command: request.command,
         submissionKey: request.submissionKey,
         caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
+        ...(request.origin === "reply" ? { origin: "reply" as const } : {}),
         // Written before the command starts: the receipt shows the daemon saw this command
         // from a password-admitted owner session, and a command with no receipt never runs.
-        recordReceipt: (id, command) =>
+        recordReceipt: (id, text) =>
           this.ownerEvidence.record({
             taskId: resolved.agentId,
             principalId: this.principalId,
             clientId: this.clientId,
             messageId: id,
-            text: `! ${command}`,
+            text,
           }),
       });
       respond(resolved.agentId, commandId);

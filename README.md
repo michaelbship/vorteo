@@ -48,7 +48,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 - **Track a build across threads.** Each thread keeps its persistent checklist beside or below the conversation, and the workspace flower combines progress across active threads. Blocked tasks explain their blocker and wake when monitored prerequisites clear. The **Build queue** card shows running and waiting jobs. See [checklists and workspace progress](docs/vorteo-customizations.md#goals-queues-and-supervised-workers).
 
-- **Review what agents build.** Agents publish pages, slide decks, images and PDFs to a **Previews** card as frozen versions. Rate them, compare options, or open one in your browser to click an element and send feedback straight back to the agent. See [previews gallery](docs/preview-gallery.md).
+- **Review what agents build.** Agents publish pages, slide decks, images and PDFs as frozen versions, shown as a tile in the conversation and linked from their replies so one click opens the page. Rate them, compare options, or open one in your browser to click an element and send feedback straight back to the agent. See [previews gallery](docs/preview-gallery.md).
 
 - **Keep a decision journal.** Agents record critical decisions and verified progress in an append-only, timestamped journal card.
 

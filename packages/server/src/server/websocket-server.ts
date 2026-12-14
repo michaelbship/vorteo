@@ -2663,7 +2663,7 @@ export class VoiceAssistantWebSocketServer {
     socket: WebSocketLike,
   ): {
     account: { ownerCommandAccount?: string };
-    feature: { ownerCommand?: true; ownerCommandSubmissionKey?: true };
+    feature: { ownerCommand?: true; ownerCommandOrigin?: true; ownerCommandSubmissionKey?: true };
   } {
     const offered =
       !!this.passwordHash &&
@@ -2672,7 +2672,7 @@ export class VoiceAssistantWebSocketServer {
     if (!offered) return { account: {}, feature: {} };
     return {
       account: { ownerCommandAccount: ownerCommandAccount() },
-      feature: { ownerCommand: true, ownerCommandSubmissionKey: true },
+      feature: { ownerCommand: true, ownerCommandOrigin: true, ownerCommandSubmissionKey: true },
     };
   }
 

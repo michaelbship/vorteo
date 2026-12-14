@@ -3775,9 +3775,27 @@ export class DaemonClient {
     command: string,
     requestId?: string,
     submissionKey?: string,
+    /** Where the command came from. Sent only to a daemon that can record it. */
+    options?: { origin?: "reply" },
   ): Promise<
     Extract<SessionOutboundMessage, { type: "agent.owner_command.run.response" }>["payload"]
   > {
+    // COMPAT(ownerCommandOrigin): added in Vorteo 2026-12, remove gate after 2027-06-08 once
+    // the oldest supported daemon advertises ownerCommandOrigin. An older daemon would drop
+    // the field and record a reply's command as typed, so such a command is refused here,
+    // also when the connection changed daemons after the question opened.
+    const origin = options?.origin;
+    if (origin && this.lastServerInfoMessage?.features?.ownerCommandOrigin !== true) {
+      return {
+        requestId: requestId ?? "",
+        agentId,
+        accepted: false,
+        commandId: null,
+        refusalCode: "origin_unsupported",
+        error:
+          "This server cannot record that the command came from the agent's reply, so it did not run it.",
+      };
+    }
     // COMPAT(ownerCommandSubmissionKey): an older daemon would silently drop the key.
     if (submissionKey && this.lastServerInfoMessage?.features?.ownerCommandSubmissionKey !== true) {
       throw new Error("Update the server before retrying a command by submission key.");
@@ -3790,6 +3808,7 @@ export class DaemonClient {
           agentId,
           command,
           ...(submissionKey ? { submissionKey } : {}),
+          ...(origin ? { origin } : {}),
         },
         responseType: "agent.owner_command.run.response",
       });

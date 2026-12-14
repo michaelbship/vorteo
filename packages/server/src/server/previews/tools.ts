@@ -4,6 +4,7 @@ import {
   PublishPreviewSchema,
   RemoveArtifactSchema,
 } from "@getpaseo/protocol/previews";
+import { artifactMarkdownLink, buildArtifactLink } from "@getpaseo/protocol/artifact-link";
 import type { PaseoToolDefinition, PaseoToolResult } from "../agent/tools/types.js";
 import type { PreviewsService } from "./service.js";
 
@@ -31,14 +32,17 @@ export function createPreviewTools(
   const publishHandler = async (input: unknown) => {
     if (!callerAgentId?.trim()) throw new Error("An agent-scoped caller identity is required");
     const version = await previews.publish(PublishPreviewSchema.parse(input), callerAgentId);
+    const markdown = artifactMarkdownLink(version.title, version.id);
     return result({
       versionId: version.id,
       lineage: version.lineage,
       number: version.number,
       frozen: !version.liveUrl,
+      link: buildArtifactLink(version.id),
+      markdown,
       next: version.liveUrl
-        ? "Shown in the Live Previews section at the top of the Artifacts card and in the global Live Previews sidebar. Call remove_artifact if you intentionally destroy this preview."
-        : "The owner can inspect and rate it from the Artifacts card in Vorteo. Read their ratings and comments with get_artifact_feedback.",
+        ? `Shown in the Live Previews section at the top of the Artifacts card and in the global Live Previews sidebar. To point the owner at it, write ${markdown} in your reply; Vorteo opens it in one click. Call remove_artifact if you intentionally destroy this preview.`
+        : `The conversation shows it as a tile the owner can open in one click. When your reply refers to it, write ${markdown} so the owner can open it from there too; never give a file path instead. Read the owner's ratings and comments with get_artifact_feedback.`,
     });
   };
   const feedbackHandler = async (input: unknown) => {
@@ -50,7 +54,7 @@ export function createPreviewTools(
       name: "publish_artifact",
       title: "Publish an artifact or live preview for the owner",
       description:
-        "Publish a snapshot for owner review or register a verified Tailscale preview in Artifacts. Publishing grants no delivery authority.",
+        "Publish a snapshot for owner review or register a verified Tailscale preview in Artifacts. Result includes a markdown link to include when referring to it. Publishing grants no delivery authority.",
       inputSchema: PublishArtifactToolSchema,
       handler: publishHandler,
     },

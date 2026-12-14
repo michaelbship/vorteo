@@ -12034,3 +12034,37 @@ test("a batch import stays open while results or keep-alives arrive, asks the ho
     vi.useRealTimers();
   }
 });
+
+test("a reply's command is refused, not sent as typed, by a daemon that cannot record its origin", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "owner_command_origin_unit_test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { ownerCommand: true } });
+  await connectPromise;
+
+  const refused = await client.runOwnerCommand("agent-1", "git status", "reply-run", undefined, {
+    origin: "reply",
+  });
+  expect(refused).toMatchObject({ accepted: false, refusalCode: "origin_unsupported" });
+  const runRequests = () =>
+    mock.sent
+      .filter((frame): frame is string => typeof frame === "string")
+      .map((frame) => JSON.parse(frame) as { message?: { type?: string; origin?: string } })
+      .filter((frame) => frame.message?.type === "agent.owner_command.run.request");
+  expect(runRequests()).toEqual([]);
+
+  // A typed "!" command still goes to the same daemon, with no origin.
+  // Left unanswered; the client rejects it when the test closes the connection.
+  client.runOwnerCommand("agent-1", "git status", "typed-run").catch(() => undefined);
+  expect(runRequests()).toEqual([
+    expect.objectContaining({
+      message: expect.not.objectContaining({ origin: expect.anything() }),
+    }),
+  ]);
+});

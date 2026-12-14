@@ -703,6 +703,12 @@ function nativeSessionOperations(provider: AgentProvider, inner: AgentClient) {
       : undefined,
     readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
+    // A goal kept inside a native session is read from the account's files, as an archive is.
+    nativeGoalCommand: inner.nativeGoalCommand,
+    readNativeGoal: inner.readNativeGoal
+      ? (handle: AgentPersistenceHandle, launchEnv?: Record<string, string>) =>
+          inner.readNativeGoal!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
     archiveNativeSession: archive
       ? async (handle: AgentPersistenceHandle) => archive({ ...handle, provider: inner.provider })
       : undefined,
