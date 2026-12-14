@@ -1,6 +1,14 @@
 import type { PreviewGallery, PreviewVersion } from "@getpaseo/protocol/previews";
 import { ExternalLink, Maximize2 } from "lucide-react-native";
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
@@ -62,7 +70,7 @@ export function ArtifactLinkProvider({
 }) {
   if (!serverId) return children;
   return (
-    <ThreadArtifactsProvider serverId={serverId} agentId={agentId}>
+    <ThreadArtifactsProvider key={`${serverId}:${agentId}`} serverId={serverId} agentId={agentId}>
       {children}
     </ThreadArtifactsProvider>
   );
@@ -94,14 +102,22 @@ function ThreadArtifactsProvider({
     () => (zoom && gallery ? lineageOf(gallery, zoom) : null),
     [gallery, zoom],
   );
+  // Clear zoom when its lineage disappears so a later publish under the same key never pops open.
+  useEffect(() => {
+    if (zoom && gallery && !zoomLineage) setZoom(null);
+  }, [gallery, zoom, zoomLineage]);
+  const markVersionSeen = useStableEvent((version: PreviewVersion) => {
+    if (version.kind !== "url") markSeen(version.id);
+  });
   const openInBrowser = useStableEvent((version: PreviewVersion) => {
-    if (httpBase && actions.canAct && version.kind !== "url") markSeen(version.id);
+    if (httpBase && actions.canAct) markVersionSeen(version);
     actions.openInBrowser(version);
   });
+  const zoomActions = useMemo(() => ({ ...actions, openInBrowser }), [actions, openInBrowser]);
   const enlarge = useStableEvent((versionId: string) => {
     const version = gallery?.versions.find((candidate) => candidate.id === versionId);
     if (!version) return;
-    if (version.kind !== "url") markSeen(version.id);
+    markVersionSeen(version);
     setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId });
   });
   // Stable, so messages that render links do not re-render when connection status changes.
@@ -133,7 +149,8 @@ function ThreadArtifactsProvider({
             lineage={zoomLineage}
             initialVersionId={zoom.versionId}
             httpBase={httpBase}
-            actions={actions}
+            actions={zoomActions}
+            onViewVersion={markVersionSeen}
             onClose={closeZoom}
           />
         ) : null}

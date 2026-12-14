@@ -1,6 +1,6 @@
 import type { PreviewAnnotation, PreviewVersion } from "@getpaseo/protocol/previews";
 import { Columns2, ExternalLink, Maximize2, Trash2 } from "lucide-react-native";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
@@ -23,6 +23,7 @@ export function PreviewZoom({
   initialVersionId,
   httpBase,
   actions,
+  onViewVersion,
   onClose,
 }: {
   serverId: string;
@@ -31,6 +32,8 @@ export function PreviewZoom({
   initialVersionId?: string;
   httpBase: string | null;
   actions: PreviewsActions;
+  /** Called when the owner views a version (initial open or switching versions). */
+  onViewVersion?: (version: PreviewVersion) => void;
   onClose: () => void;
 }) {
   const compact = useIsCompactFormFactor();
@@ -43,6 +46,9 @@ export function PreviewZoom({
 
   // Removed versions fall back to the newest one that is left.
   const selected = lineage.versions.find((v) => v.id === selectedId) ?? lineage.newest;
+  useEffect(() => {
+    onViewVersion?.(selected);
+  }, [onViewVersion, selected]);
   const compare = comparing
     ? lineage.versions.find((v) => v.id === compareId && v.id !== selected.id)
     : undefined;
