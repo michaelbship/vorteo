@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/desktop",
-  "version": "26.12.1301",
+  "version": "26.12.1302",
   "private": true,
   "description": "Vorteo desktop app (Electron wrapper)",
   "homepage": "https://paseo.sh",
