@@ -170,32 +170,10 @@ test("failed identity saves keep the draft and the last confirmed type", async (
   ).toBeNull();
 });
 
-test("ignores Dev, restores it, and requires confirmation before permanent removal", async () => {
+test("does not show a standalone Dev container row in General Installation even when legacy Dev is active", async () => {
   const active = { state: "active", revision: "r1", containerName: "workshop-dev" };
   fixture.readDev.mockResolvedValue(active);
-  fixture.changeDev
-    .mockResolvedValueOnce({ ...active, state: "ignored", revision: "r2" })
-    .mockResolvedValueOnce({ ...active, revision: "r3" })
-    .mockResolvedValueOnce({ state: "removed", revision: "r4" });
-  fixture.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  await mountIdentity();
-  const choose = async (action: string) => {
-    await page.getByTestId("settings-dev-environment-trigger").click();
-    await page.getByTestId(`settings-dev-environment-${action}`).click();
-  };
-  await choose("ignore");
-  await choose("resume");
-  await choose("remove");
-  expect(fixture.changeDev).toHaveBeenCalledTimes(2);
-  await choose("remove");
-  await expect
-    .poll(() => fixture.changeDev.mock.calls.map(([input]) => input))
-    .toEqual([
-      { action: "ignore", revision: "r1" },
-      { action: "resume", revision: "r2" },
-      { action: "remove", revision: "r3", confirmRemoval: true },
-    ]);
-  await expect
-    .element(page.getByTestId("settings-dev-environment-trigger"))
-    .toHaveTextContent("Removed");
+  const container = await mountIdentity();
+  expect(container.querySelector('[data-testid="settings-dev-environment-trigger"]')).toBeNull();
+  expect(container.textContent).not.toContain("Dev container");
 });

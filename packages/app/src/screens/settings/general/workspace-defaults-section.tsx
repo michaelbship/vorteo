@@ -25,11 +25,16 @@ export function WorkspaceDefaultsSection() {
   const defaults = settings.workspaceDefaults;
   const hosts = useHosts();
   const installation = readExecutionInstallation();
+  const hostEnvironments = installation
+    ? installation.environments.filter((environment) => environment.kind === "host")
+    : [];
   const environments = installation
-    ? installation.environments.map((environment) => ({
-        value: environment.serverId,
-        label: environment.kind === "host" ? "Host" : "Dev container",
-      }))
+    ? (hostEnvironments.length > 0 ? hostEnvironments : installation.environments).map(
+        (environment) => ({
+          value: environment.serverId,
+          label: environment.kind === "host" ? "Host" : "Dev container",
+        }),
+      )
     : hosts.map((host) => ({ value: host.serverId, label: host.label }));
   const serverId =
     defaults.environment ?? installationDefaultServerId(installation) ?? hosts[0]?.serverId ?? null;
