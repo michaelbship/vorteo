@@ -71,6 +71,8 @@ interface AccountPresetMenuProps {
   compact: boolean;
   disabled: boolean;
   currentProvider?: string;
+  /** One short line under the accounts, for a standing pay-per-use choice (a new thread). */
+  accountNote?: string;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
   onInspect: (id: string) => void;
@@ -138,6 +140,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         renderBadge={props.renderBadge}
         renderAccountDetails={props.renderAccountDetails}
         isAccountLoading={props.isAccountLoading}
+        note={props.accountNote}
       />
     ),
     [accounts, account, props, inspectAccount],
@@ -285,7 +288,9 @@ function AccountList({
   renderBadge,
   renderAccountDetails,
   isAccountLoading,
+  note,
 }: {
+  note?: string;
   singleLine?: boolean;
   accounts: AccountPresets[];
   account: AccountPresets | undefined;
@@ -318,6 +323,11 @@ function AccountList({
           />
         </ChooserReveal>
       ))}
+      {note ? (
+        <Text style={styles.summary} testID="preset-account-note">
+          {note}
+        </Text>
+      ) : null}
       {loading ? <ProfileLoading label="Loading accounts" /> : null}
       {error ? (
         <Text style={styles.empty} accessibilityRole="alert">
@@ -620,7 +630,7 @@ function AccountButton({
       singleLine={singleLine}
       leading={icon}
       badge={group.rows[0] ? renderBadge(group.rows[0]) : undefined}
-      subtitle={group.rows[0] ? renderAccountDetails(group.rows[0]) : "No available profiles"}
+      subtitle={group.rows[0] ? renderAccountDetails(group.rows[0]) : "Account defaults"}
       label={group.label}
       selected={active}
       onPress={select}
@@ -850,6 +860,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
               inspected={inspected}
               definition={definition}
               empty={rows.length === 0}
+              accountProvider={account.provider}
             />
           </View>
         </DetailScrollView>
@@ -869,15 +880,39 @@ function ProfileSummary(
     inspected: AgentProfilePickerRow | undefined;
     definition: AgentProfile | undefined;
     empty: boolean;
+    accountProvider: string;
   },
 ) {
+  const { onAccountDefaults, accountProvider } = props;
+  const useDefaults = useCallback(
+    () => onAccountDefaults?.(accountProvider),
+    [onAccountDefaults, accountProvider],
+  );
   return (
     <ChooserReveal
       key={`${props.serverId}:${props.inspected?.id}`}
       sweep
       style={styles.profileDetails}
     >
-      {props.empty ? (
+      {props.empty && onAccountDefaults ? (
+        // A new thread: pressing the account already started it on the account's defaults.
+        <View style={styles.choices}>
+          <Text style={styles.summary} testID="preset-no-compatible-profiles">
+            No saved profiles match this account’s available models and reasoning levels, so the
+            thread starts with the account default model and settings. Manage profiles to review
+            their requirements.
+          </Text>
+          <Button
+            variant="outline"
+            disabled={props.disabled}
+            onPress={useDefaults}
+            testID="preset-account-defaults"
+          >
+            Use account defaults
+          </Button>
+        </View>
+      ) : null}
+      {props.empty && !onAccountDefaults ? (
         <Text style={styles.summary} testID="preset-no-compatible-profiles">
           No saved profiles match this account’s available models and reasoning levels. Manage
           profiles to review their requirements.

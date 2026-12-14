@@ -60,3 +60,16 @@ it("copies the catalog default into a new workspace launch even when the profile
   expect(profile.modelId).toBe("");
   expect(payload.model).toBe("catalog-default");
 });
+
+it("carries the owner's account choice only when the owner pressed the account", () => {
+  const base = { provider: "codex", cwd: "/repo" } as const;
+
+  expect(buildWorkspaceDraftAgentConfig({ ...base, accountChosenByOwner: true })).toEqual({
+    ...base,
+    accountChosenByOwner: true,
+  });
+  expect(
+    buildWorkspaceDraftAgentConfig({ ...base, accountChosenByOwner: false }),
+  ).not.toHaveProperty("accountChosenByOwner");
+  expect(buildWorkspaceDraftAgentConfig(base)).not.toHaveProperty("accountChosenByOwner");
+});

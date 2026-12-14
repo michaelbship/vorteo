@@ -476,13 +476,13 @@ test("Settings › Profiles on an installation opens the one-list editor; add a 
   await page.getByTestId("profile-model-1").getByRole("button", { name: "Move up" }).click();
   await page.getByTestId("profile-library-save").click();
   await expect.poll(() => coordinator.librarySaves).toBe(1);
-  const fableH = coordinator.library.profiles.find(
+  const deepWork = coordinator.library.profiles.find(
     (profile) => profile.id === "shared-profile/claude/deep-work",
   )!;
-  expect(profileModels(fableH).map((entry) => entry.provider)).toEqual(["codex", "claude"]);
+  expect(profileModels(deepWork).map((entry) => entry.provider)).toEqual(["codex", "claude"]);
   // Never the Claude model's id under Codex.
-  expect(profileModels(fableH)[0]?.model ?? "").not.toBe("fable-5.2");
-  expect(profileModels(fableH)[1]?.model).toBe("fable-5.2");
+  expect(profileModels(deepWork)[0]?.model ?? "").not.toBe("fable-5.2");
+  expect(profileModels(deepWork)[1]?.model).toBe("fable-5.2");
   await page.screenshot({ path: `${CAPTURES}-3-desktop-two-models.png` });
 });
 

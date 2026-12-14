@@ -1,3 +1,4 @@
+import { newThreadConfigurationReady } from "@/agent-profiles/library/new-thread-start";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
 import { ComposerQueuedNotice, requestQueueReview } from "@/message-queue/queue-review";
@@ -1383,7 +1384,13 @@ function ComposerContentImpl({
   });
 
   const configurationRequired = Boolean(
-    mode.showAgentControls && agentControls && !agentControls.selectedProfileId,
+    mode.showAgentControls &&
+    agentControls &&
+    !newThreadConfigurationReady({
+      selectedProfileId: agentControls.selectedProfileId,
+      selectedProvider: agentControls.selectedProvider,
+      availableProviders: agentControls.modelSelectorProviders.map((entry) => entry.id),
+    }),
   );
   const submitDisabledReason = configurationRequired
     ? "Select a configuration before submitting."

@@ -1,3 +1,4 @@
+import { pressedAccount, withPressedAccount } from "./internal/owner-account-choice";
 import { isProviderSelectable, areProvidersDetecting } from "./provider-availability";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -38,6 +39,8 @@ import { useHostRuntimeConnectionStatuses } from "@/runtime/host-runtime";
 
 interface EnvironmentPresetMenuProps {
   inline?: boolean;
+  /** One short line under the accounts, for a standing pay-per-use choice (a new thread). */
+  accountNote?: string;
   serverId: string | null;
   profiles: AgentProfilePicker;
   selectedId?: string;
@@ -165,12 +168,12 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       sameEnvironment,
     ],
   );
-  const defaultProviders = useMemo(
+  // Accounts a new thread may start on with the account's own default model and settings.
+  const accountDefaultsReady = useMemo(
     () =>
       (entries ?? [])
-        .filter((entry) => {
-          const type = resolveProviderType(entry.provider, config?.providers ?? {});
-          return (
+        .filter(
+          (entry) =>
             sameEnvironment &&
             definitions !== null &&
             !isLoading &&
@@ -182,16 +185,11 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
             isProfileAllowed(projectPolicy, {
               id: "",
               provider: entry.provider,
-            }) &&
-            !(definitions ?? []).some(
-              (profile) => profile.provider === type || profile.provider === entry.provider,
-            )
-          );
-        })
+            }),
+        )
         .map((entry) => entry.provider),
     [
       entries,
-      config,
       definitions,
       projectPolicy,
       isLoading,
@@ -201,6 +199,17 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       sameEnvironment,
     ],
   );
+  // Of those, the accounts whose type has no saved profile at all: they offer only their defaults.
+  const defaultProviders = useMemo(
+    () =>
+      accountDefaultsReady.filter((provider) => {
+        const type = resolveProviderType(provider, config?.providers ?? {});
+        return !(definitions ?? []).some(
+          (profile) => profile.provider === type || profile.provider === provider,
+        );
+      }),
+    [accountDefaultsReady, config, definitions],
+  );
   const selectedId = sameEnvironment ? props.selectedId : undefined;
   const inspectedId = inspectedByServer[serverId ?? ""] ?? selectedId;
   const inspectedProvider =
@@ -209,22 +218,33 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
     (id: string) => setInspectedByServer((current) => ({ ...current, [serverId ?? ""]: id })),
     [serverId],
   );
+  // The account the owner pressed in this menu, if any. A profile applied on that account (the
+  // account menu's Activate, or a press in the inline list) is the owner's choice of account.
+  const pressedProvider = pressedAccount(accountByServer, serverId);
   const apply = useCallback(
     (id: string, choices?: LaunchChoices) => {
       if (sameEnvironment) {
-        props.onApply(id, choices);
+        props.onApply(id, withPressedAccount(choices, pressedProvider));
         return;
       }
       const profile = definitions?.find((item) => item.id === id);
       if (profile && serverId && props.profiles.applyDestinationProfile) {
+        // The owner's-choice mark belongs to this draft's launch, not to a profile.
+        const { chosenByOwner: _chosen, ...overrides } = choices ?? {};
         props.profiles.applyDestinationProfile(serverId, {
           ...profile,
-          ...choices,
+          ...overrides,
         });
         props.onClose();
       }
     },
-    [sameEnvironment, props, definitions, serverId],
+    [sameEnvironment, props, definitions, serverId, pressedProvider],
+  );
+  // Pressing "Use account defaults" is the owner choosing that account for this thread.
+  const { applyAccountDefaults } = props.profiles;
+  const applyOwnDefaults = useCallback(
+    (provider: string) => applyAccountDefaults?.(provider, { chosenByOwner: true }),
+    [applyAccountDefaults],
   );
   const inspectAccount = useCallback(
     (provider: string) => {
@@ -243,9 +263,12 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         const reference = installationProviderReference(provider, config?.providers ?? {});
         const preferredId = settings.workspaceDefaults.profilesByAccount[reference];
         const profile = defaultProfile(compatible, preferredId);
-        if (profile) apply(profile.id, { provider });
-        else if (sameEnvironment && defaultProviders.includes(provider))
-          props.profiles.applyAccountDefaults?.(provider);
+        // The owner pressed this account: mark it so the launch carries the choice.
+        if (profile) apply(profile.id, { provider, chosenByOwner: true });
+        // No saved profile fits this account (a gateway whose catalog lacks their models, say):
+        // pressing it still selects it, on the account's own defaults.
+        else if (accountDefaultsReady.includes(provider))
+          props.profiles.applyAccountDefaults?.(provider, { chosenByOwner: true });
       } else if (!accountIndependent) {
         const account = accounts.find((item) => item.provider === provider);
         const matchingId =
@@ -270,8 +293,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       definitions,
       config,
       settings,
-      sameEnvironment,
-      defaultProviders,
+      accountDefaultsReady,
       props.profiles,
       apply,
     ],
@@ -374,7 +396,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       onEnvironment={selectEnvironment}
       accounts={accounts}
       defaultProviders={defaultProviders}
-      onAccountDefaults={props.profiles.applyAccountDefaults}
+      onAccountDefaults={props.profiles.applyAccountDefaults ? applyOwnDefaults : undefined}
       definitions={definitions ?? []}
       entries={entries}
       activeProfileId={props.activeProfileId}
@@ -392,6 +414,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
       )}
       error={availabilityError}
       currentProvider={sameEnvironment ? props.currentProvider : undefined}
+      accountNote={onlyHere(sameEnvironment, props.accountNote)}
       currentModel={sameEnvironment ? props.currentModel : undefined}
       currentThinkingOptionId={sameEnvironment ? props.currentThinkingOptionId : undefined}
       onInspect={inspectProfile}
@@ -415,4 +438,9 @@ function isPresetListLoading(
   detecting: boolean,
 ): boolean {
   return initialLoading || profilesLoading || (accountCount === 0 && detecting);
+}
+
+/** A value about the draft's own environment, hidden while another environment is inspected. */
+function onlyHere<T>(sameEnvironment: boolean, value: T | undefined): T | undefined {
+  return sameEnvironment ? value : undefined;
 }

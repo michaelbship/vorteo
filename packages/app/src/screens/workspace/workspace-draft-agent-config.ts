@@ -8,6 +8,8 @@ export function buildWorkspaceDraftAgentConfig(input: {
   model?: string;
   thinkingOptionId?: string;
   featureValues?: Record<string, unknown>;
+  /** The owner pressed the account in the Account step; automatic fills leave it unset. */
+  accountChosenByOwner?: boolean;
 }): AgentSessionConfig {
   return {
     provider: input.provider,
@@ -18,5 +20,6 @@ export function buildWorkspaceDraftAgentConfig(input: {
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
     ...(input.featureValues ? { featureValues: input.featureValues } : {}),
+    ...(input.accountChosenByOwner === true ? { accountChosenByOwner: true } : {}),
   };
 }

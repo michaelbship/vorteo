@@ -51,6 +51,8 @@ export interface UseAgentFormStateOptions {
 
 export interface UseAgentFormStateResult {
   selectedProfileId?: string;
+  /** True only when the owner pressed the account; automatic fills leave it false. */
+  accountChosenByOwner: boolean;
   selectedServerId: string | null;
   selectedProvider: AgentProvider | null;
   selectedMode: string;
@@ -334,6 +336,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
         modelId: profile.modelId,
         modeId: profile.modeId,
         thinkingOptionId: profile.thinkingOptionId,
+        chosenByOwner: profile.chosenByOwner === true,
         providerDef,
         providerModels,
         providerPrefs,
@@ -481,6 +484,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     () => ({
       selectedServerId: serverId,
       selectedProfileId: formState.profileId,
+      accountChosenByOwner: formState.accountChosenByOwner === true,
       selectedProvider: formState.provider,
       selectedMode: formState.modeId,
       setModeFromUser,
@@ -517,6 +521,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
       formState.model,
       formState.thinkingOptionId,
       formState.profileId,
+      formState.accountChosenByOwner,
       workingDir,
       setModeFromUser,
       setModelFromUser,
