@@ -57,6 +57,10 @@ export const OWNER_ROUTE_FRONT_DOORS: Readonly<Record<string, FrontDoor>> = {
     agent: "request-broker-consumer-deployment",
   },
   "/api/installation/owner/broker-rebinds/decision": { agent: "request-broker-channel-rebind" },
+  "/api/installation/owner/preview-reservations/release": {
+    excluded: "preview-reservation-release",
+    why: "Only the owner can release a reserved preview address.",
+  },
   "/api/installation/owner/monitors/decision": { agent: "request-monitor" },
   "/api/installation/owner/helpers/decision": { agent: "request-helper" },
   "/api/installation/owner/session-host/decision": { agent: "request-session-host" },

@@ -601,4 +601,47 @@ describe("live-preview-model", () => {
       "zeta",
     ]);
   });
+
+  it("includes orphaned broker reservations for archived workspaces without duplicating active ones", () => {
+    const activeWorkspace = makeWorkspace({
+      id: "wks_active",
+      name: "Active",
+      projectDisplayName: "Proj",
+      origin: "https://lab.example.ts.net:32810",
+    });
+    const entry: HostPreviewEntry = {
+      serverId: "srv_1",
+      workspaces: new Map([[activeWorkspace.id, activeWorkspace]]),
+      artifactsV2: true,
+    };
+    const rows = collectHostLivePreviews(
+      entry,
+      "Host",
+      [],
+      [
+        {
+          workspaceId: "wks_active",
+          service: "web",
+          origin: "https://lab.example.ts.net:32810",
+          state: "ready",
+        },
+        {
+          workspaceId: "wks_archived",
+          service: "old-preview",
+          origin: "https://lab.example.ts.net:32811",
+          state: "stopped",
+          stopReason: "workspace_unavailable",
+          stoppedAt: "2026-12-10T10:00:00.000Z",
+        },
+      ],
+    );
+    const orphan = rows.find((item) => item.workspaceId === "wks_archived");
+    expect(orphan).toMatchObject({
+      isOrphaned: true,
+      title: "old-preview",
+      url: "https://lab.example.ts.net:32811",
+    });
+    expect(isLivePreviewStopped(orphan!)).toBe(true);
+    expect(rows.filter((item) => item.workspaceId === "wks_active")).toHaveLength(1);
+  });
 });

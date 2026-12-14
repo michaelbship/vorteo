@@ -1,5 +1,63 @@
 # Preview broker channel identity repair
 
+## Retiring a stopped reservation and capacity limits
+
+An explicit stop keeps the address reserved for port affinity without consuming
+an active route slot. By default the broker caps active routes at 32
+(`maxActiveRoutes`) and settled stopped reservations at 64
+(`maxStoppedReservations`) with a 72-hour TTL (`stoppedReservationTtlSeconds`).
+Settled stopped entries whose workspace is archived (`workspace_unavailable`)
+reclaim automatically after a 60-second grace period once the Serve route and
+backend are confirmed gone, and oldest settled stopped entries reclaim via LRU
+when the stopped pool is full. Retired ports enter a 24-hour cross-workspace
+cooldown so another workspace cannot hijack a recently retired origin, and
+`retiredStops` / `retiredStopAttempts` / `retiredPorts` tombstones prune after
+24 hours.
+
+Deleting a preview from the Live previews sidebar (or archiving its workspace)
+submits `operation: "retire"` to the broker, which stops any running service,
+withdraws the Tailscale Serve mapping and `origins/` claim, records the replay
+barrier and port cooldown, and frees the ledger entry on both native and
+container brokers.
+
+Operators can also run `inspect-reservation` and `retire-reservation` directly
+on either native or container brokers (including archived workspaces whose
+service is confirmed stopped). Run the installed broker with its pinned Python
+interpreter in isolated mode, passing a JSON object containing `workspaceId` and
+`service` on standard input. The command prints the exact origin, service,
+workspace, canonical directory, fingerprint, generation and stop time.
+
+The owner reviews that object and submits it as `reservation` alongside
+`"decision": "release"` to `POST /api/installation/owner/preview-reservations/release`
+using the authenticated installation owner origin. The coordinator verifies the
+configured native broker belongs to its Host daemon and checks its consumer
+pins and Dev mount exclusions. Consent is recorded in the private Host ledger.
+An agent request key or maintenance grant cannot issue it. Native processes
+running as the Host account share that account's filesystem authority.
+
+The operator then passes the same JSON reservation object on standard input
+to the installed broker's `retire-reservation` command. The command takes the
+ordinary broker lock, verifies the service and its recorded backend have stopped,
+and checks the current Serve configuration. An unavailable daemon, unknown
+workspace, busy lock, changed binding or unverified publication leaves the
+reservation in place. The broker removes the matching gallery origin claim and
+syncs its directory before freeing the port. If interrupted between those writes,
+the ledger still reserves the port and retains the stop time. Retry retirement
+with the same reviewed binding. A successful ledger replacement frees the slot
+and preserves the stop time for later reservations of that workspace and service.
+Stopping a service without a reservation records its stop outside the 32 slots.
+On a locked broker pass, legacy stop placeholders move into the replay records
+in one ledger write. Confirmed stops and unconfirmed attempts retain their
+separate cutoffs. A stop queued before a replacement reservation was created
+is refused. For an older replacement without a recorded creation time, the
+broker uses its first locked observation. Submit a fresh stop after that point.
+
+Deploy compatible readers before using retirement. Older consumers ignore
+retired stop times. Rolling back to one requires holding all request consumption
+until a compatible reader is restored. Restoring an older ledger also loses
+subsequent stops and reservations. Writes that exceed the ledger read limit fail
+before replacement.
+
 The preview broker refuses a channel whose recorded filesystem device changes.
 An APFS device number can change across a reboot. Matching inode, ownership and
 mode alone does not authorize a replacement binding. The repair plan must bind

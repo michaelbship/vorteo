@@ -2176,7 +2176,6 @@ export const ar: TranslationResources = {
     archiveAction: "أرشيف{{label}}",
     archiveTooltip: "أرشفة الوكيل الفرعي",
     archiveFinishedAction: "مسح المكتمل",
-    archiveFinishedRetry: "إعادة المحاولة ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "العمل في الخلفية",

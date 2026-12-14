@@ -1,0 +1,93 @@
+import type { AgentGoalState } from "./agent-goals.js";
+import type { AgentLifecycleStatus } from "./agent-lifecycle.js";
+import type { AgentQuestion } from "./agent-questions.js";
+import type { UsageLimitHold } from "./usage-limit.js";
+
+/**
+ * Why a managed worker is not finished, in the order checked. Clear finished archives exactly
+ * the workers with no hold, and the daemon's guarded archive refuses a worker with one. The app
+ * and the daemon both decide with `workerHold`, so the card's count and the daemon's answer use
+ * one rule.
+ */
+export type WorkerHold = "needs_you" | "failed" | "working" | "waiting";
+
+interface WaitTask {
+  completed: boolean;
+  status?: string;
+}
+
+/** What a thread's own record says about it, read the same way by the app and the daemon. */
+export interface WorkerFinishFacts {
+  status: AgentLifecycleStatus;
+  /** A turn is open or about to start. */
+  turnOpen: boolean;
+  /** Set when its last turn failed; any later completed, started or cancelled turn clears it. */
+  lastError?: string | null;
+  /** Provider permission prompts and retained async questions waiting for an answer. */
+  pendingPermissionCount: number;
+  /** The question box: open questions need the owner; answered ones wait to be delivered. */
+  questions?: readonly Pick<AgentQuestion, "status" | "answerDeliveredAt">[] | null;
+  /** Checklist items: a blocked or review item waits on something that will wake the thread. */
+  tasks?: readonly WaitTask[] | null;
+  usageLimitHold?: Pick<UsageLimitHold, "releasedAt"> | null;
+  quotaPausedAt?: string | null;
+  goalState?: AgentGoalState | null;
+}
+
+export function countOpenQuestions(
+  questions: readonly Pick<AgentQuestion, "status">[] | null | undefined,
+): number {
+  return (questions ?? []).filter((question) => question.status === "open").length;
+}
+
+/** Something on the thread's record that will wake it. */
+export function hasRecordedWait(facts: WorkerFinishFacts): boolean {
+  const waitingTask = (facts.tasks ?? []).some(
+    (task) => !task.completed && (task.status === "blocked" || task.status === "review"),
+  );
+  const undeliveredAnswer = (facts.questions ?? []).some(
+    (question) => question.status === "answered" && !question.answerDeliveredAt,
+  );
+  const usageHeld = Boolean(
+    (facts.usageLimitHold && !facts.usageLimitHold.releasedAt) || facts.quotaPausedAt,
+  );
+  const goal = facts.goalState?.goal?.status;
+  return (
+    waitingTask || undeliveredAnswer || usageHeld || goal === "active" || goal === "usageLimited"
+  );
+}
+
+/** The facts the rule decides on, with the question box and the record already summarised. */
+export interface WorkerHoldInput {
+  status: AgentLifecycleStatus;
+  turnOpen: boolean;
+  lastError?: string | null;
+  pendingPermissionCount: number;
+  openQuestionCount: number;
+  recordedWait: boolean;
+}
+
+/**
+ * A worker's own hold, not counting the workers it started; null when it is finished. It is
+ * finished when it stopped (`idle`, or `closed` once its idle session was released) without an
+ * error, nothing asks for the owner, and nothing on its record will wake it.
+ */
+export function workerHoldOf(input: WorkerHoldInput): WorkerHold | null {
+  if (input.pendingPermissionCount > 0 || input.openQuestionCount > 0) return "needs_you";
+  if (input.status === "error") return "failed";
+  const stopped = input.status === "idle" || input.status === "closed";
+  if (!stopped || input.turnOpen) return "working";
+  if (input.lastError) return "failed";
+  return input.recordedWait ? "waiting" : null;
+}
+
+export function workerHold(facts: WorkerFinishFacts): WorkerHold | null {
+  return workerHoldOf({
+    status: facts.status,
+    turnOpen: facts.turnOpen,
+    lastError: facts.lastError,
+    pendingPermissionCount: facts.pendingPermissionCount,
+    openQuestionCount: countOpenQuestions(facts.questions),
+    recordedWait: hasRecordedWait(facts),
+  });
+}

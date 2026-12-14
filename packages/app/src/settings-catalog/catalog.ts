@@ -388,12 +388,23 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     keywords: ["status", "health", "restart", "update", "daemon", "host", "dev", "upstream"],
   },
   {
-    // Environments is a group inside System; the old section address opens it.
+    // Workers replaces the legacy Environments group inside System; old addresses open it.
     id: "environments.environments",
     section: "system",
-    label: "Environments",
-    legacySlugs: ["environments.environments", "environments"],
-    keywords: ["hosts", "daemons", "machines", "servers"],
+    label: "Workers",
+    legacySlugs: ["environments.environments", "environments", "execution-nodes", "workers"],
+    keywords: [
+      "workers",
+      "execution nodes",
+      "nodes",
+      "environments",
+      "hosts",
+      "daemons",
+      "machines",
+      "servers",
+      "dev",
+      "migrate",
+    ],
     requiresHost: true,
   },
   {

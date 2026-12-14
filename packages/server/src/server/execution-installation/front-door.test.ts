@@ -104,6 +104,7 @@ const PINNED_EXCLUSIONS = [
   "/api/installation/owner/factory/lean",
   "/api/installation/owner/health-dismissals",
   "/api/installation/owner/instruction-requests/decision",
+  "/api/installation/owner/preview-reservations/release",
   "/api/installation/owner/profiles",
   "/api/installation/owner/profiles/resolve",
   "/api/installation/owner/profiles/synchronize",
@@ -225,6 +226,7 @@ test("every owner route that changes something has an agent front door, an exclu
     "account-credentials",
     "health-dismissal",
     "lean-factory-owner",
+    "preview-reservation-release",
   ]);
 });
 

@@ -3,30 +3,11 @@ import type { AgentUsage } from "@getpaseo/protocol/agent-types";
 import { formatTokenCount } from "@/components/context-window-meter.utils";
 import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import {
-  agentStateWord,
-  deriveSidebarStateBucket,
-  STATUS_BUCKET_ORDER,
-} from "@/utils/sidebar-agent-state";
+import { agentStateWord, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
-import { isFinishedSubagent } from "./archive-finished";
-import { providerSubagentLifecycleStatus } from "./provider-store";
+import { subagentRowBucket, subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
-function subagentStatusBucket(row: SubagentRow): SidebarStateBucket {
-  const status =
-    row.kind === "provider" ? providerSubagentLifecycleStatus(row.status) : presentationStatus(row);
-  return deriveSidebarStateBucket({
-    status,
-    // A worker waiting on a permission prompt still has an open turn.
-    pendingPermissionCount: row.kind === "paseo" ? row.pendingPermissionCount : 0,
-    requiresAttention: false,
-  });
-}
-
-function presentationStatus(row: Extract<SubagentRow, { kind: "paseo" }>) {
-  if (row.turn.phase === "open") return "running";
-  return row.status === "running" ? "idle" : row.status;
-}
+export { subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
 export interface SubagentRowPresentationData {
   key: string;
@@ -60,25 +41,15 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
     label: label ?? "",
     subtitle: subtitle ?? "",
     titleState: label ? "ready" : "loading",
-    statusBucket: subagentStatusBucket(row),
+    statusBucket: subagentRowBucket(row),
   };
 }
 
-/** What the reader would do about a row, which is how the list is ordered and coloured. */
-export type SubagentRowGroup = "needsYou" | "working" | "finished";
-
-export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
-  const bucket = buildSubagentRowPresentationData(row).statusBucket;
-  if (bucket === "needs_input" || bucket === "failed") return "needsYou";
-  if (bucket === "running") return "working";
-  // A worker that has not started its first turn is neither running nor finished.
-  return isFinishedSubagent(row) ? "finished" : "working";
-}
-
 /**
- * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label
- * and the quiet text all read it. A failed row has stopped too, but it is under `needsYou`, so
- * nothing calls it finished while it still asks for the reader.
+ * `finished` is the one meaning of "finished" in the card: the heading's count, the fold's label,
+ * the Clear button, its confirmation and the rows Clear archives all read it. A failed row has
+ * stopped too, but it is under `needsYou`, so nothing calls it finished while it still asks for
+ * the reader. A worker whose idle session was released (`closed`) is still finished.
  */
 export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
 
@@ -128,7 +99,7 @@ export function pageSubagentRows(
  * runs once and ends, so it has no thread state and keeps the provider's status.
  */
 export function subagentRowState(row: SubagentRow): SidebarStateBucket | null {
-  return row.kind === "paseo" ? subagentStatusBucket(row) : null;
+  return row.kind === "paseo" ? subagentRowBucket(row) : null;
 }
 
 /**
@@ -248,10 +219,6 @@ function summarizeSubagentStatus(rows: readonly SubagentRow[]): SubagentStatusCo
   });
 }
 
-export function countFinishedSubagents(rows: readonly SubagentRow[]): number {
-  return rows.filter(isFinishedSubagent).length;
-}
-
 export function resolveRowLabel(title: string | null | undefined): string | null {
   if (typeof title !== "string") {
     return null;
@@ -273,4 +240,18 @@ function formatTrackCost(usage: AgentUsage): string | null {
     return `~$${usage.estimatedCostUsd.toFixed(2)} (estimate)`;
   }
   return null;
+}
+
+/**
+ * Whether a subagents group shows: it has rows, a Clear is running, or the managed card holds the
+ * last Clear's result line. That line stays until it is dismissed, Clear runs again or the thread
+ * is left, even when the workers it names have all left the card.
+ */
+export function showsSubagentsGroup(input: {
+  kind: SubagentRow["kind"];
+  rowCount: number;
+  clearing: boolean;
+  hasResult: boolean;
+}): boolean {
+  return input.rowCount > 0 || input.clearing || (input.kind === "paseo" && input.hasResult);
 }

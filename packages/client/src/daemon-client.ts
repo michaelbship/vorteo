@@ -41,6 +41,13 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  NodeAuditEntry,
+  NodeDirection,
+  NodePairingOffer,
+  NodeRegisterInput,
+  NodeSummary,
+} from "@getpaseo/protocol/nodes";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
@@ -234,6 +241,10 @@ import {
   type WebSocketFactory,
 } from "./daemon-client-transport.js";
 import { DaemonClientRuntimeMetrics } from "./daemon-client-runtime-metrics.js";
+import {
+  parseArchiveWorkerRefusal,
+  type ArchiveWorkerRefusal,
+} from "@getpaseo/protocol/archive-worker-refusal";
 import {
   normalizeListProviderModelsPayload,
   normalizeProviderSnapshotUpdateMessage,
@@ -596,6 +607,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktree?: CreateAgentRequestMessage["worktree"];
   autoArchive?: CreateAgentRequestMessage["autoArchive"];
   background?: CreateAgentRequestMessage["background"];
+  attachedNodeIds?: CreateAgentRequestMessage["attachedNodeIds"];
+  primaryNodeId?: CreateAgentRequestMessage["primaryNodeId"];
   /** @deprecated Prefer createWorkspace({ source, agent, idempotencyKey }). */
   worktreeName?: string;
   requestId?: string;
@@ -1609,6 +1622,7 @@ export class DaemonClient {
   });
   private transport: DaemonTransport | null = null;
   private chunkedTransport: ChunkedTransport | null = null;
+  private lastBrokerSupportsRetire: boolean | null = null;
   private helloAuth: HelloAuth;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
@@ -2121,6 +2135,118 @@ export class DaemonClient {
       message: { type: "hosts.remove.request", registrationId },
       responseType: "hosts.remove.response",
     });
+  }
+
+  requireExecutionNodes(): void {
+    if (!this.isConnected)
+      throw Object.assign(new Error("The managing daemon is offline"), {
+        code: "host_offline",
+        serverId: this.destinationServerId,
+      });
+    if (this.lastServerInfoMessage?.features?.executionNodes !== true)
+      throw Object.assign(new Error("Update the managing daemon to use execution nodes"), {
+        code: "unsupported_capability",
+      });
+  }
+
+  async listNodes(): Promise<NodeSummary[]> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.list.request" },
+        responseType: "nodes.list.response",
+      })
+    ).nodes;
+  }
+
+  async createNodePairingOffer(options?: {
+    hostEndpoint?: string;
+    direction?: NodeDirection;
+    ttlMinutes?: number;
+  }): Promise<NodePairingOffer> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "nodes.pair.create.request",
+          ...(options?.hostEndpoint ? { hostEndpoint: options.hostEndpoint } : {}),
+          ...(options?.direction ? { direction: options.direction } : {}),
+          ...(options?.ttlMinutes ? { ttlMinutes: options.ttlMinutes } : {}),
+        },
+        responseType: "nodes.pair.create.response",
+      })
+    ).offer;
+  }
+
+  async registerNode(input: NodeRegisterInput): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.register.request", input },
+        responseType: "nodes.register.response",
+      })
+    ).node;
+  }
+
+  async removeNode(nodeId: string): Promise<void> {
+    this.requireExecutionNodes();
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "nodes.remove.request", nodeId },
+      responseType: "nodes.remove.response",
+    });
+  }
+
+  async refreshNodes(nodeId?: string): Promise<NodeSummary[]> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "nodes.refresh.request",
+          ...(nodeId ? { nodeId } : {}),
+        },
+        responseType: "nodes.refresh.response",
+      })
+    ).nodes;
+  }
+
+  async listNodeAudit(
+    nodeId: string,
+    limit?: number,
+  ): Promise<{
+    nodeId: string;
+    verified: boolean;
+    headSeq: number;
+    headId: string | null;
+    entries: NodeAuditEntry[];
+    error: string | null;
+  }> {
+    this.requireExecutionNodes();
+    const res = await this.sendCorrelatedSessionRequest({
+      message: {
+        type: "nodes.audit.list.request",
+        nodeId,
+        ...(limit ? { limit } : {}),
+      },
+      responseType: "nodes.audit.list.response",
+    });
+    return {
+      nodeId: res.nodeId,
+      verified: res.verified,
+      headSeq: res.headSeq,
+      headId: res.headId,
+      entries: res.entries,
+      error: res.error,
+    };
+  }
+
+  async setNodeDrain(nodeId: string, draining: boolean): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.drain.request", nodeId, draining },
+        responseType: "nodes.drain.response",
+      })
+    ).node;
   }
   async openHostRoute(serverId: string, scopeId: string): Promise<string> {
     this.requireConnectedHosts();
@@ -3432,7 +3558,7 @@ export class DaemonClient {
   async restartWorkspaceScriptPreview(
     workspaceId: string,
     scriptName: string,
-    mode: "start" | "restart" | "stop" = "start",
+    mode: "start" | "restart" | "stop" | "retire" = "start",
     requestId?: string,
   ): Promise<
     Extract<
@@ -3440,10 +3566,27 @@ export class DaemonClient {
       { type: "workspace.script.restart_preview.response" }
     >["payload"]
   > {
+    if (mode === "retire") {
+      const supported =
+        this.lastBrokerSupportsRetire === true ||
+        (this.lastBrokerSupportsRetire === null &&
+          this.lastServerInfoMessage?.features?.previewRetire === true);
+      if (!supported) {
+        return {
+          requestId: requestId ?? "",
+          workspaceId,
+          scriptName,
+          accepted: false,
+          refusalCode: "broker_unavailable",
+          error: "The installed preview broker does not support retiring reservations.",
+        };
+      }
+    }
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: { type: "workspace.script.restart_preview.request", workspaceId, scriptName, mode },
       responseType: "workspace.script.restart_preview.response",
+      ...(mode === "retire" ? { timeout: 120_000 } : {}),
     });
   }
 
@@ -3736,11 +3879,41 @@ export class DaemonClient {
   }
 
   async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+    return this.requestAgentArchive(agentId);
+  }
+
+  /**
+   * Clear finished's archive. Resolves with the archive time, or with the daemon's reason for
+   * leaving the worker alone. Other failures (a lost connection, a workspace rule) reject.
+   */
+  async archiveFinishedWorker(
+    agentId: string,
+    parent: { serverId: string; agentId: string },
+  ): Promise<{ archivedAt: string } | { refused: ArchiveWorkerRefusal; message: string }> {
+    if (this.lastServerInfoMessage?.features?.guardedWorkerArchive !== true) {
+      throw new Error("The connected server does not support guarded worker archive.");
+    }
+    try {
+      return await this.requestAgentArchive(agentId, parent);
+    } catch (error) {
+      const refused =
+        error instanceof DaemonRpcError ? parseArchiveWorkerRefusal(error.code) : null;
+      if (refused)
+        return { refused, message: error instanceof DaemonRpcError ? error.userMessage : "" };
+      throw error;
+    }
+  }
+
+  private async requestAgentArchive(
+    agentId: string,
+    ifFinishedWorkerOf?: { serverId: string; agentId: string },
+  ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "archive_agent_request",
       agentId,
       requestId,
+      ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
     });
     const result = await this.sendRequest({
       requestId,
@@ -4684,8 +4857,14 @@ export class DaemonClient {
     return result.gallery;
   }
 
-  /** Live preview URL metadata registered across every workspace on this host. */
-  async listGlobalLivePreviews(): Promise<import("@getpaseo/protocol/previews").PreviewGallery> {
+  /** Live preview URL metadata (plus optional broker slot capacity & orphans) across every workspace on this host. */
+  async listGlobalLivePreviews(): Promise<
+    import("@getpaseo/protocol/previews").PreviewGallery & {
+      brokerSupportsRetire?: boolean;
+      brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
+      orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
+    }
+  > {
     if (this.lastServerInfoMessage?.features?.artifactsV2 !== true)
       return { revision: 0, versions: [], variantSets: [] };
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.list.response">({
@@ -4693,13 +4872,24 @@ export class DaemonClient {
     });
     if (result.error || !result.gallery)
       throw new Error(result.error ?? "Live previews unavailable");
-    return result.gallery;
+    if (typeof result.brokerSupportsRetire === "boolean") {
+      this.lastBrokerSupportsRetire = result.brokerSupportsRetire;
+    }
+    return {
+      ...result.gallery,
+      ...(typeof result.brokerSupportsRetire === "boolean"
+        ? { brokerSupportsRetire: result.brokerSupportsRetire }
+        : {}),
+      ...(result.brokerCapacity ? { brokerCapacity: result.brokerCapacity } : {}),
+      ...(result.orphanedReservations ? { orphanedReservations: result.orphanedReservations } : {}),
+    };
   }
 
   /** Rate, remove, clear, or mint a one-time browser pairing ticket. */
   async previewsAction(
     action: import("@getpaseo/protocol/previews").PreviewsAction,
-    agentId: string,
+    agentId?: string,
+    options?: { scope?: "workspace" | "global" },
   ): Promise<{ gallery: import("@getpaseo/protocol/previews").PreviewGallery; ticket?: string }> {
     const features = this.lastServerInfoMessage?.features;
     if (features?.previews !== true) throw new Error("Update the daemon to use Artifacts.");
@@ -4708,8 +4898,18 @@ export class DaemonClient {
       features.artifactsV2 !== true
     )
       throw new Error("Update the daemon to clear artifacts.");
+    const useGlobal = options?.scope === "global" && features.previewsGlobalDelete === true;
+    const wireAction =
+      !useGlobal && action.kind === "removeLineage"
+        ? { kind: "removeLineage" as const, lineage: action.lineage }
+        : action;
     const result = await this.sendNamespacedCorrelatedSessionRequest<"previews.action.response">({
-      message: { type: "previews.action.request", action, agentId },
+      message: {
+        type: "previews.action.request",
+        action: wireAction,
+        ...(agentId ? { agentId } : {}),
+        ...(useGlobal ? { scope: "global" as const } : {}),
+      },
     });
     if (result.error || !result.gallery)
       throw new Error(result.error ?? "Artifact change unconfirmed");
@@ -9515,6 +9715,13 @@ export class DaemonClient {
   }
 }
 
+function extractNodeAttachmentFields(options: CreateAgentRequestOptions) {
+  return {
+    ...(options.attachedNodeIds?.length ? { attachedNodeIds: options.attachedNodeIds } : {}),
+    ...(options.primaryNodeId ? { primaryNodeId: options.primaryNodeId } : {}),
+  };
+}
+
 function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId: string) {
   const config = resolveAgentConfig(options);
 
@@ -9539,6 +9746,7 @@ function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId:
     ...(options.worktree ? { worktree: options.worktree } : {}),
     ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
     ...(options.background !== undefined ? { background: options.background } : {}),
+    ...extractNodeAttachmentFields(options),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
   });
@@ -9561,6 +9769,8 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     worktree: _worktree,
     autoArchive: _autoArchive,
     background: _background,
+    attachedNodeIds: _attachedNodeIds,
+    primaryNodeId: _primaryNodeId,
     env: _env,
     workspaceId: _workspaceId,
     initialPrompt: _initialPrompt,

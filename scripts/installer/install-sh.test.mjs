@@ -328,7 +328,7 @@ describe("install.sh", () => {
     assert.match(result.stdout, /^VORTEO_QUESTIONS_BEGIN$/m);
     assert.match(result.stdout, /^VORTEO_QUESTIONS_END$/m);
     assert.deepEqual(questionIds(result.stdout), [
-      ["dev-container", "yes"],
+      ["dev-container", "no"],
       ["name", "Vorteo"],
       ["projects-folder", "~/dev"],
       ["remote", "tailscale"],
@@ -380,7 +380,7 @@ describe("install.sh", () => {
     const result = box.run(["--yes"]);
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.deepEqual(box.answers(), {
-      devContainer: true,
+      devContainer: false,
       name: "Vorteo",
       projectsFolder: path.join(box.home, "dev"),
       remote: { mode: "tailscale" },
@@ -727,7 +727,10 @@ describe("install.sh", () => {
 
   test("preflight names the fix for missing Docker and Tailscale", () => {
     const box = sandbox();
-    const result = box.run(["--yes"], { FAKE_DOCKER: "missing", FAKE_TAILSCALE: "missing" });
+    const result = box.run(["--yes", "--dev-container=yes"], {
+      FAKE_DOCKER: "missing",
+      FAKE_TAILSCALE: "missing",
+    });
     assert.equal(result.status, 1);
     assert.match(
       result.stdout,

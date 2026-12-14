@@ -6,6 +6,7 @@ export { resolveCloseAgentTabPolicy, type CloseAgentTabPolicy } from "./close-ta
 export { isWorkspaceRootAgent } from "./workspace-root-policy";
 export {
   useArchiveFinishedSubagents,
+  type ArchiveFinishedResult,
   type ArchiveFinishedStatus,
   type UseArchiveFinishedSubagentsInput,
 } from "./use-archive-finished";

@@ -465,7 +465,13 @@ export type AgentTimelineItem =
       origin?: "agent";
       queue?: import("@getpaseo/protocol/message-queue").QueuePresentation;
     }
-  | { type: "assistant_message"; text: string; messageId?: string }
+  | {
+      type: "assistant_message";
+      text: string;
+      messageId?: string;
+      /** The model the provider reported for this reply; absent when it reported none. */
+      model?: string;
+    }
   | { type: "reasoning"; text: string }
   | ToolCallTimelineItem
   | { type: "todo"; items: AgentTaskItem[] }
@@ -757,6 +763,10 @@ export interface AgentSessionConfig {
   factoryReviewHead?: string;
   /** Internal macOS Factory policy. No wire input may set it. */
   factoryCodexBoundary?: "checkout-write" | "no-tool-effects";
+  /** Linked Execution Node IDs scoped to this thread. */
+  attachedNodeIds?: string[];
+  /** Optional primary remote Execution Node ID for remote-first workspace framing. */
+  primaryNodeId?: string;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.
