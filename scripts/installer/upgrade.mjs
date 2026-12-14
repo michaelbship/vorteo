@@ -526,6 +526,22 @@ const activeInterfaceUpgrades = (s) =>
 const sourceJournal = (s) =>
   path.join(s.install.plan.paths.coordinatorState, "source-upgrades", "journal.json");
 
+function assertNoDetachedInstaller(s) {
+  for (const file of [interfaceJournal(s), sourceJournal(s)]) {
+    const unresolved = upgradeHistory(file)?.upgrades?.find(
+      (item) =>
+        item.private?.hostJobId === `installer-${item.id}` &&
+        item.hostInstallerSettled !== true &&
+        !item.steps?.some((step) => step.name === "host" && step.status === "succeeded"),
+    );
+    if (unresolved)
+      throw new InstallerError(
+        "A detached Host installer still owns release selection.",
+        "Wait for Installation controls to reconcile its terminal outcome before another upgrade.",
+      );
+  }
+}
+
 /** A source upgrade of one commit from main, approved or running in the interface. */
 const activeSourceUpgrade = (s) =>
   (readJson(sourceJournal(s))?.upgrades ?? []).find(
@@ -720,6 +736,7 @@ const takesOver = (s) => Boolean(s.outputs.supersede?.length || s.outputs.devDef
  * coordinator has stopped, and goes ahead only when none ended, advanced or began meanwhile.
  */
 function reviewTakeover(s) {
+  assertNoDetachedInstaller(s);
   const active = [interfaceJournal(s), sourceJournal(s)].flatMap((file) =>
     (upgradeHistory(file)?.upgrades ?? [])
       .filter((item) => ["approved", "running"].includes(item.status))
@@ -754,6 +771,7 @@ function reviewTakeover(s) {
  * the Host daemon restarts.
  */
 async function assertNoInterfaceUpgrade(s) {
+  assertNoDetachedInstaller(s);
   assertNoLabUpdate(s);
   const [active] = activeInterfaceUpgrades(s);
   if (active)
@@ -797,6 +815,7 @@ async function replacedInterfaceUpgrades(s) {
 }
 
 async function check(s) {
+  assertNoDetachedInstaller(s);
   const { install, context } = s;
   assertNoLabUpdate(s);
   const { active, devWait, note } = await replacedInterfaceUpgrades(s);
@@ -2436,6 +2455,7 @@ async function cancelConflict(s, requests) {
  * upgrade no longer holds the queue.
  */
 async function reviewCancel(s, id) {
+  assertNoDetachedInstaller(s);
   const requests = [];
   for (const request of cancelTargets(s, id))
     requests.push({ ...request, ...(await cancelVerdict(s, request)) });
@@ -2788,7 +2808,10 @@ async function runUpgrade(plan, context, emit, install, installJournal, options)
     outputs: journal.data.outputs,
     manager: createServiceManager(install.data.plan.services.manager, context),
     // Resumed upgrades skip completed steps. The lock stays held through the last switch.
-    beforeSwitch: () => assertNoLabUpdate(state),
+    beforeSwitch: () => {
+      assertNoDetachedInstaller(state);
+      assertNoLabUpdate(state);
+    },
   };
   if (!(await runSteps(state.plan.steps, state, emit, { stopAfter: exitAfterHangup })))
     return false;

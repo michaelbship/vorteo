@@ -12,7 +12,6 @@ import {
   inspectBootstrapWritableMountRoots,
   readPrivateBootstrapConfiguration,
 } from "./coordinator-bootstrap-host.js";
-import { readOptionalPrivateBootstrapConfiguration } from "./coordinator-bootstrap-private-configuration.js";
 import { createNativeBootstrapServiceReader } from "./coordinator-bootstrap-service.js";
 import { totalmem } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -135,7 +134,7 @@ import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-progress.js";
-import { writeLifecycleReceipt } from "./lifecycle-journal.js";
+export { hostPhaseState } from "./source-updates.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
@@ -205,7 +204,7 @@ import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals"
 import { inspectContainerSource } from "./container-updates.js";
 import { RestartTargetSchema } from "@getpaseo/protocol/execution-installation";
 import { restoreHostReleasesAtStart } from "./host-release-retention.js";
-import { InstallationSourceUpdates } from "./source-updates.js";
+import { hostPhaseState, InstallationSourceUpdates } from "./source-updates.js";
 import {
   InstallationOverviewReader,
   productionOverviewDependencies,
@@ -347,19 +346,6 @@ function restartHoldState(stateDir: string, initial: unknown) {
 
 /** main.ts passes this when the restart progress file exists but cannot be read or parsed. */
 export const RESTART_PROGRESS_UNREADABLE = Symbol("restart-progress-unreadable");
-
-export function hostPhaseState(directory: string) {
-  const file = (key: string) => path.join(directory, `host-phase-${key}.json`);
-  return {
-    read: (key: string): unknown =>
-      readOptionalPrivateBootstrapConfiguration(file(key), process.getuid?.()),
-    write: (key: string, receipt: unknown) => {
-      const target = file(key);
-      readOptionalPrivateBootstrapConfiguration(target, process.getuid?.());
-      writeLifecycleReceipt(target, receipt);
-    },
-  };
-}
 
 /** Coordinator-private restart step history: the copy main.ts read at startup, and the writer.
  * An unreadable copy is thrown, so the coordinator logs once and starts a fresh history. */
@@ -624,6 +610,121 @@ interface InstallationFiles {
   startupSha256?: string;
 }
 
+export function createSourceInstallAdapter(
+  config: InstallationConfig,
+  forTarget: (target: RestartJob["target"]) => InstallationSourceUpdates,
+  executor: RestartExecutor,
+  assertUpdateReadiness: (target: RestartJob["target"]) => void,
+  verifySelection: (job: RestartJob) => Promise<void>,
+): NonNullable<RestartExecutor["installUpdate"]> {
+  return (job, options) =>
+    forTarget(job.target).install(
+      job,
+      async (target, restartOptions) => {
+        assertUpdateReadiness(target);
+        if (job.standingInterruption) {
+          if (!executor.restartHeld)
+            throw new RestartRequestError("Acknowledged restart executor is unavailable");
+          return executor.restartHeld(job);
+        }
+        // An owner approve, or an owner-delegated automatic update, replaces the service.
+        // Held and idle restarts already keep terminals; only this one is asked to.
+        if (!job.whenIdle || options.serviceRestart)
+          return executor.restart(target, restartOptions);
+        if (!executor.restartWhenIdle)
+          throw new RestartRequestError("Safe update admission is unavailable");
+        const detail = await executor.restartWhenIdle(target);
+        if (detail === null)
+          throw new RestartRequestError(
+            "Target admitted new work before replacement. No restart dispatched.",
+          );
+        return detail;
+      },
+      () => verifySelection(job),
+      // Readiness is already proven; an unreadable version only means unknown.
+      job.target === "host"
+        ? () => loadedDaemonVersion(config, "host").catch(() => null)
+        : undefined,
+      options.onPhase,
+    );
+}
+
+export function createHostReleaseObserver(
+  config: InstallationConfig,
+  files: InstallationFiles | undefined,
+  hostUpdates: () => InstallationSourceUpdates,
+  native: {
+    mountRoots: typeof inspectBootstrapWritableMountRoots;
+    reader(input: Parameters<typeof createNativeBootstrapServiceReader>[0]): Promise<{
+      inspectRunningProcess: Parameters<typeof observeHostWorker>[0]["inspect"];
+    }>;
+  } = {
+    mountRoots: inspectBootstrapWritableMountRoots,
+    reader: createNativeBootstrapServiceReader,
+  },
+) {
+  return async function verifyRunningHost(commit: string, job?: RestartJob) {
+    const uid = process.getuid?.();
+    const host = config.public.environments.find((item) => item.kind === "host");
+    const link = config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
+    if (!files || !host || !link || uid === undefined)
+      throw new RestartRequestError("Native Host identity verification is unavailable.");
+    const anchor = path.join(path.dirname(files.configFile), "coordinator-bootstrap-runner.json");
+    const runner = z
+      .object({
+        daemonId: z.literal(host.serverId),
+        admissionSetupFile: z.string().startsWith("/"),
+      })
+      .parse(readPrivateBootstrapConfiguration(anchor, uid));
+    const setup = BootstrapAdmissionSetupSchema.parse(
+      readPrivateBootstrapConfiguration(runner.admissionSetupFile, uid),
+    );
+    if (setup.configurationFile !== files.configFile)
+      throw new RestartRequestError("Host inspection belongs to another installation.");
+    const roots = await native.mountRoots(setup);
+    await assertBootstrapPathsProtected(
+      [anchor, runner.admissionSetupFile, files.configFile],
+      roots,
+    );
+    const reader = await native.reader({
+      ...setup,
+      writableMountRoots: roots,
+    });
+    const release = realpathSync(link);
+    const workerEntry = path.join(release, "packages/server/dist/server/server/daemon-worker.js");
+    const marker = path.join(
+      release,
+      job ? ".installation-source.json" : ".installer-release.json",
+    );
+    await assertBootstrapPathsProtected([release, workerEntry, marker], roots);
+    const observe = async () => {
+      const client = await connectInstallationDaemon(config, "host");
+      try {
+        return await observeHostWorker({
+          status: () => client.getDaemonStatus({ timeout: 15_000 }),
+          inspect: (pid) => reader.inspectRunningProcess(pid),
+          uid,
+          serverId: host.serverId,
+          link,
+          release,
+          commit,
+          sourceUpdate: Boolean(job),
+        });
+      } finally {
+        await client.close();
+      }
+    };
+    const state = job
+      ? await hostUpdates().verifyLateHostUpdate(job, roots, observe)
+      : await observe().then(() => "installed" as const);
+    if (!isDeepStrictEqual(roots, await native.mountRoots(setup)) || realpathSync(link) !== release)
+      throw new RestartRequestError(
+        "Host selection or writable mounts changed during observation.",
+      );
+    return state;
+  };
+}
+
 /** Registered coordinator.json changes restart the coordinator; one restart runs at a time. */
 function serverCoordinatorSettings(
   config: InstallationConfig,
@@ -691,69 +792,7 @@ export function createInstallationServer(
     return updater;
   };
   const standingRuntime = createDaemonStandingRuntime(config, updates);
-  async function verifyRunningHost(commit: string, job?: RestartJob) {
-    const uid = process.getuid?.();
-    const host = config.public.environments.find((item) => item.kind === "host");
-    const link = config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
-    if (!files || !host || !link || uid === undefined || process.platform !== "darwin")
-      throw new RestartRequestError("Native Host identity verification is unavailable.");
-    const anchor = path.join(path.dirname(files.configFile), "coordinator-bootstrap-runner.json");
-    const runner = z
-      .object({
-        daemonId: z.literal(host.serverId),
-        admissionSetupFile: z.string().startsWith("/"),
-      })
-      .parse(readPrivateBootstrapConfiguration(anchor, uid));
-    const setup = BootstrapAdmissionSetupSchema.parse(
-      readPrivateBootstrapConfiguration(runner.admissionSetupFile, uid),
-    );
-    if (setup.configurationFile !== files.configFile)
-      throw new RestartRequestError("Host inspection belongs to another installation.");
-    const roots = await inspectBootstrapWritableMountRoots(setup);
-    await assertBootstrapPathsProtected(
-      [anchor, runner.admissionSetupFile, files.configFile],
-      roots,
-    );
-    const reader = await createNativeBootstrapServiceReader({
-      ...setup,
-      writableMountRoots: roots,
-    });
-    const release = realpathSync(link);
-    const workerEntry = path.join(release, "packages/server/dist/server/server/daemon-worker.js");
-    const marker = path.join(
-      release,
-      job ? ".installation-source.json" : ".installer-release.json",
-    );
-    await assertBootstrapPathsProtected([release, workerEntry, marker], roots);
-    const observe = async () => {
-      const client = await connectInstallationDaemon(config, "host");
-      try {
-        return await observeHostWorker({
-          status: () => client.getDaemonStatus({ timeout: 15_000 }),
-          inspect: (pid) => reader.inspectRunningProcess(pid),
-          uid,
-          serverId: host.serverId,
-          link,
-          release,
-          commit,
-          sourceUpdate: Boolean(job),
-        });
-      } finally {
-        await client.close();
-      }
-    };
-    const state = job
-      ? await forTarget("host").verifyLateHostUpdate(job, roots, observe)
-      : await observe().then(() => "installed" as const);
-    if (
-      !isDeepStrictEqual(roots, await inspectBootstrapWritableMountRoots(setup)) ||
-      realpathSync(link) !== release
-    )
-      throw new RestartRequestError(
-        "Host selection or writable mounts changed during observation.",
-      );
-    return state;
-  }
+  const verifyRunningHost = createHostReleaseObserver(config, files, () => forTarget("host"));
   function assertUpdateReadiness(target: RestartJob["target"]): void {
     standingRuntime.assertRegistrationReadiness(target);
     if (target === "container-daemon" && config.container?.persistentRegistration)
@@ -815,36 +854,13 @@ export function createInstallationServer(
     observeInterruption: (job) => standingRuntime.observeInterruption(job),
     verifyDispatch: (job) => standingRuntime.verifySelection(job, executor),
     verifyLateHostUpdate: (job) => verifyRunningHost(job.update!.sourceCommit, job),
-    installUpdate: (job, options) =>
-      forTarget(job.target).install(
-        job,
-        async (target, restartOptions) => {
-          assertUpdateReadiness(target);
-          if (job.standingInterruption) {
-            if (!executor.restartHeld)
-              throw new RestartRequestError("Acknowledged restart executor is unavailable");
-            return executor.restartHeld(job);
-          }
-          // An owner approve, or an owner-delegated automatic update, replaces the service.
-          // Held and idle restarts already keep terminals; only this one is asked to.
-          if (!job.whenIdle || options.serviceRestart)
-            return executor.restart(target, restartOptions);
-          if (!executor.restartWhenIdle)
-            throw new RestartRequestError("Safe update admission is unavailable");
-          const detail = await executor.restartWhenIdle(target);
-          if (detail === null)
-            throw new RestartRequestError(
-              "Target admitted new work before replacement. No restart dispatched.",
-            );
-          return detail;
-        },
-        () => standingRuntime.verifySelection(job, executor),
-        // Readiness is already proven; an unreadable version only means unknown.
-        job.target === "host"
-          ? () => loadedDaemonVersion(config, "host").catch(() => null)
-          : undefined,
-        options.onPhase,
-      ),
+    installUpdate: createSourceInstallAdapter(
+      config,
+      forTarget,
+      executor,
+      assertUpdateReadiness,
+      (job) => standingRuntime.verifySelection(job, executor),
+    ),
   };
   const daemonAutomation = new DaemonAutomation(
     config.stateDir,

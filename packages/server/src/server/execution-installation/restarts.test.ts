@@ -1,3 +1,4 @@
+import { createDaemonStandingRuntime } from "./maintenance/daemon-standing-runtime.js";
 import { installContainerSource } from "./container-updates.js";
 import * as lifecycleJournal from "./lifecycle-journal.js";
 import type { LifecycleJob } from "./lifecycle-journal.js";
@@ -17,7 +18,7 @@ import {
   chmod,
 } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
-import { hostPhaseState } from "./server.js";
+import { hostPhaseState, createHostReleaseObserver, createSourceInstallAdapter } from "./server.js";
 import { InstallationSourceUpdates } from "./source-updates.js";
 import {
   releaseRelinksSurvivingServices,
@@ -1971,6 +1972,7 @@ test.each(["missing", "damaged", "original", "other revision"])(
       const f = automaticFixture();
       const release = vi.fn(async () => true);
       let published = false;
+      let installed = false;
       const executor: RestartExecutor = {
         ...f.executor,
         captureRestartContinuation: async () => {},
@@ -1981,14 +1983,17 @@ test.each(["missing", "damaged", "original", "other revision"])(
           throw new Error("Restart transport timed out");
         }),
         verifyLateHostUpdate: async () => {
+          if (installed && !published) return "installed";
           if (!published) throw new Error("Unknown worker");
           return "published";
         },
       };
+      const alias = path.join(directory, "state-link");
+      await symlink(directory, alias);
       const startup = {
         fenced: false,
         dispatchDeadlineMs: 50,
-        hostPhaseState: hostPhaseState(directory),
+        hostPhaseState: hostPhaseState(alias),
       };
       const queue = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
       const update = {
@@ -2001,7 +2006,7 @@ test.each(["missing", "damaged", "original", "other revision"])(
       queue.decide(job.id, job.revision, "approve", update.sha256);
       await queue.drain();
       expect(queue.list()[0].status).toBe("running");
-      const [name] = await readdir(directory);
+      const name = (await readdir(directory)).find((entry) => entry.startsWith("host-phase-"))!;
       const file = path.join(directory, name);
       if (evidence === "missing") await rm(file);
       if (evidence === "damaged") await writeFile(file, "{");
@@ -2016,14 +2021,25 @@ test.each(["missing", "damaged", "original", "other revision"])(
       await vi.advanceTimersByTimeAsync(2);
       await recovered.drain();
       expect(release).toHaveBeenCalledTimes(evidence === "original" ? 1 : 0);
-      await vi.advanceTimersByTimeAsync(60);
+      installed = evidence === "damaged";
       await recovered.drain();
-      expect(recovered.list()[0].status).toBe(evidence === "original" ? "failed" : "running");
-      published = true;
-      await recovered.drain();
-      await recovered.drain();
-      if (evidence === "original")
+      if (installed) {
         expect(recovered.verifiedInstalledCommit(recovered.list()[0])).toBe(update.sourceCommit);
+        expect(release).toHaveBeenCalledOnce();
+      }
+      const reopened = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
+      await vi.advanceTimersByTimeAsync(60);
+      await reopened.drain();
+      expect(release).toHaveBeenCalledOnce();
+      expect(reopened.verifiedInstalledCommit(reopened.list()[0])).toBe(
+        installed ? update.sourceCommit : null,
+      );
+      expect(reopened.list()[0].status).toBe(evidence === "original" ? "failed" : "running");
+      published = true;
+      await reopened.drain();
+      await reopened.drain();
+      if (evidence === "original")
+        expect(reopened.verifiedInstalledCommit(reopened.list()[0])).toBe(update.sourceCommit);
       expect(release).toHaveBeenCalledOnce();
       expect(executor.installUpdate).toHaveBeenCalledOnce();
     } finally {
@@ -2124,6 +2140,7 @@ test.each(["phase receipt", "running reservation"])(
     try {
       const phases = path.join(directory, "phases");
       if (failure === "phase receipt") await writeFile(phases, "unavailable");
+      else await mkdir(phases, { mode: 0o700 });
       const journal = new MemoryJournal();
       const write = journal.write.bind(journal);
       journal.write = (jobs) => {
@@ -3148,6 +3165,8 @@ test("Host publication uses the verified candidate migration rules after replace
       const scripts = path.join(release, 'packages/server/dist/scripts');
       await fs.mkdir(scripts, {recursive:true}); await fs.mkdir(exported);
       await fs.writeFile(path.join(scripts, 'supervisor-entrypoint.js'), 'process.exit(0)');
+      await fs.mkdir(path.join(release,'packages/server/dist/server/server'),{recursive:true});
+      await fs.writeFile(path.join(release,'packages/server/dist/server/server/daemon-worker.js'),'');
       await fs.writeFile(path.join(release, 'packages/server/package.json'), JSON.stringify({version: '1.0.1'}));
       await fs.writeFile(path.join(release, '.installation-source.json'), JSON.stringify({sourceCommit: input.update.sourceCommit}));
       await fs.mkdir(path.join(release, 'scripts'), {recursive:true});
@@ -3171,7 +3190,7 @@ test("Host publication uses the verified candidate migration rules after replace
       bytes: bundle.length,
     };
     updates.stage(update, bundle);
-    const job = () => ({
+    const newJob = () => ({
       id: randomUUID(),
       revision: randomUUID(),
       target: "host" as const,
@@ -3191,7 +3210,121 @@ test("Host publication uses the verified candidate migration rules after replace
       },
     );
 
-    const stale = job();
+    // Exercise the real two minute executor timeout, source activation and native observer together.
+    const configFile = path.join(root, "coordinator.json");
+    const setupFile = path.join(root, "admission.json");
+    const privateJson = (file: string, value: unknown) =>
+      writeFile(file, JSON.stringify(value), { mode: 0o600 });
+    await privateJson(configFile, config);
+    await privateJson(path.join(root, "coordinator-bootstrap-runner.json"), {
+      daemonId: "host",
+      admissionSetupFile: setupFile,
+    });
+    await privateJson(setupFile, {
+      configurationFile: configFile,
+      launcherFile: path.join(root, "launcher"),
+      docker: "/fixture/docker",
+      socket: "/fixture/socket",
+      containerId: "c".repeat(64),
+      helperPath: "/fixture/inspector",
+      helperSha256: "d".repeat(64),
+    });
+    let now = Date.now();
+    let dispatched = false;
+    let timedOut = false;
+    const daemon = createInstallationRestartExecutor(config);
+    const replacement = vi.spyOn(daemon, "restart");
+    const standing = createDaemonStandingRuntime(config, {
+      host: updates,
+      "container-daemon": null,
+    });
+    const observer = createHostReleaseObserver(config, { configFile }, () => updates, {
+      mountRoots: async () => [],
+      reader: async () => ({
+        inspectRunningProcess: async (pid: number) => ({
+          uid: process.getuid!(),
+          pid,
+          executable: process.execPath,
+          argumentsSha256: createHash("sha256")
+            .update(
+              JSON.stringify([
+                process.execPath,
+                path.join(
+                  await realpath(link),
+                  "packages/server/dist/server/server/daemon-worker.js",
+                ),
+              ]),
+            )
+            .digest("hex"),
+        }),
+      }),
+    });
+    const service = vi.spyOn(hostServiceCommands, "run").mockImplementation(async () => {
+      dispatched = true;
+      return { stdout: "", stderr: "" };
+    });
+    const transport = [
+      vi.spyOn(Date, "now").mockImplementation(() => now),
+      vi.spyOn(DaemonClient.prototype, "connect").mockResolvedValue(),
+      vi.spyOn(DaemonClient.prototype, "close").mockResolvedValue(),
+      vi.spyOn(DaemonClient.prototype, "getDaemonStatus").mockImplementation(async () => {
+        const pid = timedOut ? 42 : 41;
+        if (dispatched && !timedOut) {
+          now += 120_000;
+          timedOut = true;
+        }
+        return { serverId: "host", version: "1.0.1", pid, nodePath: process.execPath } as Awaited<
+          ReturnType<DaemonClient["getDaemonStatus"]>
+        >;
+      }),
+    ];
+    try {
+      const ledger = new MemoryJournal();
+      const queue = new InstallationRestarts(
+        ledger,
+        {
+          restart: daemon.restart,
+          prepareInstallation: (job) => updates.prepareInstallation(job),
+          installUpdate: createSourceInstallAdapter(
+            config,
+            () => updates,
+            daemon,
+            standing.assertRegistrationReadiness,
+            (job) => standing.verifySelection(job, daemon),
+          ),
+          verifyLateHostUpdate: (job) => observer(job.update!.sourceCommit, job),
+        },
+        Date.now,
+        {},
+        { fenced: false, hostPhaseState: hostPhaseState(root) },
+      );
+      const request = queue.request(
+        { target: "host", reason: "Observe replacement timeout" },
+        "owner",
+        update,
+      );
+      queue.decide(request.id, request.revision, "approve", update.sha256);
+      await queue.drain();
+      const active = queue.list()[0];
+      expect(timedOut).toBe(true);
+      await expect(replacement.mock.results[0]!.value).rejects.toThrow(
+        "Host replacement was not ready within two minutes",
+      );
+      expect(active.status).toBe("running");
+      expect(queue.verifiedInstalledCommit(active)).toBe(update.sourceCommit);
+      expect(
+        JSON.parse(await readFile(path.join(root, request.id, "activation.json"), "utf8")).status,
+      ).toBe("activating");
+      expect(await readFile(path.join(root, "release.json"), "utf8")).toContain(baseCommit);
+      expect(service).toHaveBeenCalledOnce();
+    } finally {
+      service.mockRestore();
+      for (const spy of transport) spy.mockRestore();
+    }
+    await rm(link);
+    await symlink(previous, link);
+
+    const stale = newJob();
     await expect(updates.install(stale, restart, undefined, async () => "1.0.0")).rejects.toThrow(
       "Host restarted on 1.0.0, not 1.0.1",
     );
@@ -3206,7 +3339,7 @@ test("Host publication uses the verified candidate migration rules after replace
 
     await rm(link);
     await symlink(previous, link);
-    const changed = job();
+    const changed = newJob();
     await expect(
       updates.install(changed, async () => {
         const release = await realpath(link);
@@ -3224,7 +3357,7 @@ test("Host publication uses the verified candidate migration rules after replace
 
     await rm(link);
     await symlink(previous, link);
-    const legacy = { ...job(), updatePreparation: "prepared" as const };
+    const legacy = { ...newJob(), updatePreparation: "prepared" as const };
     await updates.prepareInstallation(legacy);
     const admissionFile = path.join(root, legacy.id, "admission.json");
     const admission = JSON.parse(await readFile(admissionFile, "utf8"));
@@ -3236,7 +3369,7 @@ test("Host publication uses the verified candidate migration rules after replace
     const phases: string[] = [];
     await expect(
       updates.install(
-        job(),
+        newJob(),
         restart,
         undefined,
         async () => "1.0.1",
@@ -3264,7 +3397,7 @@ test("Host publication uses the verified candidate migration rules after replace
       await (candidate
         ? writeFile(path.join(root, "relink-candidate"), "")
         : rm(path.join(root, "relink-candidate"), { force: true }));
-      const installed = job();
+      const installed = newJob();
       const result = await updates.install(installed, restart, undefined, async () => "1.0.1");
       const receipt = JSON.parse(
         await readFile(path.join(root, installed.id, "activation.json"), "utf8"),

@@ -5,4 +5,4 @@
 
 ## Maintenance review
 
-The restart queue retains the approved candidate across preparation, dispatch and recovery. The coordinator saves each phase deadline against the approved dispatch revision. An unresolved detached installer keeps new upgrades waiting after coordinator recovery, even if its parent upgrade has failed.
+The restart queue retains the approved candidate across preparation, dispatch and recovery. The coordinator saves each phase deadline against the approved dispatch revision. When timing evidence is unavailable, the coordinator retains the dispatch, records any verified installed commit and bounds the matching hold separately. A detached Host installer with an unresolved outcome blocks snapshot restore in Installation controls and new Host upgrades from either Installation controls or the standalone installer.

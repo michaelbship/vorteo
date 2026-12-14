@@ -777,7 +777,7 @@ describe("upgrade", () => {
     [
       // Refused before the Host restarts, and never replaced with a fresh history.
       "it cannot be read",
-      "upgrade-host",
+      "upgrade-check",
       DOCKER_STOPPED,
       (paths) => {
         mkdirSync(path.dirname(upgradesJournal(paths)), { recursive: true });
@@ -986,6 +986,70 @@ describe("upgrade", () => {
     const { failure } = await apply(context, plan);
     expect(failure.step).toBe("upgrade-check");
     expect(state.restarts).toEqual([]);
+  });
+
+  test.each(["upgrades", "source-upgrades"])(
+    "a failed detached installer in %s still owns Host selection",
+    async (folder) => {
+      const { context, paths, state } = machine();
+      const journal = path.join(paths.coordinatorState, folder, "journal.json");
+      const record = {
+        id: ID,
+        status: "failed",
+        release: "release-26.11.301",
+        sourceCommit: OLD,
+        private: { hostJobId: `installer-${ID}` },
+        steps: [{ name: "host", status: "failed" }],
+      };
+      writeJson(journal, { version: 1, upgrades: [record] });
+      utimesSync(journal, STALE, STALE);
+      const { plan } = await upgradePlan(context);
+      const refused = await apply(context, plan);
+      expect(refused.failure.message).toMatch(/detached Host installer/);
+      expect(state.restarts).toEqual([]);
+      expect(describeInstalled(context.root).revision).toBe(OLD);
+      expect(JSON.parse(readFileSync(journal, "utf8")).upgrades).toEqual([record]);
+      writeJson(journal, { version: 1, upgrades: [{ ...record, hostInstallerSettled: true }] });
+      expect((await apply(context, plan)).ok).toBe(true);
+    },
+  );
+
+  test("a detached Host installer reserved after stale takeover review still fences the Host switch", async () => {
+    const { context, paths, state } = machine();
+    const file = upgradesJournal(paths);
+    const legacy = path.join(
+      paths.release,
+      "packages/server/dist/server/server/execution-installation/release-upgrades.js",
+    );
+    mkdirSync(path.dirname(legacy), { recursive: true });
+    writeFileSync(legacy, "// Legacy coordinator fixture");
+    const record = {
+      id: ID,
+      release: "release-26.11.301",
+      status: "running",
+      steps: [{ name: "host", status: "running" }],
+    };
+    writeJson(file, { version: 1, upgrades: [record] });
+    utimesSync(file, STALE, STALE);
+    const { plan } = await upgradePlan(context);
+    let failure;
+    const ok = await applyUpgrade(plan, context, (event) => {
+      if (event.step === "upgrade-check" && event.status === "done") {
+        expect(
+          JSON.parse(readFileSync(path.join(context.root, UPGRADE_JOURNAL), "utf8")).outputs
+            .supersede,
+        ).toContain(ID);
+        writeJson(file, {
+          version: 1,
+          upgrades: [{ ...record, status: "failed", private: { hostJobId: `installer-${ID}` } }],
+        });
+      }
+      if (event.status === "fail") failure = event;
+    });
+    expect(ok).toBe(false);
+    expect(failure.message).toMatch(/detached Host installer/);
+    expect(state.restarts).toEqual([]);
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(paths.release));
   });
 
   // `held` is the reason the refusal gives, or null when the record is replaced.

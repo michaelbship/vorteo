@@ -428,6 +428,9 @@ test("a detached installer keeps both upgrade queues fenced through missing and 
   await recovered.upgrades!.drain();
   expect(recovered.upgrades!.dispatching()).toBe(true);
   await expect(
+    recovered.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
+  ).rejects.toThrow("running upgrade");
+  await expect(
     recovered.sourceUpgrades!.request({
       commit: "3".repeat(40),
       reason: "Upgrade",

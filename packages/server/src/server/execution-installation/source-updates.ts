@@ -47,6 +47,7 @@ import {
   releaseAdmissionReceipt,
   releaseSealsEnabled,
 } from "./coordinator-bootstrap-release-seal.js";
+import { readOptionalPrivateBootstrapConfiguration } from "./coordinator-bootstrap-private-configuration.js";
 import { writeLifecycleReceipt } from "./lifecycle-journal.js";
 import {
   installContainerSource,
@@ -110,6 +111,32 @@ function receiptDigest(buffers: Buffer[]): string {
       JSON.stringify(buffers.map((bytes) => createHash("sha256").update(bytes).digest("hex"))),
     )
     .digest("hex");
+}
+
+export function hostPhaseState(directory: string) {
+  const canonical = realpathSync(directory);
+  const file = (key: string) => {
+    const stat = lstatSync(canonical);
+    if (
+      realpathSync(directory) !== canonical ||
+      !stat.isDirectory() ||
+      stat.uid !== process.getuid?.() ||
+      (stat.mode & 0o077) !== 0
+    )
+      throw new RestartRequestError(
+        "Host dispatch receipts require the original private state directory.",
+      );
+    return path.join(canonical, `host-phase-${key}.json`);
+  };
+  return {
+    read: (key: string): unknown =>
+      readOptionalPrivateBootstrapConfiguration(file(key), process.getuid?.()),
+    write: (key: string, receipt: unknown) => {
+      const target = file(key);
+      readOptionalPrivateBootstrapConfiguration(target, process.getuid?.());
+      writeLifecycleReceipt(target, receipt);
+    },
+  };
 }
 
 interface PublishedInterruption {
