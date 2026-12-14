@@ -2718,7 +2718,6 @@ export const en = {
       failed: "Failed",
       canceled: "Canceled",
     },
-    archiveFinishedRetry: "Retry ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Background work",

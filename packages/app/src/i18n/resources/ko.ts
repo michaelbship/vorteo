@@ -2144,7 +2144,6 @@ export const ko: TranslationResources = {
     archiveAction: "{{label}} 보관",
     archiveTooltip: "서브에이전트 보관",
     archiveFinishedAction: "완료 항목 정리",
-    archiveFinishedRetry: "다시 시도 ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "백그라운드 작업",

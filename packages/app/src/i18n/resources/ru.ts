@@ -2174,7 +2174,6 @@ export const ru: TranslationResources = {
     archiveAction: "Архивировать {{label}}",
     archiveTooltip: "Архивировать субагента",
     archiveFinishedAction: "Убрать завершённые",
-    archiveFinishedRetry: "Повторить ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Фоновая работа",

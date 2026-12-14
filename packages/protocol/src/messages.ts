@@ -1346,6 +1346,7 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
   requestId: z.string(),
+  ifFinishedWorkerOf: z.object({ serverId: z.string(), agentId: z.string() }).optional(),
 });
 
 export const CloseItemsRequestMessageSchema = z.object({
@@ -4828,6 +4829,11 @@ export const ServerInfoStatusPayloadSchema = z
         providerOrdering: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: z.boolean().optional(),
+        guardedWorkerArchive: z.boolean().optional(),
+        // COMPAT(finishedWorkerArchive): added in Unreleased after 26.12.1006; the guarded archive
+        // judges workers by the shared finish rule (`worker-finish.ts`), released (`closed`) ones
+        // included. Without it, clients group workers as main does and use main's plain archive.
+        finishedWorkerArchive: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
         // COMPAT(agentContextBreakdown): added 2026-10-21; gate the on-demand context breakdown request.
         agentContextBreakdown: z.boolean().optional(),

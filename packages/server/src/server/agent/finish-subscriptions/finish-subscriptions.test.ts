@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { WaitForFinishResult } from "@getpaseo/client/internal/daemon-client";
+import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { createAgentMessageDelivery, type AgentMessageDelivery } from "../agent-messages/index.js";
 import { buildStoredAgentPayload } from "../agent-projections.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -742,6 +743,52 @@ async function restartedDaemon(
   const abandonAdoption = () => adoptions.delete(child.id);
   return { child, store, delivery, start, finishChildTurn, adoptFinished, abandonAdoption, settle };
 }
+
+test("guarded archive delivers a terminal close to the worker's finish observer", async () => {
+  const home = await mkdtemp(join(tmpdir(), "finish-guarded-archive-"));
+  homes.push(home);
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: createTestAgentClient("codex") },
+    registry: storage,
+    logger,
+  });
+  const parent = { serverId: "origin", agentId: "parent" };
+  const child = await manager.createAgent({ provider: "codex", cwd: home }, undefined, {
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.agentId },
+    workspaceId: undefined,
+  });
+  const delivery = new Delivery();
+  const dispatch = deferred<void>();
+  delivery.waitForDispatch = () => dispatch.promise;
+  const observation = await createFinishObservation({
+    agentManager: manager,
+    agentStorage: storage,
+    waitForResume: async () => {},
+    messages: () => delivery,
+    hosts: () => {
+      throw new Error("No remote hosts");
+    },
+    serverId: parent.serverId,
+    logger,
+  }).open(
+    { id: "watch", callerAgentId: parent.agentId, childAgentId: child.id },
+    AbortSignal.timeout(2_000),
+  );
+  try {
+    await expect(
+      manager.archiveAgent(child.id, { parent, workerServerId: parent.serverId }),
+    ).resolves.toEqual({ archivedAt: expect.any(String) });
+    await expect(observation.next()).resolves.toMatchObject({
+      final: { id: child.id, status: "closed" },
+    });
+  } finally {
+    await observation.close();
+    dispatch.resolve();
+    if (manager.getAgent(child.id)) await manager.closeAgent(child.id);
+  }
+});
 
 test("a subscription armed before a restart delivers the adopted child's completion once", async () => {
   const daemon = await restartedDaemon("close", true);

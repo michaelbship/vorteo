@@ -162,6 +162,22 @@ import type { DaemonConfigStore } from "./daemon-config-store.js";
 import { releaseWorkspaceServicePortPlan } from "./workspace-service-port-registry.js";
 import { getErrorMessage, getErrorMessageOr } from "@getpaseo/protocol/error-utils";
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
+import {
+  archiveWorkerRefusalCode,
+  type ArchiveWorkerRefusal,
+} from "@getpaseo/protocol/archive-worker-refusal";
+
+/** Why Clear finished left a worker, in words a client can show as they are. */
+const ARCHIVE_WORKER_REFUSAL_MESSAGES: Record<ArchiveWorkerRefusal, string> = {
+  not_finished: "This worker is no longer eligible for Clear finished.",
+  needs_you: "Not archived: this worker is waiting for you to answer.",
+  working: "Not archived: this worker started working again.",
+  failed: "Not archived: this worker failed. Archive it once you have seen what happened.",
+  waiting: "Not archived: this worker is waiting on something that will wake it.",
+  subagents: "Not archived: a subagent it started has not finished.",
+  moved: "Not archived: this worker no longer belongs to this thread.",
+  gone: "Not archived: this worker no longer exists.",
+};
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { WorkspaceGitRuntimeSnapshot, WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProjectUpdate } from "./workspace-reconciliation-service.js";
@@ -3754,7 +3770,7 @@ export class Session {
       case "delete_agent_request":
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
-        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+        return this.handleArchiveAgentRequest(msg.agentId, msg.requestId, msg.ifFinishedWorkerOf);
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
@@ -4617,18 +4633,35 @@ export class Session {
     });
   }
 
-  private async handleArchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+  private async handleArchiveAgentRequest(
+    agentId: string,
+    requestId: string,
+    ifFinishedWorkerOf?: { serverId: string; agentId: string },
+  ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
-
-    const { archivedAt } = await this.archiveAgentForClose(agentId);
-
+    const result = ifFinishedWorkerOf
+      ? await this.agentManager.archiveAgent(agentId, {
+          parent: ifFinishedWorkerOf,
+          workerServerId: this.serverId ?? "",
+        })
+      : await this.archiveAgentForClose(agentId);
+    if ("refused" in result) {
+      this.emit({
+        type: "rpc_error",
+        payload: {
+          requestId,
+          requestType: "archive_agent_request",
+          code: archiveWorkerRefusalCode(result.refused),
+          error: ARCHIVE_WORKER_REFUSAL_MESSAGES[result.refused],
+        },
+      });
+      return;
+    }
+    if (ifFinishedWorkerOf)
+      await this.emitArchivedAgentRecord(await this.agentStorage.get(agentId));
     this.emit({
       type: "agent_archived",
-      payload: {
-        agentId,
-        archivedAt,
-        requestId,
-      },
+      payload: { agentId, archivedAt: result.archivedAt, requestId },
     });
   }
 
@@ -4644,14 +4677,17 @@ export class Session {
       agentId,
     );
 
-    if (archivedRecord && this.agentUpdates.hasSubscription()) {
-      const payload = await this.agentUpdates.emitStoredRecord(archivedRecord);
+    await this.emitArchivedAgentRecord(archivedRecord);
+    return { agentId, archivedAt };
+  }
+
+  private async emitArchivedAgentRecord(record: StoredAgentRecord | null): Promise<void> {
+    if (record && this.agentUpdates.hasSubscription()) {
+      const payload = await this.agentUpdates.emitStoredRecord(record);
       if (payload.workspaceId) {
         await this.emitWorkspaceUpdateForWorkspaceId(payload.workspaceId);
       }
     }
-
-    return { agentId, archivedAt };
   }
 
   private async handleDetachAgentRequest(agentId: string, requestId: string): Promise<void> {
