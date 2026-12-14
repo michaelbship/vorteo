@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { realpath, rename, rm, writeFile } from "node:fs/promises";
+import { realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pino, { type Logger } from "pino";
@@ -89,6 +89,22 @@ async function installedReleaseRootFromArgv(): Promise<string | null> {
     return sessionHostReleaseRoot(await realpath(entrypoint));
   } catch {
     return null;
+  }
+}
+
+/**
+ * Compares two release root paths, falling back to filesystem (dev, ino) identity so
+ * case-insensitive volumes (such as default APFS) never treat two spellings of the
+ * same directory as an installed upgrade.
+ */
+export async function sameReleaseDirectory(a: string | null, b: string | null): Promise<boolean> {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  try {
+    const [statA, statB] = await Promise.all([stat(a), stat(b)]);
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
   }
 }
 
@@ -246,7 +262,10 @@ export async function startSessionHostService(
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const shutdownDeadlineMs = options.shutdownDeadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS;
   const release = options.release ?? resolveDaemonVersion(import.meta.url);
-  const runningReleaseRoot = sessionHostReleaseRoot(fileURLToPath(import.meta.url));
+  const runningModulePath = await realpath(fileURLToPath(import.meta.url)).catch(() =>
+    fileURLToPath(import.meta.url),
+  );
+  const runningReleaseRoot = sessionHostReleaseRoot(runningModulePath);
   const installedRelease = options.installedRelease ?? installedReleaseFromArgv;
   const installedReleaseRoot = options.installedReleaseRoot ?? installedReleaseRootFromArgv;
   const releaseCheckMs =
@@ -333,7 +352,11 @@ export async function startSessionHostService(
       (Boolean(runningReleaseRoot) && !options.installedRelease);
     if (!shuttingDown && shouldCheckReleaseRoot) {
       const installedRoot = await installedReleaseRoot();
-      if (!shuttingDown && installedRoot && installedRoot !== runningReleaseRoot) {
+      if (
+        !shuttingDown &&
+        installedRoot &&
+        !(await sameReleaseDirectory(installedRoot, runningReleaseRoot))
+      ) {
         markUpgradePending("A newer release is installed; exiting once no session runs", {
           installed: installed ?? release,
           running: release,

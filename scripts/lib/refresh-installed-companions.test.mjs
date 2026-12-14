@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import {
   refreshHostMaintenanceSkill,
   refreshInstalledCompanions,
+  refreshInstalledCompanionsAsync,
   refreshInstalledPreviewBrokers,
   refreshReleaseCompanions,
 } from "./refresh-installed-companions.mjs";
@@ -38,10 +39,15 @@ function writeFile(file, content, mode = 0o700) {
   chmodSync(file, mode);
 }
 
-function makeFakeRelease(dir, version = "v2") {
+function makeFakeRelease(dir, version = "26.12.1402") {
   const tailscaleDir = path.join(dir, "docker", "tailscale");
   mkdirSync(tailscaleDir, { recursive: true });
-  for (const realHelper of ["refresh_broker_consumers.py", "channel_identity.py"]) {
+  writeFile(path.join(dir, "package.json"), JSON.stringify({ version }), 0o644);
+  for (const realHelper of [
+    "refresh_broker_consumers.py",
+    "channel_identity.py",
+    "host_config.py",
+  ]) {
     writeFile(
       path.join(tailscaleDir, realHelper),
       readFileSync(path.join(repoRoot, "docker", "tailscale", realHelper), "utf8"),
@@ -50,7 +56,6 @@ function makeFakeRelease(dir, version = "v2") {
   }
   for (const py of [
     "https_broker.py",
-    "host_config.py",
     "launch_agent.py",
     "https-preview.py",
     "uninstall-https-broker.py",
@@ -69,11 +74,17 @@ function makeFakeRelease(dir, version = "v2") {
   return dir;
 }
 
-function makeInstalledNativeBroker(brokerDir, homeDir) {
+function makeInstalledNativeBroker(brokerDir, homeDir, overrides = {}) {
   mkdirSync(brokerDir, { recursive: true, mode: 0o700 });
   writeFile(
     path.join(brokerDir, "host-config.json"),
-    JSON.stringify({ runtime: "native", deployment: brokerDir }),
+    JSON.stringify({
+      runtime: "native",
+      deployment: brokerDir,
+      daemonHome: overrides.daemonHome ?? path.join(path.dirname(brokerDir), "state", "paseo"),
+      cliCommand: overrides.cliCommand ?? ["/usr/local/bin/node", "/usr/local/bin/paseo"],
+      tailscale: "/usr/local/bin/tailscale",
+    }),
     0o600,
   );
   for (const name of [
@@ -88,11 +99,13 @@ function makeInstalledNativeBroker(brokerDir, homeDir) {
   ]) {
     writeFile(path.join(brokerDir, name), `# old ${name}\n`, 0o700);
   }
-  writeFile(
-    path.join(homeDir, ".local", "share", "paseo-preview", "https", "installed.json"),
-    JSON.stringify({ version: 1, deployment: brokerDir }),
-    0o600,
-  );
+  if (overrides.registerGlobalMarker !== false) {
+    writeFile(
+      path.join(homeDir, ".local", "share", "paseo-preview", "https", "installed.json"),
+      JSON.stringify({ version: 1, deployment: brokerDir }),
+      0o600,
+    );
+  }
   writeFile(
     path.join(homeDir, ".config", "paseo-preview", "AGENTS.md"),
     "# old instructions\n",
@@ -105,7 +118,7 @@ describe("refresh-installed-companions", () => {
     const dir = sandbox();
     const home = path.join(dir, "home");
     const hostRoot = path.join(dir, "vorteo", "host");
-    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev2"), "v2");
+    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev2"), "26.12.1402");
     const hostLink = path.join(hostRoot, "releases", "host-current");
     symlinkSync(release, hostLink);
 
@@ -116,7 +129,6 @@ describe("refresh-installed-companions", () => {
       path.join(hostRoot, "host-agent.json"),
       JSON.stringify({
         origin: "http://127.0.0.1:44444",
-        publicOrigin: "https://host.example.ts.net:44444",
         token: "secret",
         kind: "host-agent",
       }),
@@ -133,25 +145,27 @@ describe("refresh-installed-companions", () => {
       hostRoot,
       hostReleaseLink: hostLink,
       node: "/opt/homebrew/bin/node",
+      coordinatorConfig: { public: { origin: "https://host.example.ts.net:44444" } },
     });
 
     assert.equal(result.brokers.length, 1);
     assert.equal(result.brokers[0].status, "updated");
     assert.equal(
       readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
-      "# https_broker.py v2\n",
+      "# https_broker.py 26.12.1402\n",
     );
     assert.equal(
       readFileSync(path.join(home, ".config", "paseo-preview", "AGENTS.md"), "utf8"),
-      "# Instructions v2\n",
+      "# Instructions 26.12.1402\n",
     );
 
     assert.equal(result.skill.status, "updated");
     assert.equal(result.skill.backup, `${skillPath}.previous`);
     assert.equal(readFileSync(`${skillPath}.previous`, "utf8"), oldSkill);
     const renderedSkill = readFileSync(skillPath, "utf8");
-    assert.match(renderedSkill, /# Maintenance v2/);
+    assert.match(renderedSkill, /# Maintenance 26\.12\.1402/);
     assert.match(renderedSkill, /host-current\/scripts\/installation-agent\.mjs/);
+    // Prefers coordinatorConfig.public.origin over local 127.0.0.1 client.origin.
     assert.match(
       renderedSkill,
       /https:\/\/host\.example\.ts\.net:44444\/settings\/general\?installation=1/,
@@ -166,6 +180,7 @@ describe("refresh-installed-companions", () => {
       hostRoot,
       hostReleaseLink: hostLink,
       node: "/opt/homebrew/bin/node",
+      coordinatorConfig: { public: { origin: "https://host.example.ts.net:44444" } },
     });
     assert.equal(second.brokers[0].status, "up-to-date");
     assert.equal(second.skill.status, "up-to-date");
@@ -175,7 +190,7 @@ describe("refresh-installed-companions", () => {
   test("skips broker roots pinned by coordinator previewBroker configuration", () => {
     const dir = sandbox();
     const home = path.join(dir, "home");
-    const release = makeFakeRelease(path.join(dir, "release"), "v2");
+    const release = makeFakeRelease(path.join(dir, "release"), "26.12.1402");
     const brokerDir = path.join(dir, "pinned-broker");
     makeInstalledNativeBroker(brokerDir, home);
 
@@ -194,12 +209,119 @@ describe("refresh-installed-companions", () => {
     );
   });
 
+  test("fails closed when coordinatorConfigFile is named but unreadable", () => {
+    const dir = sandbox();
+    const home = path.join(dir, "home");
+    const hostRoot = path.join(dir, "vorteo", "host");
+    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev2"), "26.12.1402");
+    const brokerDir = path.join(hostRoot, "preview-broker");
+    makeInstalledNativeBroker(brokerDir, home);
+    const brokenConfig = path.join(hostRoot, "coordinator.json");
+    writeFile(brokenConfig, "{not-valid-json", 0o600);
+
+    const result = refreshInstalledCompanions({
+      release,
+      home,
+      hostRoot,
+      coordinatorConfigFile: brokenConfig,
+    });
+    assert.equal(result.brokers.length, 1);
+    assert.equal(result.brokers[0].status, "skipped-unreadable-config");
+    assert.equal(
+      readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
+      "# old https_broker.py\n",
+    );
+  });
+
+  test("never throws even when coordinatorConfig contains malformed non-iterable pin fields", () => {
+    const dir = sandbox();
+    const home = path.join(dir, "home");
+    const hostRoot = path.join(dir, "vorteo", "host");
+    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev2"), "26.12.1402");
+    const brokerDir = path.join(hostRoot, "preview-broker");
+    makeInstalledNativeBroker(brokerDir, home);
+
+    const result = refreshInstalledCompanions({
+      release,
+      home,
+      hostRoot,
+      coordinatorConfig: {
+        previewBrokerDeployment: { roots: "not-an-array" },
+        previewBroker: { configPaths: 42 },
+      },
+    });
+    assert.equal(result.brokers.length, 1);
+    assert.equal(result.brokers[0].status, "updated");
+  });
+
+  test("does not overwrite a global preview broker belonging to another installation", () => {
+    const dir = sandbox();
+    const home = path.join(dir, "home");
+    const otherInstallBroker = path.join(dir, "other-install", "host", "preview-broker");
+    makeInstalledNativeBroker(otherInstallBroker, home, {
+      daemonHome: path.join(dir, "other-install", "host", "state", "paseo"),
+      cliCommand: [
+        "/usr/local/bin/node",
+        path.join(dir, "other-install", "host", "releases", "host-current", "cli"),
+      ],
+    });
+
+    const thisHostRoot = path.join(dir, "this-install", "host");
+    const thisRelease = makeFakeRelease(path.join(thisHostRoot, "releases", "rev2"), "26.12.1402");
+
+    const result = refreshInstalledCompanions({
+      release: thisRelease,
+      home,
+      installRoot: path.join(dir, "this-install"),
+      hostRoot: thisHostRoot,
+      hostHome: path.join(thisHostRoot, "state", "paseo"),
+    });
+    assert.equal(result.brokers.length, 1);
+    assert.equal(result.brokers[0].status, "skipped-other-installation");
+    assert.equal(
+      readFileSync(path.join(otherInstallBroker, "https_broker.py"), "utf8"),
+      "# old https_broker.py\n",
+    );
+  });
+
+  test("refuses to downgrade an installed broker from a newer release version", () => {
+    const dir = sandbox();
+    const home = path.join(dir, "home");
+    const hostRoot = path.join(dir, "vorteo", "host");
+    const newerRelease = makeFakeRelease(path.join(hostRoot, "releases", "rev3"), "26.12.1405");
+    const olderRelease = makeFakeRelease(path.join(hostRoot, "releases", "rev1"), "26.12.1401");
+    const brokerDir = path.join(hostRoot, "preview-broker");
+    makeInstalledNativeBroker(brokerDir, home);
+
+    const first = refreshInstalledCompanions({ release: newerRelease, home, hostRoot });
+    assert.equal(first.brokers[0].status, "updated");
+    const second = refreshInstalledCompanions({ release: olderRelease, home, hostRoot });
+    assert.equal(second.brokers[0].status, "skipped-newer-installed");
+    assert.equal(
+      readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
+      "# https_broker.py 26.12.1405\n",
+    );
+  });
+
+  test("refreshInstalledCompanionsAsync refreshes asynchronously without blocking", async () => {
+    const dir = sandbox();
+    const home = path.join(dir, "home");
+    const hostRoot = path.join(dir, "vorteo", "host");
+    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev2"), "26.12.1402");
+    const brokerDir = path.join(hostRoot, "preview-broker");
+    makeInstalledNativeBroker(brokerDir, home);
+
+    const result = await refreshInstalledCompanionsAsync({ release, home, hostRoot });
+    assert.equal(result.brokers.length, 1);
+    assert.equal(result.brokers[0].status, "updated");
+  });
+
   test("refreshReleaseCompanions discovers installer layout from release path", () => {
     const dir = sandbox();
     const home = path.join(dir, "home");
     const installRoot = path.join(dir, "vorteo");
     const hostRoot = path.join(installRoot, "host");
-    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev3"), "v3");
+    const release = makeFakeRelease(path.join(hostRoot, "releases", "rev3"), "26.12.1403");
     const hostLink = path.join(hostRoot, "releases", "host-current");
     symlinkSync(release, hostLink);
 
@@ -221,13 +343,13 @@ describe("refresh-installed-companions", () => {
     assert.equal(result.brokers[0].status, "updated");
     assert.equal(
       readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
-      "# https_broker.py v3\n",
+      "# https_broker.py 26.12.1403\n",
     );
   });
 
   test("refreshHostMaintenanceSkill returns absent cleanly when no skill exists", () => {
     const dir = sandbox();
-    const release = makeFakeRelease(path.join(dir, "release"), "v2");
+    const release = makeFakeRelease(path.join(dir, "release"), "26.12.1402");
     assert.deepEqual(
       refreshHostMaintenanceSkill({ release, hostRoot: path.join(dir, "missing") }),
       { status: "absent" },

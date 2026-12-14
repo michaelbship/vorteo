@@ -2,6 +2,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
@@ -11,6 +12,8 @@ from unittest import mock
 
 import refresh_broker_consumers as refresh
 
+REAL_TAILSCALE_DIR = Path(__file__).resolve().parent
+
 
 def _write(path, content, mode=0o700):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -19,10 +22,12 @@ def _write(path, content, mode=0o700):
 
 
 def _populate_source(source_dir, version='v2'):
+    shutil.copy2(REAL_TAILSCALE_DIR / 'channel_identity.py', source_dir / 'channel_identity.py')
+    shutil.copy2(REAL_TAILSCALE_DIR / 'host_config.py', source_dir / 'host_config.py')
+    (source_dir / 'channel_identity.py').chmod(0o700)
+    (source_dir / 'host_config.py').chmod(0o700)
     for name in (
         'https_broker.py',
-        'channel_identity.py',
-        'host_config.py',
         'launch_agent.py',
         'https-preview.py',
         'uninstall-https-broker.py',
@@ -49,7 +54,17 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         root.mkdir(parents=True, mode=0o700)
         home = self.base / 'home'
         home.mkdir(parents=True, mode=0o700)
-        _write(root / 'host-config.json', json.dumps({'runtime': 'native', 'deployment': str(root)}), 0o600)
+        _write(
+            root / 'host-config.json',
+            json.dumps({
+                'runtime': 'native',
+                'deployment': str(root),
+                'daemonHome': str(self.base / 'host' / 'state' / 'paseo'),
+                'cliCommand': ['/usr/local/bin/node', '/usr/local/bin/paseo'],
+                'tailscale': '/usr/local/bin/tailscale',
+            }),
+            0o600,
+        )
         _write(root / 'https-broker-ledger.json', json.dumps({'version': 1, 'entries': {'a': 1}}), 0o600)
         for name in refresh.NATIVE_FILES:
             _write(root / name, f'# old {name}\n', 0o700)
@@ -61,12 +76,16 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         config_before = (root / 'host-config.json').read_text()
         ledger_before = (root / 'https-broker-ledger.json').read_text()
 
-        first = refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+        first = refresh.refresh_broker_consumers(
+            self.source, root, home_dir=home, release_version='26.12.1402'
+        )
         self.assertEqual(first['status'], 'updated')
         self.assertEqual(first['runtime'], 'native')
         self.assertIn('https_broker.py', first['updated'])
         self.assertIn('AGENTS.md', first['updated'])
         self.assertTrue(Path(first['backup']).is_dir())
+        marker = json.loads((root / refresh.VERSION_MARKER).read_text())
+        self.assertEqual(marker['version'], '26.12.1402')
 
         self.assertEqual((root / 'https_broker.py').read_text(), (self.source / 'https_broker.py').read_text())
         self.assertEqual(stat.S_IMODE((root / 'https_broker.py').lstat().st_mode), 0o700)
@@ -78,10 +97,23 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         self.assertEqual((root / 'https-broker-ledger.json').read_text(), ledger_before)
 
         backups_before = sorted((root / 'backups').iterdir())
-        second = refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+        second = refresh.refresh_broker_consumers(
+            self.source, root, home_dir=home, release_version='26.12.1402'
+        )
         self.assertEqual(second['status'], 'up-to-date')
         self.assertEqual(second['updated'], [])
         self.assertEqual(sorted((root / 'backups').iterdir()), backups_before)
+
+    def test_refuses_downgrade_when_installed_broker_is_from_newer_release(self):
+        root, home = self._make_native_broker()
+        _write(root / refresh.VERSION_MARKER, json.dumps({'version': '26.12.1405'}), 0o600)
+        original = (root / 'https_broker.py').read_text()
+
+        result = refresh.refresh_broker_consumers(
+            self.source, root, home_dir=home, release_version='26.12.1401'
+        )
+        self.assertEqual(result['status'], 'skipped-newer-installed')
+        self.assertEqual((root / 'https_broker.py').read_text(), original)
 
     def test_skips_non_native_broker_without_modifying_files(self):
         root = self.base / 'legacy-container-broker'
@@ -93,6 +125,23 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         self.assertEqual(result['status'], 'skipped-non-native')
         self.assertEqual((root / 'https_broker.py').read_text(), '# old container broker\n')
 
+    def test_skips_only_agents_md_when_dot_config_is_symlinked(self):
+        root, home = self._make_native_broker()
+        real_dotfiles = self.base / 'dotfiles-config'
+        _write(real_dotfiles / 'paseo-preview' / 'AGENTS.md', '# managed by dotfiles\n', 0o644)
+        shutil.rmtree(home / '.config')
+        (home / '.config').symlink_to(real_dotfiles)
+
+        result = refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+        self.assertEqual(result['status'], 'updated')
+        self.assertIn('https_broker.py', result['updated'])
+        self.assertNotIn('AGENTS.md', result['updated'])
+        self.assertEqual(result.get('skipped'), ['AGENTS.md'])
+        self.assertEqual(
+            (real_dotfiles / 'paseo-preview' / 'AGENTS.md').read_text(),
+            '# managed by dotfiles\n',
+        )
+
     def test_rejects_broken_python_source_before_touching_disk(self):
         root, home = self._make_native_broker()
         original = (root / 'https_broker.py').read_text()
@@ -101,6 +150,28 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'syntax check'):
             refresh.refresh_broker_consumers(self.source, root, home_dir=home)
         self.assertEqual((root / 'https_broker.py').read_text(), original)
+
+    def test_rejects_when_candidate_host_config_load_rejects_installed_config(self):
+        root, home = self._make_native_broker()
+        original = (root / 'https_broker.py').read_text()
+        _write(
+            self.source / 'host_config.py',
+            'def load(path=None, protected=False):\n    raise ValueError("incompatible schema")\n',
+            0o700,
+        )
+
+        with self.assertRaisesRegex(ValueError, 'Candidate host_config.load rejected'):
+            refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+        self.assertEqual((root / 'https_broker.py').read_text(), original)
+
+    def test_refuses_symlinked_backups_directory(self):
+        root, home = self._make_native_broker()
+        outside = self.base / 'outside-backups'
+        outside.mkdir(mode=0o700)
+        (root / 'backups').symlink_to(outside)
+
+        with self.assertRaisesRegex(ValueError, 'Unsafe backups directory'):
+            refresh.refresh_broker_consumers(self.source, root, home_dir=home)
 
     def test_respects_broker_lock_contention(self):
         root, home = self._make_native_broker()
@@ -122,12 +193,51 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
 
         def flaky_write(dest, data, mode):
             calls['count'] += 1
-            if calls['count'] == 3:
+            if calls['count'] == 4:
                 raise OSError('simulated disk full')
             return real_atomic_write(dest, data, mode)
 
         with mock.patch.object(refresh, '_atomic_write', side_effect=flaky_write):
-            with self.assertRaisesRegex(ValueError, 'rolled back'):
+            with self.assertRaisesRegex(ValueError, 'rolled back, backup at'):
+                refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+
+        for name, expected in originals.items():
+            self.assertEqual((root / name).read_text(), expected)
+
+    def test_reports_rollback_incomplete_when_persistent_enospc_breaks_rollback(self):
+        root, home = self._make_native_broker()
+        real_atomic_write = refresh._atomic_write
+        calls = {'count': 0}
+
+        def persistent_enospc(dest, data, mode):
+            calls['count'] += 1
+            if calls['count'] >= 4:
+                raise OSError('No space left on device')
+            return real_atomic_write(dest, data, mode)
+
+        with mock.patch.object(refresh, '_atomic_write', side_effect=persistent_enospc):
+            with self.assertRaisesRegex(ValueError, 'rollback incomplete, backup at'):
+                refresh.refresh_broker_consumers(self.source, root, home_dir=home)
+
+        # All target files were backed up in phase 1 before any replacement ran.
+        backup_dirs = list((root / 'backups').iterdir())
+        self.assertEqual(len(backup_dirs), 1)
+        self.assertGreaterEqual(len(list(backup_dirs[0].iterdir())), len(refresh.NATIVE_FILES))
+
+    def test_rolls_back_all_files_on_base_exception_interrupt(self):
+        root, home = self._make_native_broker()
+        originals = {name: (root / name).read_text() for name in refresh.NATIVE_FILES}
+        real_atomic_write = refresh._atomic_write
+        calls = {'count': 0}
+
+        def interrupted_write(dest, data, mode):
+            calls['count'] += 1
+            if calls['count'] == 4:
+                raise KeyboardInterrupt()
+            return real_atomic_write(dest, data, mode)
+
+        with mock.patch.object(refresh, '_atomic_write', side_effect=interrupted_write):
+            with self.assertRaises(KeyboardInterrupt):
                 refresh.refresh_broker_consumers(self.source, root, home_dir=home)
 
         for name, expected in originals.items():
@@ -159,6 +269,8 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
                 str(root),
                 '--home',
                 str(home),
+                '--release-version',
+                '26.12.1402',
             ],
             capture_output=True,
             text=True,

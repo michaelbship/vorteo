@@ -24,6 +24,7 @@ import { readSessionHostToken, sessionHostPaths } from "./host-files.js";
 import { SESSION_HOST_PROTOCOL_VERSION } from "./protocol.js";
 import {
   DEFAULT_SHUTDOWN_DEADLINE_MS,
+  sameReleaseDirectory,
   SESSION_HOST_TEST_CLIENT_MODULE_ENV,
   SESSION_HOST_TEST_INSTALLED_RELEASE_ENV,
 } from "./service.js";
@@ -583,3 +584,24 @@ void startSessionHostService({
     installedRoot: "/releases/lab-new-commit",
   });
 }, 30_000);
+
+test("sameReleaseDirectory matches identical inodes across symlinks and case differences", async () => {
+  const { mkdirSync } = await import("node:fs");
+  const base = mkdtempSync("/tmp/dsh-same-dir-");
+  cleanups.push(() => rmSync(base, { recursive: true, force: true }));
+  const releaseA = path.join(base, "ReleaseA");
+  const releaseB = path.join(base, "ReleaseB");
+  const aliasA = path.join(base, "alias-a");
+  mkdirSync(releaseA, { recursive: true });
+  mkdirSync(releaseB, { recursive: true });
+  symlinkSync(releaseA, aliasA);
+
+  expect(await sameReleaseDirectory(releaseA, releaseA)).toBe(true);
+  expect(await sameReleaseDirectory(releaseA, aliasA)).toBe(true);
+  expect(await sameReleaseDirectory(releaseA, releaseB)).toBe(false);
+  expect(await sameReleaseDirectory(releaseA, null)).toBe(false);
+  if (existsSync(path.join(base, "releasea"))) {
+    // Case-insensitive volume (e.g. default macOS APFS): different casing is the same release.
+    expect(await sameReleaseDirectory(releaseA, path.join(base, "releasea"))).toBe(true);
+  }
+});

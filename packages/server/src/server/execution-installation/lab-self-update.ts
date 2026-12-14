@@ -154,6 +154,11 @@ export interface LabUpdatePorts {
    * restart makes the supervisor resolve host-current again.
    */
   restartHostService(): Promise<void>;
+  /**
+   * Refreshes installed native Host companions after `hostServiceRestartedAt` is persisted.
+   * Non-blocking and best-effort; errors are logged and never fail the Host cutover.
+   */
+  refreshHostCompanions?(): Promise<void>;
   /** Cancels the tracked Host restart before dispatch; false when it already dispatched. */
   cancelHostRestart(jobId: string): boolean;
   launchCoordinatorSwap(update: LabUpdate, next: string, previous: string): void;
@@ -748,6 +753,7 @@ export class LabSelfUpdates {
     }
     const current = await this.ports.hostRelease();
     if (current !== target) return this.externalHostFailure(current);
+    await this.ports.refreshHostCompanions?.().catch(() => undefined);
     return { status: "succeeded", detail: "The Host service restarted on the selected release." };
   }
 

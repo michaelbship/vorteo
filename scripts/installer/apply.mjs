@@ -564,23 +564,31 @@ export async function hostRelease(context, { revision, outcome, buildOnly = fals
     const companions = refreshInstalledCompanions({
       release,
       home: context.home,
+      installRoot: context.root,
       hostRoot: plan.paths.host,
+      hostHome: plan.paths.hostHome,
       hostReleaseLink: plan.paths.hostReleaseLink,
       node: plan.executables.node,
       coordinatorConfigFile: plan.paths.coordinatorConfig,
     });
+    let systemSourceNotice = "";
     if (plan.paths.hostHome && existsSync(plan.paths.hostHome)) {
-      writeSystemSource({
-        paseoHome: plan.paths.hostHome,
-        checkout: plan.paths.source,
-        ref: revision,
-      });
+      try {
+        writeSystemSource({
+          paseoHome: plan.paths.hostHome,
+          checkout: plan.paths.source,
+          ref: revision,
+        });
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        systemSourceNotice = ` System project source pointer could not be updated: ${detail}.`;
+      }
     }
     const suffix = companions.summary ? ` ${companions.summary}` : "";
     report({
       status: "succeeded",
       release,
-      detail: `The Host runs ${revision.slice(0, 12)}. ${commandMessage}${suffix}`,
+      detail: `The Host runs ${revision.slice(0, 12)}. ${commandMessage}${suffix}${systemSourceNotice}`,
     });
     return true;
   } catch (error) {

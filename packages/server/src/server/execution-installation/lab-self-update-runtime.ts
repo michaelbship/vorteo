@@ -769,6 +769,8 @@ export function createLabSelfUpdateRuntime(input: {
       // resolves host-current, so the worker it launches runs the selected release.
       await createServiceControl(services).restart("host");
       logger.info("Lab self-update restarted the Host service");
+    },
+    async refreshHostCompanions() {
       await refreshLabHostCompanions({
         hostLink,
         config,
@@ -838,9 +840,33 @@ export function createLabSelfUpdateRuntime(input: {
   };
 }
 
+async function readPlanNode(installRoot: string | undefined): Promise<string | undefined> {
+  if (!installRoot) return undefined;
+  try {
+    const raw = await readFile(path.join(installRoot, "state", "install.json"), "utf8");
+    const parsed = z
+      .object({ plan: z.object({ executables: z.object({ node: z.string().min(1) }) }) })
+      .safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.plan.executables.node : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function loadReleaseFunction(
+  file: string,
+  exportName: string,
+): Promise<((options: Record<string, unknown>) => unknown) | null> {
+  const loaded: unknown = await import(pathToFileURL(file).href).catch(() => null);
+  if (!loaded || typeof loaded !== "object" || !(exportName in loaded)) return null;
+  const candidate = Reflect.get(loaded, exportName);
+  return typeof candidate === "function" ? candidate : null;
+}
+
 /**
  * Refreshes installed preview brokers, Host maintenance skill, and the `vorteo` CLI shim
- * from the newly selected Lab Host release. Failures log a warning without failing the update.
+ * from the newly selected Lab Host release after `hostServiceRestartedAt` is persisted.
+ * Runs asynchronously so the coordinator event loop stays responsive.
  */
 async function refreshLabHostCompanions(input: {
   hostLink: string | undefined;
@@ -856,59 +882,42 @@ async function refreshLabHostCompanions(input: {
     const hostRoot = installRoot
       ? path.join(installRoot, "host")
       : path.dirname(path.dirname(hostLink));
-    const companionScript = path.join(
-      selected,
-      "scripts",
-      "lib",
-      "refresh-installed-companions.mjs",
+    const configuredNode =
+      config.host.startupValidation?.node ?? (await readPlanNode(installRoot)) ?? process.execPath;
+    const refreshAsync = await loadReleaseFunction(
+      path.join(selected, "scripts", "lib", "refresh-installed-companions.mjs"),
+      "refreshInstalledCompanionsAsync",
     );
-    const loadedCompanions: unknown = await import(pathToFileURL(companionScript).href).catch(
-      () => null,
-    );
-    if (
-      loadedCompanions &&
-      typeof loadedCompanions === "object" &&
-      "refreshInstalledCompanions" in loadedCompanions &&
-      typeof loadedCompanions.refreshInstalledCompanions === "function"
-    ) {
-      const result: unknown = loadedCompanions.refreshInstalledCompanions({
+    if (refreshAsync) {
+      const result = await refreshAsync({
         release: selected,
         home,
+        installRoot,
         hostRoot,
+        hostHome: config.host.startupValidation?.home,
         hostReleaseLink: hostLink,
-        node: process.execPath,
+        node: configuredNode,
         coordinatorConfig: config,
       });
-      if (
-        result &&
-        typeof result === "object" &&
-        "summary" in result &&
-        typeof result.summary === "string" &&
-        result.summary
-      ) {
-        logger.info({ summary: result.summary }, "Lab self-update refreshed Host companions");
+      const summary =
+        result && typeof result === "object" ? Reflect.get(result, "summary") : undefined;
+      if (typeof summary === "string" && summary) {
+        logger.info({ summary }, "Lab self-update refreshed Host companions");
       }
     }
     if (installRoot) {
-      const commandScript = path.join(selected, "scripts", "installer", "command.mjs");
-      const loadedCommand: unknown = await import(pathToFileURL(commandScript).href).catch(
-        () => null,
+      const installCmd = await loadReleaseFunction(
+        path.join(selected, "scripts", "installer", "command.mjs"),
+        "installCommand",
       );
-      if (
-        loadedCommand &&
-        typeof loadedCommand === "object" &&
-        "installCommand" in loadedCommand &&
-        typeof loadedCommand.installCommand === "function"
-      ) {
-        loadedCommand.installCommand({
-          home,
-          root: installRoot,
-          source: hostLink,
-          node: process.execPath,
-          env: process.env,
-          platform: process.platform,
-        });
-      }
+      installCmd?.({
+        home,
+        root: installRoot,
+        source: hostLink,
+        node: configuredNode,
+        env: process.env,
+        platform: process.platform,
+      });
     }
   } catch (error) {
     logger.warn({ err: error }, "Lab self-update companion refresh failed");

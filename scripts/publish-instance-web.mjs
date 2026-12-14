@@ -173,8 +173,8 @@ try {
 // predates the command (issue 229). Publishing from any other folder installs nothing. The
 // coordinator reads the sentence from stderr; stdout stays the release receipt. A missing
 // command never fails a publication that already switched.
+const releaseDir = path.resolve(import.meta.dirname, "..");
 try {
-  const releaseDir = path.resolve(import.meta.dirname, "..");
   const { installReleaseCommand } = await import("./installer/command.mjs");
   const message = installReleaseCommand({
     release: releaseDir,
@@ -183,6 +183,10 @@ try {
     platform: process.platform,
   });
   if (message) console.error(`vorteo-command: ${message}`);
+} catch (error) {
+  console.error(`vorteo-command: The vorteo command was not installed: ${error.message}`);
+}
+try {
   const { refreshReleaseCompanions } = await import("./lib/refresh-installed-companions.mjs");
   const companions = refreshReleaseCompanions({
     release: releaseDir,
@@ -190,7 +194,7 @@ try {
   });
   if (companions.summary) console.error(`vorteo-companions: ${companions.summary}`);
 } catch (error) {
-  console.error(`vorteo-command: The vorteo command was not installed: ${error.message}`);
+  console.error(`vorteo-companions: Host companions could not be refreshed: ${error.message}`);
 }
 
 async function installAsset(name) {

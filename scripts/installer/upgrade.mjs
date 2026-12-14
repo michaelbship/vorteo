@@ -1162,7 +1162,9 @@ async function hostStep(s) {
   const companions = refreshInstalledCompanions({
     release: s.plan.release,
     home: s.context.home,
+    installRoot: s.context.root,
     hostRoot: s.install.plan.paths.host,
+    hostHome: s.install.plan.paths.hostHome,
     hostReleaseLink: s.install.plan.paths.hostReleaseLink,
     node: s.install.plan.executables.node,
     coordinatorConfig: current,
