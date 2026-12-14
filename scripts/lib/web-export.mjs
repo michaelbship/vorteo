@@ -58,14 +58,17 @@ async function protectedReleaseRoot(directory, work, repository) {
   }
 }
 
-async function safeCacheTree(directory, device) {
+// A retained slot contains a build key, FileStore buckets and regular transform files.
+const cacheNames = [/^[a-f0-9]{64}$/, /^[a-f0-9]{2}$/, /^(?:[a-f0-9]{2})+$/];
+async function safeCacheTree(directory, device, depth = 0) {
   for (const name of await fs.readdir(directory)) {
+    if (!cacheNames[depth].test(name)) return false;
     const file = path.join(directory, name);
     const stat = await fs.lstat(file);
     if (stat.uid !== process.getuid() || stat.dev !== device || (stat.mode & 0o022) !== 0)
       return false;
-    if (stat.isDirectory()) {
-      if (!(await safeCacheTree(file, device))) return false;
+    if (depth < 2) {
+      if (!stat.isDirectory() || !(await safeCacheTree(file, device, depth + 1))) return false;
     } else if (!stat.isFile() || stat.nlink !== 1) return false;
   }
   return true;
@@ -85,16 +88,24 @@ async function takeRetainedCache(root, cache, device) {
   return slot;
 }
 
-// Only the protected source preparer supplies the approved snapshot and release root.
+// The configured Host root and OS ownership separate this store from other users
+// and Dev guests. Processes with the Host UID can write structurally valid bytes.
 export async function withApprovedWebExport(
-  { work, releaseRoot, sourceRepository, sourceHash, commit, npmVersion, env = process.env },
+  {
+    work,
+    releaseRoot,
+    sourceRepository,
+    sourceHash,
+    commit,
+    npmVersion,
+    output,
+    env = process.env,
+  },
   exportWeb,
 ) {
   const job = await fs.lstat(work);
   if (!job.isDirectory() || job.uid !== process.getuid() || (job.mode & 0o022) !== 0)
     throw new Error("Expected a protected approved build job");
-  const scratch = await fs.mkdtemp(path.join(work, ".metro-"));
-  const cache = path.join(scratch, "cache");
   const inputs = Object.entries(env).filter(([name]) => name !== "PASEO_METRO_CACHE_DIRECTORY");
   const key = crypto
     .createHash("sha256")
@@ -111,30 +122,46 @@ export async function withApprovedWebExport(
       ]),
     )
     .digest("hex");
-  const transforms = path.join(cache, key);
   let retained;
-  try {
-    if (
-      (job.mode & 0o077) === 0 &&
-      (await protectedReleaseRoot(releaseRoot, work, sourceRepository).catch(() => false))
-    ) {
-      retained = await takeRetainedCache(releaseRoot, cache, job.dev).catch(() => undefined);
+  for (let attempt = 0; ; attempt++) {
+    const scratch = await fs.mkdtemp(path.join(work, ".metro-"));
+    const cache = path.join(scratch, "cache");
+    const transforms = path.join(cache, key);
+    const attemptOutput = path.join(scratch, "export");
+    try {
+      if (
+        attempt === 0 &&
+        (job.mode & 0o077) === 0 &&
+        (await protectedReleaseRoot(releaseRoot, work, sourceRepository).catch(() => false))
+      ) {
+        retained = await takeRetainedCache(releaseRoot, cache, job.dev).catch(() => undefined);
+      }
+      const restored = Boolean(retained && (await privateDirectory(transforms).catch(() => false)));
+      if (!restored) {
+        await fs.rm(cache, { recursive: true, force: true });
+        await fs.mkdir(transforms, { recursive: true, mode: 0o700 });
+      }
+      try {
+        await exportWeb(
+          {
+            ...webExportEnvironment(env),
+            TMPDIR: scratch,
+            PASEO_METRO_CACHE_DIRECTORY: transforms,
+          },
+          attemptOutput,
+        );
+      } catch (error) {
+        if (restored) continue;
+        throw error;
+      }
+      await fs.rename(attemptOutput, output);
+      if (retained) {
+        // Another successful export can fill the slot first. Either result is reusable.
+        await fs.rename(cache, retained).catch(() => {});
+      }
+      return;
+    } finally {
+      await fs.rm(scratch, { recursive: true, force: true });
     }
-    if (!(await privateDirectory(transforms).catch(() => false))) {
-      await fs.rm(cache, { recursive: true, force: true });
-      await fs.mkdir(transforms, { recursive: true, mode: 0o700 });
-    }
-    const result = await exportWeb({
-      ...webExportEnvironment(env),
-      TMPDIR: scratch,
-      PASEO_METRO_CACHE_DIRECTORY: transforms,
-    });
-    if (retained) {
-      // Another successful export can fill the slot first. Either result is reusable.
-      await fs.rename(cache, retained).catch(() => {});
-    }
-    return result;
-  } finally {
-    await fs.rm(scratch, { recursive: true, force: true });
   }
 }

@@ -104,14 +104,15 @@ try {
       releaseRoot: input.releaseRoot,
       sourceRepository,
       sourceHash,
+      output: exported,
       commit: fetched,
       env: buildEnvironment,
       npmVersion: execFileSync("npm", ["--version"], { cwd: root, encoding: "utf8" }).trim(),
     },
-    (env) =>
+    (env, attemptOutput) =>
       run(
         "npx",
-        ["expo", "export", "--platform", "web", "--output-dir", exported],
+        ["expo", "export", "--platform", "web", "--output-dir", attemptOutput],
         path.join(root, "packages/app"),
         env,
       ),

@@ -1,8 +1,8 @@
 ### Performance
 
-- Reuse private Metro transforms when a protected Host source build retries the same approved snapshot with matching build inputs.
-- Hash up to four web artifact files concurrently while preserving manifest order during build and publication.
+- Protected Host source builds can lease matching Metro transforms for a warm retry. A failed export using retained transforms retries once with fresh output and empty caches.
+- Median source snapshot hashing on Linux fell from 1,431.6 ms to 872.4 ms. Peak resident memory roughly halved on a separate four file sparse fixture.
 
 ## Maintenance review
 
-Reviewed protected source builds and web publication. The coordinator retains one completed Metro cache for a matching retry. Tagged installation builds keep their existing export path. The same files and digests bind the export to its manifest.
+The protected Host root and filesystem permissions separate the cache from other OS users and Dev guests outside Host writable mounts. Processes with the Host UID can modify cache entries. Structural checks do not authenticate their contents. The warm default and private lease had comparable timings. Issue #1009 remains open for native macOS APFS cloning, the dtrace-provider rebuild, full release sealing and post-restart activation.
