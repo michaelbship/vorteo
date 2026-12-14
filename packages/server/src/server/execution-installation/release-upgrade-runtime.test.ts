@@ -421,7 +421,22 @@ test("restore refuses a detached installer dispatched during the safety snapshot
     return args.includes("rev-parse") ? commit : "";
   });
   const snapshots = rt.snapshots!;
-  const snapshot = await rt.takeSnapshot();
+  // A saved Host snapshot records POSIX source paths even on a Windows test runner.
+  const id = "20261107T120000Z";
+  const directory = path.join(snapshots.root, id);
+  const source = { type: "directory", kind: "coordinator-state", path: "/fixture/coordinator" };
+  touch(path.join(directory, "sources.json"), JSON.stringify([source]));
+  touch(
+    path.join(directory, "manifest.json"),
+    JSON.stringify({
+      version: 1,
+      id,
+      createdAt: "2026-11-07T12:00:00Z",
+      reason: "owner",
+      parts: [{ kind: source.kind, source: source.path, files: 0, bytes: 0 }],
+    }),
+  );
+  const snapshot = snapshots.read(id);
   const upgrades = rt.upgrades!;
   const pending = await upgrades.request(tag);
   vi.spyOn(snapshots, "take").mockImplementationOnce(async () => {

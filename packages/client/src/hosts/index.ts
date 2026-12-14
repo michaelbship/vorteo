@@ -28,7 +28,9 @@ export function createHostChannelTransport(
     const closes = new Set<(event?: unknown) => void>();
     const messages = new Set<(data: unknown, binary: boolean) => void>();
     const errors = new Set<(error: unknown) => void>();
-    let routeId: string | null = null;
+    let routeId = first;
+    first = null;
+    let opening = false;
     let closed = false;
     const cleanups: (() => void)[] = [];
     const close = (error?: unknown) => {
@@ -38,7 +40,7 @@ export function createHostChannelTransport(
       for (const cleanup of cleanups) cleanup();
       try {
         if (routeId) origin.closeHostRoute(routeId);
-        else origin.cancelHostRoute(scopeId);
+        else if (opening) origin.cancelHostRoute(scopeId);
       } catch {
         /* Transport already closed. */
       }
@@ -64,26 +66,36 @@ export function createHostChannelTransport(
         if (frame.routeId === routeId) for (const handler of messages) handler(frame.payload, true);
       }),
     );
-    cleanups.push(
-      origin.subscribeConnectionStatus((connectionState) => {
-        if (connectionState.status !== "connected") close();
-      }),
-    );
-    let opening: Promise<string>;
-    if (first) opening = Promise.resolve(first);
-    else opening = link ? origin.openHostLink(scopeId) : origin.openHostRoute(serverId, scopeId);
-    first = null;
-    void opening
-      .then((id) => {
-        if (closed) {
-          origin.closeHostRoute(id);
+    // Status subscriptions deliver the current state immediately. Start after the
+    // caller has installed the transport handlers, including the close handler.
+    queueMicrotask(() => {
+      if (closed) return;
+      const unsubscribe = origin.subscribeConnectionStatus((state) => {
+        if (state.status !== "connected") {
+          if (routeId || opening || state.status === "disposed") close();
           return;
         }
-        routeId = id;
-        for (const handler of opens) handler();
-        return undefined;
-      })
-      .catch(close);
+        if (opening) return;
+        opening = true;
+        let admission: Promise<string>;
+        if (routeId) admission = Promise.resolve(routeId);
+        else
+          admission = link ? origin.openHostLink(scopeId) : origin.openHostRoute(serverId, scopeId);
+        void admission
+          .then((id) => {
+            if (closed) {
+              if (id !== routeId) origin.closeHostRoute(id);
+              return;
+            }
+            routeId = id;
+            for (const handler of opens) handler();
+            return undefined;
+          })
+          .catch(close);
+      });
+      if (closed) unsubscribe();
+      else cleanups.push(unsubscribe);
+    });
     return {
       get supportsDrain() {
         return origin.supportsDrain;
