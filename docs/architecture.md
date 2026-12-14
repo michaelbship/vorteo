@@ -195,7 +195,7 @@ A standalone, zero-dependency Go 1.24 binary (`vorteo-worker`, compatibility ali
 - Streams resumable 4 MiB SHA-256-verified file transfers and maintains an ECDSA P-256 hash-chained audit log witnessed live by connected Hosts
 - Ships on independent `node-*` Ed25519-signed release channels with 60-second health-checked rollback
 
-See [docs/workers.md](workers.md) for the complete Wire v1 API specification, diagrams, scheduler formulas, and legacy Dev migration engine.
+See [docs/workers.md](workers.md) for the complete Wire v1 API specification, diagrams, scheduler formulas, and operations reference.
 
 ### `packages/relay` — Relay transport and E2E encryption
 

@@ -1,6 +1,6 @@
 # Workers (`vorteo-worker` / `vorteo-node`)
 
-Vorteo Workers decouple permanent conversational state from compute capacity. One Vorteo **Home Host** owns all conversations, journals, checklists, previews, artifacts, and LLM provider credentials. Any number of macOS or Linux machines — or converted containers — run a lightweight, zero-dependency Go daemon (`vorteo-worker`, compatibility alias `vorteo-node`) that exposes audited command execution, scoped filesystem operations, resumable multi-gigabyte file transfers, and live resource telemetry over pinned TLS 1.3 mutual TLS.
+Vorteo Workers decouple permanent conversational state from compute capacity. One Vorteo **Home Host** owns all conversations, journals, checklists, previews, artifacts, and LLM provider credentials. Any number of macOS or Linux machines run a lightweight, zero-dependency Go daemon (`vorteo-worker`, compatibility alias `vorteo-node`) that exposes audited command execution, scoped filesystem operations, resumable multi-gigabyte file transfers, and live resource telemetry over pinned TLS 1.3 mutual TLS.
 
 One Worker machine can serve multiple independent Vorteo Hosts simultaneously, sharing CPU, memory, and GPU headroom through Dominant Resource Fairness (DRF) with a 24-hour half-life usage ledger, a 4-rung pressure ladder, a decoupled local pressure socket for inference servers such as `oMLX`, and OS user-account isolation.
 
@@ -10,51 +10,42 @@ One Worker machine can serve multiple independent Vorteo Hosts simultaneously, s
 
 ```mermaid
 flowchart LR
-  subgraph Clients["Clients (Web / PWA / Desktop / CLI)"]
-    UI["Settings -> System -> Workers\nStage 1 Multi-Select Workers Picker\n4-Step Legacy Dev Migration Wizard"]
-    CLI["vorteo worker (alias: node)\nls | pair | register | refresh | audit | drain | resume | rm"]
+  subgraph Home["Vorteo Home Host"]
+    Clients["Clients (Web / Desktop / CLI)\nSettings -> System -> Workers\nStage 1 Workers Picker | vorteo worker"]
+    Control["Host Control Plane\nWebSocket RPC (nodes.*)\nDefault-Deny Agent Tools\nExecutionNodeRegistry + mTLS Client\nAudit Witness + dir_fd Transfer"]
+    Clients --> Control
   end
 
-  subgraph Home["Vorteo Home Host (Permanent Conversations & Provider Credentials)"]
-    WS["WebSocket RPC Server\nnodes.* (features.executionNodes)"]
-    Tools["Agent Tools (Default-Deny)\nnode_status | node_exec\nnode_fs | node_transfer"]
-    Reg["ExecutionNodeRegistry\nPinnedNodeAgent (TLS 1.3 mTLS)\nFingerprint-Scoped Audit Witness\nRoot-Bound POSIX dir_fd Transfer"]
-    Mig["Legacy Dev Migration Engine\nInert Allowlist + Content SHA-256\nVersion-Pinned Payload Staging"]
-    UI --> WS
-    CLI --> WS
-    WS --> Reg
-    Tools --> Reg
-    UI --> Mig
+  subgraph OtherHosts["Additional Home Hosts (Optional Multi-Tenant)"]
+    Host2["Independent Home Host B\n(separate identity, tenant & OS user)"]
   end
 
-  subgraph WorkerA["Worker Machine A (macOS / Linux)\nProfile: full-user | scoped-user | multi-tenant-system"]
-    API["TLS 1.3 Pinned mTLS Server\n+ Reverse-Dial Tunnel Client"]
-    Sched["DRF Fair-Share Scheduler\n24h Half-Life WAL Ledger\n4-Rung Pressure Ladder"]
-    Hook["Local Unix Socket\npressure.sock (mode 0600)\n(oMLX / external inference)"]
-    FS["Scoped FS & Chunked Transfer\nGo os.OpenRoot / _fs-helper"]
-    Audit["Monotonic ECDSA P-256\nHash-Chain Audit Log"]
+  subgraph Worker["Each Worker Machine (vorteo-worker, macOS / Linux)\nEvery linked machine runs this identical daemon"]
+    API["Pinned TLS 1.3 mTLS Server\n+ Outbound Reverse-Dial Tunnel"]
+    Sched["DRF Fair-Share Scheduler\n24h WAL Ledger + 4-Rung Ladder"]
+    Hook["Local pressure.sock (0600)\nExternal inference reservation"]
+    ExecFS["Execution Profile & Isolation\nfull-user | scoped-user | multi-tenant-system\nos.OpenRoot / _fs-helper / Chunked Transfer"]
+    Audit["ECDSA P-256 Hash-Chain Audit\n+ Live Host Witnessing"]
     Upd["Ed25519 Self-Updater\n60s Health-Checked Rollback"]
+
     API --> Sched
     Sched <--> Hook
-    API --> FS
+    Sched --> ExecFS
+    API --> ExecFS
     API --> Audit
     Sched --> Audit
-    FS --> Audit
+    ExecFS --> Audit
   end
 
-  subgraph WorkerB["Worker Machine B (Shared Mac Studio / Linux Box)"]
-    API2["Independent Tenants\nHost 1 -> os-user alice\nHost 2 -> os-user bob"]
-  end
-
-  Reg <== "Tailscale / LAN\nPinned ECDSA P-256 mTLS (Wire v1)" ==> API
-  Reg <== "Tailscale / LAN\nPinned ECDSA P-256 mTLS (Wire v1)" ==> API2
+  Control <== "Pinned TLS 1.3 mTLS (Wire v1)\nTailscale / LAN / Reverse-Dial" ==> API
+  Host2 <== "Pinned TLS 1.3 mTLS (Wire v1)\nIsolated Tenant Grant" ==> API
 ```
 
 ### Core Design Principles
 
 1. **Permanent Home, Stateless Workers:** LLM credentials, provider CLIs (Claude Code, Codex, Antigravity, Pi), and permanent thread history live only on the Home Host. Remote Workers never need desktop AI tooling installed.
 2. **Zero-Dependency Go Binary:** `tools/vorteo-node` builds solely on the Go 1.24 standard library (`go.mod` has zero third-party dependencies) for `darwin/{arm64,amd64}` and `linux/{arm64,amd64}`. OS primitives sit behind `internal/sys` so Windows support can be added without rewriting the daemon core.
-3. **Docker-Free Host Default:** Fresh Vorteo Host installations (`install.sh`) default to Host-only (`devContainer: false`). Optional Dev containers remain available via `--dev-container=yes`, and existing legacy Dev installations can migrate conversations to Home and either delete Dev or replace its daemon with a supervised Worker.
+3. **Docker-Free Host Default:** Fresh Vorteo Host installations (`install.sh`) default to Host-only (`devContainer: false`) and scale out through standalone Workers rather than requiring Docker.
 4. **Local Policy Authority:** Execution profile (`full-user`, `scoped-user`, `multi-tenant-system`), allowed roots, OS user mapping, and granted capabilities are enforced locally by the Worker machine. A remote Host can never escalate past the local grant.
 5. **Independent Release Lifecycle:** Workers negotiate `wireVersion` (`1`) independently of primary Vorteo releases, ship under non-`v*` `node-*` tags with Ed25519-signed channel manifests, and self-update with automatic 60-second rollback.
 
@@ -68,29 +59,28 @@ flowchart LR
 | **Cryptography & Keys**             | Standard X.509 ECDSA P-256 certificates, SHA-256 digests, and Ed25519 signatures (same public-key foundations as SSH and TLS).                                                           | Exact SHA-256 DER fingerprint pinning with no CA chain or bearer passwords, plus a domain-separated canonical audit signature (`vorteo-node-audit-v1\x00` + raw UTF-8 record) verified live by a fingerprint-scoped Host witness.                                                  |
 | **OS Isolation & Files**            | POSIX user accounts (`setuid`/`setgid`/`initgroups`), file modes (`0600`), kernel descriptor calls (`openat`, `O_NOFOLLOW`, `linkat`), and Go 1.24 `os.OpenRoot`.                        | Three locally locked, non-escalatable execution profiles (`full-user`, `scoped-user` with `exec` closed at HTTP 403, `multi-tenant-system` dropping privileges per tenant via `_fs-helper`), paired with grant-bound Host `dir_fd` transfer confinement.                           |
 | **Scheduling & Process Control**    | POSIX process groups (`setpgid`), `SIGSTOP`/`SIGCONT` job pause/resume, OS priority (`taskpolicy`/`nice`), rusage/`/proc` telemetry, and standard Dominant Resource Fairness (DRF) math. | A multi-Host 24-hour half-life WAL usage ledger, a 4-rung pressure ladder that pauses background/borrowed jobs before throttling interactive work, and a decoupled local `pressure.sock` (`0600`) hook so inference servers like `oMLX` can reserve GPU/unified memory on the fly. |
-| **Service Supervision & Packaging** | Native OS service managers (`launchd` on macOS, `systemd` on Linux, `supervisord` in containers) and static Go binaries.                                                                 | Independent `node-*` Ed25519-signed release channels, an atomic symlink self-updater with 60-second health-checked rollback, and a 4-step guided migration engine that moves legacy Dev container conversations into Home without copying executable state.                        |
+| **Service Supervision & Packaging** | Native OS service managers (`launchd` on macOS, `systemd` on Linux, `supervisord` in containers) and static Go binaries.                                                                 | Independent `node-*` Ed25519-signed release channels and an atomic symlink self-updater with 60-second health-checked rollback.                                                                                                                                                    |
 | **Agent Architecture**              | Standard MCP/JSON tool calling and WebSocket RPCs.                                                                                                                                       | Permanent Home Host ("brain") vs. stateless multi-machine Workers: zero LLM credentials or desktop coding CLIs on remote boxes, default-deny per-thread Worker attachment, and parent-to-child attachment intersection.                                                            |
 
 ### Package & Module Map
 
-| Layer                             | Location                                                                                             | Responsibility                                                                                                                                  |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Worker CLI & Entrypoint**       | `tools/vorteo-node/cmd/vorteo-node/`                                                                 | Subcommands (`init`, `link`, `unlink`, `peers`, `serve`, `status`, `doctor`, `service`, `audit`, `manifest`, `update`, `version`, `_fs-helper`) |
-| **Wire Types & Pairing Tokens**   | `tools/vorteo-node/internal/protocol/`                                                               | Wire v1 structs, `vnode1.` pairing token encode/decode, capability & priority constants                                                         |
-| **Identity & Pinned mTLS**        | `tools/vorteo-node/internal/identity/`                                                               | ECDSA P-256 keypair (`0600`), `ServerTLSConfig` / `ClientTLSConfig`, `peers.json` hot-reload, nonce replay protection                           |
-| **Execution Profiles**            | `tools/vorteo-node/internal/profile/`                                                                | Local policy enforcement for `full-user`, `scoped-user`, `multi-tenant-system`, macOS TCC checks                                                |
-| **DRF Scheduler & Pressure**      | `tools/vorteo-node/internal/sched/`, `internal/ledger/`                                              | Multi-tenant DRF queue, 24h half-life WAL ledger, memory admission, 5s process-tree accounting, 4-rung ladder, `pressure.sock`                  |
-| **Scoped FS & Transfers**         | `tools/vorteo-node/internal/fsops/`, `internal/transfer/`                                            | Go 1.24 `os.OpenRoot` jails, dropped-privilege `_fs-helper`, 4 MiB resumable SHA-256 chunked transfers                                          |
-| **Tamper-Evident Audit**          | `tools/vorteo-node/internal/audit/`                                                                  | Monotonic ECDSA P-256 hash-chained `events.jsonl`, canonical UTF-8 wire serialization, live peer witness forwarding                             |
-| **HTTP Server & Reverse Dial**    | `tools/vorteo-node/internal/daemon/`                                                                 | Inbound TLS 1.3 HTTP/2 server, self-cert-only `/v1/health`, outbound reverse-dial tunnel loop                                                   |
-| **OS Primitives**                 | `tools/vorteo-node/internal/sys/`                                                                    | `darwin` & `linux` telemetry, process groups (`setpgid`), `SIGSTOP`/`SIGCONT`, rusage/`/proc`, `launchd`/`systemd` units                        |
-| **Self-Updater**                  | `tools/vorteo-node/internal/updater/`                                                                | Ed25519 manifest signing/verification, channel downgrade guard, atomic symlink swap, 60s rollback                                               |
-| **Host Protocol Schemas**         | `packages/protocol/src/nodes.ts`, `dev-environment.ts`                                               | Zod schemas for `nodes.*` WebSocket RPCs, telemetry, audit entries, and legacy Dev migration                                                    |
-| **Host Registry, Client & Tools** | `packages/server/src/server/nodes/`                                                                  | Host identity, `PinnedNodeAgent`, `ExecutionNodeRegistry`, fingerprint-scoped `NodeAuditWitness`, `root-transfer-fs.ts`, 4 agent tools          |
-| **Legacy Dev Migration Engine**   | `packages/server/src/server/execution-installation/dev-migration.ts`, `dev-environment-lifecycle.ts` | Inert-only `dir_fd` migration, content-SHA-256 receipts, pinned payload staging, supervised `convert-to-node`                                   |
-| **Host CLI**                      | `packages/cli/src/commands/node/index.ts`                                                            | `vorteo worker` (alias `vorteo node`) management subcommands                                                                                    |
-| **App UI**                        | `packages/app/src/screens/settings/`, `packages/app/src/task-environments/`                          | Settings -> System -> **Workers**, 4-step Dev migration wizard, Stage 1 multi-select **Workers** picker                                         |
-| **Bootstrap & Release CI**        | `scripts/vorteo-node/install-node.sh`, `.github/workflows/vorteo-node-release.yml`                   | Checksummed multi-source installer and independent `node-*` build/sign pipeline                                                                 |
+| Layer                             | Location                                                                           | Responsibility                                                                                                                                  |
+| --------------------------------- | ---------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Worker CLI & Entrypoint**       | `tools/vorteo-node/cmd/vorteo-node/`                                               | Subcommands (`init`, `link`, `unlink`, `peers`, `serve`, `status`, `doctor`, `service`, `audit`, `manifest`, `update`, `version`, `_fs-helper`) |
+| **Wire Types & Pairing Tokens**   | `tools/vorteo-node/internal/protocol/`                                             | Wire v1 structs, `vnode1.` pairing token encode/decode, capability & priority constants                                                         |
+| **Identity & Pinned mTLS**        | `tools/vorteo-node/internal/identity/`                                             | ECDSA P-256 keypair (`0600`), `ServerTLSConfig` / `ClientTLSConfig`, `peers.json` hot-reload, nonce replay protection                           |
+| **Execution Profiles**            | `tools/vorteo-node/internal/profile/`                                              | Local policy enforcement for `full-user`, `scoped-user`, `multi-tenant-system`, macOS TCC checks                                                |
+| **DRF Scheduler & Pressure**      | `tools/vorteo-node/internal/sched/`, `internal/ledger/`                            | Multi-tenant DRF queue, 24h half-life WAL ledger, memory admission, 5s process-tree accounting, 4-rung ladder, `pressure.sock`                  |
+| **Scoped FS & Transfers**         | `tools/vorteo-node/internal/fsops/`, `internal/transfer/`                          | Go 1.24 `os.OpenRoot` jails, dropped-privilege `_fs-helper`, 4 MiB resumable SHA-256 chunked transfers                                          |
+| **Tamper-Evident Audit**          | `tools/vorteo-node/internal/audit/`                                                | Monotonic ECDSA P-256 hash-chained `events.jsonl`, canonical UTF-8 wire serialization, live peer witness forwarding                             |
+| **HTTP Server & Reverse Dial**    | `tools/vorteo-node/internal/daemon/`                                               | Inbound TLS 1.3 HTTP/2 server, self-cert-only `/v1/health`, outbound reverse-dial tunnel loop                                                   |
+| **OS Primitives**                 | `tools/vorteo-node/internal/sys/`                                                  | `darwin` & `linux` telemetry, process groups (`setpgid`), `SIGSTOP`/`SIGCONT`, rusage/`/proc`, `launchd`/`systemd` units                        |
+| **Self-Updater**                  | `tools/vorteo-node/internal/updater/`                                              | Ed25519 manifest signing/verification, channel downgrade guard, atomic symlink swap, 60s rollback                                               |
+| **Host Protocol Schemas**         | `packages/protocol/src/nodes.ts`                                                   | Zod schemas for `nodes.*` WebSocket RPCs, telemetry, and audit entries                                                                          |
+| **Host Registry, Client & Tools** | `packages/server/src/server/nodes/`                                                | Host identity, `PinnedNodeAgent`, `ExecutionNodeRegistry`, fingerprint-scoped `NodeAuditWitness`, `root-transfer-fs.ts`, 4 agent tools          |
+| **Host CLI**                      | `packages/cli/src/commands/node/index.ts`                                          | `vorteo worker` (alias `vorteo node`) management subcommands                                                                                    |
+| **App UI**                        | `packages/app/src/screens/settings/`, `packages/app/src/task-environments/`        | Settings -> System -> **Workers** and Stage 1 multi-select **Workers** picker                                                                   |
+| **Bootstrap & Release CI**        | `scripts/vorteo-node/install-node.sh`, `.github/workflows/vorteo-node-release.yml` | Checksummed multi-source installer and independent `node-*` build/sign pipeline                                                                 |
 
 ---
 
@@ -202,7 +192,7 @@ Authenticates either an active linked peer **or** the Worker's own `node.crt` (`
 {
   "ok": true,
   "nodeId": "node_a1b2c3d4e5f60718",
-  "name": "studio-worker",
+  "name": "compute-worker",
   "version": "0.1.0-beta.1",
   "wireVersion": 1,
   "profile": "full-user",
@@ -222,7 +212,7 @@ Returns live `NodeInfo` for placement decisions and UI telemetry.
 ```json
 {
   "nodeId": "node_a1b2c3d4e5f60718",
-  "name": "studio-worker",
+  "name": "compute-worker",
   "version": "0.1.0-beta.1",
   "channel": "beta",
   "wireVersion": 1,
@@ -231,7 +221,7 @@ Returns live `NodeInfo` for placement decisions and UI telemetry.
   "auditMode": "buffered",
   "os": "darwin",
   "arch": "arm64",
-  "hostname": "studio.local",
+  "hostname": "worker-01.local",
   "capabilities": ["exec", "fs:read", "fs:write", "transfer", "telemetry"],
   "allowedRoots": [],
   "defaultRoot": "/Users/example",
@@ -269,7 +259,7 @@ Returns live `NodeInfo` for placement decisions and UI telemetry.
   "auditHeadId": "<64-hex-sha256>",
   "draining": false,
   "tailscaleKey": {
-    "dnsName": "studio-worker.tailnet.ts.net",
+    "dnsName": "compute-worker.tailnet.ts.net",
     "expiresAt": 0
   },
   "observedAt": 1797239000
@@ -393,7 +383,7 @@ Designed for multi-gigabyte media masters and build outputs (`DefaultChunkBytes 
 
 ## 4. Local Pressure and Reservation Hook (`pressure.sock`)
 
-To coordinate compute jobs with co-located local LLM inference servers (such as `oMLX` on a Mac Studio) without coupling the two codebases, `vorteo-worker` listens on a private local-only Unix domain socket (`<stateDir>/pressure.sock` by default, mode `0600`). On macOS, the path must remain under `104` bytes (`DarwinMaxUnixSocketPath`); pass `--pressure-socket /tmp/vorteo-pressure.sock` if your state directory path is long.
+To coordinate compute jobs with co-located local LLM inference servers (such as `oMLX` on a shared machine) without coupling the two codebases, `vorteo-worker` listens on a private local-only Unix domain socket (`<stateDir>/pressure.sock` by default, mode `0600`). On macOS, the path must remain under `104` bytes (`DarwinMaxUnixSocketPath`); pass `--pressure-socket /tmp/vorteo-pressure.sock` if your state directory path is long.
 
 | Method & Path       | Body / Response                                                                                                           | Purpose                                                                                                                                                                                            |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -574,33 +564,7 @@ vorteo-worker version
 
 ---
 
-## 9. Guided Legacy Dev Container Migration
-
-Installations created before the Docker-free default can move all conversations to Home through **Settings -> System -> Workers -> Migrate & retire...** (backed by the existing owner-only `/api/installation/owner/dev-environment/change` route; `packages/protocol/src/dev-environment.ts`).
-
-### 4-Step Flow & Safety Invariants
-
-1. **Inspect (`inspect-migration`):** Walks the legacy Dev mount without following symlinks, hashes actual file contents (SHA-256 via inherited `dir_fd`) into `sourceDigest`, and reports conversations, journals, uploads, creations, projects, schedules, `.jsonl` provider transcripts, skipped symlinks, skipped non-inert files, and any unreadable entries.
-2. **Migrate Data (`migrate-data`):**
-   - **Inert-only allowlist:** Copies only `.paseo/` JSON/attachment buckets (`agents`, `agent-journals`, `agent-requests`, `agent-switch-history`, `uploads`, `creations`, `projects`, `schedules`, `message-queues`, `message-queue-attachments`) and `.jsonl` transcripts under `.claude/projects`, `.codex/sessions`, and `.pi/agent/sessions`. Explicitly excludes executable, config, and secret paths (`skill-library`, `.agents`, `.pi/extensions`, `.pi/settings.json`, `local-credential`, `server-id`, daemon keypairs).
-   - **Descriptor-bound I/O & conflict detection:** Reads, backs up (timestamped `0700` directory), and writes strictly through inherited `dir_fd` (`O_NOFOLLOW`, `O_CREAT | O_EXCL`, mode `0600`). Existing Host files are SHA-256 compared: identical files skip cleanly; differing files record `conflictsCount` / `conflictPaths` without overwriting.
-   - **Confined `cwd` remapping:** Normalizes container workspace paths (`/workspace/...`, `/home/paseo/projects/...`, `/home/paseo/...`) with `path.posix.normalize`, confirms containment inside the real Host projects root, and records `vorteo.migrated-from` and `vorteo.legacy-cwd` labels.
-   - **Verified manifest receipt:** Atomically writes `dev-migration-receipt.json` containing the content-hashed `sourceDigest` and a per-file manifest (`scope`, `relPath`, `sourceSha256`, `hostSha256`, `backupSubdir`).
-3. **Destructive Cutover (`remove` or `convert-to-node`):**
-   - **Pre-cutover verification (`verifyMigrationReceiptAndBackup`):** Before either `convert-to-node` or `remove` (for readable Dev data or configured container homes), the Host recomputes content SHA-256 across Dev (catching even same-size/same-mtime edits), parses `dev-migration-receipt.json`, and verifies every manifest entry's bytes in both the backup directory and Host destination. Unresolved conflicts, unreadable entries, empty backups, corrupt receipts, or unavailable sources fail closed.
-   - **Option A — Delete Dev container (`remove`):** Commits a Docker recovery image (`vorteo-dev-recovery:<containerId>`), removes the container by exact ID (never `-v`), and transitions to `removed`.
-   - **Option B — Keep container as a Worker (`convert-to-node`):**
-     1. Probes container OS/arch (`uname -sm`) and `supervisord.conf`.
-     2. Resolves a **version-pinned, SHA-256-verified** Linux Worker payload for the Host's exact `package.json` version — either from a pre-staged Host payload directory (`<installRoot>/worker-payloads/<version>`, `<installRoot>/worker-payloads`, `VORTEO_WORKER_PAYLOAD_DIR`, or `<sourceDir>/dist/vorteo-worker`) containing `VERSION`, `SHA256SUMS.txt`, `install-node.sh`, and `vorteo-node-linux-<arch>`, **or** by cross-compiling from `<sourceDir>/tools/vorteo-node` when Go 1.24+ is installed on the Host. Fails closed before touching legacy `paseo` if neither is available.
-     3. Stages the payload into the container and runs `install-node.sh --payload-dir ... --version <ver> --sha256 <hex> --profile <profile> [--roots /workspace,/home/paseo] --listen 0.0.0.0:9443 --no-service`.
-     4. Captures the durable Docker recovery image (`preserveDevLayer`) **before** modifying `supervisord` or stopping legacy `paseo`.
-     5. Writes a managed `[program:vorteo-worker]` block into `supervisord.conf`, runs `supervisorctl reread && update`, stops legacy `paseo`, starts `vorteo-worker`, verifies `supervisorctl status vorteo-worker` is `RUNNING` both before and after `vorteo-worker doctor --live --expect-profile <profile>` confirms matching live `nodeId`, `fingerprint`, and `profile`.
-     6. On any verification failure, stops `vorteo-worker`, runs `supervisorctl start paseo`, verifies `supervisorctl status paseo` is `RUNNING`, and either confirms verified restoration (staying retryable) or explicitly surfaces recovery failure along with the preserved `recoveryImageId`.
-4. **Receipt:** Transitions to `removed` or `converted` while all primary conversations continue running on Home.
-
----
-
-## 10. Installation, Operations and Independent Self-Updater
+## 9. Installation, Operations and Independent Self-Updater
 
 ### Installing a Standalone Worker
 
@@ -630,9 +594,9 @@ curl -fsSL https://raw.githubusercontent.com/terran-labs/vorteo/main/scripts/vor
 
 Key flags: `--profile`, `--roots`, `--listen`, `--state`, `--bin`, `--channel <beta|stable>`, `--tag <tag>`, `--payload-dir <dir>`, `--payload-url <url>`, `--version <ver>`, `--sha256 <64-hex>`, `--binary <path>`, `--no-service`.
 
-### Setting Up a Shared Multi-Tenant Machine (e.g., Shared Mac Studio)
+### Setting Up a Shared Multi-Tenant Machine
 
-1. Create one dedicated non-root OS user account per friend/Host (for example `vorteo_alice`, `vorteo_bob`) with `0700` home directories.
+1. Create one dedicated non-root OS user account per tenant/Host (for example `vorteo_alice`, `vorteo_bob`) with `0700` home directories.
 2. Initialize the system-wide Worker as root:
    ```sh
    sudo vorteo-worker init \
@@ -642,7 +606,7 @@ Key flags: `--profile`, `--roots`, `--listen`, `--state`, `--bin`, `--channel <b
      --audit-mode strict
    ```
 3. Register the system service (`sudo vorteo-worker service --system --state /var/lib/vorteo-node --binary /usr/local/bin/vorteo-worker`) as a macOS `LaunchDaemon` or Linux `systemd` system unit.
-4. Link each friend's Vorteo Host to their own OS user and fair-share weight:
+4. Link each Vorteo Host to its own OS user and fair-share weight:
    ```sh
    sudo vorteo-worker link <alice-token> --state /var/lib/vorteo-node \
      --tenant alice --os-user vorteo_alice --roots /Users/vorteo_alice/work --share-weight 1.0
@@ -674,9 +638,8 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
 
 ---
 
-## 11. Known Boundaries and Post-MVP Follow-Ups
+## 10. Known Boundaries and Post-MVP Follow-Ups
 
-- **`VORTEO_NODE_RELEASE_KEY` Secret:** Automated `node-*` GitHub Release publication stays fail-closed until repository administrators configure `VORTEO_NODE_RELEASE_KEY`. Until then, standalone Workers install from checksummed `--payload-dir` / `--payload-url` bundles, and Dev container conversion stages or cross-compiles the Host's exact pinned version locally.
+- **`VORTEO_NODE_RELEASE_KEY` Secret:** Automated `node-*` GitHub Release publication stays fail-closed until repository administrators configure `VORTEO_NODE_RELEASE_KEY`. Until then, standalone Workers install from checksummed `--payload-dir` / `--payload-url` bundles.
 - **Stable `node-*` Release Latest Flag:** Before publishing any _stable_ `node-*` GitHub Release, update `.github/workflows/vorteo-node-release.yml` to pass `--latest=false` so stable Worker releases never displace GitHub's `/releases/latest/download/install.sh` redirect for primary Vorteo releases.
-- **Host Conversion Without Go:** On Hosts without Go installed, stage `VERSION`, `SHA256SUMS.txt`, `install-node.sh`, and `vorteo-node-linux-<arch>` under `<installRoot>/worker-payloads/<version>/` before running `convert-to-node`.
-- **Post-MVP Hardening (Planned):** Native Windows `internal/sys` backend (Windows Service / Job Objects) and OS kernel-level audit sensors (macOS Endpoint Security / Linux eBPF or `auditd`).
+- **Post-MVP Hardening (Planned):** Native Windows `internal/sys` backend (Windows Service / Job Objects), signed audit segment rotation, and OS kernel-level audit sensors (macOS Endpoint Security / Linux eBPF or `auditd`).
