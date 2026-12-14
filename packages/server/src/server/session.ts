@@ -402,7 +402,11 @@ import {
 import { archiveByScope, type ActiveWorkspaceRef } from "./workspace-archive-service.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { readWorkspacePreviewOrigin } from "./workspace-preview-origin.js";
-import { previewServiceKey, readPreviewBrokerStatus } from "./preview-broker-status.js";
+import {
+  previewBrokerSupportsRetire,
+  previewServiceKey,
+  readPreviewBrokerStatus,
+} from "./preview-broker-status.js";
 import { admitPreviewRestart, previewBrokerRestarter } from "./preview-broker-restart.js";
 import {
   SessionAuthorization,
@@ -3069,7 +3073,7 @@ export class Session {
       this.dispatchPluginMessage(msg) ??
       this.dispatchPluginRpcMessage(msg, source) ??
       this.dispatchHostServiceMessage(msg, source) ??
-      this.dispatchMiscMessage(msg);
+      this.dispatchMiscMessage(msg, source);
     if (promise) await promise;
   }
 
@@ -4294,7 +4298,7 @@ export class Session {
     }
   }
 
-  private async dispatchMiscMessage(msg: SessionInboundMessage): Promise<void> {
+  private async dispatchMiscMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     switch (msg.type) {
       case "agent.queue.attachment.get.request":
         return this.handleQueueAttachmentRequest(msg);
@@ -4310,7 +4314,7 @@ export class Session {
         return this.handleQuestionRequest(msg);
       case "previews.list.request":
       case "previews.action.request":
-        return this.handlePreviewsRequest(msg);
+        return this.handlePreviewsRequest(msg, source);
       case "agent.goal.get.request":
       case "agent.goal.set.request":
       case "agent.goal.clear.request":
@@ -7222,11 +7226,65 @@ export class Session {
     }
   }
 
+  /** Per-request authenticated owner check on the exact socket that sent the message. */
+  private isAuthenticatedOwnerRequest(source: object | undefined): boolean {
+    return (
+      isOwnerAppClient(this.clientType) &&
+      this.principalId === "owner" &&
+      this.credentialFor(source) === "password"
+    );
+  }
+
+  private orphanReservationState(entry: { desired?: string; status?: string }): string {
+    if (entry.desired !== "running") return "stopped";
+    if (entry.status === "ready") return "ready";
+    if (entry.status === "pending") return "starting";
+    return "not_responding";
+  }
+
+  private async loadGlobalLiveBrokerSnapshot(): Promise<{
+    brokerSupportsRetire?: boolean;
+    brokerCapacity?: import("@getpaseo/protocol/previews").PreviewBrokerCapacity;
+    orphanedReservations?: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[];
+  }> {
+    const brokerStatus = await readPreviewBrokerStatus().catch(() => null);
+    if (!brokerStatus) return { brokerSupportsRetire: false };
+    const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
+    const activeWorkspaces = new Set(
+      (await this.listActiveWorkspaceRefs()).map((workspace) => workspace.workspaceId),
+    );
+    const orphanedReservations: import("@getpaseo/protocol/previews").OrphanedPreviewReservation[] =
+      [];
+    for (const entry of brokerStatus.services.values()) {
+      if (activeWorkspaces.has(entry.workspaceId)) continue;
+      const origin = await readWorkspacePreviewOrigin(entry.workspaceId, entry.service).catch(
+        () => null,
+      );
+      orphanedReservations.push({
+        workspaceId: entry.workspaceId,
+        service: entry.service,
+        ...(origin ? { origin } : {}),
+        state: this.orphanReservationState(entry),
+        ...(entry.stopReason ? { stopReason: entry.stopReason } : {}),
+        ...(entry.stoppedAt && entry.stoppedAt > 0
+          ? { stoppedAt: new Date(entry.stoppedAt * 1000).toISOString() }
+          : {}),
+        ...(entry.error ? { error: entry.error } : {}),
+      });
+    }
+    return {
+      brokerSupportsRetire,
+      ...(brokerStatus.capacity ? { brokerCapacity: brokerStatus.capacity } : {}),
+      orphanedReservations,
+    };
+  }
+
   private async handlePreviewsRequest(
     msg: Extract<
       SessionInboundMessage,
       { type: "previews.list.request" | "previews.action.request" }
     >,
+    source?: object,
   ): Promise<void> {
     const previews = this.agentManager.previews;
     try {
@@ -7240,11 +7298,14 @@ export class Session {
         } else {
           gallery = { revision: 0, versions: [], variantSets: [] };
         }
+        const brokerSnapshot =
+          msg.scope === "globalLiveUrls" ? await this.loadGlobalLiveBrokerSnapshot() : {};
         this.emit({
           type: "previews.list.response",
           payload: {
             requestId: msg.requestId,
             gallery,
+            ...brokerSnapshot,
             error: null,
           },
         });
@@ -7252,10 +7313,26 @@ export class Session {
       }
       // Ratings, picks and pairing tickets are the owner's. Agent bridges, tools and hubs
       // share the daemon credential but never speak for the owner.
-      if (this.clientType !== "mobile" && this.clientType !== "browser")
+      if (!isOwnerAppClient(this.clientType))
         throw new Error("Rate and review previews from the Vorteo app.");
+      const ownerAuthorized = this.isAuthenticatedOwnerRequest(source);
+      if (msg.scope === "global") {
+        if (!ownerAuthorized) {
+          throw new Error(
+            "Only an authenticated owner app session can delete artifacts across workspaces.",
+          );
+        }
+        const { gallery } = await previews.actGlobal(msg.action);
+        this.emit({
+          type: "previews.action.response",
+          payload: { requestId: msg.requestId, gallery, error: null },
+        });
+        return;
+      }
       if (!msg.agentId) throw new Error("Reload Vorteo to use Previews.");
-      const { gallery, ticket } = await previews.act(msg.action, msg.agentId);
+      const { gallery, ticket } = await previews.act(msg.action, msg.agentId, {
+        allowUnloadedAuthorFallback: ownerAuthorized,
+      });
       this.emit({
         type: "previews.action.response",
         payload: { requestId: msg.requestId, gallery, ...(ticket ? { ticket } : {}), error: null },
@@ -10109,38 +10186,93 @@ export class Session {
     }
   }
 
+  private async executePreviewRetire(
+    restarter: NonNullable<ReturnType<typeof previewBrokerRestarter>>,
+    workspaceId: string,
+    scriptName: string,
+  ): Promise<{
+    accepted: boolean;
+    error: string | null;
+    outcome: "retired" | "failed" | "unconfirmed";
+  }> {
+    const terminal = await restarter.submitAndWait(
+      workspaceId,
+      scriptName,
+      "retire",
+      this.getSessionId(),
+    );
+    if (terminal.status === "retired") {
+      return { accepted: true, error: null, outcome: "retired" };
+    }
+    if (terminal.status === "failed") {
+      return {
+        accepted: false,
+        error: terminal.error ?? "Could not retire preview reservation",
+        outcome: "failed",
+      };
+    }
+    return {
+      accepted: false,
+      error: "Preview retirement was not confirmed by the broker",
+      outcome: "unconfirmed",
+    };
+  }
+
   private async handleWorkspaceScriptRestartPreviewRequest(
     request: WorkspaceScriptRestartPreviewRequest,
     source?: object,
   ): Promise<void> {
     const { requestId, workspaceId, scriptName } = request;
-    const respond = (accepted: boolean, refusalCode: string | null, error: string | null) =>
+    const respond = (
+      accepted: boolean,
+      refusalCode: string | null,
+      error: string | null,
+      outcome?: "retired" | "failed" | "unconfirmed",
+    ) =>
       this.emit({
         type: "workspace.script.restart_preview.response",
-        payload: { requestId, workspaceId, scriptName, accepted, refusalCode, error },
+        payload: {
+          requestId,
+          workspaceId,
+          scriptName,
+          accepted,
+          refusalCode,
+          ...(outcome ? { outcome } : {}),
+          error,
+        },
       });
     try {
+      const mode = request.mode ?? "start";
+      if (mode === "retire" && !this.isAuthenticatedOwnerRequest(source)) {
+        respond(false, "owner_app_only", "Only the owner's app can retire a preview here");
+        return;
+      }
       const restarter = previewBrokerRestarter();
+      const brokerStatus = await readPreviewBrokerStatus();
+      const brokerSupportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
       const refusal = admitPreviewRestart({
         credential: this.credentialFor(source),
         restarter,
         brokerAvailable: (await restarter?.available()) ?? false,
+        brokerSupportsRetire,
         workspace: (await this.workspaceRegistry.get(workspaceId)) ?? null,
         hasReservation: (await readWorkspacePreviewOrigin(workspaceId, scriptName)) !== null,
-        broker:
-          (await readPreviewBrokerStatus())?.services.get(
-            previewServiceKey(workspaceId, scriptName),
-          ) ?? null,
+        broker: brokerStatus?.services.get(previewServiceKey(workspaceId, scriptName)) ?? null,
         workspaceId,
         scriptName,
         requester: this.getSessionId(),
-        mode: request.mode ?? "start",
+        mode,
       });
       if (refusal || !restarter) {
         respond(false, refusal?.code ?? "broker_unavailable", refusal?.message ?? null);
         return;
       }
-      await restarter.submit(workspaceId, scriptName, request.mode ?? "start", this.getSessionId());
+      if (mode === "retire") {
+        const result = await this.executePreviewRetire(restarter, workspaceId, scriptName);
+        respond(result.accepted, null, result.error, result.outcome);
+        return;
+      }
+      await restarter.submit(workspaceId, scriptName, mode, this.getSessionId());
       respond(true, null, null);
     } catch (error) {
       respond(

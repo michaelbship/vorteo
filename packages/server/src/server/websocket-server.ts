@@ -1,4 +1,5 @@
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
+import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -2541,6 +2542,16 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
+  private previewControlFeatures(): Record<string, boolean> {
+    if (!this.passwordHash) return {};
+    return {
+      previewRestart: true,
+      previewStop: true,
+      previewStopOutcome: true,
+      ...(cachedPreviewBrokerSupportsRetire() ? { previewRetire: true } : {}),
+    };
+  }
+
   private buildServerInfoStatusPayload(session: Session): ServerInfoStatusPayload {
     const leanAvailable = this.pluginRuntime?.supportsLeanFactoryReads?.() === true;
     return {
@@ -2607,9 +2618,9 @@ export class VoiceAssistantWebSocketServer {
         // has no session that could use it.
         // COMPAT(previewStopOutcome): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Outcomes name their mode, so a client can word a failed stop as a stop.
-        ...(this.passwordHash
-          ? { previewRestart: true, previewStop: true, previewStopOutcome: true }
-          : {}),
+        // COMPAT(previewRetire): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // Advertised only when the running broker consumer positively reports `capabilities.retire`.
+        ...this.previewControlFeatures(),
         workspaceSetupObservation: true,
         workspaceSortTimes: true,
         // COMPAT(providersSnapshot): keep optional until all clients rely on snapshot flow.
@@ -2835,6 +2846,8 @@ export class VoiceAssistantWebSocketServer {
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
+        previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
         projectedSubagentTimeline: true,
         wholeTurnTimeline: true,

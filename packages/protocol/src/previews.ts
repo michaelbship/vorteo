@@ -220,6 +220,28 @@ export type ClearArtifactsInput = z.infer<typeof ClearArtifactsSchema>;
 
 // ---- Client requests -------------------------------------------------------------------
 
+// COMPAT(previewRetire): added December 2026; optional capacity summary published by the broker.
+export const PreviewBrokerCapacitySchema = z.object({
+  active: z.number().int().nonnegative(),
+  activeLimit: z.number().int().positive(),
+  stopped: z.number().int().nonnegative(),
+  stoppedLimit: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+});
+export type PreviewBrokerCapacity = z.infer<typeof PreviewBrokerCapacitySchema>;
+
+// COMPAT(previewRetire): added December 2026; broker reservations whose workspace is archived or absent.
+export const OrphanedPreviewReservationSchema = z.object({
+  workspaceId: z.string(),
+  service: z.string(),
+  origin: z.string().nullable().optional(),
+  state: z.string(),
+  stopReason: z.string().nullable().optional(),
+  stoppedAt: z.string().nullable().optional(),
+  error: z.string().nullable().optional(),
+});
+export type OrphanedPreviewReservation = z.infer<typeof OrphanedPreviewReservationSchema>;
+
 export const PreviewsListRequestSchema = z.object({
   type: z.literal("previews.list.request"),
   requestId: z.string(),
@@ -237,6 +259,10 @@ export const PreviewsListResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     gallery: PreviewGallerySchema.nullable(),
+    // COMPAT(previewRetire): added December 2026; optional broker capability, slot counts and orphaned reservations.
+    brokerSupportsRetire: z.boolean().optional(),
+    brokerCapacity: PreviewBrokerCapacitySchema.optional(),
+    orphanedReservations: z.array(OrphanedPreviewReservationSchema).optional(),
     error: z.string().nullable(),
   }),
 });
@@ -260,7 +286,12 @@ export const PreviewsActionSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("remove"), versionId: PreviewVersionIdSchema }),
   // COMPAT(artifactsV2): added December 2026; sent only when server advertises artifactsV2.
-  z.object({ kind: z.literal("removeLineage"), lineage: z.string().min(1).max(120) }),
+  // COMPAT(previewsGlobalDelete): optional versionId disambiguates global lineage deletion across workspaces.
+  z.object({
+    kind: z.literal("removeLineage"),
+    lineage: z.string().min(1).max(120),
+    versionId: PreviewVersionIdSchema.optional(),
+  }),
   z.object({
     kind: z.literal("clear"),
     scope: z.enum(["thread", "workspace"]),
@@ -275,8 +306,10 @@ export type PreviewsAction = z.infer<typeof PreviewsActionSchema>;
 export const PreviewsActionRequestSchema = z.object({
   type: z.literal("previews.action.request"),
   requestId: z.string(),
-  /** The thread whose card is acting. Actions reach only previews in its workspace. */
+  /** The thread whose card is acting. Omitted only for global owner deletes (`scope: "global"`). */
   agentId: z.string().optional(),
+  // COMPAT(previewsGlobalDelete): added December 2026; sent only when server advertises previewsGlobalDelete.
+  scope: z.enum(["workspace", "global"]).optional(),
   action: PreviewsActionSchema,
 });
 

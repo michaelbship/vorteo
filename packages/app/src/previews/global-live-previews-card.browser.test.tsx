@@ -14,10 +14,19 @@ import { LIVE_PREVIEW_STALE_MS } from "./live-preview-model";
 const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),
   toastShow: vi.fn(),
-  restartPreview: vi.fn(async () => ({ accepted: true })),
+  restartPreview: vi.fn(
+    async (
+      _workspaceId?: string,
+      _scriptName?: string,
+      _mode?: string,
+    ): Promise<{ accepted: boolean; outcome?: string; error?: string | null }> => ({
+      accepted: true,
+    }),
+  ),
   killTerminal: vi.fn(async () => undefined),
   previewsAction: vi.fn(async () => ({ gallery: { revision: 2, versions: [], variantSets: [] } })),
   metaVersions: [] as Array<Record<string, unknown>>,
+  brokerSupportsRetire: undefined as boolean | undefined,
 }));
 
 vi.mock("@/contexts/toast-context", () => ({
@@ -37,7 +46,14 @@ vi.mock("./use-previews", async (importOriginal) => {
   return {
     ...actual,
     useGlobalLivePreviews: () => ({
-      data: { revision: 1, versions: mocks.metaVersions, variantSets: [] },
+      data: {
+        revision: 1,
+        versions: mocks.metaVersions,
+        variantSets: [],
+        ...(mocks.brokerSupportsRetire !== undefined
+          ? { brokerSupportsRetire: mocks.brokerSupportsRetire }
+          : {}),
+      },
     }),
     usePreviewsHttpBase: () => null,
   };
@@ -58,10 +74,20 @@ beforeEach(() => {
   mocks.toastShow.mockReset();
   mocks.restartPreview.mockReset();
   mocks.restartPreview.mockResolvedValue({ accepted: true });
+  mocks.brokerSupportsRetire = undefined;
   mocks.killTerminal.mockReset();
   mocks.previewsAction.mockReset();
-  mocks.previewsAction.mockResolvedValue({
-    gallery: { revision: 2, versions: [], variantSets: [] },
+  mocks.previewsAction.mockImplementation(async () => {
+    mocks.metaVersions = [];
+    const current = useSessionStore.getState().sessions.srv_1;
+    if (current) {
+      useSessionStore.setState({
+        sessions: {
+          srv_1: { ...current, workspaces: new Map(current.workspaces) } as typeof current,
+        },
+      });
+    }
+    return { gallery: { revision: 2, versions: [], variantSets: [] } };
   });
   useLivePreviewCleanupStore.setState({ lastUsedAt: {}, dismissedStopped: {}, sort: "newest" });
   usePanelStore.setState((state) => ({
@@ -206,6 +232,21 @@ function seedSession() {
   });
 }
 
+function removeWorkspaceScriptFromStore(workspaceId?: string, scriptName?: string): void {
+  const current = useSessionStore.getState().sessions.srv_1!;
+  const nextWorkspaces = new Map(current.workspaces);
+  const ws = workspaceId ? nextWorkspaces.get(workspaceId) : undefined;
+  if (ws) {
+    nextWorkspaces.set(ws.id, {
+      ...ws,
+      scripts: ws.scripts.filter((script) => script.scriptName !== scriptName),
+    });
+  }
+  useSessionStore.setState({
+    sessions: { srv_1: { ...current, workspaces: nextWorkspaces } as typeof current },
+  });
+}
+
 function mountCard(): HTMLDivElement {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const container = document.createElement("div");
@@ -230,6 +271,12 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
   it("deletes all stopped previews and stops running previews unused for 1+ day", async () => {
     await page.viewport(1280, 800);
     seedSession();
+    mocks.brokerSupportsRetire = true;
+    mocks.restartPreview.mockImplementation(async (workspaceId, scriptName, mode) => {
+      if (mode !== "retire") return { accepted: true };
+      removeWorkspaceScriptFromStore(workspaceId, scriptName);
+      return { accepted: true, outcome: "retired", error: null };
+    });
     mountCard();
 
     await expect
@@ -274,6 +321,9 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     await deleteStoppedItem.click();
 
     await expect.poll(() => mocks.confirm.mock.calls.length).toBe(1);
+    await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(2);
+    expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stopped_plain", "deck-review", "retire");
+    expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stopped_art", "web-art", "retire");
     await expect.poll(() => mocks.previewsAction.mock.calls.length).toBe(1);
     expect(mocks.previewsAction).toHaveBeenCalledWith(
       { kind: "removeLineage", lineage: "vehicle-lab-v2" },
@@ -292,7 +342,7 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     await page.getByTestId("global-live-previews-cleanup-stop-stale").click();
 
     await expect.poll(() => mocks.confirm.mock.calls.length).toBe(2);
-    await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(1);
+    await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(3);
     expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stale", "web-stale", "stop");
     expect(mocks.toastShow).toHaveBeenCalledWith("Stopping 1 unused preview");
   });
@@ -356,5 +406,157 @@ describe("GlobalLivePreviewsCard batch cleanup menu", () => {
     await filterTrigger.click();
     await expect.element(page.getByTestId("global-live-previews-sort-newest")).toBeVisible();
     await expect.element(page.getByTestId("global-live-previews-filter-running")).toBeVisible();
+  });
+
+  it("retires stopped previews in the broker and uses global delete only after terminal retired confirmation", async () => {
+    await page.viewport(1280, 800);
+    seedSession();
+    mocks.brokerSupportsRetire = true;
+    mocks.restartPreview.mockResolvedValue({ accepted: true, outcome: "retired", error: null });
+    const session = useSessionStore.getState().sessions.srv_1!;
+    useSessionStore.setState({
+      sessions: {
+        srv_1: {
+          ...session,
+          serverInfo: {
+            ...session.serverInfo,
+            features: {
+              ...session.serverInfo?.features,
+              previewRetire: true,
+              previewsGlobalDelete: true,
+            },
+          },
+        } as typeof session,
+      },
+    });
+    mountCard();
+
+    await page.getByTestId("global-live-previews-cleanup-trigger").click();
+    await page.getByTestId("global-live-previews-cleanup-delete-stopped").click();
+
+    await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(2);
+    expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stopped_plain", "deck-review", "retire");
+    expect(mocks.restartPreview).toHaveBeenCalledWith("wks_stopped_art", "web-art", "retire");
+    await expect.poll(() => mocks.previewsAction.mock.calls.length).toBe(1);
+    expect(mocks.previewsAction).toHaveBeenCalledWith(
+      { kind: "removeLineage", lineage: "vehicle-lab-v2", versionId: "ver_stopped_art_1234" },
+      "agent_art",
+      { scope: "global" },
+    );
+  });
+
+  it("preserves row, artifact metadata, and actionable controls when broker retire fails or is non-terminal", async () => {
+    await page.viewport(1280, 800);
+    seedSession();
+    mocks.brokerSupportsRetire = true;
+    // First call returns failed; second returns accepted without terminal outcome.
+    mocks.restartPreview
+      .mockResolvedValueOnce({
+        accepted: false,
+        outcome: "failed",
+        error: "Mapping removal requires administrator review",
+      })
+      .mockResolvedValueOnce({
+        accepted: true,
+      });
+    const session = useSessionStore.getState().sessions.srv_1!;
+    useSessionStore.setState({
+      sessions: {
+        srv_1: {
+          ...session,
+          serverInfo: {
+            ...session.serverInfo,
+            features: {
+              ...session.serverInfo?.features,
+              previewRetire: true,
+              previewsGlobalDelete: true,
+            },
+          },
+        } as typeof session,
+      },
+    });
+    mountCard();
+
+    await page.getByTestId("global-live-previews-cleanup-trigger").click();
+    await page.getByTestId("global-live-previews-cleanup-delete-stopped").click();
+
+    await expect.poll(() => mocks.restartPreview.mock.calls.length).toBe(2);
+    expect(mocks.previewsAction).not.toHaveBeenCalled();
+    expect(Object.keys(useLivePreviewCleanupStore.getState().dismissedStopped)).toHaveLength(0);
+    await expect
+      .element(page.getByTestId("global-live-previews-card-count"))
+      .toHaveTextContent("4");
+    await expect
+      .element(page.getByTestId("global-live-preview-srv_1:wks_stopped_art:web-art"))
+      .toBeVisible();
+  });
+
+  it("preserves broker-backed rows on older consumers without sending retire while keeping standalone URL deletion usable", async () => {
+    await page.viewport(1280, 800);
+    seedSession();
+    mocks.brokerSupportsRetire = false;
+    mocks.metaVersions.push({
+      id: "ver_standalone_12345",
+      lineage: "standalone-link",
+      number: 1,
+      kind: "url",
+      title: "Standalone Demo",
+      liveUrl: "https://lab.example.ts.net:32999/",
+      workspaceId: "wks_standalone",
+      agentId: "agent_gone",
+      createdAt: new Date(Date.now() - 4_000_000).toISOString(),
+      hasThumbnail: false,
+      annotations: [],
+    });
+    const session = useSessionStore.getState().sessions.srv_1!;
+    useSessionStore.setState({
+      sessions: {
+        srv_1: {
+          ...session,
+          serverInfo: {
+            ...session.serverInfo,
+            features: {
+              ...session.serverInfo?.features,
+              previewRetire: true,
+              previewsGlobalDelete: true,
+            },
+          },
+        } as typeof session,
+      },
+    });
+    mountCard();
+
+    // Broker-backed stopped previews have no delete button on an older consumer and stay visible.
+    expect(
+      document.querySelector(
+        '[data-testid="global-live-preview-dismiss-srv_1:wks_stopped_art:web-art"]',
+      ),
+    ).toBeNull();
+    await expect
+      .element(page.getByTestId("global-live-preview-srv_1:wks_stopped_art:web-art"))
+      .toBeVisible();
+
+    // Standalone URL artifact still shows and triggers delete even without broker retire support.
+    const standaloneDelete = page.getByTestId(
+      "global-live-preview-dismiss-srv_1:url:ver_standalone_12345",
+    );
+    await expect.element(standaloneDelete).toBeVisible();
+    await standaloneDelete.click();
+    await page
+      .getByTestId("global-live-preview-delete-confirm-srv_1:url:ver_standalone_12345")
+      .click();
+    await expect.poll(() => mocks.previewsAction.mock.calls.length).toBe(1);
+    expect(mocks.previewsAction).toHaveBeenCalledWith(
+      { kind: "removeLineage", lineage: "standalone-link", versionId: "ver_standalone_12345" },
+      "agent_gone",
+      { scope: "global" },
+    );
+
+    // Batch "Delete stopped previews" stays disabled for broker-backed rows on older consumers.
+    await page.getByTestId("global-live-previews-cleanup-trigger").click();
+    await expect
+      .element(page.getByTestId("global-live-previews-cleanup-delete-stopped"))
+      .toHaveAttribute("aria-disabled", "true");
+    expect(mocks.restartPreview).not.toHaveBeenCalled();
   });
 });
