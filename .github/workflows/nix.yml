@@ -1,8 +1,9 @@
 name: Nix
 
 on:
-  push:
-    branches: [main]
+  # Vorteo: nightly and on demand, not on every merge to main.
+  schedule:
+    - cron: "47 8 * * *"
   # Vorteo: the desktop package builds run only on demand while PWA releases are the only channel.
   workflow_dispatch:
 
