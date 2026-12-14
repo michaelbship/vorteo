@@ -1963,7 +1963,7 @@ test.each(["approve", "finish-current-turns"] as const)(
   },
 );
 
-test.each(["missing", "damaged", "original", "other revision"])(
+test.each(["missing", "damaged", "original", "other revision", "corrupt observation"])(
   "Host readiness recovery respects the original phase receipt: %s",
   async (evidence) => {
     const directory = await mkdtemp(path.join(tmpdir(), "host-phase-"));
@@ -1975,6 +1975,7 @@ test.each(["missing", "damaged", "original", "other revision"])(
       let installed = false;
       const executor: RestartExecutor = {
         ...f.executor,
+        restart: vi.fn(async () => "ready"),
         captureRestartContinuation: async () => {},
         releaseRestartContinuation: release,
         prepareInstallation: async () => {},
@@ -2006,13 +2007,21 @@ test.each(["missing", "damaged", "original", "other revision"])(
       queue.decide(job.id, job.revision, "approve", update.sha256);
       await queue.drain();
       expect(queue.list()[0].status).toBe("running");
+      const heldId = queue.list()[0].continuationCaptureId ?? job.id;
       const name = (await readdir(directory)).find((entry) => entry.startsWith("host-phase-"))!;
       const file = path.join(directory, name);
-      if (evidence === "missing") await rm(file);
+      if (evidence === "missing" || evidence === "corrupt observation") await rm(file);
       if (evidence === "damaged") await writeFile(file, "{");
       if (evidence === "other revision") {
         const record = JSON.parse(await readFile(file, "utf8"));
         await writeFile(file, JSON.stringify({ ...record, revision: randomUUID() }));
+      }
+      if (evidence === "corrupt observation") {
+        await writeFile(
+          path.join(directory, name.replace("host-phase-", "host-phase-observation-")),
+          "{",
+          { mode: 0o600 },
+        );
       }
       const recovered = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
       await vi.advanceTimersByTimeAsync(49);
@@ -2027,6 +2036,11 @@ test.each(["missing", "damaged", "original", "other revision"])(
         expect(recovered.verifiedInstalledCommit(recovered.list()[0])).toBe(update.sourceCommit);
         expect(release).toHaveBeenCalledOnce();
       }
+      if (evidence === "corrupt observation") {
+        await recovered.drain();
+        expect(recovered.verifiedInstalledCommit(recovered.list()[0])).toBeNull();
+        expect(release).not.toHaveBeenCalled();
+      }
       const reopened = new InstallationRestarts(f.journal, executor, Date.now, {}, startup);
       await vi.advanceTimersByTimeAsync(60);
       await reopened.drain();
@@ -2034,13 +2048,22 @@ test.each(["missing", "damaged", "original", "other revision"])(
       expect(reopened.verifiedInstalledCommit(reopened.list()[0])).toBe(
         installed ? update.sourceCommit : null,
       );
-      expect(reopened.list()[0].status).toBe(evidence === "original" ? "failed" : "running");
+      expect(reopened.list()[0]).toMatchObject({ status: "failed", holdReleased: true });
+      expect(release).toHaveBeenCalledWith("host", heldId, "cancelled");
       published = true;
       await reopened.drain();
       await reopened.drain();
       if (evidence === "original")
         expect(reopened.verifiedInstalledCommit(reopened.list()[0])).toBe(update.sourceCommit);
       expect(release).toHaveBeenCalledOnce();
+      expect(reopened.list()[0].status).toBe("failed");
+      const unrelated = reopened.request(
+        { target: "container-daemon", reason: "Restart Dev" },
+        "owner",
+      );
+      reopened.decide(unrelated.id, unrelated.revision, "approve");
+      await reopened.drain();
+      expect(reopened.list().find((item) => item.id === unrelated.id)?.status).toBe("succeeded");
       expect(executor.installUpdate).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();

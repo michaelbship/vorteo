@@ -1472,10 +1472,13 @@ export function createReleaseUpgradeRuntime(input: {
       if (!snapshots || !restoreDirectory)
         throw new RestartRequestError("Snapshots are unavailable on this installation");
       if (typeof services === "string") throw new RestartRequestError(services);
-      if (upgrades?.dispatching() || sourceUpgrades?.dispatching())
-        throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
-      if (readRestoreStatus()?.status === "running")
-        throw new RestartRequestError("A restore is already running");
+      const assertRestoreAvailable = () => {
+        if (upgrades?.dispatching() || sourceUpgrades?.dispatching())
+          throw new RestartRequestError("Wait for the running upgrade to finish before restoring");
+        if (readRestoreStatus()?.status === "running")
+          throw new RestartRequestError("A restore is already running");
+      };
+      assertRestoreAvailable();
       const snapshot = snapshots.read(request.id);
       const confirmed = [
         ...new Set(request.parts.map((part) => SnapshotPartKindSchema.parse(part))),
@@ -1492,6 +1495,7 @@ export function createReleaseUpgradeRuntime(input: {
       snapshots.storedParts(snapshot);
       // The current state stays restorable: take one more snapshot before replacing it.
       const before = await snapshots.take({ reason: "restore" });
+      assertRestoreAvailable();
       snapshots.prune([before.id, snapshot.id]);
       const id = randomUUID();
       const now = new Date().toISOString();

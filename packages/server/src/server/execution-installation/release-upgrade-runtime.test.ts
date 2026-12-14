@@ -399,6 +399,48 @@ test("an approved source upgrade holds off release upgrades and snapshot restore
   ).rejects.toThrow("running upgrade");
 });
 
+test("restore refuses a detached installer dispatched during the safety snapshot", async () => {
+  const installation = installerInstallation();
+  const deployment = installation.config.deployment!;
+  touch(
+    path.join(installation.release, ".installer-release.json"),
+    JSON.stringify({ revision: INSTALLED }),
+  );
+  symlinkSync(installation.release, deployment.hostReleaseLink!);
+  mkdirSync(deployment.hostHome!, { recursive: true });
+  mkdirSync(installation.config.stateDir, { recursive: true });
+  const launched = path.join(root, "installer-command.json");
+  touch(
+    path.join(deployment.sourceDirectory, "scripts/installer/main.mjs"),
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched)}, JSON.stringify(process.argv.slice(2))); `,
+  );
+  const tag = "release-26.11.3002";
+  const commit = "4".repeat(40);
+  const rt = runtime([], installation, async (_command, args) => {
+    if (args.includes("ls-remote")) return `${commit}\trefs/tags/${tag}\n`;
+    return args.includes("rev-parse") ? commit : "";
+  });
+  const snapshots = rt.snapshots!;
+  const snapshot = await rt.takeSnapshot();
+  const upgrades = rt.upgrades!;
+  const pending = await upgrades.request(tag);
+  vi.spyOn(snapshots, "take").mockImplementationOnce(async () => {
+    upgrades.decide(pending.id, pending.revision, "approve");
+    await upgrades.drain();
+    await expect.poll(() => existsSync(launched)).toBe(true);
+    expect(JSON.parse(readFileSync(launched, "utf8"))).toContain("host-release");
+    const journal = JSON.parse(
+      readFileSync(path.join(installation.config.stateDir, "upgrades/journal.json"), "utf8"),
+    );
+    expect(journal.upgrades[0].private.hostJobId).toBe(`installer-${pending.id}`);
+    return snapshot;
+  });
+  await expect(
+    rt.restore({ id: snapshot.id, parts: snapshot.parts.map((part) => part.kind) }),
+  ).rejects.toThrow("running upgrade");
+  expect(existsSync(path.join(snapshots.root, ".restores"))).toBe(false);
+});
+
 test("a detached installer keeps both upgrade queues fenced through missing and malformed outcomes", async () => {
   const installation = installerInstallation();
   const id = "00000000-0000-4000-8000-0000000000a1";

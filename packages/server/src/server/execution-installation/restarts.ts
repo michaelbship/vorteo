@@ -145,6 +145,14 @@ const HostObservation = HostPhase.pick({
 });
 type HostObservation = z.infer<typeof HostObservation>;
 
+const HostRecovery = HostPhase.pick({
+  id: true,
+  revision: true,
+  sourceSha256: true,
+  deadline: true,
+});
+type HostRecovery = z.infer<typeof HostRecovery>;
+
 export interface InstallUpdateOptions {
   /** Replace the whole service, as an owner approve does, after the turns hold settles. */
   serviceRestart: boolean;
@@ -162,7 +170,7 @@ export interface RestartStartupOptions {
   hostBuildDeadlineMs?: number;
   hostPhaseState?: {
     read(key: string): unknown;
-    write(key: string, receipt: HostPhase | HostObservation): void;
+    write(key: string, receipt: HostPhase | HostObservation | HostRecovery): void;
   };
   /** How long a finish-current-turns hold may wait before applying its deadline policy. */
   finishTurnsDeadlineMs?: number;
@@ -492,6 +500,7 @@ export class InstallationRestarts {
   private readonly dispatchDeadlineMs: number;
   private readonly hostPhaseState: RestartStartupOptions["hostPhaseState"];
   private readonly observedFailedAt = new Map<string, number>();
+  private readonly memoryRecovery = new Map<string, HostRecovery>();
   private readonly memoryObservations = new Map<string, HostObservation>();
   private readonly memoryPhases = new Map<string, HostPhase>();
   private readonly hostBuildDeadlineMs: number;
@@ -4230,36 +4239,52 @@ export class InstallationRestarts {
     return this.retainedHostDispatch(job);
   }
 
+  // Observation evidence can be unreadable independently of the recovery clock.
+  // This receipt only limits read-only recovery of the retained dispatch.
+  private untimedRecoveryDeadline(job: RestartJob): number {
+    const key = "recovery-" + this.phaseKey(job);
+    try {
+      const raw = this.hostPhaseState
+        ? this.hostPhaseState.read(key)
+        : this.memoryRecovery.get(key);
+      if (raw !== undefined) {
+        const saved = HostRecovery.parse(raw);
+        return saved.id === job.id &&
+          saved.revision === job.revision &&
+          saved.sourceSha256 === job.update?.sha256
+          ? saved.deadline
+          : this.now();
+      }
+      let deadline = this.now() + this.dispatchDeadlineMs;
+      try {
+        deadline = Math.min(deadline, this.hostObservation(job).holdReleaseAfter ?? deadline);
+      } catch {
+        // An unreadable legacy observation cannot establish installed identity.
+      }
+      const saved = {
+        id: job.id,
+        revision: job.revision,
+        sourceSha256: job.update!.sha256,
+        deadline,
+      };
+      if (this.hostPhaseState) this.hostPhaseState.write(key, saved);
+      else this.memoryRecovery.set(key, saved);
+      return deadline;
+    } catch {
+      // A cutoff that cannot be read or persisted cannot authorize more observation time.
+      return this.now();
+    }
+  }
+
   private async recoverUntimedHost(job: RestartJob): Promise<void> {
     if (!this.retainedHostDispatch(job)) return;
-    let observed = this.hostObservation(job);
-    // This bounds the hold while observing a lost dispatch. It grants no
-    // authority to activate, publish, or expire the original dispatch.
-    const releaseAfter = observed.holdReleaseAfter ?? this.now() + this.dispatchDeadlineMs;
-    if (observed.holdReleaseAfter === undefined) {
-      observed = { ...observed, holdReleaseAfter: releaseAfter };
-      this.saveHostObservation(job, observed);
-    }
-    if (
-      this.now() >= releaseAfter &&
-      !job.holdReleased &&
-      (job.finishCurrentTurns || job.continuationCaptureRequested)
-    )
-      await this.releaseCompletedHold(job);
-    const state = await this.observeHost(
-      job,
-      undefined,
-      Math.max(
-        1,
-        Math.min(
-          this.dispatchDeadlineMs,
-          releaseAfter > this.now() ? releaseAfter - this.now() : this.dispatchDeadlineMs,
-        ),
-      ),
-    );
+    const deadline = this.untimedRecoveryDeadline(job);
+    const state =
+      this.now() < deadline ? await this.observeHost(job, undefined, deadline - this.now()) : null;
     const current = this.retainedHostDispatch(job);
     if (!current || this.readPhase(job)) return;
-    if (state === "published") {
+    const expired = this.now() >= deadline;
+    if (!expired && state === "published") {
       this.replace({
         ...current,
         status: "succeeded",
@@ -4269,11 +4294,25 @@ export class InstallationRestarts {
     }
     const installed = this.verifiedInstalledCommit(job);
     const detail = installed
-      ? `Verified installed Host ${installed}. Publication is unconfirmed. The original dispatch remains fenced.`
-      : "Dispatch timing is unavailable. Checking the original Host activation without replay.";
+      ? `Verified installed Host ${installed}. Publication is unconfirmed.`
+      : "Host activation and publication are unconfirmed.";
+    if (expired) {
+      const failed = {
+        ...current,
+        status: "failed" as const,
+        detail: `Recovery expired. ${detail} The dispatch was not replayed.`,
+      };
+      this.replace(failed);
+      if (
+        !failed.holdReleased &&
+        (failed.finishCurrentTurns || failed.continuationCaptureRequested)
+      )
+        await this.releaseCompletedHold(failed);
+      return;
+    }
     if (current.detail !== detail) this.replace({ ...current, detail });
     if (
-      (installed || this.now() >= releaseAfter) &&
+      installed &&
       !current.holdReleased &&
       (current.finishCurrentTurns || current.continuationCaptureRequested)
     )
