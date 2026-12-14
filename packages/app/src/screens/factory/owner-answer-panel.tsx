@@ -17,6 +17,7 @@ import {
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { FactoryScopeEntry } from "./all-factories-model";
+import { QuestionDescription } from "@/open-questions/question-description";
 import { useFactoryPlugin } from "./availability";
 import { boundedFactoryRead } from "./factory-reads";
 import {
@@ -151,7 +152,10 @@ function OwnerQuestion({
   return (
     <View style={styles.question}>
       <Text style={styles.questionLabel}>{question.question}</Text>
-      {question.why ? <Text style={styles.detail}>{question.why}</Text> : null}
+      {question.why ? (
+        // Read the same as in the Open questions card: Markdown when it has structure.
+        <QuestionDescription why={question.why} testID="factory-owner-question-why" />
+      ) : null}
       {showControls &&
         (question.options?.length ? (
           <View style={styles.actions}>

@@ -14,24 +14,20 @@ const UpdateQuestionsSchema = z.object({ mutation: QuestionMutationSchema }).str
 // (Gemini function declarations) register the tool with typed parameters instead of dropping
 // nested oneOf schemas. The handler still validates every call with UpdateQuestionsSchema.
 const QuestionMediaToolSchema = z.object({
-  id: z.string().optional().describe("Existing frozen media ID when updating an option."),
-  path: z
-    .string()
-    .optional()
-    .describe("Absolute path to an image, audio or video file on disk to attach to this choice."),
-  caption: z.string().optional().describe("Optional short caption shown in the gallery."),
+  id: z.string().optional().describe("Frozen media ID for updates."),
+  path: z.string().optional().describe("Absolute path on the question's host."),
+  caption: z.string().optional(),
 });
 
 const QuestionOptionToolSchema = z.object({
-  id: z.string().describe("Stable option ID returned with the answer."),
-  label: z.string().describe("Button text."),
-  description: z.string().optional().describe("Optional one-line detail."),
+  id: z.string().describe("ID returned in the answer."),
+  label: z.string(),
+  description: z.string().optional(),
   media: z
     .array(QuestionMediaToolSchema)
     .optional()
-    .describe(
-      "Optional images, audio clips or videos for this choice. Use an absolute path on the question’s host for each new file and an optional caption.",
-    ),
+    .describe("Images, audio or video for this option."),
+  needsNote: z.boolean().optional().describe("Require a note for this choice."),
 });
 
 const QUESTION_INPUT_VARIANT_KEYS: Record<string, readonly string[]> = {
@@ -59,59 +55,41 @@ function stripIrrelevantQuestionInputFields(value: unknown): unknown {
 const QuestionInputToolSchema = z.preprocess(
   stripIrrelevantQuestionInputFields,
   z.object({
-    kind: z.enum(["text", "confirm", "choice", "multi"]).describe("How the owner answers."),
-    multiline: z.boolean().optional().describe("For text: use a taller field."),
-    yesLabel: z.string().optional().describe('For confirm: label for "yes". Default Yes.'),
-    noLabel: z.string().optional().describe('For confirm: label for "no". Default No.'),
-    options: z
-      .array(QuestionOptionToolSchema)
-      .optional()
-      .describe("For choice (2-6) or multi (2-12): selectable options."),
-    min: z.number().int().optional().describe("For multi: minimum selections."),
-    max: z.number().int().optional().describe("For multi: maximum selections."),
+    kind: z.enum(["text", "confirm", "choice", "multi"]),
+    multiline: z.boolean().optional().describe("Text: taller field."),
+    yesLabel: z.string().optional().describe("Confirm: defaults to Yes."),
+    noLabel: z.string().optional().describe("Confirm: defaults to No."),
+    options: z.array(QuestionOptionToolSchema).optional().describe("Choice: 2-6. Multi: 2-12."),
+    min: z.number().int().min(0).max(12).optional().describe("Multi only."),
+    max: z.number().int().min(1).max(12).optional().describe("Multi only."),
     allowOther: z
       .boolean()
       .optional()
-      .describe("Offer an Other answer with free text. Defaults to true; set false for binaries."),
+      .describe("Offer a free-text Other answer. Defaults to true."),
   }),
 );
 
 const QuestionMutationToolSchema = z
   .object({
-    operation: z.enum(["ask", "update", "withdraw"]).describe("Question mutation operation."),
-    id: z
-      .string()
-      .describe("Question UUID. Fresh UUID for ask; existing UUID for update or withdraw."),
-    question: z
-      .string()
-      .optional()
-      .describe(
-        "Required for ask. Short question the owner can answer without reading the thread.",
-      ),
+    operation: z.enum(["ask", "update", "withdraw"]),
+    id: z.string().describe("Fresh UUID for ask. Existing UUID otherwise."),
+    question: z.string().optional().describe("Required for ask. One short line."),
     why: z
       .string()
       .optional()
-      .describe("Required for ask. Why this needs the owner and what stays blocked."),
-    recommendedDefault: z
-      .string()
-      .optional()
-      .describe("Required for ask. The answer you recommend in words."),
-    blocks: z
-      .array(z.string())
-      .optional()
-      .describe("IDs of this thread's checklist tasks that wait for the answer."),
+      .describe("Required for ask. Why the owner needs to decide, in Markdown."),
+    recommendedDefault: z.string().optional().describe("Required for ask. Recommended answer."),
+    blocks: z.array(z.string()).optional().describe("Checklist task IDs waiting for the answer."),
     defaultAppliesAfter: z
       .string()
       .nullable()
       .optional()
-      .describe("Optional ISO UTC time at least 15m ahead, or null on update to clear."),
-    input: QuestionInputToolSchema.optional().describe(
-      "Omit for free text; confirm (yes/no), choice, multi, or text.",
-    ),
+      .describe("ISO UTC at least 15m ahead. Null clears on update."),
+    input: QuestionInputToolSchema.optional().describe("Defaults to free text."),
     recommendedOptionIds: z
       .array(z.string())
       .optional()
-      .describe("Required for confirm, choice and multi: recommended option IDs."),
+      .describe("Required for confirm, choice and multi."),
   })
   .strict();
 
@@ -129,8 +107,7 @@ export function createQuestionTools(
     {
       name: "get_questions",
       title: "Read your thread's open questions",
-      description:
-        "Read the questions this thread asked the owner, in ask order, with their status (open, answered, withdrawn) and any owner answer. Answers are the owner's decisions for those questions only.",
+      description: "Read this thread's questions, statuses and answers in ask order.",
       inputSchema: ReadQuestionsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
@@ -144,7 +121,7 @@ export function createQuestionTools(
       name: "update_questions",
       title: "Ask or revise a question for the owner",
       description:
-        "Use for every question you ask the owner, including non-blocking questions. Revise or withdraw an open question here. ask requires fresh UUID id, question, why, and recommendedDefault; optional blocks (checklist task IDs), input (confirm/choice/multi/text; pass recommendedOptionIds for non-text; attach 1+ images or audio/video clips directly to choice/multi options via media: [{ path, caption? }] instead of publishing them to Artifacts), and defaultAppliesAfter (ISO UTC >=15m ahead; null on update clears). Continue independent work while waiting; never answer your own question.",
+        "Use for every question, including non-blocking questions. Ask with fresh UUID, question, Markdown why, and recommendedDefault. Update or withdraw by ID.",
       inputSchema: UpdateQuestionsToolSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {

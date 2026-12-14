@@ -12,8 +12,7 @@ export function createThreadGoalTools(
     {
       name: "get_thread_goal",
       title: "Read your thread goal",
-      description:
-        "Read this thread's existing goal before editing it. Returns the native objective, status, usage, budget, edit revision and restart or queue hold. Does not create or replace a goal.",
+      description: "Read this thread's existing goal, usage, budget, revision and holds.",
       inputSchema: z.object({}).strict(),
       outputSchema: { state: AgentGoalStateSchema },
       handler: async () => {
@@ -30,7 +29,7 @@ export function createThreadGoalTools(
       name: "update_thread_goal",
       title: "Update your thread goal",
       description:
-        "Edit this thread's objective or status while preserving usage and budget. Call get_thread_goal first; copy its observed threadId, objective, status, createdAt, updatedAt, and tokenBudget into expectedGoal, plus state.editRevision into expectedRevision when present. Keep text plain for the owner. Revise only within the owner's authorized scope, resume an owner-paused goal only when the owner asks, and mark it complete only when achieved. Never raise budgets, bypass limits or holds, edit another thread, or revive completed goals; re-read on conflict.",
+        "Edit this thread's goal within owner scope. Read get_thread_goal first and copy the observed fields into expectedGoal and editRevision into expectedRevision. Re-read on conflict. Preserve budgets and holds. Resume an owner pause only on request. Complete only when achieved.",
       inputSchema: ThreadGoalEditSchema,
       outputSchema: { state: AgentGoalStateSchema },
       handler: async (input) => {

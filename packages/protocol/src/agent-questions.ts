@@ -53,6 +53,12 @@ export const QuestionOptionSchema = z.object({
     .describe(
       "Optional images, audio clips or videos attached to this choice (pass absolute file paths in path).",
     ),
+  // Added December 2026. Older apps ignore it and send the answer without words; the daemon's
+  // COMPAT(agentQuestionNeedsNote) shim in questions/model.ts tells the agent.
+  needsNote: z
+    .boolean()
+    .optional()
+    .describe("Choice only: picking this answer opens a box for the owner's words, as for Change."),
 });
 export type QuestionOption = z.infer<typeof QuestionOptionSchema>;
 
@@ -147,7 +153,9 @@ const QuestionFields = {
     .trim()
     .min(1)
     .max(2000)
-    .describe("Why this needs the owner and what stays blocked until it is answered."),
+    .describe(
+      "Why this needs the owner and what stays blocked until it is answered. Markdown: paragraphs, bullets with sub-bullets, numbered steps, **bold**, `code`.",
+    ),
   recommendedDefault: z
     .string()
     .trim()

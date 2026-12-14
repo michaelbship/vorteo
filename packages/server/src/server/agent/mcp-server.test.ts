@@ -42,6 +42,9 @@ import { tmpdir } from "node:os";
 
 import { z } from "zod";
 
+import { PreviewsService } from "../previews/service.js";
+import { PreviewStore } from "../previews/store.js";
+
 import { createTestLogger } from "../../test-utils/test-logger.js";
 
 import {
@@ -9695,6 +9698,14 @@ describe("thread checklist MCP tools", () => {
       registry: storage,
       logger,
     });
+    agentManager.previews = new PreviewsService({
+      store: new PreviewStore(join(workdir, "previews")),
+      deliver: async () => undefined,
+      describeAgent: () => null,
+      onChanged: () => undefined,
+      loopbackBaseUrl: () => null,
+      warn: () => undefined,
+    });
     const agent = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
@@ -9741,23 +9752,45 @@ describe("thread checklist MCP tools", () => {
         }
       };
 
+      // Go encoding/json escapes HTML characters and Unicode line separators.
+      function goJson(value: unknown): string {
+        return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (character) => {
+          return "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0");
+        });
+      }
+
       const { tools } = await client.listTools();
       expect(tools.length).toBeGreaterThanOrEqual(70);
+      expect(tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining([
+          "browser_list_tabs",
+          "publish_artifact",
+          "publish_preview",
+          "get_preview_feedback",
+          "update_questions",
+        ]),
+      );
+      let catalogTokens = 0;
       for (const tool of tools) {
         expect(tool.inputSchema.type, `${tool.name} root schema must be object`).toBe("object");
         const serializedSchema = JSON.stringify(tool.inputSchema);
         expect(serializedSchema, `${tool.name} must not emit oneOf`).not.toContain('"oneOf"');
         assertOnlyNullableAnyOf(tool.inputSchema);
-        const totalBytes = Buffer.byteLength(
-          JSON.stringify({
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.inputSchema,
-          }),
-          "utf8",
-        );
-        expect(totalBytes, `${tool.name} exceeds 4096 bytes (${totalBytes})`).toBeLessThan(4096);
+        const declaration = {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        };
+        const totalBytes = Buffer.byteLength(JSON.stringify(declaration), "utf8");
+        expect(totalBytes, `${tool.name} exceeds the JSON byte limit`).toBeLessThan(4096);
+        const goBytes = Buffer.byteLength(goJson(declaration), "utf8");
+        expect(goBytes, `${tool.name} exceeds the Go JSON byte limit`).toBeLessThan(4096);
+        const tokenInput = `${tool.name}\n${tool.description ?? ""}\n${goJson(tool.inputSchema)}`;
+        catalogTokens += Math.ceil(Buffer.byteLength(tokenInput, "utf8") / 3);
       }
+      // Antigravity 1.5.18 eagerly loads ACP MCP tools into a 20,000-token shared budget.
+      // Reserve at least 5,500 tokens for skills, workflows, and other tools.
+      expect(catalogTokens, "Antigravity MCP catalog token count").toBeLessThanOrEqual(14_500);
 
       const checklistSchema = tools.find((tool) => tool.name === "update_checklist")?.inputSchema
         .properties as Record<string, { type?: unknown; anyOf?: unknown }> | undefined;

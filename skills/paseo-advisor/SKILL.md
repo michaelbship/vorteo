@@ -1,6 +1,6 @@
 ---
 name: paseo-advisor
-description: Spin up a single agent as an advisor — second opinion on the current task. Use when the user says "advisor", "second opinion", "what does X think", or wants an outside take without delegating the work itself.
+description: Spawn one read-only advisor agent for a second opinion without delegating. Use for "advisor", "second opinion", or "what does X think".
 user-invocable: true
 argument-hint: "[--profile <name>] <question or topic>"
 ---
