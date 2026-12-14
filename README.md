@@ -18,7 +18,7 @@ After sign-in, the setup guide helps you choose an appearance, pick one detected
 Keep every conversation, journal, checklist, preview and LLM credential permanently on one **Vorteo Home Host**, then burst heavy work onto any number of macOS or Linux machines running the lightweight, zero-dependency Go **`vorteo-worker`** daemon over pinned TLS 1.3 mTLS.
 
 - **Zero remote AI setup:** Remote machines do not need Claude Code, Codex, Antigravity or provider credentials installed. Threads on your Home Host inspect live telemetry, run commands, read or edit scoped files, and stream SHA-256-verified multi-gigabyte artifacts back to Home.
-- **Built for shared hardware:** One Worker machine (such as a shared workstation or server) can serve multiple independent Vorteo Hosts at once using Dominant Resource Fairness (DRF) with a 24-hour half-life usage ledger, a 4-rung pressure ladder, a local `pressure.sock` hook for inference servers such as `oMLX`, and OS user-account isolation.
+- **Zero-root by default, ready for shared hardware:** Each `vorteo-worker` runs strictly unprivileged inside a single OS user account with an intra-user priority queue, Tier 1 storage guardrails (`--min-free-disk`, `--max-storage`), a 4-rung floor-only pressure ladder, and a local `pressure.sock` hook for inference servers such as `oMLX`. On shared machines, run one unprivileged Worker per OS user account and optionally enable `--governor steward` for host-level RAM and disk coordination.
 - **Tamper-evident custody:** Every command, file mutation, transfer and admission decision appends to an ECDSA P-256 hash-chained audit log witnessed live by connected Hosts.
 - **Independent self-updates:** Workers ship on their own `node-*` release channels with Ed25519-signed manifests and automatic 60-second rollback.
 
@@ -26,7 +26,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 ## Security & Isolation Without Mandatory Docker
 
-- **Docker-free Host default:** Fresh Host installations (`install.sh`) run natively without requiring Docker. When you want remote isolation or extra compute, attach a linked **Worker** with a locally locked execution profile (`full-user`, `scoped-user` or `multi-tenant-system`) enforced by the OS and kernel descriptors.
+- **Docker-free Host default:** Fresh Host installations (`install.sh`) run natively without requiring Docker. When you want remote isolation or extra compute, attach a linked **Worker** with a locally locked, unprivileged execution profile (`full-user` or `scoped-user` with Go `os.OpenRoot` kernel jails).
 - **Optional Dev container:** You can still opt in to a local Docker Dev container (`--dev-container=yes`) behind a fail-closed network gate. Agents inside Dev can modify the container home and mounted projects while unmounted personal files stay outside their filesystem access. Keep backups of mounted projects; a container does not protect mounted files from deletion. See [security boundaries](docs/container-tailscale.md) and [Dev network gate](docs/execution-installation.md#dev-network-gate).
 - **Guided legacy Dev migration:** Existing installations with a Dev container get a 4-step migration wizard in **Settings > System > Workers** that verifies and copies inert conversation history to Home, then lets you either delete Dev or replace its daemon with a supervised Worker. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
 
@@ -127,7 +127,41 @@ Every later change happens in the interface, from connecting accounts and linkin
 
 On Linux, Host and optional Dev share the selected Projects folder through explicit file permissions while preserving ownership; see [Projects folder](docs/execution-installation.md#projects-folder).
 
-To attach additional macOS or Linux compute machines to your Home Host, see [Installing a Standalone Worker](docs/workers.md#installing-a-standalone-worker).
+### Install a Worker (`vorteo-worker`)
+
+Attach any extra Mac or Linux machine to your Home Host as an unprivileged remote Worker. No Docker, desktop AI CLIs, or LLM credentials are required on the Worker machine.
+
+**Build and install from source** (works today; requires Go 1.24+):
+
+```sh
+git clone https://github.com/terran-labs/vorteo.git
+cd vorteo/tools/vorteo-node
+go build -trimpath -o ~/.local/bin/vorteo-worker ./cmd/vorteo-worker
+
+# Preview the animated setup without touching files or services:
+~/.local/bin/vorteo-worker install --demo
+
+# Install, register the background service (LaunchAgent / systemd), and auto-detect Steward:
+~/.local/bin/vorteo-worker install --listen "$(tailscale ip -4 | head -1):9443" --min-free-disk 40G
+```
+
+**Or install from a tagged `node-*` release** (once prebuilt Worker releases are published; verify `SHA256SUMS.txt` before running):
+
+```sh
+TAG="node-<version>"
+curl -fsSLO "https://github.com/terran-labs/vorteo/releases/download/${TAG}/install-worker.sh"
+curl -fsSLO "https://github.com/terran-labs/vorteo/releases/download/${TAG}/SHA256SUMS.txt"
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+bash install-worker.sh --tag "${TAG}" --listen "$(tailscale ip -4 | head -1):9443" --min-free-disk 40G
+```
+
+Then pair the Worker to your Home Host:
+
+1. Open **Settings > System > Workers** on your Home Host and click **Link worker**.
+2. Run the printed `vorteo-worker link vnode1.<token>` command on the Worker machine.
+3. Paste the returned JSON and the Worker's Tailscale `host:port` into **Settings > System > Workers** and click **Connect worker**.
+
+Rerun `vorteo-worker install --upgrade` (or `install-worker.sh --upgrade`) to upgrade a Worker in place while preserving its ECDSA identity, linked Hosts, and signed audit chain. See [Workers architecture and operations](docs/workers.md#9-installation-operations-and-independent-self-updater) for staged-payload installs, `--governor steward`, and `scoped-user` folder jails.
 
 ### Instructions for installation agents
 
