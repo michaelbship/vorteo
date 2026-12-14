@@ -131,4 +131,47 @@ describe("packaged settings convergence", () => {
   it.each(rejections)("rejects $name", ({ change }) => {
     expect(settingsHaveConverged(change(convergedSnapshot()), expected)).toBe(false);
   });
+
+  it("accepts converged shared instructions once both sources apply the revision", () => {
+    const sample = convergedSnapshot();
+    sample.settings.appendSystemPrompt = "Shared instructions from the installation editor";
+    expect(
+      settingsHaveConverged(sample, {
+        minimumRevision: 5,
+        appendSystemPrompt: "Shared instructions from the installation editor",
+        serverIds: ["host", "dev"],
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects mismatched shared instructions or unapplied sources", () => {
+    const mismatched = convergedSnapshot();
+    mismatched.settings.appendSystemPrompt = "Different instructions";
+    expect(
+      settingsHaveConverged(mismatched, {
+        minimumRevision: 5,
+        appendSystemPrompt: "Shared instructions from the installation editor",
+        serverIds: ["host", "dev"],
+      }),
+    ).toBe(false);
+
+    const pendingDev: InstallationSettingsSnapshot = {
+      ...convergedSnapshot(),
+      settings: {
+        ...convergedSnapshot().settings,
+        appendSystemPrompt: "Shared instructions from the installation editor",
+      },
+      sources: {
+        ...convergedSnapshot().sources,
+        dev: { appliedRevision: 3, pendingRevision: 5, error: null },
+      },
+    };
+    expect(
+      settingsHaveConverged(pendingDev, {
+        minimumRevision: 5,
+        appendSystemPrompt: "Shared instructions from the installation editor",
+        serverIds: ["host", "dev"],
+      }),
+    ).toBe(false);
+  });
 });

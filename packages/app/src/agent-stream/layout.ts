@@ -84,6 +84,49 @@ function createTurnFooterHost(input: {
   };
 }
 
+/**
+ * Finds the nearest non-error item above `startIndex`, crossing the history/liveHead
+ * boundary when needed. An error notice directly after a user prompt is a failed turn's
+ * sole output rather than an out-of-band notice appended to an existing reply.
+ */
+function findPreviousNonErrorItem(input: {
+  strategy: StreamStrategy;
+  items: StreamItem[];
+  startIndex: number;
+  boundaryAboveItems?: StreamItem[] | null;
+  boundaryAboveIndex?: number | null;
+}): StreamItem | null {
+  let items = input.items;
+  let index = input.strategy.getNeighborIndex(input.startIndex, "above");
+  let canCrossBoundary = true;
+
+  while (true) {
+    for (
+      ;
+      index >= 0 && index < items.length;
+      index = input.strategy.getNeighborIndex(index, "above")
+    ) {
+      const item = items[index];
+      if (!item) return null;
+      if (isAssistantErrorNotice(item)) continue;
+      return item;
+    }
+
+    if (
+      !canCrossBoundary ||
+      !input.boundaryAboveItems ||
+      input.boundaryAboveIndex === null ||
+      input.boundaryAboveIndex === undefined
+    ) {
+      return null;
+    }
+
+    items = input.boundaryAboveItems;
+    index = input.boundaryAboveIndex;
+    canCrossBoundary = false;
+  }
+}
+
 function findTurnFooterSource(input: {
   strategy: StreamStrategy;
   items: StreamItem[];
@@ -92,7 +135,13 @@ function findTurnFooterSource(input: {
   boundaryAboveIndex?: number | null;
 }): TurnFooterSource | null {
   const last = input.items[input.startIndex];
-  if (!last || isAssistantErrorNotice(last)) return null;
+  if (!last) return null;
+  if (isAssistantErrorNotice(last)) {
+    const previous = findPreviousNonErrorItem(input);
+    return previous?.kind === "user_message"
+      ? { item: last, items: input.items, index: input.startIndex }
+      : null;
+  }
   const toolFallback: TurnFooterSource | null =
     last.kind === "tool_call" ? { item: last, items: input.items, index: input.startIndex } : null;
   let items = input.items;
@@ -146,6 +195,9 @@ function resolveAuxiliaryTurnFooter(input: StreamLayoutInput): TurnFooterHost | 
     strategy: input.strategy,
     items: footerItems,
     startIndex: latestIndex,
+    boundaryAboveItems: input.liveHead.length > 0 ? input.history : null,
+    boundaryAboveIndex:
+      input.liveHead.length > 0 ? input.strategy.getHistoryLiveBoundaryIndex(input.history) : null,
   });
   if (!source) {
     return null;
@@ -189,7 +241,24 @@ function resolveCompletedFooter(input: {
   boundaryAboveIndex: number | null;
 }): TurnFooterHost | null {
   const { item, belowItem, responseBelowItem } = input;
-  if (item.kind === "user_message" || isAssistantErrorNotice(item)) return null;
+  if (item.kind === "user_message") return null;
+  if (isAssistantErrorNotice(item)) {
+    if (!belowItem || isAssistantErrorNotice(belowItem)) return null;
+    const source = findTurnFooterSource({
+      strategy: input.strategy,
+      items: input.items,
+      startIndex: input.index,
+      boundaryAboveItems: input.boundaryAboveItems,
+      boundaryAboveIndex: input.boundaryAboveIndex,
+    });
+    if (!source || input.auxiliaryTurnFooter?.itemId === source.item.id) return null;
+    return createTurnFooterHost({
+      item: source.item,
+      items: source.items,
+      index: source.index,
+      timingByItemId: input.timingByItemId,
+    });
+  }
   if (!isResponseBoundary(item, responseBelowItem ?? belowItem)) return null;
 
   const source = findTurnFooterSource({

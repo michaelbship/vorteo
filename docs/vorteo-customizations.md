@@ -1,5 +1,263 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-13): Restores the fork menu on failed assistant turns with no provider message ID (`assistant-fork-menu.spec.ts:42`) while preserving `#828`'s separation of reply timing/model metadata from trailing and interleaved error notices. No protocol or documentation changes.
+
+Maintenance review (2026-12-13): Refreshed the public beta preparation with the shared-instructions browser correction, exact instruction review, and message timing and reply-model updates. The offline recovery and model review changes remain included.
+
+Maintenance review (2026-12-13): Resolves merge conflicts with current `main` across protocol, server, and app timeline reducers without altering behavior or documentation.
+
+Maintenance review (2026-12-13): Adds an opt-in exact raw text expander below `InstructionDocument` with unit test coverage while preserving all existing review markers and test IDs.
+
+Maintenance review (2026-12-13): Test-only synchronization and Playwright config fix; no production behavior, protocol schema, `docs/vorteo-customizations.md`, or `README.md` changes.
+
+Maintenance review (2026-12-12): Restored the existing catch-up matching rules and kept the reply metadata needed by the footer. The reducer tests cover a live command error, a model that arrives with history, and two distinct replies that share a prefix. A prefix match alone never carries a model into the second reply. Updated the message timing and reply model inventory and the cache compatibility note. The README overview still applies.
+
+Maintenance review (2026-12-12): Updated “Message times and reply models” to describe the combined footer and the host capability check. Kept the existing attachment handling, row spacing and tabular numerals. Browser checks now find the duration inside the combined label. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Updated “Message times and reply models” with the anonymous error markers used in stored threads. The layout regression checks the original reply’s timing and footer ownership. The wire format and README overview are unchanged.
+
+Maintenance review (2026-12-12): Updated “Message times and reply models” with switch boundaries, missing turn IDs and reconnect behavior. Extended the stream layout, timing and catch-up tests. The wire format and README overview are unchanged.
+
+Maintenance review (2026-12-12): Test-only fixture and selector fixes; no production behavior, protocol schema, `docs/vorteo-customizations.md`, or `README.md` changes.
+
+Maintenance review (2026-12-12): Updated “Message times and reply models” to cover adjacent notices during live streaming, history projection and paging. Regression tests exercise app hydration, response copying and server projection. The notice check uses existing timeline text and metadata, so the wire schema stays compatible.
+
+Maintenance review (2026-12-12): Live tweak by download-card: Replace the full-width download toast with a compact draggable, corner-anchored card that stacks simultaneous downloads, shows live status, streaming web progress and elapsed time, and supports cancelling active transfers.
+
+Maintenance review (2026-12-12): Live tweak by download-card-drag: Restore pointer-events: auto on the download card inside #overlay-root and attach React onPointerDown dragging across the card surface so mouse and touch dragging work reliably.
+
+Maintenance review (2026-12-12): Live tweak by file-panel-download: File panel toolbar downloads now save the exact bytes already authorized and loaded for the opened FileHandle instead of creating a fresh path-based download request against a broadened root.
+
+Maintenance review (2026-12-12): Updated System status and restart controls in the customizations inventory. The review compares the original lines before adding display labels. The review names default-ignorable characters and escapes literal code-point labels in the instructions, name and reason. The proposed instructions, approval hash and decision path are unchanged. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Merge of `main` that resolves two conflicts. The text conflict was the System status and restart controls paragraph in the customizations inventory: kept `main`'s request staleness, recovered maintenance and native helper sentences and this change's instruction review sentences. The base sentence about stale requests is replaced by `main`'s fuller staleness wording. The semantic conflict was `main`'s Factory policy editor, which imported the helper this change replaces; the same merge moves it to the new helper, recorded in `2026-12-12-factory-policy-review-lines.md`. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Part of the merge of `main`. `policyDiff` now reads `reviewInstructionLines` and keeps only added and removed lines, so `main` keeps typechecking. For two non-empty texts the policy editor shows the same changes as before. One difference: an empty side has no lines, so clearing the draft lists only the removed lines, without the blank added row the old helper produced; the editor still refuses to save empty JSON. No other caller of the removed helper remains. The Factory policy editor's existing test covers the non-empty case. Customizations inventory and README are unchanged.
+
+Maintenance review (2026-12-10): Updated the Open questions inventory descriptions. The README example still applies.
+
+Maintenance review (2026-12-07): Revises "Message times and reply models" in the interface inventory: turn timing counts only the turn's own working rows, keeps the layout's turn boundaries, splits where the run identity changes or a switch precedes the next work, and times a reply after a switch with no new prompt from the switch. App only; no wire change. A case table in the turn timing suite fails before the change and passes after. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-05): Adds "Message times and reply models" to the interface inventory and a Reply models section to the protocol compatibility guide. The daemon records the model Claude reports for each reply as an optional timeline field behind the `agentReplyModel` capability; other providers show no model until they report one. The app's local timeline cache keeps the model, and app, stream coalescer and history merges never join replies that report different models. Focused tests fail before the change and pass after; protocol, server and app typechecks pass. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-05): Interface only. The request review moved out of `panel.tsx` into `instruction-request-review.tsx`; the panel keeps the Reject and Apply actions, their test IDs and the decision path, so approval still binds to the reviewed text's hash. The review's decisions live in `instruction-diff.ts`: every line marked kept, added or removed, the effect of the request as a whole (add, change, remove, none or stale), which requests count as untrusted (anything but the Host credential), the folding of long unchanged runs, and the naming of hidden characters. Empty instructions have no lines, so a first-time addition no longer treats one blank line as already present. The existing diff cases run against the new functions; added cases cover each effect, folding at the first line, the last line and between close changes, hidden characters, and the stale rule. One render test pins that the agent's name and reason appear only in their attributed blocks and that the headline and source follow the credential's environment. The coordinator already refuses hidden characters in proposed text and reasons; it allows format characters in the requester name, which the review now writes out. The review also writes out Unicode line and paragraph separators, and any line break in the requester name, which must stay one line. The running-session sentence was checked against the daemon: a changed prompt is stored for later launches, resumes and reloads, and ACP sessions receive instructions only in a new session's first prompt. The panel's strings are hard-coded English, as before. Updated the System status and restart controls inventory entry. Checked in a browser render at 1100 and 390 pixels wide for an addition, an edit, a Dev request, a removal, a stale request and a request with hidden characters and a 400-character unbroken line. No protocol, daemon or coordinator change. README overview and onboarding are unchanged. Not installed.
+
+Maintenance review (2026-12-12): The release preparation combines the model review and installation recovery changes. The tracked Lab update verified the Host and coordinator together, with Dev deferred. The public release commit has its own validation and installation checks.
+
+Maintenance review (2026-12-12): The artifact service resolves workspace membership from the saved thread record when the runtime thread is absent. Listing, publishing and management use the same lookup. A focused case reopens the stores and verifies publication, removal and clearing across two workspaces. The gallery guide and inventory describe the startup behavior.
+
+Maintenance review (2026-12-12): Combined the snapshot synchronization and app test setup with the installation wait controls. The integration changes only tests.
+
+Maintenance review (2026-12-12): The Bounded worker teams entry retains the row grouping and current worker policy. The card keeps the separate row actions and paging from main. The heading counts the finished group and the archive action keeps its existing eligibility rules. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Reconciled the status words with the approved subagent grouping and paging changes. A starting worker without an open turn reads Idle, and a worker waiting for permission reads Needs input. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Kept the current workspace hover card, global card layout, and worker row actions while reconciling the stacked sidebar changes. The shared hover-card scope prevents a second tooltip over workspace rows. Updated the status words inventory. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The merge keeps the sidebar hints scoped to the approved changes and retains the shared status marks, labels and hover key. Workspace operations use the shared busy explanation on project icons. Updated the status words inventory. No daemon or protocol changes. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The worker and workspace tooltip fixes keep the displayed status consistent with the row. Focused regressions cover the startup case, the loading override, and the project icon when a review task is pending. Factory roles continue using lifecycle labels. No daemon or protocol changes. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Reconciled the sidebar hints with the existing workspace hover card and folder actions. The sidebar inventory covers the remaining desktop hints. The new explanations are in English. No change to onboarding.
+
+Maintenance review (2026-12-12): Updated the System status and restart controls entry and the protocol compatibility guide. Adds an optional `resolvedBy: { requestId }` to the owner's service queue view, sent only for `recoveryLink=1`, which interfaces send only when their protocol exports `SERVICE_RECOVERY_LINK_REPLY`. Needs both the updated coordinator and interface. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The retained reader keeps its two-minute production deadline. Its signal regression exercises the same child process with a shorter bounded deadline. The real-provider Hub test path keeps its normal startup. README overview, onboarding and the production behavior described in the inventory remain accurate.
+
+Maintenance review (2026-12-12): Provider executable searches and successful checks share matching work while file identities remain current. Version output expires after one minute so a shim’s unchanged file cannot hide a Claude upgrade indefinitely. The provider diagnostics inventory describes the cache and refresh behavior. The README overview and onboarding still apply.
+
+Maintenance review (2026-12-12): Explicit discovery drops remembered executable results for the checks it reaches. Matching probes already in flight are shared. Failed refresh probes leave no remembered answer, and callers receive their own copy of mutable results. Linux fixture coverage changes the version selected by an unchanged shim and then removes its interpreter.
+
+Maintenance review (2026-12-12): Updated the System status and restart controls entry for helper failures verified as recovered and session host failures the live status shows resolved. Interface only; no protocol change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Verified that a deferred Dev update can expire, survive history pruning and retry once. Covered delayed policy loading and a Host rollback after an expired request.
+
+Maintenance review (2026-12-12): Updated both descriptions of quota lanes in the customizations inventory. The regression tests cover closely spaced resets, the end of the week, exhaustion, stale allowances and fractional time zone offsets. The usage payload, README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The client retains cached rows while an expired list refreshes. Concurrent readers share one request, and a failed refresh leaves the list eligible for retry. The daemon keeps its existing access checks and reads only in-memory descriptors. The client requires the new optional host capability before re-reading a list on expiry. The inventory describes the reuse window, background refresh, and saved-history reads.
+
+Maintenance review (2026-12-12): Updated responsive profile selection to cover permission differences. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Updated the execution inventory for owned OpenCode v2 helpers. The tracker waits for every stop and reports failures together. Tests cover pending starts, both failure paths and successful retry. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Updated the Open questions inventory with the approval behavior and extended its navigation test to cover two pending approvals. Questions still use timeline positions. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Added the missing icon export to the app test stub.
+
+Maintenance review (2026-12-12): Reconciled the two versions of the approval change fragment and verified that the published history and the local navigation fixes are both retained.
+
+Maintenance review (2026-12-12): Resolved the overlapping conversation footer changes while retaining the approval layout and the customization inventory entry.
+
+Maintenance review (2026-12-12): The live-dev inventory now records when merge checks refresh declarations. This tooling change leaves the README overview and onboarding accurate.
+
+Maintenance review (2026-12-12): Lab self-update guard: the runtime adds a build-only blocker and readiness distinguishes "not contained" from "probably not" in a shallow clone. The Live dev mode guide describes both. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Lab readiness: the live dev status gains an ordered `requirements` list and the installation type status gains `liveBlocker`, both optional additions. The Live dev mode entry describes them. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The live development guide and inventory describe the activation checks, copy-time source records, and recovery for older release markers and partial updates. This change does not affect README overview or onboarding.
+
+Maintenance review (2026-12-12): History groups only continuation IDs with the shape produced by the daemon, including queue retries. The presentation regression checks that an owner message with a similar queue ID stays visible and separates two stops. The customizations inventory records that behavior.
+
+Maintenance review (2026-12-12): Updated the System status and restart controls entry. The coordinator checks the base instruction hash and guards the approved write with the settings revision it checked. It retains the original revision check when the stored hash cannot distinguish replacement characters from unpaired surrogates. The owner query reports staleness, and the app retains revision comparison for older coordinators. Submission, exact-text approval and owner authorization stay in effect.
+
+Maintenance review (2026-12-12): The custody check now combines lexical normalization with its existing ancestor identity walk. The regression exercises noncanonical paths, file and ancestor links, and an ancestor replaced after capture. The existing inventory still describes the custody boundary accurately. README overview and onboarding remain accurate.
+
+Maintenance review (2026-12-12): The customizations inventory describes which saved settings can be restored. The protocol guide documents the optional default-model ID in agent snapshots. The change leaves the existing composer configuration in place. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The protocol guide and customizations inventory describe the snapshot field and how a client can interpret it. The import behavior and composer remain unchanged.
+
+Maintenance review (2026-12-12): The import inventory and protocol guide describe the catalog retry, archive behavior, and fallback marker lifetime. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Updated the Background work inventory and protocol guide for hosted recovery and closed-thread reads. The list stays out of the daemon’s saved records and the client’s saved replica. The first timeline read restores an unchanged list after a page reload. A delayed reply at the same activity timestamp preserves a directory list received during the request. README setup and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The provider registry forwards the Session Host capability and the direct draft command lookup. Draft commands and features use the same provider and options rewriting. TypeScript checks that the wrapper accounts for every client member. The provider management inventory records the two workflows. The README overview and onboarding still apply.
+
+Maintenance review (2026-12-12): The Bounded worker teams entry records that opening the finished group shows at least four rows while keeping longer lists paged. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Updated the sidebar notice and saved timeout message. The existing controls still offer Retry only when the installation is eligible.
+
+Maintenance review (2026-12-12): Updated the machine turn lines inventory entry. The preview reads the label for daemon-stamped Claude task notifications, with the text as a fallback. Expanded details keep using the notification body.
+
+Maintenance review (2026-12-12): Updated the managed Claude account entry to explain when usage and connection controls stop relying on a cached Host access error.
+
+Maintenance review (2026-12-12): Updated the managed Claude account entry to explain when readiness is rechecked and how usage treats an unavailable coordinator.
+
+Maintenance review (2026-12-12): Updated the thread checklist inventory entry. Display grouping preserves stored order within each group. Edit mode shows the stored order for drag and drop, and question priority ends when the question closes.
+
+Maintenance review (2026-12-12): Merged main and kept the optional background work capability alongside the Artifacts capability. The inventory and protocol guide describe replacement on full and summary snapshots and the limits of hosted recovery. Updated the queue test fixture for the Activity icon and kept the browser checks focused on what the owner can do. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): The optional Background work capability and the Artifacts capability coexist in the server-info schema. The Background work inventory describes the same scope after the merge.
+
+Maintenance review (2026-12-12): The first loaded gallery supplies the workspace baseline. Each reviewed version has its own storage key so concurrent browser tabs preserve both reviews. Open views refresh when another tab saves. A failed save leaves the other marks visible and can be retried by reopening the artifact. The gallery guide and inventory describe this behavior.
+
+Maintenance review (2026-12-12): Artifact review queries and mutations use device storage, so both can run without a network connection. The gallery guide and inventory explain the offline behavior. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-12): Connected native transcript drag intent to the existing approval jump guard. The browser component test delivers a held response after the viewport cancellation callback.
+
+Maintenance review (2026-12-12): Kept the latest turn activity display when merging the wide layout change. Updated the resizable conversation and card regions inventory and extended the plan approval browser case to check the action before clicking it. The Markdown check still exercises disclosure and scrolling at both widths. The README overview and onboarding stay the same.
+
+Maintenance review (2026-12-12): The ACP adapter can deliver a new prompt while the provider waits on background tools. Antigravity opts into this behavior for commands and timers after its reply settles. The provider can then end the previous prompt itself. The daemon reports a pending handoff without cancelling the turn and keeps owner answers in the durable queue until the provider can accept them. The Antigravity inventory documents follow-up delivery and explicit Stop. This is a provider runtime fix with no onboarding change.
+
+Maintenance review (2026-12-11): Updated workspace suggestion behavior and checked the README description. The default stays on. An existing workspace receives the draft through the usual submission flow.
+
+Maintenance review (2026-12-11): Added owner controls for release and source upgrades. Older coordinators retain their existing controls. Covered paused decisions, expiration across restarts, policy persistence, retry and narrow sidebar actions.
+
+Maintenance review (2026-12-11): Updated the connection behavior in the interface inventory. The three-second probe deadline and wire format stay the same. The overview and onboarding are unchanged.
+
+Maintenance review (2026-12-11): The test checks that Dev waits during capture and builds and verifies once across reloads. Runtime behavior and onboarding are unchanged.
+
+Maintenance review (2026-12-11): Updated the sidebar inventory. Schedule notifications, polling fallback and time-based expiry remain in place. The overview and onboarding are unchanged.
+
+Maintenance review (2026-12-11): The Shared files inventory records the access limits and bounded history reads. The attachment opener retains the current image preview. Onboarding is unchanged.
+
+Maintenance review (2026-12-11): The coordinator records deferred Dev upgrades, checks the installed target and takes a fresh snapshot before catch-up. Existing replacement and rollback checks still apply. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-11): Live tweak by media-agent-guidance: Teach agents to post playable file links and attach original audio and video to individual question choices. Align the shared skills, question tool and agent guidance.
+
+Maintenance review (2026-12-11): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+
+Maintenance review (2026-12-11): Live tweak by 921ccb96-27c8-440c-922a-a4af403714c2: The profile chooser shows differences from the current conversation and can apply saved model and reasoning settings in place. New model notices open a review of reasoning, speed and optional updates to compatible workspace conversations.
+
+Maintenance review (2026-12-11): Live tweak by Add dynamic model picker discovery: Keep profile sync and installation update tests independent of model upgrade controls.
+
+Maintenance review (2026-12-11): Live tweak by Add dynamic model picker discovery: Review profiles and workspaces in compact, scrollable checklists with separate Select all controls.
+
+Maintenance review (2026-12-11): Updated queue behavior in the inventory. The client retains revision checks and retries failed child lists. A newly confirmed feed replaces lists requested before it was ready. Server storage and delivery rules are unchanged. The overview and onboarding are unchanged.
+
+Maintenance review (2026-12-11): Updated the History inventory to describe Claude Code coverage and cache limits. The index counts both text copies and message offsets. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-11): The dashboard uses the existing owner controls for policy proposals and beta cancellation. The server contract, installation workflow and onboarding stay the same.
+
+Maintenance review (2026-12-11): Completed the Factory translations and integrated the shared app test correction from main. The translation coverage threshold and owner controls are unchanged.
+
+Maintenance review (2026-12-11): Covered a missing revision after the safety snapshot and the final idle check. Catch-up reuses the completed snapshot across restarts and skips a confirmed obsolete target.
+
+Maintenance review (2026-12-11): Verified recovery across coordinator restarts, both Dev replacement paths and the existing journal limit. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-11): Reconciled the build role guide with current Lab delivery, source upgrade admission and checklist ownership. The installation skill documents request permissions. The model and role guide is available on the main branch. No runtime or onboarding changes.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+
+Maintenance review (2026-12-10): Live tweak by cd060d96-9d2c-4946-8044-ec726866c3fc: The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
+
+Maintenance review (2026-12-09): Source admission and fetch reuse the release preservation check. Upgrade responses derive the effective commit from installation evidence without writing it to the upgrade journal.
+
+Maintenance review (2026-12-08): Message text had no searchable home: a running agent's timeline lives in memory and the persisted agent record holds metadata only, so the daemon reads the providers' own transcripts instead of introducing a second place that message text rests. Nothing is written to disk and the index is rebuilt on demand after a restart. Matching is literal for message text while names stay typo-tolerant, because fuzzy matching across megabytes of transcript matches nearly everything. Results keep the existing chronological order rather than re-ranking by relevance, which would have made the next cursor page unreachable. Coverage gaps are counted and reported rather than presented as absence of matches, which is the reason the original name-only matcher refused to search "an incomplete subset of transcripts". Message text is conversation content, so a service session is refused the wider scope outright: history needs only daemon-wide workspace access, while reading a conversation needs an agent grant. A new Session message search inventory entry describes the feature and its limits. README overview and onboarding are unchanged. Not installed: this is implemented and tested in source only.
+
+Maintenance review (2026-12-08): This adds the related-workspace suggestion to the Projects, devices and interface inventory as source awaiting publication, with its capability gate, exclusions, word-matching fallback and off switch. It adds a README Power Tools entry for the new behavior. No existing inventory claim changed: the suggestion reuses the existing metadata generation model and adds no second model configuration. Rendered acceptance on a real installation remains open, since this installation cannot install local source.
+
+Maintenance review (2026-12-08): Test only. The test ended as soon as the last message's provider start was called and then deleted the store while that timer-started delivery was still recording its result; the store then reported the attempt as no longer current and the test's port rethrew it with nobody listening. Reproduced by slowing the store's settle step; the daemon's own port only logs such failures, so the installed code has no unhandled path here. No feature, inventory or README change.
+
+Maintenance review (2026-12-07): Claude Code answers a rate-limited turn with a synthetic reply, which the Claude provider holds back until the turn's result says whether it was an error. A usage-limit stop reported the sentence in its failure and returned without clearing the held reply. A foreground turn clears it when it starts, but a turn Claude starts by itself, as when a background task wakes it, does not, so its first message released the stale sentence as an ordinary assistant reply. The stop now clears the held reply. The error-result suite gains one case, with a self-started turn scripted after a stopped one; it fails without the change. Stop rows rebuilt from Claude's transcript after a restart are a separate fault and are not changed here. No inventory entry changes: Quota stops and schedule admission already describes a stop as pausing the task. README overview and onboarding are unchanged; no protocol change. Daemon only; not installed.
+
+Maintenance review (2026-12-07): Updated the automatic-resume and quota-stop entries in the customizations inventory, the quota guide and the README. A group stays open when an older page adds stops. The old account-switch action remains available on hosts without quota resumption. The changes affect client presentation and use existing daemon capabilities.
+
+Maintenance review (2026-12-07): The Claude history adapter recognizes stored assistant API errors flagged as rate limits. It preserves the transcript record ID when available and formats the stop as a quota notice. Server projection and the client keep the notice separate from adjacent replies during history loads. The history tests cover a flagged stop and an ordinary reply that quotes a limit message. The manager test ties the replay formatter to the live row text. The customizations inventory now describes the Claude transcript path. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-06): Interface unchanged; the daemon stops listing "Newsletter read credentials are not configured." and "Mira read credentials are not configured." when `sources.json` is absent or does not name `newsletter`, `newsletterCampaign` or `syn3h`. A file that exists but cannot be read still reports both, because it names nothing that can be checked. Observations already recorded keep their old notes until the next hourly observation replaces the latest one. A case table in the dashboard history suite covers an absent file, a file naming neither source, a half-configured newsletter and a configured Mira reader that fails. Updated the Installation dashboard inventory entry. No wire change. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-05): Added the One set of status words entry under Projects, devices and interface. Interface only; no server or protocol changes. The marks, their colours and which mark a state draws are unchanged; only words and the hover key change. The words come from one function with unit tests for the mapping, and a test keeps the six words distinct in every language. The key was checked on a workspace row and a sub-agent row in a temporary browser scenario against an isolated test daemon that is not committed. Removed the unused `subagents.rowStatus` strings and five unused Factory status strings. The Korean and Russian words for Waiting and the Russian word for Idle need a native reader's check. Left alone: the Attention badge on the Sessions list, whose red tone belongs with the marks. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-05): Updated the sidebar inventory. Workspace hover cards, status terminology, touch behavior and shared tooltip timing retain their existing rules. The overview and onboarding are unchanged.
+
+Maintenance review (2026-12-05): The service label helper omitted the `sidebar` prefix. The resource test now checks both keys against English translations, and the hover-card fixture uses the same keys as the app. Service selection and health checks are unchanged. The customizations inventory, README overview and onboarding need no changes.
+
+Maintenance review (2026-12-05): `OpenCodeRuntimeClient.shutdown()` now marks the client closed, so a provider warm-up that outlives `ProviderSnapshotManager.shutdown()` can no longer select and start a v2 runtime that nothing stops. `V2Runtime.acquire()` re-checks `closed` after waiting for service selection, so a shutdown during that wait cannot be followed by a helper start. Spawned v2 helpers register their stop function in a new in-process `helper-process-tracker`. The shared Vitest setup stops any helper still tracked after each file and warns. It also clears `PASEO_HOME`, `PASEO_AGENT_*`, `CLAUDE_CONFIG_DIR`, `CLAUDECODE`, `CLAUDE_CODE_*` (except CI's `CLAUDE_CODE_OAUTH_TOKEN`), `VORTEO_CLAUDE_SIGN_IN` and `VORTEO_INSTALLATION_CLIENT_CONFIG`, and points `PASEO_HOME` at a private temporary folder per test file. Suites that need one of these set it themselves. Focused tests cover shutdown before first use, shutdown during acquire, the teardown guard and the environment isolation. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-05): Interface only, from the usage data the daemon already sends: no daemon or protocol change. The Open questions entry describes the lanes, marks, labels and the miniature footer cells. The lane's pace uses the daemon's run-out projection when present and otherwise the window's average under the daemon's own guard, replacing the sidebar chart's separate 24-hour rule; a daemon-side forecast is planned separately. The lane key stays on the quotas footer. Unit tests cover the lane model, labels and label placement; the component test covers the row. README overview and onboarding are unchanged. Not installed.
+
+Maintenance review (2026-12-05): Needs a Host and Dev daemon update and interface publication; README overview and onboarding are unchanged. A new Claude source reads `background_tasks_changed`, `task_started`, `task_updated` and `task_notification` and keeps one row per background command or monitor, recognizing a monitor by the tool call that started it because both announce as `local_bash`. Agent snapshots carry the complete list as optional `backgroundWork` behind `agentBackgroundWork`; `kind` and `status` are open strings. The list is runtime state: it is not saved, a runtime exit or replacement marks running rows lost in the provider, and closing a thread marks them lost in the manager. The session host contract forwards the new provider event. The app gates the card on the capability, orders running work first and reuses the existing status icon, so it follows whatever the app draws for working, failed, needs attention and finished. A row's explanation prints its command in monospace so flags such as `--port` read correctly. The mock provider answers "Emit synthetic background work." with one row of every kind and status for browser checks. Tests: one reconciliation suite replaying a session recorded from Claude Code 2.1.330 (a command that ends, a monitor, a failure, loss on runtime exit, repeated and out-of-order announcements, a foreground command that moves to the background), one provider case, one manager case for the snapshot and closure, one wire-compatibility case, and one browser case in the card geometry spec at desktop and compact widths. Review fixes in the second commit: ended rows are evicted and ordered by when they ended, so a long-running task that has just failed is kept and listed first; titles, commands and summaries are clipped and the row count capped in the manager for every provider; a fresh Claude process marks the previous one's running rows lost even when no child process was ever observed; malformed announcements cost a row at most and a failure reading the list is logged, never surfaced as a failed stream. Not covered: scheduled wake-ups, which announce nothing on the stream and appear only in the Stop hook input; stopping a task; a marker on an idle thread; the compact pill; Codex; re-reading a hosted session's list after a daemon restart. The inventory gains a Background work entry under Incomplete integrations and the protocol compatibility guide gains a Background work section.
+
+Maintenance review (2026-12-04): Sub-agent card rows are grouped as needs you, working and finished, in creation order within each group, with one text level per group. Finished rows fold when more than three exist beside live work; the fold state is per card and not saved. The heading count and the fold read the same finished list, so a failed worker, which lists under needs you, is never counted as finished; a canceled system sub-agent is. The non-inline composer pill can report permission waits. Interface only, with no wire or stored-record change. The Bounded worker teams entry and the design guide are updated. One grouping case and one permission-wait case extend the existing presentation tests. The fold row reports its expanded state to assistive technology on web and native. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-04): Issue #660. The daemon keeps a provider-supplied request time and records the timeline position for live requests. Older approvals can open without a saved position. Focused agent-manager and Open questions cases cover provider-timed requests and the separate approval and question targets.
+
+Maintenance review (2026-12-04): Updated the deferred agent message inventory to describe finish report recovery. The shutdown change uses the existing delivery receipt and subscription store. README onboarding and the wire protocol are unchanged.
+
+Maintenance review (2026-12-04): The responsive profile selection entry describes the caption. The picker leaves saved profiles and thread settings unchanged.
+
+Maintenance review (2026-12-04): Follows the earlier change that kept questions in the conversation column. Action approvals were the last thread-stopping prompt still drawn in the card column; they now render with the conversation in every layout. The plan approval browser case checks the wide-window placement. Updated the "Resizable conversation and card regions" inventory entry, which also still listed Messages in the column. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-04): Updated responsive profile selection in the customizations inventory.
+
+Maintenance review (2026-12-03): One sentence in docs/task-delivery.md, split from the model guide change at the owner's choice so the guide itself stays reference. The guide arrives with its own pull request, which should merge first. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): An independent rule-by-rule comparison of the old and new task delivery guide and agent guide found seven narrowed or dropped rules and several minor ones. This restores them: owner approvals in the owner's own words, implementation within ship authority, the standing delivery duty and verified-delivery reporting, verifying returned fixes, skipped-check handling, revision verification, installation recovery, and the merge-queue, front-door and debt rules. Background explanations stay trimmed. Documentation only. README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-03): Updated the agent guide, delivery instructions, release skills and installation maintenance template. Factory role names, code identifiers, quoted program text and dated maintenance reviews keep their original wording. The README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-02): Reviewed the combined schedule, WebSocket and session handlers for compatibility with older clients.
+
+Maintenance review (2026-12-01): Client-only shared settings cache synchronization; preserves conflict alerts and unsaved drafts while keeping React Query revisions monotonic across all writers.
+
+Maintenance review (2026-11-30): Targeted server and app tests verify idempotent account delivery replays do not trigger `onApplied`, unmounted workspace hash announcements only mark cached queries stale without fetching, in-memory snapshot bodies survive persistent storage failures under a bounded LRU cap, and WebSocket clients negotiate `permessage-deflate` or fall back cleanly without compression.
+
+Maintenance review (2026-11-30): Server-only change in `packages/server/src/server/agent/agent-projections.ts` (`projectPersistenceHandleForWire`) and `packages/server/src/server/agent/agent-projections.test.ts`. No `docs/vorteo-customizations.md` inventory change needed. Verified with focused server unit tests (`agent-projections.test.ts`, 27 passed), `oxlint`, `oxfmt --check`, and `@getpaseo/server` `typecheck`. Requires Host and Dev daemon installation through Builds' tracked source-update workflow.
+
+Maintenance review (2026-11-30): Protocol additions are additive and gated on `server_info.features.sidebarStateEvents`, `sidebarStateConditionalRead`, and `scheduleEvents`. Older clients never receive unsolicited `sidebar.state.changed` or `schedule.changed` frames, and older daemons never receive `ifNoneMatchRevision` or new subscription event names.
+
+Maintenance review (2026-11-30): Test-only update; no runtime, protocol, or compatibility impact.
+
+Maintenance review (2026-11-30): Internal sidebar sync hook fix only; preserves push-driven sidebar updates and avoids extra polling while connected or disconnected.
+
+Maintenance review (2026-11-30): Internal client query cache optimization only; preserves wire protocol, zero eager network fetches for uncached unmounted workspaces, and error-loop prevention.
+
+Maintenance review (2026-11-30): Internal outbound frame scheduling fix only; preserves wire protocol, authorization checks, high-water bounds, and `ChunkedTransport` chunk atomicity.
+
+Maintenance review (2026-11-30): Internal model picker state fix only; preserves user navigation and search precedence when providers load asynchronously.
+
+Maintenance review (2026-11-30): Protocol schemas add only optional fields and capability flags (`agentDirectorySummary`, `directorySyncPagination`, and `timelineOmitAgent`), preserving wire compatibility with older clients and older daemons. Targeted protocol, server, and app tests verify summary projection, hydrated-detail preservation, paginated directory sync, control-frame priority overtaking queued bulk frames, and concurrent cold startup.
+
+Maintenance review (2026-11-30): Reviewed managed Claude full sign-in. Usage and readiness share the observed Host credential failure. The usage query uses the cached provider snapshot.
+
+Maintenance review (2026-11-30): Reviewed managed Claude full sign-in. The Host still requires a locally readable grant before it will run Claude.
+
+Maintenance review (2026-11-30): Test-only fixture update; preserves all summary projection prompt-stripping and non-mutation assertions.
+
+Maintenance review (2026-11-18): Adds the Shared files panel entry to the customizations inventory as source awaiting publication and installation. The daemon gains one capability-gated request and no existing message changes, so older apps and daemons are unaffected. README overview and onboarding are unchanged; the panel is not a Power Tools item.
+
 Image galleries and audio and video players use the same preview header and download icon. Pointer hover and keyboard focus identify active controls without leaving a sticky highlight on touch.
 
 Maintenance review (2026-12-10): Live tweak by media-card-headers: Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.

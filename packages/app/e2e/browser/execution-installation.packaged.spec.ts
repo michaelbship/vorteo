@@ -2419,6 +2419,8 @@ test("profile edits remain shared while environment exclusions change availabili
 test("shared instructions save once while daemons reject divergent edits and retain local paths", async ({
   page,
 }) => {
+  test.setTimeout(300_000);
+  const savedInstructions = "Shared instructions from the installation editor";
   await page.goto(origin);
   await openOwnerUnlock(page);
   await page.getByTestId("installation-password").fill(ownerPassword);
@@ -2426,17 +2428,40 @@ test("shared instructions save once while daemons reject divergent edits and ret
   await expect(page.getByTestId("installation-password")).not.toBeVisible();
   await page.goto(`${origin}/settings/agents`);
   await page.getByTestId("host-page-append-system-prompt-edit").click();
-  await page
-    .getByTestId("host-page-append-system-prompt-input")
-    .fill("Shared instructions from the installation editor");
+  await page.getByTestId("host-page-append-system-prompt-input").fill(savedInstructions);
+  const saveResponse = page.waitForResponse(
+    (response) =>
+      response.url() === `${origin}/api/installation/owner/settings` &&
+      response.request().method() === "PATCH" &&
+      response.request().postDataJSON()?.settings?.appendSystemPrompt === savedInstructions,
+  );
   await page.getByTestId("host-page-append-system-prompt-save").click();
+  const response = await saveResponse;
+  expect(response.ok()).toBe(true);
+  const saved = InstallationSettingsSnapshotSchema.parse(await response.json());
   await expect(page.getByTestId("host-page-append-system-prompt-sheet")).not.toBeVisible();
+  await waitForSettingsConvergence({
+    read: async () =>
+      InstallationSettingsSnapshotSchema.parse(
+        await (
+          await page.request.post(`${origin}/api/installation/owner/settings/read`, {
+            headers: { Origin: origin },
+            data: {},
+          })
+        ).json(),
+      ),
+    poll: expect.poll,
+    minimumRevision: saved.revision,
+    appendSystemPrompt: savedInstructions,
+    serverIds: config.public.environments.map((environment) => environment.serverId),
+    timeout: 120_000,
+  });
   for (const kind of ["host", "container"] as const) {
     const client = await connectReadyInstallationDaemon(kind);
     try {
       await expect
         .poll(async () => (await client.getDaemonConfig()).config.appendSystemPrompt)
-        .toContain("Shared instructions from the installation editor");
+        .toContain(savedInstructions);
       const before = (await client.getDaemonConfig()).config;
       await expect(
         client.patchDaemonConfig({ appendSystemPrompt: "Divergent local policy" }),
@@ -2460,7 +2485,7 @@ test("shared instructions save once while daemons reject divergent edits and ret
   await page.reload();
   await page.getByTestId("host-page-append-system-prompt-edit").click();
   await expect(page.getByTestId("host-page-append-system-prompt-input")).toHaveValue(
-    "Shared instructions from the installation editor",
+    savedInstructions,
   );
 });
 
