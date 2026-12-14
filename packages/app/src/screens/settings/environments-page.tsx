@@ -17,6 +17,7 @@ import type { HostProfile } from "@/types/host-connection";
 import { formatConnectionStatus } from "@/utils/daemons";
 import { DevMigrationWizard } from "./dev-migration-wizard";
 import { ExecutionNodesSection } from "./execution-nodes-section";
+import { DevEnvironmentRow } from "./general/dev-environment-row";
 import { HostSettingsPage } from "./host-page";
 import { useSettingsFocus } from "./settings-focus";
 
@@ -193,6 +194,7 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
               </Button>
             </View>
           </View>
+          <DevEnvironmentRow />
           {legacyDevHosts.map((host) => (
             <ExecutionHostRow
               key={host.serverId}
@@ -204,7 +206,9 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
             />
           ))}
         </SettingsCard>
-      ) : null}
+      ) : (
+        <DevEnvironmentRow standaloneCard />
+      )}
 
       <DevMigrationWizard visible={migrationOpen} onClose={closeMigration} />
     </View>
