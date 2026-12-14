@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import net from "node:net";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
+import { hostedNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { readFrames } from "./frame-reader.js";
 import {
   AttachResultSchema,
@@ -12,6 +13,7 @@ import {
   SESSION_HOST_PROTOCOL_VERSION,
   CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
   SELF_PROBE_RELEASE,
+  NATIVE_SESSION_BUSY_HELLO_PREFIX,
   type FactoryManagedCodexBinding,
   type FactoryOrphanClose,
   SessionHostReplySchema,
@@ -36,10 +38,17 @@ export class SessionHostClientError extends Error {
       | "unavailable"
       | "frame_too_large",
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = "SessionHostClientError";
   }
+}
+
+function nativeSessionBusyCause(
+  refusal: Parameters<typeof hostedNativeSessionBusyError>[0] | undefined,
+) {
+  return refusal ? hostedNativeSessionBusyError(refusal) : undefined;
 }
 
 const MEGABYTE = 1024 * 1024;
@@ -259,7 +268,9 @@ export async function connectSessionHost(
         return;
       }
       case "error": {
-        const error = new SessionHostClientError(reply.code, reply.message);
+        const error = new SessionHostClientError(reply.code, reply.message, {
+          cause: nativeSessionBusyCause(reply.nativeSessionBusy),
+        });
         // The host follows a connection-level error by closing the socket.
         if (reply.requestId === null) {
           terminate(error);
@@ -351,7 +362,13 @@ export async function connectSessionHost(
           release:
             options.release === SELF_PROBE_RELEASE
               ? options.release
-              : (options.release ?? "").slice(0, 200 - CLAUDE_MEMORY_POOL_HELLO_SUFFIX.length) +
+              : NATIVE_SESSION_BUSY_HELLO_PREFIX +
+                (options.release ?? "").slice(
+                  0,
+                  200 -
+                    NATIVE_SESSION_BUSY_HELLO_PREFIX.length -
+                    CLAUDE_MEMORY_POOL_HELLO_SUFFIX.length,
+                ) +
                 CLAUDE_MEMORY_POOL_HELLO_SUFFIX,
         },
       }),

@@ -158,6 +158,29 @@ export const fr: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} a cette conversation ouverte, donc Vorteo ne peut pas y écrire. Votre message n’a pas été envoyé et reste dans la zone de saisie.",
+      quitApp:
+        "Quittez cette application sur l’ordinateur où elle s’exécute, car fermer seulement sa fenêtre peut ne pas libérer la conversation. Réessayez ensuite.",
+      closeThere: "Fermez la conversation dans ce programme, puis réessayez.",
+      tryAgain: "Réessayer",
+      continueInCopy: "Continuer dans une copie",
+      copyHint:
+        "Poursuivez ce fil dans une copie de la conversation. Votre brouillon reste dans la zone de saisie.",
+      reconnect: "Reconnectez-vous à l’hôte, puis réessayez.",
+      holders: {
+        chatgpt_desktop: "L’application de bureau ChatGPT",
+        codex_desktop: "L’application de bureau Codex",
+        vscode_extension: "L’extension Codex dans VS Code",
+        cursor_extension: "L’extension Codex dans Cursor",
+        codex_daemon: "Le serveur d’applications Codex en arrière-plan",
+        codex_cli: "Une session Codex dans un terminal",
+        vorteo: "Une autre session Vorteo",
+        other: "Un autre programme ({{program}})",
+        unknown: "Un autre programme Codex",
+      },
+    },
     placeholders: {
       desktop: "Écrivez à l’agent, mentionnez des @fichiers ou utilisez les /commandes et /skills",
       mobile: "Message, @fichiers, /commandes",
