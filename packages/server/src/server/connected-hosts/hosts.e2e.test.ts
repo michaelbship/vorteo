@@ -1,10 +1,11 @@
+import { DAEMON_PERMISSIONS, type DaemonPermission } from "@getpaseo/protocol/messages";
 import { z } from "zod";
 import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { planProviderPreferencesMigration } from "../agent/provider-preferences/migration.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -661,10 +662,7 @@ test("resuming an A session with narrower grants terminates existing routes and 
   const admin = await api(a);
   await admin.paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
   const serverId = (await online(admin.paseo)).hosts[0]!.serverId!;
-  const origin = createHostClient(`127.0.0.1:${a.port}`, {
-    clientId: "resumed-authority",
-    reconnect: { enabled: false },
-  });
+  const { client: origin, reconnectWith } = await grantChangingClient(a, "resumed-authority");
   await origin.connect();
   const paseo = createPaseoApi(origin);
   cleanup.push(async () => {
@@ -678,13 +676,7 @@ test("resuming an A session with narrower grants terminates existing routes and 
     snapshot: (snapshot) => snapshots.push(snapshot),
     update() {},
   });
-  const restricted = createHostClient(`127.0.0.1:${a.port}`, {
-    clientId: "resumed-authority",
-    sessionPermissions: ["daemon.read", "workspace.read"],
-    reconnect: { enabled: false },
-  });
-  await restricted.connect();
-  cleanup.push(() => restricted.close());
+  await reconnectWith(["daemon.read", "workspace.read"]);
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
   await expect(
     remote.workspaces.create({ source: { kind: "directory", path: b.staticDir } }),
@@ -1186,12 +1178,43 @@ async function hostWire(b: TestPaseoDaemon) {
     frames,
     connections: () => connections,
     active: () => wss.clients.size,
+    disconnect() {
+      expect(wss.clients.size).toBe(1);
+      for (const socket of wss.clients) socket.terminate();
+    },
+  };
+}
+
+async function grantChangingClient(instance: TestPaseoDaemon, clientId: string) {
+  const wire = await hostWire(instance);
+  const dispatch = vi.spyOn(DaemonLinkEndpoint.prototype, "dispatch");
+  cleanup.push(async () => dispatch.mockRestore());
+  const sessionPermissions: DaemonPermission[] = [...DAEMON_PERMISSIONS];
+  return {
+    client: createHostClient(wire.connection, { clientId, sessionPermissions }),
+    async reconnectWith(ceiling: readonly DaemonPermission[]) {
+      // A frame handled at the destination identifies the exact endpoint and channel
+      // used by the observation. Keep both across the drop to probe the old route.
+      const index = dispatch.mock.calls.findLastIndex(
+        ([message]) => message.type === "hosts.route.frame.request",
+      );
+      const frame = dispatch.mock.calls[index]?.[0];
+      const endpoint = dispatch.mock.contexts[index];
+      if (!endpoint || frame?.type !== "hosts.route.frame.request")
+        throw new Error("Missing destination channel");
+      expect(endpoint.handles(frame)).toBe(true);
+      dispatch.mockClear();
+      // The client reads this array when it sends each hello.
+      sessionPermissions.splice(0, sessionPermissions.length, ...ceiling);
+      wire.disconnect();
+      await expect.poll(() => endpoint.handles(frame)).toBe(false);
+    },
   };
 }
 
 test("a resumed physical link re-admits every logical session under its current grant ceiling", async () => {
   const b = await daemon();
-  const parent = createHostClient(`127.0.0.1:${b.port}`, { clientId: "physical-grants" });
+  const { client: parent, reconnectWith } = await grantChangingClient(b, "physical-grants");
   cleanup.push(() => parent.close());
   await parent.connect();
   const serverId = parent.getLastServerInfoMessage()!.serverId;
@@ -1230,13 +1253,7 @@ test("a resumed physical link re-admits every logical session under its current 
   const observed = await scoped.workspaces.list({ subscribe: {} });
   const snapshots: unknown[] = [];
   observed.subscription.subscribe({ snapshot: (value) => snapshots.push(value), update() {} });
-  const narrowed = createHostClient(`127.0.0.1:${b.port}`, {
-    clientId: "physical-grants",
-    sessionPermissions: ["daemon.read", "workspace.read"],
-    reconnect: { enabled: false },
-  });
-  cleanup.push(() => narrowed.close());
-  await narrowed.connect();
+  await reconnectWith(["daemon.read", "workspace.read"]);
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(2);
   expect(logical.getLastServerInfoMessage()?.permissions).toEqual([
     "daemon.read",
@@ -1245,12 +1262,7 @@ test("a resumed physical link re-admits every logical session under its current 
   await expect(
     scoped.workspaces.create({ source: { kind: "directory", path: b.staticDir } }),
   ).rejects.toMatchObject({ code: "access_denied" });
-  const restored = createHostClient(`127.0.0.1:${b.port}`, {
-    clientId: "physical-grants",
-    reconnect: { enabled: false },
-  });
-  cleanup.push(() => restored.close());
-  await restored.connect();
+  await reconnectWith(DAEMON_PERMISSIONS);
   await expect.poll(() => snapshots.length, { timeout: 15000 }).toBe(3);
   expect(logical.getLastServerInfoMessage()?.permissions).toContain("workspace.write");
   expect(recoveryCalls.length).toBeGreaterThanOrEqual(2);
