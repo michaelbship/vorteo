@@ -14,7 +14,10 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
 
+import { AccountOrderBox } from "./account-order-box";
+import { accountOrderLine, topOfQuotaList } from "./account-order-line";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
+import { useAccountOrderStatus } from "./use-account-order";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
 import type { QuotaAccount, QuotaBalanceRow, QuotaWindowRow } from "./global-quota";
@@ -64,9 +67,14 @@ export function QuotaAccountList({
   const rows = useMemo(() => rankedRows(accounts, now), [accounts, now]);
   const choice = useMemo(() => bestChoice(rows, now), [rows, now]);
   const ticks = useMemo(() => dayTicks(now), [now]);
+  // While moves are on, the order's line takes Best now's place; never both, nothing while off.
+  const { status: order } = useAccountOrderStatus(serverId);
+  const line = useMemo(() => accountOrderLine(order, accounts), [order, accounts]);
+  const top = topOfQuotaList(line, choice !== null);
   return (
     <View style={styles.list}>
-      {choice ? <BestNow choice={choice} /> : null}
+      {top === "order" && line ? <AccountOrderBox line={line} now={now} /> : null}
+      {top === "best" && choice ? <BestNow choice={choice} /> : null}
       <View style={[taskCardStyles.proseInset, styles.axis]}>
         <DayAxis ticks={ticks} />
       </View>

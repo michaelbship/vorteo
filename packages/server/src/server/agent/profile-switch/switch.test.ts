@@ -1,6 +1,22 @@
+import { describe, expect, test, vi } from "vitest";
 import { withProviderHome } from "../providers/test-utils/provider-home.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
-import { expect, test } from "vitest";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import {
+  accountOrderReservationHold,
+  createAccountOrderTurnPreparer,
+  liveView,
+  storedView,
+  hasAccountOrderCandidate,
+  type AccountOrderTurnOptions,
+  type EndOfOrderListener,
+} from "../account-order/owner-send.js";
+import {
+  ACCOUNT_ORDER_HOLD_REFUSAL,
+  sendPromptToAgent,
+  startAgentRun,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
 import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
@@ -31,6 +47,8 @@ import { MessageQueueService } from "../../message-queue/service.js";
 import { MessageQueueStore } from "../../message-queue/store.js";
 import { QueueAttachmentStore } from "../../message-queue/attachments.js";
 import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js";
+import { ACCOUNT_ORDER_HELD_MESSAGE } from "../account-order/hold-error.js";
+import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
 import type {
@@ -98,9 +116,11 @@ class FakeSession implements AgentSession {
 
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private turnId: string | undefined;
+  beforeTurn?: () => void;
   private turns = 0;
 
   async startTurn(prompt: AgentPromptInput, options?: { clientMessageId?: string }) {
+    this.beforeTurn?.();
     this.onProviderCall();
     if (typeof prompt === "string")
       this.history.push({
@@ -208,6 +228,10 @@ class FakeSession implements AgentSession {
     this.mode = modeId;
   }
 
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    return prompt === "/pause-fixture" ? { run: async () => {} } : null;
+  }
+
   getPendingPermissions() {
     return [];
   }
@@ -250,6 +274,7 @@ class FakeClient implements AgentClient {
   runtimeThinkingOptionId?: string | null;
   runtimeModel?: string | null;
   beforeCatalog?: () => Promise<void>;
+  beforeTurn?: () => void;
 
   constructor(readonly provider: AgentProvider) {}
 
@@ -293,6 +318,7 @@ class FakeClient implements AgentClient {
         this.providerCalls += 1;
       },
     );
+    session.beforeTurn = this.beforeTurn;
     session.script = this.script;
     this.sessions.push(session);
     return session;
@@ -3786,5 +3812,1086 @@ test("profile switch clears usageLimitHold and wakes waiting queued messages on 
     await manager.closeAgent(agent.id);
   } finally {
     cleanup();
+  }
+});
+
+/** Three connected Claude accounts in the order Home, Paid, Studio; Home has 1% left. */
+interface OwnerSendFixtureOptions {
+  /** Studio's newer sample arrives at the second usage read (the first scope check). */
+  studioTurnsPaid?: boolean;
+  /** It arrives while the final scope check waits on a quota check. */
+  studioPaidDuringFinalCheck?: boolean;
+  /** It arrives while the source is rechecked, just before the old session closes. */
+  studioPaidBeforeClose?: boolean;
+  /** It arrives as the old session closes, after the commit point. */
+  studioPaidAfterClose?: boolean;
+  /** The usage cache hands out a new copy of its sample on every read, as a test host does. */
+  copyPerRead?: boolean;
+  /** Studio's extra usage is on from the first reading. */
+  studioPaidFromStart?: boolean;
+  /** Adds Work, a Max account with extra usage off and room, after Studio in the order. */
+  withWork?: boolean;
+  /** Adds a second provider for Studio's own sign-in, outside the order. */
+  withStudioAlias?: boolean;
+}
+
+async function ownerSendFixture(options: OwnerSendFixtureOptions = {}) {
+  const workdir = mkdtempSync(join(tmpdir(), "account-order-owner-send-"));
+  const logger = createTestLogger();
+  const storage = new TestStorage(join(workdir, "agents"), logger);
+  await storage.initialize();
+  const home = new FakeClient("claude");
+  const studio = new FakeClient("claude-studio");
+  const paid = new FakeClient("claude-paid");
+  const work = new FakeClient("claude-work");
+  const alias = new FakeClient("claude-studio-alias");
+  const accounts = options.withWork ? [home, paid, studio, work] : [home, paid, studio];
+  const model = "claude-opus-4-6";
+  for (const client of [...accounts, alias]) {
+    client.catalog.models = [{ provider: client.provider, id: model, label: "Model" }];
+  }
+  const manager = new AgentManager({
+    clients: {
+      claude: home,
+      "claude-paid": paid,
+      "claude-studio": studio,
+      "claude-work": work,
+      "claude-studio-alias": alias,
+    },
+    providerDefinitions: {
+      claude: { enabled: true },
+      "claude-paid": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-studio": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-work": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-studio-alias": { enabled: true, derivedFromProviderId: "claude" },
+    },
+    registry: storage,
+    logger,
+  });
+  const now = Date.parse("2026-12-09T18:00:00.000Z");
+  const resetsAt = new Date(now + 90 * 60_000).toISOString();
+  // Accounts as Settings connects them: web sign-ins with their own folders and no
+  // installationAccountId, which connected accounts never carry.
+  const settings = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: {
+      claude: {
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "home") },
+      },
+      "claude-paid": {
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "paid") },
+      },
+      "claude-studio": {
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: workdir },
+      },
+      "claude-work": {
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "work") },
+      },
+      ...(options.withStudioAlias
+        ? {
+            "claude-studio-alias": {
+              extends: "claude",
+              env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: workdir },
+            },
+          }
+        : {}),
+    },
+  });
+  // The order as the move rule reads it from Settings: Home, then Paid, then Studio.
+  // The order's moves switch can be turned off and on; both reads see the same value.
+  let movesOn = true;
+  const readOrder = () => ({
+    kind: "stored" as const,
+    revision: movesOn ? 1 : 2,
+    order: {
+      version: 1 as const,
+      enabled: movesOn,
+      rows: accounts.map(({ provider }) => ({ account: provider })),
+      afterLast: "wait" as const,
+    },
+  });
+  const order = { read: async () => readOrder(), readNow: readOrder };
+  // The usage cache hands out the same sample, stamped with its own time, until a refresh
+  // replaces it. Studio's newer sample
+  // may show extra usage on: from the second read (the final check), or while the final check
+  // is waiting on a quota check after it read usage.
+  let reads = 0;
+  let studioPaid = options.studioPaidFromStart === true;
+  const studioPaidAfterFirstRead = () => studioPaid;
+  let current: ProviderUsageListResult | null = null;
+  // The usage cache's sample can expire: then it hands out none.
+  let expired = false;
+  const readUsage = (): ProviderUsageListResult | null => {
+    if (expired) return null;
+    reads += 1;
+    if (options.studioTurnsPaid === true && reads === 2 && !studioPaid) {
+      studioPaid = true;
+      current = null;
+    }
+    current ??= readUsageNow();
+    return options.copyPerRead === true ? structuredClone(current) : current;
+  };
+  const refreshStudioPaid = () => {
+    studioPaid = true;
+    current = readUsageNow();
+  };
+  /** A newer sample with the same billing. */
+  const refreshSample = () => {
+    current = readUsageNow();
+  };
+  // Provider reads can fail, or show Studio as still loading its catalog.
+  let providerReads: "ready" | "fail" | "studio-loading" = "ready";
+  let samples = 0;
+  const readUsageNow = (): ProviderUsageListResult => {
+    samples += 1;
+    const fetchedAt = new Date(now - 60_000 + samples * 1000).toISOString();
+    return {
+      fetchedAt,
+      providers: accounts.map(({ provider }, index) => ({
+        providerId: provider,
+        displayName: provider,
+        status: "available",
+        planLabel: "Max 20x",
+        fetchedAt,
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: index === 0 ? 1 : 30, resetsAt }],
+        details: [
+          {
+            id: "extra_usage",
+            label: "Extra usage",
+            value:
+              provider === paid.provider ||
+              (provider === studio.provider && studioPaidAfterFirstRead())
+                ? "Enabled"
+                : "Disabled",
+          },
+        ],
+      })),
+    };
+  };
+
+  const waits: Parameters<EndOfOrderListener["noteWaiting"]>[0][] = [];
+  const turns: AccountOrderTurnOptions = {
+    store: order,
+    endOfOrder: {
+      async noteWaiting(input) {
+        waits.push(input);
+      },
+    },
+    getSettings: () => settings,
+    readUsage,
+    readProviders: async () => {
+      if (providerReads === "fail") throw new Error("provider snapshot unavailable");
+      return accounts.map(({ provider, catalog }) => ({
+        provider,
+        enabled: true,
+        status:
+          providerReads === "studio-loading" && provider === studio.provider ? "loading" : "ready",
+        models: catalog.models,
+      }));
+    },
+    now: () => now,
+    switchDependencies: {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      getSharedProviderConfig: () => settings,
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(input) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    },
+  };
+  manager.setAccountOrderReservationCheck(
+    (agent) => accountOrderReservationHold(turns, liveView(agent)),
+    (record) => accountOrderReservationHold(turns, storedView(record)),
+  );
+  manager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(turns), {
+    hasCandidate: (record) => hasAccountOrderCandidate(turns, record),
+    load: async () => {},
+  });
+  if (options.studioPaidDuringFinalCheck) {
+    // The switch checks its scope twice, and the last check commits. Each check reads usage,
+    // then awaits Studio's quota check; the refresh lands during the last one, after the sample
+    // it judges was taken (quota checks: the plan, the first scope check, the last one).
+    const allowed = manager.isAccountQuotaAllowed.bind(manager);
+    let checks = 0;
+    vi.spyOn(manager, "isAccountQuotaAllowed").mockImplementation(async (...args) => {
+      checks += 1;
+      if (checks === 3) refreshStudioPaid();
+      return allowed(...args);
+    });
+  }
+  if (options.studioPaidBeforeClose === true || options.studioPaidAfterClose === true) {
+    // Both land once the switch has written its history, during its last steps.
+    const internals = manager as unknown as Record<string, (...args: unknown[]) => Promise<void>>;
+    const writeSegment = storage.switchHistory.writeSegment.bind(storage.switchHistory);
+    let segmentWritten = false;
+    vi.spyOn(storage.switchHistory, "writeSegment").mockImplementation(async (...args) => {
+      await writeSegment(...args);
+      segmentWritten = true;
+    });
+    const step = options.studioPaidBeforeClose
+      ? "assertProfileSwitchSourceCurrent"
+      : "closeReloadedSession";
+    const original = internals[step]!.bind(manager);
+    vi.spyOn(internals, step).mockImplementation(async (...args) => {
+      if (segmentWritten && !studioPaid) refreshStudioPaid();
+      return original(...args);
+    });
+  }
+  const expireUsage = () => {
+    expired = true;
+  };
+  return {
+    workdir,
+    logger,
+    storage,
+    home,
+    studio,
+    paid,
+    work,
+    model,
+    manager,
+    resetsAt,
+    waits,
+    refreshStudioPaid,
+    refreshSample,
+    expireUsage,
+    setMoves: (on: boolean) => {
+      movesOn = on;
+    },
+    setProviderReads: (mode: typeof providerReads) => {
+      providerReads = mode;
+    },
+  };
+}
+
+test("an idle owner send moves a connected account at 1% to the next with usage left, before dispatch", async () => {
+  const { workdir, logger, storage, home, studio, paid, model, manager, resetsAt } =
+    await ownerSendFixture();
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    expect(
+      await startAgentRun(manager, agent.id, "/pause-fixture", logger, { applyAccountOrder: true }),
+    ).toEqual({ disposition: "out_of_band" });
+    expect(studio.sessions).toHaveLength(0);
+    await startAgentRun(manager, agent.id, "A system prompt", logger);
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    expect(studio.sessions).toHaveLength(0);
+
+    expect(
+      await startAgentRun(manager, agent.id, "Don’t replace the active turn", logger, {
+        applyAccountOrder: true,
+        activeTurnBehavior: "steer",
+        deferWhenBusy: true,
+      }),
+    ).toEqual({ disposition: "deferred" });
+    expect(studio.sessions).toHaveLength(0);
+    home.sessions[0]?.completeTurn("Original turn finished");
+    await manager.waitForAgentEvent(agent.id);
+    await manager.flush();
+
+    let persistedBeforeDispatch: ReturnType<AgentStorage["get"]> | undefined;
+    studio.beforeTurn = () => {
+      persistedBeforeDispatch = storage.get(agent.id);
+    };
+    await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+    expect(paid.sessions).toHaveLength(0);
+    expect(await persistedBeforeDispatch).toMatchObject({
+      provider: "claude-studio",
+      profileSwitches: [
+        {
+          accountOrderReturnAfter: resetsAt,
+          marker: {
+            reason: "auto",
+            from: { provider: "claude" },
+            to: { provider: "claude-studio", model },
+          },
+        },
+      ],
+    });
+    expect(manager.getAgent(agent.id)?.journal?.at(-1)?.text).toContain("1% left");
+    studio.sessions[0]?.completeTurn();
+    await manager.waitForAgentEvent(agent.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  ["before the final check starts", { studioTurnsPaid: true }],
+  ["while the final check waits on a quota check", { studioPaidDuringFinalCheck: true }],
+  ["just before the old session closes", { studioPaidBeforeClose: true }],
+] as const)(
+  "a destination whose newer reading shows extra usage on is refused, arriving %s",
+  async (_when, variant) => {
+    const { workdir, logger, storage, studio, model, manager } = await ownerSendFixture(variant);
+    try {
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {},
+      );
+      await manager.flush();
+      heldOwnerQueue(manager);
+      const result = await sendPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "Continue",
+        applyAccountOrder: true,
+        logger,
+      });
+      if (result.disposition === "turn_started")
+        await waitForAgentRunStartWithTimeout(manager, agent.id);
+      // Planned on Studio's first reading, refused on its newer one: the thread stays on Home.
+      expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+      expect(studio.sessions).toHaveLength(0);
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+/** A queue that records the owner messages the account order holds into it. */
+function heldOwnerQueue(manager: AgentManager) {
+  const held: Array<{ agentId: string; text: string }> = [];
+  manager.setMessageQueueControl({
+    pause: async () => {},
+    wake: () => {},
+    acceptedHistory: () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: () => {},
+    queueRestartContinuation: async () => "queued",
+    read: async () => ({ items: [], paused: false }),
+    queueOwnerMessage: async (agentId: string, _messageId: string, text: string) => {
+      held.push({ agentId, text });
+    },
+  } as unknown as Parameters<AgentManager["setMessageQueueControl"]>[0]);
+  return held;
+}
+
+const IMAGE_SEND: AgentPromptInput = [
+  { type: "text", text: "Continue" },
+  { type: "image", data: "aGk=", mimeType: "image/png" },
+];
+
+/**
+ * After a move's commit point the switch stays, and the turn that triggered it is admitted on
+ * the newest sample: an account the order chose takes it only while the move rule still accepts
+ * it. Paid's extra usage is always on, so without Work no other account can take the turn.
+ */
+test.each(
+  [
+    ...([
+      {
+        name: "a newer reading arriving after the old session closes does not undo the move, and its turn waits in the queue",
+        variant: { studioPaidAfterClose: true },
+        prompt: "Continue" as AgentPromptInput,
+        ends: "claude-studio",
+        switches: 1,
+        outcome: "queued",
+      },
+      {
+        name: "with another eligible account after it, the turn moves on once more and runs there",
+        variant: { studioPaidAfterClose: true, withWork: true },
+        prompt: "Continue" as AgentPromptInput,
+        ends: "claude-work",
+        switches: 2,
+        outcome: "turn_started",
+      },
+      {
+        name: "a usage cache that hands out a new copy of the same sample on every read still moves",
+        variant: { copyPerRead: true },
+        prompt: "Continue" as AgentPromptInput,
+        ends: "claude-studio",
+        switches: 1,
+        outcome: "turn_started",
+      },
+      {
+        name: "a held send with an image is refused with a reason, and nothing is queued",
+        variant: { studioPaidAfterClose: true },
+        prompt: IMAGE_SEND,
+        ends: "claude-studio",
+        switches: 1,
+        outcome: "refused",
+      },
+    ] as const),
+  ].map((row) => [row.name, row] as const),
+)("%s", async (_name, row) => {
+  const { variant, prompt, ends, switches, outcome } = row;
+  const { workdir, logger, storage, model, manager, waits } = await ownerSendFixture(variant);
+  const started = vi.spyOn(FakeSession.prototype, "startTurn");
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    const held = heldOwnerQueue(manager);
+    const send = sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt,
+      applyAccountOrder: true,
+      logger,
+    });
+    if (outcome === "refused") {
+      await expect(send).rejects.toThrow(ACCOUNT_ORDER_HOLD_REFUSAL);
+    } else {
+      expect((await send).disposition).toBe(outcome);
+      if (outcome === "turn_started") await waitForAgentRunStartWithTimeout(manager, agent.id);
+    }
+    // The completed switch stays.
+    expect(manager.getAgent(agent.id)?.provider).toBe(ends);
+    expect(manager.getAgent(agent.id)?.profileSwitches).toHaveLength(switches);
+    const turnsOn = started.mock.contexts.map((session) => (session as FakeSession).provider);
+    if (outcome === "turn_started") {
+      expect(turnsOn).toEqual([ends]);
+      expect(held).toEqual([]);
+    } else {
+      // No turn starts on the account that would bill; the owner's words wait or stay theirs.
+      expect(turnsOn).toEqual([]);
+      expect(held).toEqual(outcome === "queued" ? [{ agentId: agent.id, text: "Continue" }] : []);
+      expect(waits.at(-1)?.billing).toEqual({ account: "claude-studio", cause: "extra-usage" });
+      // The admission queued delivery and continuations use says the same.
+      expect(await manager.prepareAccountOrderTurn(agent.id)).toBe("hold");
+    }
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    started.mockRestore();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an owner send on an account the owner chose goes out there whatever its billing", async () => {
+  const { workdir, logger, storage, model, manager } = await ownerSendFixture({
+    studioPaidFromStart: true,
+  });
+  const started = vi.spyOn(FakeSession.prototype, "startTurn");
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude-studio", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    const held = heldOwnerQueue(manager);
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("turn_started");
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(started.mock.contexts.map((session) => (session as FakeSession).provider)).toEqual([
+      "claude-studio",
+    ]);
+    expect(held).toEqual([]);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    started.mockRestore();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+/** Moves a thread from Home to Studio with an owner send and finishes that turn there. */
+async function threadMovedToStudio(setup: Awaited<ReturnType<typeof ownerSendFixture>>) {
+  const { workdir, logger, storage, studio, model, manager } = setup;
+  const agent = await manager.createAgent(
+    { provider: "claude", cwd: workdir, model },
+    undefined,
+    {},
+  );
+  await manager.flush();
+  await sendPromptToAgent({
+    agentManager: manager,
+    agentStorage: storage,
+    agentId: agent.id,
+    prompt: "Continue",
+    applyAccountOrder: true,
+    logger,
+  });
+  await waitForAgentRunStartWithTimeout(manager, agent.id);
+  expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+  studio.sessions.at(-1)!.completeTurn("Done");
+  await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle"));
+  return agent.id;
+}
+
+/**
+ * A turn's commit point is the last step before it is handed to the provider. A newer reading
+ * that arrives during the last await before dispatch, on the owner path or the queued path,
+ * holds the turn when it shows the account the order chose would bill.
+ */
+test.each([["owner send, during the session reload"], ["queued message, while its prompt loads"]])(
+  "the turn's last check is at dispatch: a reading arriving %s holds it",
+  async (path) => {
+    const setup = await ownerSendFixture();
+    const { workdir, logger, storage, manager, refreshStudioPaid } = setup;
+    try {
+      const agentId = await threadMovedToStudio(setup);
+      const held = heldOwnerQueue(manager);
+      const started = vi.spyOn(FakeSession.prototype, "startTurn");
+      if (path.startsWith("owner")) {
+        const reload = manager.reloadStalePluginSession.bind(manager);
+        vi.spyOn(manager, "reloadStalePluginSession").mockImplementation(async (id) => {
+          refreshStudioPaid();
+          return reload(id);
+        });
+        const result = await sendPromptToAgent({
+          agentManager: manager,
+          agentStorage: storage,
+          agentId,
+          prompt: "Continue",
+          applyAccountOrder: true,
+          logger,
+        });
+        expect(result.disposition).toBe("queued");
+        expect(held).toEqual([{ agentId, text: "Continue" }]);
+      } else {
+        const port = createAgentQueueDelivery({
+          attachments: {
+            prompt: async () => {
+              refreshStudioPaid();
+              return "Continue";
+            },
+          } as unknown as QueueAttachmentStore,
+          agentManager: manager,
+          agentStorage: storage,
+          logger,
+        });
+        const item = {
+          id: "queued-1",
+          revision: 0,
+          createdAt: new Date().toISOString(),
+          text: "Continue",
+          attachments: [],
+          delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+        } as QueueItem;
+        const prompt = await port.load(item);
+        // Null: no provider call happened, so delivery releases the claimed item to the queue.
+        expect(await port.start(agentId, item, prompt, () => true)).toBeNull();
+      }
+      expect(started).not.toHaveBeenCalled();
+      expect(manager.getAgent(agentId)?.provider).toBe("claude-studio");
+      started.mockRestore();
+      await manager.closeAgent(agentId);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a would-bill reading on an account the order chose holds after the usage cache expires", async () => {
+  const setup = await ownerSendFixture({ studioPaidAfterClose: true });
+  const { workdir, logger, storage, model, manager, expireUsage } = setup;
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    heldOwnerQueue(manager);
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("queued");
+    // No sample now, and none newer has said otherwise: the last known reading still holds.
+    expireUsage();
+    expect(await manager.prepareAccountOrderTurn(agent.id)).toBe("hold");
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a queue pause during the final check at dispatch starts nothing", async () => {
+  const setup = await ownerSendFixture();
+  const { workdir, logger, storage, manager } = setup;
+  try {
+    const agentId = await threadMovedToStudio(setup);
+    const started = vi.spyOn(FakeSession.prototype, "startTurn");
+    let paused = false;
+    const admit = manager.prepareAccountOrderTurn.bind(manager);
+    vi.spyOn(manager, "prepareAccountOrderTurn").mockImplementation(async (id) => {
+      paused = true;
+      return admit(id);
+    });
+    const port = createAgentQueueDelivery({
+      attachments: { prompt: async () => "Continue" } as unknown as QueueAttachmentStore,
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    const item = {
+      id: "queued-1",
+      revision: 0,
+      createdAt: new Date().toISOString(),
+      text: "Continue",
+      attachments: [],
+      delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+    } as QueueItem;
+    // Null: no provider call happened, so delivery releases the claim and the item stays queued.
+    expect(await port.start(agentId, item, "Continue", () => !paused)).toBeNull();
+    expect(started).not.toHaveBeenCalled();
+    started.mockRestore();
+    await manager.closeAgent(agentId);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("samples that keep changing through the final check hold a turn on an account known to bill", async () => {
+  const setup = await ownerSendFixture();
+  const { workdir, logger, storage, manager, refreshStudioPaid } = setup;
+  try {
+    const agentId = await threadMovedToStudio(setup);
+    const held = heldOwnerQueue(manager);
+    const started = vi.spyOn(FakeSession.prototype, "startTurn");
+    // Studio's extra usage is on, and a newer copy of that reading lands during every judgement.
+    refreshStudioPaid();
+    const allowed = manager.isAccountQuotaAllowed.bind(manager);
+    vi.spyOn(manager, "isAccountQuotaAllowed").mockImplementation(async (...args) => {
+      refreshStudioPaid();
+      return allowed(...args);
+    });
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("queued");
+    expect(held).toEqual([{ agentId, text: "Continue" }]);
+    expect(started).not.toHaveBeenCalled();
+    started.mockRestore();
+    await manager.closeAgent(agentId);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("another thread on the same sign-in keeps an account's remembered would-bill reading", async () => {
+  const setup = await ownerSendFixture({ studioPaidAfterClose: true, withStudioAlias: true });
+  const { workdir, logger, storage, model, manager, expireUsage } = setup;
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    heldOwnerQueue(manager);
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("queued");
+    // A thread on Studio's own sign-in under another name reads the order with Studio left out.
+    const other = await manager.createAgent(
+      { provider: "claude-studio-alias", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    await manager.prepareAccountOrderTurn(other.id);
+    expireUsage();
+    expect(await manager.prepareAccountOrderTurn(agent.id)).toBe("hold");
+    await manager.closeAgent(other.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+/** An idle thread on Studio, which the order chose, with Studio's newest reading set to bill. */
+async function heldOnStudio(options: OwnerSendFixtureOptions = {}) {
+  const setup = await ownerSendFixture(options);
+  const agentId = await threadMovedToStudio(setup);
+  const held = heldOwnerQueue(setup.manager);
+  const started = vi.spyOn(FakeSession.prototype, "startTurn");
+  return { ...setup, agentId, held, started };
+}
+
+function ownerSend(setup: Awaited<ReturnType<typeof heldOnStudio>>, extra = {}) {
+  return sendPromptToAgent({
+    agentManager: setup.manager,
+    agentStorage: setup.storage,
+    agentId: setup.agentId,
+    prompt: "Continue",
+    applyAccountOrder: true,
+    logger: setup.logger,
+    ...extra,
+  });
+}
+
+async function closeHeld(setup: Awaited<ReturnType<typeof heldOnStudio>>) {
+  setup.started.mockRestore();
+  if (setup.manager.getAgent(setup.agentId)) await setup.manager.closeAgent(setup.agentId);
+  await setup.manager.flush();
+  rmSync(setup.workdir, { recursive: true, force: true });
+}
+
+/**
+ * Only the reservation's own synchronous check authorizes a turn on an account the order chose.
+ * Each case reaches the reservation by a route or with an input the earlier admission missed.
+ */
+describe("a turn on an account the order chose is held at its reservation", () => {
+  test("samples that keep changing until the newest one says it would bill", async () => {
+    const setup = await heldOnStudio();
+    try {
+      const allowed = setup.manager.isAccountQuotaAllowed.bind(setup.manager);
+      let checks = 0;
+      vi.spyOn(setup.manager, "isAccountQuotaAllowed").mockImplementation(async (...args) => {
+        checks += 1;
+        if (checks < 3) setup.refreshSample();
+        else if (checks === 3) setup.refreshStudioPaid();
+        return allowed(...args);
+      });
+      expect((await ownerSend(setup)).disposition).toBe("queued");
+      expect(setup.started).not.toHaveBeenCalled();
+      expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]);
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test.each([["interrupt"], ["steer"]] as const)(
+    "an owner send replacing a running turn (%s) cancels it and holds the new one",
+    async (activeTurnBehavior) => {
+      const setup = await heldOnStudio();
+      try {
+        setup.started.mockRestore();
+        await ownerSend(setup);
+        await waitForAgentRunStartWithTimeout(setup.manager, setup.agentId);
+        const session = setup.studio.sessions.at(-1)!;
+        session.interrupt = async () => session.completeTurn();
+        setup.refreshStudioPaid();
+        const started = vi.spyOn(FakeSession.prototype, "startTurn");
+        setup.started = started;
+        expect((await ownerSend(setup, { activeTurnBehavior })).disposition).toBe("queued");
+        expect(started).not.toHaveBeenCalled();
+        expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]);
+        await vi.waitFor(() =>
+          expect(setup.manager.getAgent(setup.agentId)?.lifecycle).toBe("idle"),
+        );
+      } finally {
+        await closeHeld(setup);
+      }
+    },
+  );
+
+  test("an owner send whose runtime closes and reloads before the reservation", async () => {
+    const setup = await heldOnStudio();
+    try {
+      const reload = setup.manager.reloadStalePluginSession.bind(setup.manager);
+      vi.spyOn(setup.manager, "reloadStalePluginSession").mockImplementation(async (id) => {
+        await setup.manager.closeAgent(id);
+        setup.refreshStudioPaid();
+        return reload(id);
+      });
+      await ownerSend(setup);
+      await vi.waitFor(() =>
+        expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]),
+      );
+      expect(setup.started).not.toHaveBeenCalled();
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test.each([["fail"], ["studio-loading"]] as const)(
+    "an owner send while provider reads %s",
+    async (mode) => {
+      const setup = await heldOnStudio();
+      try {
+        setup.refreshStudioPaid();
+        setup.setProviderReads(mode);
+        expect((await ownerSend(setup)).disposition).toBe("queued");
+        expect(setup.started).not.toHaveBeenCalled();
+        expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]);
+      } finally {
+        await closeHeld(setup);
+      }
+    },
+  );
+
+  test("a queued message whose admission fails is released, not failed", async () => {
+    const setup = await heldOnStudio();
+    try {
+      setup.refreshStudioPaid();
+      setup.setProviderReads("fail");
+      const port = createAgentQueueDelivery({
+        attachments: { prompt: async () => "Continue" } as unknown as QueueAttachmentStore,
+        agentManager: setup.manager,
+        agentStorage: setup.storage,
+        logger: setup.logger,
+      });
+      const item = {
+        id: "queued-1",
+        revision: 0,
+        createdAt: new Date().toISOString(),
+        text: "Continue",
+        attachments: [],
+        delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+      } as QueueItem;
+      // Null, not a throw: delivery releases the claim and the item stays queued.
+      await expect(port.start(setup.agentId, item, "Continue", () => true)).resolves.toBeNull();
+      expect(setup.started).not.toHaveBeenCalled();
+      // The owner's own send now overrides the hold.
+      const sendNow = { ...item, id: "queued-2", sendNow: { expectedTurnId: null } } as QueueItem;
+      const stream = await port.start(setup.agentId, sendNow, "Continue", () => true);
+      expect(stream).not.toBeNull();
+      await stream!.next();
+      expect(setup.started.mock.contexts.map((s) => (s as FakeSession).provider)).toEqual([
+        "claude-studio",
+      ]);
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test("an owner send while moves are turned on during its admission", async () => {
+    const setup = await heldOnStudio();
+    try {
+      setup.refreshStudioPaid();
+      setup.setMoves(false);
+      const admit = setup.manager.prepareAccountOrderTurn.bind(setup.manager);
+      vi.spyOn(setup.manager, "prepareAccountOrderTurn").mockImplementation(async (id) => {
+        const disposition = await admit(id);
+        setup.setMoves(true);
+        return disposition;
+      });
+      expect((await ownerSend(setup)).disposition).toBe("queued");
+      expect(setup.started).not.toHaveBeenCalled();
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test("a queued message during runtime collection returns null without settling as uncertain, then wakes after collection", async () => {
+    const setup = await heldOnStudio();
+    let releaseClose: (() => void) | undefined;
+    const closeSpy = vi.spyOn(FakeSession.prototype, "close");
+    try {
+      setup.refreshStudioPaid();
+      setup.setProviderReads("fail");
+      const wake = vi.fn();
+      setup.manager.setMessageQueueControl({
+        pause: async () => {},
+        wake,
+        acceptedHistory: () => [],
+        recordProviderMessageId: async () => {},
+        reconcileHistory: async () => {},
+        suppressHistoryRestoration: () => {},
+        queueRestartContinuation: async () => "queued",
+        read: async () => ({ items: [], paused: false }),
+      } as unknown as Parameters<AgentManager["setMessageQueueControl"]>[0]);
+      const candidate = setup.manager
+        .getRuntimeCleanupCandidates()
+        .find((entry) => entry.agentId === setup.agentId);
+      expect(candidate).toBeDefined();
+      let enteredClose!: () => void;
+      const inClose = new Promise<void>((resolve) => {
+        enteredClose = resolve;
+      });
+      const allowClose = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      closeSpy.mockImplementationOnce(async () => {
+        enteredClose();
+        await allowClose;
+      });
+      const closing = candidate!.closeIfEligible(() => true);
+      await inClose;
+      const port = createAgentQueueDelivery({
+        attachments: { prompt: async () => "Continue" } as unknown as QueueAttachmentStore,
+        agentManager: setup.manager,
+        agentStorage: setup.storage,
+        logger: setup.logger,
+      });
+      const item = {
+        id: "queued-collecting-1",
+        revision: 0,
+        createdAt: new Date().toISOString(),
+        text: "Continue",
+        attachments: [],
+        delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+      } as QueueItem;
+      // Returns null synchronously inside startQueuedMessage rather than returning
+      // streamAfterRuntimeCollection (whose later AccountOrderHoldError would settle as uncertain).
+      await expect(port.start(setup.agentId, item, "Continue", () => true)).resolves.toBeNull();
+      expect(setup.started).not.toHaveBeenCalled();
+      expect(wake).not.toHaveBeenCalled();
+
+      releaseClose!();
+      expect(await closing).toBe(true);
+      expect(wake).toHaveBeenCalledWith(setup.agentId);
+      expect(setup.manager.getAgent(setup.agentId)).toBeNull();
+      expect(
+        setup.manager.accountOrderWouldHold(setup.agentId, await setup.storage.get(setup.agentId)),
+      ).toBe(true);
+    } finally {
+      releaseClose?.();
+      closeSpy.mockRestore();
+      await closeHeld(setup);
+    }
+  });
+
+  test("a message from another thread is refused with a plain reason", async () => {
+    const setup = await heldOnStudio();
+    try {
+      setup.refreshStudioPaid();
+      await expect(
+        sendPromptToAgent({
+          agentManager: setup.manager,
+          agentStorage: setup.storage,
+          agentId: setup.agentId,
+          prompt: "Status?",
+          runOptions: { origin: "agent" },
+          logger: setup.logger,
+        }),
+      ).rejects.toThrow(ACCOUNT_ORDER_HELD_MESSAGE);
+      expect(setup.started).not.toHaveBeenCalled();
+      expect(setup.held).toEqual([]);
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+});
+
+/** A queue whose usage-limit continuation answers as told, recording what it saw. */
+function continuationQueue(
+  manager: AgentManager,
+  answer: () => Promise<"queued" | "existing" | "paused">,
+) {
+  const calls: Array<{ key: string; providerAtCall: string | undefined }> = [];
+  manager.setMessageQueueControl({
+    pause: async () => {},
+    wake: () => {},
+    acceptedHistory: () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: () => {},
+    queueRestartContinuation: async () => "queued",
+    read: async () => ({ items: [], paused: false }),
+    queueUsageLimitContinuation: async (agentId: string, key: string) => {
+      calls.push({ key, providerAtCall: manager.getAgent(agentId)?.provider });
+      return answer();
+    },
+  } as unknown as Parameters<AgentManager["setMessageQueueControl"]>[0]);
+  return calls;
+}
+
+test.each([
+  ["queued", "claude-studio", 1],
+  ["paused", "claude", 1],
+] as const)(
+  "a thread stopped at its limit with the continuation %s ends on %s, continuation queued first",
+  async (answer, provider, queueCalls) => {
+    const { workdir, model, manager } = await ownerSendFixture();
+    try {
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {},
+      );
+      const stoppedAt = new Date(Date.now() - 60_000).toISOString();
+      await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+      const calls = continuationQueue(manager, async () => answer);
+      const moved = await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.");
+      expect(moved).toBe(answer === "queued");
+      expect(manager.getAgent(agent.id)?.provider).toBe(provider);
+      // Queued under the stop's own key, before any switch, so the reset path finds it.
+      expect(calls).toEqual(
+        Array.from({ length: queueCalls }, () => ({
+          key: `${stoppedAt}-0`,
+          providerAtCall: "claude",
+        })),
+      );
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a failed continuation write leaves the thread on its account with its stop kept", async () => {
+  const { workdir, model, manager } = await ownerSendFixture();
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    const stoppedAt = new Date(Date.now() - 60_000).toISOString();
+    await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+    continuationQueue(manager, async () => {
+      throw new Error("queue store unavailable");
+    });
+    await expect(manager.continueUsageLimitOnNextAccount(agent.id, "Continue.")).rejects.toThrow(
+      "queue store unavailable",
+    );
+    // Nothing moved and the stop is still there for the next pass to retry.
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold).toMatchObject({ stoppedAt });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

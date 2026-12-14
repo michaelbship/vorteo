@@ -879,8 +879,10 @@
                 "closeSync",
                 "existsSync",
                 "fsyncSync",
+                "linkSync",
                 "openSync",
                 "readFileSync",
+                "renameSync",
                 "writeFileSync"
               ],
               // TODO: skill package admission and exclusive durable receipts share source custody; migrate install/remove and rollback ordering together.

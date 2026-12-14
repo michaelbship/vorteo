@@ -8,6 +8,8 @@ import {
 } from "@getpaseo/protocol/installation-provider";
 import { type ProviderOverrides } from "@getpaseo/protocol/provider-config";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
+import { gatewayAddressAllowed } from "../../gateway/gateway-address.js";
+import { normalizeGatewayAddress } from "../../gateway/gateway-client.js";
 
 const policyKeys = InstallationProviderPolicySchema.keyof().options;
 
@@ -188,14 +190,107 @@ export function validateProviderAccountSetup(definition: InstallationProvider): 
   const setup = definition.accountSetup;
   if (!setup) return;
   const providerId = `${setup.provider}-account-${setup.creationId}`;
+  const providerType = setup.provider === "gateway" ? "claude" : setup.provider;
   if (
-    definition.providerType !== setup.provider ||
+    definition.providerType !== providerType ||
     (setup.signIn !== undefined && setup.provider !== "claude") ||
     Object.values(definition.bindings).some((id) => id !== providerId)
   )
     throw new Error(
       "Managed account setup must retain its provider type and deterministic binding IDs",
     );
+  if (
+    setup.provider === "gateway" &&
+    (definition.accountId ||
+      normalizeGatewayAddress(setup.address) !== setup.address ||
+      !gatewayAddressAllowed(setup.address, setup.plainHttp === true))
+  )
+    throw new Error("A shared gateway needs its canonical address and matching transport consent");
+}
+
+/**
+ * A saved gateway keeps its address, HTTP consent and creation. Moving it would need the old
+ * key withdrawn from every environment before the existing binding is rebound, and that path
+ * is not connected yet, so the owner removes the gateway and adds it again instead.
+ */
+// KNOWN-LIMITATION(gateway-address-immutable): a saved gateway's address and HTTP permission cannot be edited; accepted because withdrawing the old key everywhere and rebinding exists only in the authority and its tests, not on a production path; to close: call invalidateGatewayAddress on a committed address edit and gate the binding on gatewayAddressWithdrawalComplete, then lift this refusal.
+export function changesSavedGatewayAddress(
+  previous: readonly InstallationProvider[] = [],
+  next: readonly InstallationProvider[] = [],
+): boolean {
+  return next.some((definition) => {
+    const saved = previous.find((entry) => entry.id === definition.id)?.accountSetup;
+    if (saved?.provider !== "gateway") return false;
+    const setup = definition.accountSetup;
+    return (
+      setup?.provider !== "gateway" ||
+      setup.creationId !== saved.creationId ||
+      setup.address !== saved.address ||
+      (setup.plainHttp === true) !== (saved.plainHttp === true)
+    );
+  });
+}
+
+/**
+ * COMPAT(gatewayAccounts): added 2026-12-09. An owner client without the gateway capability never
+ * sees gateway definitions, so its catalog save would delete them. Put each saved gateway back
+ * after the nearest earlier entry the client kept. Returns null when the client's catalog names a
+ * gateway itself, which it can only do by crafting the entry.
+ */
+export function withHiddenGatewayDefinitions(
+  previous: readonly InstallationProvider[] = [],
+  next: readonly InstallationProvider[],
+): InstallationProvider[] | null {
+  const hidden = new Set(
+    previous.filter((entry) => entry.accountSetup?.provider === "gateway").map((entry) => entry.id),
+  );
+  if (next.some((entry) => hidden.has(entry.id) || entry.accountSetup?.provider === "gateway"))
+    return null;
+  const result = [...next];
+  previous.forEach((entry, index) => {
+    if (!hidden.has(entry.id)) return;
+    let at = 0;
+    for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+      const found = result.findIndex((kept) => kept.id === previous[earlier].id);
+      if (found >= 0) {
+        at = found + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, structuredClone(entry));
+  });
+  return result;
+}
+
+function unboundGateway(definition: InstallationProvider, serverId: string): boolean {
+  return (
+    definition.accountSetup?.provider === "gateway" &&
+    !definition.removed &&
+    !Object.hasOwn(definition.bindings, serverId)
+  );
+}
+
+/** Whether a saved gateway still has no binding for this environment. */
+export function gatewayBindingsMissing(
+  definitions: readonly InstallationProvider[],
+  serverId: string,
+): boolean {
+  return definitions.some((definition) => unboundGateway(definition, serverId));
+}
+
+/** Bind every saved gateway to these environments where it is not bound yet. */
+export function withGatewayBindings(
+  definitions: readonly InstallationProvider[],
+  serverIds: readonly string[],
+): InstallationProvider[] {
+  return definitions.map((definition) => {
+    const missing = serverIds.filter((serverId) => unboundGateway(definition, serverId));
+    if (!missing.length || definition.accountSetup?.provider !== "gateway") return definition;
+    const localId = `gateway-account-${definition.accountSetup.creationId}`;
+    const bindings = { ...definition.bindings };
+    for (const serverId of missing) bindings[serverId] = localId;
+    return { ...definition, bindings };
+  });
 }
 
 /** Add only plugin-owned runtime bindings. Never import subsequent daemon policy drift. */

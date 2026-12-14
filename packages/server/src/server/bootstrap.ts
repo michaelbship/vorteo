@@ -1,3 +1,5 @@
+import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
+import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
 import {
   createDashboardCollector,
@@ -12,6 +14,21 @@ import { RestartHoldError } from "./agent/restart-hold.js";
 import { BlockedTaskReviewService } from "./agent/task-checklist/review-service.js";
 import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
+import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
+import { readStartupAccountOrderMoves } from "./agent/account-order/moves-file.js";
+import { readStartupPaidUsage } from "./agent/account-order/paid-usage-file.js";
+import { isGatewayAccount, mayGoPastPlan } from "./agent/account-order/paid-usage.js";
+import { readAccountOrderStatus } from "./agent/account-order/status.js";
+import { EndOfOrderWaits } from "./agent/account-order/end-of-order.js";
+import {
+  type AccountOrderTurnOptions,
+  createAccountOrderTurnPreparer,
+  accountOrderReservationHold,
+  accountOrderTurnAdmits,
+  hasAccountOrderCandidate,
+  liveView,
+  storedView,
+} from "./agent/account-order/owner-send.js";
 import {
   readingFromProviderUsage,
   UsageLimitResumeService,
@@ -262,6 +279,11 @@ import {
 import { createGovernedPlacementValidator } from "./schedule/governed-placement.js";
 import { QuotaGovernorStore } from "./agent/quota-reserve/governor-store.js";
 import { DaemonConfigStore, type MutableDaemonConfig } from "./daemon-config-store.js";
+import { accountIsConfigured, attachHostKeyCleanup } from "./host-keys/host-key-cleanup.js";
+import { createHostKeyStore } from "./host-keys/host-key-store.js";
+import { createGatewayClient, gatewaySender } from "./gateway/gateway-client.js";
+import { createGatewaySource } from "./gateway/gateway-source.js";
+import { gatewayAccountsDirectory } from "./gateway/gateway-entry.js";
 import { createOrchestrationSkills } from "./orchestration-skills/index.js";
 import {
   resolveReloadableConfig,
@@ -862,7 +884,16 @@ export async function createPaseoDaemon(
   const bootstrapStart = performance.now();
   const elapsed = () => `${(performance.now() - bootstrapStart).toFixed(0)}ms`;
   const daemonVersion = config.daemonVersion ?? resolveDaemonVersion(import.meta.url);
-  const initialMutableConfig = createInitialMutableDaemonConfig(config);
+  const baseMutableConfig = createInitialMutableDaemonConfig(config);
+  const initialMutableConfig = {
+    ...baseMutableConfig,
+    // Kept outside config.json; see moves-file.ts.
+    accountOrderMoves: await readStartupAccountOrderMoves(config.paseoHome, baseMutableConfig),
+    // Kept outside config.json; see paid-usage-file.ts.
+    paidUsage: await readStartupPaidUsage(config.paseoHome, baseMutableConfig, (message) =>
+      logger.warn(message),
+    ),
+  };
   const speechService = createSpeechService({
     logger,
     openaiConfig: config.openai,
@@ -892,6 +923,18 @@ export async function createPaseoDaemon(
     },
   });
   migrateLegacyProviderPreferences(daemonConfigStore, logger);
+  // Removes the key of every account that is no longer configured, now and after each change.
+  // The daemon's one host key store: created once here and passed on, so its lock covers every
+  // save, removal and cleanup.
+  const hostKeys = createHostKeyStore(config.paseoHome, {
+    logger,
+    isConfigured: (accountId) => accountIsConfigured(daemonConfigStore.get().providers, accountId),
+  });
+  attachHostKeyCleanup({ store: daemonConfigStore, keys: hostKeys, logger });
+  const gatewaySource = createGatewaySource({
+    client: createGatewayClient({ fetch: gatewaySender(fetch) }),
+    keys: hostKeys,
+  });
   const orchestrationSkills = createOrchestrationSkills(daemonConfigStore);
   void orchestrationSkills.autoUpdate().catch((error) => {
     logger.error({ err: error }, "Failed to maintain orchestration skills at startup");
@@ -1169,6 +1212,7 @@ export async function createPaseoDaemon(
   const accountSessionHooks = mountInstallationAccountConsumers(app, {
     paseoHome: config.paseoHome,
     store: daemonConfigStore,
+    hostKeys,
     providerSessionActivity: (providerId) => agentManager.providerSessionActivity(providerId),
     providerBusyTitles: (providerId) => agentManager.providerBusyTitles(providerId),
     providerInUse,
@@ -1180,6 +1224,8 @@ export async function createPaseoDaemon(
           logger.warn({ providerId }, "Installation account provider catalog refresh is pending");
         });
     },
+    // A key delivered again, such as the owner saving it again, reopens a cached rejection here.
+    onGatewayKeyDelivered: (providerId) => providerSnapshotManager.gatewayKeyDelivered(providerId),
   });
 
   // Serve static files from public directory
@@ -1404,6 +1450,9 @@ export async function createPaseoDaemon(
     snapshotManager: {
       ...accountRouting.snapshotOptions,
       sessionHost: sessionHostRouting,
+      hostKeys,
+      gatewaySource,
+      gatewayAccountsRoot: gatewayAccountsDirectory(config.paseoHome),
       refreshTimeoutMs: config.providerCatalogRefreshTimeoutMs,
       runtimeSettings: config.agentProviderSettings,
       providerOverrides: config.providerOverrides,
@@ -1508,6 +1557,9 @@ export async function createPaseoDaemon(
   });
   providerUsageService.startHistorySampling();
   let notifyScheduleQuotaRecovered: ((provider: string) => void) | null = null;
+  // The owner's one account order: the Settings order and the shared "Move threads in this
+  // order" setting.
+  const accountOrderStore = createSharedAccountOrder(() => daemonConfigStore.get());
   const accountQuotaGate = new AccountQuotaGate({
     readCachedUsage: async (options) => {
       if (options?.forceRefresh) {
@@ -1526,6 +1578,15 @@ export async function createPaseoDaemon(
     onProviderRecovered: (provider) => {
       notifyScheduleQuotaRecovered?.(provider);
     },
+    mayGoPastPlan: ({ provider, providerType, usage, ownerPicked }) =>
+      mayGoPastPlan({
+        paidUsage: daemonConfigStore.get().paidUsage,
+        providerId: provider,
+        providerType,
+        gateway: isGatewayAccount(provider, daemonConfigStore.get()),
+        reading: usage,
+        ownerPicked,
+      }),
   });
   agentManager.setAccountQuotaGate(
     accountQuotaGate,
@@ -1898,6 +1959,89 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
+  const accountOrderTurns: AccountOrderTurnOptions = {
+    store: accountOrderStore,
+    getSettings: () => daemonConfigStore.get(),
+    readUsage: () => providerUsageService.peekCachedUsage(),
+    readProviders: (cwd: string) => providerSnapshotManager.listProviders({ cwd, wait: false }),
+    switchDependencies: { ...createAgentCommandDependencies, providerSnapshotManager },
+  };
+  // New threads the owner starts from the app on a profile start where the profile's model order
+  // and the owner's account order say; the facts are read separately from the mover's own rows.
+  // Having the reader routes nothing by itself: only a create input with `routeProfile` is routed.
+  createAgentCommandDependencies.readProfileRouteFacts = async ({
+    choices,
+    cwd,
+    explicitAccount,
+    excludedAccounts,
+    routableAccounts,
+  }) => ({
+    ...(await readProfileRouteFacts({
+      options: accountOrderTurns,
+      choices,
+      cwd,
+      explicitAccount,
+      excludedAccounts,
+      routableAccounts,
+      // A fresh read when the cache is empty or stale; concurrent launches share the service's
+      // in-flight request. The facts reader bounds it and the catalog wait by one deadline.
+      readFreshUsage: () => providerUsageService.listUsage(),
+      // Waits for the catalogs of only the accounts this profile can use; the mover's own
+      // readProviders (accountOrderTurns) stays a no-wait read.
+      readCatalog: ({ cwd: catalogCwd, providers }) =>
+        providerSnapshotManager.listProviders({ cwd: catalogCwd, providers, wait: true }),
+    })),
+    timeZone: effectiveTimeZoneName(daemonConfigStore.get().timeZone) ?? undefined,
+  });
+  // Threads at the end of the order wait and say until when; nothing asks the owner.
+  const endOfOrderWaits = new EndOfOrderWaits({
+    journal: (agentId, text) => agentManager.appendDaemonJournal(agentId, text),
+    async currentProvider(agentId) {
+      return (
+        agentManager.getAgent(agentId)?.provider ??
+        (await agentStorage.get(agentId))?.provider ??
+        null
+      );
+    },
+    async listOpenQuestions() {
+      return (await agentStorage.list()).flatMap((record) =>
+        record.archivedAt
+          ? []
+          : (record.questions ?? [])
+              .filter((question) => question.status === "open")
+              .map((question) => ({ agentId: record.id, question })),
+      );
+    },
+    withdraw: (agentId, id) =>
+      agentManager.askDaemonQuestion(agentId, { operation: "withdraw", id }),
+    timeZone: () => effectiveTimeZoneName(daemonConfigStore.get().timeZone),
+    logger,
+  });
+  accountOrderTurns.endOfOrder = endOfOrderWaits;
+  endOfOrderWaits
+    .withdrawOlderQuestions()
+    .catch((error: unknown) =>
+      logger.warn(
+        { errorName: error instanceof Error ? error.name : "unknown" },
+        "Could not withdraw earlier account-order questions",
+      ),
+    );
+  agentManager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(accountOrderTurns), {
+    hasCandidate: (record) => hasAccountOrderCandidate(accountOrderTurns, record),
+    admits: (record) => accountOrderTurnAdmits(accountOrderTurns, record),
+    load: async (agentId) => {
+      await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
+    },
+  });
+  // A queue held on its own account also wakes when the order has a move for its thread.
+  accountQuotaGate.setAccountOrderMoveCheck((agentId) => agentManager.hasAccountOrderMove(agentId));
+  agentManager.setAccountOrderReservationCheck(
+    (agent) => accountOrderReservationHold(accountOrderTurns, liveView(agent)),
+    (record) => accountOrderReservationHold(accountOrderTurns, storedView(record)),
+  );
+  accountQuotaGate.setAccountOrderAdmissionCheck((agentId) =>
+    agentManager.accountOrderAdmits(agentId),
+  );
   const createAgent = (input: Parameters<typeof createAgentCommand>[1]) =>
     createAgentCommand(createAgentCommandDependencies, input);
   // Owner-confirmed lead launches (#360) start through the same create path, which re-checks
@@ -2282,9 +2426,15 @@ export async function createPaseoDaemon(
     if (agentManager.hasInFlightRun(agent.id) || agent.pendingPermissions.size > 0) return false;
     const hold = agent.config.usageLimitHold;
     if (hold && !hold.releasedAt) return false;
-    await startAgentRun(agentManager, agent.id, formatSystemNotificationPrompt(message), logger, {
-      runOptions: { origin: "agent", clientMessageId: messageId },
-    });
+    try {
+      await startAgentRun(agentManager, agent.id, formatSystemNotificationPrompt(message), logger, {
+        runOptions: { origin: "agent", clientMessageId: messageId },
+      });
+    } catch (error) {
+      // Held by the account order: not delivered yet, so the sender tries again later.
+      if (isAccountOrderHoldError(error)) return false;
+      throw error;
+    }
     return true;
   }
   async function openFactoryPublishers() {
@@ -2487,13 +2637,19 @@ export async function createPaseoDaemon(
       sendPrompt: async (agentId, prompt, options) => {
         const agent = await ensureAgentLoaded(agentId, { agentManager, agentStorage, logger });
         if (!options.steer && agentManager.hasInFlightRun(agent.id)) return "busy";
-        await startAgentRun(
-          agentManager,
-          agent.id,
-          formatSystemNotificationPrompt(prompt),
-          logger,
-          { replaceRunning: true, activeTurnBehavior: "steer" },
-        );
+        try {
+          await startAgentRun(
+            agentManager,
+            agent.id,
+            formatSystemNotificationPrompt(prompt),
+            logger,
+            { replaceRunning: true, activeTurnBehavior: "steer" },
+          );
+        } catch (error) {
+          // Held by the account order: busy for now, like a running turn.
+          if (isAccountOrderHoldError(error)) return "busy";
+          throw error;
+        }
         return "sent";
       },
       switchLaunch: (agentId, launch, standingInstructions) =>
@@ -2963,6 +3119,10 @@ export async function createPaseoDaemon(
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                readAccountOrderStatus: (model?: string) =>
+                  readAccountOrderStatus(accountOrderTurns, model),
+                // The owner's app launches route through the session's own create path.
+                readProfileRouteFacts: createAgentCommandDependencies.readProfileRouteFacts,
               },
               workspaceAutoName,
               workspaceRuntimeStore,

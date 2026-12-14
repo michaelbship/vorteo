@@ -70,6 +70,36 @@ test("shared patches allow only explicit policy and resource fields", () => {
   ).toBe(false);
 });
 
+test("a gateway account shares its address and consent without carrying credentials", () => {
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const accountSetup = {
+    provider: "gateway",
+    creationId,
+    address: "http://gateway.example.test",
+    plainHttp: true,
+  };
+  const definition = {
+    id: "model-gateway",
+    providerType: "claude",
+    accountSetup,
+    bindings: { host: `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  };
+  const patch = (setup: Record<string, unknown>) => ({
+    providerDefinitions: [{ ...definition, accountSetup: setup }],
+  });
+  expect(InstallationSettingsPatchSchema.parse(patch(accountSetup))).toEqual(patch(accountSetup));
+  expect(
+    InstallationSettingsPatchSchema.safeParse(patch({ ...accountSetup, key: "synthetic" })).success,
+  ).toBe(false);
+  expect(
+    InstallationSettingsPatchSchema.safeParse(patch({ ...accountSetup, signIn: "full" })).success,
+  ).toBe(false);
+  expect(
+    InstallationSettingsPatchSchema.safeParse(patch({ ...accountSetup, address: "" })).success,
+  ).toBe(false);
+});
+
 test("snapshots distinguish waiting, migration conflicts, and resolved policy", () => {
   expect(
     InstallationSettingsSnapshotSchema.safeParse({

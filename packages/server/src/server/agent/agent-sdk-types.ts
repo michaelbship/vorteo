@@ -167,6 +167,8 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /** A stable code for `error`, such as gateway_key_rejected. */
+  errorCode?: string;
 }
 
 export interface AgentCreateConfigParent {
@@ -267,6 +269,8 @@ export interface AgentRunOptions {
   resumeFrom?: AgentPersistenceHandle;
   maxThinkingTokens?: number;
   clientMessageId?: string;
+  /** Trusted runtime-only: the owner's own "send now" overrides the account order's hold. */
+  accountOrderOverride?: boolean;
 }
 
 export interface AgentSteerOptions extends AgentRunOptions {
@@ -1166,6 +1170,12 @@ export interface AgentClient {
    * Returns true if available, false otherwise.
    */
   isAvailable(signal?: AbortSignal, options?: FetchCatalogOptions): Promise<boolean>;
+  /**
+   * Why an unavailable client is unavailable, as the error its snapshot entry should carry
+   * (with its `errorCode`), or null for a plain "unavailable". Read only after `isAvailable`
+   * answered false; it must start no process and make no network call.
+   */
+  unavailableReason?(): Promise<Error | null>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
   /** Account management only. Never attach this operation to the agent tool catalog. */
   openResetCreditSession?(): Promise<ProviderResetCreditSession>;

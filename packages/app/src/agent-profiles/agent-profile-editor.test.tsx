@@ -44,10 +44,24 @@ function props(element: ReactElement | null) {
 }
 it("opens the centered composer editor and saves a seeded new profile", async () => {
   const { result } = renderHook(() => useAgentProfileEditor("host"));
-  act(() => result.current.openCreateFromModel({ provider: "mock", modelId: "m", name: "Seed" }));
+  act(() =>
+    result.current.openCreateFromModel({
+      provider: "mock",
+      modelId: "m",
+      name: "Seed",
+      thinkingOptionId: "high",
+      modeId: "plan",
+    }),
+  );
   expect(result.current.element?.type).toBe(AgentProfileCenteredModal);
   const editor = props(result.current.element);
-  expect(editor.profile).toMatchObject({ name: "Seed", provider: "mock", model: "m" });
+  expect(editor.profile).toMatchObject({
+    name: "Seed",
+    provider: "mock",
+    model: "m",
+    thinkingOptionId: "high",
+    modeId: "plan",
+  });
   expect(editor.onDelete).toBeUndefined();
   await act(() => editor.onSave({ name: "Saved", provider: "mock", model: "m" }));
   expect(mocks.save).toHaveBeenCalledWith([

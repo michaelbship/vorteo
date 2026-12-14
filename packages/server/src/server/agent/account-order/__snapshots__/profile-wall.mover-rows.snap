@@ -1,0 +1,54 @@
+[
+  {
+    "ref": "claude-work",
+    "providerId": "claude-work",
+    "providerType": "claude",
+    "ready": true,
+    "exactModel": "claude-sonnet-4-6",
+    "route": "subscription",
+    "usage": {
+      "fetchedAt": "2026-12-10T21:59:00.000Z",
+      "windows": [
+        {
+          "id": "weekly",
+          "label": "Weekly",
+          "usedPct": 99.5,
+          "remainingPct": 0.5,
+          "resetsAt": "2026-12-11T03:00:00.000Z"
+        }
+      ]
+    },
+    "stop": null
+  },
+  {
+    "ref": "claude-home",
+    "providerId": "claude-home",
+    "providerType": "claude",
+    "ready": true,
+    "exactModel": "claude-sonnet-4-6",
+    "route": "subscription",
+    "usage": {
+      "fetchedAt": "2026-12-10T21:59:00.000Z",
+      "windows": [
+        {
+          "id": "weekly",
+          "label": "Weekly",
+          "usedPct": 20,
+          "remainingPct": 80,
+          "resetsAt": "2026-12-11T03:00:00.000Z"
+        }
+      ]
+    },
+    "stop": null
+  },
+  {
+    "ref": "codex-work",
+    "providerId": "codex-work",
+    "excluded": "unsupported"
+  },
+  {
+    "ref": "gateway-account-studio",
+    "providerId": "gateway-account-studio",
+    "excluded": "unsupported"
+  }
+]

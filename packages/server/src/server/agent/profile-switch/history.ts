@@ -9,6 +9,7 @@ import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 
 export const ProfileSwitchRecordSchema = z.object({
   switchedAt: z.string(),
+  accountOrderReturnAfter: z.string().nullable().optional(),
   marker: ProfileSwitchTimelineItemSchema,
   /**
    * Set on a switch that carried the native session to another account, until a turn there

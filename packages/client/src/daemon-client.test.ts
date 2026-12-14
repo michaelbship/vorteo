@@ -5033,6 +5033,55 @@ test("sends explicit shutdown_server_request via shutdownServer", async () => {
   });
 });
 
+async function connectGatewayClient(features: Record<string, boolean>) {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "gateway-binding",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features });
+  await connecting;
+  return { client, mock };
+}
+
+const gatewayBindingInput = {
+  creationId: "2988c6d5-726c-4868-b2b0-dba5c350878b",
+  name: "Test gateway",
+  address: "http://gateway.example.test",
+  plainHttp: true,
+};
+
+test("does not send model gateway binding requests to older hosts", async () => {
+  const { client, mock } = await connectGatewayClient({});
+  await expect(client.createGatewayAccount(gatewayBindingInput)).rejects.toThrow("Update the host");
+  expect(mock.sent).toEqual([]);
+});
+
+test("sends a key-free gateway binding request and reads its correlated response", async () => {
+  const { client, mock } = await connectGatewayClient({ gatewayAccountCreation: true });
+  const pending = client.createGatewayAccount(gatewayBindingInput);
+  const sent = parseSentFrame(mock.sent[0]);
+  expect(sent).toEqual({
+    type: "provider.gateway.create_account.request",
+    requestId: expect.any(String),
+    ...gatewayBindingInput,
+  });
+  const payload = {
+    requestId: sent.requestId,
+    providerId: `gateway-account-${gatewayBindingInput.creationId}`,
+    name: "Canonical name",
+  };
+  mock.triggerMessage(
+    wrapSessionMessage({ type: "provider.gateway.create_account.response", payload }),
+  );
+  await expect(pending).resolves.toEqual(payload);
+});
+
 test("idle restart refuses an older daemon before sending any restart command", async () => {
   const mock = createMockTransport();
   const client = new DaemonClient({

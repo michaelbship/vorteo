@@ -5,6 +5,7 @@ import { z } from "zod";
 import { TerminalProfileSchema } from "./terminal-profile.js";
 import type { ProviderOverrides } from "./provider-config.js";
 import { AgentSkillSelectionSchema } from "./agent-profile.js";
+import { ACCOUNT_ORDER_AFTER_LAST_CHOICES } from "./account-order.js";
 
 const ACCOUNT_REFERENCE_PREFIX = "installation-account/";
 
@@ -251,6 +252,76 @@ export function isDefaultConnection(definition: InstallationProvider): boolean {
   );
 }
 
+/**
+ * Whether threads move along the owner's account order, and what happens once every account
+ * in it is out. The order itself is the Settings order: provider families by `policy.order`,
+ * then each account's position in `providerDefinitions` within its family.
+ */
+export const InstallationAccountOrderMovesSchema = z.strictObject({
+  enabled: z.boolean(),
+  afterLast: z.enum(ACCOUNT_ORDER_AFTER_LAST_CHOICES),
+});
+export type InstallationAccountOrderMoves = z.infer<typeof InstallationAccountOrderMovesSchema>;
+/** Off: no thread moves, as before the feature. */
+export const UNSET_ACCOUNT_ORDER_MOVES: InstallationAccountOrderMoves = {
+  enabled: false,
+  afterLast: "wait",
+};
+
+/**
+ * "When a plan runs out" (Settings › Accounts): whether Vorteo, choosing an account by itself,
+ * may let it go past its plan on money Vorteo can read: OpenAI credits (a balance above 0) and
+ * Claude extra usage (its reading says Enabled). Gateways never take part; an account the owner
+ * picks himself for a thread may go past its plan under every choice.
+ * - `keep-going`: every such account may.
+ * - `wait`: none may (the rule before this setting).
+ * - `per-account`: each account's own choice in `accounts`, else its kind's default.
+ */
+export const PAID_USAGE_MODES = ["keep-going", "wait", "per-account"] as const;
+export type PaidUsageMode = (typeof PAID_USAGE_MODES)[number];
+export const PAID_USAGE_ACCOUNT_CHOICES = ["use", "pick"] as const;
+export type PaidUsageAccountChoice = (typeof PAID_USAGE_ACCOUNT_CHOICES)[number];
+export const InstallationPaidUsageSchema = z.strictObject({
+  mode: z.enum(PAID_USAGE_MODES),
+  /** By shared account definition id; read only in `per-account`. */
+  accounts: z.record(z.string().min(1), z.enum(PAID_USAGE_ACCOUNT_CHOICES)),
+});
+export type InstallationPaidUsage = z.infer<typeof InstallationPaidUsageSchema>;
+// KNOWN-LIMITATION(paid-usage-default-per-account): with nothing saved (an upgrade or a new
+// install) the choice is "per-account", and an account with no choice of its own follows its
+// kind: OpenAI (Codex) accounts use their credits, Claude accounts only if the owner picks them;
+// accepted because it is what the owner asked for on 11 December (use the credits, Claude
+// unchanged) and it spends no billed money he has not chosen; to close: ask on first open of
+// Settings › Accounts, or keep this default if he is content with it.
+export const UNSET_PAID_USAGE: InstallationPaidUsage = { mode: "per-account", accounts: {} };
+
+/** An account kind's own choice when the owner has made none ("per-account" mode). */
+export function defaultPaidUsageChoice(providerType: string): PaidUsageAccountChoice {
+  return providerType === "codex" ? "use" : "pick";
+}
+
+/** A daemon's copy: the same choice, with the per-account choices by its local account ids. */
+export const DaemonPaidUsageSchema = InstallationPaidUsageSchema;
+export type DaemonPaidUsage = InstallationPaidUsage;
+
+/**
+ * May this account, chosen by Vorteo itself (not pressed by the owner), go past its plan on
+ * money Vorteo can read? Gateways never: they run only when the owner picks them.
+ */
+export function paidUsageAllowedByDefault(input: {
+  paidUsage: DaemonPaidUsage | undefined;
+  /** The daemon's local account id. */
+  account: string;
+  providerType: string;
+  gateway: boolean;
+}): boolean {
+  if (input.gateway) return false;
+  const paid = input.paidUsage ?? UNSET_PAID_USAGE;
+  if (paid.mode === "keep-going") return true;
+  if (paid.mode === "wait") return false;
+  return (paid.accounts[input.account] ?? defaultPaidUsageChoice(input.providerType)) === "use";
+}
+
 export const InstallationSettingsSchema = z.strictObject({
   browserTools: z.strictObject({ enabled: z.boolean() }).optional(),
   providerDefinitions: z.array(InstallationProviderSchema).optional(),
@@ -287,6 +358,14 @@ export const InstallationSettingsSchema = z.strictObject({
   // or the X-Vorteo-Time-Zone header, because older strict readers reject unknown keys. Absent
   // means the coordinator predates the setting.
   timeZone: InstallationTimeZoneSchema.optional(),
+  // COMPAT(accountOrderMoves): added 2026-12-09. Sent only to readers that ask with
+  // `accountOrderMoves=1` or the X-Vorteo-Account-Order-Moves header, because older strict
+  // readers reject unknown keys. Absent means the coordinator predates the setting.
+  accountOrderMoves: InstallationAccountOrderMovesSchema.optional(),
+  // COMPAT(paidUsage): added 2026-12-11. Sent only to readers that ask with `paidUsage=1` or the
+  // X-Vorteo-Paid-Usage header, because older strict readers reject unknown keys. Absent means
+  // the coordinator predates the setting.
+  paidUsage: InstallationPaidUsageSchema.optional(),
 });
 export type InstallationSettings = z.infer<typeof InstallationSettingsSchema>;
 export const InstallationSettingsFieldSchema = InstallationSettingsSchema.keyof();

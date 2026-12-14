@@ -78,6 +78,30 @@ export const ClaudeAccountCreateResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), providerId: z.string(), name: z.string() }),
 });
 /**
+ * Creates a model gateway account binding: its own Claude folder, the gateway mark and the
+ * address. The key is delivered separately. Requires `features.gatewayAccountCreation`.
+ */
+export const GatewayAccountCreateRequestSchema = z.strictObject({
+  type: z.literal("provider.gateway.create_account.request"),
+  requestId: z.string(),
+  creationId: z.string().uuid(),
+  name: z.string().min(1).max(100),
+  address: z.string().min(1).max(2048),
+  plainHttp: z.boolean().optional(),
+});
+export type GatewayAccountCreateInput = Omit<
+  z.infer<typeof GatewayAccountCreateRequestSchema>,
+  "type" | "requestId"
+>;
+export const GatewayAccountCreateResponseSchema = z.object({
+  type: z.literal("provider.gateway.create_account.response"),
+  payload: z.object({ requestId: z.string(), providerId: z.string(), name: z.string() }),
+});
+export type GatewayAccountCreated = Omit<
+  z.infer<typeof GatewayAccountCreateResponseSchema>["payload"],
+  "requestId"
+>;
+/**
  * Switches an existing managed Claude binding to full web sign-in in place, keeping its provider
  * ID and CLAUDE_CONFIG_DIR. The daemon applies it only after the installation definition already
  * records `signIn: "full"`, which the coordinator writes after a verified sign-in. A missing
