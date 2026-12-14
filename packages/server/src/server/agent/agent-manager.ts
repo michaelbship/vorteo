@@ -30,9 +30,11 @@ import {
   type ConfirmedLeadLaunch,
   type LeadLaunchRecord,
 } from "./lead-launch/model.js";
+import { captureWorkspaceRootIdentity, type WorkspaceRootIdentity } from "../nodes/client.js";
 import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
+  executionNodesGuidance,
   ownerTimeZoneGuidance,
 } from "./system-prompt.js";
 import {
@@ -524,7 +526,20 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
   config.defaultModelId = record.config.defaultModelId;
+  restoreNodeBinding(config, record.config);
   return stripInternalPaseoMcpServer(config);
+}
+
+function restoreNodeBinding(
+  config: AgentSessionConfig,
+  stored: NonNullable<StoredAgentRecord["config"]>,
+): void {
+  if (stored.attachedNodeIds !== undefined) {
+    config.attachedNodeIds = [...stored.attachedNodeIds];
+  }
+  if (stored.primaryNodeId) {
+    config.primaryNodeId = stored.primaryNodeId;
+  }
 }
 
 /** A history loader may have read the record before re-import refreshed its settings. */
@@ -901,6 +916,8 @@ interface ManagedAgentBase {
   id: string;
   provider: AgentProvider;
   cwd: string;
+  /** Trusted (dev, ino, canonicalPath) captured at session registration for Host transfer confinement. */
+  workspaceRootIdentity?: WorkspaceRootIdentity;
   /**
    * Workspace this agent belongs to, stamped at creation. Independent of cwd:
    * cwd answers "where does it run", workspaceId answers "which workspace owns it".
@@ -9632,6 +9649,7 @@ export class AgentManager {
       });
 
       Object.assign(managed, authority);
+      managed.workspaceRootIdentity = await tryCaptureWorkspaceRootIdentity(managed.cwd);
       await this.restoreGoalPersistence(managed, options);
       // Read history before publishing the agent: a provider failure must leave the
       // session unregistered so the registration catch closes it.
@@ -12233,9 +12251,11 @@ export class AgentManager {
   }
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
+    const nodeGuidance = config.internal ? undefined : executionNodesGuidance(config);
     const daemonAppendSystemPrompt = composeSystemPromptParts(
       config.internal ? undefined : AGENT_LAUNCH_GUIDANCE,
       config.internal ? undefined : ownerTimeZoneGuidance(this.ownerTimeZone),
+      nodeGuidance,
       this.appendSystemPrompt,
     );
     const next = { ...config };
@@ -12565,4 +12585,14 @@ function collectQuestionMediaIds(
     }
   }
   return ids;
+}
+
+async function tryCaptureWorkspaceRootIdentity(
+  cwd: string,
+): Promise<WorkspaceRootIdentity | undefined> {
+  try {
+    return await captureWorkspaceRootIdentity(cwd);
+  } catch {
+    return undefined;
+  }
 }

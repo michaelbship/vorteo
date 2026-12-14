@@ -2,6 +2,7 @@ import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { ChooserReveal } from "./chooser-reveal";
 import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
+import { AttachedNodesPicker } from "@/task-environments/attached-nodes-picker";
 import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
 import { useVortonTouch } from "@/vorton-touch";
 import { ProfileAction } from "./profile-action";
@@ -190,6 +191,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             onSelect={selectEnvironment}
           />
         ))}
+        <AttachedNodesPicker serverId={props.serverId} />
       </View>
     ),
     [props.environments, props.serverId, props.inline, selectEnvironment],
@@ -220,7 +222,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
           inline={props.inline}
           navigation={navigation.section}
           onSection={showSection}
-          environmentLabel={environment?.label ?? "Current environment"}
+          environmentLabel={environment?.label ?? "Workers"}
           accountLabel={account?.label ?? ""}
           profileLabel={profileLabel}
           environmentIcon={environmentIcon}
@@ -238,7 +240,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             ]}
             testID="preset-environment-card"
           >
-            <ColumnHeading section="environment" label="Environment" />
+            <ColumnHeading section="environment" label="Workers" />
             <ScrollView>{environments}</ScrollView>
           </View>
           <View

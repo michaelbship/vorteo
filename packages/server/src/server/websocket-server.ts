@@ -29,6 +29,7 @@ import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
+import { ExecutionNodeRegistry } from "./nodes/registry.js";
 import { stat } from "node:fs/promises";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
@@ -690,6 +691,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly sidebarState: SidebarStateStore;
   private readonly paseoHome: string;
   private readonly connectedHosts: ConnectedHosts;
+  readonly executionNodes: ExecutionNodeRegistry;
   private readonly servicePrincipals: ServicePrincipalStore;
   private readonly servicePrincipalManagement: ServicePrincipalManagement;
 
@@ -931,6 +933,7 @@ export class VoiceAssistantWebSocketServer {
       onChanged: (snapshot) => this.publishSidebarStateChanged(snapshot),
     });
     this.connectedHosts = new ConnectedHosts(paseoHome, { serverId, label: getHostName() });
+    this.executionNodes = new ExecutionNodeRegistry(paseoHome, { serverId, label: getHostName() });
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
     this.servicePrincipalManagement = {
       list: () => this.servicePrincipals.list(),
@@ -2133,6 +2136,7 @@ export class VoiceAssistantWebSocketServer {
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,
+      executionNodes: this.executionNodes,
       getConnectedHostBufferedAmount: () => {
         let total = 0;
         for (const socket of this.sessions.keys()) {
@@ -2579,6 +2583,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceMatchSuggestions: true,
         connectedHosts: true,
         hostMultiplexing: true,
+        executionNodes: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

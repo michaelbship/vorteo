@@ -1,7 +1,4 @@
-import type {
-  DevEnvironmentChange,
-  DevEnvironmentStatus,
-} from "@getpaseo/protocol/dev-environment";
+import type { DevEnvironmentStatus } from "@getpaseo/protocol/dev-environment";
 import { useCallback, useEffect, useState } from "react";
 import { SettingsRow } from "@/components/settings";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -9,12 +6,14 @@ import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { useInstallationOwnerClient } from "@/execution-installation/panel";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
+import { DevMigrationWizard } from "../dev-migration-wizard";
 
 const LABELS = {
-  active: "Active",
+  active: "Active (legacy)",
   ignored: "Ignored",
   removing: "Removal pending",
   removed: "Removed",
+  converted: "Converted to Worker",
   "not-installed": "Not installed",
 };
 const ACTION_LABELS = {
@@ -23,7 +22,7 @@ const ACTION_LABELS = {
   remove: "Remove permanently…",
   retry: "Retry change",
 };
-type Action = DevEnvironmentChange["action"];
+type Action = keyof typeof ACTION_LABELS;
 function availableActions(status: DevEnvironmentStatus | null): Action[] {
   if (!status) return [];
   if (status.activationPending || status.state === "removing") return ["retry"];
@@ -35,6 +34,8 @@ function availableActions(status: DevEnvironmentStatus | null): Action[] {
 function devEnvironmentHint(status: DevEnvironmentStatus | null) {
   if (status?.detail) return status.detail;
   switch (status?.state) {
+    case "converted":
+      return "Retired as a legacy Dev environment and prepared to run as a Worker. All primary conversations live on Home.";
     case "removed":
       return status.recoveryImageId
         ? `Removed. Its local recovery image is ${status.recoveryImageId}.`
@@ -116,32 +117,47 @@ function useDevEnvironment() {
 
 export function DevEnvironmentRow() {
   const { status, error, busy, change, refresh, unlocked } = useDevEnvironment();
+  const [migrationOpen, setMigrationOpen] = useState(false);
+  const openMigration = useCallback(() => setMigrationOpen(true), []);
+  const closeMigration = useCallback(() => {
+    setMigrationOpen(false);
+    refresh();
+  }, [refresh]);
   if (!unlocked || (!status && !error) || status?.state === "not-installed") return null;
   const label = status ? LABELS[status.state] : "Unavailable";
+  const canMigrate = status?.state === "active" || status?.state === "ignored";
   return (
-    <SettingsRow
-      label="Dev container"
-      hint={devEnvironmentHint(status)}
-      error={error}
-      testID="settings-dev-environment"
-    >
-      <DropdownMenu>
-        <DropdownTrigger
-          accessibilityRole="button"
-          accessibilityLabel={`Dev container: ${label}`}
-          disabled={busy}
-          testID="settings-dev-environment-trigger"
-        >
-          {label}
-        </DropdownTrigger>
-        <DropdownMenuContent side="bottom" align="end">
-          {availableActions(status).map((action) => (
-            <DevAction key={action} action={action} change={change} />
-          ))}
-          <DropdownMenuItem onSelect={refresh}>Refresh status</DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </SettingsRow>
+    <>
+      <SettingsRow
+        label="Dev container"
+        hint={devEnvironmentHint(status)}
+        error={error}
+        testID="settings-dev-environment"
+      >
+        <DropdownMenu>
+          <DropdownTrigger
+            accessibilityRole="button"
+            accessibilityLabel={`Dev container: ${label}`}
+            disabled={busy}
+            testID="settings-dev-environment-trigger"
+          >
+            {label}
+          </DropdownTrigger>
+          <DropdownMenuContent side="bottom" align="end">
+            {canMigrate ? (
+              <DropdownMenuItem onSelect={openMigration} testID="settings-dev-environment-migrate">
+                Migrate to Workers…
+              </DropdownMenuItem>
+            ) : null}
+            {availableActions(status).map((action) => (
+              <DevAction key={action} action={action} change={change} />
+            ))}
+            <DropdownMenuItem onSelect={refresh}>Refresh status</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SettingsRow>
+      <DevMigrationWizard visible={migrationOpen} onClose={closeMigration} />
+    </>
   );
 }
 

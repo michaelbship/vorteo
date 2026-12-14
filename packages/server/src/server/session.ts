@@ -1,4 +1,6 @@
 import { readDashboardHistory } from "./dashboard-history.js";
+import type { ExecutionNodeRegistry } from "./nodes/registry.js";
+import { ExecutionNodeSession } from "./nodes/session.js";
 import { readDashboardScopeHistory } from "./dashboard-scope-history.js";
 import type { DashboardGetScopedRequest, DashboardSample } from "@getpaseo/protocol/messages";
 import { readNewsletterReport } from "./dashboard-newsletter-store.js";
@@ -659,6 +661,7 @@ export interface SessionOptions {
   coordinatorBootstrap?: BootstrapReviewService;
   messageQueue?: MessageQueueService;
   connectedHosts?: ConnectedHosts;
+  executionNodes?: ExecutionNodeRegistry;
   sourceId?: string;
   routed?: boolean;
   browserToolsBroker?: BrowserToolsBroker | null;
@@ -946,6 +949,7 @@ interface ClientActivity {
 
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
+  private readonly executionNodeSession: ExecutionNodeSession | null;
   private routed = false;
   isRouted(): boolean {
     return this.routed;
@@ -1221,6 +1225,9 @@ export class Session {
     this.sessionId = uuidv4();
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
+    this.executionNodeSession = createExecutionNodeSession(options.executionNodes, (message) =>
+      this.publish(message),
+    );
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource
       ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
@@ -3054,9 +3061,13 @@ export class Session {
     return undefined;
   }
 
+  private dispatchHostAndNodeMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    return this.connectedHostSession?.dispatch(msg) ?? this.executionNodeSession?.dispatch(msg);
+  }
+
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     const promise =
-      this.connectedHostSession?.dispatch(msg) ??
+      this.dispatchHostAndNodeMessage(msg) ??
       this.dispatchSubscriptionMessage(msg, source) ??
       this.dispatchVoiceAndControlMessage(msg) ??
       this.dispatchAgentObservationMessage(msg, source) ??
@@ -6528,7 +6539,7 @@ export class Session {
       throw new Error(`Caller agent ${request.callerAgentId} not found`);
     }
 
-    let config = request.config;
+    let config: AgentSessionConfig = request.config;
 
     const intent = await resolveCreateAgentIntent({
       explicitWorkspaceId: createdWorktree?.workspace.workspaceId ?? request.workspaceId,
@@ -6558,6 +6569,13 @@ export class Session {
       }),
     });
     config = { ...config, cwd: intent.cwd };
+    const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
+    if (nodeBinding.attachedNodeIds !== undefined) {
+      config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
+    }
+    if (nodeBinding.primaryNodeId) {
+      config = { ...config, primaryNodeId: nodeBinding.primaryNodeId };
+    }
 
     return {
       config,
@@ -12037,4 +12055,95 @@ function dedupeSlashCommands<T extends { name: string }>(commands: readonly T[])
     unique.push(command);
   }
   return unique;
+}
+
+function createExecutionNodeSession(
+  registry: ExecutionNodeRegistry | undefined,
+  emit: (message: SessionOutboundMessage) => void,
+): ExecutionNodeSession | null {
+  return registry ? new ExecutionNodeSession(registry, emit) : null;
+}
+
+function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids ?? []) {
+    const trimmed = raw.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  if (primaryNodeId && !seen.has(primaryNodeId)) {
+    out.unshift(primaryNodeId);
+  }
+  return out;
+}
+
+function inheritCallerExecutionNodeBinding(callerConfig?: {
+  attachedNodeIds?: readonly string[];
+  primaryNodeId?: string;
+}): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  if (callerConfig === undefined) {
+    return {};
+  }
+  const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
+    ? callerConfig.attachedNodeIds
+    : [];
+  const callerSet = new Set(callerAttached);
+  const primaryNodeId =
+    callerConfig.primaryNodeId && callerSet.has(callerConfig.primaryNodeId)
+      ? callerConfig.primaryNodeId
+      : undefined;
+  return {
+    attachedNodeIds: [...callerAttached],
+    ...(primaryNodeId ? { primaryNodeId } : {}),
+  };
+}
+
+function scopeExplicitExecutionNodeBinding(
+  normalized: string[],
+  requestedPrimary: string | undefined,
+  callerAttached: readonly string[],
+): { attachedNodeIds: string[]; primaryNodeId?: string } {
+  const callerSet = new Set(callerAttached);
+  const scoped = normalized.filter((id) => callerSet.has(id));
+  if (normalized.length > 0 && scoped.length === 0) {
+    throw new Error("Requested execution nodes are outside the caller's attached node scope");
+  }
+  const primary =
+    requestedPrimary && callerSet.has(requestedPrimary) ? requestedPrimary : undefined;
+  return {
+    attachedNodeIds: scoped,
+    ...(primary ? { primaryNodeId: primary } : {}),
+  };
+}
+
+export function resolveThreadExecutionNodeBinding(
+  request: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
+  callerConfig?: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
+): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  const requestedPrimary = request.primaryNodeId?.trim() || undefined;
+  if (!requestedPrimary && request.attachedNodeIds === undefined) {
+    return inheritCallerExecutionNodeBinding(callerConfig);
+  }
+
+  const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
+  // Any non-undefined callerConfig represents a parent agent (including restored/legacy
+  // parents whose attachedNodeIds field is absent); require affirmative parent authorization.
+  if (callerConfig !== undefined) {
+    const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
+      ? callerConfig.attachedNodeIds
+      : [];
+    return scopeExplicitExecutionNodeBinding(normalized, requestedPrimary, callerAttached);
+  }
+
+  if (request.attachedNodeIds !== undefined && normalized.length === 0) {
+    return { attachedNodeIds: [] };
+  }
+
+  return {
+    ...(normalized.length ? { attachedNodeIds: normalized } : {}),
+    ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
+  };
 }

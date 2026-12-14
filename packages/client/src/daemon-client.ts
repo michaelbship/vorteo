@@ -40,6 +40,13 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
+import type {
+  NodeAuditEntry,
+  NodeDirection,
+  NodePairingOffer,
+  NodeRegisterInput,
+  NodeSummary,
+} from "@getpaseo/protocol/nodes";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
 import { ProviderSnapshotUpdates } from "./provider-snapshots/index.js";
@@ -599,6 +606,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktree?: CreateAgentRequestMessage["worktree"];
   autoArchive?: CreateAgentRequestMessage["autoArchive"];
   background?: CreateAgentRequestMessage["background"];
+  attachedNodeIds?: CreateAgentRequestMessage["attachedNodeIds"];
+  primaryNodeId?: CreateAgentRequestMessage["primaryNodeId"];
   /** @deprecated Prefer createWorkspace({ source, agent, idempotencyKey }). */
   worktreeName?: string;
   requestId?: string;
@@ -2120,6 +2129,118 @@ export class DaemonClient {
       message: { type: "hosts.remove.request", registrationId },
       responseType: "hosts.remove.response",
     });
+  }
+
+  requireExecutionNodes(): void {
+    if (!this.isConnected)
+      throw Object.assign(new Error("The managing daemon is offline"), {
+        code: "host_offline",
+        serverId: this.destinationServerId,
+      });
+    if (this.lastServerInfoMessage?.features?.executionNodes !== true)
+      throw Object.assign(new Error("Update the managing daemon to use execution nodes"), {
+        code: "unsupported_capability",
+      });
+  }
+
+  async listNodes(): Promise<NodeSummary[]> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.list.request" },
+        responseType: "nodes.list.response",
+      })
+    ).nodes;
+  }
+
+  async createNodePairingOffer(options?: {
+    hostEndpoint?: string;
+    direction?: NodeDirection;
+    ttlMinutes?: number;
+  }): Promise<NodePairingOffer> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "nodes.pair.create.request",
+          ...(options?.hostEndpoint ? { hostEndpoint: options.hostEndpoint } : {}),
+          ...(options?.direction ? { direction: options.direction } : {}),
+          ...(options?.ttlMinutes ? { ttlMinutes: options.ttlMinutes } : {}),
+        },
+        responseType: "nodes.pair.create.response",
+      })
+    ).offer;
+  }
+
+  async registerNode(input: NodeRegisterInput): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.register.request", input },
+        responseType: "nodes.register.response",
+      })
+    ).node;
+  }
+
+  async removeNode(nodeId: string): Promise<void> {
+    this.requireExecutionNodes();
+    await this.sendCorrelatedSessionRequest({
+      message: { type: "nodes.remove.request", nodeId },
+      responseType: "nodes.remove.response",
+    });
+  }
+
+  async refreshNodes(nodeId?: string): Promise<NodeSummary[]> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: {
+          type: "nodes.refresh.request",
+          ...(nodeId ? { nodeId } : {}),
+        },
+        responseType: "nodes.refresh.response",
+      })
+    ).nodes;
+  }
+
+  async listNodeAudit(
+    nodeId: string,
+    limit?: number,
+  ): Promise<{
+    nodeId: string;
+    verified: boolean;
+    headSeq: number;
+    headId: string | null;
+    entries: NodeAuditEntry[];
+    error: string | null;
+  }> {
+    this.requireExecutionNodes();
+    const res = await this.sendCorrelatedSessionRequest({
+      message: {
+        type: "nodes.audit.list.request",
+        nodeId,
+        ...(limit ? { limit } : {}),
+      },
+      responseType: "nodes.audit.list.response",
+    });
+    return {
+      nodeId: res.nodeId,
+      verified: res.verified,
+      headSeq: res.headSeq,
+      headId: res.headId,
+      entries: res.entries,
+      error: res.error,
+    };
+  }
+
+  async setNodeDrain(nodeId: string, draining: boolean): Promise<NodeSummary> {
+    this.requireExecutionNodes();
+    return (
+      await this.sendCorrelatedSessionRequest({
+        message: { type: "nodes.drain.request", nodeId, draining },
+        responseType: "nodes.drain.response",
+      })
+    ).node;
   }
   async openHostRoute(serverId: string, scopeId: string): Promise<string> {
     this.requireConnectedHosts();
@@ -9513,6 +9634,13 @@ export class DaemonClient {
   }
 }
 
+function extractNodeAttachmentFields(options: CreateAgentRequestOptions) {
+  return {
+    ...(options.attachedNodeIds?.length ? { attachedNodeIds: options.attachedNodeIds } : {}),
+    ...(options.primaryNodeId ? { primaryNodeId: options.primaryNodeId } : {}),
+  };
+}
+
 function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId: string) {
   const config = resolveAgentConfig(options);
 
@@ -9537,6 +9665,7 @@ function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId:
     ...(options.worktree ? { worktree: options.worktree } : {}),
     ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
     ...(options.background !== undefined ? { background: options.background } : {}),
+    ...extractNodeAttachmentFields(options),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
   });
@@ -9559,6 +9688,8 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     worktree: _worktree,
     autoArchive: _autoArchive,
     background: _background,
+    attachedNodeIds: _attachedNodeIds,
+    primaryNodeId: _primaryNodeId,
     env: _env,
     workspaceId: _workspaceId,
     initialPrompt: _initialPrompt,
