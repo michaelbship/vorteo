@@ -182,11 +182,21 @@ case "$GOVERNOR" in
     exit 2 ;;
 esac
 
+# Reattach /dev/tty for interactive prompts when invoked via `curl ... | bash`,
+# while keeping agents (no terminal, CLAUDECODE, or --non-interactive) fail-closed.
+exec_installer() {
+  if [ ! -t 0 ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
+    { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
+    exec "$@" </dev/tty
+  fi
+  exec "$@"
+}
+
 if [ "$UNINSTALL_MODE" = "1" ]; then
   if [ -x "${STATE_DIR}/current" ]; then
     UNINSTALL_ARGS=(install --uninstall --state "$STATE_DIR")
     [ "$PURGE_MODE" = "1" ] && UNINSTALL_ARGS+=(--purge)
-    exec "${STATE_DIR}/current" "${UNINSTALL_ARGS[@]}"
+    exec_installer "${STATE_DIR}/current" "${UNINSTALL_ARGS[@]}"
   fi
   echo "No installed Worker binary found at ${STATE_DIR}/current." >&2
   exit 1
@@ -194,9 +204,9 @@ fi
 
 if [ "$DEMO_MODE" = "1" ] && [ -z "$PAYLOAD_DIR" ] && [ -z "$PAYLOAD_URL" ] && [ -z "$LOCAL_BINARY" ]; then
   if [ -x "${STATE_DIR}/current" ]; then
-    exec "${STATE_DIR}/current" install --demo
+    exec_installer "${STATE_DIR}/current" install --demo
   elif command -v vorteo-worker >/dev/null 2>&1; then
-    exec vorteo-worker install --demo
+    exec_installer vorteo-worker install --demo
   fi
 fi
 
@@ -391,7 +401,7 @@ fi
 
 if [ "$DEMO_MODE" = "1" ]; then
   chmod +x "$SOURCE_BIN" 2>/dev/null || true
-  exec "$SOURCE_BIN" install --demo
+  exec_installer "$SOURCE_BIN" install --demo
 fi
 
 # Validate existing Worker state BEFORE swapping `current` so an incompatible
@@ -438,4 +448,4 @@ INSTALL_ARGS=(install --state "$STATE_DIR" --channel "$CHANNEL" --governor "$GOV
 [ "$REPAIR_MODE" = "1" ] && INSTALL_ARGS+=(--repair)
 [ "$REGISTER_SERVICE" = "0" ] && INSTALL_ARGS+=(--no-service)
 
-exec "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"
+exec_installer "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"
