@@ -517,6 +517,22 @@ test("a conflicting pull request is refused; one behind main waits in the merge 
   }
 });
 
+test("without a merge queue, a pull request behind main is refused before merging", async () => {
+  const { clone, root, origin } = branchFixture();
+  const env = fakeGitleaks(root);
+  commit(clone, "a.txt", "a\n", "Add a");
+  const { gh, calls, prs } = fakeGh({ root, origin, checks: passing });
+  const plan = planFor(clone, env, gh);
+  const pr = await openPullRequest(plan, { env, gh, pollMs: 0 });
+  prs[0].mergeable = "MERGEABLE";
+  prs[0].mergeStateStatus = "BEHIND";
+  await assert.rejects(
+    mergePullRequest(plan, pr, { gh, wait: { pollMs: 0 }, ruleset: { rules: [] } }),
+    /is behind main\. Merge origin\/main into the branch/,
+  );
+  assert.ok(!calls.some((call) => call.args[0] === "pr" && call.args[1] === "merge"));
+});
+
 test("when gh falls back to the disallowed auto-merge, the pull request is enqueued directly", async () => {
   const { clone, root, origin } = branchFixture();
   const env = fakeGitleaks(root);

@@ -1,26 +1,28 @@
 name: CI
 
-# Vorteo: pull requests and main pushes run the required checks and cheap Ubuntu
-# unit suites. The heavy suites (Playwright, Windows and macOS, desktop, installer
-# and CLI E2E) run on merge groups, manual runs, a nightly schedule and release
-# tags; `changes.outputs.heavy` selects them. Merge groups run a Playwright smoke of
-# core flows; the full eight-shard suite needs `changes.outputs.e2e`. A merge group's commit is the one
-# that becomes main, so main pushes do not repeat them.
+# Vorteo: each change is tested once, on its pull request: the required checks
+# (changes, format, lint, typecheck; the secret scan is its own workflow) and the
+# cheap app and CLI unit suites. There is no merge queue. A merge to main reruns
+# only the required checks, so the merge commit carries the check results a
+# reviewed source upgrade looks for; `changes.outputs.light` keeps the unit
+# suites off that run. The heavy suites (server tests, Playwright, macOS,
+# installer and CLI E2E) run on the nightly schedule, manual runs and release
+# tags; `changes.outputs.heavy` selects them. A pull request that changes the
+# installer still runs the installer tests.
 on:
+  # Main pushes run the required checks only, on the merge commit.
   push:
     branches: [main]
     tags: ["release-*"]
   # Every base branch, so stacked PRs and PRs into any base get the same checks.
   pull_request:
-  merge_group:
   workflow_dispatch:
   schedule:
     - cron: "17 8 * * *"
 
 # A newer push to a pull request cancels its run still in progress. A full run
 # costs about 200 runner-minutes against the org's 20 concurrent jobs.
-# Vorteo: other runs finish, and each merge group has its own ref. The group
-# still keeps at most one queued main run and drops older queued ones.
+# Vorteo: other runs finish.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -39,13 +41,15 @@ jobs:
       pull-requests: read
     outputs:
       full: ${{ github.event_name != 'pull_request' || steps.filter.outputs.routing != 'false' || steps.filter.outputs.workspace != 'false' || steps.filter.outputs.ci != 'false' }}
+      # The cheap unit suites run on pull requests, not again on the main push that
+      # follows. Read as `light != 'false'`, so missing outputs fail open.
+      light: ${{ github.event_name != 'push' || github.ref != 'refs/heads/main' }}
       # Heavy suites stay off pull requests and main pushes. A job reads it as
       # `heavy != 'false'`, so missing routing outputs fail open to more coverage.
-      heavy: ${{ contains(fromJSON('["merge_group","workflow_dispatch","schedule"]'), github.event_name) || startsWith(github.ref, 'refs/tags/release-') }}
+      heavy: ${{ contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) || startsWith(github.ref, 'refs/tags/release-') }}
       installer: ${{ steps.filter.outputs.installer == 'true' || (steps.installer_job.outcome != 'skipped' && (steps.installer_job.outcome != 'success' || steps.installer_job.outputs.changed != 'false')) }}
       # The full eight-shard Playwright suite runs nightly, on manual runs and on release
-      # tags. Merge groups run the core-flow smoke instead, so a merge waits minutes, not
-      # an hour or more. Read as `e2e != 'false'`, so missing outputs fail open to the full suite.
+      # tags. Read as `e2e != 'false'`, so missing outputs fail open to the full suite.
       e2e: ${{ contains(fromJSON('["workflow_dispatch","schedule"]'), github.event_name) || startsWith(github.ref, 'refs/tags/release-') }}
       # Desktop apps are out of scope while PWA releases are the only channel: the desktop
       # suites run only on manual runs. Read as `desktop_apps != 'false'`, so missing outputs fail open.
@@ -109,8 +113,8 @@ jobs:
       - name: Validate CI contracts
         run: node --test scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/upload-release-assets.test.mjs scripts/publish-instance-web.test.mjs scripts/dependency-cache.test.mjs scripts/heavy-job.test.mjs scripts/instance-builds.test.mjs scripts/release/latest.test.mjs scripts/sync-vorton-theme-reference.test.mjs
 
-  # Heavy jobs wait for required checks so a merge group does not fill its runner
-  # slots before those checks start. Keep !cancelled() in each job condition:
+  # Heavy jobs wait for required checks so they do not fill the runner slots
+  # before those checks start. Keep !cancelled() in each job condition:
   # failed or skipped prerequisites must not change which suites run.
   installer-tests:
     name: installer (${{ matrix.os }})
@@ -191,7 +195,7 @@ jobs:
   quality:
     name: quality
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false' || needs.changes.outputs.relay != 'false' || needs.changes.outputs.sdk != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false' || needs.changes.outputs.relay != 'false' || needs.changes.outputs.sdk != 'false') && needs.changes.outputs.light != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -505,8 +509,8 @@ jobs:
 
   server-tests-ubuntu:
     name: server-tests (ubuntu-latest)
-    needs: [changes, build]
-    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false' || needs.changes.outputs.hub != 'false') }}
+    needs: [changes, format, lint, typecheck, build]
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false' || needs.changes.outputs.hub != 'false') && needs.changes.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     steps:
       - &server_capacity
@@ -766,7 +770,7 @@ jobs:
   app-tests:
     name: app-tests
     needs: [changes, build]
-    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.app != 'false') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.app != 'false') && needs.changes.outputs.light != 'false' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -1035,7 +1039,7 @@ jobs:
   cli-unit:
     name: cli-unit
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.cli != 'false') && needs.changes.outputs.heavy == 'false' }}
+    if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.cli != 'false') && needs.changes.outputs.heavy == 'false' && needs.changes.outputs.light != 'false' }}
     runs-on: ubuntu-latest
     env:
       PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0"
