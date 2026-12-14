@@ -1,6 +1,6 @@
-// Package sched implements the multi-tenant Dominant Resource Fairness (DRF)
-// scheduler, memory admission, 5-second process-tree resource accounting,
-// priority pricing (2x/1x/0.5x), and the 4-rung throttling/pause ladder.
+// Package sched implements the single-user priority job scheduler, memory
+// admission, 5-second process-tree accounting, floor-only QoS ladder,
+// Tier 1 storage guardrails, rolling ETA stats, and optional HostGovernor bridge.
 package sched
 
 import (
@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -21,8 +20,8 @@ import (
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/governor"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/ledger"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
@@ -42,7 +41,6 @@ type jobEntry struct {
 	snap           protocol.JobSnapshot
 	req            protocol.ExecStartRequest
 	access         profile.AccessContext
-	osUser         *sys.OSUserInfo
 	logPath        string
 	pgid           int
 	cmd            *exec.Cmd
@@ -130,21 +128,22 @@ type PressureState struct {
 	Draining        bool                   `json:"draining"`
 }
 
-// Scheduler owns job admission, DRF fair-share ordering, throttling, storage guardrails,
-// rolling queue stats, and process tracking.
+// Scheduler owns job admission, intra-user priority ordering, floor-only QoS,
+// Tier 1 storage guardrails, rolling queue stats, optional HostGovernor coordination,
+// and process-group tracking.
 type Scheduler struct {
 	jobsDir     string
 	store       *identity.Store
-	ledger      *ledger.Store
 	auditLog    *audit.Logger
 	storage     *StorageGuard
+	gov         governor.HostGovernor
 	sampleTick  time.Duration
 	maxLogBytes int64
 
 	mu              sync.Mutex
 	jobs            map[string]*jobEntry
-	idempotency     map[string]string        // tenant+key -> jobID
-	inFlightIdem    map[string]chan struct{} // tenant+key currently being submitted
+	idempotency     map[string]string        // host/tenant+key -> jobID
+	inFlightIdem    map[string]chan struct{} // key currently being submitted
 	queue           []*jobEntry
 	running         []*jobEntry
 	completedRing   [64]completedSample
@@ -153,6 +152,12 @@ type Scheduler struct {
 	totalMemMiB     int64
 	reservedOSMiB   int64
 	extReservedMiB  int64
+	govPoolMiB      int64
+	govExtUsedMiB   int64
+	govDiskFree     int64
+	govQueueDepth   int
+	govAIActive     bool
+	govVMPressure   protocol.PressureLevel
 	pressureLevel   protocol.PressureLevel
 	vmPressure      protocol.PressureLevel
 	pressureExpires time.Time
@@ -163,12 +168,21 @@ type Scheduler struct {
 	now             func() time.Time
 }
 
-// New constructs a Scheduler backed by store, fair-share ledger, and audit logger.
-func New(jobsDir string, store *identity.Store, led *ledger.Store, aud *audit.Logger) (*Scheduler, error) {
+// New constructs a Scheduler backed by store, audit logger, and configured HostGovernor.
+func New(jobsDir string, store *identity.Store, aud *audit.Logger) (*Scheduler, error) {
 	if err := os.MkdirAll(jobsDir, 0700); err != nil {
 		return nil, err
 	}
 	cfg := store.Config()
+	gov, err := governor.New(governor.Config{
+		Kind:        cfg.Governor,
+		StatusPath:  cfg.GovernorStatusPath,
+		WrapCommand: cfg.GovernorWrapCommand,
+		WrapMinMiB:  cfg.GovernorWrapMinMiB,
+	})
+	if err != nil {
+		return nil, err
+	}
 	tel := sys.CollectTelemetry(jobsDir)
 	totalMem := cfg.MaxMemoryMiB
 	if totalMem <= 0 {
@@ -184,9 +198,9 @@ func New(jobsDir string, store *identity.Store, led *ledger.Store, aud *audit.Lo
 	return &Scheduler{
 		jobsDir:       jobsDir,
 		store:         store,
-		ledger:        led,
 		auditLog:      aud,
 		storage:       NewStorageGuard(store.Root, store, aud),
+		gov:           gov,
 		sampleTick:    defaultSamplePeriod,
 		maxLogBytes:   defaultMaxJobLogBytes,
 		jobs:          make(map[string]*jobEntry),
@@ -200,6 +214,33 @@ func New(jobsDir string, store *identity.Store, led *ledger.Store, aud *audit.Lo
 		stopCh:        make(chan struct{}),
 		now:           time.Now,
 	}, nil
+}
+
+// SetGovernor overrides the active HostGovernor (primarily for testing).
+func (s *Scheduler) SetGovernor(g governor.HostGovernor) {
+	s.mu.Lock()
+	if g != nil {
+		s.gov = g
+	}
+	s.mu.Unlock()
+}
+
+// GovernorName returns the active HostGovernor identifier ("none", "steward", ...).
+func (s *Scheduler) GovernorName() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gov == nil {
+		return "none"
+	}
+	return s.gov.Name()
+}
+
+// GovernorSharedDiskFree returns the latest shared-volume free bytes reported
+// by the active HostGovernor (0 if none or unavailable).
+func (s *Scheduler) GovernorSharedDiskFree() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.govDiskFree
 }
 
 // Storage returns the scheduler's Tier 1 storage guardrail manager.
@@ -338,14 +379,33 @@ func (s *Scheduler) QueueStats() protocol.QueueStatsSnapshot {
 	return stats
 }
 
+func (s *Scheduler) effectivePressureLocked() protocol.PressureLevel {
+	level := s.pressureLevel
+	if level == "" {
+		level = protocol.PressureGreen
+	}
+	if s.govAIActive && level == protocol.PressureGreen {
+		level = protocol.PressureDegraded
+	}
+	for _, p := range []protocol.PressureLevel{s.vmPressure, s.govVMPressure} {
+		if p == protocol.PressureCritical {
+			return protocol.PressureCritical
+		}
+		if p == protocol.PressureDegraded && level == protocol.PressureGreen {
+			level = protocol.PressureDegraded
+		}
+	}
+	return level
+}
+
 // PressureStatus returns current reservation, pressure level, ladder rung, and queue depth.
 func (s *Scheduler) PressureStatus() PressureState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return PressureState{
-		Level:           s.pressureLevel,
+		Level:           s.effectivePressureLocked(),
 		LadderRung:      s.ladderRung,
-		ReservedMemMiB:  s.reservedOSMiB + s.extReservedMiB,
+		ReservedMemMiB:  s.reservedOSMiB + s.extReservedMiB + s.govExtUsedMiB,
 		AvailableMemMiB: s.freeBuildMemLocked(),
 		TotalBuildMiB:   s.buildPoolMemLocked(),
 		ActiveJobs:      len(s.running),
@@ -354,18 +414,16 @@ func (s *Scheduler) PressureStatus() PressureState {
 	}
 }
 
-// FairShareFor returns a tenant's live DRF fair-share standing.
+// FairShareFor returns live queue posture and storage standing for status reporting.
 func (s *Scheduler) FairShareFor(tenant string) protocol.FairShareView {
 	s.mu.Lock()
-	share := s.tenantShareLocked(tenant)
 	runningCopy := append([]*jobEntry(nil), s.running...)
 	queueCopy := append([]*jobEntry(nil), s.queue...)
 	s.mu.Unlock()
 
 	view := protocol.FairShareView{
 		Tenant:        tenant,
-		ShareFraction: share,
-		DecayedUsage:  s.ledger.Usage(tenant),
+		ShareFraction: 1.0,
 	}
 	for _, j := range runningCopy {
 		j.mu.Lock()
@@ -445,15 +503,6 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		if k == "" || strings.ContainsRune(k, '=') || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) {
 			return protocol.JobSnapshot{}, errors.New("invalid environment variable key or value")
 		}
-	}
-
-	var osUser *sys.OSUserInfo
-	if access.OSUser != "" {
-		u, err := sys.LookupOSUser(access.OSUser)
-		if err != nil {
-			return protocol.JobSnapshot{}, fmt.Errorf("osUser %q lookup failed: %w", access.OSUser, err)
-		}
-		osUser = &u
 	}
 
 	tenant := access.Peer.Tenant
@@ -564,7 +613,6 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 		},
 		req:      req,
 		access:   access,
-		osUser:   osUser,
 		logPath:  logPath,
 		doneCh:   make(chan struct{}),
 		updateCh: make(chan struct{}, 1),
@@ -626,68 +674,57 @@ type queuePosInfo struct {
 	aheadMem  int64
 }
 
+func priorityRank(p protocol.PriorityClass) int {
+	switch p {
+	case protocol.PriorityUrgent:
+		return 0
+	case protocol.PriorityNormal:
+		return 1
+	default:
+		return 2
+	}
+}
+
 func (s *Scheduler) computeQueuePositionsLocked() map[string]queuePosInfo {
 	if len(s.queue) == 0 {
 		return nil
 	}
-	poolMem := max(s.buildPoolMemLocked(), 1)
-	tenantMem := make(map[string]int64)
-	activeUrgent := make(map[string]bool)
+	activeUrgent := false
 	for _, r := range s.running {
-		tenantMem[r.snap.Tenant] += r.snap.MemoryMiB
 		if r.snap.Priority == protocol.PriorityUrgent {
-			activeUrgent[r.snap.Tenant] = true
+			activeUrgent = true
+			break
 		}
 	}
-	type ranked struct {
-		entry      *jobEntry
-		urgent     bool
-		belowShare bool
-		ratio      float64
-	}
-	ordered := make([]ranked, 0, len(s.queue))
-	for _, q := range s.queue {
-		share := s.tenantShareLocked(q.snap.Tenant)
-		guaranteed := int64(float64(poolMem) * share)
-		ordered = append(ordered, ranked{
-			entry:      q,
-			urgent:     q.snap.Priority == protocol.PriorityUrgent && !activeUrgent[q.snap.Tenant],
-			belowShare: tenantMem[q.snap.Tenant] < guaranteed,
-			ratio:      s.ledger.Usage(q.snap.Tenant) / max(share, 0.01),
-		})
-	}
+	ordered := append([]*jobEntry(nil), s.queue...)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		a, b := ordered[i], ordered[j]
-		if a.urgent != b.urgent {
-			return a.urgent
+		aUrg := a.snap.Priority == protocol.PriorityUrgent && !activeUrgent
+		bUrg := b.snap.Priority == protocol.PriorityUrgent && !activeUrgent
+		if aUrg != bUrg {
+			return aUrg
 		}
-		if a.belowShare != b.belowShare {
-			return a.belowShare
+		if pa, pb := priorityRank(a.snap.Priority), priorityRank(b.snap.Priority); pa != pb {
+			return pa < pb
 		}
-		if a.entry.snap.Tenant != b.entry.snap.Tenant {
-			if a.ratio != b.ratio {
-				return a.ratio < b.ratio
-			}
-			return a.entry.snap.CreatedAt < b.entry.snap.CreatedAt
+		if a.req.LocalRank != b.req.LocalRank {
+			return a.req.LocalRank < b.req.LocalRank
 		}
-		if a.entry.req.LocalRank != b.entry.req.LocalRank {
-			return a.entry.req.LocalRank < b.entry.req.LocalRank
-		}
-		return a.entry.snap.CreatedAt < b.entry.snap.CreatedAt
+		return a.snap.CreatedAt < b.snap.CreatedAt
 	})
 
 	positions := make(map[string]queuePosInfo, len(ordered))
 	tenantCounts := make(map[string]int)
 	var aheadMem int64
-	for idx, item := range ordered {
-		t := item.entry.snap.Tenant
+	for idx, entry := range ordered {
+		t := entry.snap.Tenant
 		tenantCounts[t]++
-		positions[item.entry.snap.JobID] = queuePosInfo{
+		positions[entry.snap.JobID] = queuePosInfo{
 			overall:   idx + 1,
 			tenantPos: tenantCounts[t],
 			aheadMem:  aheadMem,
 		}
-		aheadMem += item.entry.snap.MemoryMiB
+		aheadMem += entry.snap.MemoryMiB
 	}
 	return positions
 }
@@ -902,31 +939,24 @@ func (s *Scheduler) dispatch() {
 	}
 }
 
-// pickNextQueuedLocked implements the "Who runs next" decision tree from fair-share-slide.html:
-//  1. Urgent job waiting? (max 1 active urgent per tenant; least-used/share wins)
-//  2. Otherwise: tenants currently below their 1/N guaranteed share go first,
-//     then lowest (decayedUsage / shareFraction); ties go to earliest arrival.
-//  3. Within the winning tenant, highest LocalRank (lowest number), then FIFO.
+// pickNextQueuedLocked implements clean intra-user priority ordering:
+//  1. Urgent job waiting? (max 1 active urgent job at a time)
+//  2. Priority tier: urgent > normal > background
+//  3. LocalRank (lower value runs earlier), then FIFO CreatedAt
 //  4. Admit only if MemoryMiB fits freeMem; allow smaller eligible jobs to backfill.
 func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
-	// Collect active urgent tenants and current memory held per tenant.
-	activeUrgent := make(map[string]bool)
-	tenantMem := make(map[string]int64)
+	activeUrgent := false
 	for _, r := range s.running {
-		tenantMem[r.snap.Tenant] += r.snap.MemoryMiB
 		if r.snap.Priority == protocol.PriorityUrgent {
-			activeUrgent[r.snap.Tenant] = true
+			activeUrgent = true
+			break
 		}
 	}
-	poolMem := s.buildPoolMemLocked()
 
 	type candidate struct {
-		idx        int
-		entry      *jobEntry
-		urgent     bool
-		belowShare bool
-		ratio      float64
-		borrowed   bool
+		idx    int
+		entry  *jobEntry
+		urgent bool
 	}
 	var eligible []candidate
 	for i, q := range s.queue {
@@ -936,24 +966,11 @@ func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
 		if q.snap.Priority == protocol.PriorityBackground && s.ladderRung >= 2 {
 			continue
 		}
-		isUrgent := q.snap.Priority == protocol.PriorityUrgent && !activeUrgent[q.snap.Tenant]
-		share := s.tenantShareLocked(q.snap.Tenant)
-		guaranteedMem := int64(float64(poolMem) * share)
-		usedByTenant := tenantMem[q.snap.Tenant]
-		below := usedByTenant < guaranteedMem
-		borrowed := (usedByTenant + q.snap.MemoryMiB) > guaranteedMem
-		if borrowed && s.ladderRung >= 2 {
-			continue
-		}
-		usage := s.ledger.Usage(q.snap.Tenant)
-		ratio := usage / max(share, 0.01)
+		isUrgent := q.snap.Priority == protocol.PriorityUrgent && !activeUrgent
 		eligible = append(eligible, candidate{
-			idx:        i,
-			entry:      q,
-			urgent:     isUrgent,
-			belowShare: below,
-			ratio:      ratio,
-			borrowed:   borrowed,
+			idx:    i,
+			entry:  q,
+			urgent: isUrgent,
 		})
 	}
 	if len(eligible) == 0 {
@@ -965,22 +982,15 @@ func (s *Scheduler) pickNextQueuedLocked(freeMem int64) (int, bool) {
 		if a.urgent != b.urgent {
 			return a.urgent
 		}
-		if a.belowShare != b.belowShare {
-			return a.belowShare
+		if pa, pb := priorityRank(a.entry.snap.Priority), priorityRank(b.entry.snap.Priority); pa != pb {
+			return pa < pb
 		}
-		if a.entry.snap.Tenant != b.entry.snap.Tenant {
-			if a.ratio != b.ratio {
-				return a.ratio < b.ratio
-			}
-			return a.entry.snap.CreatedAt < b.entry.snap.CreatedAt
-		}
-		// Same tenant: local priority rank reorders ONLY this tenant's own queue.
 		if a.entry.req.LocalRank != b.entry.req.LocalRank {
 			return a.entry.req.LocalRank < b.entry.req.LocalRank
 		}
 		return a.entry.snap.CreatedAt < b.entry.snap.CreatedAt
 	})
-	return eligible[0].idx, eligible[0].borrowed
+	return eligible[0].idx, false
 }
 
 func (s *Scheduler) startProcess(entry *jobEntry) {
@@ -999,17 +1009,24 @@ func (s *Scheduler) startProcess(entry *jobEntry) {
 	}
 	logWriter := &cappedLogWriter{f: logFile, limit: s.maxLogBytes}
 
-	var cmd *exec.Cmd
+	var argv []string
 	if len(entry.req.Argv) > 0 {
-		cmd = exec.Command(entry.req.Argv[0], entry.req.Argv[1:]...)
+		argv = append([]string(nil), entry.req.Argv...)
 	} else {
-		cmd = exec.Command("/bin/sh", "-c", entry.req.Command)
+		argv = []string{"/bin/sh", "-c", entry.req.Command}
 	}
+	s.mu.Lock()
+	gov := s.gov
+	s.mu.Unlock()
+	if gov != nil {
+		argv, _ = gov.WrapCommand(entry.req, argv)
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = entry.req.Cwd
 	cmd.Stdout = logWriter
 	cmd.Stderr = logWriter
-	cmd.Env = buildJobEnv(entry.access.Profile, entry.osUser, entry.req.Env)
-	sys.ConfigureCommand(cmd, entry.osUser)
+	cmd.Env = buildJobEnv(entry.req.Env)
+	sys.ConfigureCommand(cmd)
 
 	// Re-check cancellation right before Start().
 	entry.mu.Lock()
@@ -1095,40 +1112,16 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 			break
 		}
 	}
-	poolMem := max(s.buildPoolMemLocked(), 1)
 	now := s.now()
 	s.mu.Unlock()
 
-	// Final DRF charge for elapsed CPU/memory delta so sub-5s jobs are billed accurately.
 	entry.mu.Lock()
-	started := entry.snap.StartedAt > 0
-	prevCPU := entry.lastCPUSec
-	prevTime := entry.lastSampleTime
-	memLimit := entry.snap.MemoryMiB
-	rssMiB := entry.snap.MeasuredRSSMiB
-	mult := entry.snap.Priority.CostMultiplier()
-	tenant := entry.snap.Tenant
 	if procCPUSec > entry.lastCPUSec {
 		entry.lastCPUSec = procCPUSec
 		entry.snap.CPUTimeSec = procCPUSec
 	}
 	entry.lastSampleTime = now
 	entry.mu.Unlock()
-
-	if started && !prevTime.IsZero() {
-		dt := now.Sub(prevTime).Seconds()
-		if dt < 0.001 {
-			dt = 0.001
-		}
-		cores := float64(max(runtime.NumCPU(), 1))
-		deltaCPU := max(0.0, procCPUSec-prevCPU)
-		effectiveMemMiB := max(rssMiB, memLimit)
-		cpuShare := (deltaCPU / dt) / cores
-		memShare := float64(effectiveMemMiB) / float64(poolMem)
-		dominantUnits := max(cpuShare, memShare) * dt * mult
-		memGiBSec := (float64(effectiveMemMiB) / 1024.0) * dt
-		_ = s.ledger.Charge(tenant, dominantUnits, deltaCPU, 0, memGiBSec)
-	}
 
 	entry.mu.Lock()
 	if entry.snap.State != protocol.JobCancelled {
@@ -1194,37 +1187,81 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 func (s *Scheduler) sampleAndMaintain() {
 	vmPressure := sys.VMPressure()
 	s.mu.Lock()
+	gov := s.gov
+	runningCopy := append([]*jobEntry(nil), s.running...)
+	s.mu.Unlock()
+
+	var ownRSSMiB int64
+	for _, j := range runningCopy {
+		j.mu.Lock()
+		ownRSSMiB += j.snap.MeasuredRSSMiB
+		j.mu.Unlock()
+	}
+
+	var govSnap governor.HostHeadroom
+	var hasGov bool
+	if gov != nil {
+		govSnap, hasGov = gov.Snapshot(ownRSSMiB)
+	}
+
+	s.mu.Lock()
 	now := s.now()
 	var prioOps []priorityOp
 	s.vmPressure = vmPressure
-	if (s.pressureLevel != protocol.PressureGreen || s.extReservedMiB > 0) && !s.pressureExpires.IsZero() && now.After(s.pressureExpires) {
+	if hasGov {
+		// EffectivePoolMiB already excludes Steward's AI reservation; subtract only other users' build RAM
+		// (or fall back to FreeForBurstMiB + ownRSSMiB when EffectivePoolMiB is unset).
+		if govSnap.EffectivePoolMiB > 0 {
+			s.govPoolMiB = max(int64(512), govSnap.EffectivePoolMiB-govSnap.OtherBuildUsedMiB)
+		} else if govSnap.FreeForBurstMiB > 0 {
+			s.govPoolMiB = max(int64(512), govSnap.FreeForBurstMiB+ownRSSMiB)
+		} else {
+			s.govPoolMiB = 0
+		}
+		s.govExtUsedMiB = govSnap.ExternalUsedMiB
+		s.govDiskFree = govSnap.SharedDiskFreeBytes
+		s.govQueueDepth = govSnap.ExternalQueueDepth
+		s.govAIActive = govSnap.AIActive
+		s.govVMPressure = govSnap.VMPressure
+	} else {
+		s.govPoolMiB = 0
+		s.govExtUsedMiB = 0
+		s.govDiskFree = 0
+		s.govQueueDepth = 0
+		s.govAIActive = false
+		s.govVMPressure = ""
+	}
+	// Expire pressure.sock reservations once when their TTL elapses.
+	if !s.pressureExpires.IsZero() && now.After(s.pressureExpires) {
+		if s.pressureLevel != protocol.PressureGreen {
+			s.lastCalmAt = now
+		}
 		s.pressureLevel = protocol.PressureGreen
 		s.extReservedMiB = 0
-		s.lastCalmAt = now
+		s.pressureExpires = time.Time{}
 	}
-	// Escalate ladder if native kernel VM pressure is elevated even without pressure.sock input.
-	effectiveLevel := s.pressureLevel
-	if vmPressure == protocol.PressureCritical {
-		effectiveLevel = protocol.PressureCritical
+	effectiveLevel := s.effectivePressureLocked()
+	switch effectiveLevel {
+	case protocol.PressureCritical:
+		s.lastCalmAt = now
 		if s.ladderRung < 3 {
 			s.ladderRung = 3
 			prioOps = s.applyLadderLocked()
 		}
-	} else if vmPressure == protocol.PressureDegraded && effectiveLevel == protocol.PressureGreen {
-		effectiveLevel = protocol.PressureDegraded
+	case protocol.PressureDegraded:
+		s.lastCalmAt = now
 		if s.ladderRung < 1 {
 			s.ladderRung = 1
 			prioOps = s.applyLadderLocked()
 		}
+	case protocol.PressureGreen:
+		if s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
+			s.ladderRung--
+			s.lastCalmAt = now
+			prioOps = s.applyLadderLocked()
+		}
 	}
-	if effectiveLevel == protocol.PressureGreen && s.ladderRung > 0 && now.Sub(s.lastCalmAt) >= calmStepDownInterval {
-		s.ladderRung--
-		s.lastCalmAt = now
-		prioOps = s.applyLadderLocked()
-	}
-	runningCopy := append([]*jobEntry(nil), s.running...)
-	poolMem := max(s.buildPoolMemLocked(), 1)
-	cores := float64(max(runtime.NumCPU(), 1))
+	runningCopy = append([]*jobEntry(nil), s.running...)
 	s.mu.Unlock()
 
 	applyPriorityOps(prioOps)
@@ -1264,9 +1301,7 @@ func (s *Scheduler) sampleAndMaintain() {
 		j.mu.Lock()
 		pgid := j.pgid
 		prevCPU := j.lastCPUSec
-		prevTime := j.lastSampleTime
 		memLimit := j.snap.MemoryMiB
-		mult := j.snap.Priority.CostMultiplier()
 		tenant := j.snap.Tenant
 		hostID := j.snap.HostID
 		jobID := j.snap.JobID
@@ -1277,19 +1312,7 @@ func (s *Scheduler) sampleAndMaintain() {
 			continue
 		}
 		usage := sys.MeasureProcessGroup(pgid)
-		dt := now.Sub(prevTime).Seconds()
-		if dt <= 0 {
-			dt = s.sampleTick.Seconds()
-		}
-		deltaCPU := max(0.0, usage.CPUTimeSec-prevCPU)
 		rssMiB := usage.RSSBytes / (1024 * 1024)
-
-		// Dominant Resource Fairness charge: max(cpu_share, mem_share) * dt * priorityMultiplier.
-		cpuShare := (deltaCPU / dt) / cores
-		memShare := float64(max(rssMiB, memLimit)) / float64(poolMem)
-		dominantUnits := max(cpuShare, memShare) * dt * mult
-		memGiBSec := (float64(rssMiB) / 1024.0) * dt
-		_ = s.ledger.Charge(tenant, dominantUnits, deltaCPU, 0, memGiBSec)
 
 		j.mu.Lock()
 		j.lastCPUSec = max(prevCPU, usage.CPUTimeSec)
@@ -1410,6 +1433,13 @@ func (s *Scheduler) applyLadderLocked() []priorityOp {
 }
 
 func (s *Scheduler) buildPoolMemLocked() int64 {
+	if s.govPoolMiB > 0 {
+		pool := s.govPoolMiB - s.extReservedMiB
+		if pool < 512 {
+			return 512
+		}
+		return pool
+	}
 	pool := s.totalMemMiB - s.reservedOSMiB - s.extReservedMiB
 	if pool < 512 {
 		return 512
@@ -1494,27 +1524,10 @@ func readLogSlice(path string, offset, maxBytes int64) (string, int64, bool) {
 	return string(buf[:n]), nextOff, nextOff < size
 }
 
-func isDangerousMultiTenantEnv(key string) bool {
-	upper := strings.ToUpper(key)
-	if strings.HasPrefix(upper, "LD_") || strings.HasPrefix(upper, "DYLD_") {
-		return true
-	}
-	switch upper {
-	case "BASH_ENV", "ENV", "IFS", "GCONV_PATH", "HOSTALIASES",
-		"LOCALDOMAIN", "MALLOC_TRACE", "NLSPATH", "RESOLV_HOST_CONF", "RES_OPTIONS":
-		return true
-	}
-	return false
-}
-
-func buildJobEnv(prof protocol.ExecutionProfile, osUser *sys.OSUserInfo, callerEnv map[string]string) []string {
-	multiTenant := prof == protocol.ProfileMultiTenantSystem || osUser != nil
-	env := minimalEnv(osUser, multiTenant)
+func buildJobEnv(callerEnv map[string]string) []string {
+	env := minimalEnv()
 	for k, v := range callerEnv {
 		if k == "" || strings.ContainsRune(k, '=') || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) {
-			continue
-		}
-		if multiTenant && isDangerousMultiTenantEnv(k) {
 			continue
 		}
 		env = append(env, k+"="+v)
@@ -1522,19 +1535,13 @@ func buildJobEnv(prof protocol.ExecutionProfile, osUser *sys.OSUserInfo, callerE
 	return env
 }
 
-func minimalEnv(osUser *sys.OSUserInfo, multiTenant bool) []string {
+func minimalEnv() []string {
 	pathVal := safeDefaultPath
-	if !multiTenant {
-		if p := os.Getenv("PATH"); p != "" {
-			pathVal = p
-		}
+	if p := os.Getenv("PATH"); p != "" {
+		pathVal = p
 	}
 	home := os.Getenv("HOME")
 	userName := os.Getenv("USER")
-	if osUser != nil {
-		home = osUser.HomeDir
-		userName = osUser.Username
-	}
 	env := []string{
 		"PATH=" + pathVal,
 		"HOME=" + home,
@@ -1544,22 +1551,12 @@ func minimalEnv(osUser *sys.OSUserInfo, multiTenant bool) []string {
 	}
 	// Preserve TMPDIR (or steer it inside $HOME/.tmp) so compiler/build temp files
 	// count against quota-enforced user volumes instead of spilling onto OS /tmp.
-	tmpDir := ""
-	if !multiTenant {
-		tmpDir = os.Getenv("TMPDIR")
-		if tmpDir == "" && home != "" {
-			candidate := filepath.Join(home, ".tmp")
-			if st, err := os.Stat(candidate); err == nil && st.IsDir() {
-				tmpDir = candidate
-			}
-		}
-	} else if home != "" {
+	tmpDir := os.Getenv("TMPDIR")
+	if tmpDir == "" && home != "" {
 		candidate := filepath.Join(home, ".tmp")
-		_ = os.MkdirAll(candidate, 0700)
-		if osUser != nil {
-			_ = os.Chown(candidate, int(osUser.UID), int(osUser.GID))
+		if st, err := os.Stat(candidate); err == nil && st.IsDir() {
+			tmpDir = candidate
 		}
-		tmpDir = candidate
 	}
 	if tmpDir != "" {
 		env = append(env, "TMPDIR="+tmpDir)

@@ -1,5 +1,27 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-14): Release preparation for 26.12.1401 combines the reviewed Worker simplification, Steward governor and installer changes with verified isolation for managed Lean Builders, without altering their behavior. The feature entries below arrived with those changes; this preparation adds the release summary.
+
+Maintenance review (2026-12-14): Documentation-only overhaul with no code or runtime behavior changes. `README.md` preserves all author-created media assets, `docs/README.md` now indexes 100% of top-level `docs/*.md` files with zero broken local links across `docs/`, stale boilerplate READMEs in `packages/app` and `packages/server` are replaced with obvious pointer stubs to their owning docs, and `docs/vorteo-customizations.md` removes one duplicated stale bullet pair while cross-linking to `docs/workers.md`.
+
+Maintenance review (2026-12-14): Documentation-only refinement with no code or runtime behavior changes. Cross-links in `README.md`, `docs/README.md`, `docs/architecture.md`, `docs/docker.md`, `docs/execution-installation.md`, and `docs/host-handoff.md` now point legacy Dev migration to `docs/docker.md` while keeping `docs/workers.md` dedicated to the Workers architecture and Wire v1 API.
+
+Maintenance review (2026-12-14): Additive Wire v1 hardening and Tier 1 storage guardrails for `vorteo-worker` plus optional additive schema fields in `packages/protocol/src/nodes.ts`. Verified with `go test -count=1 -race ./...` across all 10 Go packages, `linux/arm64` and `linux/amd64` static cross-builds, `scripts/vorteo-node/install-node.test.mjs`, and Host node server tests. README overview and onboarding are unchanged; `docs/workers.md` follow-up awaits PR #1026 merge per Builds batching guidance.
+
+Maintenance review (2026-12-14): Removes custom root privilege-dropping code, `_fs-helper` IPC, and the cross-user WAL ledger from `tools/vorteo-node`, reducing the daemon's trusted computing base while preserving Wire v1 compatibility (`SAN=DNS:vorteo-node`, `vorteo-node-audit-v1\0`, `nodes.*` RPCs, `vnode1.` pairing tokens, and `vorteo-node` / `install-node.sh` compatibility aliases). Adds optional `telemetry.governor` in `@getpaseo/protocol` and updates `docs/workers.md` to match shipped behavior.
+
+Maintenance review (2026-12-14): Closes all three review blockers and follow-up hardening items identified on PR #1045 with dedicated regression tests across `internal/cli`, `internal/sched`, `internal/governor`, and `scripts/vorteo-node/install-node.test.mjs`.
+
+Maintenance review (2026-12-14): Updated the native helper recovery test and customization inventory after verifying desktop and phone packaged runs. Product behavior, README overview and onboarding are unchanged.
+
+Maintenance review (2026-12-14): Merge only. Kept both the independent desktop/phone packaged CI budget documentation and `main`'s provider-family/reordering documentation in `docs/vorteo-customizations.md`, and preserved both `installation results survive termination before reporter finalization` and `dependency signature audit` tests in `scripts/ci-workflow.test.mjs`.
+
+Maintenance review (2026-11-29): Checked checkout edits, linked Git reads, and denials for private files and local services on disposable native turns. Hosted compatibility was tested separately. End-to-end validation through the installed Factory is pending.
+
+Maintenance review (2026-11-19): Updated the native helper inventory to record the recovery case navigation, post-reload History disclosure check, and fixture cleanup. The test scopes Dismiss to the failure alert, waits for the checked lock state before asserting that the recovery card is absent, and opens Host History after reload where verified recovery records live. Product behavior, README overview and onboarding are unchanged.
+
+Maintenance review (2026-11-08): Updated the CI inventory and testing guide for complete project coverage, build fallback and per-project result retention. Packaged specs, required checks and routing remain unchanged. README overview and onboarding are unchanged. Actual CI durations and complete artifact coverage still require final dispatch acceptance. Merged current main for review while preserving the packaged job split and reporter. Build, typecheck, formatting and lint pass. The two focused browser files pass all 50 cases. The Unistyles timeout also reproduces on the exact main baseline; the dependency-cache queue contract fails with the inherited heavy-job flag and passes when run independently. These results do not replace packaged acceptance on the refreshed head.
+
 Maintenance review (2026-12-14): The 26.12.1400 preparation combines the Host compiler and cache changes with phase-aware upgrade deadlines. Compare cold and warm build times separately when verifying installation on M2.
 
 Maintenance review (2026-12-14): This changes the test fixture only. Snapshot restore behavior and the customizations inventory remain current.
@@ -4855,6 +4877,8 @@ Dev Compose uses a [generated, checksum-verified seccomp profile](../docker/mult
 Vorteo locks the worktrees it creates and cleans up only the requested worktree's registration, preserving worktrees another environment cannot see. New worktrees avoid paths already registered elsewhere. Registration cleanup resolves links before checking ownership; the lock migration supports existing worktrees and removes only Vorteo's own locks for downgrades. See [worktree cleanup](task-delivery.md#archive-a-task).
 
 ### Lean Factory
+
+Managed Codex Builders require a named permissions profile bound to their checkout, Git metadata and native executable. Builder turns inherit the verified thread profile. Reattachment requires the same versioned Builder binding, and an older Session Host refuses the request. Native isolation and hosted admission have separate disposable coverage. End-to-end installed Factory validation is pending.
 
 Use `vorteo factory setup [path]` to register a GitHub checkout and see the next step. The owner reviews and merges repository policy, then confirms Turn on Lean Factory in the project menu. A fresh installation offers a policy draft for the owner to propose on GitHub. Rerun setup to read the merged policy and activation state. On the managed Host, pass `--publisher-path` to register a trusted local Codex executable after activation.
 

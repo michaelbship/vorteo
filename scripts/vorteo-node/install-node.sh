@@ -20,14 +20,18 @@ PAYLOAD_URL="${VORTEO_NODE_PAYLOAD_URL:-}"
 PINNED_VERSION="${VORTEO_NODE_VERSION:-}"
 PINNED_SHA256="${VORTEO_NODE_SHA256:-}"
 LOCAL_BINARY="${VORTEO_NODE_BINARY:-}"
+GOVERNOR="${VORTEO_WORKER_GOVERNOR:-auto}"
+MIN_FREE_DISK="${VORTEO_WORKER_MIN_FREE_DISK:-}"
 REGISTER_SERVICE="${VORTEO_NODE_REGISTER_SERVICE:-1}"
 
 usage() {
   cat <<'EOF'
-Usage: install-node.sh [options]
-  --profile <full-user|scoped-user|multi-tenant-system>
+Usage: install-node.sh [options] (compat alias for install-worker.sh)
+  --profile <full-user|scoped-user>
   --roots <comma-separated-dirs>   Required when --profile scoped-user
   --listen <host:port|none>        Inbound mTLS listen address
+  --governor <auto|steward|none>   Optional host resource governor (default: auto)
+  --min-free-disk <size>           OS free-disk safety floor (e.g. 20G, 60GiB)
   --state <dir>                    Private state directory (default: ~/.vorteo-node)
   --bin <path>                     Destination binary symlink (default: ~/.local/bin/vorteo-node)
   --channel <beta|stable>          Release channel (default: beta)
@@ -59,6 +63,16 @@ while [ "$#" -gt 0 ]; do
       LISTEN="$2"; shift 2 ;;
     --listen=*)
       LISTEN="${1#*=}"; shift ;;
+    --governor)
+      [ "$#" -ge 2 ] || { echo "Missing value for --governor" >&2; exit 2; }
+      GOVERNOR="$2"; shift 2 ;;
+    --governor=*)
+      GOVERNOR="${1#*=}"; shift ;;
+    --min-free-disk)
+      [ "$#" -ge 2 ] || { echo "Missing value for --min-free-disk" >&2; exit 2; }
+      MIN_FREE_DISK="$2"; shift 2 ;;
+    --min-free-disk=*)
+      MIN_FREE_DISK="${1#*=}"; shift ;;
     --state)
       [ "$#" -ge 2 ] || { echo "Missing value for --state" >&2; exit 2; }
       STATE_DIR="$2"; shift 2 ;;
@@ -116,9 +130,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$PROFILE" in
-  full-user|scoped-user|multi-tenant-system) ;;
+  full-user|scoped-user) ;;
   *)
-    echo "Invalid --profile '${PROFILE}': must be full-user, scoped-user, or multi-tenant-system." >&2
+    echo "Invalid --profile '${PROFILE}': must be full-user or scoped-user." >&2
     exit 2 ;;
 esac
 
@@ -247,6 +261,17 @@ elif [ -n "$PAYLOAD_URL" ]; then
     echo "Refusing --payload-url without explicit --version <ver>." >&2
     exit 2
   fi
+  case "$PAYLOAD_URL" in
+    http://*)
+      if [ -z "$PINNED_SHA256" ]; then
+        echo "Refusing plain http:// --payload-url without explicit --sha256 <64-hex>." >&2
+        exit 2
+      fi ;;
+    https://*) ;;
+    *)
+      echo "Invalid --payload-url '${PAYLOAD_URL}': must use https:// (or http:// with --sha256)." >&2
+      exit 2 ;;
+  esac
   VERSION="$PINNED_VERSION"
   BASE_URL="${PAYLOAD_URL%/}"
   echo "Installing vorteo-worker ${VERSION} (${OS}/${ARCH}) from pinned payload URL..."
@@ -307,10 +332,30 @@ else
   SOURCE_BIN="${TMP_DIR}/${ASSET}"
 fi
 
+# Validate existing Worker config BEFORE swapping `current` so an incompatible
+# legacy directory never leaves a running service crash-looping.
+if [ -f "${STATE_DIR}/config.json" ]; then
+  EXISTING_PROFILE="$(sed -n 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${STATE_DIR}/config.json" | head -n 1)"
+  if [ "$EXISTING_PROFILE" = "multi-tenant-system" ]; then
+    echo "Refusing to upgrade legacy 'multi-tenant-system' Worker at ${STATE_DIR}: zero-root vorteo-worker runs one unprivileged full-user Worker per OS user account. Existing state and service were left untouched." >&2
+    exit 1
+  fi
+  if [ -n "$EXISTING_PROFILE" ] && [ "$EXISTING_PROFILE" != "$PROFILE" ]; then
+    echo "Existing worker config at ${STATE_DIR}/config.json uses profile '${EXISTING_PROFILE}', not requested '${PROFILE}'." >&2
+    exit 1
+  fi
+fi
+
 RELEASE_DIR="${STATE_DIR}/releases/${VERSION}"
 mkdir -p "$STATE_DIR" "$RELEASE_DIR" "$(dirname "$BIN_LINK")"
 chmod 700 "$STATE_DIR"
 install -m 755 "$SOURCE_BIN" "${RELEASE_DIR}/vorteo-worker"
+if [ -L "${STATE_DIR}/current" ]; then
+  PREV_TARGET="$(readlink "${STATE_DIR}/current" || true)"
+  if [ -n "$PREV_TARGET" ] && [ "$PREV_TARGET" != "${RELEASE_DIR}/vorteo-worker" ]; then
+    atomic_symlink "$PREV_TARGET" "${STATE_DIR}/previous"
+  fi
+fi
 atomic_symlink "${RELEASE_DIR}/vorteo-worker" "${STATE_DIR}/current"
 atomic_symlink "${STATE_DIR}/current" "$BIN_LINK"
 WORKER_LINK="$(dirname "$BIN_LINK")/vorteo-worker"
@@ -319,12 +364,15 @@ if [ "$WORKER_LINK" != "$BIN_LINK" ]; then
 fi
 
 if [ ! -f "${STATE_DIR}/config.json" ]; then
-  INIT_ARGS=(init --state "$STATE_DIR" --profile "$PROFILE" --channel "$CHANNEL")
+  INIT_ARGS=(init --state "$STATE_DIR" --profile "$PROFILE" --channel "$CHANNEL" --governor "$GOVERNOR")
   if [ -n "$ROOTS" ]; then
     INIT_ARGS+=(--roots "$ROOTS")
   fi
   if [ -n "$LISTEN" ]; then
     INIT_ARGS+=(--listen "$LISTEN")
+  fi
+  if [ -n "$MIN_FREE_DISK" ]; then
+    INIT_ARGS+=(--min-free-disk "$MIN_FREE_DISK")
   fi
   "${STATE_DIR}/current" "${INIT_ARGS[@]}" >/dev/null
 else

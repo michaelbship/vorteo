@@ -167,7 +167,7 @@ export class ExecutionNodeRegistry {
     });
     return {
       token,
-      command: `vorteo-node link ${token}`,
+      command: `vorteo-worker link ${token}`,
       hostId: this.hostInfo.serverId,
       hostLabel: this.hostInfo.label,
       hostFingerprint: this.identity.fingerprint,

@@ -99,10 +99,7 @@ func (s *Scheduler) StartPressureHook(ctx context.Context, socketPath string) er
 			http.Error(w, "invalid charge", http.StatusBadRequest)
 			return
 		}
-		if err := s.ledger.Charge(req.Tenant, req.DominantUnits, req.CPUSec, req.GPUSec, req.MemGiBSec); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
+		// Accepted for wire compatibility; cross-user fairness is delegated to the OS/HostGovernor.
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) {

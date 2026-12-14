@@ -1,7 +1,8 @@
-name: Vorteo Node Release
+name: Vorteo Worker Release
 
-# Independent build, manifest signing, and beta/stable channel publication for vorteo-node.
-# Uses non-v* tag prefixes (node-*) so it never collides with upstream Paseo release triggers.
+# Independent build, manifest signing, and beta/stable channel publication for vorteo-worker.
+# Uses non-v* tag prefixes (node-*) and --latest=false so it never collides with upstream
+# Paseo release triggers or hijacks /releases/latest/download/install.sh.
 on:
   push:
     branches: [main]
@@ -88,11 +89,11 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }}" \
-            -o "dist/vorteo-node-darwin-${{ matrix.goarch }}" ./cmd/vorteo-node
+            -o "dist/vorteo-worker-darwin-${{ matrix.goarch }}" ./cmd/vorteo-worker
       - uses: actions/upload-artifact@v4
         with:
-          name: vorteo-node-darwin-${{ matrix.goarch }}
-          path: tools/vorteo-node/dist/vorteo-node-darwin-${{ matrix.goarch }}
+          name: vorteo-worker-darwin-${{ matrix.goarch }}
+          path: tools/vorteo-node/dist/vorteo-worker-darwin-${{ matrix.goarch }}
 
   build-linux:
     needs: [prepare, test]
@@ -114,11 +115,11 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }}" \
-            -o "dist/vorteo-node-linux-${{ matrix.goarch }}" ./cmd/vorteo-node
+            -o "dist/vorteo-worker-linux-${{ matrix.goarch }}" ./cmd/vorteo-worker
       - uses: actions/upload-artifact@v4
         with:
-          name: vorteo-node-linux-${{ matrix.goarch }}
-          path: tools/vorteo-node/dist/vorteo-node-linux-${{ matrix.goarch }}
+          name: vorteo-worker-linux-${{ matrix.goarch }}
+          path: tools/vorteo-node/dist/vorteo-worker-linux-${{ matrix.goarch }}
 
   publish:
     needs: [prepare, build-darwin, build-linux]
@@ -147,10 +148,16 @@ jobs:
           VER="${{ needs.prepare.outputs.version }}"
           TAG="node-${VER}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          chmod +x release-artifacts/vorteo-node-*
+          chmod +x release-artifacts/vorteo-worker-*
+          # Publish compatibility copies under vorteo-node-* for older scripts/updaters.
+          for f in release-artifacts/vorteo-worker-*; do
+            cp "$f" "${f/vorteo-worker-/vorteo-node-}"
+          done
+          cp scripts/vorteo-node/install-worker.sh release-artifacts/install-worker.sh
           cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
-          chmod +x release-artifacts/install-node.sh
-          (cd release-artifacts && sha256sum vorteo-node-* install-node.sh > SHA256SUMS.txt)
+          chmod +x release-artifacts/install-worker.sh release-artifacts/install-node.sh
+          printf '%s\n' "$VER" > release-artifacts/VERSION
+          (cd release-artifacts && sha256sum vorteo-worker-* vorteo-node-* install-worker.sh install-node.sh > SHA256SUMS.txt)
 
           # Build artifacts JSON map for manifest signing.
           node -e '
@@ -160,7 +167,7 @@ jobs:
             const platforms = ["darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64"];
             const out = {};
             for (const p of platforms) {
-              const file = "vorteo-node-" + p.replace("/", "-");
+              const file = "vorteo-worker-" + p.replace("/", "-");
               const data = fs.readFileSync("release-artifacts/" + file);
               out[p] = {
                 url: `${base}/${file}`,
@@ -171,16 +178,16 @@ jobs:
             fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
           ' "$BASE_URL"
 
-          (cd tools/vorteo-node && go run ./cmd/vorteo-node manifest sign \
+          (cd tools/vorteo-node && go run ./cmd/vorteo-worker manifest sign \
             --channel "$CHANNEL" \
             --version "$VER" \
             --artifacts "../../release-artifacts/artifacts.json") > "release-artifacts/${CHANNEL}.json"
 
-          PRERELEASE_FLAG=""
+          RELEASE_FLAGS="--latest=false"
           if [ "$CHANNEL" = "beta" ]; then
-            PRERELEASE_FLAG="--prerelease"
+            RELEASE_FLAGS="--prerelease --latest=false"
           fi
           gh release create "$TAG" release-artifacts/* \
-            --title "Vorteo Node ${VER} (${CHANNEL})" \
-            --notes "Independent Vorteo Execution Node (${CHANNEL} channel) built for darwin/linux arm64+amd64." \
-            $PRERELEASE_FLAG
+            --title "Vorteo Worker ${VER} (${CHANNEL})" \
+            --notes "Independent Vorteo Worker (${CHANNEL} channel) built for darwin/linux arm64+amd64." \
+            $RELEASE_FLAGS

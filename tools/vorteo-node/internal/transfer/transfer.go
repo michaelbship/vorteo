@@ -1,21 +1,16 @@
 // Package transfer implements resumable, SHA-256 verified, 4 MiB chunked multi-GB
 // transfers with Go 1.24 os.OpenRoot jails, open-time dev:ino verification,
-// privilege-dropped multi-tenant I/O, and crash-safe atomic publication.
+// and crash-safe atomic publication.
 package transfer
 
 import (
-	"bufio"
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -24,7 +19,6 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
 
 const defaultSessionTTL = 24 * time.Hour
@@ -47,53 +41,11 @@ type session struct {
 type Manager struct {
 	stageDir   string
 	auditLog   *audit.Logger
-	HelperBin  string        // optional override for testing; defaults to os.Executable()
 	SessionTTL time.Duration // optional override for testing; defaults to 24h
 
 	mu       sync.Mutex
 	sessions map[string]*session
 	now      func() time.Time
-}
-
-// PullStatRequest is the JSON stdin payload for `vorteo-node _fs-helper transfer-pull-stat`.
-type PullStatRequest struct {
-	Access profile.AccessContext `json:"access"`
-	Path   string                `json:"path"`
-}
-
-// PullStatResponse is the JSON stdout payload for `vorteo-node _fs-helper transfer-pull-stat`.
-type PullStatResponse struct {
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
-	FileID string `json:"fileId"`
-	Error  string `json:"error,omitempty"`
-}
-
-// PullChunkRequest is the JSON stdin payload for `vorteo-node _fs-helper transfer-pull-chunk`.
-type PullChunkRequest struct {
-	Access         profile.AccessContext `json:"access"`
-	Path           string                `json:"path"`
-	ExpectedFileID string                `json:"expectedFileId"`
-	Offset         int64                 `json:"offset"`
-	Length         int64                 `json:"length"`
-}
-
-// PushPublishRequest is the JSON header line sent on stdin to `vorteo-node _fs-helper transfer-push-publish`,
-// followed immediately by the raw file bytes to publish.
-type PushPublishRequest struct {
-	Access         profile.AccessContext `json:"access"`
-	TargetPath     string                `json:"targetPath"`
-	ExpectedSHA256 string                `json:"expectedSha256"`
-	ExpectedSize   int64                 `json:"expectedSize"`
-	Overwrite      bool                  `json:"overwrite"`
-}
-
-// PushPublishResponse is the JSON stdout payload for `vorteo-node _fs-helper transfer-push-publish`.
-type PushPublishResponse struct {
-	SHA256         string `json:"sha256"`
-	Size           int64  `json:"size"`
-	AlreadyMatched bool   `json:"alreadyMatched,omitempty"`
-	Error          string `json:"error,omitempty"`
 }
 
 // New creates a transfer manager storing staging partials in stageDir.
@@ -205,16 +157,7 @@ func (m *Manager) Init(access profile.AccessContext, req protocol.TransferInitRe
 	}
 
 	if req.Direction == "pull" {
-		var (
-			size   int64
-			digest string
-			fid    string
-		)
-		if access.Profile == protocol.ProfileMultiTenantSystem {
-			size, digest, fid, err = m.pullStatViaHelper(access, resolved)
-		} else {
-			size, digest, fid, err = pullStatLocal(access, resolved)
-		}
+		size, digest, fid, err := pullStatLocal(access, resolved)
 		if err != nil {
 			return protocol.TransferStatus{}, err
 		}
@@ -402,12 +345,7 @@ func (m *Manager) CompletePush(access profile.AccessContext, transferID string) 
 		return protocol.TransferStatus{}, fmt.Errorf("audit refused transfer complete: %w", err)
 	}
 
-	var pubErr error
-	if access.Profile == protocol.ProfileMultiTenantSystem {
-		_, pubErr = m.pushPublishViaHelper(access, sess.partialPath, sess.targetPath, digest, size, sess.overwrite)
-	} else {
-		_, pubErr = publishLocalFromFile(access, sess.partialPath, sess.targetPath, digest, size, sess.overwrite)
-	}
+	_, pubErr := publishLocalFromFile(access, sess.partialPath, sess.targetPath, digest, size, sess.overwrite)
 	if pubErr != nil {
 		_, _ = m.auditLog.Append(audit.Event{
 			Action:      "transfer.complete",
@@ -479,12 +417,7 @@ func (m *Manager) ReadChunk(access profile.AccessContext, transferID string, off
 	}
 	toRead := min(length, total-offset)
 
-	var n int64
-	if access.Profile == protocol.ProfileMultiTenantSystem {
-		n, err = m.pullChunkViaHelper(access, target, expectedFID, offset, toRead, dst)
-	} else {
-		n, err = pullChunkLocal(access, target, expectedFID, offset, toRead, dst)
-	}
+	n, err := pullChunkLocal(access, target, expectedFID, offset, toRead, dst)
 	if err != nil {
 		return n, err
 	}
@@ -560,187 +493,6 @@ func (m *Manager) lookup(tenant, transferID string) (*session, error) {
 		return nil, errors.New("transfer belongs to another tenant")
 	}
 	return sess, nil
-}
-
-// RunHelper dispatches `vorteo-node _fs-helper transfer-*` subcommands under dropped tenant credentials.
-func RunHelper(mode string, stdin io.Reader, stdout io.Writer) error {
-	switch mode {
-	case "transfer-pull-stat":
-		var req PullStatRequest
-		if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&req); err != nil {
-			return json.NewEncoder(stdout).Encode(PullStatResponse{Error: err.Error()})
-		}
-		if req.Access.Profile == protocol.ProfileMultiTenantSystem && os.Geteuid() == 0 {
-			return json.NewEncoder(stdout).Encode(PullStatResponse{Error: "refusing multi-tenant transfer helper execution as root (euid=0)"})
-		}
-		size, digest, fid, err := pullStatLocal(req.Access, req.Path)
-		if err != nil {
-			return json.NewEncoder(stdout).Encode(PullStatResponse{Error: err.Error()})
-		}
-		return json.NewEncoder(stdout).Encode(PullStatResponse{Size: size, SHA256: digest, FileID: fid})
-
-	case "transfer-pull-chunk":
-		var req PullChunkRequest
-		if err := json.NewDecoder(io.LimitReader(stdin, 1<<20)).Decode(&req); err != nil {
-			return err
-		}
-		if req.Access.Profile == protocol.ProfileMultiTenantSystem && os.Geteuid() == 0 {
-			return errors.New("refusing multi-tenant transfer helper execution as root (euid=0)")
-		}
-		if req.Length < 0 || req.Length > protocol.DefaultChunkBytes {
-			return errors.New("invalid chunk length")
-		}
-		_, err := pullChunkLocal(req.Access, req.Path, req.ExpectedFileID, req.Offset, req.Length, stdout)
-		return err
-
-	case "transfer-push-publish":
-		br := bufio.NewReaderSize(stdin, 64*1024)
-		headerLine, err := br.ReadBytes('\n')
-		if err != nil {
-			return json.NewEncoder(stdout).Encode(PushPublishResponse{Error: fmt.Sprintf("read publish header: %v", err)})
-		}
-		var req PushPublishRequest
-		if err := json.Unmarshal(headerLine, &req); err != nil {
-			return json.NewEncoder(stdout).Encode(PushPublishResponse{Error: fmt.Sprintf("decode publish header: %v", err)})
-		}
-		if req.Access.Profile == protocol.ProfileMultiTenantSystem && os.Geteuid() == 0 {
-			return json.NewEncoder(stdout).Encode(PushPublishResponse{Error: "refusing multi-tenant transfer helper execution as root (euid=0)"})
-		}
-		already, err := publishLocalStream(req.Access, req.TargetPath, req.ExpectedSHA256, req.ExpectedSize, req.Overwrite, br)
-		if err != nil {
-			return json.NewEncoder(stdout).Encode(PushPublishResponse{Error: err.Error()})
-		}
-		return json.NewEncoder(stdout).Encode(PushPublishResponse{
-			SHA256:         req.ExpectedSHA256,
-			Size:           req.ExpectedSize,
-			AlreadyMatched: already,
-		})
-
-	default:
-		return fmt.Errorf("unknown transfer helper mode %q", mode)
-	}
-}
-
-func (m *Manager) helperCmd(access profile.AccessContext, mode string) (*exec.Cmd, error) {
-	u, err := sys.LookupOSUser(access.OSUser)
-	if err != nil {
-		return nil, fmt.Errorf("multi-tenant osUser %q lookup failed: %w", access.OSUser, err)
-	}
-	bin := m.HelperBin
-	if bin == "" {
-		bin, err = os.Executable()
-		if err != nil {
-			return nil, fmt.Errorf("resolve helper executable: %w", err)
-		}
-	}
-	cmd := exec.Command(bin, "_fs-helper", mode)
-	cmd.Env = []string{
-		"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-		"HOME=" + u.HomeDir,
-		"USER=" + u.Username,
-		"LANG=en_US.UTF-8",
-	}
-	if os.Geteuid() == 0 || uint32(os.Geteuid()) != u.UID {
-		sys.ConfigureCommand(cmd, &u)
-	} else {
-		sys.ConfigureCommand(cmd, nil)
-	}
-	return cmd, nil
-}
-
-func (m *Manager) pullStatViaHelper(access profile.AccessContext, path string) (int64, string, string, error) {
-	cmd, err := m.helperCmd(access, "transfer-pull-stat")
-	if err != nil {
-		return 0, "", "", err
-	}
-	payload, err := json.Marshal(PullStatRequest{Access: access, Path: path})
-	if err != nil {
-		return 0, "", "", err
-	}
-	cmd.Stdin = bytes.NewReader(payload)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return 0, "", "", fmt.Errorf("transfer pull-stat helper failed: %s (%w)", strings.TrimSpace(stderr.String()), err)
-	}
-	var resp PullStatResponse
-	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
-		return 0, "", "", err
-	}
-	if resp.Error != "" {
-		return 0, "", "", errors.New(resp.Error)
-	}
-	return resp.Size, resp.SHA256, resp.FileID, nil
-}
-
-func (m *Manager) pullChunkViaHelper(access profile.AccessContext, path, expectedFID string, offset, length int64, dst io.Writer) (int64, error) {
-	cmd, err := m.helperCmd(access, "transfer-pull-chunk")
-	if err != nil {
-		return 0, err
-	}
-	payload, err := json.Marshal(PullChunkRequest{
-		Access:         access,
-		Path:           path,
-		ExpectedFileID: expectedFID,
-		Offset:         offset,
-		Length:         length,
-	})
-	if err != nil {
-		return 0, err
-	}
-	cmd.Stdin = bytes.NewReader(payload)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return 0, errors.New(msg)
-		}
-		return 0, err
-	}
-	n, err := dst.Write(stdout.Bytes())
-	return int64(n), err
-}
-
-func (m *Manager) pushPublishViaHelper(access profile.AccessContext, partialPath, targetPath, expectedHash string, expectedSize int64, overwrite bool) (bool, error) {
-	cmd, err := m.helperCmd(access, "transfer-push-publish")
-	if err != nil {
-		return false, err
-	}
-	header, err := json.Marshal(PushPublishRequest{
-		Access:         access,
-		TargetPath:     targetPath,
-		ExpectedSHA256: expectedHash,
-		ExpectedSize:   expectedSize,
-		Overwrite:      overwrite,
-	})
-	if err != nil {
-		return false, err
-	}
-	header = append(header, '\n')
-	pf, err := os.Open(partialPath)
-	if err != nil {
-		return false, err
-	}
-	defer pf.Close()
-
-	cmd.Stdin = io.MultiReader(bytes.NewReader(header), pf)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return false, fmt.Errorf("transfer push-publish helper failed: %s (%w)", strings.TrimSpace(stderr.String()), err)
-	}
-	var resp PushPublishResponse
-	if err := json.Unmarshal(stdout.Bytes(), &resp); err != nil {
-		return false, err
-	}
-	if resp.Error != "" {
-		return false, errors.New(resp.Error)
-	}
-	return resp.AlreadyMatched, nil
 }
 
 func pullStatLocal(access profile.AccessContext, resolved string) (int64, string, string, error) {
