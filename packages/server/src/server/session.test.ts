@@ -21,6 +21,7 @@ import {
 import { tmpdir } from "os";
 import { basename, join, resolve as resolvePath } from "path";
 import pino from "pino";
+import { NativeSessionBusyError } from "./agent/native-session-busy.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
@@ -41,6 +42,8 @@ import {
 import { PreviewsService } from "./previews/service.js";
 import { PreviewStore } from "./previews/store.js";
 import { Session } from "./session.js";
+import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
+import { OwnerCommandService } from "./owner-command/owner-command-service.js";
 import {
   terminalCleanupRecordPath,
   terminalWorkerDirectory,
@@ -183,6 +186,154 @@ test("cancel_agent_request reports refusal only through its response", async () 
       },
     },
   ]);
+});
+
+test("a send refused for a held native session carries the refusal; a service cannot copy", async () => {
+  const agentId = "22222222-2222-4222-8222-222222222222";
+  const record = {
+    id: agentId,
+    provider: "codex",
+    cwd: "/tmp",
+    createdAt: "2026-12-07T00:00:00.000Z",
+    updatedAt: "2026-12-07T00:00:00.000Z",
+    lastActivityAt: "2026-12-07T00:00:00.000Z",
+    lastUserMessageAt: null,
+    title: null,
+    labels: {},
+    lastStatus: "closed",
+    lastModeId: null,
+    config: {},
+    persistence: { provider: "codex", sessionId: "held-thread" },
+    archivedAt: null,
+  };
+  let copied = false;
+  const continueInNativeCopy = vi.fn(async () => {
+    copied = true;
+  });
+  const agentManager = {
+    getAgent: vi.fn(() => (copied ? { id: agentId, provider: "codex" } : null)),
+    needsTimelineHydration: vi.fn(() => false),
+    hasCompleteRetainedTimeline: vi.fn(() => false),
+    fetchSavedTimeline: vi.fn(async () => ({
+      epoch: "saved",
+      reset: false,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+      startSeq: null,
+      endSeq: null,
+      hasOlder: false,
+      hasNewer: false,
+      rows: [],
+    })),
+    waitForAgentClose: vi.fn(async () => undefined),
+    getRetiredInternalAgent: vi.fn(() => null),
+    getRegisteredProviderIds: vi.fn(() => ["codex"]),
+    resumeAgentFromPersistence: vi.fn(async () => {
+      throw new NativeSessionBusyError({
+        provider: "codex",
+        sessionId: "held-thread",
+        holder: { kind: "chatgpt_desktop" },
+        canContinueInCopy: true,
+      });
+    }),
+    continueInNativeCopy,
+  };
+  const agentStorage = { get: vi.fn(async () => record), list: vi.fn(async () => [record]) };
+  const messages: SessionOutboundMessage[] = [];
+  const owner = createSessionForTest({ messages, agentManager, agentStorage });
+  await owner.handleMessage({
+    type: "fetch_agent_timeline_request",
+    requestId: "read-without-snapshot",
+    agentId,
+    includeAgent: false,
+  });
+  expect(messages).toContainEqual(
+    expect.objectContaining({
+      type: "fetch_agent_timeline_response",
+      payload: expect.objectContaining({
+        requestId: "read-without-snapshot",
+        agent: null,
+        error: null,
+      }),
+    }),
+  );
+  expect(agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-held",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-held",
+      accepted: false,
+      refusal: {
+        kind: "native_session_busy",
+        sessionId: "held-thread",
+        holder: { kind: "chatgpt_desktop" },
+        canContinueInCopy: true,
+      },
+    }),
+  });
+
+  // A thread the daemon will refuse to copy is not offered a copy either.
+  const governed = {
+    ...record,
+    config: { controllerExecutionId: "33333333-3333-4333-8333-333333333333" },
+  };
+  agentStorage.get.mockImplementation(async () => governed);
+  await owner.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-governed",
+    agentId,
+    text: "continue the build",
+  });
+  expect(messages).toContainEqual({
+    type: "send_agent_message_response",
+    payload: expect.objectContaining({
+      requestId: "send-governed",
+      refusal: expect.objectContaining({ canContinueInCopy: false }),
+    }),
+  });
+  agentStorage.get.mockImplementation(async () => record);
+
+  const serviceMessages: SessionOutboundMessage[] = [];
+  const service = createSessionForTest({
+    messages: serviceMessages,
+    principalId: "service:scheduler",
+    agentManager,
+    agentStorage,
+  });
+  await service.handleMessage({
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy-held",
+    agentId,
+    expectedSessionId: "held-thread",
+  });
+  expect(continueInNativeCopy).not.toHaveBeenCalled();
+  expect(serviceMessages).toContainEqual(
+    expect.objectContaining({
+      payload: expect.objectContaining({ requestId: "copy-held", code: "access_denied" }),
+    }),
+  );
+
+  await owner.handleMessage({
+    type: "agent.native_session.continue_in_copy.request",
+    requestId: "copy-owner",
+    agentId,
+    expectedSessionId: "held-thread",
+  });
+  expect(continueInNativeCopy).toHaveBeenCalledExactlyOnceWith(agentId, {
+    expectedSessionId: "held-thread",
+  });
+  expect(messages).toContainEqual({
+    type: "agent.native_session.continue_in_copy.response",
+    payload: { requestId: "copy-owner", agentId, accepted: true, error: null },
+  });
 });
 
 test("create_agent_request refuses tool access settings from a non-owner principal", async () => {
@@ -347,6 +498,7 @@ interface SessionForTestOptions {
   workspaceRuntimeStore?: WorkspaceRuntimeStore;
   sendToSource?: SessionOptions["onMessageToSource"];
   clientId?: string;
+  ownerCommands?: SessionOptions["ownerCommands"];
   principalId?: SessionOptions["principalId"];
   permissions?: readonly DaemonPermission[];
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
@@ -440,6 +592,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     workspaceRuntimeStore: options.workspaceRuntimeStore ?? createWorkspaceRuntimeStore(),
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
+    ownerCommands: options.ownerCommands,
     creationService: createTestCreationService(),
     clientId: options.clientId ?? "test-client",
     ...(options.principalId !== undefined ? { principalId: options.principalId } : {}),
@@ -1346,6 +1499,167 @@ describe("workspace label editing", () => {
       },
     ]);
   });
+});
+
+test("refuses to copy a thread with an active owner command so archive can finish", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-copy-"));
+  const agentId = "00000000-0000-4000-8000-000000000836";
+  const archivedAt = "2026-12-12T00:00:00.000Z";
+  const record = { id: agentId, cwd: home, provider: "codex", archivedAt: null as string | null };
+  const messages: SessionOutboundMessage[] = [];
+  const forkEntered = deferred<void>();
+  const releaseFork = deferred<void>();
+  const archiveEntered = deferred<void>();
+  let loaded = true;
+  const appendFinalTimelineItem = vi.fn(async () => {
+    // The production append would wait to reload this runtime if the fork had closed it.
+    expect(loaded).toBe(true);
+  });
+  const ownerCommands = new OwnerCommandService({
+    ledger: new OwnerCommandLedger(home),
+    threadRecord: () => record,
+    resolveCwd: async () => home,
+    appendTimelineItem: async () => undefined,
+    appendFinalTimelineItem,
+    emitLiveTimelineItem: async () => undefined,
+    deliver: async () => undefined,
+    logger: pino({ level: "silent" }),
+    run: ({ signal }) =>
+      new Promise((resolve) => {
+        signal.addEventListener("abort", () => resolve({ outcome: "canceled", output: "" }), {
+          once: true,
+        });
+      }),
+  });
+  const continueInNativeCopy = vi.fn(async () => {
+    loaded = false;
+    forkEntered.resolve();
+    await releaseFork.promise;
+  });
+  const archive = async () => {
+    archiveEntered.resolve();
+    if (!loaded) await releaseFork.promise;
+    await ownerCommands.stopThread(agentId, "archive");
+    record.archivedAt = archivedAt;
+    return { ...record, archivedAt };
+  };
+  const session = createSessionForTest({
+    paseoHome: home,
+    messages,
+    ownerCommands,
+    principalId: "owner",
+    permissions: OWNER_PERMISSIONS,
+    agentManager: {
+      getAgent: () => (loaded ? record : null),
+      continueInNativeCopy,
+      waitForAgentClose: async () => undefined,
+      getRetiredInternalAgent: () => null,
+      assertAgentArchiveAllowed: async () => undefined,
+      hasInFlightRun: () => false,
+      clearAgentAttention: async () => undefined,
+      archiveAgent: archive,
+      archiveSnapshot: archive,
+    },
+    agentStorage: { get: async () => record },
+  });
+  let operations: Promise<void>[] = [];
+  try {
+    await ownerCommands.start({ agentId, command: "printf example" });
+    const copying = session.handleMessage({
+      type: "agent.native_session.continue_in_copy.request",
+      requestId: "copy",
+      agentId,
+      expectedSessionId: "held-thread",
+    });
+    operations = [copying];
+    await Promise.race([copying, forkEntered.promise]);
+    const archiving = session.handleMessage({
+      type: "archive_agent_request",
+      requestId: "archive",
+      agentId,
+    });
+    operations.push(archiving);
+    await archiveEntered.promise;
+    expect(continueInNativeCopy).not.toHaveBeenCalled();
+    await archiving;
+    expect(appendFinalTimelineItem).toHaveBeenCalledOnce();
+    expect(messages).toContainEqual({
+      type: "agent.native_session.continue_in_copy.response",
+      payload: {
+        requestId: "copy",
+        agentId,
+        accepted: false,
+        error: "Wait for the current owner command to finish, then continue in a copy.",
+      },
+    });
+    expect(messages).toContainEqual({
+      type: "agent_archived",
+      payload: { agentId, archivedAt, requestId: "archive" },
+    });
+  } finally {
+    releaseFork.resolve();
+    await Promise.allSettled(operations);
+    await ownerCommands.close();
+    await session.cleanup();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a failed thread delete releases its owner command fence", async () => {
+  const home = mkdtempSync(join(tmpdir(), "owner-command-delete-"));
+  const agentId = "00000000-0000-4000-8000-000000000836";
+  const record = { id: agentId, cwd: home };
+  const messages: SessionOutboundMessage[] = [];
+  const ownerCommands = new OwnerCommandService({
+    ledger: new OwnerCommandLedger(home),
+    threadRecord: () => record,
+    resolveCwd: async () => home,
+    appendTimelineItem: async () => undefined,
+    emitLiveTimelineItem: async () => undefined,
+    deliver: async () => undefined,
+    logger: pino({ level: "silent" }),
+    run: async () => ({ outcome: "exited", exitCode: 0, output: "" }),
+  });
+  const session = createSessionForTest({
+    paseoHome: home,
+    messages,
+    ownerCommands,
+    principalId: "owner",
+    permissions: OWNER_PERMISSIONS,
+    agentManager: { getAgent: () => record, flush: async () => undefined },
+    agentStorage: {
+      remove: async () => {
+        throw new Error("test storage write refused");
+      },
+    },
+  });
+  const socket = {};
+  session.setSourceCredential(socket, "password");
+  try {
+    await session.handleMessage(
+      { type: "delete_agent_request", agentId, requestId: "delete" },
+      socket,
+    );
+    await session.handleMessage(
+      {
+        type: "agent.owner_command.run.request",
+        agentId,
+        command: "printf recovered",
+        requestId: "submit",
+      },
+      socket,
+    );
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: "agent.owner_command.run.response",
+        payload: expect.objectContaining({ accepted: true, requestId: "submit" }),
+      }),
+    );
+  } finally {
+    await ownerCommands.close();
+    await session.cleanup();
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 describe("session authorization permissions", () => {

@@ -1,3 +1,4 @@
+import { findNativeSessionBusyError } from "../agent/native-session-busy.js";
 import { realpath } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { Logger } from "pino";
@@ -159,6 +160,15 @@ function resumeConfig(handle: AgentPersistenceHandle, overrides?: Partial<AgentS
     overrides = { ...overrides, factoryCodexBoundary: boundary };
   }
   return { config, overrides };
+}
+
+/** The provider's own native session operations, which run outside the host. */
+function nativeSessionOperations(inner: AgentClient) {
+  return {
+    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
+    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    forkNativeSession: inner.forkNativeSession?.bind(inner),
+  };
 }
 
 /**
@@ -508,6 +518,8 @@ export function createHostedAgentClient(input: {
         ...(factoryManagedCodex ? { factoryManagedCodex } : {}),
       });
     } catch (error) {
+      const busy = findNativeSessionBusyError(error);
+      if (busy) throw busy;
       // The host already runs this agent's session: take it over rather than start another.
       if (error instanceof SessionHostClientError && error.code === "conflict") {
         const existing = await attachExisting({
@@ -773,8 +785,7 @@ export function createHostedAgentClient(input: {
     // Quota-governed sessions need trusted in-process callbacks; they never run in the host.
     openQuotaGovernedSession: inner.openQuotaGovernedSession?.bind(inner),
     openAccountLoginSession: inner.openAccountLoginSession?.bind(inner),
-    archiveNativeSession: inner.archiveNativeSession?.bind(inner),
-    unarchiveNativeSession: inner.unarchiveNativeSession?.bind(inner),
+    ...nativeSessionOperations(inner),
     shutdown: inner.shutdown?.bind(inner),
   } satisfies { [K in keyof Required<AgentClient>]: AgentClient[K] };
 }

@@ -268,6 +268,29 @@ export const es: TranslationResources = {
     },
   },
   composer: {
+    nativeSessionBusy: {
+      message:
+        "{{holder}} tiene esta conversación abierta, así que Vorteo no puede escribir en ella. Tu mensaje no se envió y sigue en el cuadro.",
+      quitApp:
+        "Cierra esa aplicación en el ordenador donde se ejecuta; cerrar solo su ventana puede no liberar la conversación. Después, vuelve a intentarlo.",
+      closeThere: "Cierra la conversación allí y vuelve a intentarlo.",
+      tryAgain: "Volver a intentar",
+      continueInCopy: "Continuar en una copia",
+      copyHint:
+        "Continúa este hilo en una copia de la conversación. Tu borrador se queda en el cuadro de texto.",
+      reconnect: "Vuelve a conectarte al host y vuelve a intentarlo.",
+      holders: {
+        chatgpt_desktop: "La aplicación de escritorio de ChatGPT",
+        codex_desktop: "La aplicación de escritorio de Codex",
+        vscode_extension: "La extensión de Codex en VS Code",
+        cursor_extension: "La extensión de Codex en Cursor",
+        codex_daemon: "El servidor de aplicaciones de Codex en segundo plano",
+        codex_cli: "Una sesión de Codex en una terminal",
+        vorteo: "Otra sesión de Vorteo",
+        other: "Otro programa ({{program}})",
+        unknown: "Otro programa de Codex",
+      },
+    },
     placeholders: {
       desktop: "Envíe un mensaje al agente, etiquete@fileso use/commandsy/skills",
       mobile: "Mensaje,@files,/commands",

@@ -1120,6 +1120,8 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
   }),
   z.object({
     type: z.literal("notification"),
+    // COMPAT(notificationId): added 2026-12 for durable notices, review after 2027-06-12.
+    id: z.string().optional(),
     level: z.enum(["info", "warning", "error"]),
     message: z.string(),
     // COMPAT(notificationDetails): added November 2026; older clients ignore it.
@@ -2983,6 +2985,25 @@ export const AgentProfileSwitchResponseMessageSchema = z.object({
   }),
 });
 
+/**
+ * Continues a thread whose native session another program writes in a copy of that session:
+ * the provider forks it with its whole history and the thread uses the copy from then on. The
+ * other program keeps the original. `expectedSessionId` is the session the refusal named; a
+ * thread that already moved off it is left alone, so a repeated request copies once. Gated on
+ * `server_info.features.agentNativeSessionCopy`.
+ */
+export const AgentNativeSessionContinueInCopyRequestMessageSchema = z.object({
+  type: z.literal("agent.native_session.continue_in_copy.request"),
+  agentId: z.string(),
+  expectedSessionId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentNativeSessionContinueInCopyResponseMessageSchema = z.object({
+  type: z.literal("agent.native_session.continue_in_copy.response"),
+  payload: AgentActionResponsePayloadSchema,
+});
+
 export const AgentDetachRequestMessageSchema = z.object({
   type: z.literal("agent.detach.request"),
   agentId: z.string(),
@@ -4015,6 +4036,29 @@ export const WorkspaceScriptRestartPreviewRequestSchema = z.object({
   mode: z.enum(["start", "restart", "stop", "retire"]).optional(),
 });
 
+/**
+ * Runs a shell command the owner typed in a thread's composer (a leading "!"). The daemon
+ * runs it in the thread's working folder, shows it in the timeline and hands the output to
+ * the thread's agent. Gated by `features.ownerCommand`; only a password-admitted socket is
+ * accepted. The response says whether the command started; output and the result arrive as
+ * timeline items.
+ */
+export const AgentOwnerCommandRunRequestSchema = z.object({
+  type: z.literal("agent.owner_command.run.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  command: z.string(),
+  submissionKey: z.uuid().optional(),
+});
+
+/** Stops a running owner command. The agent is not prompted with a stopped command. */
+export const AgentOwnerCommandCancelRequestSchema = z.object({
+  type: z.literal("agent.owner_command.cancel.request"),
+  requestId: z.string(),
+  agentId: z.string(),
+  commandId: z.string(),
+});
+
 export const SubscribeTerminalRequestSchema = z.object({
   type: z.literal("subscribe_terminal_request"),
   terminalId: z.string(),
@@ -4386,6 +4430,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentConfigApplyRequestMessageSchema,
   AgentProfileSwitchRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentNativeSessionContinueInCopyRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   CheckoutStatusRequestSchema,
@@ -4468,6 +4513,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptStartRequestSchema,
   WorkspaceScriptStopRequestSchema,
   WorkspaceScriptRestartPreviewRequestSchema,
+  AgentOwnerCommandRunRequestSchema,
+  AgentOwnerCommandCancelRequestSchema,
   SubscribeTerminalRequestSchema,
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
@@ -4667,6 +4714,10 @@ export const ServerInfoStatusPayloadSchema = z
     desktopManaged: z.boolean().optional(),
     // COMPAT(projectsRoot): added 2026-10-22; absent on daemons without a Projects folder.
     projectsRoot: z.string().optional(),
+    // COMPAT(ownerCommand): added in Vorteo 2026-12. The OS account an owner command runs as on
+    // this daemon, so the composer can name it before the owner sends one. Present with
+    // `features.ownerCommand`.
+    ownerCommandAccount: z.string().optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -5114,6 +5165,9 @@ export const ServerInfoStatusPayloadSchema = z
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: z.boolean().optional(),
+        // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.
+        // The daemon accepts agent.native_session.continue_in_copy.request.
+        agentNativeSessionCopy: z.boolean().optional(),
         // COMPAT(localProjectConfig): added in Vorteo 2026-10, remove gate after 2027-04-22.
         // The daemon merges untracked paseo.local.json script entries over paseo.json.
         localProjectConfig: z.boolean().optional(),
@@ -5123,6 +5177,12 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(previewRestart): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // The daemon accepts workspace.script.restart_preview.request.
         previewRestart: z.boolean().optional(),
+        // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
+        // The daemon accepts agent.owner_command.run.request from password-admitted sockets.
+        // Absent when no daemon password is set.
+        ownerCommand: z.boolean().optional(),
+        // COMPAT(ownerCommandSubmissionKey): added 2026-12, review after 2027-06-12.
+        ownerCommandSubmissionKey: z.boolean().optional(),
         // COMPAT(previewStop): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // workspace.script.restart_preview.request accepts mode "stop", and script payloads
         // carry `preview.origin`.
@@ -6123,6 +6183,35 @@ export const WorkspaceScriptStopResponseMessageSchema = z.object({
   payload: WorkspaceScriptOperationPayloadSchema,
 });
 
+export const AgentOwnerCommandRunResponseMessageSchema = z.object({
+  type: z.literal("agent.owner_command.run.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    accepted: z.boolean(),
+    /** Identifies the command for a later cancel; set when accepted. */
+    commandId: z.string().nullable(),
+    /**
+     * Why it was refused, such as "owner_app_only", "busy" (a command is already running in
+     * this thread) or "invalid_command". Clients show the error text for an unknown code.
+     */
+    refusalCode: z.string().nullable().optional(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentOwnerCommandCancelResponseMessageSchema = z.object({
+  type: z.literal("agent.owner_command.cancel.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    commandId: z.string(),
+    /** False when no such command was running. */
+    canceled: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const WorkspaceScriptRestartPreviewResponseMessageSchema = z.object({
   type: z.literal("workspace.script.restart_preview.response"),
   payload: z.object({
@@ -6538,6 +6627,19 @@ export const WorkspaceMarkUnreadResponseSchema = z.object({
   }),
 });
 
+/**
+ * Why a thread's native session cannot be resumed. `kind` and `holder.kind` are open sets of
+ * codes, such as `native_session_busy` and `chatgpt_desktop`; clients tolerate codes added
+ * later. `holder` is absent when the daemon cannot tell which program holds the session.
+ */
+export const NativeSessionRefusalSchema = z.object({
+  kind: z.string(),
+  sessionId: z.string(),
+  holder: z.object({ kind: z.string(), program: z.string().optional() }).nullable().optional(),
+  canContinueInCopy: z.boolean().optional(),
+});
+export type NativeSessionRefusal = z.infer<typeof NativeSessionRefusalSchema>;
+
 export const SendAgentMessageResponseMessageSchema = z.object({
   type: z.literal("send_agent_message_response"),
   payload: z.object({
@@ -6548,6 +6650,12 @@ export const SendAgentMessageResponseMessageSchema = z.object({
     error: z.string().nullable(),
     /** Present when a restart hold refused the send; older clients show only `error`. */
     errorCode: z.literal("restart_hold").optional(),
+    /**
+     * Present when the thread's native session could not be resumed because another program
+     * writes it; `error` then states the same in words for clients that ignore this field.
+     * `errorCode` stays a single literal: older clients would reject any other value.
+     */
+    refusal: NativeSessionRefusalSchema.optional(),
   }),
 });
 
@@ -8709,6 +8817,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptStartResponseMessageSchema,
   WorkspaceScriptStopResponseMessageSchema,
   WorkspaceScriptRestartPreviewResponseMessageSchema,
+  AgentOwnerCommandRunResponseMessageSchema,
+  AgentOwnerCommandCancelResponseMessageSchema,
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
@@ -8792,6 +8902,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentConfigApplyResponseMessageSchema,
   AgentProfileSwitchResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentNativeSessionContinueInCopyResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
   ProjectRenameResponseSchema,
@@ -8990,6 +9101,8 @@ export type WorkspaceScriptStopRequest = z.infer<typeof WorkspaceScriptStopReque
 export type WorkspaceScriptRestartPreviewRequest = z.infer<
   typeof WorkspaceScriptRestartPreviewRequestSchema
 >;
+export type AgentOwnerCommandRunRequest = z.infer<typeof AgentOwnerCommandRunRequestSchema>;
+export type AgentOwnerCommandCancelRequest = z.infer<typeof AgentOwnerCommandCancelRequestSchema>;
 export type WorkspaceScriptPreview = z.infer<typeof WorkspaceScriptPreviewSchema>;
 export type WorkspaceScriptListResponseMessage = z.infer<
   typeof WorkspaceScriptListResponseMessageSchema
@@ -9030,6 +9143,9 @@ export type AgentProfileSwitchResponseMessage = z.infer<
   typeof AgentProfileSwitchResponseMessageSchema
 >;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentNativeSessionContinueInCopyResponseMessage = z.infer<
+  typeof AgentNativeSessionContinueInCopyResponseMessageSchema
+>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type UpdateAgentResponseMessage = z.infer<typeof UpdateAgentResponseMessageSchema>;
 export type ProjectRenameResponse = z.infer<typeof ProjectRenameResponseSchema>;
@@ -9226,6 +9342,9 @@ export type AgentProfileSwitchRequestMessage = z.infer<
   typeof AgentProfileSwitchRequestMessageSchema
 >;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
+export type AgentNativeSessionContinueInCopyRequestMessage = z.infer<
+  typeof AgentNativeSessionContinueInCopyRequestMessageSchema
+>;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;
 export type CheckoutStatusResponse = z.infer<typeof CheckoutStatusResponseSchema>;

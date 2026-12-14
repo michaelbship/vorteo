@@ -146,6 +146,30 @@ describe("AgentStorage", () => {
   let storage: AgentStorage;
   const logger = createTestLogger();
 
+  test("a whole-record write holding the session a copy replaced keeps the copy", async () => {
+    const agent = createManagedAgent({
+      id: "copied",
+      persistence: { provider: "codex", sessionId: "held-thread" },
+    });
+    agent.labels = {};
+    await storage.applySnapshot(agent);
+    const stale = (await storage.get(agent.id))!;
+    expect(
+      await storage.replaceNativeSession(agent.id, "held-thread", {
+        provider: "codex",
+        sessionId: "copy-thread",
+        metadata: { forkedFrom: "held-thread" },
+      }),
+    ).toBe(true);
+    // A writer outside the lifecycle lane (quota and usage holds) read the record before the
+    // copy and writes all of it back afterwards.
+    await storage.upsert({ ...stale, title: "Held for usage" });
+    expect(await storage.get(agent.id)).toMatchObject({
+      title: "Held for usage",
+      persistence: { sessionId: "copy-thread" },
+    });
+  });
+
   test("blocked review claims survive stale snapshots and restart without replay", async () => {
     const agent = createManagedAgent({
       id: "blocked-review",
