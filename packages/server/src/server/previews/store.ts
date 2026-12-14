@@ -656,13 +656,14 @@ export class PreviewStore {
   /** Remove artifacts belonging to an archived workspace, optionally limited to live preview URLs. */
   removeByWorkspace(
     workspaceId: string,
-    options: { liveUrlsOnly?: boolean } = {},
+    options: { liveUrlsOnly?: boolean; filter?: (version: PreviewVersion) => boolean } = {},
   ): Promise<number> {
     return this.mutate(async (index) => {
       const removedIds = index.versions
         .filter((version) => {
           if (version.workspaceId !== workspaceId) return false;
           if (options.liveUrlsOnly && version.kind !== "url") return false;
+          if (options.filter && !options.filter(version)) return false;
           return true;
         })
         .map((version) => version.id);

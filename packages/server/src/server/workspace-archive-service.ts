@@ -26,7 +26,13 @@ import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { runWithGitCommandPriority } from "../utils/run-git-command.js";
 import { WorkspaceAutomationBlockedError } from "./workspace-automation-gate.js";
 import { previewBrokerRestarter } from "./preview-broker-restart.js";
-import { previewBrokerSupportsRetire, readPreviewBrokerStatus } from "./preview-broker-status.js";
+import {
+  previewBrokerIsStale,
+  previewBrokerSupportsRetire,
+  readPreviewBrokerStatus,
+  type PreviewBrokerStatus,
+} from "./preview-broker-status.js";
+import { readWorkspacePreviewOrigins } from "./workspace-preview-origin.js";
 
 export type ActiveWorkspaceRef = Pick<
   PersistedWorkspaceRecord,
@@ -73,6 +79,13 @@ export interface ArchiveDependencies {
   stopWorkspaceSetup?: (workspaceId: string) => Promise<void>;
   /** Optional override for retiring preview reservations & URL cards when archiving. */
   cleanupWorkspacePreviews?: (workspaceId: string) => Promise<void>;
+  /** Optional preview broker dependency seam for deterministic archive tests. */
+  previewBroker?: {
+    restarter: ReturnType<typeof previewBrokerRestarter>;
+    readStatus: () => Promise<PreviewBrokerStatus | null>;
+    readWorkspaceOrigins?: (workspaceId: string) => Promise<Map<string, string>>;
+    nowSeconds?: () => number;
+  };
   assertWorkspaceAutomationAllowed?: (workspaceId: string) => Promise<void>;
   sessionLogger?: Logger;
 }
@@ -383,6 +396,115 @@ async function teardownBrokerReservationsForArchive(
   return allRetired;
 }
 
+/**
+ * True only when `liveUrl` is demonstrably a standalone external URL rather than a Tailscale
+ * preview broker reservation (`https://*.ts.net`) or an unknown/unparseable entry.
+ * Used during archive cleanup whenever broker ownership or retirement cannot be confirmed.
+ */
+export function isDemonstrablyStandaloneLiveUrl(
+  liveUrl: string | null | undefined,
+  reservedOrigins?: ReadonlySet<string>,
+): boolean {
+  if (!liveUrl) return false;
+  try {
+    const parsed = new URL(liveUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (parsed.hostname.toLowerCase().endsWith(".ts.net")) return false;
+    if (reservedOrigins?.has(parsed.origin)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function removeArchivedWorkspaceLiveUrls(
+  dependencies: ArchiveDependencies,
+  workspaceId: string,
+  requestId: string,
+  standaloneOnly: boolean,
+  reservedOrigins?: ReadonlySet<string>,
+): Promise<void> {
+  try {
+    await dependencies.agentManager.previews?.removeWorkspaceLiveUrls(
+      workspaceId,
+      standaloneOnly
+        ? { filter: (version) => isDemonstrablyStandaloneLiveUrl(version.liveUrl, reservedOrigins) }
+        : undefined,
+    );
+  } catch (error) {
+    dependencies.sessionLogger?.warn(
+      { err: error, workspaceId, requestId },
+      "Failed to remove live preview URLs during workspace archive; continuing",
+    );
+  }
+}
+
+async function cleanupArchivedWorkspaceWithFreshBroker(
+  dependencies: ArchiveDependencies,
+  workspaceId: string,
+  brokerStatus: PreviewBrokerStatus,
+  supportsRetire: boolean,
+  restarter: NonNullable<ReturnType<typeof previewBrokerRestarter>>,
+  readOrigins: (workspaceId: string) => Promise<Map<string, string>>,
+  requestId: string,
+): Promise<void> {
+  const services = Array.from(brokerStatus.services.values())
+    .filter((entry) => entry.workspaceId === workspaceId)
+    .map((entry) => entry.service);
+  const workspaceOrigins = await readOrigins(workspaceId).catch(() => null);
+  const reservedOriginSet = workspaceOrigins ? new Set(workspaceOrigins.values()) : undefined;
+
+  if (services.length === 0) {
+    const noUnconfirmedOrigins = workspaceOrigins !== null && workspaceOrigins.size === 0;
+    await removeArchivedWorkspaceLiveUrls(
+      dependencies,
+      workspaceId,
+      requestId,
+      !noUnconfirmedOrigins,
+      reservedOriginSet,
+    );
+    return;
+  }
+
+  const allRetired = await teardownBrokerReservationsForArchive(
+    workspaceId,
+    services,
+    supportsRetire,
+    restarter,
+    dependencies,
+    requestId,
+  );
+  await removeArchivedWorkspaceLiveUrls(
+    dependencies,
+    workspaceId,
+    requestId,
+    !allRetired,
+    reservedOriginSet,
+  );
+}
+
+async function resolveArchivePreviewBrokerContext(dependencies: ArchiveDependencies): Promise<{
+  restarter: ReturnType<typeof previewBrokerRestarter>;
+  readOrigins: (workspaceId: string) => Promise<Map<string, string>>;
+  brokerAvailable: boolean;
+  brokerStatus: PreviewBrokerStatus | null;
+  brokerFresh: boolean;
+  supportsRetire: boolean;
+}> {
+  const broker = dependencies.previewBroker;
+  const restarter = broker ? broker.restarter : previewBrokerRestarter();
+  const readStatus = broker ? broker.readStatus : () => readPreviewBrokerStatus();
+  const readOrigins = broker?.readWorkspaceOrigins ?? readWorkspacePreviewOrigins;
+  const nowSeconds = (broker?.nowSeconds ?? (() => Date.now() / 1000))();
+  const brokerAvailable = restarter ? await restarter.available().catch(() => false) : false;
+  const brokerStatus = await readStatus().catch(() => null);
+  const brokerFresh = Boolean(
+    brokerAvailable && brokerStatus && !previewBrokerIsStale(brokerStatus, nowSeconds),
+  );
+  const supportsRetire = brokerFresh && previewBrokerSupportsRetire(brokerStatus, nowSeconds);
+  return { restarter, readOrigins, brokerAvailable, brokerStatus, brokerFresh, supportsRetire };
+}
+
 async function cleanupArchivedWorkspacePreviews(
   dependencies: ArchiveDependencies,
   workspaceIds: string[],
@@ -402,43 +524,30 @@ async function cleanupArchivedWorkspacePreviews(
     }
     return;
   }
-  const restarter = previewBrokerRestarter();
-  const brokerAvailable = restarter ? await restarter.available().catch(() => false) : false;
-  const brokerStatus = brokerAvailable ? await readPreviewBrokerStatus().catch(() => null) : null;
-  if (brokerAvailable && !brokerStatus) {
+  const { restarter, readOrigins, brokerAvailable, brokerStatus, brokerFresh, supportsRetire } =
+    await resolveArchivePreviewBrokerContext(dependencies);
+
+  if (!brokerFresh || !restarter || !brokerStatus) {
     dependencies.sessionLogger?.warn(
-      { workspaceIds, requestId },
-      "Preview broker status unavailable during workspace archive; preserving live preview metadata",
+      { workspaceIds, brokerAvailable, hasStatus: Boolean(brokerStatus), requestId },
+      "Preview broker unavailable or stale during workspace archive; preserving broker-backed and unknown live preview metadata",
     );
+    for (const workspaceId of workspaceIds) {
+      await removeArchivedWorkspaceLiveUrls(dependencies, workspaceId, requestId, true);
+    }
     return;
   }
-  const supportsRetire = previewBrokerSupportsRetire(brokerStatus, Date.now() / 1000);
+
   for (const workspaceId of workspaceIds) {
-    const services = brokerStatus
-      ? Array.from(brokerStatus.services.values())
-          .filter((entry) => entry.workspaceId === workspaceId)
-          .map((entry) => entry.service)
-      : [];
-    const safeToRemoveUrls =
-      services.length === 0 || !restarter
-        ? true
-        : await teardownBrokerReservationsForArchive(
-            workspaceId,
-            services,
-            supportsRetire,
-            restarter,
-            dependencies,
-            requestId,
-          );
-    if (!safeToRemoveUrls) continue;
-    try {
-      await dependencies.agentManager.previews?.removeWorkspaceLiveUrls(workspaceId);
-    } catch (error) {
-      dependencies.sessionLogger?.warn(
-        { err: error, workspaceId, requestId },
-        "Failed to remove live preview URLs during workspace archive; continuing",
-      );
-    }
+    await cleanupArchivedWorkspaceWithFreshBroker(
+      dependencies,
+      workspaceId,
+      brokerStatus,
+      supportsRetire,
+      restarter,
+      readOrigins,
+      requestId,
+    );
   }
 }
 

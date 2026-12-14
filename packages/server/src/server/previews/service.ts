@@ -218,10 +218,14 @@ export class PreviewsService {
     return { removed };
   }
 
-  /** Clean up live preview URL cards when a workspace is archived. */
-  async removeWorkspaceLiveUrls(workspaceId: string): Promise<number> {
+  /** Clean up live preview URL cards when a workspace is archived (optionally filtered). */
+  async removeWorkspaceLiveUrls(
+    workspaceId: string,
+    options?: { filter?: (version: PreviewVersion) => boolean },
+  ): Promise<number> {
     const removed = await this.options.store.removeByWorkspace(workspaceId, {
       liveUrlsOnly: true,
+      ...(options?.filter ? { filter: options.filter } : {}),
     });
     if (removed > 0) await this.changed();
     return removed;
