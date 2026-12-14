@@ -1,6 +1,8 @@
 # Container operations
 
-This page is the reference for Vorteo's Dev container. Install and upgrade with the one-command installer on the computer that runs Docker:
+This page is the reference for Vorteo's optional Dev container. Fresh Host installations default to **Host-only** without requiring Docker; pass `--dev-container=yes` to provision Dev, or attach remote macOS and Linux **Workers** instead (see [Workers](workers.md)). Existing Dev container installations can migrate conversations to Home and either delete Dev or replace its daemon with a supervised Worker in **Settings → System → Workers**; see [guided legacy Dev migration](workers.md#9-guided-legacy-dev-container-migration).
+
+Install and upgrade with the one-command installer on the computer that runs Docker:
 
 ```sh
 curl -fsSL https://github.com/terran-labs/vorteo/releases/latest/download/install.sh | bash
