@@ -70,7 +70,10 @@ vi.mock("@/hooks/use-settings", async (importOriginal) => ({
 }));
 // The shared profile list (one default, its order) is read through a query this test has no
 // client for; unread, as while owner access is locked.
-vi.mock("@/execution-installation/library-start", () => ({ useLibraryStart: () => undefined }));
+vi.mock("@/execution-installation/library-start", () => ({
+  useLibraryStart: () => undefined,
+  useLibraryStartState: () => ({ library: undefined, isLoading: false }),
+}));
 vi.mock("@/provider-usage/use-account-order", () => ({
   useAccountOrderStatus: (serverId: string | null, options?: { poll?: boolean }) => {
     picker.accountOrderStatus(serverId, options);

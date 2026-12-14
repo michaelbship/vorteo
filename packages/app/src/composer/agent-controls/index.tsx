@@ -20,7 +20,7 @@ import { localInstallationProvider } from "@getpaseo/protocol/installation-setti
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { libraryStartProfile } from "@/agent-profiles/internal/default-profile";
-import { useLibraryStart, type LibraryStart } from "@/execution-installation/library-start";
+import { useLibraryStartState, type LibraryStart } from "@/execution-installation/library-start";
 import {
   memo,
   useCallback,
@@ -2067,8 +2067,8 @@ export function DraftAgentControls({
   const appliedDefaultRef = useRef<string | null>(null);
   // The server and account this draft started on through the first-account rule, if it did.
   const firstAccountStartRef = useRef<string | null>(null);
-  // The shared list's one default and order, when the list can be read (see useLibraryStart).
-  const libraryStart = useLibraryStart();
+  // The shared list's one default and order, when the list can be read (see useLibraryStartState).
+  const { library: libraryStart, isLoading: libraryLoading } = useLibraryStartState();
   // The owner's standing choice this draft started on (the remembered pay-per-use account), kept
   // here only: the form state carries the one flag. It goes once the draft has been on that
   // account and leaves it, by any path, and on any press in the menu.
@@ -2173,21 +2173,24 @@ export function DraftAgentControls({
       presetPicker.rows,
     );
     // The remembered pay-per-use account: the remembered profile runs there when it fits, else
-    // the library's default profile for that account, or the first that fits.
+    // the library's default profile for that account, or the first that fits. Wait while the
+    // shared library query is still in flight before falling back to the first fitting profile.
     const start = startTarget({
       remembered,
       choice: currentStanding(),
       fits: fitsAccount,
       fallback: () =>
-        providerDefaultProfile({
-          defaults,
-          providers: profileConfig?.providers ?? {},
-          profileProviders,
-          selectedProvider,
-          savedProfiles,
-          rows: presetPicker.rows,
-          library: libraryStart,
-        }),
+        libraryLoading
+          ? undefined
+          : providerDefaultProfile({
+              defaults,
+              providers: profileConfig?.providers ?? {},
+              profileProviders,
+              selectedProvider,
+              savedProfiles,
+              rows: presetPicker.rows,
+              library: libraryStart,
+            }),
     });
     if (!start) return;
     const key = `${modelSelectorServerId}:${start.target.id}`;
@@ -2217,6 +2220,7 @@ export function DraftAgentControls({
     fitsAccount,
     noteStanding,
     libraryStart,
+    libraryLoading,
   ]);
   // Any press in the menu replaces a standing choice with the owner's press.
   const menuPicker = useMemo(

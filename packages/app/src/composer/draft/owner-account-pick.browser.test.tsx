@@ -14,8 +14,18 @@ const env = vi.hoisted(() => ({
   calls: [] as string[],
   settings: { workspaceDefaults: { account: null as string | null, profilesByAccount: {} } },
   formPreferences: {} as Record<string, unknown>,
-  /** The shared profile list's default and order, as the draft reads it (useLibraryStart). */
+  /** The shared profile list's default and order, as the draft reads it (useLibraryStartState). */
   library: undefined as { defaultProfileId: string | null; order: string[] } | undefined,
+  libraryLoading: false,
+  libraryListeners: new Set<() => void>(),
+  setLibraryState(
+    library: { defaultProfileId: string | null; order: string[] } | undefined,
+    loading = false,
+  ) {
+    env.library = library;
+    env.libraryLoading = loading;
+    for (const listener of env.libraryListeners) listener();
+  },
   lastUsed: { version: 1 } as Record<string, unknown>,
   lastUsedItems: new Map<string, string>(),
   providers: [
@@ -184,6 +194,17 @@ vi.mock("@/agent-profiles/internal/use-agent-profiles", () => ({
 }));
 vi.mock("@/execution-installation/library-start", () => ({
   useLibraryStart: () => env.library,
+  useLibraryStartState: () => {
+    const [, bump] = React.useState(0);
+    React.useEffect(() => {
+      const listener = () => bump((n) => n + 1);
+      env.libraryListeners.add(listener);
+      return () => {
+        env.libraryListeners.delete(listener);
+      };
+    }, []);
+    return { library: env.library, isLoading: env.libraryLoading };
+  },
 }));
 vi.mock("@/agent-profiles/use-preset-data", () => ({
   usePresetData: () => ({
@@ -681,6 +702,7 @@ describe("a stored per-account default profile", () => {
   afterEach(() => {
     env.profiles = library;
     env.library = undefined;
+    env.libraryLoading = false;
   });
 
   test("pressing the account lands on the library's default profile, not the stored one", async () => {
@@ -744,6 +766,28 @@ describe("a stored per-account default profile", () => {
     await expect.poll(() => composer().selectedProfileId).toBe(CODEX_FIRST);
     const request = await createRequest();
     expect(request.config).toMatchObject({ provider: "codex-team", profileId: CODEX_FIRST });
+  });
+
+  test("a draft on an account with no profile chosen waits for the library query before picking a default", async () => {
+    env.settings = {
+      workspaceDefaults: { account: null, profilesByAccount: { "claude-work": DEEP_WORK } },
+    };
+    env.formPreferences = { provider: "claude-work" };
+    env.library = undefined;
+    env.libraryLoading = true;
+    await mountDraft("draft:cold-start-library");
+    await expect.poll(() => latest?.composerState?.selectedProvider).toBe("claude-work");
+    // Must not prematurely lock in DEEP_WORK (fitting[0]) while the shared library is still loading.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(composer().selectedProfileId).toBeUndefined();
+
+    // Once the shared library resolves, the draft lands on the library's default (PLANNER).
+    const order = env.profiles.map((profile) => profile.id);
+    await act(async () => {
+      env.setLibraryState({ defaultProfileId: PLANNER, order }, false);
+    });
+    await expect.poll(() => composer().selectedProfileId).toBe(PLANNER);
+    expect(composer().selectedProvider).toBe("claude-work");
   });
 
   test("without the shared list (owner access locked), a group default still does not decide", async () => {

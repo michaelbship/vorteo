@@ -879,6 +879,7 @@
                 "closeSync",
                 "existsSync",
                 "fsyncSync",
+                "linkSync",
                 "openSync",
                 "readFileSync",
                 "renameSync",

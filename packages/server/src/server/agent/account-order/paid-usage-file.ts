@@ -5,6 +5,7 @@ import {
   UNSET_PAID_USAGE,
   type DaemonPaidUsage,
 } from "@getpaseo/protocol/installation-settings";
+import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { writePrivateFileAtomicSync } from "../../private-files.js";
 
 /**
@@ -61,5 +62,32 @@ export function writePaidUsageFile(paseoHome: string, paidUsage: DaemonPaidUsage
   writePrivateFileAtomicSync(
     path.join(paseoHome, PAID_USAGE_FILE),
     `${JSON.stringify({ mode: valid.mode, accounts: valid.accounts }, null, 2)}\n`,
+  );
+}
+
+/**
+ * The setting a daemon starts with. A daemon under a coordinator starts on Wait until the
+ * coordinator projects the owner's choice again in this run: an older coordinator that predates
+ * `paidUsage` never projects it (and hides Settings controls), so Wait prevents unchosen accounts
+ * from spending paid credits automatically without owner controls; a capable coordinator projects
+ * the canonical setting on reconcile, and a stop between `config.json` and `paid-usage.json`
+ * cannot pair old choices with new bindings. A daemon without a coordinator keeps its saved value.
+ */
+export function startupPaidUsage(
+  saved: DaemonPaidUsage,
+  managedByCoordinator: boolean,
+): DaemonPaidUsage {
+  return managedByCoordinator ? { mode: "wait", accounts: {} } : saved;
+}
+
+/** The saved setting as this daemon starts with it; see `startupPaidUsage`. */
+export async function readStartupPaidUsage(
+  paseoHome: string,
+  config: Pick<MutableDaemonConfig, "sharedProviderPreferences">,
+  warn?: (message: string) => void,
+): Promise<DaemonPaidUsage> {
+  return startupPaidUsage(
+    await readPaidUsageFile(paseoHome, warn),
+    Boolean(config.sharedProviderPreferences?.installation),
   );
 }

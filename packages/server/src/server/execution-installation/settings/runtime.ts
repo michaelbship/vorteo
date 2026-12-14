@@ -49,6 +49,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   openSync,
   readFileSync,
   renameSync,
@@ -72,14 +73,18 @@ import {
   type SettingsJournal,
 } from "./service.js";
 
+function syncDirectory(directory: string): void {
+  const descriptor = openSync(directory, "r");
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 function syncFileAndDirectory(file: string): void {
   for (const target of [file, path.dirname(file)]) {
-    const descriptor = openSync(target, "r");
-    try {
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
+    syncDirectory(target);
   }
 }
 
@@ -186,28 +191,56 @@ export function createSettingsJournal(
     }
     return parseHeldPaidUsage(text);
   };
-  const readPaid = (stateText: string): HeldPaidUsage => {
-    if (paidUsageLatched) return LATCHED_PAID_USAGE;
+  const latchIfPaidUsageUnreadable = (): HeldPaidUsage | "latched" => {
+    if (paidUsageLatched) return "latched";
     const paid = readPaidFile();
-    if (paid !== "unreadable") return committedPaidUsage(paid, stateText);
+    if (paid !== "unreadable") return paid;
     paidUsageLatched = true;
     warn(
       `${paidUsageFile} could not be read. "When a plan runs out" is treated as Wait, so no account goes past its plan by itself, and the file is left as it is until the owner chooses again in Settings › Accounts.`,
     );
-    return LATCHED_PAID_USAGE;
+    return "latched";
+  };
+  const readPaid = (stateText: string): HeldPaidUsage => {
+    const paid = latchIfPaidUsageUnreadable();
+    if (paid === "latched") return LATCHED_PAID_USAGE;
+    return committedPaidUsage(paid, stateText);
   };
   /**
-   * Preserves a damaged `paid-usage.json` under a collision-safe `.unreadable-<time>` copy while
-   * leaving `paid-usage.json` itself in place until the atomic replacement succeeds.
+   * Preserves a damaged `paid-usage.json` under a collision-safe `.unreadable-<time>` name while
+   * leaving `paid-usage.json` itself in place until the atomic replacement succeeds. Uses a hard
+   * link first so `0o000` (`EACCES`) files are preserved without reading them, falling back to a
+   * byte copy only when the filesystem refuses hard links.
    */
-  const preserveUnreadablePaidUsage = () => {
+  const tryHardLinkUnreadablePaidUsage = (base: string): boolean => {
+    for (let suffix = 0; ; suffix += 1) {
+      const target = suffix === 0 ? base : `${base}-${suffix}`;
+      try {
+        linkSync(paidUsageFile, target);
+        try {
+          sync(target);
+        } catch (syncError) {
+          if ((syncError as NodeJS.ErrnoException)?.code !== "EACCES") throw syncError;
+          syncDirectory(directory);
+        }
+        return true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException)?.code;
+        if (code === "EEXIST") continue;
+        if (code === "ENOENT") return true;
+        if (code === "EXDEV" || code === "EPERM" || code === "ENOTSUP") return false;
+        throw error;
+      }
+    }
+  };
+  const copyUnreadablePaidUsage = (base: string) => {
     let bytes: Buffer;
     try {
       bytes = readFileSync(paidUsageFile);
-    } catch {
-      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+      throw error;
     }
-    const base = `${paidUsageFile}.unreadable-${Date.now()}`;
     for (let suffix = 0; ; suffix += 1) {
       const target = suffix === 0 ? base : `${base}-${suffix}`;
       try {
@@ -219,6 +252,10 @@ export function createSettingsJournal(
         throw error;
       }
     }
+  };
+  const preserveUnreadablePaidUsage = () => {
+    const base = `${paidUsageFile}.unreadable-${Date.now()}`;
+    if (!tryHardLinkUnreadablePaidUsage(base)) copyUnreadablePaidUsage(base);
   };
   const readHeld = () =>
     parseHeldAccountOrderMoves(existsSync(movesFile) ? readFileSync(movesFile, "utf8") : null);
@@ -306,19 +343,25 @@ export function createSettingsJournal(
       for (const definition of definitions) packages.read(definition);
     },
     read() {
-      if (!existsSync(file)) return null;
+      if (!existsSync(file)) {
+        latchIfPaidUsageUnreadable();
+        return null;
+      }
       const text = readFileSync(file, "utf8");
       const stored = InstallationSettingsSnapshotSchema.parse(JSON.parse(text));
       settledOnDisk(text);
+      const paid = readPaid(text);
       return mergePaidUsage(
         mergeGatewayDefinitions(
           mergeAccountOrderMoves(stored, readCommittedMoves(text)),
           gateways.entryFor(text, stored.revision, visibleStateOnDiskOrRefuse(file, sync)),
         ),
-        readPaid(text),
+        paid,
+        { latched: paidUsageLatched },
       );
     },
     gatewaysUnavailable: () => gateways.unavailable(),
+    paidUsageLatched: () => paidUsageLatched,
     write(snapshot) {
       const validated = InstallationSettingsSnapshotSchema.parse(snapshot);
       // The account order setting, paid-usage setting, and gateway definitions each live in a file
@@ -330,8 +373,13 @@ export function createSettingsJournal(
         throw new Error("The last settings save has not reached the disk yet. Try again.");
       const committed =
         currentText !== null ? readCommittedMoves(currentText) : parseHeldAccountOrderMoves(null);
-      let committedPaid: HeldPaidUsage = paidUsageLatched ? LATCHED_PAID_USAGE : NO_HELD_PAID_USAGE;
-      if (currentText !== null) committedPaid = readPaid(currentText);
+      let committedPaid: HeldPaidUsage;
+      if (currentText !== null) {
+        committedPaid = readPaid(currentText);
+      } else {
+        const existingPaid = latchIfPaidUsageUnreadable();
+        committedPaid = existingPaid === "latched" ? LATCHED_PAID_USAGE : NO_HELD_PAID_USAGE;
+      }
       const { state: withoutPaid, held: paid } = splitPaidUsage(validated, committedPaid);
       const { state: withoutGateways, entry } = splitGatewayDefinitions(withoutPaid);
       const { state, held } = splitAccountOrderMoves(withoutGateways, committed);

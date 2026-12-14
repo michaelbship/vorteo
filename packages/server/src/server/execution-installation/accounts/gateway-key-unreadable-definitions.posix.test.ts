@@ -113,6 +113,7 @@ test("an unreadable gateway file leaves every Host key in place; a real removal 
         installationInstructions: "",
         settings: {
           ...readInstallationSettings(initial),
+          paidUsage: { mode: "per-account", accounts: {} },
           ...structuredClone(settings.snapshot().settings!),
         },
       }),
@@ -346,6 +347,7 @@ test("with the coordinator's gateway key state unreadable, a removal still takes
         installationInstructions: "",
         settings: {
           ...readInstallationSettings(initial),
+          paidUsage: { mode: "per-account", accounts: {} },
           ...structuredClone(settings.snapshot().settings!),
         },
       }),

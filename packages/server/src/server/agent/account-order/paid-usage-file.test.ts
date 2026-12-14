@@ -5,7 +5,12 @@ import { afterEach, expect, test } from "vitest";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { DaemonConfigStore } from "../../daemon-config-store.js";
 import { PersistedConfigSchema } from "../../persisted-config.js";
-import { PAID_USAGE_FILE, readPaidUsageFile } from "./paid-usage-file.js";
+import {
+  PAID_USAGE_FILE,
+  readPaidUsageFile,
+  readStartupPaidUsage,
+  startupPaidUsage,
+} from "./paid-usage-file.js";
 
 const homes: string[] = [];
 afterEach(() => {
@@ -111,4 +116,31 @@ test("a failed applyReplacement rolls back both paid-usage.json and config.json"
   ).toThrow();
   expect(await readPaidUsageFile(paseoHome)).toEqual(CHOSEN);
   expect(readFileSync(path.join(paseoHome, "config.json"), "utf8")).toBe(beforeConfig);
+});
+
+test("a daemon under a coordinator starts on Wait until the coordinator projects paidUsage", async () => {
+  const paseoHome = tempHome();
+  const managed = {
+    sharedProviderPreferences: {
+      version: 1 as const,
+      revision: 1,
+      providers: {},
+      legacyProfiles: {},
+      installation: {
+        installationId: "4c07b582-7d41-4be4-9725-36f975708983",
+        serverId: "srv-1",
+        environment: "host" as const,
+        revision: 1,
+      },
+    },
+  };
+  expect(startupPaidUsage(CHOSEN, true)).toEqual({ mode: "wait", accounts: {} });
+  expect(startupPaidUsage(CHOSEN, false)).toEqual(CHOSEN);
+  expect(await readStartupPaidUsage(paseoHome, managed)).toEqual({ mode: "wait", accounts: {} });
+  expect(await readStartupPaidUsage(paseoHome, {})).toEqual({ mode: "per-account", accounts: {} });
+
+  // Even without initial.paidUsage, a coordinator-managed DaemonConfigStore fails closed to Wait
+  // so an older coordinator that omits paidUsage never enables automatic credit spending.
+  const store = new DaemonConfigStore(paseoHome, { ...initial(), ...managed });
+  expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
 });

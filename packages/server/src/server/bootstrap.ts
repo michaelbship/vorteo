@@ -16,7 +16,7 @@ import { ChecklistWakeService } from "./agent/task-checklist/wake-service.js";
 import { AccountQuotaGate } from "./agent/usage-limit/account-quota-gate.js";
 import { createSharedAccountOrder } from "./agent/account-order/shared-order.js";
 import { readStartupAccountOrderMoves } from "./agent/account-order/moves-file.js";
-import { readPaidUsageFile } from "./agent/account-order/paid-usage-file.js";
+import { readStartupPaidUsage } from "./agent/account-order/paid-usage-file.js";
 import { isGatewayAccount, mayGoPastPlan } from "./agent/account-order/paid-usage.js";
 import { readAccountOrderStatus } from "./agent/account-order/status.js";
 import { EndOfOrderWaits } from "./agent/account-order/end-of-order.js";
@@ -890,7 +890,9 @@ export async function createPaseoDaemon(
     // Kept outside config.json; see moves-file.ts.
     accountOrderMoves: await readStartupAccountOrderMoves(config.paseoHome, baseMutableConfig),
     // Kept outside config.json; see paid-usage-file.ts.
-    paidUsage: await readPaidUsageFile(config.paseoHome, (message) => logger.warn(message)),
+    paidUsage: await readStartupPaidUsage(config.paseoHome, baseMutableConfig, (message) =>
+      logger.warn(message),
+    ),
   };
   const speechService = createSpeechService({
     logger,

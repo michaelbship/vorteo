@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -251,4 +252,108 @@ describe("S1: an unreadable sidecar latches Wait and is never silently replaced"
       createSettingsJournal(directory, { warn: () => {} }).read()?.settings?.paidUsage,
     ).toEqual(WAIT);
   });
+
+  test("resolving an unrelated conflict while paid-usage.json is unreadable keeps Wait in memory and on daemons", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-paid-"));
+    directories.push(directory);
+    const host = new SettingsEnvironmentFake("host");
+    const dev = new SettingsEnvironmentFake("dev");
+    host.config.appendSystemPrompt = "Host prompt";
+    dev.config.appendSystemPrompt = "Dev prompt";
+    host.config.paidUsage = { mode: "per-account", accounts: {} };
+    dev.config.paidUsage = { mode: "per-account", accounts: {} };
+    const initialService = new InstallationSettingsService(createSettingsJournal(directory), [
+      host,
+      dev,
+    ]);
+    await initialService.reconcile();
+    expect(initialService.snapshot().settings).toBeNull();
+    expect(initialService.snapshot().conflicts?.fields).toContain("appendSystemPrompt");
+
+    // Corrupt paid-usage.json before coordinator restarts into the conflict snapshot.
+    const file = path.join(directory, PAID_USAGE_SETTINGS_FILE);
+    const damaged = '{"version":2,"settings":';
+    writeFileSync(file, damaged);
+    const warnings: string[] = [];
+    const restarted = new InstallationSettingsService(
+      createSettingsJournal(directory, { warn: (message) => warnings.push(message) }),
+      [host, dev],
+    );
+    expect(restarted.snapshot().conflicts?.candidates.host?.paidUsage).toEqual(WAIT);
+    expect(restarted.snapshot().conflicts?.candidates.dev?.paidUsage).toEqual(WAIT);
+
+    // Owner resolves the unrelated prompt conflict without sending paidUsage.
+    await restarted.update({
+      expectedRevision: restarted.snapshot().revision,
+      settings: { appendSystemPrompt: "Shared prompt" },
+    });
+    expect(restarted.snapshot().settings?.paidUsage).toEqual(WAIT);
+    expect(readFileSync(file, "utf8")).toBe(damaged);
+    await restarted.reconcile();
+    expect(host.config.paidUsage).toEqual(WAIT);
+    expect(dev.config.paidUsage).toEqual(WAIT);
+    expect(readFileSync(file, "utf8")).toBe(damaged);
+    expect(warnings).toHaveLength(1);
+  });
+
+  test("initial migration with missing state.json and unreadable paid-usage.json latches Wait and preserves the file", async () => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-paid-"));
+    directories.push(directory);
+    const file = path.join(directory, PAID_USAGE_SETTINGS_FILE);
+    const damaged = '{"version":2,"settings":';
+    writeFileSync(file, damaged);
+    const host = new SettingsEnvironmentFake("host");
+    host.config.paidUsage = { mode: "per-account", accounts: {} };
+    const warnings: string[] = [];
+    const service = new InstallationSettingsService(
+      createSettingsJournal(directory, { warn: (message) => warnings.push(message) }),
+      [host],
+    );
+    await service.reconcile();
+    expect(service.snapshot().settings?.paidUsage).toEqual(WAIT);
+    expect(host.config.paidUsage).toEqual(WAIT);
+    expect(readFileSync(file, "utf8")).toBe(damaged);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(file);
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "an EACCES (0o000) paid-usage.json latches Wait and is preserved by hard link when replaced",
+    async () => {
+      const { directory, host } = await savedWait();
+      const file = path.join(directory, PAID_USAGE_SETTINGS_FILE);
+      const original = readFileSync(file, "utf8");
+      chmodSync(file, 0o000);
+      let preservedPath: string | undefined;
+      try {
+        host.config.paidUsage = { mode: "per-account", accounts: {} };
+        const warnings: string[] = [];
+        const service = new InstallationSettingsService(
+          createSettingsJournal(directory, { warn: (message) => warnings.push(message) }),
+          [host],
+        );
+        expect(service.snapshot().settings?.paidUsage).toEqual(WAIT);
+        await service.reconcile();
+        expect(host.config.paidUsage).toEqual(WAIT);
+        expect(warnings).toHaveLength(1);
+
+        // Owner saves an explicit choice: the 0o000 file must be preserved via hard link before replacement.
+        await service.update({
+          expectedRevision: service.snapshot().revision,
+          settings: { paidUsage: KEEP_GOING },
+        });
+        expect(JSON.parse(readFileSync(file, "utf8")).settings).toEqual(KEEP_GOING);
+        const kept = readdirSync(directory).filter((name) =>
+          name.startsWith(`${PAID_USAGE_SETTINGS_FILE}.unreadable-`),
+        );
+        expect(kept).toHaveLength(1);
+        preservedPath = path.join(directory, kept[0]!);
+        chmodSync(preservedPath, 0o600);
+        expect(readFileSync(preservedPath, "utf8")).toBe(original);
+      } finally {
+        if (existsSync(file)) chmodSync(file, 0o600);
+        if (preservedPath && existsSync(preservedPath)) chmodSync(preservedPath, 0o600);
+      }
+    },
+  );
 });

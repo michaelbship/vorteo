@@ -705,13 +705,20 @@ export class DaemonConfigStore {
         this.lastKnownPersisted = released;
       }
     }
+    const managedByCoordinator = Boolean(
+      this.lastKnownPersisted.daemon?.sharedProviderPreferences?.installation ||
+      initial.sharedProviderPreferences?.installation,
+    );
     this.current = MutableDaemonConfigSchema.parse({
       ...initial,
       // Always present, so the coordinator sees this daemon follows the setting. Startup reads
       // the daemon's own file into `initial`; see moves-file.ts.
       accountOrderMoves: initial.accountOrderMoves ?? { ...UNSET_ACCOUNT_ORDER_MOVES },
       // Same: always present, read at startup from paid-usage.json (paid-usage-file.ts).
-      paidUsage: initial.paidUsage ?? structuredClone(UNSET_PAID_USAGE),
+      // A daemon under a coordinator fails closed to Wait until the coordinator projects it.
+      paidUsage:
+        initial.paidUsage ??
+        (managedByCoordinator ? { mode: "wait", accounts: {} } : structuredClone(UNSET_PAID_USAGE)),
       relay: initial.relay ?? { enabled: true },
       ...this.readSpeech(this.lastKnownPersisted),
     });

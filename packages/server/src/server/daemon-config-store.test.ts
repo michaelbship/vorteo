@@ -1982,7 +1982,11 @@ describe("DaemonConfigStore", () => {
     };
     const admission: InstallationSettingsAdmission = {
       ...binding,
-      settings: { ...readInstallationSettings(initial), appendSystemPrompt: "Canonical" },
+      settings: {
+        ...readInstallationSettings(initial),
+        appendSystemPrompt: "Canonical",
+        paidUsage: { mode: "per-account", accounts: {} },
+      },
       installationInstructions: "",
     };
     let read = async () => admission;
@@ -3143,13 +3147,20 @@ describe("account order under an installation coordinator", () => {
         paidUsage: { mode: "wait", accounts: {} },
       },
     };
+    // A coordinator-managed daemon starts on Wait until the coordinator projects paidUsage.
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
     // Direct client attempt to flip to keep-going while coordinator holds Wait is refused.
     await expect(
       store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } }),
     ).rejects.toThrow("When a plan runs out");
-    expect(store.get().paidUsage).toEqual({ mode: "per-account", accounts: {} });
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
 
-    // Coordinator-admitted Wait succeeds.
+    // Coordinator-admitted keep-going succeeds, then Coordinator-admitted Wait returns to Wait.
+    admission.settings.paidUsage = { mode: "keep-going", accounts: {} };
+    await store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } });
+    expect(store.get().paidUsage).toEqual({ mode: "keep-going", accounts: {} });
+    admission.settings.paidUsage = { mode: "wait", accounts: {} };
     await store.patchFromClient({ paidUsage: { mode: "wait", accounts: {} } });
     expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
 

@@ -102,10 +102,33 @@ export function splitPaidUsage(
   return { state, held };
 }
 
+/**
+ * Enforces the latched Wait value on any settings or conflict candidates that do not already carry
+ * an explicit `paidUsage` choice, preventing in-memory fallback to `UNSET_PAID_USAGE` while
+ * `paid-usage.json` is unreadable.
+ */
+export function applyLatchedPaidUsage(
+  snapshot: InstallationSettingsSnapshot,
+): InstallationSettingsSnapshot {
+  const latched = structuredClone(snapshot);
+  if (latched.settings && latched.settings.paidUsage === undefined) {
+    latched.settings.paidUsage = structuredClone(LATCHED_PAID_USAGE.settings!);
+  }
+  if (latched.conflicts) {
+    for (const candidate of Object.values(latched.conflicts.candidates)) {
+      if (candidate.paidUsage === undefined) {
+        candidate.paidUsage = structuredClone(LATCHED_PAID_USAGE.settings!);
+      }
+    }
+  }
+  return latched;
+}
+
 /** Puts the kept setting back into a snapshot read from `state.json`. */
 export function mergePaidUsage(
   snapshot: InstallationSettingsSnapshot,
   held: HeldPaidUsage,
+  options?: { latched?: boolean },
 ): InstallationSettingsSnapshot {
   const merged = structuredClone(snapshot);
   if (merged.settings && held.settings) merged.settings.paidUsage = held.settings;
@@ -115,7 +138,7 @@ export function mergePaidUsage(
       if (candidate) candidate.paidUsage = paid;
     }
   }
-  return merged;
+  return options?.latched ? applyLatchedPaidUsage(merged) : merged;
 }
 
 export function holdsPaidUsage(held: HeldPaidUsage): boolean {
@@ -149,10 +172,12 @@ export const LATCHED_PAID_USAGE: HeldPaidUsage = {
 
 /** True when a write would only store the latched Wait again (the owner chose nothing new). */
 export function onlyLatchedPaidUsage(held: HeldPaidUsage): boolean {
-  return isDeepStrictEqual(
-    { settings: held.settings, candidates: held.candidates },
-    { settings: LATCHED_PAID_USAGE.settings, candidates: LATCHED_PAID_USAGE.candidates },
+  const settingsOk =
+    held.settings === null || isDeepStrictEqual(held.settings, LATCHED_PAID_USAGE.settings);
+  const candidatesOk = Object.values(held.candidates).every((candidate) =>
+    isDeepStrictEqual(candidate, LATCHED_PAID_USAGE.settings),
   );
+  return settingsOk && candidatesOk;
 }
 
 /** A backup as an older coordinator can read it: no setting anywhere in it. */

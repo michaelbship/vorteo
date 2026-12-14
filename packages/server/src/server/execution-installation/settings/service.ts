@@ -2,6 +2,7 @@ import {
   settingsWithAccountOrderPlaces,
   snapshotWithAccountOrderPlaces,
 } from "./account-order-places.js";
+import { applyLatchedPaidUsage } from "./paid-usage-file.js";
 import { assertTimeZoneUpdate, pickTimeZone } from "./time-zone.js";
 import {
   changesSavedGatewayAddress,
@@ -127,6 +128,8 @@ export interface SettingsJournal {
   read(): InstallationSettingsSnapshot | null;
   /** True when this journal loaded without readable gateway definitions; see gateway-definitions-file.ts. */
   gatewaysUnavailable?(): boolean;
+  /** True while an unreadable paid-usage.json latches Wait; see paid-usage-file.ts. */
+  paidUsageLatched?(): boolean;
   write(snapshot: InstallationSettingsSnapshot): void;
   backup(backup: SettingsBackup): void;
 }
@@ -546,10 +549,11 @@ export class InstallationSettingsService {
 
   private commit(proposed: InstallationSettingsSnapshot): void {
     // Every commit stores each account's place, whichever path or client produced it.
-    const next = snapshotWithAccountOrderPlaces(proposed);
+    let next = snapshotWithAccountOrderPlaces(proposed);
+    if (this.journal.paidUsageLatched?.()) next = applyLatchedPaidUsage(next);
     if (isDeepStrictEqual(next, this.state)) return;
     this.journal.write(structuredClone(next));
-    this.state = next;
+    this.state = this.journal.paidUsageLatched?.() ? applyLatchedPaidUsage(next) : next;
   }
 
   private validateSkillCatalog(settings: InstallationSettings): string[] {
