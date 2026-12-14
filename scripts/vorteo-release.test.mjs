@@ -380,12 +380,19 @@ test("ruleset validation keeps merge commits, no bypass and release-* tags", () 
     "squash",
   ];
   assert.throws(() => validateRuleset(squash, "main.json"), /merge commits only/);
+  // main.json has no merge queue, so it must require up-to-date branches.
+  assert.equal(
+    main.rules.some((rule) => rule.type === "merge_queue"),
+    false,
+  );
+  const stale = structuredClone(main);
+  stale.rules.find(
+    (rule) => rule.type === "required_status_checks",
+  ).parameters.strict_required_status_checks_policy = false;
+  assert.throws(() => validateRuleset(stale, "main.json"), /up-to-date branches/);
   const squashQueue = structuredClone(main);
-  squashQueue.rules.find((rule) => rule.type === "merge_queue").parameters.merge_method = "SQUASH";
+  squashQueue.rules.push({ type: "merge_queue", parameters: { merge_method: "SQUASH" } });
   assert.throws(() => validateRuleset(squashQueue, "main.json"), /merge queue must merge/);
-  const noQueue = structuredClone(main);
-  noQueue.rules = noQueue.rules.filter((rule) => rule.type !== "merge_queue");
-  assert.throws(() => validateRuleset(noQueue, "main.json"), /up-to-date branches/);
   assert.throws(
     () => validateRuleset({ ...main, bypass_actors: [{ actor_id: 1 }] }, "main.json"),
     /no bypass/,
