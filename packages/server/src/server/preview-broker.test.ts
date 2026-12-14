@@ -15,6 +15,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { admitPreviewRestart, PreviewBrokerRestarter } from "./preview-broker-restart.js";
 import {
   previewBrokerIsStale,
+  previewBrokerSupportsRetire,
   projectWorkspaceScriptPreview,
   readPreviewBrokerStatus,
   type PreviewBrokerService,
@@ -38,6 +39,12 @@ function makeChannel(): string {
   for (const name of ["inbox", "receipts"]) mkdirSync(join(directory, name));
   writeFileSync(join(directory, "installed.json"), "{}");
   return directory;
+}
+
+function findInboxJsonFile(directory: string, exclude?: string): string | undefined {
+  return readdirSync(join(directory, "inbox")).find(
+    (name) => name.endsWith(".json") && name !== exclude,
+  );
 }
 
 describe("preview restart admission", () => {
@@ -96,6 +103,30 @@ describe("preview restart admission", () => {
       admitPreviewRestart({ ...stop, restarter: { ...restarter, inFlight: () => true } })?.code,
     ).toBe("busy");
   });
+
+  test("retire requires positive consumer support and admits orphaned/archived reservations when supported", () => {
+    const retire = { ...allowed, mode: "retire" as const, brokerSupportsRetire: true };
+    expect(admitPreviewRestart({ ...retire, brokerSupportsRetire: false })?.code).toBe(
+      "broker_unavailable",
+    );
+    expect(admitPreviewRestart({ ...allowed, mode: "retire" as const })?.code).toBe(
+      "broker_unavailable",
+    );
+    expect(admitPreviewRestart({ ...retire, workspace: null, hasReservation: false })).toBeNull();
+    expect(
+      admitPreviewRestart({
+        ...retire,
+        workspace: { archivedAt: "2026-11-01" },
+        broker: { ...broker, needsReview: true },
+        restarter: { ...restarter, atCapacity: () => true },
+      }),
+    ).toBeNull();
+    expect(admitPreviewRestart({ ...retire, credential: "local" })?.code).toBe("owner_app_only");
+    expect(admitPreviewRestart({ ...retire, broker: null })?.code).toBe("broker_unavailable");
+    expect(
+      admitPreviewRestart({ ...retire, restarter: { ...restarter, inFlight: () => true } })?.code,
+    ).toBe("busy");
+  });
 });
 
 describe("preview broker restarter", () => {
@@ -116,6 +147,49 @@ describe("preview broker restarter", () => {
     expect(request).toMatchObject({ operation: "stop", workspaceId: "wks_a", service: "web" });
     writeFileSync(join(directory, "receipts", `${request.id}.json`), '{"status":"stopped"}');
     await vi.waitFor(() => expect(restarter.outcome("wks_a", "web")).toBeNull());
+  });
+
+  test("submitAndWait returns terminal retired or failed outcome and preserves failed state", async () => {
+    const directory = makeChannel();
+    const restarter = new PreviewBrokerRestarter({
+      channel: directory,
+      onChange: () => {},
+      logger: pino({ level: "silent" }),
+      pollMs: 5,
+    });
+    const retirePromise = restarter.submitAndWait("wks_a", "web", "retire", "session-a");
+    expect(restarter.outcome("wks_a", "web")?.status).toBe("stopping");
+    let file: string | undefined;
+    await vi.waitFor(() => {
+      file = findInboxJsonFile(directory);
+      expect(file).toBeDefined();
+    });
+    const request = JSON.parse(readFileSync(join(directory, "inbox", file!), "utf8"));
+    expect(request).toMatchObject({ operation: "retire", workspaceId: "wks_a", service: "web" });
+    writeFileSync(join(directory, "receipts", `${request.id}.json`), '{"status":"retired"}');
+    await expect(retirePromise).resolves.toEqual({ status: "retired" });
+    expect(restarter.outcome("wks_a", "web")).toBeNull();
+
+    const failedPromise = restarter.submitAndWait("wks_b", "web", "retire", "session-a");
+    let failedFile: string | undefined;
+    await vi.waitFor(() => {
+      failedFile = findInboxJsonFile(directory, file);
+      expect(failedFile).toBeDefined();
+    });
+    const failedReq = JSON.parse(readFileSync(join(directory, "inbox", failedFile!), "utf8"));
+    writeFileSync(
+      join(directory, "receipts", `${failedReq.id}.json`),
+      '{"status":"failed","error":"Mapping removal requires administrator review"}',
+    );
+    await expect(failedPromise).resolves.toEqual({
+      status: "failed",
+      error: "Mapping removal requires administrator review",
+    });
+    expect(restarter.outcome("wks_b", "web")).toMatchObject({
+      status: "failed",
+      mode: "retire",
+      error: "Mapping removal requires administrator review",
+    });
   });
 
   test("a failed stop is reported as a stop, not as a failed start", async () => {
@@ -355,5 +429,19 @@ describe("preview broker status file", () => {
     const read = await readPreviewBrokerStatus(file);
     expect(read && previewBrokerIsStale(read, now)).toBe(false);
     expect(read && previewBrokerIsStale(read, now + 120)).toBe(true);
+    expect(previewBrokerSupportsRetire(read, now)).toBe(false);
+
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        publishedAt: now,
+        capabilities: { retire: true },
+        services: [],
+      }),
+    );
+    const withRetire = await readPreviewBrokerStatus(file);
+    expect(previewBrokerSupportsRetire(withRetire, now)).toBe(true);
+    expect(previewBrokerSupportsRetire(withRetire, now + 120)).toBe(false);
   });
 });

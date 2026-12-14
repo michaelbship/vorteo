@@ -1,0 +1,342 @@
+//go:build darwin
+
+package sys
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strconv"
+	"strings"
+	"syscall"
+	"text/template"
+
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+)
+
+// CollectTelemetry reads macOS CPU count, load average, memory, GPU, and disk free space.
+func CollectTelemetry(diskPath string) protocol.TelemetrySnapshot {
+	snap := protocol.TelemetrySnapshot{
+		CPUCores: runtime.NumCPU(),
+		Pressure: protocol.PressureGreen,
+	}
+	if out, err := exec.Command("/usr/sbin/sysctl", "-n", "hw.memsize").Output(); err == nil {
+		if b, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64); err == nil {
+			snap.TotalMemoryMiB = b / (1024 * 1024)
+		}
+	}
+	snap.FreeMemoryMiB = macOSFreeMemMiB(snap.TotalMemoryMiB)
+	if out, err := exec.Command("/usr/sbin/sysctl", "-n", "vm.loadavg").Output(); err == nil {
+		// Format: "{ 1.23 1.45 1.67 }"
+		fields := strings.Fields(strings.Trim(strings.TrimSpace(string(out)), "{}"))
+		if len(fields) >= 2 {
+			snap.Load1, _ = strconv.ParseFloat(fields[0], 64)
+			snap.Load5, _ = strconv.ParseFloat(fields[1], 64)
+		}
+	}
+	if out, err := exec.Command("/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string").Output(); err == nil {
+		brand := strings.TrimSpace(string(out))
+		if brand != "" {
+			snap.GPUDescription = brand + " (Unified Metal)"
+		}
+	}
+	if free, err := FreeDiskBytes(diskPath); err == nil {
+		snap.DiskFreeBytes = free
+	}
+	return snap
+}
+
+func macOSFreeMemMiB(totalMiB int64) int64 {
+	out, err := exec.Command("/usr/bin/vm_stat").Output()
+	if err != nil {
+		return totalMiB / 2
+	}
+	pageSize := int64(16384)
+	var freePages, inactivePages, speculativePages, purgeablePages int64
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "page size of ") {
+			parts := strings.Split(line, "page size of ")
+			if len(parts) == 2 {
+				nStr := strings.Fields(parts[1])[0]
+				if n, err := strconv.ParseInt(nStr, 10, 64); err == nil && n > 0 {
+					pageSize = n
+				}
+			}
+			continue
+		}
+		parse := func(prefix string) (int64, bool) {
+			if !strings.HasPrefix(line, prefix) {
+				return 0, false
+			}
+			val := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, prefix), "."))
+			n, err := strconv.ParseInt(val, 10, 64)
+			return n, err == nil
+		}
+		if n, ok := parse("Pages free:"); ok {
+			freePages = n
+		} else if n, ok := parse("Pages inactive:"); ok {
+			inactivePages = n
+		} else if n, ok := parse("Pages speculative:"); ok {
+			speculativePages = n
+		} else if n, ok := parse("Pages purgeable:"); ok {
+			purgeablePages = n
+		}
+	}
+	avail := (freePages + inactivePages + speculativePages + purgeablePages) * pageSize / (1024 * 1024)
+	if avail <= 0 && totalMiB > 0 {
+		return totalMiB / 2
+	}
+	return avail
+}
+
+// FreeDiskBytes returns available bytes for non-root users on the filesystem hosting path.
+func FreeDiskBytes(path string) (int64, error) {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return 0, err
+	}
+	return int64(st.Bavail) * int64(st.Bsize), nil
+}
+
+// LookupOSUser resolves a non-root OS account by username.
+func LookupOSUser(username string) (OSUserInfo, error) {
+	if username == "" || username == "root" || username == "0" {
+		return OSUserInfo{}, fmt.Errorf("%w: %q", ErrPrivilegedOSUser, username)
+	}
+	u, err := user.Lookup(username)
+	if err != nil {
+		return OSUserInfo{}, err
+	}
+	uid, err := strconv.ParseUint(u.Uid, 10, 32)
+	if err != nil {
+		return OSUserInfo{}, err
+	}
+	gid, err := strconv.ParseUint(u.Gid, 10, 32)
+	if err != nil {
+		return OSUserInfo{}, err
+	}
+	if uid == 0 || gid == 0 {
+		return OSUserInfo{}, fmt.Errorf("%w: %s (uid=%d, gid=%d)", ErrPrivilegedOSUser, u.Username, uid, gid)
+	}
+	var groups []uint32
+	if gids, err := u.GroupIds(); err == nil {
+		groups = make([]uint32, 0, len(gids))
+		for _, gs := range gids {
+			if g, err := strconv.ParseUint(gs, 10, 32); err == nil {
+				groups = append(groups, uint32(g))
+			}
+		}
+	}
+	return OSUserInfo{
+		Username: u.Username,
+		UID:      uint32(uid),
+		GID:      uint32(gid),
+		Groups:   groups,
+		HomeDir:  u.HomeDir,
+	}, nil
+}
+
+// ConfigureCommand sets process-group isolation and optional multi-tenant OS credential switching.
+func ConfigureCommand(cmd *exec.Cmd, osUser *OSUserInfo) {
+	attr := &syscall.SysProcAttr{Setpgid: true}
+	if osUser != nil {
+		attr.Credential = &syscall.Credential{
+			Uid:    osUser.UID,
+			Gid:    osUser.GID,
+			Groups: append([]uint32(nil), osUser.Groups...),
+		}
+	}
+	cmd.SysProcAttr = attr
+}
+
+// ApplyPriority adjusts POSIX nice level for a process group.
+func ApplyPriority(pgid int, nice int) error {
+	if pgid <= 0 {
+		return nil
+	}
+	return syscall.Setpriority(syscall.PRIO_PGRP, pgid, nice)
+}
+
+// ApplyEfficiencyMode moves a process group to background/E-cores via macOS taskpolicy.
+func ApplyEfficiencyMode(pgid int, background bool) error {
+	if pgid <= 0 {
+		return nil
+	}
+	pids := listGroupPIDs(pgid)
+	flag := "-B"
+	if background {
+		flag = "-b"
+	}
+	var lastErr error
+	for _, pid := range pids {
+		if err := exec.Command("/usr/sbin/taskpolicy", flag, "-p", strconv.Itoa(pid)).Run(); err != nil {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+// SignalProcessGroup sends sig to every process in the job's process group.
+func SignalProcessGroup(pgid int, sig syscall.Signal) error {
+	if pgid <= 0 {
+		return nil
+	}
+	return syscall.Kill(-pgid, sig)
+}
+
+// MeasureProcessGroup sums RSS bytes and CPU seconds across all processes in pgid.
+func MeasureProcessGroup(pgid int) ProcessTreeUsage {
+	pids := listGroupPIDs(pgid)
+	var usage ProcessTreeUsage
+	for _, pid := range pids {
+		rss, cpuSec, ok := pidRusage(pid)
+		if ok {
+			usage.RSSBytes += rss
+			usage.CPUTimeSec += cpuSec
+			usage.ProcCount++
+		}
+	}
+	return usage
+}
+
+func listGroupPIDs(pgid int) []int {
+	out, err := exec.Command("/bin/ps", "-eo", "pid=,pgid=").Output()
+	if err != nil {
+		return []int{pgid}
+	}
+	var pids []int
+	target := strconv.Itoa(pgid)
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == target {
+			if p, err := strconv.Atoi(fields[0]); err == nil && p > 0 {
+				pids = append(pids, p)
+			}
+		}
+	}
+	if len(pids) == 0 {
+		return []int{pgid}
+	}
+	return pids
+}
+
+var safeUserRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
+// RenderServiceUnit generates a macOS launchd plist (LaunchAgent or system LaunchDaemon).
+func RenderServiceUnit(spec ServiceSpec) (string, error) {
+	if spec.BinaryPath == "" || spec.StateDir == "" {
+		return "", errors.New("binary path and state dir are required")
+	}
+	if spec.User != "" && !safeUserRE.MatchString(spec.User) {
+		return "", fmt.Errorf("invalid username %q", spec.User)
+	}
+	esc := func(s string) (string, error) {
+		var b strings.Builder
+		if err := xml.EscapeText(&b, []byte(s)); err != nil {
+			return "", err
+		}
+		return b.String(), nil
+	}
+	binEsc, err := esc(spec.BinaryPath)
+	if err != nil {
+		return "", err
+	}
+	dirEsc, err := esc(spec.StateDir)
+	if err != nil {
+		return "", err
+	}
+	logEsc, err := esc(spec.StateDir + "/daemon.log")
+	if err != nil {
+		return "", err
+	}
+	const tmpl = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.terranlabs.vorteo.node</string>
+{{- if .User }}
+  <key>UserName</key><string>{{.User}}</string>
+{{- end }}
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{.Bin}}</string>
+    <string>serve</string>
+    <string>--state</string>
+    <string>{{.Dir}}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>ProcessType</key><string>Interactive</string>
+  <key>Umask</key><integer>63</integer>
+  <key>StandardOutPath</key><string>{{.Log}}</string>
+  <key>StandardErrorPath</key><string>{{.Log}}</string>
+</dict>
+</plist>
+`
+	t, err := template.New("launchd").Parse(tmpl)
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	if err := t.Execute(&out, struct{ User, Bin, Dir, Log string }{spec.User, binEsc, dirEsc, logEsc}); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
+// RestartRegisteredService restarts the registered macOS launchd service if installed.
+// Returns restarted=false when no launchd service is registered (standalone CLI install).
+func RestartRegisteredService() (restarted bool, err error) {
+	target := launchdTarget()
+	if target == "" {
+		return false, nil
+	}
+	out, err := exec.Command("/bin/launchctl", "kickstart", "-k", target).CombinedOutput()
+	if err != nil {
+		return true, fmt.Errorf("launchctl kickstart %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+	}
+	return true, nil
+}
+
+// CheckRegisteredServiceRunning verifies the launchd service is loaded and running.
+func CheckRegisteredServiceRunning(ctx context.Context) error {
+	target := launchdTarget()
+	if target == "" {
+		return nil
+	}
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", "print", target).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("launchctl print %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
+	}
+	text := string(out)
+	if !strings.Contains(text, "state = running") {
+		return fmt.Errorf("launchd service %s is not running", target)
+	}
+	return nil
+}
+
+func launchdTarget() string {
+	const label = "com.terranlabs.vorteo.node"
+	if os.Geteuid() == 0 {
+		if _, err := os.Stat("/Library/LaunchDaemons/" + label + ".plist"); err == nil {
+			return "system/" + label
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		if _, err := os.Stat(plist); err == nil {
+			return fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
+		}
+	}
+	return ""
+}

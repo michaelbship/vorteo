@@ -223,6 +223,7 @@ test("demo walks every installation step with five minutes of simulated build ti
       output += text;
     },
     interactive: false,
+    ask: async (_prompt, id, fallback) => (id === "dev-container" ? "yes" : fallback),
     wait: async (ms) => {
       if (ms !== 250) buildWait += ms;
     },

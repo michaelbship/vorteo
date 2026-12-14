@@ -1,4 +1,8 @@
-import type { PreviewVersion } from "@getpaseo/protocol/previews";
+import type {
+  OrphanedPreviewReservation,
+  PreviewBrokerCapacity,
+  PreviewVersion,
+} from "@getpaseo/protocol/previews";
 import { useQueryClient } from "@tanstack/react-query";
 import { BrushCleaning, ListFilter, PowerOff, Trash2 } from "lucide-react-native";
 import { useCallback, useMemo, useState } from "react";
@@ -29,16 +33,12 @@ import { LIST_ROW_SPACING } from "@/styles/list-row-metrics";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
-import {
-  useLivePreviewCleanupStore,
-  type DismissedStoppedPreviewEntry,
-} from "./live-preview-cleanup-store";
+import { useLivePreviewCleanupStore } from "./live-preview-cleanup-store";
 import {
   collectGlobalLivePreviews,
   filterDismissedStoppedPreviews,
   filterLivePreviews,
   managedPreviewCleanupKey,
-  previewStoppedSignature,
   selectStaleRunningLivePreviews,
   selectStoppedLivePreviews,
   sortLivePreviews,
@@ -134,6 +134,94 @@ async function runInChunks<T>(
     results.push(...settled);
   }
   return results;
+}
+
+function hostSupportsPreviewRetire(
+  serverId: string,
+  brokerSupportsRetireByHost: ReadonlyMap<string, boolean>,
+): boolean {
+  const explicit = brokerSupportsRetireByHost.get(serverId);
+  if (explicit !== undefined) return explicit;
+  return (
+    useSessionStore.getState().sessions[serverId]?.serverInfo?.features?.previewRetire === true
+  );
+}
+
+async function retireBrokerReservationForBatch(
+  client: HostSession["client"] | undefined,
+  item: LivePreviewRowItem,
+  retireAvailable: boolean,
+): Promise<void> {
+  if (!item.script) return;
+  if (!retireAvailable || !item.workspaceId) {
+    throw new Error(
+      `Cannot delete ${item.title}: preview broker does not support retiring reservations.`,
+    );
+  }
+  if (!client) throw new Error(`Cannot delete ${item.title}: host is not connected.`);
+  const result = await client.restartWorkspaceScriptPreview(
+    item.workspaceId,
+    item.script.scriptName,
+    "retire",
+  );
+  if (!result.accepted || result.outcome !== "retired") {
+    throw new Error(result.error ?? `Could not retire ${item.title}.`);
+  }
+  useLivePreviewCleanupStore.getState().clearDismissedPreview(managedPreviewCleanupKey(item));
+}
+
+async function retireOrDismissPreviewItem(
+  item: LivePreviewRowItem,
+  brokerSupportsRetire: boolean | undefined,
+  out: {
+    invalidatedServers: Set<string>;
+    invalidatedAgents: Set<string>;
+  },
+): Promise<void> {
+  const session = useSessionStore.getState().sessions[item.serverId];
+  const client = session?.client;
+  const features = session?.serverInfo?.features;
+  const retireAvailable =
+    brokerSupportsRetire === true ||
+    (brokerSupportsRetire === undefined && features?.previewRetire === true);
+  const previewsGlobalDeleteSupported = features?.previewsGlobalDelete === true;
+
+  if (item.script) {
+    await retireBrokerReservationForBatch(client, item, retireAvailable);
+    out.invalidatedServers.add(item.serverId);
+  }
+
+  if (item.artifactVersionId && (previewsGlobalDeleteSupported || item.artifactAgentId)) {
+    if (!client) throw new Error(`Cannot delete ${item.title}: host is not connected.`);
+    await deleteArtifactMetadata(client, item, {
+      artifactsV2: features?.artifactsV2 === true,
+      globalDelete: previewsGlobalDeleteSupported,
+    });
+    out.invalidatedServers.add(item.serverId);
+    if (item.artifactAgentId)
+      out.invalidatedAgents.add(`${item.serverId}\n${item.artifactAgentId}`);
+  }
+}
+
+async function deleteArtifactMetadata(
+  client: NonNullable<HostSession["client"]>,
+  item: LivePreviewRowItem,
+  options: { artifactsV2: boolean; globalDelete: boolean },
+): Promise<void> {
+  if (!item.artifactVersionId) return;
+  const action =
+    options.artifactsV2 && item.artifactLineage
+      ? ({
+          kind: "removeLineage",
+          lineage: item.artifactLineage,
+          ...(options.globalDelete ? { versionId: item.artifactVersionId } : {}),
+        } as const)
+      : ({ kind: "remove", versionId: item.artifactVersionId } as const);
+  if (options.globalDelete) {
+    await client.previewsAction(action, item.artifactAgentId, { scope: "global" });
+  } else if (item.artifactAgentId) {
+    await client.previewsAction(action, item.artifactAgentId);
+  }
 }
 
 async function stopPreviewItem(item: LivePreviewRowItem): Promise<void> {
@@ -296,12 +384,16 @@ function SidebarCleanupPreviewsButton({
   items,
   lastUsedAt,
   busy,
+  capacitySummary,
+  brokerSupportsRetireByHost,
   onDeleteStopped,
   onStopStale,
 }: {
   items: readonly LivePreviewRowItem[];
   lastUsedAt: Readonly<Record<string, number>>;
   busy: boolean;
+  capacitySummary: string | null;
+  brokerSupportsRetireByHost: ReadonlyMap<string, boolean>;
   onDeleteStopped: (targets: LivePreviewRowItem[]) => void;
   onStopStale: (targets: LivePreviewRowItem[]) => void;
 }) {
@@ -314,7 +406,16 @@ function SidebarCleanupPreviewsButton({
     setOpen(nextOpen);
   }, []);
 
-  const stoppedItems = useMemo(() => selectStoppedLivePreviews(items), [items]);
+  const allStoppedItems = useMemo(() => selectStoppedLivePreviews(items), [items]);
+  const stoppedItems = useMemo(
+    () =>
+      allStoppedItems.filter(
+        (item) =>
+          !item.script || hostSupportsPreviewRetire(item.serverId, brokerSupportsRetireByHost),
+      ),
+    [allStoppedItems, brokerSupportsRetireByHost],
+  );
+  const unretirableStoppedCount = allStoppedItems.length - stoppedItems.length;
   const staleRunningItems = useMemo(
     () => selectStaleRunningLivePreviews(items, lastUsedAt, menuOpenedAt),
     [items, lastUsedAt, menuOpenedAt],
@@ -346,6 +447,12 @@ function SidebarCleanupPreviewsButton({
 
   const stoppedCount = stoppedItems.length;
   const staleCount = staleRunningItems.length;
+  let deleteStoppedDescription = "No stopped previews";
+  if (stoppedCount > 0) {
+    deleteStoppedDescription = "Retire shut down and exited previews from this list";
+  } else if (unretirableStoppedCount > 0) {
+    deleteStoppedDescription = "Update this host's preview broker to retire stopped previews";
+  }
 
   return (
     <DropdownMenu open={open} onOpenChange={handleOpenChange}>
@@ -374,16 +481,14 @@ function SidebarCleanupPreviewsButton({
         sheetTitle="Clean up live previews"
         testID="global-live-previews-cleanup-menu"
       >
-        <DropdownMenuLabel>Batch cleanup</DropdownMenuLabel>
+        <DropdownMenuLabel>
+          {capacitySummary ? `Batch cleanup · ${capacitySummary}` : "Batch cleanup"}
+        </DropdownMenuLabel>
         <DropdownMenuItem
           leading={trashIcon}
           destructive={stoppedCount > 0}
           disabled={busy || stoppedCount === 0}
-          description={
-            stoppedCount > 0
-              ? "Remove all shut down and exited previews from this list"
-              : "No stopped previews"
-          }
+          description={deleteStoppedDescription}
           onSelect={handleDeleteStopped}
           testID="global-live-previews-cleanup-delete-stopped"
         >
@@ -412,7 +517,7 @@ function SidebarCleanupPreviewsButton({
   );
 }
 
-function useBatchPreviewCleanup() {
+function useBatchPreviewCleanup(brokerSupportsRetireByHost: ReadonlyMap<string, boolean>) {
   const toast = useToast();
   const queryClient = useQueryClient();
   const [cleanupBusy, setCleanupBusy] = useState(false);
@@ -432,38 +537,16 @@ function useBatchPreviewCleanup() {
 
       setCleanupBusy(true);
       try {
-        const dismissedEntries: DismissedStoppedPreviewEntry[] = [];
         const invalidatedServers = new Set<string>();
         const invalidatedAgents = new Set<string>();
 
-        const results = await runInChunks(targets, STOP_BATCH_CONCURRENCY, async (item) => {
-          if (item.artifactVersionId && item.artifactAgentId) {
-            const session = useSessionStore.getState().sessions[item.serverId];
-            const client = session?.client;
-            if (!client) {
-              throw new Error(`Cannot delete ${item.title}: host is not connected.`);
-            }
-            const artifactsV2 = session?.serverInfo?.features?.artifactsV2 === true;
-            const action =
-              artifactsV2 && item.artifactLineage
-                ? ({ kind: "removeLineage", lineage: item.artifactLineage } as const)
-                : ({ kind: "remove", versionId: item.artifactVersionId } as const);
-            await client.previewsAction(action, item.artifactAgentId);
-            invalidatedServers.add(item.serverId);
-            invalidatedAgents.add(`${item.serverId}\n${item.artifactAgentId}`);
-          }
-          const cleanupKey = managedPreviewCleanupKey(item);
-          if (cleanupKey) {
-            dismissedEntries.push({
-              key: cleanupKey,
-              stoppedSignature: previewStoppedSignature(item),
-            });
-          }
-        });
+        const results = await runInChunks(targets, STOP_BATCH_CONCURRENCY, (item) =>
+          retireOrDismissPreviewItem(item, brokerSupportsRetireByHost.get(item.serverId), {
+            invalidatedServers,
+            invalidatedAgents,
+          }),
+        );
 
-        if (dismissedEntries.length > 0) {
-          useLivePreviewCleanupStore.getState().dismissStoppedPreviews(dismissedEntries);
-        }
         for (const serverId of invalidatedServers) {
           void queryClient.invalidateQueries({
             queryKey: globalLivePreviewsQueryKey(serverId),
@@ -495,7 +578,7 @@ function useBatchPreviewCleanup() {
         setCleanupBusy(false);
       }
     },
-    [cleanupBusy, queryClient, toast],
+    [brokerSupportsRetireByHost, cleanupBusy, queryClient, toast],
   );
 
   const handleStopStale = useCallback(
@@ -551,9 +634,11 @@ function useBatchPreviewCleanup() {
   return { cleanupBusy, onDeleteStoppedTrigger, onStopStaleTrigger };
 }
 
-function useCollectedGlobalLivePreviews(
-  dismissedStopped: Readonly<Record<string, string>>,
-): LivePreviewRowItem[] {
+function useCollectedGlobalLivePreviews(dismissedStopped: Readonly<Record<string, string>>): {
+  items: LivePreviewRowItem[];
+  capacitySummary: string | null;
+  brokerSupportsRetireByHost: ReadonlyMap<string, boolean>;
+} {
   const sources = useSessionStore(useShallow(selectPreviewHostSources));
   const hosts = useHosts();
 
@@ -574,30 +659,54 @@ function useCollectedGlobalLivePreviews(
   const meta0 = useGlobalLivePreviews(
     hostEntries[0]?.serverId ?? "",
     Boolean(hostEntries[0]?.artifactsV2),
-  ).data?.versions;
+  ).data;
   const meta1 = useGlobalLivePreviews(
     hostEntries[1]?.serverId ?? "",
     Boolean(hostEntries[1]?.artifactsV2),
-  ).data?.versions;
+  ).data;
   const meta2 = useGlobalLivePreviews(
     hostEntries[2]?.serverId ?? "",
     Boolean(hostEntries[2]?.artifactsV2),
-  ).data?.versions;
+  ).data;
   const meta3 = useGlobalLivePreviews(
     hostEntries[3]?.serverId ?? "",
     Boolean(hostEntries[3]?.artifactsV2),
-  ).data?.versions;
+  ).data;
 
-  return useMemo<LivePreviewRowItem[]>(() => {
+  return useMemo(() => {
     const labels = new Map(hosts.map((host) => [host.serverId, host.label]));
     const metaByHost = new Map<string, readonly PreviewVersion[]>();
+    const orphansByHost = new Map<string, readonly OrphanedPreviewReservation[]>();
+    const brokerSupportsRetireByHost = new Map<string, boolean>();
+    const capacities: PreviewBrokerCapacity[] = [];
     const metaSlots = [meta0, meta1, meta2, meta3];
     metaSlots.forEach((slot, idx) => {
       const entry = hostEntries[idx];
-      if (entry && slot) metaByHost.set(entry.serverId, slot);
+      if (!entry || !slot) return;
+      metaByHost.set(entry.serverId, slot.versions);
+      if (typeof slot.brokerSupportsRetire === "boolean") {
+        brokerSupportsRetireByHost.set(entry.serverId, slot.brokerSupportsRetire);
+      }
+      if (slot.orphanedReservations && slot.orphanedReservations.length > 0) {
+        orphansByHost.set(entry.serverId, slot.orphanedReservations);
+      }
+      if (slot.brokerCapacity) {
+        capacities.push(slot.brokerCapacity);
+      }
     });
-    const all = collectGlobalLivePreviews(hostEntries, labels, metaByHost);
-    return filterDismissedStoppedPreviews(all, dismissedStopped);
+    const all = collectGlobalLivePreviews(hostEntries, labels, metaByHost, orphansByHost);
+    const items = filterDismissedStoppedPreviews(all, dismissedStopped);
+    let capacitySummary: string | null = null;
+    if (capacities.length > 0) {
+      const active = capacities.reduce((sum, cap) => sum + cap.active, 0);
+      const activeLimit = capacities.reduce((sum, cap) => sum + cap.activeLimit, 0);
+      const stopped = capacities.reduce((sum, cap) => sum + cap.stopped, 0);
+      capacitySummary =
+        stopped > 0
+          ? `${active}/${activeLimit} active · ${stopped} stopped`
+          : `${active}/${activeLimit} active`;
+    }
+    return { items, capacitySummary, brokerSupportsRetireByHost };
   }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
 }
 
@@ -614,8 +723,11 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
   const setSort = useLivePreviewCleanupStore((state) => state.setSort);
   const [filter, setFilter] = useState<LivePreviewFilterOption>("all");
   const resetFilter = useCallback(() => setFilter("all"), []);
-  const { cleanupBusy, onDeleteStoppedTrigger, onStopStaleTrigger } = useBatchPreviewCleanup();
-  const items = useCollectedGlobalLivePreviews(dismissedStopped);
+  const { items, capacitySummary, brokerSupportsRetireByHost } =
+    useCollectedGlobalLivePreviews(dismissedStopped);
+  const { cleanupBusy, onDeleteStoppedTrigger, onStopStaleTrigger } = useBatchPreviewCleanup(
+    brokerSupportsRetireByHost,
+  );
 
   const handleOpenWorkspace = useCallback(
     (item: LivePreviewRowItem) => {
@@ -647,12 +759,16 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
           items={items}
           lastUsedAt={lastUsedAt}
           busy={cleanupBusy}
+          capacitySummary={capacitySummary}
+          brokerSupportsRetireByHost={brokerSupportsRetireByHost}
           onDeleteStopped={onDeleteStoppedTrigger}
           onStopStale={onStopStaleTrigger}
         />
       </View>
     ),
     [
+      brokerSupportsRetireByHost,
+      capacitySummary,
       cleanupBusy,
       filter,
       items,
@@ -696,8 +812,11 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
               key={item.key}
               item={item}
               compactContext
+              brokerSupportsRetire={brokerSupportsRetireByHost.get(item.serverId)}
               onOpenWorkspace={
-                item.workspaceId || item.artifactAgentId ? handleOpenWorkspace : undefined
+                !item.isOrphaned && (item.workspaceId || item.artifactAgentId)
+                  ? handleOpenWorkspace
+                  : undefined
               }
               testIDPrefix="global-live-preview"
             />

@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { RestartHoldError } from "./restart-hold.js";
+import { workerHold, type WorkerFinishFacts } from "@getpaseo/protocol/worker-finish";
 import { pendingCodexAsyncQuestions } from "./providers/codex/async-questions.js";
 import type { HeldRestart } from "@getpaseo/protocol/messages";
 import {
@@ -29,9 +30,11 @@ import {
   type ConfirmedLeadLaunch,
   type LeadLaunchRecord,
 } from "./lead-launch/model.js";
+import { captureWorkspaceRootIdentity, type WorkspaceRootIdentity } from "../nodes/client.js";
 import {
   AGENT_LAUNCH_GUIDANCE,
   composeSystemPromptParts,
+  executionNodesGuidance,
   ownerTimeZoneGuidance,
 } from "./system-prompt.js";
 import {
@@ -86,12 +89,15 @@ import {
   type AgentLifecycleStatus,
 } from "@getpaseo/protocol/agent-lifecycle";
 import {
+  getParentAddressFromLabels,
   getParentAgentIdFromLabels,
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
+import type { AgentAddress } from "@getpaseo/protocol/addresses";
+import type { ArchiveWorkerRefusal } from "@getpaseo/protocol/archive-worker-refusal";
 import type { Logger } from "pino";
 import {
   evaluateQuotaReserve,
@@ -520,7 +526,20 @@ function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   config.factoryCodexBoundary = record.config.factoryCodexBoundary;
   config.factoryReviewHead = record.config.factoryReviewHead;
   config.defaultModelId = record.config.defaultModelId;
+  restoreNodeBinding(config, record.config);
   return stripInternalPaseoMcpServer(config);
+}
+
+function restoreNodeBinding(
+  config: AgentSessionConfig,
+  stored: NonNullable<StoredAgentRecord["config"]>,
+): void {
+  if (stored.attachedNodeIds !== undefined) {
+    config.attachedNodeIds = [...stored.attachedNodeIds];
+  }
+  if (stored.primaryNodeId) {
+    config.primaryNodeId = stored.primaryNodeId;
+  }
 }
 
 /** A history loader may have read the record before re-import refreshed its settings. */
@@ -897,6 +916,8 @@ interface ManagedAgentBase {
   id: string;
   provider: AgentProvider;
   cwd: string;
+  /** Trusted (dev, ino, canonicalPath) captured at session registration for Host transfer confinement. */
+  workspaceRootIdentity?: WorkspaceRootIdentity;
   /**
    * Workspace this agent belongs to, stamped at creation. Independent of cwd:
    * cwd answers "where does it run", workspaceId answers "which workspace owns it".
@@ -1234,6 +1255,9 @@ export interface RetiredInternalAgent {
   record: ArchivedStoredAgentRecord;
   lastMessage: string | null;
 }
+
+/** Clear finished's archive answer: archived (or already archived), or why it was left alone. */
+export type GuardedWorkerArchiveResult = { archivedAt: string } | { refused: ArchiveWorkerRefusal };
 
 export class AgentManager {
   private creatorWatchProbe?: (creatorAgentId: string, childAgentId: string) => boolean;
@@ -2154,7 +2178,7 @@ export class AgentManager {
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   /** Agents whose idle session is being released; no run may start until the close settles. */
-  private readonly automaticCloses = new Set<string>();
+  private readonly automaticCloses = new Map<string, "release" | "archive">();
   /** Agents whose closed state is being emitted by an automatic release, not an explicit close. */
   private readonly releasingRuntimes = new Set<string>();
   /**
@@ -6097,7 +6121,7 @@ export class AgentManager {
     settle: (detach?: () => Promise<void>) => Promise<boolean>,
   ): Promise<boolean> {
     if (this.automaticCloses.has(agentId)) return false;
-    this.automaticCloses.add(agentId);
+    this.automaticCloses.set(agentId, "release");
     try {
       return await this.runLifecycleMutation(agentId, async () => {
         const agent = this.agents.get(agentId);
@@ -6142,7 +6166,7 @@ export class AgentManager {
     if (!this.isIdleReleasable(agentId, expected)) return false;
     // The marker, unlike the reservation, cannot be settled by a Stop or a replacement's
     // cancellation timeout, so admission stays closed until the close itself settles.
-    this.automaticCloses.add(agentId);
+    this.automaticCloses.set(agentId, "release");
     const reservation = this.runs.createPendingRun(agentId);
     const hosted = Boolean(this.agents.get(agentId)?.session?.isDurablyHosted?.());
     try {
@@ -6242,8 +6266,8 @@ export class AgentManager {
     this.detachPluginTools(agentId);
     // Idle release, the hosted upgrade release and the runtime collector close a runtime that
     // reopens on demand. Watchers must not take that close as the agent's end.
-    const automatic = condition !== undefined || this.automaticCloses.has(agentId);
-    if (automatic) this.releasingRuntimes.add(agentId);
+    const releasing = condition !== undefined || this.automaticCloses.get(agentId) === "release";
+    if (releasing) this.releasingRuntimes.add(agentId);
     try {
       this.emitClosedAgent(closedAgent, { persist: false });
     } finally {
@@ -6298,11 +6322,159 @@ export class AgentManager {
     await this.assertWorkspaceArchiveAllowed?.(workspaceId);
   }
 
-  async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+  async archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
+  async archiveAgent(
+    agentId: string,
+    worker: { parent: AgentAddress; workerServerId: string },
+  ): Promise<GuardedWorkerArchiveResult>;
+  async archiveAgent(
+    agentId: string,
+    worker?: { parent: AgentAddress; workerServerId: string },
+  ): Promise<{ archivedAt: string } | GuardedWorkerArchiveResult> {
+    if (worker) return this.archiveFinishedWorker(agentId, worker.parent, worker.workerServerId);
     const agent = this.requireAgent(agentId);
     if (agent.workspaceId) await this.assertThreadArchive(agent.workspaceId, agentId);
     await this.messageQueueControl?.pause(agentId);
     return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
+  }
+
+  private async archiveFinishedWorker(
+    agentId: string,
+    expectedParent: AgentAddress,
+    workerServerId: string,
+  ): Promise<GuardedWorkerArchiveResult> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const live = this.agents.get(agentId);
+      const stored = live
+        ? this.registry?.getLoadedRecord(agentId)
+        : await this.requireRegistry().get(agentId);
+      const current = live ?? stored;
+      if (!current) return { refused: "gone" };
+      // Already archived, by another client or with its parent: what Clear asked for is true.
+      if (stored?.archivedAt) return { archivedAt: stored.archivedAt };
+      if (current.internal) return { refused: "not_finished" };
+      const parent = getParentAddressFromLabels(current.labels, workerServerId);
+      if (parent?.agentId !== expectedParent.agentId || parent.serverId !== expectedParent.serverId)
+        return { refused: "moved" };
+      const refusal = this.finishedWorkerRefusal(agentId, live, stored);
+      if (refusal) return { refused: refusal };
+      // The archive takes the workers below, so it waits until they are finished too, and the
+      // worker itself is checked again after that read.
+      if (await this.hasUnfinishedWorkerBelow(agentId, current)) return { refused: "subagents" };
+      const again = this.finishedWorkerRefusal(agentId, this.agents.get(agentId), stored);
+      if (again) return { refused: again };
+
+      // Hold run admission across queue persistence and archive. This path never cancels a turn.
+      this.automaticCloses.set(agentId, "archive");
+      try {
+        await this.assertAgentArchiveAllowed(agentId);
+        await this.messageQueueControl?.pause(agentId);
+        if (live) return await this.archiveAgentUnlocked(agentId);
+        const archivedAt = new Date().toISOString();
+        await this.archiveSnapshotUnlocked(agentId, archivedAt);
+        return { archivedAt };
+      } finally {
+        this.automaticCloses.delete(agentId);
+      }
+    });
+  }
+
+  /**
+   * A finished worker has no hold by the shared rule (`workerHold`, which the app's count also
+   * uses): it stopped (`idle`, or `closed` once its idle session was released) without an error,
+   * no permission prompt, async question or open question waits for the owner, and nothing on its
+   * record (a blocked or review checklist item, an undelivered answer, a usage or quota hold, an
+   * active goal) will wake it. A failed turn's `lastError` survives the release.
+   */
+  private isFinishedWorker(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ): boolean {
+    return this.finishedWorkerRefusal(agentId, live, stored) === null;
+  }
+
+  /** Why a worker is not finished by the rule above, or null when it is. */
+  private finishedWorkerRefusal(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ): ArchiveWorkerRefusal | null {
+    const hold = workerHold(this.workerFinishFacts(agentId, live, stored));
+    // A close or release in progress settles first; Clear can ask again afterwards.
+    if (hold === "working" && this.automaticCloses.has(agentId)) return "not_finished";
+    return hold;
+  }
+
+  /** A worker's facts for the shared rule: its live session when loaded, else its saved record. */
+  private workerFinishFacts(
+    agentId: string,
+    live: LiveManagedAgent | undefined,
+    stored: StoredAgentRecord | null | undefined,
+  ): WorkerFinishFacts {
+    const turnOpen =
+      Boolean(live?.activeTurnId) ||
+      this.hasInFlightRun(agentId) ||
+      this.automaticCloses.has(agentId);
+    if (!live) {
+      return {
+        status: stored?.lastStatus ?? "closed",
+        turnOpen,
+        lastError: stored?.lastError,
+        pendingPermissionCount: pendingCodexAsyncQuestions(stored?.persistence).length,
+        questions: stored?.questions,
+        tasks: stored?.tasks,
+        usageLimitHold: stored?.config?.usageLimitHold,
+        quotaPausedAt: stored?.config?.quotaPausedAt,
+      };
+    }
+    const record = this.registry?.getLoadedRecord(agentId) ?? stored;
+    return {
+      status: live.lifecycle,
+      turnOpen,
+      lastError: live.lastError,
+      pendingPermissionCount: live.pendingPermissions.size + live.inFlightPermissionResponses.size,
+      questions: record?.questions,
+      tasks: record?.tasks,
+      usageLimitHold: live.config.usageLimitHold,
+      quotaPausedAt: live.config.quotaPausedAt,
+      goalState: live.session.goals?.state,
+    };
+  }
+
+  /**
+   * True when a worker that archiving this one would take, at any depth, is not finished. It
+   * follows the cascade: a child in another workspace or with an open tab is detached, not
+   * archived, so it and the workers below it are left out. Internal children never reach the
+   * registry; they are always archived with their parent, so loaded ones are checked as well.
+   */
+  private async hasUnfinishedWorkerBelow(
+    agentId: string,
+    root: Pick<StoredAgentRecord, "workspaceId">,
+  ): Promise<boolean> {
+    const records = (await this.requireRegistry().list()).filter((record) => !record.archivedAt);
+    const childrenOf = (parentId: string, parent: Pick<StoredAgentRecord, "workspaceId">) =>
+      records.filter(
+        (record) =>
+          record.labels?.[PARENT_AGENT_ID_LABEL] === parentId &&
+          !shouldDetachFromArchivedParent(parent, record),
+      );
+    const below = (parentId: string, parent: Pick<StoredAgentRecord, "workspaceId">) => [
+      ...childrenOf(parentId, parent).map((record) => ({ id: record.id, record })),
+      ...[...this.agents.values()]
+        .filter((agent) => agent.internal && getParentAgentIdFromLabels(agent.labels) === parentId)
+        .map((agent) => ({ id: agent.id, record: null })),
+    ];
+    const seen = new Set<string>([agentId]);
+    const pending: Array<{ id: string; record: StoredAgentRecord | null }> = below(agentId, root);
+    while (pending.length > 0) {
+      const { id, record } = pending.pop()!;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (!this.isFinishedWorker(id, this.agents.get(id), record)) return true;
+      pending.push(...below(id, record ?? { workspaceId: this.agents.get(id)?.workspaceId }));
+    }
+    return false;
   }
 
   private async archiveAgentUnlocked(
@@ -9477,6 +9649,7 @@ export class AgentManager {
       });
 
       Object.assign(managed, authority);
+      managed.workspaceRootIdentity = await tryCaptureWorkspaceRootIdentity(managed.cwd);
       await this.restoreGoalPersistence(managed, options);
       // Read history before publishing the agent: a provider failure must leave the
       // session unregistered so the registration catch closes it.
@@ -12078,9 +12251,11 @@ export class AgentManager {
   }
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
+    const nodeGuidance = config.internal ? undefined : executionNodesGuidance(config);
     const daemonAppendSystemPrompt = composeSystemPromptParts(
       config.internal ? undefined : AGENT_LAUNCH_GUIDANCE,
       config.internal ? undefined : ownerTimeZoneGuidance(this.ownerTimeZone),
+      nodeGuidance,
       this.appendSystemPrompt,
     );
     const next = { ...config };
@@ -12410,4 +12585,14 @@ function collectQuestionMediaIds(
     }
   }
   return ids;
+}
+
+async function tryCaptureWorkspaceRootIdentity(
+  cwd: string,
+): Promise<WorkspaceRootIdentity | undefined> {
+  try {
+    return await captureWorkspaceRootIdentity(cwd);
+  } catch {
+    return undefined;
+  }
 }

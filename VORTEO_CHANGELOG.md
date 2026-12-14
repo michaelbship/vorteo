@@ -1,5 +1,51 @@
 # Vorteo changelog
 
+## 26.12.1302 - 2026-12-13
+
+Run agent work on other Macs and Linux machines through Workers, and move an existing Dev container to a Worker with a guided, verified migration. Deleting or archiving a preview now releases its broker reservation.
+
+- Known limitation: public `node-*` Worker binary releases are not published yet because the release signing key is not configured. Dev migration builds its pinned Worker payload on the Host; a standalone Worker machine installs from a staged, checksummed payload.
+
+### Features
+
+- Add the unified, zero-dependency Go Worker daemon (`tools/vorteo-node`, installed as `vorteo-worker` with `vorteo-node` alias) for macOS and Linux (`arm64`/`amd64`) with pinned TLS 1.3 mTLS, three local execution profiles (`full-user` / Full access, `scoped-user` / Workspace only with Go 1.24 `os.OpenRoot` jails for `fs`/`transfer` and `exec` disabled, and `multi-tenant-system` / Shared machine with non-root OS user isolation and dropped-privilege `_fs-helper`), DRF fair-share scheduling with a 24-hour half-life WAL ledger, a 4-rung latency/pressure ladder with a decoupled local `oMLX` pressure and reservation hook, monotonic ECDSA-signed hash-chain audit logging verified on canonical raw UTF-8 wire bytes, live `peers.json` reload, resumable 4 MiB SHA-256 transfers, and an Ed25519-verified self-updater with health checks and automatic rollback.
+- Add independent beta/stable GitHub Actions release automation (`.github/workflows/vorteo-node-release.yml`) and one-line POSIX bootstrap installer (`scripts/vorteo-node/install-node.sh`) under non-`v*` `node-*` tags.
+- Wire Workers into `@getpaseo/protocol` (`nodes.*` RPCs, `features.executionNodes`, optional `attachedNodeIds` and `primaryNodeId`), `@getpaseo/server` (`ExecutionNodeRegistry`, `PinnedNodeAgent` pre-request mTLS pinning, fingerprint-scoped `NodeAuditWitness` preserving historical logs across re-linking, default-deny affirmatively attached native/MCP tools `node_status`, `node_exec`, `node_fs`, and workspace-confined `O_NOFOLLOW` `node_transfer`), `@getpaseo/client`, `@getpaseo/cli` (`vorteo worker` with `node` alias), and `@getpaseo/app` (unified Settings → System → **Workers** surface replacing rigid "Environments", Stage 1 multi-select **Workers** picker across New Workspace and draft tabs, and human-friendly profile labels).
+- Add a guided 4-step legacy Dev container migration flow (`inspect-migration`, inert-only descriptor-bound `dir_fd` `migrate-data` with content-SHA-256 freshness digests, verified backup and copied-Host manifest receipts, SHA-256 content-conflict and unreadable-entry blocking across both `remove` and `convert-to-node`, and normalized/confined container `cwd` remapping, followed by either permanent container removal or fail-closed recoverable `convert-to-node` replacement using a version-pinned SHA-256-verified worker payload, `supervisord` cutover, live self-authenticated `/v1/health` + `doctor --live --expect-profile` verification, and accurate legacy `paseo` restoration or failure reporting while all primary conversations live permanently on Home).
+- Fix `useSystemHealthRows` in `@getpaseo/app` to guard missing `installation.environments` with `NO_ENVIRONMENTS`, and fix the missing closing brace in `devContainerRunning`'s Docker `inspect --format` JSON template.
+- Simplify fresh Host installation (`install.sh` and `scripts/installer/demo.mjs`) to default to Host-only (`devContainer: false`) with zero default Docker dependency while preserving optional `--dev-container=yes`, demo step coverage (`scripts/installer/progress.test.mjs`), and legacy Dev container adoption.
+
+### Security & Fixes
+
+- Required per-request authenticated owner authority (`mobile`/`browser` client, `principalId === "owner"`, and password socket credential) for global `previews.action.request` deletes and unloaded-author cross-scope fallback, and required `versionId` and `lineage` to agree before deleting a lineage.
+- Gated `previewRetire` and broker retirement on positive broker consumer support (`capabilities.retire: true` in fresh `preview-status.json`), waited for terminal `"retired"` confirmation (`outcome: "retired"`) before removing rows or artifact metadata in both the UI and workspace archive, and preserved broker-backed, unretired, or unknown rows on unavailable channels, stale snapshots, status/origin disagreement, unreadable origin inventories, failures, or older consumers while keeping demonstrably standalone URL cleanup and deletion usable.
+
+### Fixes
+
+- Decoupled preview broker active route capacity (default 32) from settled stopped reservations (default 64 with 72h TTL and LRU reclamation), auto-reclaimed archived-workspace reservations after a 60s grace window, bounded stop-replay tombstones to 24h, and added a 24h cross-workspace port cooldown on retired ports.
+- Wired single-row and batch Live previews deletion and workspace archival to retire real broker reservations (`mode: "retire"`, gated by `features.previewRetire`), and surfaced broker capacity and orphaned archived-workspace reservations in `preview-status.json` and the global Live previews sidebar.
+- Added capability-gated global owner artifact deletion (`scope: "global"` behind `features.previewsGlobalDelete`, plus unloaded/deleted authoring-thread fallback) so deleting old previews from the global Live previews sidebar never fails with "That artifact is not in this workspace." while agent MCP tools and per-thread cards remain workspace-scoped.
+- Updated `file-explorer-context-actions.spec.ts` to match PR #988's opened-file bytes download boundary: preview toolbar tests assert zero `file_download_token_request` traffic, while the held-request pending/persistent-failure/retry test exercises the file explorer download action that still requests a daemon download token.
+- Clear finished keeps failed managed workers visible so you can inspect their errors and archive them individually.
+- Keep a workspace mounted while a file or plugin tab from another group member holds unsaved changes.
+- A Host operator can reclaim a stopped native preview reservation after the owner releases its exact address. The broker retains the stop time so queued starts cannot revive a retired preview.
+- A fresh stop after retirement checks the registered service and confirms it stopped, even when someone started it independently. The stop leaves the reclaimed slot free.
+- An unconfirmed stop still blocks stale starts after a broker reload. A queued stop can retry the service until a stop is confirmed.
+- Retirement withdraws the gallery claim before reusing the port. A stale stop reports a newer reservation, and stopping an unreserved service leaves capacity available.
+- A stop queued during the first port allocation stops the preview and withdraws its publication. After an operator retires a reservation, its replacement refuses stops queued before the replacement was created. Legacy stop placeholders free their slots while preserving confirmed stops and unconfirmed attempts separately.
+- Keep Clear finished eligibility correct alongside grouped and paged subagent rows.
+- After Clear finished, a line under the Subagents heading says how many were cleared and names each worker it kept or could not archive, with the reason. It stays until you dismiss it or press Clear again, even if no rows remain, and rows leave only once their host has archived them.
+- Clear finished now clears workers whose idle session was released, and its button counts the same finished workers as the heading and the folded line. Failed workers, including ones released after a failed turn, stay, and so do workers with a question waiting or something on record that will wake them. Against a daemon that is not yet updated, the card groups workers as before, Clear takes the same finished group, and it waits while the app reconnects. The sidebar's active subagent count drops a child as soon as its archive is pending.
+- Stop web loading spinners, nine-dot loaders and status rings when their tab or panel is hidden or reduced motion is enabled.
+- Keep workspaces with unsaved panel changes mounted until the changes are saved or discarded. The usual limits of ten workspaces for ten minutes on web and one on native still apply to other workspaces.
+
+### Maintenance
+
+- Merge main into the hidden web animation work and keep its interface inventory entry beside main's session message search entry.
+- Withdraw this branch's lower workspace retention limits before release. Web keeps up to ten mounted workspaces for ten minutes, as on `main`. Workspaces with unsaved panel changes still stay mounted beyond those limits.
+- Bring Clear finished's one finished rule and result line up to date with `main`'s faster subagent lookups and shared state words.
+- Bring Clear finished up to date with `main` after provider continuity (#981) and lab readiness declarations (#982).
+
 ## 26.12.1301 - 2026-12-13
 
 You can review model changes, inspect proposed instructions, and finish a Host upgrade while Dev is offline.

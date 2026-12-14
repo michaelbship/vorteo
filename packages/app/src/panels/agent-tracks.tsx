@@ -19,6 +19,7 @@ import { useSettings } from "@/hooks/use-settings";
 import { PluginComposerPills } from "@/plugins";
 import { useSessionStore } from "@/stores/session-store";
 import {
+  type ArchiveFinishedResult,
   type ArchiveFinishedStatus,
   useArchiveSubagent,
   useDetachSubagent,
@@ -42,7 +43,10 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows,
   tasks,
   archiveFinishedStatus,
+  archiveFinishedResult,
   onArchiveFinished,
+  archiveFinishedReady,
+  onDismissArchiveFinishedResult,
   hasPluginComposerPills,
 }: {
   serverId: string;
@@ -52,7 +56,10 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows: SubagentRow[];
   tasks: TodoEntry[] | undefined;
   archiveFinishedStatus: ArchiveFinishedStatus;
+  archiveFinishedResult?: ArchiveFinishedResult | null;
   onArchiveFinished: (addresses: readonly AgentAddress[]) => void;
+  archiveFinishedReady: boolean;
+  onDismissArchiveFinishedResult?: () => void;
   hasPluginComposerPills: boolean;
 }): ReactElement | null {
   const { tabId } = usePaneContext();
@@ -135,6 +142,9 @@ export const AgentTracks = memo(function AgentTracks({
         onArchiveSubagent={archiveSubagent}
         onArchiveFinished={onArchiveFinished}
         archiveFinishedStatus={archiveFinishedStatus}
+        archiveFinishedReady={archiveFinishedReady}
+        archiveFinishedResult={archiveFinishedResult}
+        onDismissArchiveFinishedResult={onDismissArchiveFinishedResult}
         onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
       />
       <BackgroundWorkCard
@@ -221,7 +231,10 @@ export function AgentHistoryTracks({
       subagentRows={subagentRows}
       tasks={tasks}
       archiveFinishedStatus={archive.status}
+      archiveFinishedResult={archive.result}
       onArchiveFinished={archive.archiveFinished}
+      archiveFinishedReady={archive.ready}
+      onDismissArchiveFinishedResult={archive.dismissResult}
       hasPluginComposerPills={hasPluginComposerPills}
     />
   );
