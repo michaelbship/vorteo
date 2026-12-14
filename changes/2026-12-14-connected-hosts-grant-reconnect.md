@@ -1,6 +1,6 @@
 ### Fixes
 
-- Restore connected-host observations when a logical client retries before its parent has reconnected. The recovered route uses the current permission ceiling.
+- Restore connected-host observations when a logical client retries before its parent has reconnected. Integration tests verify the destination releases each old channel. The recovered route uses the current permission ceiling.
 
 ## Maintenance review
 
