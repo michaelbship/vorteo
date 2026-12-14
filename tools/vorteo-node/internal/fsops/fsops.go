@@ -1,6 +1,6 @@
 // Package fsops implements profile-enforced remote filesystem operations
-// (list, stat, read, write, edit, glob, search, mkdir, delete) with audit logging,
-// Go 1.24 os.OpenRoot kernel jails, and privilege-dropped multi-tenant helper execution.
+// (list, stat, read, write, edit, glob, search, mkdir, delete) with audit logging
+// and Go 1.24 os.OpenRoot kernel jails.
 package fsops
 
 import (
@@ -8,13 +8,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"sort"
@@ -25,7 +23,6 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/profile"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
-	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
 
 const (
@@ -35,22 +32,9 @@ const (
 	defaultMaxList = 500
 )
 
-// HelperRequest is the JSON stdin payload for `vorteo-node _fs-helper fs`.
-type HelperRequest struct {
-	Access  profile.AccessContext `json:"access"`
-	Request protocol.FSRequest    `json:"request"`
-}
-
-// HelperResponse is the JSON stdout payload for `vorteo-node _fs-helper fs`.
-type HelperResponse struct {
-	Response protocol.FSResponse `json:"response"`
-	Error    string              `json:"error,omitempty"`
-}
-
 // Handler executes audited, profile-scoped filesystem requests.
 type Handler struct {
-	auditLog  *audit.Logger
-	HelperBin string // optional override for testing; defaults to os.Executable()
+	auditLog *audit.Logger
 }
 
 // New creates a new filesystem operations handler.
@@ -59,7 +43,7 @@ func New(aud *audit.Logger) *Handler {
 }
 
 // Execute validates capabilities and profile boundaries, logs audit intent before mutations,
-// and executes req (dropping privileges via `_fs-helper` in multi-tenant-system).
+// and executes req inside the unprivileged Worker user context.
 func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) (protocol.FSResponse, error) {
 	isWrite := req.Action == "write" || req.Action == "edit" || req.Action == "mkdir" || req.Action == "delete"
 	neededCap := protocol.CapFSRead
@@ -110,12 +94,7 @@ func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) 
 		}
 	}
 
-	var resp protocol.FSResponse
-	if access.Profile == protocol.ProfileMultiTenantSystem {
-		resp, err = h.executeViaHelper(access, req)
-	} else {
-		resp, err = ExecuteLocal(access, req)
-	}
+	resp, err := ExecuteLocal(access, req)
 
 	decision := "allowed"
 	reason := ""
@@ -140,78 +119,6 @@ func (h *Handler) Execute(access profile.AccessContext, req protocol.FSRequest) 
 		return protocol.FSResponse{}, fmt.Errorf("audit witness error: %w", audErr)
 	}
 	return resp, err
-}
-
-// RunHelper implements `vorteo-node _fs-helper fs`, reading a JSON HelperRequest from stdin
-// and writing a JSON HelperResponse to stdout.
-func RunHelper(stdin io.Reader, stdout io.Writer) error {
-	var hreq HelperRequest
-	if err := json.NewDecoder(io.LimitReader(stdin, 16<<20)).Decode(&hreq); err != nil {
-		return encodeHelperResp(stdout, HelperResponse{Error: fmt.Sprintf("decode fs helper request: %v", err)})
-	}
-	// Defense in depth: never execute multi-tenant filesystem operations as root.
-	if hreq.Access.Profile == protocol.ProfileMultiTenantSystem && os.Geteuid() == 0 {
-		return encodeHelperResp(stdout, HelperResponse{Error: "refusing multi-tenant fs helper execution as root (euid=0)"})
-	}
-	resp, err := ExecuteLocal(hreq.Access, hreq.Request)
-	if err != nil {
-		return encodeHelperResp(stdout, HelperResponse{Error: err.Error()})
-	}
-	return encodeHelperResp(stdout, HelperResponse{Response: resp})
-}
-
-func encodeHelperResp(w io.Writer, hr HelperResponse) error {
-	return json.NewEncoder(w).Encode(hr)
-}
-
-func (h *Handler) executeViaHelper(access profile.AccessContext, req protocol.FSRequest) (protocol.FSResponse, error) {
-	u, err := sys.LookupOSUser(access.OSUser)
-	if err != nil {
-		return protocol.FSResponse{}, fmt.Errorf("multi-tenant osUser %q lookup failed: %w", access.OSUser, err)
-	}
-	bin := h.HelperBin
-	if bin == "" {
-		bin, err = os.Executable()
-		if err != nil {
-			return protocol.FSResponse{}, fmt.Errorf("resolve helper executable: %w", err)
-		}
-	}
-	payload, err := json.Marshal(HelperRequest{Access: access, Request: req})
-	if err != nil {
-		return protocol.FSResponse{}, err
-	}
-	cmd := exec.Command(bin, "_fs-helper", "fs")
-	cmd.Stdin = bytes.NewReader(payload)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	cmd.Env = []string{
-		"PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-		"HOME=" + u.HomeDir,
-		"USER=" + u.Username,
-		"LANG=en_US.UTF-8",
-	}
-	// Always set OS credentials when running as root or when target UID differs from current euid.
-	if os.Geteuid() == 0 || uint32(os.Geteuid()) != u.UID {
-		sys.ConfigureCommand(cmd, &u)
-	} else {
-		sys.ConfigureCommand(cmd, nil)
-	}
-	if err := cmd.Run(); err != nil {
-		msg := strings.TrimSpace(stderr.String())
-		if msg != "" {
-			return protocol.FSResponse{}, fmt.Errorf("fs helper failed: %s (%w)", msg, err)
-		}
-		return protocol.FSResponse{}, fmt.Errorf("fs helper failed: %w", err)
-	}
-	var hresp HelperResponse
-	if err := json.Unmarshal(stdout.Bytes(), &hresp); err != nil {
-		return protocol.FSResponse{}, fmt.Errorf("decode fs helper response: %w", err)
-	}
-	if hresp.Error != "" {
-		return protocol.FSResponse{}, errors.New(hresp.Error)
-	}
-	return hresp.Response, nil
 }
 
 // ExecuteLocal performs the profile-jailed filesystem operation in the current OS process

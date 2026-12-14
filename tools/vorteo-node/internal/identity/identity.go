@@ -38,9 +38,8 @@ type PeerGrant struct {
 	CertPEM         string                `json:"certPem"`
 	Endpoint        string                `json:"endpoint,omitempty"`     // used for outbound reverse-dial & witness push
 	Direction       string                `json:"direction"`              // "inbound" | "outbound" | "both"
-	Tenant          string                `json:"tenant"`                 // fair-share tenant key
-	OSUser          string                `json:"osUser,omitempty"`       // required in multi-tenant-system profile
-	AllowedRoots    []string              `json:"allowedRoots,omitempty"` // required in scoped-user / multi-tenant-system
+	Tenant          string                `json:"tenant"`                 // caller Host grouping label
+	AllowedRoots    []string              `json:"allowedRoots,omitempty"` // required in scoped-user
 	DefaultRoot     string                `json:"defaultRoot,omitempty"`
 	Capabilities    []protocol.Capability `json:"capabilities"`
 	ShareWeight     float64               `json:"shareWeight,omitempty"`     // default 1.0
@@ -52,20 +51,24 @@ type PeerGrant struct {
 
 // Config is the local Node configuration stored in <stateDir>/config.json.
 type Config struct {
-	NodeID            string                    `json:"nodeId"`
-	Name              string                    `json:"name"`
-	Profile           protocol.ExecutionProfile `json:"profile"`
-	AuditMode         protocol.AuditMode        `json:"auditMode"`
-	ListenAddr        string                    `json:"listenAddr"`
-	PressureSocket    string                    `json:"pressureSocket,omitempty"`
-	UpdateChannel     string                    `json:"updateChannel"`
-	UpdateManifestURL string                    `json:"updateManifestUrl,omitempty"`
-	UpdatePublicKey   string                    `json:"updatePublicKey,omitempty"`  // hex-encoded Ed25519 pubkey
-	MaxMemoryMiB      int64                     `json:"maxMemoryMiB,omitempty"`     // 0 = auto-detect
-	ReservedOSMiB     int64                     `json:"reservedOsMiB,omitempty"`    // default 16384 or 15%
-	MinFreeDiskBytes  int64                     `json:"minFreeDiskBytes,omitempty"` // 0 = disabled (OS free-disk floor)
-	AllowedRoots      []string                  `json:"allowedRoots,omitempty"`     // default roots for scoped-user
-	DefaultRoot       string                    `json:"defaultRoot,omitempty"`
+	NodeID              string                    `json:"nodeId"`
+	Name                string                    `json:"name"`
+	Profile             protocol.ExecutionProfile `json:"profile"`
+	AuditMode           protocol.AuditMode        `json:"auditMode"`
+	ListenAddr          string                    `json:"listenAddr"`
+	PressureSocket      string                    `json:"pressureSocket,omitempty"`
+	UpdateChannel       string                    `json:"updateChannel"`
+	UpdateManifestURL   string                    `json:"updateManifestUrl,omitempty"`
+	UpdatePublicKey     string                    `json:"updatePublicKey,omitempty"`     // hex-encoded Ed25519 pubkey
+	MaxMemoryMiB        int64                     `json:"maxMemoryMiB,omitempty"`        // 0 = auto-detect
+	ReservedOSMiB       int64                     `json:"reservedOsMiB,omitempty"`       // default 16384 or 15%
+	MinFreeDiskBytes    int64                     `json:"minFreeDiskBytes,omitempty"`    // 0 = disabled (OS free-disk floor)
+	Governor            string                    `json:"governor,omitempty"`            // "" | "none" | "steward"
+	GovernorStatusPath  string                    `json:"governorStatusPath,omitempty"`  // optional governor snapshot path
+	GovernorWrapCommand string                    `json:"governorWrapCommand,omitempty"` // optional governor wrapper binary
+	GovernorWrapMinMiB  int64                     `json:"governorWrapMinMiB,omitempty"`  // minimum job MiB to wrap (default 4096)
+	AllowedRoots        []string                  `json:"allowedRoots,omitempty"`        // default roots for scoped-user
+	DefaultRoot         string                    `json:"defaultRoot,omitempty"`
 }
 
 type fileMeta struct {
@@ -309,6 +312,9 @@ func Open(root string) (*Store, error) {
 		return nil, err
 	}
 	if !cfg.Profile.Valid() {
+		if cfg.Profile == "multi-tenant-system" {
+			return nil, errors.New("profile \"multi-tenant-system\" was removed in zero-root vorteo-worker: run one unprivileged \"full-user\" Worker per OS user account instead (preserving your existing state directory untouched)")
+		}
 		return nil, fmt.Errorf("invalid profile in config.json: %q", cfg.Profile)
 	}
 	cert, err := tls.LoadX509KeyPair(filepath.Join(root, "node.crt"), filepath.Join(root, "node.key"))
