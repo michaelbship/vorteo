@@ -367,19 +367,20 @@ elif [ -n "$LOCAL_BINARY" ]; then
   SOURCE_BIN="$LOCAL_BINARY"
 else
   if [ -z "$TAG" ]; then
+    RELEASES_JSON="${TMP_DIR}/releases.json"
     for PAGE in 1 2 3 4 5; do
       API_URL="https://api.github.com/repos/${REPO}/releases?per_page=100&page=${PAGE}"
-      BODY="$(curl -fsSL "$API_URL")"
-      TAG="$(printf '%s\n' "$BODY" | awk -v ch="$CHANNEL" '
+      curl -fsSL "$API_URL" -o "$RELEASES_JSON"
+      TAG="$(awk -v ch="$CHANNEL" '
         /"tag_name":/ {
           gsub(/[",]/, "", $2);
           if ($2 ~ /^node-/) {
             if (ch == "beta" && $2 ~ /-beta\./) { print $2; exit }
             if (ch == "stable" && $2 !~ /-beta\./) { print $2; exit }
           }
-        }')"
+        }' "$RELEASES_JSON")"
       [ -n "$TAG" ] && break
-      printf '%s\n' "$BODY" | grep -q '"tag_name"' || break
+      grep -q '"tag_name"' "$RELEASES_JSON" || break
     done
     if [ -z "$TAG" ]; then
       echo "No vorteo-worker release found for channel '${CHANNEL}' in ${REPO}." >&2
@@ -407,7 +408,7 @@ fi
 # Validate existing Worker state BEFORE swapping `current` so an incompatible
 # legacy state directory (e.g. multi-tenant-system) never leaves a crash-looping service.
 if [ -f "${STATE_DIR}/config.json" ]; then
-  EXISTING_PROFILE="$(sed -n 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "${STATE_DIR}/config.json" | head -n 1)"
+  EXISTING_PROFILE="$(sed -n -e 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e '/"profile"[[:space:]]*:/q' "${STATE_DIR}/config.json")"
   if [ "$EXISTING_PROFILE" = "multi-tenant-system" ]; then
     echo "Refusing to upgrade legacy 'multi-tenant-system' Worker at ${STATE_DIR}: zero-root vorteo-worker runs one unprivileged full-user Worker per OS user account. Existing state and service were left untouched." >&2
     exit 1
