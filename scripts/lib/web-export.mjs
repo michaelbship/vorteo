@@ -26,9 +26,13 @@ function optionalStat(file) {
   });
 }
 
+function manageableDirectory(stat) {
+  return stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o700) === 0o700;
+}
+
 async function privateDirectory(directory) {
   const stat = await optionalStat(directory);
-  return stat && stat.isDirectory() && stat.uid === process.getuid() && (stat.mode & 0o077) === 0;
+  return stat && manageableDirectory(stat) && (stat.mode & 0o077) === 0;
 }
 
 async function protectedReleaseRoot(directory, work, repository) {
@@ -42,7 +46,7 @@ async function protectedReleaseRoot(directory, work, repository) {
     return false;
   for (let current = directory; ; current = path.dirname(current)) {
     const stat = await fs.lstat(current);
-    if (current === directory && stat.uid !== process.getuid()) return false;
+    if (current === directory && !manageableDirectory(stat)) return false;
     const marker = path.join(current, ".git");
     const checkout = await optionalStat(marker);
     if (checkout && (!checkout.isDirectory() || (await optionalStat(path.join(marker, "HEAD")))))
@@ -68,7 +72,12 @@ async function safeCacheTree(directory, device, depth = 0) {
     if (stat.uid !== process.getuid() || stat.dev !== device || (stat.mode & 0o022) !== 0)
       return false;
     if (depth < 2) {
-      if (!stat.isDirectory() || !(await safeCacheTree(file, device, depth + 1))) return false;
+      if (
+        !stat.isDirectory() ||
+        (stat.mode & 0o700) !== 0o700 ||
+        !(await safeCacheTree(file, device, depth + 1))
+      )
+        return false;
     } else if (!stat.isFile() || stat.nlink !== 1) return false;
   }
   return true;
@@ -88,8 +97,9 @@ async function takeRetainedCache(root, cache, device) {
   return slot;
 }
 
-// The configured Host root and OS ownership separate this store from other users
-// and Dev guests. Processes with the Host UID can write structurally valid bytes.
+// This helper does not inspect guest mounts. Guest confidentiality requires the
+// release root to be outside every guest-readable mount, including read-only mounts.
+// Processes with the Host UID can write structurally valid bytes.
 export async function withApprovedWebExport(
   {
     work,
@@ -104,7 +114,7 @@ export async function withApprovedWebExport(
   exportWeb,
 ) {
   const job = await fs.lstat(work);
-  if (!job.isDirectory() || job.uid !== process.getuid() || (job.mode & 0o022) !== 0)
+  if (!manageableDirectory(job) || (job.mode & 0o022) !== 0)
     throw new Error("Expected a protected approved build job");
   const inputs = Object.entries(env).filter(([name]) => name !== "PASEO_METRO_CACHE_DIRECTORY");
   const key = crypto
@@ -128,6 +138,7 @@ export async function withApprovedWebExport(
     const cache = path.join(scratch, "cache");
     const transforms = path.join(cache, key);
     const attemptOutput = path.join(scratch, "export");
+    let exportFailed = false;
     try {
       if (
         attempt === 0 &&
@@ -151,6 +162,7 @@ export async function withApprovedWebExport(
           attemptOutput,
         );
       } catch (error) {
+        exportFailed = true;
         if (restored) continue;
         throw error;
       }
@@ -161,7 +173,11 @@ export async function withApprovedWebExport(
       }
       return;
     } finally {
-      await fs.rm(scratch, { recursive: true, force: true });
+      await fs.rm(scratch, { recursive: true, force: true }).catch((error) => {
+        if (!exportFailed) throw error;
+        // Leave inaccessible remnants in this job. The next attempt has its own scratch.
+        console.warn(`Could not remove failed Metro scratch ${scratch}: ${error.message}`);
+      });
     }
   }
 }

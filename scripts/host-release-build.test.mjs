@@ -6,6 +6,93 @@ import test from "node:test";
 import { FileStore } from "metro-cache";
 import { withApprovedWebExport } from "./lib/web-export.mjs";
 
+test(
+  "non-root FileStore EACCES selects cold or retries once in fresh scratch",
+  {
+    skip: process.getuid() === 0 && "requires unprivileged filesystem access",
+  },
+  async (t) => {
+    assert.notEqual(process.getuid(), 0);
+    const fixture = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "metro-mode-")));
+    const releaseRoot = path.join(fixture, "releases");
+    const sourceRepository = path.join(fixture, "source");
+    const locked = [];
+    t.after(async () => {
+      for (const bucket of locked) {
+        await fs.chmod(bucket, 0o700).catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+        });
+      }
+      await fs.rm(fixture, { recursive: true, force: true });
+    });
+    await fs.mkdir(releaseRoot, { mode: 0o700 });
+    await fs.mkdir(sourceRepository);
+    const key = Buffer.from("abcd", "hex");
+    const another = Buffer.from("abce", "hex");
+    async function build(action) {
+      const work = await fs.mkdtemp(path.join(releaseRoot, "job-"));
+      const output = path.join(work, "published");
+      await withApprovedWebExport(
+        {
+          work,
+          output,
+          releaseRoot,
+          sourceRepository,
+          sourceHash: "fixture",
+          commit: "fixture",
+          npmVersion: "10",
+        },
+        async (env, out) => {
+          await fs.mkdir(out);
+          await action(new FileStore({ root: env.PASEO_METRO_CACHE_DIRECTORY }), env, out);
+        },
+      );
+      return output;
+    }
+    await build((store) => store.set(key, "seed"));
+    const slot = path.join(releaseRoot, ".approved-metro-v1", "retained");
+    const [identity] = await fs.readdir(slot);
+    const bucket = path.join(slot, identity, "ab");
+    locked.push(bucket);
+    await fs.chmod(bucket, 0o500);
+    const retained = new FileStore({ root: path.dirname(bucket) });
+    assert.equal(await retained.get(key), "seed");
+    await assert.rejects(retained.set(another, "blocked"), { code: "EACCES" });
+    let initialCalls = 0;
+    await build(async (store) => {
+      initialCalls++;
+      assert.equal(await store.get(key), null);
+    });
+    assert.equal(initialCalls, 1);
+    await fs.chmod(bucket, 0o700);
+    const attempts = [];
+    let writeError;
+    const output = await build(async (store, env, out) => {
+      attempts.push([env.TMPDIR, env.PASEO_METRO_CACHE_DIRECTORY, out]);
+      if (attempts.length === 1) {
+        assert.equal(await store.get(key), "seed");
+        const leasedBucket = path.join(env.PASEO_METRO_CACHE_DIRECTORY, "ab");
+        locked.push(leasedBucket);
+        await fs.chmod(leasedBucket, 0o500);
+        await fs.writeFile(path.join(out, "partial"), "failed");
+        await store.set(another, "blocked").catch((error) => {
+          writeError = error.code;
+          throw error;
+        });
+        assert.fail("FileStore wrote into a read-only bucket");
+      }
+      assert.equal(await store.get(key), null);
+      await store.set(key, "fresh");
+      await fs.writeFile(path.join(out, "index.html"), "complete");
+    });
+    assert.equal(attempts.length, 2);
+    assert.equal(writeError, "EACCES");
+    attempts[0].forEach((entry, i) => assert.notEqual(entry, attempts[1][i]));
+    assert.deepEqual(await fs.readdir(output), ["index.html"]);
+    assert.equal(await retained.get(key), "fresh");
+  },
+);
+
 test("approved exports lease a matching Host account cache and discard failed attempts", async (t) => {
   const fixture = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "approved-export-")));
   t.after(() => fs.rm(fixture, { recursive: true, force: true }));
