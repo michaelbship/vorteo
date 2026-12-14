@@ -12792,6 +12792,11 @@ export class AgentManager {
     return null;
   }
 
+  /** Whether an agent on this provider can launch without tools; only Claude accounts can. */
+  supportsToolLessLaunch(provider: AgentProvider): boolean {
+    return this.resolveProviderFamily(provider) === TOOL_LESS_PROVIDER_FAMILY;
+  }
+
   private assertToolLessProvider(provider: AgentProvider): void {
     if (this.resolveProviderFamily(provider) !== TOOL_LESS_PROVIDER_FAMILY) {
       throw new ToolAccessError(

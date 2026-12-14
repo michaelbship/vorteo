@@ -15,6 +15,7 @@ import {
 import { createEvidenceGit } from "./gate-bootstrap.js";
 import type { LocalRunnerDependencies } from "./runner-adapters.js";
 import type { RunnerOpenInput, RunnerRole } from "./types.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 const shaPattern = /^[a-f0-9]{40}$/;
@@ -403,7 +404,7 @@ async function git(cwd: string, args: string[]): Promise<string> {
   );
   const result = await execute("git", ["-c", "core.hooksPath=/dev/null", ...args], {
     cwd,
-    env: { ...env, GIT_TERMINAL_PROMPT: "0" },
+    env: await gitProcessEnv({ cwd, env: { ...env, GIT_TERMINAL_PROMPT: "0" } }),
     timeout: 30_000,
     maxBuffer: 1024 * 1024,
   });
