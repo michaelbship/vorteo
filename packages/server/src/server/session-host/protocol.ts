@@ -38,6 +38,9 @@ export const FACTORY_CLOSE_HELLO_SUFFIX = ` [factory-orphan-close-v1]${FACTORY_C
 // v2, which requires native transcript custody too. Older peers still negotiate the trailing
 // managed Codex and orphan close capabilities.
 export const FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX = ` [factory-private-acceptance-native-history-v2]${FACTORY_CLOSE_HELLO_SUFFIX}`;
+// COMPAT(claudeMemoryPool): added in 26.12. Remove after 2027-06-12 once both peers accept
+// extensible hello fields. Strict v1 peers need the release label and its existing suffixes.
+export const CLAUDE_MEMORY_POOL_HELLO_SUFFIX = ` [claude-memory-pool-v1]${FACTORY_PRIVATE_ACCEPTANCE_HELLO_SUFFIX}`;
 export const FactoryCodexBoundarySchema = z.enum(["checkout-write", "no-tool-effects"]);
 export const FactoryCodexPlacementSchema = z
   .object({
@@ -241,6 +244,7 @@ export const SessionHostReplySchema = z.discriminatedUnion("type", [
       factoryManagedCodex: z.literal(true).optional(),
       factoryOrphanClose: z.literal(true).optional(),
       factoryPrivateAcceptance: z.literal(true).optional(),
+      claudeMemoryPool: z.literal(true).optional(),
     })
     .strict(),
   z.object({ type: z.literal("result"), requestId: IdSchema, value: JsonSchema }).strict(),

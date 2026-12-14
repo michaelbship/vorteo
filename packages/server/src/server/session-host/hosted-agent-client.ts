@@ -104,6 +104,14 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms).unref());
 }
 
+interface HostedOpenInput {
+  request: HostedOpenRequest;
+  agentId: string;
+  config: AgentSessionConfig;
+  launchContext: AgentLaunchContext;
+  requirePrivateAcceptance?: true;
+}
+
 interface EligibilityInput {
   config: AgentSessionConfig;
   launchContext?: AgentLaunchContext;
@@ -686,14 +694,34 @@ export function createHostedAgentClient(input: {
     return existing;
   }
 
+  async function attachBeforeUnsupportedPoolOpen(
+    client: SessionHostClient,
+    params: HostedOpenInput,
+  ): Promise<HostedAgentSession | null> {
+    const usesMemoryPool =
+      inner.provider === "claude" &&
+      input.runtimeSettings?.memoryPool !== undefined &&
+      !params.config.factoryReviewHead &&
+      params.config.toolAccess !== "none";
+    if (!usesMemoryPool || client.claudeMemoryPool) return null;
+
+    // An older host may already own this session. Preserve takeover before refusing a new open.
+    const existing = await attachExisting({
+      client,
+      agentId: params.agentId,
+      config: params.config,
+      launchEnv: params.launchContext.env,
+      requirePrivateAcceptance: params.requirePrivateAcceptance,
+    });
+    if (existing) return existing;
+    throw new SessionHostClientError(
+      "version",
+      "Update the session host to use Claude memory pools.",
+    );
+  }
+
   async function open(
-    params: {
-      request: HostedOpenRequest;
-      agentId: string;
-      config: AgentSessionConfig;
-      launchContext: AgentLaunchContext;
-      requirePrivateAcceptance?: true;
-    },
+    params: HostedOpenInput,
     retried = false,
     /** The accounts recorded before the first attempt, which the retry would otherwise see as ours. */
     prior?: readonly string[],
@@ -703,6 +731,8 @@ export function createHostedAgentClient(input: {
       await noHostForOpen(params);
       return null;
     }
+    const existingPoolSession = await attachBeforeUnsupportedPoolOpen(client, params);
+    if (existingPoolSession) return existingPoolSession;
     const factoryManagedCodex = await managedBinding(params.agentId, params.config, client);
     const request = factoryManagedCodex
       ? {
@@ -1006,6 +1036,7 @@ export function createHostedAgentClient(input: {
     listImportableSessions: inner.listImportableSessions?.bind(inner),
     importSession: inner.importSession?.bind(inner),
     ...nativeSessionCarry(inner),
+    readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),

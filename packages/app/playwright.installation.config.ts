@@ -15,7 +15,12 @@ export default defineConfig({
   workers: 1,
   timeout: 120_000,
   expect: { timeout: 10_000 },
-  use: { screenshot: "only-on-failure", trace: "retain-on-failure" },
+  // Capturing full traces on every packaged SPA test stalls Chromium's context teardown on macOS.
+  // Keep failure screenshots and daemon logs on, and trace retries (or when E2E_TRACE=1).
+  use: {
+    screenshot: "only-on-failure",
+    trace: process.env.E2E_TRACE === "1" ? "retain-on-failure" : "on-first-retry",
+  },
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"] } },
     {

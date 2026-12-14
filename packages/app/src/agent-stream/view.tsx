@@ -76,6 +76,8 @@ import type {
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import {
+  conversationLanding,
+  threadPermissions,
   useConversationTarget,
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
@@ -86,6 +88,7 @@ import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
+import { useApprovalJump } from "./use-approval-jump";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
@@ -244,8 +247,9 @@ function renderLiveAuxiliaryNode(input: {
       {input.turnFooter}
       <BottomCardStack testID={input.taskCards ? "agent-history-task-cards" : undefined}>
         <CardGrid>{input.taskCards}</CardGrid>
-        {input.pendingPermissions}
         {input.queueCards}
+        {/* A jump to the live end must reach the approval actions even with a full queue. */}
+        {input.pendingPermissions}
       </BottomCardStack>
       {input.bottomOverlayInset > 0 ? (
         <BottomOverlayInset height={input.bottomOverlayInset} />
@@ -307,6 +311,7 @@ function renderStreamItemWithTurnFooter(input: {
   turnIndent: TurnIndent;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
+  showReplyModel: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }): ReactNode {
   if (!input.content) {
@@ -321,6 +326,7 @@ function renderStreamItemWithTurnFooter(input: {
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
       supportsTimelineCursor={input.supportsTimelineCursor}
+      showReplyModel={input.showReplyModel}
       onForkAssistantTurn={input.onForkAssistantTurn}
     />
   ) : null;
@@ -550,6 +556,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const supportsAgentForkContextCursor = useSessionStore(
       (state) =>
         state.sessions[resolvedServerId]?.serverInfo?.features?.agentForkContextCursor === true,
+    );
+    // COMPAT(agentReplyModel): added in Vorteo 2026-12, remove gate after 2027-06-05 once the
+    // daemon floor includes it.
+    const showReplyModel = useSessionStore(
+      (state) => state.sessions[resolvedServerId]?.serverInfo?.features?.agentReplyModel === true,
     );
     const supportsChatOutline = useSessionStore(
       (state) =>
@@ -892,16 +903,43 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       onOutcome: handleJumpOutcome,
       onError: handleTimelineHistoryLoadError,
     });
+    // Keep the chosen card in place when the one-shot target is consumed. Moving buttons
+    // back under the pointer could answer a different approval.
+    const [lastApprovalId, setLastApprovalId] = useState<string | null>(null);
+    const pendingPermissionItems = useMemo(() => {
+      const selectedId =
+        conversationTarget?.kind === "permission" ? conversationTarget.id : lastApprovalId;
+      return threadPermissions(pendingPermissions.values(), agentId, selectedId);
+    }, [pendingPermissions, agentId, conversationTarget, lastApprovalId]);
+    const cancelApprovalJump = useApprovalJump({
+      target: conversationTarget,
+      active: isActive,
+      detached: isTimelineDetached,
+      lastPermission: pendingPermissionItems.at(-1),
+      viewportRef,
+      onLanded: setLastApprovalId,
+      onError: handleTimelineHistoryLoadError,
+    });
     useEffect(() => {
-      if (!conversationTarget || timelineEpoch === null) return;
+      if (!conversationTarget || conversationTarget.kind === "permission") {
+        cancelJump();
+        return;
+      }
+      if (!isActive || timelineEpoch === null) return;
       if (handledConversationTargetRef.current === conversationTarget.requestId) return;
       handledConversationTargetRef.current = conversationTarget.requestId;
-      if (conversationTarget.seq === null) handleJumpOutcome("missing");
-      else jumpToPosition({ epoch: conversationTarget.epoch, seq: conversationTarget.seq });
-    }, [conversationTarget, handleJumpOutcome, jumpToPosition, timelineEpoch]);
-    useEffect(() => {
-      if (!conversationTarget) cancelJump();
-    }, [cancelJump, conversationTarget]);
+      const landing = conversationLanding(conversationTarget);
+      if (landing.kind === "missing") handleJumpOutcome("missing");
+      else if (landing.kind === "position")
+        jumpToPosition({ epoch: landing.epoch, seq: landing.seq });
+    }, [
+      conversationTarget,
+      cancelJump,
+      handleJumpOutcome,
+      jumpToPosition,
+      timelineEpoch,
+      isActive,
+    ]);
     // A target still unconsumed when it expires, for example because the timeline never loaded,
     // is reported rather than dropped silently.
     useEffect(() => {
@@ -1379,6 +1417,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           turnIndent: getTurnIndent(layoutItem),
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
+          showReplyModel,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
         });
       },
@@ -1387,42 +1426,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         handleForkAssistantTurn,
         readOnly,
         renderStreamItemContent,
+        showReplyModel,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
-    );
-
-    const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
     );
 
     const pendingPermissionsNode = useMemo(
       () =>
         renderPendingPermissionsNode({
           pendingPermissions: pendingPermissionItems,
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
-    const pendingQuestionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind === "question",
-          ),
-          client,
-          serverId: resolvedServerId,
-        }),
-      [client, pendingPermissionItems, resolvedServerId],
-    );
-    const pendingActionPermissionsNode = useMemo(
-      () =>
-        renderPendingPermissionsNode({
-          pendingPermissions: pendingPermissionItems.filter(
-            (item) => item.request.kind !== "question",
-          ),
           client,
           serverId: resolvedServerId,
         }),
@@ -1445,6 +1458,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}
+            showReplyModel={showReplyModel}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
             onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
           />
@@ -1457,6 +1471,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         baseRenderModel.turnTiming.runningStartedAt,
         latestTurnActivity,
         bottomTurnFooterHost,
+        showReplyModel,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
       ],
@@ -1599,7 +1614,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
-        pendingPermissions: splitColumns ? pendingQuestionsNode : auxiliary.pendingPermissions,
+        // An approval stops the thread, so it stays with the conversation in every layout.
+        pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
         taskCards: splitColumns ? inlineCards : taskCards,
         queueCards:
@@ -1618,7 +1634,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
-      pendingQuestionsNode,
       bottomOverlayTailClearance,
       columns.split,
       splitColumns,
@@ -1703,7 +1718,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         <ToolCallSheetProvider>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
-            {pendingActionPermissionsNode}
           </WorkspaceCardsPortal>
           <StreamColumns layout={columns} outline={outline} composer={composer}>
             <AssistantSelectionCopySurface style={stylesheet.container}>
@@ -1723,6 +1737,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       routeBottomAnchorRequest,
                       isAuthoritativeHistoryReady,
                       onNearBottomChange: setIsNearBottom,
+                      onUserScrollBegin: cancelApprovalJump,
                       onReadingPositionChange: handleReadingPositionChange,
                       onNearHistoryStart: loadOlder,
                       isLoadingOlderHistory: isLoadingOlder,
@@ -1751,10 +1766,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 </View>
               )}
             </AssistantSelectionCopySurface>
-            <>
-              {taskCards}
-              {pendingActionPermissionsNode}
-            </>
+            {taskCards}
           </StreamColumns>
         </ToolCallSheetProvider>
       </ChatFind>
@@ -2225,7 +2237,7 @@ function PermissionRequestCard({
   }
 
   return (
-    <TaskCard testID="permission-request-card">
+    <TaskCard testID="permission-request-card" fixedFooter={footer}>
       <TaskCardHeader>
         <TaskCardIcon kind="permission" />
         <TaskCardTitle>{title}</TaskCardTitle>
@@ -2250,8 +2262,6 @@ function PermissionRequestCard({
       {!isPlanRequest ? (
         <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
       ) : null}
-
-      {footer}
     </TaskCard>
   );
 }

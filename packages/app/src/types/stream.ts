@@ -1,3 +1,4 @@
+import { canCombineAssistantText } from "@getpaseo/protocol/timeline-turn";
 import type { QueuePresentation } from "@getpaseo/protocol/message-queue";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type {
@@ -615,6 +616,17 @@ function ensureUniqueReplacementHeadAssistantIds(
   return changed ? nextHead : head;
 }
 
+/** A text match can identify a row for display without identifying the reply it represents. */
+export function canInheritReplyMetadata(
+  earlier: Pick<AssistantMessageItem, "messageId" | "turnId">,
+  laterMessageId: string | undefined,
+  laterTurnId: string | undefined,
+): boolean {
+  return earlier.messageId !== undefined
+    ? earlier.messageId === laterMessageId
+    : earlier.turnId !== undefined && earlier.turnId === laterTurnId;
+}
+
 function mergeReplacementTailAssistant(
   reconciledTail: StreamItem[],
   unreconciledHead: StreamItem[],
@@ -627,9 +639,24 @@ function mergeReplacementTailAssistant(
   const mergedId = remainingTail.some((item) => item.id === liveAssistant.id)
     ? tailAssistant.id
     : liveAssistant.id;
+  const inheritMetadata = canInheritReplyMetadata(
+    tailAssistant,
+    liveAssistant.messageId,
+    liveAssistant.turnId,
+  );
   const head = ensureUniqueReplacementHeadAssistantIds(remainingTail, [
     ...unreconciledHead.slice(0, liveAssistantIndex),
-    { ...liveAssistant, id: mergedId, text },
+    {
+      ...liveAssistant,
+      id: mergedId,
+      text,
+      ...(inheritMetadata && !liveAssistant.model && tailAssistant.model
+        ? { model: tailAssistant.model }
+        : {}),
+      ...(inheritMetadata && !liveAssistant.turnId && tailAssistant.turnId
+        ? { turnId: tailAssistant.turnId }
+        : {}),
+    },
     ...unreconciledHead.slice(liveAssistantIndex + 1),
   ]);
   return {
@@ -815,6 +842,8 @@ export interface AssistantMessageItem {
   timelineCursor?: TimelinePosition;
   text: string;
   timestamp: Date;
+  /** The model the provider reported for this reply, when the daemon recorded one. */
+  model?: string;
   /** Display-only fields, assigned after source-item plugin transforms. */
 }
 
@@ -1039,41 +1068,54 @@ function appendUserMessage(
 }
 
 // Older daemons and saved switch history can contain stop rows without message IDs.
-function canAppendAssistantChunk(
+function continuesAssistantMessage(
   item: StreamItem | undefined,
-  incoming: { messageId: string | undefined; isSystemError: boolean },
+  incoming: Extract<AgentTimelineItem, { type: "assistant_message" }>,
+  turnId: string | undefined,
 ): item is AssistantMessageItem {
   return (
     item?.kind === "assistant_message" &&
-    !incoming.isSystemError &&
+    !isSystemErrorRow(incoming) &&
     !isSystemErrorRow(item) &&
-    (incoming.messageId === undefined || item.messageId === incoming.messageId)
+    (incoming.messageId === undefined || item.messageId === incoming.messageId) &&
+    canCombineAssistantText(item, incoming, item.turnId, turnId)
   );
 }
 
+/** The reply grown by one streamed chunk, keeping its position and reported model current. */
+function extendAssistantMessage(
+  item: AssistantMessageItem,
+  chunk: string,
+  timestamp: Date,
+  timelineCursor: TimelinePosition | undefined,
+  model: string | undefined,
+): AssistantMessageItem {
+  return {
+    ...item,
+    text: `${item.text}${chunk}`,
+    timestamp,
+    ...(timelineCursor ? { timelineCursor } : {}),
+    ...(model ? { model } : {}),
+  };
+}
 function appendAssistantMessage(
   state: StreamItem[],
-  text: string,
+  incoming: Extract<AgentTimelineItem, { type: "assistant_message" }>,
+  turnId: string | undefined,
   timestamp: Date,
   source: StreamUpdateSource,
-  messageId?: string,
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
+  const { text, messageId, model } = incoming;
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
   }
 
   const last = state[state.length - 1];
-  const incoming = { messageId, isSystemError: isSystemErrorRow({ text: chunk, messageId }) };
-  if (canAppendAssistantChunk(last, incoming)) {
-    const updated: AssistantMessageItem = {
-      ...last,
-      text: `${last.text}${chunk}`,
-      timestamp,
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
+  if (continuesAssistantMessage(last, incoming, turnId)) {
+    const updated = extendAssistantMessage(last, chunk, timestamp, timelineCursor, model);
     return [...state.slice(0, -1), updated];
   }
 
@@ -1083,14 +1125,9 @@ function appendAssistantMessage(
   if (
     source === "live" &&
     last?.kind === "user_message" &&
-    canAppendAssistantChunk(secondLast, incoming)
+    continuesAssistantMessage(secondLast, incoming, turnId)
   ) {
-    const updated: AssistantMessageItem = {
-      ...secondLast,
-      text: `${secondLast.text}${chunk}`,
-      timestamp,
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
+    const updated = extendAssistantMessage(secondLast, chunk, timestamp, timelineCursor, model);
     return [...state.slice(0, -2), updated, last];
   }
 
@@ -1107,6 +1144,7 @@ function appendAssistantMessage(
     ...(timelineCursor ? { timelineCursor } : {}),
     text: chunk,
     timestamp,
+    ...(model ? { model } : {}),
   };
   return [...state, item];
 }
@@ -1697,10 +1735,10 @@ function reduceTimelineEvent(
     case "assistant_message":
       return appendAssistantMessage(
         state,
-        item.text,
+        item,
+        event.turnId,
         timestamp,
         source,
-        item.messageId,
         reservedItemIds,
         timelineCursor,
       );
@@ -1911,11 +1949,15 @@ function getEventItemKind(event: AgentStreamEventPayload): StreamItem["kind"] | 
   }
 }
 
-function getIncomingAssistantMessageId(event: AgentStreamEventPayload): string | undefined {
-  if (event.type !== "timeline" || event.item.type !== "assistant_message") {
-    return undefined;
-  }
-  return event.item.messageId;
+function continuesAssistantEvent(
+  current: StreamItem | undefined,
+  event: AgentStreamEventPayload,
+): current is AssistantMessageItem {
+  return (
+    event.type === "timeline" &&
+    event.item.type === "assistant_message" &&
+    continuesAssistantMessage(current, event.item, event.turnId)
+  );
 }
 
 /**
@@ -1931,15 +1973,6 @@ function finalizeHeadItems(head: StreamItem[]): StreamItem[] {
   });
 }
 
-function appendsToActiveHeadAssistant(head: StreamItem[], event: AgentStreamEventPayload): boolean {
-  const lastHead = head.at(-1);
-  if (lastHead?.kind !== "assistant_message") {
-    return false;
-  }
-  const incomingMessageId = getIncomingAssistantMessageId(event);
-  return incomingMessageId === undefined || lastHead.messageId === incomingMessageId;
-}
-
 function getTailAssistantToResume(params: {
   incomingKind: StreamItem["kind"] | null;
   event: AgentStreamEventPayload;
@@ -1949,14 +1982,7 @@ function getTailAssistantToResume(params: {
   if (params.incomingKind !== "assistant_message" || params.nextHead.length !== 0) {
     return null;
   }
-  if (params.tailAssistant?.kind !== "assistant_message") {
-    return null;
-  }
-  const incomingMessageId = getIncomingAssistantMessageId(params.event);
-  if (incomingMessageId !== undefined && params.tailAssistant.messageId !== incomingMessageId) {
-    return null;
-  }
-  return params.tailAssistant;
+  return continuesAssistantEvent(params.tailAssistant, params.event) ? params.tailAssistant : null;
 }
 
 /**
@@ -1979,7 +2005,7 @@ export function flushHeadToTail(tail: StreamItem[], head: StreamItem[]): StreamI
 
 /**
  * Determine if the head should be flushed based on incoming event kind.
- * Flush when a different streamable lane starts, including a new identified assistant message.
+ * Flush when the current streamable row cannot absorb the next event.
  */
 function shouldFlushHead(input: {
   head: StreamItem[];
@@ -2020,8 +2046,7 @@ function shouldFlushHead(input: {
   }
 
   if (incomingKind === "assistant_message" && lastStreamable.kind === "assistant_message") {
-    const incomingMessageId = getIncomingAssistantMessageId(event);
-    return incomingMessageId !== undefined && lastStreamable.messageId !== incomingMessageId;
+    return !continuesAssistantEvent(lastStreamable, event);
   }
 
   return false;
@@ -2207,7 +2232,7 @@ export function applyStreamEvent(params: {
   // For streamable kinds, apply to head
   if (incomingKind !== null && isStreamableKind(incomingKind)) {
     const reservedItemIds =
-      incomingKind === "assistant_message" && !appendsToActiveHeadAssistant(nextHead, event)
+      incomingKind === "assistant_message" && !continuesAssistantEvent(nextHead.at(-1), event)
         ? new Set(nextTail.map((item) => item.id))
         : undefined;
     const reduced = reduceStreamUpdate(nextHead, event, timestamp, {

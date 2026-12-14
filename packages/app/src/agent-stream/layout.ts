@@ -2,7 +2,12 @@ import type { TurnTiming } from "@/timeline/turn-time";
 import type { StreamItem } from "@/types/stream";
 import { getAssistantMessageSpacing, getGapBetweenStreamItems } from "./spacing";
 import type { StreamFrameChildOrder, StreamStrategy } from "./strategy";
-import { continuesResponse, continuesTurn, isResponseBoundary } from "./turn-membership";
+import {
+  continuesResponse,
+  continuesTurn,
+  isAssistantErrorNotice,
+  isResponseBoundary,
+} from "./turn-membership";
 
 export type StreamToolSequence = "single" | "first" | "middle" | "last" | "none";
 
@@ -52,6 +57,8 @@ interface LayoutSegmentInput {
   boundaryIndex: number | null;
   boundaryAboveItem: StreamItem | null;
   boundaryBelowItem: StreamItem | null;
+  boundaryBelowResponseItem: StreamItem | null;
+  isTurnActive: boolean;
   boundaryAboveItems: StreamItem[] | null;
   boundaryAboveIndex: number | null;
   phase: "streaming" | "complete";
@@ -77,6 +84,49 @@ function createTurnFooterHost(input: {
   };
 }
 
+/**
+ * Finds the nearest non-error item above `startIndex`, crossing the history/liveHead
+ * boundary when needed. An error notice directly after a user prompt is a failed turn's
+ * sole output rather than an out-of-band notice appended to an existing reply.
+ */
+function findPreviousNonErrorItem(input: {
+  strategy: StreamStrategy;
+  items: StreamItem[];
+  startIndex: number;
+  boundaryAboveItems?: StreamItem[] | null;
+  boundaryAboveIndex?: number | null;
+}): StreamItem | null {
+  let items = input.items;
+  let index = input.strategy.getNeighborIndex(input.startIndex, "above");
+  let canCrossBoundary = true;
+
+  while (true) {
+    for (
+      ;
+      index >= 0 && index < items.length;
+      index = input.strategy.getNeighborIndex(index, "above")
+    ) {
+      const item = items[index];
+      if (!item) return null;
+      if (isAssistantErrorNotice(item)) continue;
+      return item;
+    }
+
+    if (
+      !canCrossBoundary ||
+      !input.boundaryAboveItems ||
+      input.boundaryAboveIndex === null ||
+      input.boundaryAboveIndex === undefined
+    ) {
+      return null;
+    }
+
+    items = input.boundaryAboveItems;
+    index = input.boundaryAboveIndex;
+    canCrossBoundary = false;
+  }
+}
+
 function findTurnFooterSource(input: {
   strategy: StreamStrategy;
   items: StreamItem[];
@@ -85,8 +135,15 @@ function findTurnFooterSource(input: {
   boundaryAboveIndex?: number | null;
 }): TurnFooterSource | null {
   const last = input.items[input.startIndex];
+  if (!last) return null;
+  if (isAssistantErrorNotice(last)) {
+    const previous = findPreviousNonErrorItem(input);
+    return previous?.kind === "user_message"
+      ? { item: last, items: input.items, index: input.startIndex }
+      : null;
+  }
   const toolFallback: TurnFooterSource | null =
-    last?.kind === "tool_call" ? { item: last, items: input.items, index: input.startIndex } : null;
+    last.kind === "tool_call" ? { item: last, items: input.items, index: input.startIndex } : null;
   let items = input.items;
   let index = input.startIndex;
   let canCrossBoundary = true;
@@ -99,9 +156,9 @@ function findTurnFooterSource(input: {
       index = input.strategy.getNeighborIndex(index, "above")
     ) {
       const item = items[index];
-      if (!item || (laterItem && !continuesResponse(item, laterItem))) {
-        return toolFallback;
-      }
+      if (!item) return toolFallback;
+      if (isAssistantErrorNotice(item)) continue;
+      if (laterItem && !continuesResponse(item, laterItem)) return toolFallback;
       if (item.kind === "assistant_message") {
         return { item, items, index };
       }
@@ -138,6 +195,9 @@ function resolveAuxiliaryTurnFooter(input: StreamLayoutInput): TurnFooterHost | 
     strategy: input.strategy,
     items: footerItems,
     startIndex: latestIndex,
+    boundaryAboveItems: input.liveHead.length > 0 ? input.history : null,
+    boundaryAboveIndex:
+      input.liveHead.length > 0 ? input.strategy.getHistoryLiveBoundaryIndex(input.history) : null,
   });
   if (!source) {
     return null;
@@ -151,20 +211,55 @@ function resolveAuxiliaryTurnFooter(input: StreamLayoutInput): TurnFooterHost | 
   });
 }
 
+function findResponseItem(
+  strategy: StreamStrategy,
+  items: StreamItem[],
+  startIndex: number,
+): StreamItem | null {
+  for (
+    let index = startIndex;
+    index >= 0 && index < items.length;
+    index = strategy.getNeighborIndex(index, "below")
+  ) {
+    const item = items[index];
+    if (!isAssistantErrorNotice(item)) return item;
+  }
+  return null;
+}
+
 function resolveCompletedFooter(input: {
   strategy: StreamStrategy;
   items: StreamItem[];
   index: number;
   item: StreamItem;
   belowItem: StreamItem | null;
+  responseBelowItem: StreamItem | null;
+  isTurnActive: boolean;
   timingByItemId: Map<string, TurnTiming>;
   auxiliaryTurnFooter: TurnFooterHost | null;
   boundaryAboveItems: StreamItem[] | null;
   boundaryAboveIndex: number | null;
 }): TurnFooterHost | null {
-  if (input.item.kind === "user_message" || !isResponseBoundary(input.item, input.belowItem)) {
-    return null;
+  const { item, belowItem, responseBelowItem } = input;
+  if (item.kind === "user_message") return null;
+  if (isAssistantErrorNotice(item)) {
+    if (!belowItem || isAssistantErrorNotice(belowItem)) return null;
+    const source = findTurnFooterSource({
+      strategy: input.strategy,
+      items: input.items,
+      startIndex: input.index,
+      boundaryAboveItems: input.boundaryAboveItems,
+      boundaryAboveIndex: input.boundaryAboveIndex,
+    });
+    if (!source || input.auxiliaryTurnFooter?.itemId === source.item.id) return null;
+    return createTurnFooterHost({
+      item: source.item,
+      items: source.items,
+      index: source.index,
+      timingByItemId: input.timingByItemId,
+    });
   }
+  if (!isResponseBoundary(item, responseBelowItem ?? belowItem)) return null;
 
   const source = findTurnFooterSource({
     strategy: input.strategy,
@@ -174,6 +269,15 @@ function resolveCompletedFooter(input: {
     boundaryAboveIndex: input.boundaryAboveIndex,
   });
   if (!source || input.auxiliaryTurnFooter?.itemId === source.item.id) {
+    return null;
+  }
+  if (
+    input.isTurnActive &&
+    !responseBelowItem &&
+    belowItem &&
+    isAssistantErrorNotice(belowItem) &&
+    !input.timingByItemId.has(source.item.id)
+  ) {
     return null;
   }
   return createTurnFooterHost({
@@ -303,12 +407,24 @@ function layoutSegmentItem(
     boundaryIndex: input.boundaryIndex,
     boundaryItem: input.boundaryBelowItem,
   });
+  // A notice can sit between two chunks in the same response. Keep a footer before
+  // a trailing notice, but look past interleaved notices when checking membership.
+  const responseBelowItem =
+    belowItem && isAssistantErrorNotice(belowItem) && !isAssistantErrorNotice(item)
+      ? (findResponseItem(
+          input.strategy,
+          input.items,
+          input.strategy.getNeighborIndex(index, "below"),
+        ) ?? input.boundaryBelowResponseItem)
+      : belowItem;
   const completedFooter = resolveCompletedFooter({
     strategy: input.strategy,
     items: input.items,
     index,
     item,
     belowItem,
+    responseBelowItem,
+    isTurnActive: input.isTurnActive,
     timingByItemId: input.timingByItemId,
     auxiliaryTurnFooter: input.auxiliaryTurnFooter,
     boundaryAboveItems: input.boundaryAboveItems,
@@ -337,10 +453,41 @@ function layoutSegmentItem(
   });
 }
 
-// Keyed by history array identity; inner key encodes the inputs that affect history layout.
-// History layout is stable across text-chunk flushes because the liveHead boundary item's
-// kind and id don't change when only its text grows.
+// The history array owns the timing for completed history footers. The live boundary
+// determines where those footers belong. Keying the first non-notice row below the
+// boundary catches notice classification changes even when the boundary row keeps its ID.
 const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
+
+function boundaryCacheKey(item: StreamItem | null): string {
+  return [item?.id ?? "null", item?.kind ?? "null", item?.turnId ?? "null"].join(":");
+}
+
+function layoutCachedHistory(input: LayoutSegmentInput): StreamLayoutItem[] {
+  if (input.items.length === 0) return [];
+
+  const { boundaryBelowItem, boundaryBelowResponseItem } = input;
+  // Changes in either boundary's turn membership can move a completed footer.
+  const key = [
+    input.frameOrder,
+    input.boundaryIndex ?? "null",
+    boundaryCacheKey(boundaryBelowItem),
+    boundaryCacheKey(boundaryBelowResponseItem),
+    input.isTurnActive ? "active" : "complete",
+    input.auxiliaryTurnFooter?.itemId ?? "null",
+    input.hasAuxiliaryFooter ? "footer" : "no-footer",
+  ].join(":");
+  let byKey = historyLayoutCache.get(input.items);
+  if (!byKey) {
+    byKey = new Map();
+    historyLayoutCache.set(input.items, byKey);
+  }
+  const cached = byKey.get(key);
+  if (cached) return cached;
+
+  const history = layoutSegment(input);
+  byKey.set(key, history);
+  return history;
+}
 
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
   const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
@@ -351,49 +498,28 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     historyBoundaryIndex === null ? null : (input.history[historyBoundaryIndex] ?? null);
   const liveHeadBoundaryItem =
     liveHeadBoundaryIndex === null ? null : (input.liveHead[liveHeadBoundaryIndex] ?? null);
+  const liveHeadResponseItem =
+    liveHeadBoundaryIndex === null
+      ? null
+      : findResponseItem(input.strategy, input.liveHead, liveHeadBoundaryIndex);
   const frameOrder = input.strategy.getFrameChildOrder();
 
-  let history: StreamLayoutItem[];
-  if (input.history.length > 0) {
-    // The cache key encodes every input that can change history layout. The boundary turn ID
-    // is membership, so changing it must not reuse a layout from the adjacent turn.
-    const historyCacheKey = [
-      frameOrder,
-      historyBoundaryIndex ?? "null",
-      liveHeadBoundaryItem?.id ?? "null",
-      liveHeadBoundaryItem?.kind ?? "null",
-      liveHeadBoundaryItem?.turnId ?? "null",
-      auxiliaryTurnFooter?.itemId ?? "null",
-      hasAuxiliaryFooter ? "footer" : "no-footer",
-    ].join(":");
-    let byKey = historyLayoutCache.get(input.history);
-    if (!byKey) {
-      byKey = new Map();
-      historyLayoutCache.set(input.history, byKey);
-    }
-    const cached = byKey.get(historyCacheKey);
-    if (cached) {
-      history = cached;
-    } else {
-      history = layoutSegment({
-        strategy: input.strategy,
-        items: input.history,
-        timingByItemId: input.timingByItemId,
-        auxiliaryTurnFooter,
-        hasAuxiliaryFooter,
-        frameOrder,
-        boundaryIndex: historyBoundaryIndex,
-        boundaryAboveItem: null,
-        boundaryBelowItem: liveHeadBoundaryItem,
-        boundaryAboveItems: null,
-        boundaryAboveIndex: null,
-        phase: "complete",
-      });
-      byKey.set(historyCacheKey, history);
-    }
-  } else {
-    history = [];
-  }
+  const history = layoutCachedHistory({
+    strategy: input.strategy,
+    items: input.history,
+    timingByItemId: input.timingByItemId,
+    auxiliaryTurnFooter,
+    hasAuxiliaryFooter,
+    frameOrder,
+    boundaryIndex: historyBoundaryIndex,
+    boundaryAboveItem: null,
+    boundaryBelowItem: liveHeadBoundaryItem,
+    boundaryBelowResponseItem: liveHeadResponseItem,
+    isTurnActive: input.isTurnActive,
+    boundaryAboveItems: null,
+    boundaryAboveIndex: null,
+    phase: "complete",
+  });
 
   const liveHead = layoutSegment({
     strategy: input.strategy,
@@ -405,6 +531,8 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     boundaryIndex: liveHeadBoundaryIndex,
     boundaryAboveItem: historyBoundaryItem,
     boundaryBelowItem: null,
+    boundaryBelowResponseItem: null,
+    isTurnActive: input.isTurnActive,
     boundaryAboveItems: input.history,
     boundaryAboveIndex: historyBoundaryIndex,
     phase: input.isTurnActive ? "streaming" : "complete",

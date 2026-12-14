@@ -1,5 +1,48 @@
 # Preview broker channel identity repair
 
+## Retiring a stopped native reservation
+
+An explicit stop keeps the address reserved. At the 32 entry limit, the Host
+operator can inspect a settled stop by running the installed native broker with
+`inspect-reservation` and passing a JSON object containing `workspaceId` and
+`service` on standard input. Run the installed broker with its pinned Python
+interpreter in isolated mode. The command prints the exact origin, service,
+workspace, canonical directory, fingerprint, generation and stop time.
+
+Release and retire the reservation while the workspace still resolves in the
+active workspace list. The broker refuses archived or unverifiable workspaces.
+
+The owner reviews that object and submits it as `reservation` alongside
+`"decision": "release"` to `POST /api/installation/owner/preview-reservations/release`
+using the authenticated installation owner origin. The coordinator verifies the
+configured native broker belongs to its Host daemon and checks its consumer
+pins and Dev mount exclusions. Consent is recorded in the private Host ledger.
+An agent request key or maintenance grant cannot issue it. Native processes
+running as the Host account share that account's filesystem authority.
+
+The operator then passes the same JSON reservation object on standard input
+to the installed broker's `retire-reservation` command. The command takes the
+ordinary broker lock, verifies the service and its recorded backend have stopped,
+and checks the current Serve configuration. An unavailable daemon, unknown
+workspace, busy lock, changed binding or unverified publication leaves the
+reservation in place. The broker removes the matching gallery origin claim and
+syncs its directory before freeing the port. If interrupted between those writes,
+the ledger still reserves the port and retains the stop time. Retry retirement
+with the same reviewed binding. A successful ledger replacement frees the slot
+and preserves the stop time for later reservations of that workspace and service.
+Stopping a service without a reservation records its stop outside the 32 slots.
+On a locked broker pass, legacy stop placeholders move into the replay records
+in one ledger write. Confirmed stops and unconfirmed attempts retain their
+separate cutoffs. A stop queued before a replacement reservation was created
+is refused. For an older replacement without a recorded creation time, the
+broker uses its first locked observation. Submit a fresh stop after that point.
+
+Deploy compatible readers before using retirement. Older consumers ignore
+retired stop times. Rolling back to one requires holding all request consumption
+until a compatible reader is restored. Restoring an older ledger also loses
+subsequent stops and reservations. Writes that exceed the ledger read limit fail
+before replacement.
+
 The preview broker refuses a channel whose recorded filesystem device changes.
 An APFS device number can change across a reboot. Matching inode, ownership and
 mode alone does not authorize a replacement binding. The repair plan must bind

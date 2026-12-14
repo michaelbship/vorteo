@@ -1,9 +1,15 @@
 import type { StreamItem } from "@/types/stream";
-import { startsNewTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
+import {
+  startsNewTurn,
+  isTurnTrigger,
+  isAssistantErrorNotice,
+} from "@/agent-stream/turn-membership";
 
 export interface TurnTiming {
   completedAt: Date;
   durationMs: number | null;
+  /** The model the provider reported for the turn's latest reply that reported one. */
+  model?: string;
 }
 
 export interface StreamTurnTiming {
@@ -15,7 +21,15 @@ interface OpenTurn {
   userAt: Date | null;
   lastItemAt: Date | null;
   assistantIds: readonly string[];
+  model: string | undefined;
+  /** The run this turn belongs to, from its first row that carries one. */
+  turnId: string | undefined;
+  /** When the owner switched account or model after this turn's last working row. */
+  switchedAt: Date | null;
+  /** The last row of any kind; turn boundaries follow the layout's, which counts every row. */
   previousItem: StreamItem | null;
+  /** The last row that was this turn's work. */
+  lastWorkItem: StreamItem | null;
 }
 
 interface HeadTurnTiming {
@@ -33,7 +47,11 @@ const EMPTY_OPEN_TURN: OpenTurn = {
   userAt: null,
   lastItemAt: null,
   assistantIds: [],
+  model: undefined,
+  turnId: undefined,
+  switchedAt: null,
   previousItem: null,
+  lastWorkItem: null,
 };
 
 function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
@@ -43,14 +61,23 @@ function closeTurn(turn: OpenTurn, into: Map<string, TurnTiming>): void {
   const timing: TurnTiming = {
     completedAt: turn.lastItemAt,
     durationMs: turn.userAt ? Math.max(0, turn.lastItemAt.getTime() - turn.userAt.getTime()) : null,
+    ...(turn.model ? { model: turn.model } : {}),
   };
   let footerIds = turn.assistantIds;
-  if (footerIds.length === 0 && turn.previousItem?.kind === "tool_call") {
-    footerIds = [turn.previousItem.id];
+  if (footerIds.length === 0 && turn.lastWorkItem?.kind === "tool_call") {
+    footerIds = [turn.lastWorkItem.id];
   }
   for (const id of footerIds) {
     into.set(id, timing);
   }
+}
+
+// Legacy assistant replies can lack turn IDs. Unrelated commands and notices must
+// not extend an identified run to the time the owner next used the thread.
+function isTurnWork(item: StreamItem, turnId: string | undefined): boolean {
+  if (item.kind === "profile_switch") return false;
+  if (item.kind === "assistant_message") return true;
+  return turnId === undefined || item.turnId !== undefined || isTurnTrigger(item);
 }
 
 function walkTurns(
@@ -58,24 +85,42 @@ function walkTurns(
   from: OpenTurn,
   into: Map<string, TurnTiming>,
 ): OpenTurn {
-  let userAt = from.userAt;
-  let lastItemAt = from.lastItemAt;
-  let assistantIds = [...from.assistantIds];
-  let previousItem = from.previousItem;
+  const turn: OpenTurn & { assistantIds: string[] } = {
+    ...from,
+    assistantIds: [...from.assistantIds],
+  };
   for (const item of items) {
-    if (startsNewTurn(item, previousItem)) {
-      closeTurn({ userAt, lastItemAt, assistantIds, previousItem }, into);
-      userAt = isTurnTrigger(item) ? item.timestamp : null;
-      lastItemAt = null;
-      assistantIds = [];
+    if (isAssistantErrorNotice(item)) continue;
+    if (!isTurnWork(item, turn.turnId)) {
+      if (item.kind === "profile_switch") turn.switchedAt = item.timestamp;
+      turn.previousItem = item;
+      continue;
     }
-    lastItemAt = item.timestamp;
+    // A switch closes the session. The next run can reuse the stopped run’s ID.
+    const changesRun =
+      turn.switchedAt !== null ||
+      (turn.turnId !== undefined && item.turnId !== undefined && item.turnId !== turn.turnId);
+    if (startsNewTurn(item, turn.previousItem) || changesRun) {
+      closeTurn(turn, into);
+      // A turn with no visible prompt after a switch began with the owner's switch.
+      turn.userAt = isTurnTrigger(item) ? item.timestamp : turn.switchedAt;
+      turn.lastItemAt = null;
+      turn.assistantIds = [];
+      turn.model = undefined;
+      turn.turnId = undefined;
+      turn.lastWorkItem = null;
+    }
+    turn.turnId ??= item.turnId;
+    turn.switchedAt = null;
+    turn.lastItemAt = item.timestamp;
     if (item.kind === "assistant_message") {
-      assistantIds.push(item.id);
+      turn.assistantIds.push(item.id);
+      turn.model = item.model ?? turn.model;
     }
-    previousItem = item;
+    turn.previousItem = item;
+    turn.lastWorkItem = item;
   }
-  return { userAt, lastItemAt, assistantIds, previousItem };
+  return turn;
 }
 
 function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>): boolean {
@@ -87,7 +132,8 @@ function areTimingsEqual(a: Map<string, TurnTiming>, b: Map<string, TurnTiming>)
     if (
       !other ||
       other.completedAt.getTime() !== timing.completedAt.getTime() ||
-      other.durationMs !== timing.durationMs
+      other.durationMs !== timing.durationMs ||
+      other.model !== timing.model
     ) {
       return false;
     }
@@ -139,7 +185,8 @@ export function deriveStreamTurnTiming(params: {
   const tail = getTailTurnTiming(params.tail);
   const additions = new Map<string, TurnTiming>();
   const openTurn = walkTurns(params.head, tail.openTurn, additions);
-  if (!params.isTurnActive) {
+  // A switch closes the previous session even before the new run emits its first row.
+  if (!params.isTurnActive || openTurn.switchedAt !== null) {
     closeTurn(openTurn, additions);
   }
   return {

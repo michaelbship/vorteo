@@ -27,6 +27,7 @@ import {
 } from "./agent.js";
 import type { AutoAnswerSetting } from "./auto-answer.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
+import { claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { projectTimelineRows } from "../../timeline-projection.js";
 import { claudeProjectDirSync } from "./project-dir.js";
 
@@ -46,6 +47,7 @@ import type {
 } from "../../agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { buildAgentPrompt, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { ProviderOptionsValidationError } from "../../provider-options.js";
 
 interface TestClaudeSession {
   translateMessageToEvents(message: SDKMessage): Promise<AgentStreamEvent[]>;
@@ -1432,6 +1434,182 @@ describe("ClaudeAgentSession features", () => {
 
     await internalSession.close();
     await userSession.close();
+  });
+
+  // Without a pool, every combination is launched exactly as before memory pools existed.
+  test("a memory pool adds its folder to each launch setting combination and changes nothing else", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-memory-pool-"));
+    try {
+      const paseoHome = path.join(root, "home");
+      const cwd = path.join(root, "project");
+      await fs.mkdir(cwd);
+      const userSettings = path.join(root, "settings.json");
+      await fs.writeFile(userSettings, JSON.stringify({ env: { ENABLE_TOOL_SEARCH: "false" } }));
+      const ownMemory = path.join(root, "own-memory.json");
+      await fs.writeFile(ownMemory, JSON.stringify({ autoMemoryDirectory: "/owner/notes" }));
+      const pool = await claudeMemoryPoolDirectory({ paseoHome, pool: "team", cwd });
+      const sonnet = "claude-sonnet-4-6";
+      const opus = "claude-opus-4-8";
+      const cases = [
+        {
+          name: "a model without fast mode",
+          config: { model: sonnet },
+          today: { settings: undefined, extraArgs: undefined },
+          pooled: { settings: { autoMemoryDirectory: pool }, extraArgs: undefined },
+        },
+        {
+          name: "fast mode on",
+          config: { model: opus, featureValues: { fast_mode: true } },
+          today: { settings: { fastMode: true }, extraArgs: undefined },
+          pooled: { settings: { fastMode: true, autoMemoryDirectory: pool }, extraArgs: undefined },
+        },
+        {
+          name: "fast mode off",
+          config: { model: opus },
+          today: { settings: { fastMode: false }, extraArgs: undefined },
+          pooled: {
+            settings: { fastMode: false, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "ultracode",
+          config: { model: opus, thinkingOptionId: "ultracode" },
+          today: { settings: { fastMode: false, ultracode: true }, extraArgs: undefined },
+          pooled: {
+            settings: { fastMode: false, ultracode: true, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "an internal agent",
+          config: { model: sonnet, internal: true },
+          today: { settings: { disableAllHooks: true }, extraArgs: undefined },
+          pooled: { settings: { disableAllHooks: true }, extraArgs: undefined },
+        },
+        {
+          name: "the user's settings option",
+          config: {
+            model: sonnet,
+            providerOptions: { settings: { permissions: { deny: ["X"] } } },
+          },
+          today: { settings: { permissions: { deny: ["X"] } }, extraArgs: undefined },
+          pooled: {
+            settings: { permissions: { deny: ["X"] }, autoMemoryDirectory: pool },
+            extraArgs: undefined,
+          },
+        },
+        {
+          name: "the user's --settings alone",
+          config: { model: sonnet, providerOptions: { extraArgs: { settings: userSettings } } },
+          today: { settings: undefined, extraArgs: { settings: userSettings } },
+          pooled: {
+            settings: { env: { ENABLE_TOOL_SEARCH: "false" }, autoMemoryDirectory: pool },
+            extraArgs: {},
+          },
+        },
+        {
+          name: "the user's --settings with fast mode",
+          config: { model: opus, providerOptions: { extraArgs: { settings: userSettings } } },
+          today: {
+            settings: { env: { ENABLE_TOOL_SEARCH: "false" }, fastMode: false },
+            extraArgs: {},
+          },
+          pooled: {
+            settings: {
+              env: { ENABLE_TOOL_SEARCH: "false" },
+              fastMode: false,
+              autoMemoryDirectory: pool,
+            },
+            extraArgs: {},
+          },
+        },
+        {
+          name: "the user's own memory folder",
+          config: { model: sonnet, providerOptions: { extraArgs: { settings: ownMemory } } },
+          today: { settings: undefined, extraArgs: { settings: ownMemory } },
+          pooled: { settings: undefined, extraArgs: { settings: ownMemory } },
+        },
+        {
+          name: "the user's own memory folder with fast mode",
+          config: { model: opus, providerOptions: { extraArgs: { settings: ownMemory } } },
+          today: {
+            settings: { autoMemoryDirectory: "/owner/notes", fastMode: false },
+            extraArgs: {},
+          },
+          pooled: {
+            settings: { autoMemoryDirectory: "/owner/notes", fastMode: false },
+            extraArgs: {},
+          },
+        },
+      ];
+      type LaunchConfig = Omit<
+        Parameters<ClaudeAgentClient["createSession"]>[0],
+        "provider" | "cwd"
+      >;
+      async function launch(config: LaunchConfig, memoryPool?: string) {
+        const { queryFactory } = createQueryMock();
+        const session = await new ClaudeAgentClient({
+          logger,
+          queryFactory,
+          resolveBinary: async () => "/test/claude/bin",
+          paseoHome,
+          ...(memoryPool ? { runtimeSettings: { memoryPool } } : {}),
+        }).createSession({ provider: "claude", cwd, ...config });
+        try {
+          await session.startTurn("hello");
+          const { settings, extraArgs } = queryFactory.mock.calls[0]![0].options;
+          return { settings, extraArgs };
+        } finally {
+          await session.close();
+        }
+      }
+
+      for (const { name, config, today } of cases) {
+        expect(await launch(config), name).toEqual(today);
+      }
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+      // A thread without tools launches with fixed settings that drop a memory folder, so the
+      // pool makes no folder for it and its launch is the same with or without the pool.
+      const toolLess = { model: sonnet, toolAccess: "none" as const };
+      expect(await launch(toolLess, "team")).toEqual(await launch(toolLess));
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+      for (const { name, config, pooled } of cases) {
+        expect(await launch(config, "team"), name).toEqual(pooled);
+      }
+      const poolStats = await fs.stat(pool);
+      expect(poolStats.isDirectory()).toBe(true);
+      if (process.platform !== "win32") expect(poolStats.mode & 0o777).toBe(0o700);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  // The first return path merges the pool over the settings option. That option accepts only
+  // permissions and sandbox, so no memory folder of the user's can reach it to be overridden.
+  test("a user's settings option cannot name a memory folder for the pool to override", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paseo-claude-memory-option-"));
+    try {
+      const paseoHome = path.join(root, "home");
+      const { queryFactory } = createQueryMock();
+      const client = new ClaudeAgentClient({
+        logger,
+        queryFactory,
+        resolveBinary: async () => "/test/claude/bin",
+        paseoHome,
+        runtimeSettings: { memoryPool: "team" },
+      });
+      await expect(
+        client.createSession({
+          provider: "claude",
+          cwd: root,
+          providerOptions: { settings: { autoMemoryDirectory: "/owner/notes" } },
+        }),
+      ).rejects.toThrow(ProviderOptionsValidationError);
+      await expect(fs.stat(path.join(paseoHome, "memory-pools"))).rejects.toThrow();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 
   test("checks the session's own Claude config folder before keeping built-in skills", async () => {
@@ -4487,6 +4665,106 @@ describe("ClaudeAgentSession context window usage", () => {
     } finally {
       await session.close();
     }
+  });
+
+  test("each reply carries the model Claude reported for it, not the configured model", async () => {
+    const session = await createSessionForTurns(
+      [
+        [
+          createInitMessage(),
+          {
+            type: "stream_event",
+            event: {
+              type: "message_start",
+              message: { id: "msg-opus", model: "claude-opus-4-7", usage: {} },
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "stream_event",
+            event: {
+              type: "content_block_delta",
+              index: 0,
+              delta: { type: "text_delta", text: "Streamed reply." },
+            },
+            session_id: "session-1",
+          },
+          { type: "stream_event", event: { type: "message_stop" }, session_id: "session-1" },
+          createSuccessResult(),
+        ],
+        [
+          {
+            type: "assistant",
+            message: {
+              id: "msg-haiku",
+              role: "assistant",
+              model: "claude-haiku-4-5",
+              content: [{ type: "text", text: "Whole reply." }],
+            },
+            session_id: "session-1",
+          },
+          {
+            type: "assistant",
+            message: {
+              id: "msg-placeholder",
+              role: "assistant",
+              model: "<synthetic>",
+              content: [{ type: "text", text: "No inference." }],
+            },
+            session_id: "session-1",
+          },
+          createSuccessResult(),
+        ],
+      ],
+      { model: "claude-sonnet-4-6" },
+    );
+
+    try {
+      const replies = (timeline: AgentTimelineItem[]) =>
+        timeline.filter((item) => item.type === "assistant_message");
+      // The model switches between turns; each reply keeps the one Claude reported for it.
+      expect(replies((await session.run("first")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Streamed reply.",
+          messageId: "msg-opus",
+          model: "claude-opus-4-7",
+        },
+      ]);
+      expect(replies((await session.run("second")).timeline)).toEqual([
+        {
+          type: "assistant_message",
+          text: "Whole reply.",
+          messageId: "msg-haiku",
+          model: "claude-haiku-4-5",
+        },
+        { type: "assistant_message", text: "No inference.", messageId: "msg-placeholder" },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("a resumed reply keeps the model its transcript recorded", async () => {
+    const entry = {
+      type: "assistant",
+      uuid: "history-reply",
+      message: {
+        role: "assistant",
+        model: "claude-opus-4-7",
+        content: [{ type: "text", text: "From the transcript." }],
+      },
+    };
+    const mapBlocks = () => [{ type: "assistant_message" as const, text: "From the transcript." }];
+
+    expect(await convertClaudeHistoryEntry(entry, mapBlocks)).toEqual([
+      {
+        type: "assistant_message",
+        text: "From the transcript.",
+        messageId: "history-reply",
+        model: "claude-opus-4-7",
+      },
+    ]);
   });
 
   test("result.result is surfaced as an assistant message when no model output was produced", async () => {

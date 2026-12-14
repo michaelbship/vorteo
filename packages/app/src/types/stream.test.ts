@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { deriveStreamTurnTiming } from "@/timeline/turn-time";
 import invariant from "tiny-invariant";
 import { describe, expect, it } from "vitest";
 
@@ -337,11 +338,17 @@ function assistantTimeline(
   text: string,
   provider: AgentProvider = "claude",
   messageId?: string,
+  model?: string,
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
     provider,
-    item: { type: "assistant_message", text, ...(messageId ? { messageId } : {}) },
+    item: {
+      type: "assistant_message",
+      text,
+      ...(messageId ? { messageId } : {}),
+      ...(model ? { model } : {}),
+    },
   };
 }
 
@@ -849,14 +856,78 @@ describe("stream reducer canonical tool calls", () => {
     assert.deepStrictEqual([first.messageId, second.messageId], ["msg-first", "msg-second"]);
   });
 
+  it("hydrates an adjacent command error separately from the completed reply", () => {
+    const tail = hydrateStreamState([
+      {
+        timestamp: new Date(0),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "run",
+          item: { type: "user_message", text: "Check the calendar" },
+        },
+      },
+      {
+        timestamp: new Date(4000),
+        event: {
+          type: "timeline",
+          provider: "claude",
+          turnId: "run",
+          item: { type: "assistant_message", text: "Done.", model: "opus" },
+        },
+      },
+      { timestamp: new Date(86_400_000), event: assistantTimeline("[Error] Command failed") },
+    ]);
+
+    expect(tail).toHaveLength(3);
+    const [, reply, notice] = tail;
+    expect(reply).toMatchObject({ text: "Done.", model: "opus" });
+    expect(notice).toMatchObject({ text: "[Error] Command failed" });
+    expect(notice).not.toHaveProperty("model");
+    const timing = deriveStreamTurnTiming({
+      tail,
+      head: [],
+      isTurnActive: false,
+      activeTurnStartedAt: null,
+    });
+    expect(timing.byItemId.get(reply.id)).toEqual({
+      completedAt: new Date(4000),
+      durationMs: 4000,
+      model: "opus",
+    });
+    expect(timing.byItemId.has(notice.id)).toBe(false);
+  });
+
+  it("keeps adjacent replies apart when they report different models", () => {
+    const state = hydrateStreamState([
+      {
+        event: assistantTimeline("First answer.", "claude", undefined, "claude-haiku-4-5"),
+        timestamp: new Date("2025-01-01T10:01:00Z"),
+      },
+      {
+        event: assistantTimeline("Second answer.", "claude", undefined, "claude-sonnet-4-6"),
+        timestamp: new Date("2025-01-01T10:01:01Z"),
+      },
+    ]);
+
+    const messages = state.filter((item) => item.kind === "assistant_message");
+    assert.deepStrictEqual(
+      messages.map((item) => (item.kind === "assistant_message" ? [item.text, item.model] : [])),
+      [
+        ["First answer.", "claude-haiku-4-5"],
+        ["Second answer.", "claude-sonnet-4-6"],
+      ],
+    );
+  });
+
   it("merges adjacent assistant deltas when message ids match", () => {
     const state = hydrateStreamState([
       {
-        event: assistantTimeline("Hel", "codex", "msg-same"),
+        event: assistantTimeline("Hel", "codex", "msg-same", "gpt-5.5"),
         timestamp: new Date("2025-01-01T10:02:00Z"),
       },
       {
-        event: assistantTimeline("lo", "codex", "msg-same"),
+        event: assistantTimeline("lo", "codex", "msg-same", "gpt-5.5"),
         timestamp: new Date("2025-01-01T10:02:01Z"),
       },
     ]);
@@ -868,6 +939,7 @@ describe("stream reducer canonical tool calls", () => {
     assert.strictEqual(first.text, "Hello");
     assert.strictEqual(first.id, "msg-same");
     assert.strictEqual(first.messageId, "msg-same");
+    assert.strictEqual(first.model, "gpt-5.5");
   });
 
   it("keeps row identities unique when an assistant message resumes after a tool", () => {

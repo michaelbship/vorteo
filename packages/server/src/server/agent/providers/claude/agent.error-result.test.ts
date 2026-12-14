@@ -163,6 +163,10 @@ async function runTurns(turns: ScriptedTurn[], resume?: string) {
   });
 }
 
+function completedTurns(events: Awaited<ReturnType<typeof runTurns>>[number]) {
+  return events.filter((event) => event.type === "turn_completed");
+}
+
 function assistantTexts(events: Awaited<ReturnType<typeof runTurns>>[number]): string[] {
   return events.flatMap((event) =>
     event.type === "timeline" && event.item.type === "assistant_message" ? [event.item.text] : [],
@@ -258,30 +262,33 @@ test("an overload reply the turn moves past is still shown", async () => {
   expect(assistantTexts(recovered)).toEqual(["API Error: 529 Overloaded", "Recovered."]);
 });
 
-test("Claude's own limit sentence is not shown as a reply by the turn after the stop", async () => {
-  const client = new ClaudeAgentClient({
-    logger: createTestLogger(),
-    queryFactory: scriptedQuery([{ errorReply: LIMIT, isError: true, wake: "Build finished." }]),
-    resolveBinary: async () => process.execPath,
-  });
-  const session = await client.createSession({ provider: "claude", cwd: process.cwd() });
-  try {
-    const observed: Awaited<ReturnType<typeof runTurns>>[number] = [];
-    session.subscribe((event) => {
-      observed.push(event);
+test("Claude's own limit sentence is not shown as a reply by the turn after the stop", () =>
+  withProviderHome(async (env) => {
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { ...env } },
+      queryFactory: scriptedQuery([{ errorReply: LIMIT, isError: true, wake: "Build finished." }]),
+      resolveBinary: async () => join(env.PATH, "unavailable"),
+      resolveBinaryVersion: async () => null,
     });
-    const limited = await collectSessionTurnEvents(session, "turn 1");
-    expect(terminal(limited)).toMatchObject({ type: "turn_failed", code: "quota_exhausted" });
+    const session = await client.createSession({ provider: "claude", cwd: env.HOME });
+    try {
+      const observed: Awaited<ReturnType<typeof runTurns>>[number] = [];
+      session.subscribe((event) => {
+        observed.push(event);
+      });
+      const limited = await collectSessionTurnEvents(session, "turn 1");
+      expect(terminal(limited)).toMatchObject({ type: "turn_failed", code: "quota_exhausted" });
 
-    // Claude then starts a turn of its own. Nobody prompted it, so nothing reset the session.
-    await vi.waitFor(() => {
-      expect(observed.filter((event) => event.type === "turn_completed")).toHaveLength(1);
-    });
-    expect(assistantTexts(observed)).toEqual(["Build finished."]);
-  } finally {
-    await session.close();
-  }
-});
+      // Claude then starts a turn of its own. Nobody prompted it, so nothing reset the session.
+      await vi.waitFor(() => {
+        expect(completedTurns(observed)).toHaveLength(1);
+      });
+      expect(assistantTexts(observed)).toEqual(["Build finished."]);
+    } finally {
+      await session.close();
+    }
+  }));
 
 test("a stopped usage limit remains a quota failure even when the result reports success", async () => {
   const usage = { inputTokens: 120, cachedInputTokens: 80, outputTokens: 30, totalCostUsd: 0.012 };

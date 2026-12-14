@@ -14,7 +14,7 @@ import time
 import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from host_config import load
-from channel_identity import broker_lock, verify_channel, verify_fence
+from channel_identity import broker_lock, file_identity, physical_directory, read_file, verify_channel, verify_fence
 
 MAX_BYTES = 4096
 ID = re.compile(r'^[a-f0-9-]{36}$')
@@ -544,8 +544,10 @@ process.stdout.write(found[0].value);
             raise ValueError('Workspace alias does not resolve to its verified mounted path')
         return canonical
 
-    def current(self, workspace, service):
+    def current(self, workspace, service, require_unique=False):
         workspaces = self.cli(['workspace', 'ls'])
+        if require_unique and sum(w['workspaceId'] == workspace for w in workspaces) != 1:
+            raise ValueError('Reservation workspace identity is ambiguous or missing')
         match = next((w for w in workspaces if w['workspaceId'] == workspace), None)
         if not match or match.get('archivedAt') or match.get('isolation') not in ('local', 'worktree'):
             raise WorkspaceUnavailable('Unknown, archived or unsupported workspace')
@@ -562,6 +564,8 @@ process.stdout.write(found[0].value);
         cfg = project_config(path)
         definition = cfg.get('scripts', {}).get(service)
         scripts = self.cli(['script', 'ls', '--workspace', workspace])
+        if require_unique and sum(s['scriptName'] == service for s in scripts) != 1:
+            raise ValueError('Reservation service identity is ambiguous or missing')
         entry = next((s for s in scripts if s['scriptName'] == service), None)
         if not entry or entry['type'] != 'service' or not isinstance(definition, dict) or definition.get('type') != 'service':
             raise ValueError('Unknown registered service')
@@ -980,6 +984,11 @@ class NativeRuntime(Runtime):
                 return
             raise subprocess.SubprocessError('Port is occupied') from error
 
+    def verify_backend_unused(self, port):
+        self.free(port)
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe:
+            probe.bind(('::', port))
+
     def only_retained_tailnet_connections(self, port):
         # macOS keeps accepted TLS sockets after Serve removes a route. They
         # prevent wildcard bind, even though no listener remains. Only an owned
@@ -1010,22 +1019,146 @@ def runtime_for(config):
 
 
 class Broker:
-    def __init__(self, config, runtime=None, reload_config=None):
+    def __init__(self, config, runtime=None, reload_config=None, runtime_factory=runtime_for):
         self.c = config
         # Per-run memo for serving_worker(); None outside reconcile().
         self.serving_cache = None
         self.root = Path(config['deployment'])
-        self.runtime = runtime or runtime_for(config)
+        self.runtime_factory = runtime_factory
+        self.runtime = runtime or runtime_factory(config)
         self.reload_config = reload_config
         self.ledger_path = self.root / 'https-broker-ledger.json'
         self.channel = Path(config['channel'])
         self.ledger = safe_read(self.ledger_path, 2 * 1024 * 1024) if self.ledger_path.exists() else {'entries': {}, 'requests': {}}
 
-    def save(self):
-        atomic(self.ledger_path, self.ledger)
+    def save(self, ledger=None):
+        ledger = self.ledger if ledger is None else ledger
+        if len(json.dumps(ledger)) > 2 * 1024 * 1024:
+            raise ValueError('Broker ledger exceeds its read limit')
+        atomic(self.ledger_path, ledger)
+        self.ledger = ledger
 
     def key(self, r):
         return r['workspaceId'] + '.' + r['service']
+
+    def review_reservation(self, operation, binding, owner_home=None):
+        if not WS.fullmatch(binding['workspaceId']) or not SERVICE.fullmatch(binding['service']):
+            raise ValueError('Invalid reservation identity')
+        with broker_lock(self.root, create=False) as check:
+            fresh = self.reload_config()
+            if (fresh.get('runtime') != 'native' or fresh['deployment'] != str(self.root)
+                    or fresh['channel'] != str(self.channel)):
+                raise ValueError('Native broker topology changed')
+            private_directory(self.root)
+            verify_fence(fresh)
+            verify_channel(fresh)
+            self.c = fresh
+            self.runtime = self.runtime_factory(fresh)
+            self.runtime.preflight()
+            worker = self.runtime.daemon_identity()
+            self.ledger = json.loads(read_file(self.ledger_path, protected=True)[0])
+            key = self.key(binding)
+            entry = self.ledger['entries'].get(key)
+            if entry is None:
+                raise ValueError('No HTTPS reservation')
+            port = entry.get('frontend')
+            if (type(port) is not int or not self.c['portStart'] <= port <= self.c['portEnd']
+                    or any(other.get('frontend') == port for name, other in self.ledger['entries'].items() if name != key)):
+                raise ValueError('Reservation address is missing or ambiguous')
+            if (entry.get('desired') != 'stopped' or entry.get('status') != 'stopped'
+                    or entry.get('stopPending') or entry.get('removalPending')
+                    or not 0 < entry.get('stoppedAt', 0) <= time.time()):
+                raise ValueError('Reservation needs a settled stop')
+            current = self.runtime.current(binding['workspaceId'], binding['service'], require_unique=True)
+            identity = {name: entry[name] for name in ('workspaceId', 'service', 'cwd', 'fingerprint')}
+            if (any(current.get(name) != value for name, value in identity.items())
+                    or current.get('lifecycle') != 'stopped'):
+                raise ValueError('Stopped workspace service identity differs')
+            identity.update(origin='https://' + self.address(entry), stoppedAt=entry['stoppedAt'])
+            # A legacy stop has no generation. Future reservations always have a random one.
+            identity['generation'] = entry.get('generation', digest(identity))
+            if operation == 'inspect':
+                return identity
+            if binding != identity:
+                raise ValueError('Reviewed reservation differs')
+            release = {'issuer': 'installation-owner', 'version': 1,
+                       'configuration': digest(fresh), 'reservation': identity}
+            updated = dict(self.ledger, entries=self.ledger['entries'].copy())
+            if operation == 'release':
+                if owner_home != fresh['daemonHome']:
+                    raise ValueError('Workspace belongs to a different Host daemon')
+                updated['entries'][key] = dict(entry, ownerRelease=release)
+            elif operation == 'retire':
+                if entry.get('ownerRelease') != release:
+                    raise ValueError('Authenticated owner release required')
+                terminals = self.runtime.cli(['terminal', 'ls', '--workspace', binding['workspaceId']])
+                if (not isinstance(terminals, list) or any(not isinstance(item.get('id'), str)
+                        or item['id'] in (entry.get('terminal'), current.get('terminalId')) for item in terminals)):
+                    raise ValueError('Managed terminal is still present or unverifiable')
+                for port in {entry.get('backend'), current.get('port')} - {None}:
+                    if type(port) is not int or not 1 <= port <= 65535:
+                        raise ValueError('Invalid backend port')
+                    self.runtime.verify_backend_unused(port)
+                listener = entry.get('listener')
+                if entry.get('backend') is not None and (not listener or not entry.get('terminal')):
+                    raise ValueError('Recorded backend process identity is incomplete')
+                if listener:
+                    pid, birth = listener.split(':', 1)
+                    if not pid.isdecimal() or int(pid) <= 0 or not re.fullmatch(r'[0-9]+:[0-9]+', birth):
+                        raise ValueError('Invalid backend process identity')
+                    try:
+                        os.kill(int(pid), 0)
+                    except ProcessLookupError:
+                        pass
+                    else:
+                        if self.runtime.process_identity(int(pid))['birth'] == birth:
+                            raise ValueError('Backend process is still present')
+                again = self.runtime.current(binding['workspaceId'], binding['service'], require_unique=True)
+                if any(again.get(field) != current.get(field) for field in
+                       ('workspaceId', 'service', 'cwd', 'fingerprint', 'port', 'terminalId', 'lifecycle')):
+                    raise ValueError('Workspace service changed during retirement')
+                publication = self.runtime.publication()
+                if (not isinstance(publication, dict) or set(publication) - {'TCP', 'Web', 'AllowFunnel', 'Services', 'Foreground'}
+                        or any(not isinstance(publication.get(field, {}), dict)
+                        for field in ('TCP', 'Web', 'AllowFunnel')) or publication.get('Services')
+                        or publication.get('Foreground') or any(publication.get('AllowFunnel', {}).values())):
+                    raise ValueError('Ambiguous publication state')
+                port = str(entry['frontend'])
+                if (port in publication.get('TCP', {}) or any(address.endswith(':' + port)
+                        for address in publication.get('Web', {}))):
+                    raise ValueError('Preview address remains published')
+                barriers = self.ledger.get('retiredStops', {})
+                updated['retiredStops'] = {**barriers, key: max(barriers.get(key, 0), entry['stoppedAt'])}
+                updated['retiredGenerations'] = {**self.ledger.get('retiredGenerations', {}),
+                                                 key: identity['generation']}
+                del updated['entries'][key]
+            else:
+                raise ValueError('Unsupported reservation operation')
+            if worker != self.runtime.daemon_identity():
+                raise ValueError('Daemon changed during review')
+            check()
+            if operation == 'retire':
+                self.withdraw_origin(identity)
+            self.save(updated)
+            return identity
+
+    def withdraw_origin(self, identity):
+        directory = self.channel / 'origins'
+        name = self.key(identity) + '.json'
+        with physical_directory(directory) as (_, recheck):
+            verify_channel(self.c)
+            fd = recheck.directory_fd
+            try:
+                raw, info = read_file(directory / name, MAX_BYTES)
+            except FileNotFoundError:
+                pass
+            else:
+                claim = {field: identity[field] for field in ('workspaceId', 'service', 'origin')}
+                if json.loads(raw) != claim or file_identity(info) != file_identity(os.stat(name, dir_fd=fd, follow_symlinks=False)):
+                    raise ValueError('Origin claim differs from the reviewed reservation')
+                os.unlink(name, dir_fd=fd)
+            # Sync even on retry. The previous process may have exited just after unlink.
+            os.fsync(fd)
 
     def route(self, entry):
         return {'Handlers': {'/': {'Proxy': f"http://127.0.0.1:{entry['backend']}"}}}
@@ -1072,6 +1205,8 @@ class Broker:
             except subprocess.SubprocessError:
                 continue
             entry = {'workspaceId': r['workspaceId'], 'service': r['service'], 'frontend': port, 'cwd': current['cwd'], 'fingerprint': current['fingerprint'], 'desired': 'stopped', 'stoppedAt': 0}
+            entry['generation'] = str(uuid.uuid4())
+            entry['reservedAt'] = time.time()
             self.ledger['entries'][key] = entry
             self.save()
             return entry
@@ -1216,7 +1351,15 @@ class Broker:
         validate(r, now)
         key = self.key(r)
         entry = self.ledger['entries'].get(key)
-        if entry and r['operation'] in ('start', 'restart') and r['createdAt'] <= entry.get('stoppedAt', 0):
+        replaces_retired = key in self.ledger.get('retiredGenerations', {})
+        if entry and ('frontend' not in entry or (replaces_retired and 'reservedAt' not in entry)):
+            # A request can target an older row beyond this pass's migration batch.
+            self.migrate_legacy_entries(key)
+            entry = self.ledger['entries'].get(key)
+        retired_at = self.ledger.get('retiredStops', {}).get(key, 0)
+        attempted_at = self.ledger.get('retiredStopAttempts', {}).get(key, 0)
+        stopped_at = max(retired_at, attempted_at, (entry or {}).get('stoppedAt', 0))
+        if r['operation'] in ('start', 'restart') and r['createdAt'] <= stopped_at:
             raise ValueError('Start predates explicit stop; submit a new request')
         if r['operation'] == 'status':
             if not entry:
@@ -1237,11 +1380,35 @@ class Broker:
                     return {'status': 'pending', 'message': entry['error'], 'frontendPort': entry['frontend']}
                 raise outcome
         if r['operation'] == 'stop':
-            if not entry:
-                current = self.runtime.current(r['workspaceId'], r['service'])
-                entry = {'workspaceId': r['workspaceId'], 'service': r['service'], 'cwd': current['cwd']}
-                # A stop without a reservation still needs a durable replay barrier.
-                self.ledger['entries'][key] = entry
+            if entry and replaces_retired and r['createdAt'] < entry.get('reservedAt', 0):
+                raise ValueError('Stop predates the current reservation')
+            if retired_at and r['createdAt'] <= retired_at:
+                if entry and 'frontend' in entry:
+                    raise ValueError('Stop predates the current reservation')
+                return {'status': 'stopped'}
+            if not entry or 'frontend' not in entry:
+                current = None
+                if not stopped_at:
+                    # Verify a previously unknown identity before creating durable state.
+                    current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
+                stop_time = max(now, r['createdAt'])
+                attempts = self.ledger.setdefault('retiredStopAttempts', {})
+                attempts[key] = max(stopped_at, stop_time)
+                if entry is not None:
+                    del self.ledger['entries'][key]
+                self.save()
+                if current is None:
+                    current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
+                if current['lifecycle'] == 'running':
+                    self.runtime.lifecycle('stop', current)
+                    current = self.runtime.current(r['workspaceId'], r['service'], require_unique=True)
+                if current['lifecycle'] != 'stopped':
+                    raise ValueError('Service stop was not confirmed')
+                self.ledger.setdefault('retiredStops', {})[key] = stop_time
+                if attempts[key] <= stop_time:
+                    del attempts[key]
+                self.save()
+                return {'status': 'stopped'}
             # stopPending stays until the daemon has stopped the process; reconcile()
             # repeats it if this request cannot reach the daemon.
             entry.update(desired='stopped', status='stopped', stoppedAt=now, stopReason='stopped', stopPending=True)
@@ -1262,6 +1429,7 @@ class Broker:
             return {'status': 'stopped'}
         current = self.runtime.current(r['workspaceId'], r['service'])
         if entry and 'frontend' not in entry:
+            self.ledger.setdefault('retiredStopAttempts', {})[key] = stopped_at
             del self.ledger['entries'][key]
             entry = None
         entry = self.reserve(r, current)
@@ -1278,6 +1446,7 @@ class Broker:
             self.runtime.lifecycle('stop', current)
             current = self.runtime.current(r['workspaceId'], r['service'])
         entry.update(desired='running', status='pending', fingerprint=current['fingerprint'])
+        entry.pop('ownerRelease', None)
         for stale in ('recovery', 'misses', 'stopReason', 'restartedAt', 'daemonWorker', 'stopPending', 'aliveAt'):
             entry.pop(stale, None)
         self.save()
@@ -1500,12 +1669,45 @@ class Broker:
         self.save()
         return True
 
-    def reconcile(self):
+    def reconcile(self, *, migrate_legacy=True):
         self.serving_cache = {}
         try:
+            if migrate_legacy:
+                self.migrate_legacy_entries()
             self.reconcile_entries()
         finally:
             self.serving_cache = None
+
+    def migrate_legacy_entries(self, selected_key=None):
+        # The caller holds the broker lock. Publish the barriers and remove their
+        # old placeholder rows in a single durable replacement.
+        entries = self.ledger['entries'].copy()
+        confirmed = self.ledger.get('retiredStops', {}).copy()
+        attempts = self.ledger.get('retiredStopAttempts', {}).copy()
+        changed = False
+        batch = ([(selected_key, entries[selected_key])] if selected_key is not None
+                 else islice(self.ledger['entries'].items(), 32))
+        for key, entry in batch:
+            if 'frontend' in entry:
+                if 'reservedAt' in entry or key not in self.ledger.get('retiredGenerations', {}):
+                    continue
+                # The creation time of an older replacement is unknown. Fence
+                # requests already queued at the first locked observation.
+                entries[key] = dict(entry, reservedAt=time.time())
+            else:
+                stopped = entry.get('stoppedAt')
+                if (entry.get('desired') != 'stopped' or entry.get('status') != 'stopped'
+                        or type(stopped) not in (int, float) or not 0 < stopped < float('inf')
+                        or not isinstance(entry.get('workspaceId'), str) or not WS.fullmatch(entry['workspaceId'])
+                        or not isinstance(entry.get('service'), str) or not SERVICE.fullmatch(entry['service'])
+                        or self.key(entry) != key or entry.get('backend') or entry.get('removalPending')):
+                    continue
+                barriers = attempts if entry.get('stopPending') else confirmed
+                barriers[key] = max(barriers.get(key, 0), stopped)
+                del entries[key]
+            changed = True
+        if changed:
+            self.save(dict(self.ledger, entries=entries, retiredStops=confirmed, retiredStopAttempts=attempts))
 
     def reconcile_entries(self):
         deadline = time.monotonic() + RECONCILE_SECONDS
@@ -1547,13 +1749,14 @@ class Broker:
                 if fresh['deployment'] != str(self.root) or fresh['channel'] != str(self.channel):
                     raise ValueError('Broker topology changed while acquiring lock')
                 self.c = fresh
-                self.runtime = runtime_for(fresh)
+                self.runtime = self.runtime_factory(fresh)
             verify_fence(self.c)
             verify_channel(self.c)
             self.runtime.preflight()
             # Reload inside the lock to serialize concurrent consumers.
             if self.ledger_path.exists():
                 self.ledger = safe_read(self.ledger_path, 2 * 1024 * 1024)
+            self.migrate_legacy_entries()
             requests = []
             for path in islice((self.channel / 'inbox').iterdir(), 128):
                 if not ID.fullmatch(path.stem) or path.suffix != '.json':
@@ -1592,15 +1795,30 @@ class Broker:
                 if ID.fullmatch(receipt.stem) and receipt.suffix == '.json' and receipt.lstat().st_mtime < time.time() - 86400:
                     receipt.unlink(missing_ok=True)
             if time.monotonic() < deadline:
-                self.reconcile()
+                self.reconcile(migrate_legacy=False)
             self.publish_status()
 
 
-if __name__ == '__main__':
+def main(runtime_factory=runtime_for):
     try:
-        Broker(load(protected=True), reload_config=lambda: load(protected=True)).run()
+        if len(sys.argv) == 1:
+            Broker(load(protected=True), reload_config=lambda: load(protected=True), runtime_factory=runtime_factory).run()
+        elif sys.argv[1:] in (['inspect-reservation'], ['retire-reservation']):
+            read_config = lambda: load(Path(__file__).with_name('host-config.json'), protected=True)
+            broker = Broker(read_config(), reload_config=read_config, runtime_factory=runtime_factory)
+            data = sys.stdin.buffer.read(8193)
+            if len(data) > 8192:
+                raise ValueError('Reservation review input exceeds size limit')
+            print(json.dumps(broker.review_reservation(sys.argv[1].split('-')[0], json.loads(data))))
+        else:
+            raise ValueError('Unknown broker command')
     except BlockingIOError:
-        pass
+        if len(sys.argv) != 1:
+            sys.exit('Broker is busy')
     except Exception as error:
         print('HTTPS broker check failed: ' + (str(error) if isinstance(error, ValueError) else type(error).__name__), file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == '__main__':
+    main()

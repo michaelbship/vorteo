@@ -147,6 +147,8 @@ export interface ProviderSnapshotManagerOptions {
    * published as unavailable and off, never as an error. Standalone daemons keep their defaults.
    */
   isInstallation?: () => boolean;
+  /** The daemon's home folder, which holds the Claude memory pools. */
+  paseoHome?: string;
 }
 
 /** How a provider's own sign-in stands with the owner: never chosen, or chosen. */
@@ -277,6 +279,7 @@ export class ProviderSnapshotManager {
   private readonly openCodeBridge?: OpenCodeBridge;
   private readonly sessionHost?: HostedSessionRouting;
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  private readonly paseoHome?: string;
   private readonly isDev: boolean;
   private readonly isInstallation: () => boolean;
   /** Availability-only answers for found sign-ins, used by usage paths; see foundAvailability. */
@@ -309,6 +312,7 @@ export class ProviderSnapshotManager {
     this.openCodeBridge = options.openCodeBridge;
     this.sessionHost = options.sessionHost;
     this.resolveFactoryManagedCodexAccount = options.resolveFactoryManagedCodexAccount;
+    this.paseoHome = options.paseoHome;
     if (this.sessionHost && this.resolveFactoryManagedCodexAccount) {
       this.sessionHost.resolveFactoryManagedCodexAccount = this.resolveFactoryManagedCodexAccount;
     }
@@ -835,6 +839,7 @@ export class ProviderSnapshotManager {
       openCodeBridge: this.openCodeBridge,
       sessionHost: this.sessionHost,
       resolveFactoryManagedCodexAccount: this.resolveFactoryManagedCodexAccount,
+      paseoHome: this.paseoHome,
       isDev: this.isDev,
     });
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { diffInstructionLines } from "@/execution-installation/instruction-diff";
+import { reviewInstructionLines } from "@/execution-installation/instruction-diff";
 import {
   FACTORY_CONFIG_VERSION,
   FactoryConfigV1Schema,
@@ -156,8 +156,10 @@ export function editPolicy(
 }
 
 export function policyDiff(before: string, after: string) {
-  return diffInstructionLines(before, after).map(({ kind, text }) => ({
-    kind: kind === "added" ? ("add" as const) : ("remove" as const),
-    text,
-  }));
+  return reviewInstructionLines(before, after)
+    .filter((line) => line.kind !== "same")
+    .map(({ kind, text }) => ({
+      kind: kind === "added" ? ("add" as const) : ("remove" as const),
+      text,
+    }));
 }
