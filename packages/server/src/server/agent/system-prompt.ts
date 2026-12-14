@@ -53,5 +53,27 @@ export function ownerTimeZoneGuidance(
   return `Owner's local time zone: ${label}. Give owner-facing times in it.`;
 }
 
+/** Guidance describing attached and primary remote Execution Nodes for a thread. */
+export function executionNodesGuidance(config: {
+  attachedNodeIds?: readonly string[];
+  primaryNodeId?: string;
+}): string | undefined {
+  const attached = config.attachedNodeIds?.filter(Boolean) ?? [];
+  const primary = config.primaryNodeId?.trim() || undefined;
+  if (!primary && attached.length === 0) return undefined;
+  const parts: string[] = [];
+  if (primary) {
+    parts.push(
+      `Primary Execution Node: ${primary}. Prefer running workspace shell, filesystem, and file transfer operations on this node via node_status, node_exec, node_fs, and node_transfer while keeping thread state, journals, checklists, and artifacts on this Host.`,
+    );
+  }
+  if (attached.length > 0) {
+    parts.push(
+      `Attached Execution Nodes: ${attached.join(", ")}. Call node_status to check live load, capabilities, and QoS pressure before dispatching heavy jobs.`,
+    );
+  }
+  return parts.join("\n");
+}
+
 /** Daemon-owned guidance prepended to every non-internal agent launch. */
 export const AGENT_LAUNCH_GUIDANCE = `${TASK_CHECKLIST_GUIDANCE}\n\n${PROGRESS_VISIBILITY_GUIDANCE}\n\n${PREVIEW_LINK_GUIDANCE}`;

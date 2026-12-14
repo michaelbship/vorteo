@@ -5,7 +5,8 @@ import type { InstallationSettingsSnapshot } from "@getpaseo/protocol/installati
 
 interface SettingsConvergence {
   minimumRevision: number;
-  providerDefinitions: InstallationProvider[];
+  providerDefinitions?: InstallationProvider[];
+  appendSystemPrompt?: string;
   serverIds: string[];
 }
 
@@ -15,15 +16,24 @@ export function settingsHaveConverged(
 ): boolean {
   if (sample.settings === null || sample.conflicts) return false;
   if (sample.revision < expected.minimumRevision) return false;
-  if (!sample.settings.providerDefinitions) return false;
+  if (expected.providerDefinitions !== undefined) {
+    if (!sample.settings.providerDefinitions) return false;
+    const byId = (left: InstallationProvider, right: InstallationProvider) =>
+      left.id.localeCompare(right.id);
+    const catalogMatches = isDeepStrictEqual(
+      [...sample.settings.providerDefinitions].sort(byId),
+      [...expected.providerDefinitions].sort(byId),
+    );
+    if (!catalogMatches) return false;
+  }
+  if (
+    expected.appendSystemPrompt !== undefined &&
+    sample.settings.appendSystemPrompt !== expected.appendSystemPrompt
+  ) {
+    return false;
+  }
 
-  const byId = (left: InstallationProvider, right: InstallationProvider) =>
-    left.id.localeCompare(right.id);
-  const catalogMatches = isDeepStrictEqual(
-    [...sample.settings.providerDefinitions].sort(byId),
-    [...expected.providerDefinitions].sort(byId),
-  );
-  const allApplied =
+  return (
     expected.serverIds.length > 0 &&
     expected.serverIds.every((serverId) => {
       const status = sample.sources[serverId];
@@ -33,13 +43,14 @@ export function settingsHaveConverged(
         status.pendingRevision === null &&
         status.error === null
       );
-    });
-  return catalogMatches && allApplied;
+    })
+  );
 }
 
 interface WaitForSettingsConvergence extends SettingsConvergence {
   read: () => Promise<InstallationSettingsSnapshot>;
   poll: typeof expect.poll;
+  timeout?: number;
 }
 
 export async function waitForSettingsConvergence(
@@ -48,7 +59,7 @@ export async function waitForSettingsConvergence(
   // Each attempt compares the catalog and projections from one accepted snapshot.
   await options
     .poll(async () => settingsHaveConverged(await options.read(), options), {
-      timeout: 60_000,
+      timeout: options.timeout ?? 60_000,
     })
     .toBe(true);
 }

@@ -123,14 +123,34 @@ export function toStoredAgentRecord(
   } satisfies StoredAgentRecord;
 }
 
+function projectNodeBinding(
+  config: StoredAgentRecord["config"],
+): Pick<AgentSnapshotPayload, "attachedNodeIds" | "primaryNodeId"> {
+  return {
+    ...(config?.attachedNodeIds !== undefined
+      ? { attachedNodeIds: [...config.attachedNodeIds] }
+      : {}),
+    ...(config?.primaryNodeId ? { primaryNodeId: config.primaryNodeId } : {}),
+  };
+}
+
 function projectLaunchMetadata(
   config: StoredAgentRecord["config"],
-): Pick<AgentSnapshotPayload, "profile" | "quotaPausedAt" | "usageLimitHold" | "toolAccess"> {
+): Pick<
+  AgentSnapshotPayload,
+  | "profile"
+  | "quotaPausedAt"
+  | "usageLimitHold"
+  | "toolAccess"
+  | "attachedNodeIds"
+  | "primaryNodeId"
+> {
   const profile = config?.profileLaunch?.profile;
   const quota = {
     ...(config?.quotaPausedAt ? { quotaPausedAt: config.quotaPausedAt } : {}),
     ...(config?.usageLimitHold ? { usageLimitHold: config.usageLimitHold } : {}),
     ...(config?.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
+    ...projectNodeBinding(config),
   };
   if (!profile) return quota;
   const modelChanged = Boolean(profile.model && profile.model !== config?.model);
@@ -552,6 +572,10 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.factoryCodexBoundary) serializable.factoryCodexBoundary = config.factoryCodexBoundary;
   if (config.factoryReviewHead) serializable.factoryReviewHead = config.factoryReviewHead;
   if (config.defaultModelId) serializable.defaultModelId = config.defaultModelId;
+  if (config.attachedNodeIds !== undefined) {
+    serializable.attachedNodeIds = [...config.attachedNodeIds];
+  }
+  if (config.primaryNodeId) serializable.primaryNodeId = config.primaryNodeId;
 }
 
 function sanitizePendingPermissions(

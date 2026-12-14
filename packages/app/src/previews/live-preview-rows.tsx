@@ -18,10 +18,8 @@ import type { Theme } from "@/styles/theme";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useVortonTouch } from "@/vorton-touch";
 import {
-  isLivePreviewStopped,
   managedPreviewCleanupKey,
   normalizeOrigin,
-  previewStoppedSignature,
   type LivePreviewRowItem,
   type LivePreviewWorkspaceScript,
 } from "./live-preview-model";
@@ -114,9 +112,49 @@ function dotStyleForState(state: RowVisualState) {
   return styles.dotStopped;
 }
 
+async function retireRowBrokerReservation(
+  client: NonNullable<ReturnType<typeof useSessionStore.getState>["sessions"][string]>["client"],
+  item: LivePreviewRowItem,
+): Promise<void> {
+  if (!client || !item.workspaceId || !item.script) return;
+  const result = await client.restartWorkspaceScriptPreview(
+    item.workspaceId,
+    item.script.scriptName,
+    "retire",
+  );
+  if (!result.accepted || result.outcome !== "retired") {
+    throw new Error(result.error ?? `Could not retire ${item.title}.`);
+  }
+  useLivePreviewCleanupStore.getState().clearDismissedPreview(managedPreviewCleanupKey(item));
+}
+
+async function removeRowArtifact(
+  client: NonNullable<ReturnType<typeof useSessionStore.getState>["sessions"][string]>["client"],
+  item: LivePreviewRowItem,
+  options: { artifactsV2: boolean; globalDelete: boolean },
+): Promise<boolean> {
+  if (!item.artifactVersionId || !client) return false;
+  if (!options.globalDelete && !item.artifactAgentId) return false;
+  const action =
+    options.artifactsV2 && item.artifactLineage
+      ? ({
+          kind: "removeLineage",
+          lineage: item.artifactLineage,
+          ...(options.globalDelete ? { versionId: item.artifactVersionId } : {}),
+        } as const)
+      : ({ kind: "remove", versionId: item.artifactVersionId } as const);
+  if (options.globalDelete) {
+    await client.previewsAction(action, item.artifactAgentId, { scope: "global" });
+  } else if (item.artifactAgentId) {
+    await client.previewsAction(action, item.artifactAgentId);
+  }
+  return true;
+}
+
 function useLivePreviewControl(
   item: LivePreviewRowItem,
   onDismissArtifact?: (versionId: string, lineage?: string) => void,
+  brokerSupportsRetire?: boolean,
 ) {
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -128,6 +166,12 @@ function useLivePreviewControl(
     const features = state.sessions[item.serverId]?.serverInfo?.features;
     return features?.previewStop === true && features?.previewStopOutcome === true;
   });
+  const previewRetireSupported = useSessionStore(
+    (state) => state.sessions[item.serverId]?.serverInfo?.features?.previewRetire === true,
+  );
+  const previewsGlobalDeleteSupported = useSessionStore(
+    (state) => state.sessions[item.serverId]?.serverInfo?.features?.previewsGlobalDelete === true,
+  );
   const artifactsV2 = useSessionStore(
     (state) => state.sessions[item.serverId]?.serverInfo?.features?.artifactsV2 === true,
   );
@@ -195,45 +239,51 @@ function useLivePreviewControl(
     [client, item, previewRestartSupported, previewStopSupported, toast],
   );
 
-  const canControl = Boolean(client && item.workspaceId && item.script);
-  const canDismissStopped = isLivePreviewStopped(item) && managedPreviewCleanupKey(item) !== null;
-  const canDelete = Boolean(
-    (item.artifactVersionId && (onDismissArtifact || (client && item.artifactAgentId))) ||
-    canDismissStopped,
+  const canControl = Boolean(client && item.workspaceId && item.script && !item.isOrphaned);
+  const hasBrokerReservation = Boolean(item.script);
+  const retireAvailable =
+    brokerSupportsRetire === true || (brokerSupportsRetire === undefined && previewRetireSupported);
+  const canRetire = Boolean(client && retireAvailable && item.workspaceId && item.script);
+  const canDeleteStandaloneArtifact = Boolean(
+    !hasBrokerReservation &&
+    item.artifactVersionId &&
+    (onDismissArtifact ||
+      (client && (previewsGlobalDeleteSupported || Boolean(item.artifactAgentId)))),
   );
+  // Broker-backed rows can only be deleted when the running broker positively supports retire;
+  // older consumers preserve the row, metadata and actionable status while standalone URL deletion stays usable.
+  const canDelete = hasBrokerReservation ? canRetire : canDeleteStandaloneArtifact;
 
   const deletePreview = useCallback(
-    async (isRunning: boolean) => {
-      if ((!item.artifactVersionId && !canDismissStopped) || deleting) return;
+    async (_isRunning: boolean) => {
+      if (!canDelete || deleting) return;
       setDeleting(true);
       try {
-        if (canControl && isRunning) {
-          await runPreviewAction("stop");
+        if (hasBrokerReservation) {
+          if (!canRetire) return;
+          await retireRowBrokerReservation(client, item);
+          void queryClient.invalidateQueries({
+            queryKey: globalLivePreviewsQueryKey(item.serverId),
+          });
         }
         if (item.artifactVersionId) {
           if (onDismissArtifact) {
             onDismissArtifact(item.artifactVersionId, item.artifactLineage);
-          } else if (client && item.artifactAgentId) {
-            const action =
-              artifactsV2 && item.artifactLineage
-                ? ({ kind: "removeLineage", lineage: item.artifactLineage } as const)
-                : ({ kind: "remove", versionId: item.artifactVersionId } as const);
-            await client.previewsAction(action, item.artifactAgentId);
+          } else if (
+            await removeRowArtifact(client, item, {
+              artifactsV2,
+              globalDelete: previewsGlobalDeleteSupported,
+            })
+          ) {
             void queryClient.invalidateQueries({
               queryKey: globalLivePreviewsQueryKey(item.serverId),
             });
-            void queryClient.invalidateQueries({
-              queryKey: previewsQueryKey(item.serverId, item.artifactAgentId),
-            });
+            if (item.artifactAgentId) {
+              void queryClient.invalidateQueries({
+                queryKey: previewsQueryKey(item.serverId, item.artifactAgentId),
+              });
+            }
           }
-        }
-        const cleanupKey = managedPreviewCleanupKey(item);
-        if (cleanupKey && isLivePreviewStopped(item)) {
-          useLivePreviewCleanupStore
-            .getState()
-            .dismissStoppedPreviews([
-              { key: cleanupKey, stoppedSignature: previewStoppedSignature(item) },
-            ]);
         }
       } catch (error) {
         toast.show(error instanceof Error ? error.message : "Could not delete preview.", {
@@ -245,14 +295,15 @@ function useLivePreviewControl(
     },
     [
       artifactsV2,
-      canControl,
-      canDismissStopped,
+      canDelete,
+      canRetire,
       client,
       deleting,
+      hasBrokerReservation,
       item,
       onDismissArtifact,
+      previewsGlobalDeleteSupported,
       queryClient,
-      runPreviewAction,
       toast,
     ],
   );
@@ -748,18 +799,20 @@ function LivePreviewRowContent({
 export function LivePreviewRow({
   item,
   compactContext = false,
+  brokerSupportsRetire,
   onOpenWorkspace,
   onDismissArtifact,
   testIDPrefix = "live-preview-row",
 }: {
   item: LivePreviewRowItem;
   compactContext?: boolean;
+  brokerSupportsRetire?: boolean;
   onOpenWorkspace?: (item: LivePreviewRowItem) => void;
   onDismissArtifact?: (versionId: string, lineage?: string) => void;
   testIDPrefix?: string;
 }) {
   const { optimistic, deleting, canControl, canDelete, runPreviewAction, deletePreview } =
-    useLivePreviewControl(item, onDismissArtifact);
+    useLivePreviewControl(item, onDismissArtifact, brokerSupportsRetire);
   const touch = useVortonTouch();
   const httpBase = usePreviewsHttpBase(item.serverId);
   const visualState = resolveRowVisualState(item.script, optimistic);

@@ -1072,11 +1072,10 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
     <SettingsSection title="Projects">{installationPane("projects")(context)}</SettingsSection>
   ),
   "workspaces.workspaces": installationPane("workspaces"),
-  // A group inside System: its heading sits over the environment rows and the Connections
-  // pane right after them, spaced like sections so the two read as one group.
+  // Unified Workers group inside System (replaces rigid Environments).
   "environments.environments": (context) => (
     <SettingsGroup
-      title="Environments"
+      title="Workers"
       style={settingsStyles.section}
       testID="settings-environments-group"
     >

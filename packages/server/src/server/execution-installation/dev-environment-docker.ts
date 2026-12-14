@@ -198,7 +198,7 @@ export async function devContainerRunning(
     "container",
     "inspect",
     "--format",
-    '{"Id":{{json .Id}},"State":{"Running":{{json .State.Running}}}',
+    '{"Id":{{json .Id}},"State":{"Running":{{json .State.Running}}}}',
     target.containerId,
   ]);
   const facts = inspectSchema.parse(JSON.parse(response));

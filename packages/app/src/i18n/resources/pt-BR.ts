@@ -2196,7 +2196,6 @@ export const ptBR: TranslationResources = {
     archiveAction: "Arquivar {{label}}",
     archiveTooltip: "Arquivar subagente",
     archiveFinishedAction: "Limpar concluídos",
-    archiveFinishedRetry: "Tentar novamente ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Trabalho em segundo plano",

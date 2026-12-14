@@ -1,16 +1,17 @@
 import { useEffect } from "react";
 import { useShallow } from "zustand/shallow";
 import { useSessionStore } from "@/stores/session-store";
-import { usePendingArchiveAgentIds } from "@/hooks/use-archive-agent";
+import { usePendingArchiveAgentIds, usePendingArchiveState } from "@/hooks/use-archive-agent";
 import { presentedWorkspaceAgentIds } from "@/utils/workspace-agent-membership";
 import { CountBadge } from "@/components/ui/count-badge";
-import { countActiveProviderSubagentsForParent, countActiveSubagentsForParent } from "./select";
+import { countActiveManagedSubagents, countActiveProviderSubagentsForParent } from "./select";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 
 const NO_PARENTS: readonly string[] = [];
 
 export function useWorkspaceSubagentCount(serverId: string, workspaceId: string): number {
   const pending = usePendingArchiveAgentIds(serverId);
+  const pendingArchive = usePendingArchiveState();
   const parents = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[serverId];
@@ -33,12 +34,9 @@ export function useWorkspaceSubagentCount(serverId: string, workspaceId: string)
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client);
   // The sidebar counts work in progress; finished children remain available in their cards.
-  const managedCount = useSessionStore((state) => {
-    let count = 0;
-    for (const parentAgentId of parents)
-      count += countActiveSubagentsForParent(state, { serverId, parentAgentId }, pending);
-    return count;
-  });
+  const managedCount = useSessionStore((state) =>
+    countActiveManagedSubagents(state, serverId, parents, pendingArchive),
+  );
   // Subscribes to a number: a child's timeline event rewrites the provider store without
   // changing any count, and must not rebuild rows or wake this workspace row.
   const providerCount = useProviderSubagentStore((state) => {

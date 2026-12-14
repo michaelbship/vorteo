@@ -1,11 +1,14 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getParentAddressFromLabels, hasOpenAgentTab } from "@getpaseo/protocol/agent-labels";
+import { countOpenQuestions, hasRecordedWait } from "@getpaseo/protocol/worker-finish";
 import { useEffect, useMemo } from "react";
-import { usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
+import { toArchiveKey, usePendingArchiveAgentKeys } from "@/hooks/use-archive-agent";
 import equal from "fast-deep-equal";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
+import { managedWorkerGroup, type ManagedWorkerFacts } from "./row-group";
+import type { ManagedSubagentLookup } from "./archive-finished";
 import type { AgentProfile, ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { presetNickname } from "@/agent-profiles/nickname";
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
@@ -26,6 +29,16 @@ export interface PaseoSubagentRow {
   requiresAttention: Agent["requiresAttention"];
   /** Permission prompts the worker is stopped on; its turn stays open while it waits. */
   pendingPermissionCount?: number;
+  /** Set when its last turn failed; it survives the release of an idle session. */
+  lastError?: string | null;
+  /** Open questions in the question box, waiting for the owner. */
+  openQuestionCount?: number;
+  /** Something on its record will wake it: a blocked or review item, a usage hold, a goal. */
+  recordedWait?: boolean;
+  /** A worker it started, which archiving it would take along, is not finished. */
+  unfinishedBelow?: boolean;
+  /** Set when its host does not advertise `finishedWorkerArchive`: main's rule judges it. */
+  mainFinishRule?: boolean;
   createdAt: Agent["createdAt"];
 }
 
@@ -43,6 +56,8 @@ export interface ProviderSubagentRow {
   subtitle: string | null;
   status: ProviderSubagentDescriptorPayload["status"];
   requiresAttention: boolean;
+  /** Set when its host does not advertise `finishedWorkerArchive`: main's rule judges it. */
+  mainFinishRule?: boolean;
   createdAt: Date;
 }
 
@@ -66,7 +81,135 @@ interface SelectSubagentsParams {
 const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
 const EMPTY_PROVIDER_SUBAGENT_ROWS: ProviderSubagentRow[] = [];
 
-function toSubagentRow(agent: Agent, profiles: readonly AgentProfile[]): SubagentRow {
+/** The unarchived managed children of a parent, by the parent's host and thread. */
+type ChildIndex = (parentServerId: string, parentAgentId: string) => readonly Agent[];
+
+function parentKey(serverId: string, agentId: string): string {
+  return `${serverId}:${agentId}`;
+}
+
+/**
+ * Children across every connected host, leaving out those whose archive is pending. It reads
+ * each host's cached child index, so repeated lookups do not walk an unchanged agents map.
+ */
+function buildChildIndex(
+  state: SessionStoreSnapshot,
+  pendingArchiveIds: ReadonlySet<string>,
+): ChildIndex {
+  return (parentServerId, parentAgentId) => {
+    const children: Agent[] = [];
+    for (const serverId in state.sessions) {
+      const params = { serverId: parentServerId, parentAgentId };
+      for (const agent of childAgentsInSession(state.sessions[serverId].agents, serverId, params)) {
+        if (!pendingArchiveIds.has(`${serverId}:${agent.id}`)) children.push(agent);
+      }
+    }
+    return children;
+  };
+}
+
+function ownWorkerFacts(agent: Agent): ManagedWorkerFacts {
+  return {
+    status: agent.status,
+    turn: agent.turn,
+    lastError: agent.lastError,
+    pendingPermissionCount: agent.pendingPermissions.length,
+    openQuestionCount: countOpenQuestions(agent.questions),
+    recordedWait: hasRecordedWait({
+      status: agent.status,
+      turnOpen: agent.turn.phase === "open",
+      pendingPermissionCount: agent.pendingPermissions.length,
+      // A summary leaves answered questions out and the merge keeps an older copy, so an
+      // answer's delivery is read only from a full snapshot. The daemon checks it on archive.
+      questions: agent.isSummary ? undefined : agent.questions,
+      tasks: agent.tasks,
+      usageLimitHold: agent.usageLimitHold,
+      quotaPausedAt: agent.quotaPausedAt,
+      goalState: agent.goalState,
+    }),
+  };
+}
+
+/**
+ * True when a worker that an archive of `root` would take, at any depth, is not finished. The
+ * daemon's cascade detaches, rather than archives, a child in another workspace or with an open
+ * tab, so such a child and the workers below it are not part of the archive.
+ */
+function hasUnfinishedWorkerBelow(
+  index: ChildIndex,
+  root: Pick<Agent, "serverId" | "id" | "workspaceId">,
+): boolean {
+  const seen = new Set<string>([parentKey(root.serverId, root.id)]);
+  const childrenOf = (parent: Pick<Agent, "serverId" | "id" | "workspaceId">) =>
+    index(parent.serverId, parent.id).filter(
+      (child) =>
+        !hasOpenAgentTab(child.labels) &&
+        (parent.workspaceId === undefined ||
+          child.workspaceId === undefined ||
+          parent.workspaceId === child.workspaceId),
+    );
+  const pending = childrenOf(root);
+  while (pending.length > 0) {
+    const agent = pending.shift()!;
+    const key = parentKey(agent.serverId, agent.id);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (managedWorkerGroup(ownWorkerFacts(agent)) !== "finished") return true;
+    pending.push(...childrenOf(agent));
+  }
+  return false;
+}
+
+// COMPAT(finishedWorkerArchive): added in Unreleased after 26.12.1006. A host without it keeps
+// main's Clear finished: main's rule and main's plain archive.
+export function hostLacksFinishRule(state: SessionStoreSnapshot, serverId: string): boolean {
+  return state.sessions[serverId]?.serverInfo?.features?.finishedWorkerArchive !== true;
+}
+
+function finishRuleMark(state: SessionStoreSnapshot, serverId: string) {
+  return hostLacksFinishRule(state, serverId) ? { mainFinishRule: true } : {};
+}
+
+/**
+ * Clear finished's view of one worker in the store now. A local archive time counts as confirmed
+ * only when no individual archive of that thread is still pending: that archive writes the time
+ * before its host answers and takes it back if the host refuses, so until then the worker is
+ * treated as unsettled ("missing") and its host is asked.
+ */
+export function selectManagedSubagentLookup(
+  state: SessionStoreSnapshot,
+  address: AgentAddress,
+  parent: AgentAddress,
+  pendingArchive: Readonly<Record<string, unknown>>,
+): ManagedSubagentLookup {
+  const agent = state.sessions[address.serverId]?.agents.get(address.agentId);
+  if (!agent) return "missing";
+  if (agent.archivedAt) {
+    return pendingArchive[toArchiveKey(address)] ? "missing" : "archived";
+  }
+  const current = getParentAddressFromLabels(agent.labels, address.serverId);
+  if (current?.serverId !== parent.serverId || current.agentId !== parent.agentId) return "moved";
+  return selectManagedWorkerFacts(state, agent);
+}
+
+/** A managed worker's facts for Clear finished's rule, read from the store now. */
+export function selectManagedWorkerFacts(
+  state: SessionStoreSnapshot,
+  agent: Agent,
+): ManagedWorkerFacts {
+  return {
+    ...ownWorkerFacts(agent),
+    unfinishedBelow: hasUnfinishedWorkerBelow(buildChildIndex(state, new Set()), agent),
+    ...finishRuleMark(state, agent.serverId),
+  };
+}
+
+function toSubagentRow(
+  state: SessionStoreSnapshot,
+  agent: Agent,
+  profiles: readonly AgentProfile[],
+  index: ChildIndex,
+): SubagentRow {
   const definition = profiles.find((profile) => profile.id === agent.profile?.id);
   const profileCode = agent.profile
     ? presetNickname({ name: agent.profile.name, nickname: definition?.nickname })
@@ -83,10 +226,11 @@ function toSubagentRow(agent: Agent, profiles: readonly AgentProfile[]): Subagen
     description: null,
     subtitle,
     usage: agent.lastUsage ?? null,
-    status: agent.status,
-    turn: agent.turn,
     requiresAttention: agent.requiresAttention,
-    pendingPermissionCount: agent.pendingPermissions.length,
+    ...ownWorkerFacts(agent),
+    lastError: agent.lastError ?? null,
+    unfinishedBelow: hasUnfinishedWorkerBelow(index, agent),
+    ...finishRuleMark(state, agent.serverId),
     createdAt: agent.createdAt,
   };
 }
@@ -139,17 +283,12 @@ export function selectSubagentsForParent(
   pendingArchiveIds: ReadonlySet<string>,
   profiles: readonly AgentProfile[] = [],
 ): SubagentRow[] {
-  const rows: SubagentRow[] = [];
-  for (const serverId in state.sessions) {
-    for (const agent of childAgentsInSession(state.sessions[serverId].agents, serverId, params)) {
-      if (pendingArchiveIds.has(`${serverId}:${agent.id}`)) continue;
-      rows.push(toSubagentRow(agent, profiles));
-    }
-  }
-
-  if (rows.length === 0) {
+  const index = buildChildIndex(state, pendingArchiveIds);
+  const children = index(params.serverId, params.parentAgentId);
+  if (children.length === 0) {
     return EMPTY_SUBAGENT_ROWS;
   }
+  const rows: SubagentRow[] = children.map((agent) => toSubagentRow(state, agent, profiles, index));
 
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
   return rows;
@@ -172,6 +311,24 @@ export function countActiveSubagentsForParent(
   return count;
 }
 
+/**
+ * Working managed subagents of the given parents, as the sidebar badge counts them. The pending
+ * archive state is keyed `<serverId>:<agentId>`, the key the count checks, so a child whose
+ * archive is pending leaves the count at once.
+ */
+export function countActiveManagedSubagents(
+  state: SessionStoreSnapshot,
+  serverId: string,
+  parentAgentIds: readonly string[],
+  pendingArchive: Readonly<Record<string, unknown>>,
+): number {
+  const pendingKeys = new Set(Object.keys(pendingArchive));
+  let count = 0;
+  for (const parentAgentId of parentAgentIds)
+    count += countActiveSubagentsForParent(state, { serverId, parentAgentId }, pendingKeys);
+  return count;
+}
+
 // Session-store selectors run on every store update, including every stream tick, which
 // leaves the agent map untouched. Reuse the previous rows until the map changes, and keep
 // them when a recompute yields equal rows so the hook's equality check stays O(1).
@@ -180,19 +337,27 @@ export function createSubagentsForParentSelector(
   pendingArchiveIds: ReadonlySet<string>,
   profiles: readonly AgentProfile[] = [],
 ): (state: SessionStoreSnapshot) => SubagentRow[] {
-  let previousAgents: Array<[string, Map<string, Agent>]> = [];
+  let previousAgents: Array<[string, Map<string, Agent>, boolean]> = [];
   let previousRows: SubagentRow[] | null = null;
 
   return (state) => {
+    // A host's finish rule decides the rows' groups, so a change to it alone recomputes them.
     const agents = Object.entries(state.sessions).map(
-      ([serverId, session]) => [serverId, session.agents] as [string, Map<string, Agent>],
+      ([serverId, session]) =>
+        [serverId, session.agents, hostLacksFinishRule(state, serverId)] as [
+          string,
+          Map<string, Agent>,
+          boolean,
+        ],
     );
     if (
       previousRows &&
       agents.length === previousAgents.length &&
       agents.every(
-        ([serverId, map], index) =>
-          previousAgents[index]?.[0] === serverId && previousAgents[index]?.[1] === map,
+        ([serverId, map, mainRule], index) =>
+          previousAgents[index]?.[0] === serverId &&
+          previousAgents[index]?.[1] === map &&
+          previousAgents[index]?.[2] === mainRule,
       )
     ) {
       return previousRows;
@@ -354,12 +519,16 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     (state) => selectProviderSubagentsForParent(state, params, supported, nestingSupported),
     equal,
   );
+  const mainFinishRule = useSessionStore((state) => hostLacksFinishRule(state, params.serverId));
 
   return useMemo(() => {
-    if (params.providerParentSubagentId) return providerRows;
-    if (providerRows.length === 0) return paseoRows;
-    const rows = [...paseoRows, ...providerRows];
+    const provider = mainFinishRule
+      ? providerRows.map((row) => ({ ...row, mainFinishRule: true }))
+      : providerRows;
+    if (params.providerParentSubagentId) return provider;
+    if (provider.length === 0) return paseoRows;
+    const rows = [...paseoRows, ...provider];
     rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
     return rows;
-  }, [params.providerParentSubagentId, paseoRows, providerRows]);
+  }, [mainFinishRule, params.providerParentSubagentId, paseoRows, providerRows]);
 }

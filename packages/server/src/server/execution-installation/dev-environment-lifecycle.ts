@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
+import os from "node:os";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
 import type {
@@ -21,6 +22,14 @@ import {
   writeDevEnvironmentRecord,
   type DevEnvironmentRecord,
 } from "./dev-environment-state.js";
+import {
+  convertLegacyDevToNode,
+  inspectLegacyDevData,
+  migrateLegacyDevData,
+  resolveDevMigrationSource,
+  resolveHostPaseoHome,
+  verifyMigrationReceiptAndBackup,
+} from "./dev-migration.js";
 export { DevEnvironmentConflict } from "./dev-environment-state.js";
 
 interface LifecycleOptions {
@@ -39,6 +48,13 @@ interface LifecycleOptions {
   ) => Promise<void>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
+  /** Optional override for host OS home in migration tests. */
+  hostOsHome?: string;
+  /** Optional version-pinned worker payload directory (defaults to Host staged/built payload). */
+  workerPayloadDir?: string;
+  /** Optional retry tuning for live worker health verification in tests. */
+  liveRetryCount?: number;
+  liveRetryDelayMs?: number;
 }
 
 function snapshot(options: LifecycleOptions) {
@@ -66,6 +82,7 @@ function snapshot(options: LifecycleOptions) {
     containerName: record?.target?.containerId.slice(0, 12),
     detail: record?.detail,
     recoveryImageId: record?.recoveryImageId,
+    ...(record?.migration ? { migration: record.migration } : {}),
   };
   return { config, record, status };
 }
@@ -188,17 +205,208 @@ class Transition {
       );
     await this.save({ state: "removed", detail: undefined });
   }
+  async inspectMigration() {
+    const source = await resolveDevMigrationSource(this.input.config);
+    const hostPaseoHome = resolveHostPaseoHome(this.input.config);
+    const inventory = await inspectLegacyDevData({ source, hostPaseoHome });
+    const prevStage = this.record.migration?.stage;
+    const stage =
+      prevStage === "migrated" || prevStage === "converted" ? prevStage : ("inspected" as const);
+    await this.save({
+      migration: {
+        ...this.record.migration,
+        stage,
+        sourceDigest: inventory.sourceDigest,
+        inspectedAt: new Date().toISOString(),
+        inventory,
+      },
+    });
+  }
+  async migrateData(request: DevEnvironmentChange) {
+    const source = await resolveDevMigrationSource(this.input.config);
+    const hostPaseoHome = resolveHostPaseoHome(this.input.config);
+    const backupBaseDir = this.input.config.deployment
+      ? path.join(this.input.config.deployment.installRoot, "state", "dev-migrations")
+      : path.join(this.input.config.stateDir, "dev-migrations");
+    const migrated = await migrateLegacyDevData({
+      source,
+      hostPaseoHome,
+      hostOsHome: this.options.hostOsHome,
+      stateDir: this.input.config.stateDir,
+      backupBaseDir,
+      hostProjectsRoot: request.hostProjectsRoot,
+    });
+    await this.save({
+      migration: {
+        ...this.record.migration,
+        stage: "migrated",
+        sourceDigest: migrated.result.sourceDigest,
+        migratedAt: new Date().toISOString(),
+        backupDir: migrated.backupDir,
+        receiptPath: migrated.receiptPath,
+        result: migrated.result,
+      },
+    });
+  }
+  private assertSavedMigrationClean() {
+    const result = this.record.migration?.result;
+    if ((result?.conflictsCount ?? 0) > 0) {
+      throw new DevEnvironmentConflict(
+        `Migration reported ${result?.conflictsCount} file conflict(s) with existing Host files. Reconcile them and re-run migration before cutover.`,
+      );
+    }
+    if ((result?.unreadableEntries ?? 0) > 0) {
+      throw new DevEnvironmentConflict(
+        `Migration reported ${result?.unreadableEntries} unreadable Dev entry(ies). Fix permissions and re-run migration before cutover.`,
+      );
+    }
+  }
+  private async assertMigratedEvidenceFresh(input: {
+    expectedDigest: string;
+    expectedFileCount: number;
+    hostPaseoHome: string;
+  }) {
+    const mig = this.record.migration;
+    if (mig?.stage !== "migrated" || !mig.backupDir || !mig.receiptPath) {
+      throw new DevEnvironmentConflict(
+        "Verified Dev data migration and backup are required before destructive Dev cutover or removal.",
+      );
+    }
+    if (mig.sourceDigest !== input.expectedDigest) {
+      throw new DevEnvironmentConflict(
+        "Legacy Dev data changed after migration. Re-run data migration before destructive cutover or removal.",
+      );
+    }
+    await verifyMigrationReceiptAndBackup({
+      receiptPath: mig.receiptPath,
+      expectedBackupDir: mig.backupDir,
+      expectedSourceDigest: input.expectedDigest,
+      hostPaseoHome: input.hostPaseoHome,
+      hostOsHome: this.options.hostOsHome ?? os.homedir(),
+      expectedFileCount: input.expectedFileCount,
+    });
+  }
+  async assertMigrationReconciledForCutover(mode: "convert" | "remove") {
+    this.assertSavedMigrationClean();
+    const source = await resolveDevMigrationSource(this.input.config);
+    if (source.kind === "unavailable") {
+      if (
+        mode === "convert" ||
+        Boolean(this.input.config.deployment?.containerHome) ||
+        Boolean(this.record.migration)
+      ) {
+        throw new DevEnvironmentConflict(
+          "Legacy Dev data directory could not be located on this Host; readable inventory and verified migration are required before destructive cutover or removal.",
+        );
+      }
+      return;
+    }
+    const hostPaseoHome =
+      this.input.config.deployment?.hostHome ?? this.input.config.host.startupValidation?.home;
+    if (!hostPaseoHome) {
+      throw new DevEnvironmentConflict(
+        "Host data directory is not configured; cannot verify Dev migration before destructive cutover or removal.",
+      );
+    }
+    const currentInv = await inspectLegacyDevData({ source, hostPaseoHome });
+    if ((currentInv.unreadableEntries ?? 0) > 0) {
+      throw new DevEnvironmentConflict(
+        `Legacy Dev source has ${currentInv.unreadableEntries} unreadable entry(ies). Fix permissions and re-run migration before cutover.`,
+      );
+    }
+    const totalFiles =
+      currentInv.conversations +
+      currentInv.journals +
+      currentInv.requests +
+      currentInv.uploads +
+      currentInv.creations +
+      currentInv.projects +
+      currentInv.schedules +
+      currentInv.providerFiles;
+    if (totalFiles > 0) {
+      if (!currentInv.sourceDigest) {
+        throw new DevEnvironmentConflict(
+          "Legacy Dev source digest could not be computed; re-inspect and re-run migration.",
+        );
+      }
+      await this.assertMigratedEvidenceFresh({
+        expectedDigest: currentInv.sourceDigest,
+        expectedFileCount: totalFiles,
+        hostPaseoHome,
+      });
+    }
+  }
+  async convertToNode(request: DevEnvironmentChange) {
+    if (request.confirmConvert !== true)
+      throw new DevEnvironmentConflict(
+        "Confirm conversion before replacing the Dev environment with a Worker.",
+      );
+    if (this.record.state !== "active" && this.record.state !== "ignored")
+      throw new DevEnvironmentConflict("Dev environment is already removed or converted.");
+    await this.assertMigrationReconciledForCutover("convert");
+    const target = await this.identify();
+    if (!target) {
+      throw new DevEnvironmentConflict(
+        "No registered Dev container was found in Docker. Start the registered container or remove the legacy Dev environment instead.",
+      );
+    }
+    const nodeProfile = request.nodeProfile ?? "scoped-user";
+    try {
+      const converted = await convertLegacyDevToNode({
+        config: this.input.config,
+        stateDir: this.input.config.stateDir,
+        target,
+        profile: nodeProfile,
+        run: this.run,
+        workerPayloadDir: this.options.workerPayloadDir,
+        liveRetryCount: this.options.liveRetryCount,
+        liveRetryDelayMs: this.options.liveRetryDelayMs,
+        onRecoveryImage: async (digest) => {
+          await this.save({ target, recoveryImageId: digest });
+        },
+      });
+      await this.save({
+        state: "converted",
+        target,
+        recoveryImageId: converted.recoveryImageId,
+        detail: undefined,
+        migration: {
+          ...this.record.migration,
+          stage: "converted",
+          convertedAt: new Date().toISOString(),
+          nodeProfile,
+          nodeBootstrapCommand: converted.nodeBootstrapCommand,
+          nodeInstalledInContainer: converted.nodeInstalledInContainer,
+          workerHealthVerified: converted.workerHealthVerified,
+        },
+      });
+    } catch (error) {
+      const detail =
+        error instanceof DevEnvironmentConflict
+          ? error.message
+          : "Container conversion did not complete. Check Docker and Worker status and retry.";
+      await this.save({ detail });
+      throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
+    }
+  }
   async apply(request: DevEnvironmentChange) {
     switch (request.action) {
       case "ignore":
         return this.ignore();
       case "resume":
         return this.resume();
+      case "inspect-migration":
+        return this.inspectMigration();
+      case "migrate-data":
+        return this.migrateData(request);
+      case "convert-to-node":
+        return this.convertToNode(request);
       case "remove":
         if (request.confirmRemoval !== true)
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
         if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
+        await this.assertMigrationReconciledForCutover("remove");
         await this.save({ state: "removing", detail: undefined });
         break;
       case "retry":
@@ -232,7 +440,10 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
           );
         const enableDev =
           request.action === "resume" ||
-          (request.action === "retry" && input.status.state === "active");
+          ((request.action === "retry" ||
+            request.action === "inspect-migration" ||
+            request.action === "migrate-data") &&
+            input.status.state === "active");
         await options.assertIdle(enableDev);
         await new Transition(options, input).apply(request);
       } finally {

@@ -1,5 +1,6 @@
 import { cliCommand } from "@getpaseo/server/vorteo-cli";
 import { createHostCommand } from "./commands/host/index.js";
+import { createNodeCommand } from "./commands/node/index.js";
 import { pairCommand } from "./commands/daemon/pair.js";
 import { Command, Option } from "commander";
 import { createAgentCommand } from "./commands/agent/index.js";
@@ -64,6 +65,7 @@ export function createCli(): Command {
   addDaemonHostOption(program);
 
   program.addCommand(createHostCommand());
+  program.addCommand(createNodeCommand());
 
   // Primary agent commands (top-level)
   addJsonAndDaemonHostOptions(addLsOptions(program.command("ls"))).action(withOutput(runLsCommand));

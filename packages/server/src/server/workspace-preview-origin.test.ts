@@ -6,6 +6,7 @@ import {
   matchablePreviewOrigins,
   readWorkspacePreviewOrigin,
   readWorkspacePreviewOrigins,
+  readWorkspacePreviewOriginsChecked,
 } from "./workspace-preview-origin.js";
 
 describe("workspace preview origins", async () => {
@@ -111,5 +112,29 @@ describe("workspace preview origins", async () => {
     writeFileSync(join(directory, "workspace.web.json"), "{");
     expect(await readWorkspacePreviewOrigin("workspace", "web", directory)).toBeNull();
     expect(await readWorkspacePreviewOrigin("../workspace", "web", directory)).toBeNull();
+  });
+
+  it("checked origin inventory distinguishes missing directory from unreadable directory or corrupt entry", async () => {
+    const missingDir = join(directory, "does-not-exist");
+    expect(await readWorkspacePreviewOriginsChecked("workspace", missingDir)).toEqual(new Map());
+
+    const notADir = join(directory, "not-a-dir");
+    writeFileSync(notADir, "");
+    expect(await readWorkspacePreviewOriginsChecked("workspace", notADir)).toBeNull();
+
+    writeFileSync(join(directory, "workspace.web.json"), "{");
+    expect(await readWorkspacePreviewOriginsChecked("workspace", directory)).toBeNull();
+
+    writeFileSync(
+      join(directory, "workspace.web.json"),
+      JSON.stringify({
+        workspaceId: "workspace",
+        service: "web",
+        origin: "https://preview.example.ts.net:32780",
+      }),
+    );
+    expect(await readWorkspacePreviewOriginsChecked("workspace", directory)).toEqual(
+      new Map([["web", "https://preview.example.ts.net:32780"]]),
+    );
   });
 });

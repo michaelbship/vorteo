@@ -361,7 +361,6 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     padding: theme.spacing[1],
     paddingTop: theme.spacing[1],
     marginTop: 0,
-    marginRight: -theme.spacing[1],
   },
   trailingRow: {
     alignSelf: "flex-end",
@@ -374,7 +373,12 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
   trailingRowHidden: {
     opacity: 0,
   },
-  trailingRowReveal: revealOnGroupHover("user-message"),
+  trailingActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  trailingActionsReveal: revealOnGroupHover("user-message"),
   timestampText: {
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
@@ -400,7 +404,10 @@ function UserMessageImagePill({ image, onOpen, accessibilityLabel }: UserMessage
 
 const MESSAGE_TEXT_DATASET = { messageText: "true" };
 
-/** Desktop reveals the row with CSS hover on the message; touch and compact layouts always show it. */
+/**
+ * The send time always shows once the message is sent. Desktop reveals the actions beside it with
+ * CSS hover on the message; touch and compact layouts always show them.
+ */
 function userMessageTrailingRowMode(pending: boolean, alwaysShown: boolean) {
   if (pending) return "hidden";
   return alwaysShown ? "visible" : "hover";
@@ -481,7 +488,13 @@ export const UserMessage = memo(function UserMessage({
     () => [
       userMessageStylesheet.trailingRow,
       trailingRowMode === "hidden" && userMessageStylesheet.trailingRowHidden,
-      trailingRowMode === "hover" && userMessageStylesheet.trailingRowReveal,
+    ],
+    [trailingRowMode],
+  );
+  const trailingActionsStyle = useMemo(
+    () => [
+      userMessageStylesheet.trailingActions,
+      trailingRowMode === "hover" && userMessageStylesheet.trailingActionsReveal,
     ],
     [trailingRowMode],
   );
@@ -551,22 +564,25 @@ export const UserMessage = memo(function UserMessage({
             pointerEvents={trailingRowMode === "hidden" ? "none" : undefined}
             testID="user-message-trailing-row"
           >
+            {/* The time stays flush with the bubble; hover reveals the actions beside it. */}
+            <View style={trailingActionsStyle}>
+              {capabilities && messageId ? (
+                <RewindMenu
+                  capabilities={capabilities}
+                  isPending={rewindMutation.isPending}
+                  rewoundText={message}
+                  onRewind={handleRewind}
+                />
+              ) : null}
+              <TurnCopyButton
+                getContent={getMessageContent}
+                containerStyle={userMessageStylesheet.copyButton}
+                accessibilityLabel={t("message.actions.copyMessage")}
+              />
+            </View>
             <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
               {formattedTimestamp}
             </Text>
-            {capabilities && messageId ? (
-              <RewindMenu
-                capabilities={capabilities}
-                isPending={rewindMutation.isPending}
-                rewoundText={message}
-                onRewind={handleRewind}
-              />
-            ) : null}
-            <TurnCopyButton
-              getContent={getMessageContent}
-              containerStyle={userMessageStylesheet.copyButton}
-              accessibilityLabel={t("message.actions.copyMessage")}
-            />
           </View>
         ) : null}
       </View>
@@ -579,6 +595,8 @@ interface AssistantTurnFooterProps {
   getContent?: () => string;
   completedAt?: Date;
   durationMs?: number | null;
+  /** The model the provider reported for the turn's latest reply that reported one. */
+  model?: string;
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
 }
 
@@ -600,6 +618,7 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
     marginHorizontal: -theme.spacing[1],
   },
   label: {
+    flexShrink: 1,
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
     lineHeight: 24,
@@ -608,28 +627,29 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
 }));
 
 /**
- * Footer rendered at the end of an assistant turn between message responses.
- * Uses the same uniform row height and item spacing as the running activity bar across
- * desktop and touch devices, showing the turn duration and completion time side by side.
+ * Footer rendered next to the copy button at the end of an assistant turn: when the reply
+ * arrived, how long the turn took and, when known, the model that wrote it. It uses the same
+ * uniform row height as the running activity bar.
  */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
   completedAt,
   durationMs,
+  model,
   onFork,
 }: AssistantTurnFooterProps) {
   const { t } = useTranslation();
-
-  const durationLabel = useMemo(
+  const label = useMemo(
     () =>
-      durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
-    [durationMs, t],
+      [
+        completedAt ? formatMessageTimestamp(completedAt) : "",
+        durationMs !== undefined && durationMs !== null ? getTurnDurationLabel(durationMs, t) : "",
+        model ?? "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    [completedAt, durationMs, model, t],
   );
-  const timestampLabel = useMemo(
-    () => (completedAt ? formatMessageTimestamp(completedAt) : ""),
-    [completedAt],
-  );
-
   const handleFork = useCallback(
     (target: AssistantForkTarget) => {
       return onFork?.(target);
@@ -647,14 +667,9 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
         />
       ) : null}
       {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
-      {durationLabel ? (
-        <Text style={assistantTurnFooterStylesheet.label} testID="assistant-turn-footer-duration">
-          {durationLabel}
-        </Text>
-      ) : null}
-      {timestampLabel ? (
-        <Text style={assistantTurnFooterStylesheet.label} testID="assistant-turn-footer-timestamp">
-          {timestampLabel}
+      {label ? (
+        <Text selectable style={assistantTurnFooterStylesheet.label} testID="turn-footer-label">
+          {label}
         </Text>
       ) : null}
     </View>

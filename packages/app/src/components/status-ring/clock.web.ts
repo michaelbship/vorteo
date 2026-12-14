@@ -4,6 +4,7 @@ import {
   STATUS_RING_CALM_PERIOD_MS,
   STATUS_RING_PERIOD_MS,
 } from "@/components/status-ring/geometry";
+import { useWebAnimationActive } from "@/utils/web-animation-active";
 
 const STATUS_RING_KEYFRAMES: PropertyIndexedKeyframes = {
   transform: ["rotate(0deg)", "rotate(360deg)"],
@@ -15,6 +16,7 @@ const STATUS_RING_TIMELINE_START_MS = 0;
 
 export function useStatusRingAnimationRef(tempo?: "calm"): RefCallback<NativeView> {
   const periodMs = tempo === "calm" ? STATUS_RING_CALM_PERIOD_MS : STATUS_RING_PERIOD_MS;
+  const animate = useWebAnimationActive();
   const arcElement = useRef<HTMLElement | null>(null);
   const setArcElement = useCallback((instance: NativeView | null) => {
     arcElement.current = instance instanceof HTMLElement ? instance : null;
@@ -22,7 +24,7 @@ export function useStatusRingAnimationRef(tempo?: "calm"): RefCallback<NativeVie
 
   useLayoutEffect(() => {
     const element = arcElement.current;
-    if (!element) {
+    if (!animate || !element || typeof element.animate !== "function") {
       return;
     }
 
@@ -31,7 +33,7 @@ export function useStatusRingAnimationRef(tempo?: "calm"): RefCallback<NativeVie
     return () => {
       animation.cancel();
     };
-  }, [periodMs]);
+  }, [animate, periodMs]);
 
   return setArcElement;
 }

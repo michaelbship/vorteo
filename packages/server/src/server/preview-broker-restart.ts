@@ -34,6 +34,10 @@ const MAX_RECEIPT_BYTES = 16 * 1024;
 /** A failed outcome stays visible this long unless a newer restart replaces it. */
 const OUTCOME_TTL_MS = 10 * 60_000;
 
+export type PreviewBrokerTerminalOutcome =
+  | { status: "ready" | "stopped" | "retired" }
+  | { status: "failed" | "unconfirmed"; error: string | null };
+
 interface BrokerReceipt {
   status?: string;
   error?: string;
@@ -127,20 +131,44 @@ export class PreviewBrokerRestarter {
     mode: PreviewRestartMode,
     requester: string,
   ): Promise<void> {
+    const { key, id } = await this.enqueueRequest(workspaceId, scriptName, mode, requester);
+    void this.followSafely(key, workspaceId, scriptName, mode, id);
+  }
+
+  /**
+   * Submits the request and awaits that exact request's terminal broker receipt before returning.
+   * Used for `retire` so callers never clear UI state or artifact metadata until retirement is confirmed.
+   */
+  async submitAndWait(
+    workspaceId: string,
+    scriptName: string,
+    mode: PreviewRestartMode,
+    requester: string,
+  ): Promise<PreviewBrokerTerminalOutcome> {
+    const { key, id } = await this.enqueueRequest(workspaceId, scriptName, mode, requester);
+    return this.followSafely(key, workspaceId, scriptName, mode, id);
+  }
+
+  private async enqueueRequest(
+    workspaceId: string,
+    scriptName: string,
+    mode: PreviewRestartMode,
+    requester: string,
+  ): Promise<{ key: string; id: string }> {
     if (!WORKSPACE_ID.test(workspaceId) || !SERVICE.test(scriptName)) {
       throw new Error("Invalid preview identity");
     }
     const key = previewServiceKey(workspaceId, scriptName);
     if (this.inFlight(workspaceId, scriptName)) throw new Error("A restart is already running");
-    if (mode !== "stop" && this.atCapacity(requester)) {
+    if (mode !== "stop" && mode !== "retire" && this.atCapacity(requester)) {
       throw new Error("Too many preview restarts are running");
     }
     // Reserve the slot before any await, so concurrent submits see it: checking first and
     // recording after the inbox write let N simultaneous requests all pass the limits.
     const previous = this.outcomes.get(key);
     this.outcomes.set(key, {
-      // A stop goes through the broker too, so it records as an explicit stop.
-      status: mode === "stop" ? "stopping" : "starting",
+      // Stop and retire both go through the broker so explicit stops/retirements are recorded.
+      status: mode === "stop" || mode === "retire" ? "stopping" : "starting",
       mode,
       error: null,
       at: this.now() / 1000,
@@ -157,13 +185,26 @@ export class PreviewBrokerRestarter {
       throw error;
     }
     this.deps.onChange(workspaceId);
-    void this.follow(key, workspaceId, scriptName, mode, id).catch((error: unknown) => {
+    return { key, id };
+  }
+
+  private async followSafely(
+    key: string,
+    workspaceId: string,
+    scriptName: string,
+    mode: PreviewRestartMode,
+    id: string,
+  ): Promise<PreviewBrokerTerminalOutcome> {
+    try {
+      return await this.follow(key, workspaceId, scriptName, mode, id);
+    } catch (error: unknown) {
       this.deps.logger.warn(
         { err: error, workspaceId, scriptName },
         "Preview restart follow failed",
       );
       this.record(key, workspaceId, { status: "unconfirmed", mode, error: null });
-    });
+      return { status: "unconfirmed", error: null };
+    }
   }
 
   private record(
@@ -215,7 +256,7 @@ export class PreviewBrokerRestarter {
     service: string,
     mode: PreviewRestartMode,
     id: string,
-  ) {
+  ): Promise<PreviewBrokerTerminalOutcome> {
     let result = await this.receipt(id);
     const deadline = this.now() + PENDING_FOLLOW_MS;
     // Same rule as the helper: re-ask with a new request while the broker says pending.
@@ -223,15 +264,22 @@ export class PreviewBrokerRestarter {
       await delay(this.deps.pollMs === undefined ? STATUS_INTERVAL_MS : this.deps.pollMs);
       result = await this.receipt(await this.request("status", workspaceId, service));
     }
-    if (result?.status === "ready" || result?.status === "stopped") {
+    if (
+      result?.status === "ready" ||
+      result?.status === "stopped" ||
+      result?.status === "retired"
+    ) {
       this.record(key, workspaceId, null);
-    } else if (result?.status === "failed") {
+      return { status: result.status };
+    }
+    if (result?.status === "failed") {
       const error = typeof result.error === "string" ? result.error.slice(0, 300) : null;
       this.record(key, workspaceId, { status: "failed", mode, error });
-    } else {
-      // No receipt, or still pending: the request may yet finish. Never replay it.
-      this.record(key, workspaceId, { status: "unconfirmed", mode, error: null });
+      return { status: "failed", error };
     }
+    // No receipt, or still pending: the request may yet finish. Never replay it.
+    this.record(key, workspaceId, { status: "unconfirmed", mode, error: null });
+    return { status: "unconfirmed", error: null };
   }
 }
 
@@ -274,6 +322,8 @@ export function admitPreviewRestart(input: {
   credential: SessionCredentialKind | null;
   restarter: Pick<PreviewBrokerRestarter, "inFlight" | "atCapacity"> | null;
   brokerAvailable: boolean;
+  /** Must be positively true for `mode: "retire"` so older broker consumers never receive retire. */
+  brokerSupportsRetire?: boolean;
   workspace: { archivedAt: string | null } | null;
   hasReservation: boolean;
   broker: PreviewBrokerService | null;
@@ -284,30 +334,38 @@ export function admitPreviewRestart(input: {
   /** Absent means a start, as on the wire. */
   mode?: PreviewRestartMode;
 }): PreviewRestartRefusal | null {
-  // Stopping is always safe, so review, an archived workspace and queued starts never refuse
-  // it here. The broker records the stop and withdraws the link before it looks the workspace
-  // up, and reports any part it cannot finish as the outcome. A stop keeps the password gate,
-  // the reservation check and the one-request-per-preview rule.
+  // Stopping and retiring are always safe to attempt, so review, archived workspaces and queued
+  // starts never refuse them here. Retiring also admits orphaned reservations whose workspace
+  // record or origin claim is already gone, as long as the broker holds an entry and positively
+  // advertises retire support.
   const stop = input.mode === "stop";
+  const retire = input.mode === "retire";
+  const teardown = stop || retire;
   if (input.credential !== "password") {
     return { code: "owner_app_only", message: "Only the owner's app can restart a preview here" };
   }
   if (!input.restarter || !input.brokerAvailable || !input.broker) {
     return { code: "broker_unavailable", message: "The preview broker is not available" };
   }
-  if (!input.workspace || (input.workspace.archivedAt && !stop)) {
+  if (retire && input.brokerSupportsRetire !== true) {
+    return {
+      code: "broker_unavailable",
+      message: "The installed preview broker does not support retiring reservations",
+    };
+  }
+  if ((!input.workspace && !retire) || (input.workspace?.archivedAt && !teardown)) {
     return { code: "workspace_unavailable", message: "The workspace is archived or missing" };
   }
-  if (!input.hasReservation) {
+  if (!input.hasReservation && !retire) {
     return { code: "no_reservation", message: "This service has no managed preview link" };
   }
-  if (input.broker.needsReview && !stop) {
+  if (input.broker.needsReview && !teardown) {
     return { code: "needs_review", message: "This preview needs administrator review" };
   }
   if (input.restarter.inFlight(input.workspaceId, input.scriptName)) {
     return { code: "busy", message: "A restart is already running" };
   }
-  if (!stop && input.restarter.atCapacity(input.requester)) {
+  if (!teardown && input.restarter.atCapacity(input.requester)) {
     // Its own code, so the app can say the limit is reached rather than "this one is starting".
     return { code: "capacity", message: "Too many preview restarts are running" };
   }
