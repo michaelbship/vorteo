@@ -1,5 +1,291 @@
 # Vorteo changelog
 
+## 26.12.1302 - 2026-12-13
+
+Run agent work on other Macs and Linux machines through Workers, and move an existing Dev container to a Worker with a guided, verified migration. Deleting or archiving a preview now releases its broker reservation.
+
+- Known limitation: public `node-*` Worker binary releases are not published yet because the release signing key is not configured. Dev migration builds its pinned Worker payload on the Host; a standalone Worker machine installs from a staged, checksummed payload.
+
+### Features
+
+- Add the unified, zero-dependency Go Worker daemon (`tools/vorteo-node`, installed as `vorteo-worker` with `vorteo-node` alias) for macOS and Linux (`arm64`/`amd64`) with pinned TLS 1.3 mTLS, three local execution profiles (`full-user` / Full access, `scoped-user` / Workspace only with Go 1.24 `os.OpenRoot` jails for `fs`/`transfer` and `exec` disabled, and `multi-tenant-system` / Shared machine with non-root OS user isolation and dropped-privilege `_fs-helper`), DRF fair-share scheduling with a 24-hour half-life WAL ledger, a 4-rung latency/pressure ladder with a decoupled local `oMLX` pressure and reservation hook, monotonic ECDSA-signed hash-chain audit logging verified on canonical raw UTF-8 wire bytes, live `peers.json` reload, resumable 4 MiB SHA-256 transfers, and an Ed25519-verified self-updater with health checks and automatic rollback.
+- Add independent beta/stable GitHub Actions release automation (`.github/workflows/vorteo-node-release.yml`) and one-line POSIX bootstrap installer (`scripts/vorteo-node/install-node.sh`) under non-`v*` `node-*` tags.
+- Wire Workers into `@getpaseo/protocol` (`nodes.*` RPCs, `features.executionNodes`, optional `attachedNodeIds` and `primaryNodeId`), `@getpaseo/server` (`ExecutionNodeRegistry`, `PinnedNodeAgent` pre-request mTLS pinning, fingerprint-scoped `NodeAuditWitness` preserving historical logs across re-linking, default-deny affirmatively attached native/MCP tools `node_status`, `node_exec`, `node_fs`, and workspace-confined `O_NOFOLLOW` `node_transfer`), `@getpaseo/client`, `@getpaseo/cli` (`vorteo worker` with `node` alias), and `@getpaseo/app` (unified Settings → System → **Workers** surface replacing rigid "Environments", Stage 1 multi-select **Workers** picker across New Workspace and draft tabs, and human-friendly profile labels).
+- Add a guided 4-step legacy Dev container migration flow (`inspect-migration`, inert-only descriptor-bound `dir_fd` `migrate-data` with content-SHA-256 freshness digests, verified backup and copied-Host manifest receipts, SHA-256 content-conflict and unreadable-entry blocking across both `remove` and `convert-to-node`, and normalized/confined container `cwd` remapping, followed by either permanent container removal or fail-closed recoverable `convert-to-node` replacement using a version-pinned SHA-256-verified worker payload, `supervisord` cutover, live self-authenticated `/v1/health` + `doctor --live --expect-profile` verification, and accurate legacy `paseo` restoration or failure reporting while all primary conversations live permanently on Home).
+- Fix `useSystemHealthRows` in `@getpaseo/app` to guard missing `installation.environments` with `NO_ENVIRONMENTS`, and fix the missing closing brace in `devContainerRunning`'s Docker `inspect --format` JSON template.
+- Simplify fresh Host installation (`install.sh` and `scripts/installer/demo.mjs`) to default to Host-only (`devContainer: false`) with zero default Docker dependency while preserving optional `--dev-container=yes`, demo step coverage (`scripts/installer/progress.test.mjs`), and legacy Dev container adoption.
+
+### Security & Fixes
+
+- Required per-request authenticated owner authority (`mobile`/`browser` client, `principalId === "owner"`, and password socket credential) for global `previews.action.request` deletes and unloaded-author cross-scope fallback, and required `versionId` and `lineage` to agree before deleting a lineage.
+- Gated `previewRetire` and broker retirement on positive broker consumer support (`capabilities.retire: true` in fresh `preview-status.json`), waited for terminal `"retired"` confirmation (`outcome: "retired"`) before removing rows or artifact metadata in both the UI and workspace archive, and preserved broker-backed, unretired, or unknown rows on unavailable channels, stale snapshots, status/origin disagreement, unreadable origin inventories, failures, or older consumers while keeping demonstrably standalone URL cleanup and deletion usable.
+
+### Fixes
+
+- Decoupled preview broker active route capacity (default 32) from settled stopped reservations (default 64 with 72h TTL and LRU reclamation), auto-reclaimed archived-workspace reservations after a 60s grace window, bounded stop-replay tombstones to 24h, and added a 24h cross-workspace port cooldown on retired ports.
+- Wired single-row and batch Live previews deletion and workspace archival to retire real broker reservations (`mode: "retire"`, gated by `features.previewRetire`), and surfaced broker capacity and orphaned archived-workspace reservations in `preview-status.json` and the global Live previews sidebar.
+- Added capability-gated global owner artifact deletion (`scope: "global"` behind `features.previewsGlobalDelete`, plus unloaded/deleted authoring-thread fallback) so deleting old previews from the global Live previews sidebar never fails with "That artifact is not in this workspace." while agent MCP tools and per-thread cards remain workspace-scoped.
+- Updated `file-explorer-context-actions.spec.ts` to match PR #988's opened-file bytes download boundary: preview toolbar tests assert zero `file_download_token_request` traffic, while the held-request pending/persistent-failure/retry test exercises the file explorer download action that still requests a daemon download token.
+- Clear finished keeps failed managed workers visible so you can inspect their errors and archive them individually.
+- Keep a workspace mounted while a file or plugin tab from another group member holds unsaved changes.
+- A Host operator can reclaim a stopped native preview reservation after the owner releases its exact address. The broker retains the stop time so queued starts cannot revive a retired preview.
+- A fresh stop after retirement checks the registered service and confirms it stopped, even when someone started it independently. The stop leaves the reclaimed slot free.
+- An unconfirmed stop still blocks stale starts after a broker reload. A queued stop can retry the service until a stop is confirmed.
+- Retirement withdraws the gallery claim before reusing the port. A stale stop reports a newer reservation, and stopping an unreserved service leaves capacity available.
+- A stop queued during the first port allocation stops the preview and withdraws its publication. After an operator retires a reservation, its replacement refuses stops queued before the replacement was created. Legacy stop placeholders free their slots while preserving confirmed stops and unconfirmed attempts separately.
+- Keep Clear finished eligibility correct alongside grouped and paged subagent rows.
+- After Clear finished, a line under the Subagents heading says how many were cleared and names each worker it kept or could not archive, with the reason. It stays until you dismiss it or press Clear again, even if no rows remain, and rows leave only once their host has archived them.
+- Clear finished now clears workers whose idle session was released, and its button counts the same finished workers as the heading and the folded line. Failed workers, including ones released after a failed turn, stay, and so do workers with a question waiting or something on record that will wake them. Against a daemon that is not yet updated, the card groups workers as before, Clear takes the same finished group, and it waits while the app reconnects. The sidebar's active subagent count drops a child as soon as its archive is pending.
+- Stop web loading spinners, nine-dot loaders and status rings when their tab or panel is hidden or reduced motion is enabled.
+- Keep workspaces with unsaved panel changes mounted until the changes are saved or discarded. The usual limits of ten workspaces for ten minutes on web and one on native still apply to other workspaces.
+
+### Maintenance
+
+- Merge main into the hidden web animation work and keep its interface inventory entry beside main's session message search entry.
+- Withdraw this branch's lower workspace retention limits before release. Web keeps up to ten mounted workspaces for ten minutes, as on `main`. Workspaces with unsaved panel changes still stay mounted beyond those limits.
+- Bring Clear finished's one finished rule and result line up to date with `main`'s faster subagent lookups and shared state words.
+- Bring Clear finished up to date with `main` after provider continuity (#981) and lab readiness declarations (#982).
+
+## 26.12.1301 - 2026-12-13
+
+You can review model changes, inspect proposed instructions, and finish a Host upgrade while Dev is offline.
+
+### Fixes
+
+- Copy and Fork chat remain available when a reply contains only an error. The footer leaves timing and model details blank when the daemon has none.
+
+## 26.12.1300 - 2026-12-13
+
+Review newly discovered models before updating conversations. Installation updates can now finish on the Host while Dev is offline and catch Dev up when it is reachable and idle.
+
+- Source upgrades can install a reviewed main commit over a tracked Host build when Git verifies preservation of installed changes. Installation status reports both the running and reviewed commits, including when Dev fails after the Host installs successfully. After rollback, status reports public provenance only when an earlier verified upgrade identifies the restored commit. Review the exact text of proposed instruction changes and retain message times and reply models when older history loads.
+
+### Fixes
+
+- Merge `main` into the reply model and message times branch, preserving both usage-limit stop boundaries (`isUsageLimitStopRowText` / `isQuotaExhaustionMessage`) and reply model/turn-boundary tracking (`agentReplyModel`, `agentDefaultModel`, `model`, `canCombineAssistantText`, `canInheritReplyMetadata`).
+- Add a collapsed-by-default "Show exact text" / "Hide exact text" expander in the instruction request review showing the exact selectable proposed and current instruction strings without whitespace markers.
+- Let a command error match its own live row during catch-up, while carrying reported reply models into fetched history
+- Keep sent times visible alongside the current attachment controls. Show the turn’s latest reported model next to its completion time and duration.
+- Keep the previous reply’s time and model with that reply when an unrelated command or daemon error arrives later.
+- Keep the earlier reply footer visible when a profile switch resumes work without a prompt. Restore missing timing on older replies and preserve reported models during catch-up.
+- Keep a command or daemon error separate when it immediately follows an assistant reply
+- Instruction approvals now distinguish an empty line from a space and show spaces, tabs and line boundaries even when text wraps. The outcome explains what the System prompt setting saves and when the daemon trims whitespace.
+- A reply's "Worked for" time no longer counts hours a thread sat idle: an account or model switch, an owner command or a plugin row added later no longer stretches the stopped turn to its own time.
+- The instruction change request no longer says that only running Cursor, Copilot, Kimi and Kiro sessions keep their instructions. Every running session keeps the instructions it has until it is reloaded or the daemon restarts, and ACP sessions keep the ones they started with.
+
+- Restore a workspace's artifact list as soon as the daemon restarts, including for threads whose sessions have yet to load.
+- Stabilize upgrade recovery checks when snapshots overlap and when settings load the model picker.
+- A managed worker starting without an open turn shows Idle in its details and status key, matching its quiet mark.
+- The workspace hover card follows the mark on loading and project-icon rows.
+- A failed System services maintenance attempt that a later reviewed recovery resolved no longer asks for attention on System Health. Before, it kept counting whenever the recovery itself found the service ready on its previous runtime.
+- Provider checks reuse matching executable probes and detect changes on PATH. Claude refreshes catalog and launch versions when a version manager switches the installation behind a shim.
+- Refresh and provider diagnostics recheck executable availability and versions before reporting them.
+- A native helper failure verified as recovered no longer asks for attention on System Health.
+- A failed session host install stops asking for attention once a later observation confirms that the matching launchd job is answering. The existing review rules still apply to restart and removal failures.
+- Keep Retry available after installation history fills up. Hide it after a newer Host installation, even if a rollback restores the original version.
+- Check the saved wait limit before resuming a paused installation after a restart.
+- The Quotas card marks when capacity returns even if several windows reset seconds apart or the reset falls at the end of the displayed week.
+- The chart marks exhaustion at the reported run-out time, shows positive quota in amber when nearly empty, and rounds approximate times in the display time zone.
+- Account headings, summaries and Best now use active readings. The footer button also announces projected exhaustion.
+- On a host that can report restored child lists, revisiting a provider child list after its 30-second reuse window refreshes the list in the background, so history changes that arrived without an update can correct the rows and counts.
+
+- Listing an unloaded thread returns provider child rows already restored from saved history without resuming the thread.
+- A thread that uses different permissions from its saved profile now shows its current settings in the profile picker, even when its model and reasoning level match.
+- Server tests block late OpenCode helper starts during teardown and report failed OpenCode helper stops. A rejected stop or timeout keeps the helper's recovery record until cleanup succeeds.
+- When several approvals are waiting, Open thread puts the selected request last among the pending prompts. It waits for the request to load and returns to the live end even from older history.
+- Allow browser tests to load the mixed-selection icon used by the model review list.
+- Preserve stopped-approval navigation when bringing the branch up to date with the published pull request.
+- Preserve the current turn activity display when bringing the wide-window approval layout up to date.
+- Refresh built package declarations before checking live-dev promotion and sync merges. SDK and provider changes can now be merged together without the hook reading stale SDK declarations. Rejected merges rebuild outputs from the restored checkout before another commit can use them.
+- A lab self-update is refused while the live checkout does not contain the installed build, because it would rebuild the daemon from older code. Rollbacks are still accepted, and the refusal names how to bring the build in.
+- On a source folder with short history, the Live development card says when the live checkout may not contain the installed build.
+- A Lab that cannot serve the live interface now says why. General settings show "Lab is not live yet" with the first thing to fix, and the Live development card and System health report it too.
+- A new live checkout starts from the installed build instead of `main`, so the live interface matches the running daemon. A build whose commit cannot be found is refused with the reason, and the checkout starts by itself once the commit is there.
+- The Live development card notes when an existing live checkout does not contain the installed build.
+- An installer upgrade built from another checkout records its commit in the installation's source folder, without shortening that folder's history.
+- Check the installed Host and coordinator builds when copying a Lab checkout and before selecting the built release.
+- Preserve a Host-only rollback when a Lab update stops before the coordinator swap, and verify both releases before reporting success.
+- Record Lab source details under the checkout lock and explain how to restore self-updates when an installed release has no source commit.
+- Keep owner messages visible between usage-limit stops when a caller supplies a queue ID that starts with `usage-limit-`.
+- Keep Apply available for pending instruction changes after unrelated shared settings edits.
+- Imported Claude Code and Codex threads resume with their recorded model and reasoning level when the provider still offers them. If the recorded model is missing or unavailable, the thread uses the destination provider’s default model.
+- Refresh incomplete model lists during import and recover a supported saved model when re-importing an archived thread that still uses its import fallback.
+- Clear the import fallback marker after an explicit model or reasoning change or a switch to a different provider.
+- Restore a hosted Claude thread’s current background work after a daemon restart or a gap in the host’s event replay.
+- Keep Lost outcomes visible when reopening a closed thread’s history, and preserve the thread’s activity time when idle release leaves its finished rows unchanged.
+- Private Factory Acceptance recognizes a compatible Session Host when launching the acceptance thread.
+- OpenCode draft slash commands use the provider’s direct command lookup without opening a session.
+- Expanding finished workers now reveals them even when live workers fill the current page.
+- Visible worker rows retain focus and details when they move between status groups.
+- Explain that an installation timeout preserves completed steps without promising a retry when the Host has changed.
+- Show the summary on collapsed Claude task notifications. Open the notification to read its full body.
+- Providers offers Connect again when a Claude account has missing credentials after a disconnect or after the Host’s evidence of sign-in expires. Providers and System Health stop showing the stale signed-in diagnosis.
+- Recheck Claude readiness after sign-out, grant expiry or a newer usage reading that supersedes the Host access error.
+- Keep a coordinator timeout from showing a false Claude sign-out.
+- Background work that ended when a thread lost its runtime keeps the Lost label and uses the failed mark. It no longer suggests the owner needs to answer.
+
+- Tapping a background row opens its details on touch screens. Delayed responses no longer restore stale work. Running commands take priority within the 50-row limit, and at most ten outcomes remain after closure.
+- Keep artifact review marks up to date when you open an artifact from a loaded gallery while offline.
+- Dragging through the transcript on iOS or Android cancels an unfinished approval jump and keeps later approval history from moving the reader.
+- Pending permission cards follow queued messages in the thread. A long queue no longer hides the approval at the end of the conversation. Long plan and tool details scroll separately from their approval buttons.
+- Follow-up messages keep Antigravity background commands and timers running. Stop still cancels the work.
+- New workspace drops stale suggestions when you rewrite a draft. A second click during file transfer leaves the original submission in charge.
+- When a browser rejects the close code for a replaced connection, the client retries without it. Returning to a busy tab keeps the same connection if it receives traffic while the foreground check waits for a reply. A silent connection still times out.
+- During streaming, the sidebar reuses unchanged workspace and schedule entries and skips unchanged pending permission updates. Child counts use an index shared across lookups for the same agent list.
+- Shared files now reads saved threads in pages and limits concurrent file checks. Service sessions cannot list a workspace’s conversation attachments.
+- Host upgrades can finish while Dev is offline. Dev updates automatically when it reconnects and finishes current work.
+- Reopening a workspace can reuse a recently released queue subscription and provider child lists that are kept current by the update feed. The app checks the current connection before reusing a subscription, so a quick reconnect still restores queue updates.
+- History reserves transcript reads for supported sessions and skips oversized unfinished messages.
+- The new Factory policy and pending beta controls now use the selected language in all nine supported locales.
+- Dev keeps its pending update if the coordinator temporarily loses access to the installed Host revision.
+- Deferred Dev updates now survive a busy snapshot service and later rejected upgrade requests. Dev skips an outdated target if the Host moves on during catch-up.
+- Claude's own "You've hit your limit" sentence no longer appears as an ordinary reply when Claude starts a turn by itself after a usage-limit stop.
+- Show Claude usage-limit notices when rebuilding a thread from its provider transcript.
+- The Dashboard no longer says sources need attention for a newsletter or Mira reader that was never set up. Once `dashboard/sources.json` names one of them, it is reported as before, including when its credentials are missing or its read fails.
+- The workspace hover card and the sidebar service label now use the existing translations for running and unhealthy services.
+- Stopping the daemon, or ending a server test, no longer leaves an OpenCode helper server running when a provider refresh was still in progress, and server tests no longer run under the installation's home or agent identity inherited from an agent's shell.
+- Running low is visible in warm themes, and an account under 10% reads red instead of matching a healthy one.
+- Resets that do not change what an account can use no longer draw unexplained ticks.
+- A managed worker stopped on a permission prompt shows the needs-input mark instead of looking like it is working.
+- Open thread goes to the end of the conversation for a pending approval, even when no timeline position was saved. Questions still use their recorded position.
+- Daemon shutdown preserves a child’s finish report when its notification is refused and removes the saved subscription when the coordinator accepts it.
+- The composer shows a thread’s permission mode alongside its other settings when it has no saved profile.
+- A tool, plan or mode approval stays in the conversation on wide windows, after queued messages, so the queue cannot push its actions out of view at the end of the thread. It used to sit last in the right-hand card column, where a full column squeezed the card until its buttons were clipped.
+- Invalidated the cached shared installation settings immediately when a save fails with a revision conflict (`409`), so updated concurrent values appear without waiting for the 60-second background poll.
+- Propagated out-of-band shared settings writes (such as automatic browser time-zone reporting) directly into the React Query cache with a monotonic revision guard, preventing stale revisions from causing spurious `409` conflicts on subsequent saves.
+- Skip no-op provider snapshot refreshes on idempotent installation account sync replays, stop fetching provider snapshots for unmounted workspaces, preserve the in-memory provider snapshot cache across storage errors, and enable WebSocket per-message deflate compression on the daemon server.
+- Agent wire snapshots no longer include unused `systemPrompt` and `daemonAppendSystemPrompt` blobs from `persistence.metadata`, reducing agent-directory and `agent_update` payload sizes while preserving those fields in on-disk persistence for session resume.
+- Stubbed `scheduleService.onChange` in `websocket-server` unit test harnesses so tests pass with schedule push subscriptions enabled.
+- Triggered immediate `SidebarSync` disconnect reconciliation in `useSidebarSync` when host connectivity drops so the sidebar notice switches to Host unavailable right away instead of waiting for the 60-second fallback poll or stalling on an in-flight transport close error.
+- Materialized unmounted workspace `providers_snapshot_update` hash announcements directly from local `providerSnapshotCache` without network fetches so workspace model pickers open warm, and tracked per-observer enabled transitions in `mountServerDataPushRouter` so re-enabled observers refetch invalidated workspace snapshots without looping on error re-renders.
+- Preserved synchronous write completion in `sendBoundedPhysicalFrameOrWait` and `VoiceAssistantWebSocketServer.sendSocketFrame` so `OutboundFrameQueue` does not defer synchronous control or mock-socket sends by a microtask while keeping priority queuing for async drain-backed sockets.
+- Reconciled `useModelBrowser` to its resolved initial view once providers finish loading if the model picker opened before providers arrived, while cancelling deferred resolution if the user searches, navigates, or closes the picker first.
+- Claude usage explains when the Host cannot read a current sign-in credential, keeping its guidance consistent with Providers and System Health.
+- A managed Claude account now reports when the coordinator can read its current credential but the Host cannot. These accounts stay out of the bulk reconnect list. On macOS, the message points to the Host LaunchAgent’s home and Keychain search list.
+- Constructed explicit `persistence.metadata` fixtures in `projectAgentSnapshotSummary` unit tests so summary prompt stripping and input non-mutation assertions remain valid both standalone and when combined with full-snapshot prompt stripping.
+
+### Tests
+
+- Synchronize the packaged `shared instructions save once while daemons reject divergent edits and retain local paths` browser test on both Host and Dev applying the saved `appendSystemPrompt` revision through `waitForSettingsConvergence` before reading back daemon configs, retaining both daemon-content assertions, divergent-edit refusal, local terminal path retention, and reload verification.
+- Switch `packages/app/playwright.installation.config.ts` tracing from unconditional `retain-on-failure` to `on-first-retry` (or `retain-on-failure` when `E2E_TRACE=1`), matching `playwright.config.ts` and eliminating the 5-minute Chromium context-teardown stall while retaining failure screenshots and daemon log attachments.
+- Make `timeline-shared-files.test.ts` build platform-native paths and `file:` URLs so it passes on Windows as well as POSIX.
+- Use `realpathSync.native` in `live-dev/readiness.test.ts` so Windows expands 8.3 temp paths to match `fs.promises.realpath`.
+- Explicitly skip the POSIX symlink-cutover test in `lab-self-update.test.ts` on Windows (`test.skipIf(process.platform === "win32")`), keeping full link-cutover coverage on macOS and Linux.
+- Update the stale composer picker button selector in `account-profile-picker.spec.ts` to match the current `"Choose profile, current configuration:"` accessible name without altering the caption or unrelated assertions.
+
+### Live tweaks
+
+- Replace the full-width download toast with a compact draggable, corner-anchored card that stacks simultaneous downloads, shows live status, streaming web progress and elapsed time, and supports cancelling active transfers.
+- Restore pointer-events: auto on the download card inside #overlay-root and attach React onPointerDown dragging across the card surface so mouse and touch dragging work reliably.
+- File panel toolbar downloads now save the exact bytes already authorized and loaded for the opened FileHandle instead of creating a fresh path-based download request against a broadened root.
+
+- Teach agents to post playable file links and attach original audio and video to individual question choices. Align the shared skills, question tool and agent guidance.
+- The message field gains space above and below its text in taller desktop windows, capped at one line. Phone and tablet spacing stays compact.
+- The profile chooser shows differences from the current conversation and can apply saved model and reasoning settings in place. New model notices open a review of reasoning, speed and optional updates to compatible workspace conversations.
+- Keep profile sync and installation update tests independent of model upgrade controls.
+- Review profiles and workspaces in compact, scrollable checklists with separate Select all controls.
+- Messages sent during a restart hold wait in the shared queue with their attachments. The composer provider ring and logo take up less space.
+- Move the message and focus hint three pixels lower while keeping the composer frame and toolbar in place.
+- The desktop message and focus shortcut share a top edge with the same inset as the submit button’s right and bottom edges.
+
+### Maintenance
+
+- Bring current `main` into the instruction review whitespace change so it merges cleanly.
+- Point the Factory policy editor's change list at the instruction review's line helper, which replaced the old changed-lines helper.
+
+- Keep the subagent row, tooltip and key in agreement when a worker is waiting for permission.
+- Reconcile sidebar status tooltips with the workspace hover card and keep worker row actions in the composer track.
+- Reconcile the status key with the approved sidebar hints.
+- Shorten the retained-reader timeout test and allow cold Git and observation tests more time on loaded runners. Hub unit fixtures skip built-in plugin and provider startup when they use test clients.
+- Reduce repeated filesystem lookups when verifying retained installation files and their ancestors.
+- Clarify the optional fallback model ID in imported thread snapshots.
+- Reconcile the Background work capability with the current Artifacts schema.
+- Hold the simulated snapshot open until the upgrade observes contention, so the recovery test no longer depends on filesystem timing.
+- Added a daemon transcript text index that reads each session's messages from its provider's own append-only transcript, incrementally and in memory, in that account's own home, with per-session and shared memory caps and a per-request scan budget. Claude Code is the only provider family covered so far.
+- Added the optional `searchScope` request field, the `agentHistoryMessageSearch` capability, and the optional `messageMatch` and `messageSearchSkipped` reply fields to the agent history protocol, all gated so older clients and daemons are unaffected.
+- The message queue's edit-hold test waits for the delivery its hold timer started before it removes the queue's folder, so a slow machine no longer ends the run with an unhandled delivery conflict.
+
+### Changed
+
+- Agents are instructed to use the Open questions card for confirmations, clarifications, preferences and other questions whenever question tools are available. Agents may ask in plain conversation only when question tools are unavailable.
+
+### Features
+
+- Show the send time on every message, and each reply's arrival time, turn duration and the model that wrote it in the reply footer.
+
+- The Artifacts card marks a new frozen version until you open the artifact on this device. The mark clears across threads in the workspace.
+- Cancel remaining installation steps during a safe pause, or defer Dev until it reconnects and finishes current work.
+- Choose how long an installation can wait without progress. A timeout keeps completed steps and offers a retry.
+- Suggest an existing workspace when a new chat covers work you already started. As the draft takes shape, the new workspace screen offers the workspaces already on that subject, with the project, branch, last activity and a line naming the overlap; continuing opens a chat there with the draft, attachments, model and goal intact. Sending with a strong match asks once, Continue there or Create a new workspace instead, and never waits on the model. The daemon ranks its own workspaces and chat titles locally, then asks the model chosen for title and summary generation which of them is the same work; a workspace in another project needs high confidence, and archived, background, system, factory and pull-request workspaces are never offered. Settings > New workspace > Suggest an existing workspace turns it off, which stops the request entirely.
+- One set of status words: a workspace, a sub-agent and a Factory role are each described as Needs input, Failed, Ready to review, Working, Waiting or Idle. The sidebar's quiet group is now Idle where it said Done, and a Factory role reads Working or Failed where it said Starting, Running or Error.
+- Pointing at a status mark in the sidebar, or at a sub-agent in the Subagents card, also shows the key to every status mark, with the current one picked out.
+- The Quotas card draws each account as a burn lane: now is the left edge, height is what is left, and the line falls at the account's pace. Resets and projected run-outs are marked and named beneath the lane.
+- The sidebar footer's quota chart shows the same lanes in miniature over one shared week, so accounts compare at a glance.
+- A Background work card under Sub-agents lists the background commands and monitors a Claude thread left running, with what each is, how long it has run and how it ended. Hover or tap a row for its command and what happens next.
+- Sub-agent lists show what needs you first: failed workers and workers waiting on a permission lead in the brightest text, working rows follow, and finished rows come last in the quietest. More than three finished rows fold behind one expandable line while anything is still live.
+- The sub-agent heading counts finished over total, and a collapsed tile's ring counts only the sub-agents still working.
+- Add a Shared files tab that lists the files uploaded or linked by agents across a workspace's threads, with search, an image filter, and actions to open the file or the thread that shared it.
+
+### Improvements
+
+- Agent instruction change requests in Installation controls now say in plain words what is asked and which setting it changes, separate what Vorteo confirmed (the sending environment) from what the agent typed (its name and reason), and show the instructions once with added and removed lines marked in place instead of repeating the text as a change list, a proposal and the current value.
+- Hidden characters in an instruction change request, such as zero-width and direction-control characters in the agent's name, are written out as their code points with a warning.
+
+- Keep project controls at full contrast when you tab to them. Hover over a folded project's arrow to read the status hidden by the arrow.
+- Put checklist tasks awaiting the owner's answer first and fold completed steps while work remains. Open the fold to read finished steps, or enter edit mode to see and reorder the full list.
+- The active usage-limit card above the message box names the account, shows when the thread will resume and offers the available recovery actions. The queue header says Held while waiting for quota.
+- Thread history groups repeated stops and their attempted continuations into an expandable line. Older hosts with account switching keep a recovery action on that line when they cannot show the active card.
+- Hover over sidebar project, folder and section controls to see what they do and what the numbers mean. The installation version also explains where to check for updates.
+- The composer shows the active account, model and reasoning when no preset matches. The picker’s accessible name includes the visible configuration caption and the full account name when the caption abbreviates it.
+- Connected schedule and sidebar updates to the installed Lean Factory integration while retaining quota holds and dashboard history access checks.
+- Add optional `projection: "summary"` support to agent directory reads and subscriptions so the app loads lightweight thread metadata in the sidebar while lazily hydrating full journals, closed questions, and task details for the viewed thread.
+- Add optional `includeAgent: false` on older timeline page requests so scrolling back through thread history skips resending the full agent snapshot on every page.
+- Add server-side cursor pagination to sequenced agent directory sync responses and prioritize outbound WebSocket control frames (`pong`, `server_info`, and `hello.rejected`) ahead of queued bulk frames.
+- Keep cold startup directory fetches for projects, workspaces, and lightweight agent summaries concurrent.
+
+### Enhancements
+
+- Sub-agent cards group workers before paging them. The activity ring excludes workers waiting for permission.
+
+### Added
+
+- Choose the primary machine and Builder provider in Lean Factory settings. Review the JSON changes before proposing a pull request.
+- See when a pending beta can ship and confirm before canceling that run.
+- History search now matches the text of a conversation, not only its session title, workspace, branch and project name. A row that matched on text shows the excerpt it matched, with the query marked.
+- History says how many sessions it could not search by text — another provider family, no readable transcript, or only the most recent part of a very long one — so a short result list no longer implies the whole history was searched.
+
+### Documentation
+
+- The delivery guide distinguishes source integration from live Lab interface changes and retains browser error checks.
+- The delegation rules tell agents to choose worker models with the model and role guide and to record what they learn there.
+- Restores delivery rules the guide rewrite had dropped or narrowed, and removes an unshipped claim about Factories assigning the build role.
+- Delivery instructions refer to the installation's assigned build role.
+- The task delivery guide consolidates repeated handoff and approval rules.
+
+### Performance
+
+- Replaced 1-second sidebar state polling with explicit `sidebar.state.changed` push subscriptions, conditional `ifNoneMatchRevision` reads that omit unchanged snapshots, and a 60-second safety-net check on capable daemons (with a 5-second compatibility fallback for older daemons).
+- Replaced 15-second schedule list polling for workspace indicators with explicit `schedule.changed` push subscriptions and a 60-second safety-net check on capable daemons (retaining the 15-second compatibility fallback for older daemons).
+- Reduced steady-state background polling for shared installation settings (to 60 seconds when no environment sync is pending, keeping 5 seconds while applying), managed agent skills, shared profiles, provider secrets, and plugin directory bindings (to 30 seconds).
+
+## Unreleased - 2026-12-12
+
+### Installation
+
+- Rerunning the installer now upgrades the Host and coordinator to a release while Docker is stopped or Dev cannot be reached. It leaves Dev, the gate and Docker untouched, and the new coordinator updates Dev once it reconnects and is idle.
+- The installer replaces an upgrade from the interface that waits without end on a Dev it cannot reach, as releases 26.12.1003 through 26.12.1006 do. The waiting upgrade ends as cancelled and keeps its finished steps. An upgrade whose Dev answers, or that has begun replacing Dev, is left running.
+- The installer leaves Dev for later only when the target release's coordinator can update it, which releases through 26.12.1006 cannot. It never replaces an upgrade history it cannot read, rewrites that history only if no upgrade ended, advanced or began while the coordinator stopped, and takes its changes back when the new coordinator does not start.
+- When the new coordinator wrote its upgrade history before it failed to start, the installer takes back only its own unchanged records and keeps everything the coordinator added or advanced. It edits that history only after the coordinator is confirmed stopped, and a rerun no longer rewrites a handoff record the coordinator has already advanced.
+- A failed coordinator start no longer puts a replaced upgrade back to waiting beside another upgrade the new coordinator took on, so the history never holds two active upgrades. A rerun also hands Dev over again when an older coordinator rewrote the handoff record without its marker.
+- A Host agent with the owner's full maintenance delegation can cancel a release or source upgrade that is paused at a safe wait, such as waiting for Dev's current work, through `management-cancel`. Finished steps are kept and any other running step is still refused. It previously could cancel only upgrades that had not started.
+- `vorteo cancel-upgrade` ends a pending, approved or stuck install request when Installation controls cannot, as with an upgrade that waits on an unreachable Dev in releases 26.12.1003 through 26.12.1006. It restarts only the coordinator, keeps finished steps and leaves the Host daemon, Dev and Docker alone. `--check` reports what it would cancel and changes nothing. It refuses while the coordinator drives a restart, custom domain change or other request that its restart would interrupt. It writes nothing when a request, other work or the saved update settings changed while the coordinator stopped.
+- On an installation with automatic updates, the cancel asks for `--pause-updates` or `--keep-automatic`, because the coordinator would otherwise start the next release a minute later. Pausing keeps the update channel.
+- `main.mjs upgrade --leave-dev` stops an installer upgrade before the snapshot and any restart whenever it would update Dev. The one-command installer does not use it.
+
+### Maintenance
+
+- The installer's list of upgrade statuses the coordinator admits one at a time is now a set, which the repository's lint rules require. Behavior is unchanged.
+
 ## Unreleased - 2026-12-02
 
 ### Maintenance

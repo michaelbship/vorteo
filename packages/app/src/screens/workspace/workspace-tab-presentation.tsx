@@ -127,7 +127,6 @@ interface WorkspaceTabIconProps {
   active?: boolean;
   size?: number;
   strokeWidth?: number;
-  statusDotBorderColor?: string;
   /**
    * The surface this icon is sitting on, so the running ring can knock out of it. This icon is
    * shared by the desktop tab strip, the tab switcher trigger, the split drag chip and the
@@ -144,7 +143,6 @@ export function WorkspaceTabIcon({
   active = false,
   size = 14,
   strokeWidth,
-  statusDotBorderColor,
   backdrop,
   iconColor: iconColorOverride,
 }: WorkspaceTabIconProps): ReactElement {
@@ -155,12 +153,7 @@ export function WorkspaceTabIcon({
     Icon = presentation.environmentKind === "host" ? Monitor : Box;
   }
   return (
-    <StatusIcon
-      statusBucket={presentation.statusBucket}
-      size={size}
-      statusDotBorderColor={statusDotBorderColor}
-      backdrop={backdrop}
-    >
+    <StatusIcon statusBucket={presentation.statusBucket} size={size} backdrop={backdrop}>
       <Icon size={size} color={iconColor} strokeWidth={strokeWidth} />
     </StatusIcon>
   );

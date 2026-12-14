@@ -138,8 +138,9 @@ keeps Explorer underneath and closing the sheet uncovers it. Semantic navigation
 actual destination before revealing it, including deduplicated targets.
 
 Compact overlay selection and saved dock visibility are independent. Folding changes geometry,
-not either mode’s visibility intent. Native workspace retention remains one workspace; web retains
-up to ten with its existing inactive TTL.
+not either mode’s visibility intent. Native normally retains one mounted workspace and web retains up to ten. An inactive
+workspace expires after ten minutes on both platforms. Workspaces with unsaved panel changes stay mounted outside both limits until the changes are
+saved or discarded, including edits in tabs opened from another workspace group member.
 
 PR discovery belongs to the active workspace: split layouts discover while active, and other
 layouts discover while Explorer is active. The rail requests summary status; selected visible PR

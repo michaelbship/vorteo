@@ -2040,10 +2040,62 @@ describe("processTimelineResponse", () => {
     expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["Hello"]);
   });
 
+  it.each([
+    {
+      name: "a command error and its own history row",
+      live: { item: { type: "assistant_message", text: "[Error] Command failed" } },
+      entry: { item: { type: "assistant_message", text: "[Error] Command failed" } },
+      expected: { kind: "assistant_message", text: "[Error] Command failed" },
+    },
+    {
+      name: "a reply whose model arrives with its history row",
+      live: {
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Hel", messageId: "reply-1" },
+      },
+      entry: {
+        turnId: "turn-1",
+        item: { type: "assistant_message", text: "Hello", messageId: "reply-1", model: "opus" },
+      },
+      expected: { text: "Hello", messageId: "reply-1", turnId: "turn-1", model: "opus" },
+    },
+  ])("replaces a live row with its own catch-up row once: $name", ({ live, entry, expected }) => {
+    const currentCursor = { epoch: "epoch-1", startSeq: 1, endSeq: 2 };
+    const streamed = processAgentStreamEvent({
+      ...baseStreamInput,
+      ...makeStreamReducerEvent(
+        { type: "timeline", provider: "claude", ...live } as AgentStreamEventPayload,
+        3,
+      ),
+      currentCursor,
+      hasAuthoritativeBaseline: false,
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: streamed.tail,
+      currentHead: streamed.head,
+      currentCursor,
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [{ ...makeTimelineEntry(3, ""), ...entry } as TimelineResponseEntry],
+      },
+    });
+    const rows = [...result.tail, ...result.head];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: streamed.head[0]?.id,
+      ...expected,
+      timelineCursor: { epoch: "epoch-1", seq: 3 },
+    });
+  });
+
   it("reconciles an identified projection with an overlapping anonymous live prefix", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,
-      currentHead: [makeAssistantItem("Hel")],
+      currentTail: [{ ...makeSubmittedUserMessage("Hi"), turnId: "turn" }],
+      currentHead: [{ ...makeAssistantItem("Hel"), turnId: "turn", model: "opus" }],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 2 },
       payload: {
         ...baseTimelineInput.payload,
@@ -2053,6 +2105,7 @@ describe("processTimelineResponse", () => {
         entries: [
           {
             ...makeTimelineEntry(2, "Hello", "assistant_message", 3),
+            turnId: "turn",
             sourceSeqRanges: [{ startSeq: 2, endSeq: 3 }],
             item: {
               type: "assistant_message",
@@ -2068,7 +2121,72 @@ describe("processTimelineResponse", () => {
       (item) => item.kind === "assistant_message",
     );
     expect(assistants).toHaveLength(1);
-    expect(assistants[0]).toMatchObject({ text: "Hello", messageId: "answer-1" });
+    expect(assistants[0]).toMatchObject({
+      text: "Hello",
+      messageId: "answer-1",
+      turnId: "turn",
+      model: "opus",
+    });
+  });
+
+  it("keeps the second reply's model unset when distinct replies match by prefix", () => {
+    const earlier = { messageId: "reply-1", turnId: "turn-1", model: "opus" };
+    const later = { messageId: "reply-2", turnId: "turn-2" };
+    const currentCursor = { epoch: "epoch-1", startSeq: 1, endSeq: 2 };
+    const forward = processTimelineResponse({
+      ...baseTimelineInput,
+      currentCursor,
+      currentHead: [{ ...makeAssistantItem("Hel"), ...earlier }],
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(3, "Hello"),
+            turnId: later.turnId,
+            item: { type: "assistant_message", text: "Hello", messageId: later.messageId },
+          },
+        ],
+      },
+    });
+    const replacement = processTimelineResponse({
+      ...baseTimelineInput,
+      currentCursor,
+      currentHead: [
+        {
+          ...makeAssistantItem("Hello"),
+          ...later,
+          timelineCursor: { epoch: "epoch-1", seq: 3 },
+        },
+      ],
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: true,
+        startCursor: { seq: 2 },
+        endCursor: { seq: 2 },
+        entries: [
+          {
+            ...makeTimelineEntry(2, "Hel"),
+            turnId: earlier.turnId,
+            item: {
+              type: "assistant_message",
+              text: "Hel",
+              messageId: earlier.messageId,
+              model: earlier.model,
+            },
+          },
+        ],
+      },
+    });
+
+    for (const { tail, head } of [forward, replacement]) {
+      const rows = [...tail, ...head];
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ kind: "assistant_message", ...later });
+      expect(rows[0]).not.toHaveProperty("model");
+    }
   });
 
   it("replaces the whole live assistant message when reconciling projected history", () => {

@@ -13,7 +13,11 @@ function user(id: string, second: number, turnId: string): StreamItem {
   return { kind: "user_message", id, text: id, timestamp: at(second), turnId };
 }
 
-function assistant(id: string, second: number, turnId: string): StreamItem {
+function assistant(
+  id: string,
+  second: number,
+  turnId: string,
+): Extract<StreamItem, { kind: "assistant_message" }> {
   return { kind: "assistant_message", id, text: id, timestamp: at(second), turnId };
 }
 
@@ -67,6 +71,144 @@ function completedFooterIds(layout: ReturnType<typeof layoutFor>["layout"]): str
 }
 
 describe("canonical turn membership", () => {
+  it("keeps command and daemon errors out of the previous reply footer", () => {
+    const { model, layout } = layoutFor(
+      [
+        user("prompt", 0, "first"),
+        { ...assistant("answer", 2, "first"), model: "opus" },
+        runningTool("last-tool", 4, "first"),
+        {
+          kind: "assistant_message",
+          id: "command-error",
+          timestamp: new Date("2026-01-02T00:00:00Z"),
+          text: "[Error] Command failed",
+        },
+        {
+          kind: "assistant_message",
+          id: "system-error",
+          timestamp: new Date("2026-01-02T00:00:01Z"),
+          text: "[System Error] Request rejected",
+        },
+      ],
+      false,
+    );
+
+    expect(model.turnTiming.byItemId.get("answer")).toEqual({
+      completedAt: at(4),
+      durationMs: 4000,
+      model: "opus",
+    });
+    expect(model.turnTiming.byItemId.has("command-error")).toBe(false);
+    expect(model.turnTiming.byItemId.has("system-error")).toBe(false);
+    expect(completedFooterIds(layout)).toEqual(["answer"]);
+  });
+
+  it("keeps a forkable footer on a failed turn whose only output is a system error", () => {
+    const failedError: StreamItem = {
+      kind: "assistant_message",
+      id: "failed-turn-error",
+      timestamp: at(2),
+      text: "[System Error] Requested mock provider failure",
+      timelineCursor: { epoch: "e1", seq: 2 },
+    };
+    const { model, layout } = layoutFor([user("prompt", 0, "failed"), failedError], false);
+
+    expect(model.turnTiming.byItemId.has("failed-turn-error")).toBe(false);
+    expect(completedFooterIds(layout)).toEqual(["failed-turn-error"]);
+    expect(layout.auxiliaryTurnFooter?.timing).toBeUndefined();
+    const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+    expect(
+      strategy.collectAssistantResponseContent(
+        layout.auxiliaryTurnFooter!.items,
+        layout.auxiliaryTurnFooter!.startIndex,
+      ),
+    ).toBe("[System Error] Requested mock provider failure");
+
+    // Also works across a history / liveHead segment split and when followed by another prompt.
+    const splitLayout = layoutStream({
+      strategy,
+      isTurnActive: false,
+      history: [user("prompt", 0, "failed")],
+      liveHead: [failedError],
+      timingByItemId: new Map(),
+    });
+    expect(completedFooterIds(splitLayout)).toEqual(["failed-turn-error"]);
+
+    const followed = layoutFor(
+      [
+        user("prompt", 0, "failed"),
+        failedError,
+        user("retry", 5, "second"),
+        assistant("recovered", 7, "second"),
+      ],
+      false,
+    );
+    expect(completedFooterIds(followed.layout)).toEqual(["failed-turn-error", "recovered"]);
+  });
+
+  it("keeps one copyable response when a command error arrives between reply chunks", () => {
+    const items: StreamItem[] = [
+      user("prompt", 0, "run"),
+      { ...assistant("I checked Monday.", 2, "run"), model: "opus" },
+      {
+        kind: "assistant_message",
+        id: "command-error",
+        timestamp: at(3),
+        text: "[Error] Command failed",
+      },
+    ];
+    expect(completedFooterIds(layoutFor(items, true).layout)).toEqual([]);
+
+    const { layout } = layoutFor(
+      [
+        ...items,
+        user("Also check Tuesday", 3, "run"),
+        assistant("Tuesday is also open.", 4, "run"),
+      ],
+      false,
+    );
+
+    const footer = layout.auxiliaryTurnFooter;
+    if (!footer) throw new Error("Expected the completed reply footer");
+    const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+    expect(strategy.collectAssistantResponseContent(footer.items, footer.startIndex)).toBe(
+      "I checked Monday.\n\nTuesday is also open.",
+    );
+    expect(completedFooterIds(layout)).toEqual(["Tuesday is also open."]);
+    expect(footer.timing).toEqual({ completedAt: at(4), durationMs: 4000, model: "opus" });
+  });
+
+  it("keeps both reply footers when a switch resumes work without another prompt", () => {
+    const { layout } = layoutFor(
+      [
+        user("prompt", 0, "first"),
+        { ...assistant("before", 4, "first"), model: "opus" },
+        {
+          kind: "profile_switch",
+          id: "switch",
+          switchId: "switch",
+          timestamp: at(20),
+          reason: "manual",
+          from: { provider: "claude", model: "opus" },
+          to: { provider: "claude", model: "haiku" },
+          carriedContextChars: 0,
+        },
+        { ...assistant("after", 23, "second"), model: "haiku" },
+      ],
+      false,
+    );
+
+    expect(completedFooterIds(layout)).toEqual(["before", "after"]);
+    expect(layout.history.find((row) => row.item.id === "before")?.completedFooter?.timing).toEqual(
+      { completedAt: at(4), durationMs: 4000, model: "opus" },
+    );
+    expect(layout.auxiliaryTurnFooter?.timing).toEqual({
+      completedAt: at(23),
+      durationMs: 3000,
+      model: "haiku",
+    });
+  });
+
   it("uses trigger fallback for missing IDs without pretending to recover batching", () => {
     const previous = assistant("reply", 1, "first");
     const trigger = runningTool("heartbeat", 2, "first");

@@ -74,14 +74,19 @@ describe("workspace bulk close helpers", () => {
       target: { kind: "file", path: "/edit", environment },
       intent: "reveal",
     })!;
+    const identity = {
+      serverId: workspace.serverId,
+      workspaceId: workspace.workspaceId,
+      tabId: file,
+    };
     const before = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspace.workspaceKey];
-    setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: true });
+    setPanelInstanceAttributes(identity, { modified: true });
     expect(inactiveTabs(workspace).map((tab) => tab.tabId)).not.toContain(file);
-    setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: false });
+    setPanelInstanceAttributes(identity, { modified: false });
     const candidates = inactiveTabs(workspace);
     expect(candidates.map((tab) => tab.tabId)).toContain(file);
     expect(candidates.map((tab) => tab.tabId)).toContain(terminal);
-    setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: true });
+    setPanelInstanceAttributes(identity, { modified: true });
     try {
       const undo = closeInactiveTabs(workspace, candidates);
       const remaining = store.getWorkspaceTabs(workspace.workspaceKey).map((tab) => tab.tabId);
@@ -92,7 +97,7 @@ describe("workspace bulk close helpers", () => {
         before,
       );
     } finally {
-      setPanelInstanceAttributes({ ...environment, tabId: file }, { modified: false });
+      setPanelInstanceAttributes(identity, { modified: false });
     }
   });
   it("classifies agent, terminal, and passive tabs for shared bulk close handling", () => {

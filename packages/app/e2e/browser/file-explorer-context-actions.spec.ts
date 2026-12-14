@@ -118,7 +118,22 @@ test.afterEach(async () => {
 
 test("downloads image and text files from the preview toolbar", async ({ page }, testInfo) => {
   const image = await readFile(path.resolve("assets/images/icon.png"));
-  await writeFile(path.join(workspace.repoPath, "logo.png"), image);
+  const imagePath = path.join(workspace.repoPath, "logo.png");
+  await writeFile(imagePath, image);
+  let tokenRequests = 0;
+  await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
+    const serverSocket = browserSocket.connectToServer();
+    serverSocket.onMessage((message) => browserSocket.send(message));
+    browserSocket.onMessage((message) => {
+      if (typeof message === "string") {
+        const envelope = JSON.parse(message) as { message?: { type?: string } };
+        if (envelope.message?.type === "file_download_token_request") {
+          tokenRequests += 1;
+        }
+      }
+      serverSocket.send(message);
+    });
+  });
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);
   await openFileFromExplorer(page, "logo.png");
@@ -133,6 +148,9 @@ test("downloads image and text files from the preview toolbar", async ({ page },
   const savedPath = await download.path();
   expect(savedPath).not.toBeNull();
   expect(await readFile(savedPath!)).toEqual(image);
+  // Preview toolbar downloads save the opened handle's authorized bytes without issuing
+  // a fresh path-based file_download_token_request.
+  expect(tokenRequests).toBe(0);
 
   await openFileFromExplorer(page, "README.md");
   const toolbar = page.getByTestId("file-panel-bar");
@@ -144,9 +162,10 @@ test("downloads image and text files from the preview toolbar", async ({ page },
   const textDownloaded = page.waitForEvent("download");
   await toolbar.getByTestId("file-download").click();
   expect((await textDownloaded).suggestedFilename()).toBe("README.md");
+  expect(tokenRequests).toBe(0);
 });
 
-test("image toolbar download shows pending and persistent failure, then allows retry", async ({
+test("file explorer download shows pending and persistent failure, then allows retry", async ({
   page,
 }) => {
   const image = await readFile(path.resolve("assets/images/icon.png"));
@@ -174,26 +193,23 @@ test("image toolbar download shows pending and persistent failure, then allows r
   });
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);
-  await openFileFromExplorer(page, "logo.png");
-  const button = page.getByTestId("file-download");
-  await button.click();
-  await expect(button).toBeDisabled();
+  const tree = page.getByTestId("file-explorer-tree-scroll");
+  await tree.getByText("logo.png", { exact: true }).first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Download", exact: true }).click();
   await expect.poll(() => Boolean(releaseRequest)).toBe(true);
+  const toast = page.getByTestId("download-toast");
+  await expect(toast).toBeVisible();
+  await expect(toast.getByText("logo.png", { exact: true })).toBeVisible();
+  await expect(toast.getByText(/1 active/i)).toBeVisible();
   await rm(imagePath);
   releaseRequest!();
-  const error = page
-    .getByTestId("download-toast")
-    .getByText(/file not found|ENOENT|does not exist/i);
+  const error = toast.getByText(/file not found|ENOENT|does not exist/i);
   await expect(error).toBeVisible();
   // Success toasts expire after three seconds; failures must remain actionable.
   await page.waitForTimeout(3500);
   await expect(error).toBeVisible();
   await writeFile(imagePath, image);
-  await openFileFromExplorer(page, "README.md");
-  await openFileFromExplorer(page, "logo.png");
-  const downloaded = page.waitForEvent("download");
-  await page.getByTestId("file-download").click();
-  const download = await downloaded;
+  const download = await downloadFileFromExplorer(page, "logo.png");
   expect(download.suggestedFilename()).toBe("logo.png");
   expect(await download.failure()).toBeNull();
 });

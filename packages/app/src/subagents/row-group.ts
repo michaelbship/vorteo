@@ -1,0 +1,128 @@
+import { workerHoldOf, type WorkerHold } from "@getpaseo/protocol/worker-finish";
+import type { Agent } from "@/stores/session-store";
+import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { providerSubagentLifecycleStatus } from "./provider-store";
+import type { PaseoSubagentRow, SubagentRow } from "./select";
+
+/** What the reader would do about a row, which is how the card orders, counts and clears it. */
+export type SubagentRowGroup = "needsYou" | "working" | "finished";
+
+/**
+ * The facts about a managed worker that decide its group, from a row or a store snapshot. The
+ * question box and the record arrive summarised (`openQuestionCount`, `recordedWait`); the rule
+ * that reads them is the protocol's `workerHoldOf`, which the daemon's guard also uses.
+ */
+export type ManagedWorkerFacts = Pick<PaseoSubagentRow, "status" | "turn"> & {
+  lastError?: string | null;
+  pendingPermissionCount?: number;
+  openQuestionCount?: number;
+  recordedWait?: boolean;
+  /** A worker it started, which an archive of it would take along, is not finished. */
+  unfinishedBelow?: boolean;
+  /** Its host does not advertise the shared rule, so the card judges it by main's rule. */
+  mainFinishRule?: boolean;
+};
+
+/** A turn has ended and none is starting. */
+export function hasFinishedTurn(agent: Pick<Agent, "status" | "turn">): boolean {
+  return (
+    agent.status !== "initializing" && agent.status !== "running" && agent.turn.phase === "idle"
+  );
+}
+
+/** The worker's own hold by the shared rule, not counting the workers below it. */
+export function managedWorkerHold(worker: ManagedWorkerFacts): WorkerHold | null {
+  return workerHoldOf({
+    status: worker.status,
+    turnOpen: worker.turn.phase === "open",
+    lastError: worker.lastError,
+    pendingPermissionCount: worker.pendingPermissionCount ?? 0,
+    openQuestionCount: worker.openQuestionCount ?? 0,
+    recordedWait: worker.recordedWait ?? false,
+  });
+}
+
+export function managedWorkerBucket(worker: ManagedWorkerFacts): SidebarStateBucket {
+  const hold = managedWorkerHold(worker);
+  if (hold === "needs_you") return "needs_input";
+  // A worker keeps the error of a failed turn after its idle session is released (`closed`).
+  if (hold === "failed") return "failed";
+  if (hold === "working" && worker.turn.phase === "open") return "running";
+  return deriveSidebarStateBucket({
+    status: worker.status === "running" ? "idle" : worker.status,
+    requiresAttention: false,
+  });
+}
+
+export function managedWorkerGroup(worker: ManagedWorkerFacts): SubagentRowGroup {
+  const hold = managedWorkerHold(worker);
+  if (hold === "needs_you" || hold === "failed") return "needsYou";
+  // Working, starting, or waiting on something recorded that will wake it: not finished.
+  if (hold) return "working";
+  // Archiving a worker archives the workers it started, so it is finished only when they are:
+  // a builder waiting on its running reviewer is still at work.
+  return worker.unfinishedBelow ? "working" : "finished";
+}
+
+// COMPAT(finishedWorkerArchive): added in Unreleased after 26.12.1006. A host without it keeps
+// main's grouping (a worker is finished once its turn ended, a released one included) and main's
+// plain archive. Clear takes that same finished group, so failed workers stay there too. Remove
+// when the minimum supported daemon advertises the feature.
+function mainManagedBucket(worker: ManagedWorkerFacts): SidebarStateBucket {
+  let status: PaseoSubagentRow["status"] = worker.status === "running" ? "idle" : worker.status;
+  if (worker.turn.phase === "open") status = "running";
+  return deriveSidebarStateBucket({
+    status,
+    pendingPermissionCount: worker.pendingPermissionCount,
+    requiresAttention: false,
+  });
+}
+
+function groupOfBucket(bucket: SidebarStateBucket, finished: boolean): SubagentRowGroup {
+  if (bucket === "needs_input" || bucket === "failed") return "needsYou";
+  if (bucket === "running") return "working";
+  return finished ? "finished" : "working";
+}
+
+/** A managed worker's group by the rule its host uses. */
+export function managedWorkerGroupOnHost(worker: ManagedWorkerFacts): SubagentRowGroup {
+  if (!worker.mainFinishRule) return managedWorkerGroup(worker);
+  return groupOfBucket(mainManagedBucket(worker), hasFinishedTurn(worker));
+}
+
+function mainRowBucket(row: SubagentRow): SidebarStateBucket {
+  if (row.kind === "paseo") return mainManagedBucket(row);
+  return deriveSidebarStateBucket({
+    status: providerSubagentLifecycleStatus(row.status),
+    pendingPermissionCount: 0,
+    requiresAttention: false,
+  });
+}
+
+export function subagentRowBucket(row: SubagentRow): SidebarStateBucket {
+  if (row.mainFinishRule) return mainRowBucket(row);
+  if (row.kind === "paseo") return managedWorkerBucket(row);
+  return deriveSidebarStateBucket({
+    status: providerSubagentLifecycleStatus(row.status),
+    requiresAttention: false,
+  });
+}
+
+export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
+  if (row.kind === "paseo") return managedWorkerGroupOnHost(row);
+  const bucket = subagentRowBucket(row);
+  // Main counts a failed provider row as finished too, but its bucket puts it under needs you.
+  const finished = row.mainFinishRule
+    ? row.status === "completed" || row.status === "failed" || row.status === "canceled"
+    : row.status === "completed" || row.status === "canceled";
+  return groupOfBucket(bucket, finished);
+}
+
+/**
+ * Clear finished archives, or for provider rows hides, exactly the rows the card counts as
+ * finished, so the badge, the fold, the button and the confirmation show one number.
+ */
+export function isClearableSubagent(row: SubagentRow): boolean {
+  return subagentRowGroup(row) === "finished";
+}

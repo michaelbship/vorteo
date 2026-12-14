@@ -2209,7 +2209,6 @@ export const fr: TranslationResources = {
     archiveAction: "Archiver {{label}}",
     archiveTooltip: "Archiver le sous-agent",
     archiveFinishedAction: "Archiver les sous-agents terminés",
-    archiveFinishedRetry: "Réessayer ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Travail en arrière-plan",
@@ -2395,6 +2394,38 @@ export const fr: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "Ignorer",
+  },
+  buildQueue: {
+    counts: "{{running}} en cours · {{waiting}} en attente",
+    holdsUp: "bloque {{n}} fils",
+    holdsUpOne: "bloque 1 fil",
+    spoken: {
+      running: "en cours",
+      position: "n° {{n}} dans la file",
+      startedBy: "lancé par {{thread}}",
+      noThread: "lancé hors d’un fil",
+      opens: "Ouvre le fil qui l’a lancé.",
+    },
+    title: "File de compilation",
+    scope: "Tous les fils de cet ordinateur",
+    scopeMany: "Tous les fils de ces ordinateurs",
+    idleLine: "inactive",
+    asOf: "à {{time}}",
+    now: "maintenant",
+    minutesAgo: "−{{n}} min",
+    running: "En cours",
+    waiting: "En attente, dans l’ordre",
+    next: "suivant",
+    yours: "à vous",
+    unknownThread: "Fil inconnu",
+    noThread: "Lancé hors d’un fil",
+    legendRunning: "en cours",
+    legendWaiting: "en attente depuis",
+    reason: {
+      slot: "Le n° 1 attend {{job}}",
+      starting: "Le n° 1 démarre",
+      memory: "En pause : mémoire faible",
+    },
   },
   contextWindow: {
     noData: "Aucune donnée de contexte",
@@ -2908,6 +2939,20 @@ export const fr: TranslationResources = {
         contentWidthAccessibility: "Largeur du contenu en pixels",
         reset: "Réinitialiser",
         resetAccessibility: "Réinitialiser la largeur du contenu",
+        browserTitleBar: "Barre de titre du navigateur",
+        browserTitleBarHidden: "Masquée",
+        browserTitleBarShown: "Affichée",
+        browserTitleBarUnavailable: "Non disponible",
+        browserTitleBarHiddenHint:
+          "La rangée supérieure de Vorteo est le haut de cette fenêtre. Pour réafficher la barre de titre, cliquez sur la flèche en haut à droite.",
+        browserTitleBarShownHint:
+          "Pour la masquer, cliquez sur la flèche à droite de la barre de titre. Pas de flèche ? Fermez cette fenêtre et rouvrez Vorteo.",
+        browserTitleBarTabHint:
+          "Disponible quand Vorteo est installé comme application depuis Chrome, Edge ou Brave et ouvert dans sa propre fenêtre.",
+        browserTitleBarUnsupportedHint:
+          "Disponible dans Chrome, Edge et Brave sur ordinateur, avec Vorteo installé comme application.",
+        browserTitleBarDesktopAppHint:
+          "L'application de bureau Vorteo dessine sa propre barre de titre.",
       },
       syntax: {
         title: "Syntaxe",

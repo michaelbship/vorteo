@@ -42,3 +42,36 @@ export function isTimelineTurnTrigger(item: {
         isTaskNotificationTrigger(item)))
   );
 }
+
+interface AssistantText {
+  text: string;
+  messageId?: string;
+  model?: string;
+  turnId?: string;
+}
+
+/** Command handlers and the daemon also store errors as anonymous assistant text. */
+export function isAnonymousAssistantError(item: AssistantText, turnId = item.turnId): boolean {
+  return (
+    turnId === undefined &&
+    item.messageId === undefined &&
+    item.model === undefined &&
+    (item.text.startsWith("[Error] ") || item.text.startsWith("[System Error] "))
+  );
+}
+
+/** Check the raw rows before joining text. A merged notice would inherit the reply's identity. */
+export function canCombineAssistantText(
+  left: AssistantText,
+  right: AssistantText,
+  leftTurnId = left.turnId,
+  rightTurnId = right.turnId,
+): boolean {
+  return (
+    !(leftTurnId && rightTurnId && leftTurnId !== rightTurnId) &&
+    !(left.messageId && right.messageId && left.messageId !== right.messageId) &&
+    !(left.model && right.model && left.model !== right.model) &&
+    !isAnonymousAssistantError(left, leftTurnId) &&
+    !isAnonymousAssistantError(right, rightTurnId)
+  );
+}

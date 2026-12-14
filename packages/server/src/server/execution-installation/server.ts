@@ -8,6 +8,20 @@ import { ClaudeOAuthRecoveryRequestSchema } from "./accounts/claude-oauth-recove
 import { forwardLeanOwnerAction, leanOwnerSocketPath } from "../factory/lean/owner-ingress.js";
 import { InstallationManagement } from "./management.js";
 import {
+  BootstrapAdmissionSetupSchema,
+  inspectBootstrapWritableMountRoots,
+  readPrivateBootstrapConfiguration,
+} from "./coordinator-bootstrap-host.js";
+import { createNativeBootstrapServiceReader } from "./coordinator-bootstrap-service.js";
+import { totalmem } from "node:os";
+import { isDeepStrictEqual } from "node:util";
+import {
+  assertBootstrapPathsProtected,
+  readBootstrapPreparedFile,
+  readProtectedDocument,
+} from "./coordinator-bootstrap-artifact.js";
+import { monitorCommand, verifyExecutable } from "./preview-monitor-executor.js";
+import {
   BrokerDeploymentRefused,
   BrokerDeploymentPersistenceUncertain,
 } from "./preview-broker-deployment-workflow.js";
@@ -120,6 +134,7 @@ import type { InstallationProfiles } from "./profiles/service.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { RESTART_PROGRESS_FILE, type RestartProgressStore } from "./restart-progress.js";
+export { hostPhaseState } from "./source-updates.js";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import path from "node:path";
 import express, { type Request, type Response, type NextFunction } from "express";
@@ -189,7 +204,7 @@ import type { HealthDismissalQueue } from "@getpaseo/protocol/health-dismissals"
 import { inspectContainerSource } from "./container-updates.js";
 import { RestartTargetSchema } from "@getpaseo/protocol/execution-installation";
 import { restoreHostReleasesAtStart } from "./host-release-retention.js";
-import { InstallationSourceUpdates } from "./source-updates.js";
+import { hostPhaseState, InstallationSourceUpdates } from "./source-updates.js";
 import {
   InstallationOverviewReader,
   productionOverviewDependencies,
@@ -504,7 +519,60 @@ export interface InstallationStartupFence {
   released(): boolean;
 }
 
-/** Version reported by the daemon now answering for this environment. */
+/** Match the authenticated daemon to the selected worker and retained release marker. */
+export async function observeHostWorker(input: {
+  status(): Promise<{ serverId: string; pid: number; nodePath: string; version?: string | null }>;
+  inspect(
+    pid: number,
+  ): Promise<{ uid: number; pid: number; executable: string; argumentsSha256: string }>;
+  uid: number;
+  serverId: string;
+  link: string;
+  release: string;
+  commit: string;
+  sourceUpdate: boolean;
+}) {
+  const status = await input.status();
+  const worker = await input.inspect(status.pid);
+  const entry = path.join(input.release, "packages/server/dist/server/server/daemon-worker.js");
+  // The production supervisor may size the worker heap at one quarter of
+  // available memory, capped at 12 GiB. Both commands name the exact entry.
+  const memory = Math.min(totalmem(), process.constrainedMemory?.() || Infinity);
+  const heapMb = Math.min(12288, Math.floor(memory / (4 * 1024 * 1024)));
+  const commands = [
+    [status.nodePath, entry],
+    [status.nodePath, `--max-old-space-size=${heapMb}`, entry],
+  ];
+  const matchingArguments = commands.some(
+    (args) =>
+      createHash("sha256").update(JSON.stringify(args)).digest("hex") === worker.argumentsSha256,
+  );
+  const marker = path.join(
+    input.release,
+    input.sourceUpdate ? ".installation-source.json" : ".installer-release.json",
+  );
+  const receipt = JSON.parse((await readProtectedDocument(marker)).toString("utf8"));
+  const sourceCommit = input.sourceUpdate ? receipt.sourceCommit : receipt.revision;
+  const current = await input.status();
+  if (
+    status.serverId !== input.serverId ||
+    !status.version ||
+    current.serverId !== status.serverId ||
+    current.pid !== status.pid ||
+    current.version !== status.version ||
+    current.nodePath !== status.nodePath ||
+    !isDeepStrictEqual(worker, await input.inspect(status.pid)) ||
+    worker.uid !== input.uid ||
+    worker.pid !== status.pid ||
+    worker.executable !== status.nodePath ||
+    !matchingArguments ||
+    sourceCommit !== input.commit ||
+    realpathSync(input.link) !== input.release
+  )
+    throw new RestartRequestError("The running Host worker differs from the approved release.");
+  return { release: input.release, sourceCommit: input.commit, version: status.version };
+}
+
 async function loadedDaemonVersion(
   config: InstallationConfig,
   kind: "host" | "container",
@@ -542,6 +610,121 @@ interface InstallationFiles {
   startupSha256?: string;
 }
 
+export function createSourceInstallAdapter(
+  config: InstallationConfig,
+  forTarget: (target: RestartJob["target"]) => InstallationSourceUpdates,
+  executor: RestartExecutor,
+  assertUpdateReadiness: (target: RestartJob["target"]) => void,
+  verifySelection: (job: RestartJob) => Promise<void>,
+): NonNullable<RestartExecutor["installUpdate"]> {
+  return (job, options) =>
+    forTarget(job.target).install(
+      job,
+      async (target, restartOptions) => {
+        assertUpdateReadiness(target);
+        if (job.standingInterruption) {
+          if (!executor.restartHeld)
+            throw new RestartRequestError("Acknowledged restart executor is unavailable");
+          return executor.restartHeld(job);
+        }
+        // An owner approve, or an owner-delegated automatic update, replaces the service.
+        // Held and idle restarts already keep terminals; only this one is asked to.
+        if (!job.whenIdle || options.serviceRestart)
+          return executor.restart(target, restartOptions);
+        if (!executor.restartWhenIdle)
+          throw new RestartRequestError("Safe update admission is unavailable");
+        const detail = await executor.restartWhenIdle(target);
+        if (detail === null)
+          throw new RestartRequestError(
+            "Target admitted new work before replacement. No restart dispatched.",
+          );
+        return detail;
+      },
+      () => verifySelection(job),
+      // Readiness is already proven; an unreadable version only means unknown.
+      job.target === "host"
+        ? () => loadedDaemonVersion(config, "host").catch(() => null)
+        : undefined,
+      options.onPhase,
+    );
+}
+
+export function createHostReleaseObserver(
+  config: InstallationConfig,
+  files: InstallationFiles | undefined,
+  hostUpdates: () => InstallationSourceUpdates,
+  native: {
+    mountRoots: typeof inspectBootstrapWritableMountRoots;
+    reader(input: Parameters<typeof createNativeBootstrapServiceReader>[0]): Promise<{
+      inspectRunningProcess: Parameters<typeof observeHostWorker>[0]["inspect"];
+    }>;
+  } = {
+    mountRoots: inspectBootstrapWritableMountRoots,
+    reader: createNativeBootstrapServiceReader,
+  },
+) {
+  return async function verifyRunningHost(commit: string, job?: RestartJob) {
+    const uid = process.getuid?.();
+    const host = config.public.environments.find((item) => item.kind === "host");
+    const link = config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
+    if (!files || !host || !link || uid === undefined)
+      throw new RestartRequestError("Native Host identity verification is unavailable.");
+    const anchor = path.join(path.dirname(files.configFile), "coordinator-bootstrap-runner.json");
+    const runner = z
+      .object({
+        daemonId: z.literal(host.serverId),
+        admissionSetupFile: z.string().startsWith("/"),
+      })
+      .parse(readPrivateBootstrapConfiguration(anchor, uid));
+    const setup = BootstrapAdmissionSetupSchema.parse(
+      readPrivateBootstrapConfiguration(runner.admissionSetupFile, uid),
+    );
+    if (setup.configurationFile !== files.configFile)
+      throw new RestartRequestError("Host inspection belongs to another installation.");
+    const roots = await native.mountRoots(setup);
+    await assertBootstrapPathsProtected(
+      [anchor, runner.admissionSetupFile, files.configFile],
+      roots,
+    );
+    const reader = await native.reader({
+      ...setup,
+      writableMountRoots: roots,
+    });
+    const release = realpathSync(link);
+    const workerEntry = path.join(release, "packages/server/dist/server/server/daemon-worker.js");
+    const marker = path.join(
+      release,
+      job ? ".installation-source.json" : ".installer-release.json",
+    );
+    await assertBootstrapPathsProtected([release, workerEntry, marker], roots);
+    const observe = async () => {
+      const client = await connectInstallationDaemon(config, "host");
+      try {
+        return await observeHostWorker({
+          status: () => client.getDaemonStatus({ timeout: 15_000 }),
+          inspect: (pid) => reader.inspectRunningProcess(pid),
+          uid,
+          serverId: host.serverId,
+          link,
+          release,
+          commit,
+          sourceUpdate: Boolean(job),
+        });
+      } finally {
+        await client.close();
+      }
+    };
+    const state = job
+      ? await hostUpdates().verifyLateHostUpdate(job, roots, observe)
+      : await observe().then(() => "installed" as const);
+    if (!isDeepStrictEqual(roots, await native.mountRoots(setup)) || realpathSync(link) !== release)
+      throw new RestartRequestError(
+        "Host selection or writable mounts changed during observation.",
+      );
+    return state;
+  };
+}
+
 /** Registered coordinator.json changes restart the coordinator; one restart runs at a time. */
 function serverCoordinatorSettings(
   config: InstallationConfig,
@@ -566,7 +749,7 @@ function serverCoordinatorSettings(
 
 export function createInstallationServer(
   config: InstallationConfig,
-  executor: RestartExecutor,
+  executor: RestartExecutor & { inspectPreviewMounts?: typeof inspectBootstrapWritableMountRoots },
   logger: Logger,
   profiles: InstallationProfiles = createInstallationProfiles(config),
   settings: InstallationSettingsService = createInstallationSettings(config),
@@ -609,6 +792,7 @@ export function createInstallationServer(
     return updater;
   };
   const standingRuntime = createDaemonStandingRuntime(config, updates);
+  const verifyRunningHost = createHostReleaseObserver(config, files, () => forTarget("host"));
   function assertUpdateReadiness(target: RestartJob["target"]): void {
     standingRuntime.assertRegistrationReadiness(target);
     if (target === "container-daemon" && config.container?.persistentRegistration)
@@ -669,35 +853,14 @@ export function createInstallationServer(
       standingRuntime.observeCooperativePreparation(job, executor),
     observeInterruption: (job) => standingRuntime.observeInterruption(job),
     verifyDispatch: (job) => standingRuntime.verifySelection(job, executor),
-    installUpdate: (job, options) =>
-      forTarget(job.target).install(
-        job,
-        async (target, restartOptions) => {
-          assertUpdateReadiness(target);
-          if (job.standingInterruption) {
-            if (!executor.restartHeld)
-              throw new RestartRequestError("Acknowledged restart executor is unavailable");
-            return executor.restartHeld(job);
-          }
-          // An owner approve, or an owner-delegated automatic update, replaces the service.
-          // Held and idle restarts already keep terminals; only this one is asked to.
-          if (!job.whenIdle || options.serviceRestart)
-            return executor.restart(target, restartOptions);
-          if (!executor.restartWhenIdle)
-            throw new RestartRequestError("Safe update admission is unavailable");
-          const detail = await executor.restartWhenIdle(target);
-          if (detail === null)
-            throw new RestartRequestError(
-              "Target admitted new work before replacement. No restart dispatched.",
-            );
-          return detail;
-        },
-        () => standingRuntime.verifySelection(job, executor),
-        // Readiness is already proven; an unreadable version only means unknown.
-        job.target === "host"
-          ? () => loadedDaemonVersion(config, "host").catch(() => null)
-          : undefined,
-      ),
+    verifyLateHostUpdate: (job) => verifyRunningHost(job.update!.sourceCommit, job),
+    installUpdate: createSourceInstallAdapter(
+      config,
+      forTarget,
+      executor,
+      assertUpdateReadiness,
+      (job) => standingRuntime.verifySelection(job, executor),
+    ),
   };
   const daemonAutomation = new DaemonAutomation(
     config.stateDir,
@@ -773,6 +936,7 @@ export function createInstallationServer(
     },
     {
       fenced: startupFence !== undefined,
+      hostPhaseState: hostPhaseState(config.stateDir),
       progress: (message, fields) => logger.info(fields, message),
       finishTurnsDeadlineMs: restartHoldDeadlineMs(config),
       afterHoldDeadline: config.restartHoldAfterDeadline,
@@ -784,6 +948,9 @@ export function createInstallationServer(
     config,
     restarts,
     hostUpdates: updates.host,
+    verifyRunningHost: async (commit) => {
+      await verifyRunningHost(commit);
+    },
     logger,
     // The jobs these checks read are created below; they exist before any upgrade runs.
     conflict: () => restartBlocker("upgrade"),
@@ -815,7 +982,7 @@ export function createInstallationServer(
     coordinatorRequestOpen: () =>
       coordinatorRequests !== undefined &&
       openBootstrapRequests(coordinatorRequests.list()).length > 0,
-    labUpdateActive: () => labRuntime.updates.activeLoaded() !== null,
+    labUpdateActive: () => labRuntime.updates.blocksCoordinatorRestart(),
   });
   const restartBlocker = (self: CoordinatorRestart) =>
     coordinatorRestartBlocker(restartState, self);
@@ -837,6 +1004,9 @@ export function createInstallationServer(
         return "Wait for the custom domain change to finish before a lab self-update.";
       return null;
     },
+  });
+  const labJournalReady = labRuntime.updates.active().catch((error) => {
+    logger.warn({ err: error }, "Lab update journal is unavailable");
   });
   /**
    * Why a source upgrade cannot be requested or approved now, beyond the job checks: only a
@@ -937,6 +1107,7 @@ export function createInstallationServer(
         cancelStaleCoordinatorUpdates();
         discoverMaintenanceServices();
         await standingRuntime.refresh(restarts.list());
+        await labJournalReady;
         await restarts.drain();
         // An installation from before the installer moves to its layout after a Host update.
         releaseRuntime?.adoptAfterSourceUpdate();
@@ -2614,6 +2785,90 @@ export function createInstallationServer(
   app.post("/api/installation/owner/broker-rebinds/query", (_req, res) =>
     res.json({ jobs: restarts.listBrokers() }),
   );
+  app.post("/api/installation/owner/preview-reservations/release", (req, res) => {
+    const binding = z.strictObject({
+      workspaceId: z.string().regex(/^wks_[a-zA-Z0-9_-]{1,80}$/),
+      service: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/),
+      cwd: z.string().startsWith("/").max(4096),
+      fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+      origin: z.string().startsWith("https://").max(512),
+      generation: z.union([z.uuid(), z.string().regex(/^[0-9a-f]{64}$/)]),
+      stoppedAt: z.number().positive(),
+    });
+    const release = z
+      .strictObject({ decision: z.literal("release"), reservation: binding })
+      .safeParse(req.body);
+    if (!release.success) {
+      res.status(400).json({ error: "Invalid reservation release" });
+      return;
+    }
+    const pins = config.previewBroker;
+    const home = config.deployment?.hostHome;
+    if (!pins || !home) {
+      res.sendStatus(409);
+      return;
+    }
+    void (async () => {
+      const inspectMounts = executor.inspectPreviewMounts ?? inspectBootstrapWritableMountRoots;
+      const mounts = await inspectMounts(pins);
+      await verifyExecutable(pins.python, mounts);
+      await assertBootstrapPathsProtected(pins.configPaths, mounts);
+      const native: string[] = [];
+      for (const file of pins.configPaths) {
+        const brokerConfig = JSON.parse((await readProtectedDocument(file)).toString("utf8"));
+        if (
+          brokerConfig.runtime === "native" &&
+          brokerConfig.daemonHome === home &&
+          brokerConfig.deployment === path.dirname(file)
+        )
+          native.push(file);
+      }
+      if (native.length !== 1) throw new Error("Native broker configuration is ambiguous");
+      const file = native[0]!;
+      const directory = path.dirname(file);
+      await assertBootstrapPathsProtected([directory], mounts);
+      const modules = [];
+      for (const name of ["channel_identity", "host_config", "https_broker"]) {
+        const filename = path.join(directory, name + ".py");
+        const matches = pins.consumerFiles.filter((pin) => pin.path === filename);
+        if (matches.length !== 1) throw new Error("Missing broker consumer pin");
+        const source = await readBootstrapPreparedFile(matches[0]!, mounts);
+        modules.push({ name, filename, source: source.toString("utf8") });
+      }
+      const program = [
+        "import sys,types,json",
+        "request=json.load(sys.stdin)",
+        "for module in request['modules']:",
+        "    m=types.ModuleType(module['name'])",
+        "    m.__file__=module['filename']",
+        "    sys.modules[m.__name__]=m",
+        "    exec(compile(module['source'],m.__file__,'exec'),m.__dict__)",
+        "def load():",
+        "    config=m.load(request['file'],protected=True)",
+        "    if config['deployment']!=request['directory']: raise ValueError('Deployment changed')",
+        "    return config",
+        "def issue_release(runtime_factory=m.runtime_for):",
+        "    b=m.Broker(load(),reload_config=load,runtime_factory=runtime_factory)",
+        "    return b.review_reservation('release',request['reservation'],request['home'])",
+        "if __name__=='__main__': print(json.dumps(issue_release()))",
+      ].join("\n");
+      const result = await monitorCommand({
+        executable: pins.python.path,
+        args: ["-I", "-B", "-c", program],
+        env: { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LANG: "C" },
+        input: JSON.stringify({
+          modules,
+          file,
+          directory,
+          home,
+          reservation: release.data.reservation,
+        }),
+      });
+      res.json({ released: JSON.parse(result) });
+    })().catch(() => {
+      res.status(409).json({ error: "Could not verify the reservation release" });
+    });
+  });
   app.post("/api/installation/owner/broker-rebinds/decision", (req, res) => {
     const job = restarts.decideBroker(req.body);
     res.json(job);

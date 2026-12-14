@@ -1,4 +1,4 @@
-import { getPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { getWorkspacePanelAttributes } from "@/panels/panel-instance-attributes";
 import { useDraftStore } from "@/stores/draft-store";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useSessionStore } from "@/stores/session-store";
@@ -16,8 +16,7 @@ interface WorkspaceReference {
 }
 
 function canClose(workspace: WorkspaceReference, { target, tabId }: WorkspaceTab): boolean {
-  if (getPanelInstanceAttributes({ ...(target.environment ?? workspace), tabId }).modified)
-    return false;
+  if (getWorkspacePanelAttributes(workspace.workspaceKey, tabId).modified) return false;
   if (target.kind === "draft" || target.kind === "new_tab") return false;
   const serverId = target.environment?.serverId ?? workspace.serverId;
   if (target.kind === "provider_subagent") {

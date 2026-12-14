@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/app",
-  "version": "26.12.1006",
+  "version": "26.12.1302",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -29,7 +29,8 @@
     "test:e2e:installation": "npm --prefix ../.. run build:server && npm --prefix ../.. run build:daemon-web-ui && cross-env E2E_METRO_PORT=1 playwright test --config=playwright.installation.config.ts",
     "test:e2e:ui": "playwright test --ui",
     "build": "npm run build:web",
-    "build:web": "npm --prefix ../.. run build:app-deps && expo export --platform web",
+    "build:web": "npm --prefix ../.. run build:app-deps && npm run build:web:export --",
+    "build:web:export": "expo export --platform web",
     "profile:composer-typing": "node ./scripts/profile-composer-typing.mjs",
     "profile:explorer-toggle": "node ./scripts/profile-explorer-toggle.mjs",
     "profile:side-pane": "playwright test --config playwright.profile.config.ts side-pane-performance.spec.ts",

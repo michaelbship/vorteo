@@ -392,7 +392,7 @@ it.each(["ready", "failed", "absent"] as const)(
     const internals = asInternals<WebSocketServerInternals>(server);
     const publishToSource = vi.fn();
     const session = {
-      getPermissions: () => ({}),
+      getPermissions: () => [],
       getHostSourceId: () => "owner",
       wantsSourceEvent: () => true,
       publishToSource,

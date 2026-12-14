@@ -1,125 +1,77 @@
 import { useMemo, type ReactElement, type ReactNode } from "react";
 import { View } from "react-native";
-import { CircleAlert } from "lucide-react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
+import { StyleSheet } from "react-native-unistyles";
+import { cornerStateMark, type SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
-import { ROW_SURFACE_VAR } from "@/styles/hover";
-import { getStatusDotColor } from "@/utils/status-dot-color";
-import { StatusRing } from "@/components/status-ring";
+import { StatusMark } from "@/components/status-mark";
 import { getStatusRingOffset } from "@/components/status-ring/geometry";
-import {
-  STATUS_INDICATOR_ALERT_SIZE,
-  STATUS_INDICATOR_DOT_SIZE,
-} from "@/utils/status-indicator-geometry";
-import type { Theme } from "@/styles/theme";
+import { STATUS_INDICATOR_DOT_SIZE } from "@/utils/status-indicator-geometry";
 
 interface StatusIconProps {
   children: ReactNode;
   statusBucket: SidebarStateBucket | null;
   size?: number;
-  statusDotBorderColor?: string;
   backdrop: SurfaceBackdrop;
 }
 const DEFAULT_STATUS_DOT_OFFSET = -2;
 const STATUS_ALERT_OFFSET = -3;
-const ThemedCircleAlert = withUnistyles(CircleAlert);
-const needsInputAlertMapping = (theme: Theme) => ({
-  color: theme.colors.surface0,
-  fill: getStatusDotColor({ theme, bucket: "needs_input" }) ?? undefined,
-});
 
+/**
+ * An icon carrying its agent's status mark on its bottom-right corner: thread tabs, the tab
+ * switcher, the command palette, sub-agent rows. The mark is the shared one for the state (see
+ * `cornerStateMark`); this only anchors it to the corner.
+ */
 export function StatusIcon({
   children,
   statusBucket,
   size = 14,
-  statusDotBorderColor,
   backdrop,
 }: StatusIconProps): ReactElement {
-  const bucket = statusBucket;
-  const isRunning = bucket === "running";
-  let statusDotColor: string | undefined;
-  if (bucket === "failed") statusDotColor = styles.statusDotFailed.color;
-  else if (bucket === "attention") statusDotColor = styles.statusDotAttention.color;
-  const showNeedsInputAlert = bucket === "needs_input";
+  const mark = cornerStateMark(statusBucket);
   const agentIconWrapperStyle = useMemo(
     () => [styles.agentIconWrapper, { width: size, height: size }],
     [size],
   );
-  const statusDotStyle = useMemo(
-    () => [
-      styles.statusDot,
-      // An explicit border colour wins; otherwise the border knocks out of the backdrop, which on
-      // web follows the containing row's published surface like the running ring's halo.
-      statusDotBorderColor ? { borderColor: statusDotBorderColor } : styles[backdrop],
-      { backgroundColor: statusDotColor },
-    ],
-    [statusDotColor, statusDotBorderColor, backdrop],
-  );
+  let anchor = styles.glyphAnchor;
+  if (mark?.shape === "ring") anchor = styles.ringAnchor;
+  else if (mark?.shape === "dot") anchor = styles.dotAnchor;
 
   return (
     <View style={agentIconWrapperStyle}>
       {children}
-      {isRunning ? (
+      {mark && statusBucket ? (
         <View
-          style={styles.statusRing}
-          accessibilityRole="progressbar"
-          accessibilityLabel="Agent running"
+          style={anchor}
+          accessibilityRole={mark.live ? "progressbar" : undefined}
+          accessibilityLabel={mark.live ? "Agent running" : undefined}
         >
-          <StatusRing backdrop={backdrop} />
-        </View>
-      ) : null}
-      {statusDotColor ? <View style={statusDotStyle} /> : null}
-      {showNeedsInputAlert ? (
-        <View style={styles.statusAlertOverlay}>
-          <ThemedCircleAlert size={STATUS_INDICATOR_ALERT_SIZE} uniProps={needsInputAlertMapping} />
+          <StatusMark state={statusBucket} surface={backdrop} halo />
         </View>
       ) : null}
     </View>
   );
 }
 
-/** Dot border that knocks out of the nearest row's published surface on web, else `fallback`. */
-function followRowSurfaceBorder(fallback: string) {
-  return { borderColor: fallback, _web: { borderColor: `var(${ROW_SURFACE_VAR}, ${fallback})` } };
-}
-
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create({
   agentIconWrapper: {
     position: "relative",
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
   },
-  statusDot: {
+  dotAnchor: {
     position: "absolute",
     right: DEFAULT_STATUS_DOT_OFFSET,
     bottom: DEFAULT_STATUS_DOT_OFFSET,
-    width: STATUS_INDICATOR_DOT_SIZE,
-    height: STATUS_INDICATOR_DOT_SIZE,
-    borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
   },
-  statusRing: {
+  ringAnchor: {
     position: "absolute",
     right: getStatusRingOffset(DEFAULT_STATUS_DOT_OFFSET, STATUS_INDICATOR_DOT_SIZE),
     bottom: getStatusRingOffset(DEFAULT_STATUS_DOT_OFFSET, STATUS_INDICATOR_DOT_SIZE),
   },
-  surface0: followRowSurfaceBorder(theme.colors.surface0),
-  surface1: followRowSurfaceBorder(theme.colors.surface1),
-  surface2: followRowSurfaceBorder(theme.colors.surface2),
-  surfaceSidebar: followRowSurfaceBorder(theme.colors.surfaceSidebar),
-  surfaceSidebarHover: followRowSurfaceBorder(theme.colors.surfaceSidebarHover),
-  surfaceSidebarSelected: followRowSurfaceBorder(theme.colors.surfaceSidebarSelected),
-  statusAlertOverlay: {
+  glyphAnchor: {
     position: "absolute",
     right: STATUS_ALERT_OFFSET,
     bottom: STATUS_ALERT_OFFSET,
   },
-  statusDotFailed: {
-    color: getStatusDotColor({ theme, bucket: "failed" }) ?? undefined,
-  },
-  statusDotAttention: {
-    color: getStatusDotColor({ theme, bucket: "attention" }) ?? undefined,
-  },
-}));
+});

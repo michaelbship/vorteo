@@ -10,14 +10,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { resolveWorkerHeapLimitMb } from "../../../scripts/worker-heap-limit.js";
+import { tmpdir, totalmem } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { RestartJob } from "@getpaseo/protocol/execution-installation";
 import { createHash } from "node:crypto";
 import { hashDaemonPassword } from "../auth.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { createInstallationServer } from "./server.js";
+import { createInstallationServer, observeHostWorker } from "./server.js";
 import type { InstallationConfig } from "./config.js";
 import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
@@ -48,6 +49,70 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+posixTest.each([true, false])(
+  "verify the selected Host against the answering worker and protected release marker: source update %s",
+  async (sourceUpdate) => {
+    const release = realpathSync(root);
+    const marker = path.join(
+      release,
+      sourceUpdate ? ".installation-source.json" : ".installer-release.json",
+    );
+    writeFileSync(
+      marker,
+      JSON.stringify(sourceUpdate ? { sourceCommit: INSTALLED } : { revision: INSTALLED }),
+      { mode: 0o600 },
+    );
+    const link = path.join(root, "current");
+    symlinkSync(release, link);
+    const status = { serverId: "host", version: "26.12.1302", pid: 42, nodePath: "/fixture/node" };
+    const heap = resolveWorkerHeapLimitMb({
+      totalMemoryBytes: totalmem(),
+      constrainedMemoryBytes: process.constrainedMemory?.(),
+      defaultHeapLimitBytes: 0,
+      nodeOptions: undefined,
+      execArgv: [],
+    });
+    const worker = {
+      uid: 123,
+      pid: 42,
+      executable: status.nodePath,
+      argumentsSha256: createHash("sha256")
+        .update(
+          JSON.stringify([
+            status.nodePath,
+            ...(sourceUpdate && heap ? [`--max-old-space-size=${heap}`] : []),
+            path.join(release, "packages/server/dist/server/server/daemon-worker.js"),
+          ]),
+        )
+        .digest("hex"),
+    };
+    const input = {
+      status: async () => status,
+      inspect: vi.fn(async (_pid: number) => worker),
+      uid: 123,
+      serverId: "host",
+      link,
+      release,
+      commit: INSTALLED,
+      sourceUpdate,
+    };
+    await expect(observeHostWorker(input)).resolves.toMatchObject({
+      sourceCommit: INSTALLED,
+      version: status.version,
+    });
+    expect(input.inspect).toHaveBeenCalledWith(status.pid);
+    await expect(
+      observeHostWorker({
+        ...input,
+        inspect: async () => ({ ...worker, argumentsSha256: "wrong" }),
+      }),
+    ).rejects.toThrow("differs");
+    await expect(observeHostWorker({ ...input, commit: "2".repeat(40) })).rejects.toThrow(
+      "differs",
+    );
+  },
+);
 
 posixTest(
   "a slow topology command is killed and cannot publish after its shared deadline",
@@ -180,6 +245,33 @@ posixTest("an installation from before the installer offers upgrades, which adop
   expect(status.detail).toContain("predates the one-command installer");
 });
 
+posixTest(
+  "reports the installed Host version the update check reads, however it was installed",
+  () => {
+    const legacy = legacyInstallation();
+    const commit = "2".repeat(40);
+    const installed = path.join(root, "releases", commit);
+    touch(path.join(installed, ".installer-release.json"), JSON.stringify({ revision: commit }));
+    touch(
+      path.join(installed, "package.json"),
+      JSON.stringify({ name: "x", version: "26.12.700" }),
+    );
+    const link = path.join(root, "releases", "host-current");
+    symlinkSync(installed, link);
+    legacy.config.deployment = {
+      installRoot: root,
+      sourceDirectory: path.join(root, "source"),
+      hostHome: path.join(root, "state", "host"),
+      hostReleaseLink: link,
+    } as InstallationConfig["deployment"];
+    expect(runtime([], legacy).upgradeStatus().current).toEqual({
+      sourceCommit: commit,
+      release: null,
+      version: "26.12.700",
+    });
+  },
+);
+
 test("the coordinator update is unavailable while the service starts a fixed release", () => {
   const legacy = legacyInstallation();
   const link = path.join(root, "releases", "coordinator-current");
@@ -305,6 +397,100 @@ test("an approved source upgrade holds off release upgrades and snapshot restore
   await expect(
     upgrades.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
   ).rejects.toThrow("running upgrade");
+});
+
+test("restore refuses a detached installer dispatched during the safety snapshot", async () => {
+  const installation = installerInstallation();
+  const deployment = installation.config.deployment!;
+  touch(
+    path.join(installation.release, ".installer-release.json"),
+    JSON.stringify({ revision: INSTALLED }),
+  );
+  symlinkSync(installation.release, deployment.hostReleaseLink!);
+  mkdirSync(deployment.hostHome!, { recursive: true });
+  mkdirSync(installation.config.stateDir, { recursive: true });
+  const launched = path.join(root, "installer-command.json");
+  touch(
+    path.join(deployment.sourceDirectory, "scripts/installer/main.mjs"),
+    `import { writeFileSync } from "node:fs"; writeFileSync(${JSON.stringify(launched)}, JSON.stringify(process.argv.slice(2))); `,
+  );
+  const tag = "release-26.11.3002";
+  const commit = "4".repeat(40);
+  const rt = runtime([], installation, async (_command, args) => {
+    if (args.includes("ls-remote")) return `${commit}\trefs/tags/${tag}\n`;
+    return args.includes("rev-parse") ? commit : "";
+  });
+  const snapshots = rt.snapshots!;
+  const snapshot = await rt.takeSnapshot();
+  const upgrades = rt.upgrades!;
+  const pending = await upgrades.request(tag);
+  vi.spyOn(snapshots, "take").mockImplementationOnce(async () => {
+    upgrades.decide(pending.id, pending.revision, "approve");
+    await upgrades.drain();
+    await expect.poll(() => existsSync(launched)).toBe(true);
+    expect(JSON.parse(readFileSync(launched, "utf8"))).toContain("host-release");
+    const journal = JSON.parse(
+      readFileSync(path.join(installation.config.stateDir, "upgrades/journal.json"), "utf8"),
+    );
+    expect(journal.upgrades[0].private.hostJobId).toBe(`installer-${pending.id}`);
+    return snapshot;
+  });
+  await expect(
+    rt.restore({ id: snapshot.id, parts: snapshot.parts.map((part) => part.kind) }),
+  ).rejects.toThrow("running upgrade");
+  expect(existsSync(path.join(snapshots.root, ".restores"))).toBe(false);
+});
+
+test("a detached installer keeps both upgrade queues fenced through missing and malformed outcomes", async () => {
+  const installation = installerInstallation();
+  const id = "00000000-0000-4000-8000-0000000000a1";
+  const directory = path.join(installation.config.stateDir, "upgrades");
+  const outcome = path.join(directory, id, "host-release.json");
+  touch(
+    path.join(directory, "journal.json"),
+    JSON.stringify({
+      version: 1,
+      upgrades: [
+        {
+          id,
+          revision: id,
+          sourceCommit: "2".repeat(40),
+          previousCommit: INSTALLED,
+          createdAt: "2026-11-07T12:00:00.000Z",
+          release: "release-26.11.3001",
+          status: "failed",
+          detail: "Host deadline elapsed",
+          steps: [{ name: "host", status: "failed", detail: "Unverified" }],
+          private: { hostJobId: `installer-${id}` },
+        },
+      ],
+    }),
+  );
+  const recovered = runtime([], installation);
+  await recovered.upgrades!.drain();
+  expect(recovered.upgrades!.dispatching()).toBe(true);
+  await expect(
+    recovered.restore({ id: "20261107T120000Z", parts: ["coordinator-state"] }),
+  ).rejects.toThrow("running upgrade");
+  await expect(
+    recovered.sourceUpgrades!.request({
+      commit: "3".repeat(40),
+      reason: "Upgrade",
+      requestedBy: "Owner",
+    }),
+  ).rejects.toThrow("release upgrade");
+  for (const incomplete of [
+    { status: "unknown" },
+    { status: "failed" },
+    { status: "succeeded", detail: "Missing release" },
+  ]) {
+    touch(outcome, JSON.stringify(incomplete));
+    await expect(recovered.upgrades!.drain()).rejects.toThrow("unrecognized");
+    expect(runtime([], installation).upgrades!.dispatching()).toBe(true);
+  }
+  touch(outcome, JSON.stringify({ status: "failed", detail: "Installer exited" }));
+  await recovered.upgrades!.drain();
+  expect(runtime([], installation).upgrades!.dispatching()).toBe(false);
 });
 
 test("an approved release upgrade holds off source upgrades", async () => {
@@ -991,13 +1177,15 @@ test.each(["direct", "tracked"])(
           refusal!,
         );
         running = installed;
-        await ports.requestHostUpdate(job);
+        const hostJobId = await ports.requestHostUpdate(job);
+        expect(ports.hostUpdate(hostJobId, reviewed).status).toBe("failed");
         expect(staged).toHaveBeenCalledOnce();
         const bundle = path.join(root, "received.bundle");
         writeFileSync(bundle, staged.mock.calls[0][1]);
         git(["-C", updates, "fetch", bundle, config.sourceUpdates!.integrationRef]);
         running = git(["-C", updates, "rev-parse", "FETCH_HEAD"]);
         expect(running).toBe(jobs[0].update!.sourceCommit);
+        expect(ports.hostUpdate(hostJobId, reviewed).status).toBe("succeeded");
         expect(git(["-C", updates, "rev-parse", running + "^{tree}"])).toBe(
           git(["-C", source, "rev-parse", reviewed + "^{tree}"]),
         );

@@ -27,6 +27,7 @@ import {
 import {
   isUnreconciledLocalUserMessage,
   type AgentToolCallData,
+  type AssistantMessageItem,
   type StreamItem,
 } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -141,6 +142,7 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("assistant_message"),
     messageId: z.string().optional(),
+    model: z.string().optional(),
     text: z.string(),
     // Reject old caches containing display fragments; refetch the complete source text.
   }),
@@ -181,6 +183,8 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     from: ProfileSwitchEndpointSchema,
     to: ProfileSwitchEndpointSchema,
     carriedContextChars: z.number().nonnegative(),
+    nativeSession: z.boolean().optional(),
+    carryAbandoned: z.boolean().optional(),
   }),
   z.strictObject({
     ...TimelineItemBaseShape,
@@ -481,6 +485,13 @@ function serializeAgentToolCall(data: AgentToolCallData): StoredToolCall {
   }
 }
 
+function assistantMessageMetadata(item: Pick<AssistantMessageItem, "messageId" | "model">) {
+  return {
+    ...(item.messageId ? { messageId: item.messageId } : {}),
+    ...(item.model ? { model: item.model } : {}),
+  };
+}
+
 function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
   const base = timelineBase(item);
   switch (item.kind) {
@@ -497,7 +508,7 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
       return {
         ...base,
         kind: item.kind,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
+        ...assistantMessageMetadata(item),
         text: item.text,
       };
     case "thought":
@@ -537,6 +548,8 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         from: item.from,
         to: item.to,
         carriedContextChars: item.carriedContextChars,
+        ...(item.nativeSession ? { nativeSession: true } : {}),
+        carryAbandoned: item.carryAbandoned,
       };
     case "tool_call":
       if (item.payload.source !== "agent") return null;
@@ -586,6 +599,8 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
       from: item.from,
       to: item.to,
       carriedContextChars: item.carriedContextChars,
+      ...(item.nativeSession ? { nativeSession: true } : {}),
+      carryAbandoned: item.carryAbandoned,
     };
   }
   return deserializeBuiltinTimelineItem(item);
@@ -618,7 +633,7 @@ function deserializeBuiltinTimelineItem(
       return {
         ...base,
         kind: item.kind,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
+        ...assistantMessageMetadata(item),
         text: item.text,
       };
     case "thought":

@@ -1,13 +1,16 @@
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildWorkspaceSharedFileIndex, MAX_SHARED_FILES } from "./timeline-shared-files.js";
 
 describe("buildWorkspaceSharedFileIndex", () => {
   it("keeps the newest files across pages and only checks retained links", async () => {
+    const repo = path.resolve("/repo");
     async function* pages() {
       for (let first = 0; first <= MAX_SHARED_FILES; first += 100) {
         yield {
           agentId: "agent",
-          cwd: "/repo",
+          cwd: repo,
           rows: Array.from({ length: 100 }, (_, i) => ({
             seq: first + i,
             timestamp: "2026-01-01T00:00:00.000Z",
@@ -30,12 +33,18 @@ describe("buildWorkspaceSharedFileIndex", () => {
   });
 
   it("lists uploads and agent-linked files once each, newest first", async () => {
+    const repo = path.resolve("/repo");
+    const reportPath = path.join(repo, "docs", "report.md");
+    const gonePath = path.join(repo, "gone.pdf");
+    const chartPath = path.resolve("/tmp", "out", "chart 1.png");
+    const chartHref = pathToFileURL(chartPath).href;
+    const reportHref = reportPath.replaceAll("\\", "/");
     const index = await buildWorkspaceSharedFileIndex({
-      isFile: async (path) => path !== "/repo/gone.pdf",
+      isFile: async (candidate) => candidate !== gonePath,
       threads: [
         {
           agentId: "agent-a",
-          cwd: "/repo",
+          cwd: repo,
           rows: [
             {
               seq: 1,
@@ -59,7 +68,7 @@ describe("buildWorkspaceSharedFileIndex", () => {
                 text: [
                   "Wrote [the report](docs/report.md#L4) and [an old one](gone.pdf).",
                   "See [the docs](https://example.com/guide.html) and `[not a link](skip.md)`.",
-                  "![chart](file:///tmp/out/chart%201.png)",
+                  `![chart](${chartHref})`,
                 ].join("\n\n"),
               },
             },
@@ -67,12 +76,12 @@ describe("buildWorkspaceSharedFileIndex", () => {
         },
         {
           agentId: "agent-b",
-          cwd: "/repo",
+          cwd: repo,
           rows: [
             {
               seq: 5,
               timestamp: "2026-01-02T00:00:00.000Z",
-              item: { type: "assistant_message", text: "Updated [report](/repo/docs/report.md)." },
+              item: { type: "assistant_message", text: `Updated [report](${reportHref}).` },
             },
           ],
         },
@@ -88,7 +97,7 @@ describe("buildWorkspaceSharedFileIndex", () => {
         role: "assistant",
         kind: "file",
         name: "report.md",
-        source: { type: "link", path: "/repo/docs/report.md", exists: true },
+        source: { type: "link", path: reportPath, exists: true },
       },
       {
         agentId: "agent-a",
@@ -97,7 +106,7 @@ describe("buildWorkspaceSharedFileIndex", () => {
         role: "assistant",
         kind: "file",
         name: "gone.pdf",
-        source: { type: "link", path: "/repo/gone.pdf", exists: false },
+        source: { type: "link", path: gonePath, exists: false },
       },
       {
         agentId: "agent-a",
@@ -106,7 +115,7 @@ describe("buildWorkspaceSharedFileIndex", () => {
         role: "assistant",
         kind: "image",
         name: "chart 1.png",
-        source: { type: "link", path: "/tmp/out/chart 1.png", exists: true },
+        source: { type: "link", path: chartPath, exists: true },
       },
       {
         agentId: "agent-a",

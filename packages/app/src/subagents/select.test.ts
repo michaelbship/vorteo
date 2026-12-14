@@ -1,13 +1,19 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  countActiveManagedSubagents,
+  countActiveProviderSubagentsForParent,
   countActiveSubagentsForParent,
   isActiveSubagent,
   createSubagentsForParentSelector,
+  selectManagedSubagentLookup,
   selectProviderSubagentsForParent,
   selectSubagentsForParent,
 } from "./select";
 import { createWorkspaceAgentVisibilitySelector } from "@/workspace-tabs/agent-visibility";
+import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
+import { createArchiveFinishedSubagents } from "./archive-finished";
+import { isClearableSubagent, subagentRowGroup } from "./row-group";
 import { useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 
@@ -65,8 +71,19 @@ function makeAgent(input: Partial<Agent> & Pick<Agent, "id">): Agent {
   };
 }
 
-function setAgents(agents: Agent[]): void {
+/** A host that advertises the shared finish rule, unless told otherwise. */
+function setHost(features: Record<string, boolean> = { finishedWorkerArchive: true }): void {
+  useSessionStore.getState().updateSessionServerInfo(SERVER_ID, {
+    serverId: SERVER_ID,
+    hostname: null,
+    version: null,
+    features,
+  });
+}
+
+function setAgents(agents: Agent[], features?: Record<string, boolean>): void {
   useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+  setHost(features);
   useSessionStore
     .getState()
     .setAgents(SERVER_ID, new Map(agents.map((agent) => [agent.id, agent])));
@@ -402,6 +419,10 @@ describe("selectSubagentsForParent", () => {
         turn: { phase: "idle", cancellationRequestId: null },
         requiresAttention: true,
         pendingPermissionCount: 0,
+        openQuestionCount: 0,
+        recordedWait: false,
+        lastError: null,
+        unfinishedBelow: false,
         createdAt,
         lastActivityAt: AGENT_TIMESTAMP,
         lastUserMessageAt: null,
@@ -414,14 +435,18 @@ describe("selectSubagentsForParent", () => {
       "id",
       "kind",
       "lastActivityAt",
+      "lastError",
       "lastUserMessageAt",
+      "openQuestionCount",
       "pendingPermissionCount",
       "provider",
+      "recordedWait",
       "requiresAttention",
       "status",
       "subtitle",
       "title",
       "turn",
+      "unfinishedBelow",
       "usage",
     ]);
     expect(rows[0]).not.toHaveProperty("onOpen");
@@ -571,6 +596,204 @@ it("counts only running provider sub-agents", () => {
       }),
     ).toBe(status === "running");
   }
+});
+
+describe("workers below a row", () => {
+  it("keep it unfinished until they are, unless the archive would detach them", () => {
+    const open = {
+      phase: "open" as const,
+      turnId: null,
+      startedAt: null,
+      cancellationRequestId: null,
+    };
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "builder", parentAgentId: "parent", status: "closed" }),
+      makeAgent({ id: "fixer", parentAgentId: "builder" }),
+      makeAgent({ id: "reviewer", parentAgentId: "fixer", status: "running", turn: open }),
+      makeAgent({ id: "lead", parentAgentId: "parent", status: "closed" }),
+      // Open in its own tab: the archive detaches it, so it does not keep its parent.
+      makeAgent({
+        id: "tabbed",
+        parentAgentId: "lead",
+        status: "running",
+        turn: open,
+        labels: { [getOpenAgentTabLabel("tab-1")]: "true" },
+      }),
+    ]);
+    const rows = selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    expect(byId.get("builder")).toMatchObject({ unfinishedBelow: true });
+    expect(subagentRowGroup(byId.get("builder")!)).toBe("working");
+    expect(byId.get("lead")).toMatchObject({ unfinishedBelow: false });
+    expect(subagentRowGroup(byId.get("lead")!)).toBe("finished");
+  });
+});
+
+const OPEN_QUESTION = {
+  id: "00000000-0000-4000-8000-000000000001",
+  question: "Ship it?",
+  why: "The change is ready.",
+  recommendedDefault: "Yes",
+  askedAt: "2026-03-08T10:00:00.000Z",
+  askedBy: "worker",
+  status: "open" as const,
+};
+const PERMISSION = {
+  id: "permission-1",
+  provider: "codex",
+  name: "shell",
+  kind: "tool",
+} as Agent["pendingPermissions"][number];
+
+// One row per clause of the shared rule (protocol `workerHold`), which the daemon's guard uses too.
+describe("Clear finished's rule", () => {
+  it.each<{
+    clause: string;
+    worker: Partial<Agent>;
+    below?: Partial<Agent>;
+    newerHost: boolean;
+    clearable: boolean;
+  }>([
+    { clause: "stopped, nothing waits: cleared", worker: {}, newerHost: true, clearable: true },
+    {
+      clause: "stopped without error: a failed turn survives the release",
+      worker: { status: "closed", lastError: "Broke" },
+      newerHost: true,
+      clearable: false,
+    },
+    {
+      clause: "no pending permission or async question",
+      worker: { pendingPermissions: [PERMISSION] },
+      newerHost: true,
+      clearable: false,
+    },
+    {
+      clause: "no open question in the question box",
+      worker: { questions: [OPEN_QUESTION] },
+      newerHost: true,
+      clearable: false,
+    },
+    {
+      clause: "nothing on record that will wake it",
+      worker: { tasks: [{ text: "Wait for CI", completed: false, status: "blocked" }] },
+      newerHost: true,
+      clearable: false,
+    },
+    {
+      clause: "every worker below finished",
+      worker: {},
+      below: { status: "closed", questions: [OPEN_QUESTION] },
+      newerHost: true,
+      clearable: false,
+    },
+    {
+      // On a host without the shared rule the card groups by main's rule: one number, released
+      // workers included.
+      clause: "older daemon: main's rule, released worker included",
+      worker: { status: "closed" },
+      newerHost: false,
+      clearable: true,
+    },
+    {
+      clause: "older daemon: a failed worker stays out",
+      worker: { status: "error" },
+      newerHost: false,
+      clearable: false,
+    },
+    {
+      clause: "newer daemon: a released worker is cleared",
+      worker: { status: "closed" },
+      newerHost: true,
+      clearable: true,
+    },
+  ])("$clause", ({ worker, below, newerHost, clearable }) => {
+    setAgents(
+      [
+        makeAgent({ id: "parent" }),
+        makeAgent({ id: "worker", parentAgentId: "parent", ...worker }),
+        ...(below ? [makeAgent({ id: "below", parentAgentId: "worker", ...below })] : []),
+      ],
+      newerHost ? undefined : { guardedWorkerArchive: true },
+    );
+    const [row] = selectSubagentsForParent(
+      useSessionStore.getState(),
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    // The button and the badge and fold count the same rows.
+    expect(isClearableSubagent(row!)).toBe(clearable);
+    expect(subagentRowGroup(row!) === "finished").toBe(clearable);
+  });
+
+  it("follows a change to the host's rule alone, with the same workers", () => {
+    setAgents(
+      [
+        makeAgent({ id: "parent" }),
+        makeAgent({ id: "worker", parentAgentId: "parent", lastError: "Broke", status: "closed" }),
+      ],
+      { guardedWorkerArchive: true },
+    );
+    const select = createSubagentsForParentSelector(
+      { serverId: SERVER_ID, parentAgentId: "parent" },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    const clear = createArchiveFinishedSubagents(select(useSessionStore.getState()), {
+      getManagedSubagent: () => "missing",
+      archiveManagedSubagent: async () => ({ archived: true }),
+      dismissProviderSubagents: () => {},
+    });
+    // Main's rule: a turn that ended counts, a failed one included.
+    expect(clear.getState().eligibleCount).toBe(1);
+    // The daemon is updated and reconnects: only its server info changes.
+    setHost();
+    clear.setRows(select(useSessionStore.getState()));
+    expect(clear.getState().eligibleCount).toBe(0);
+  });
+});
+
+describe("selectManagedSubagentLookup", () => {
+  it("does not take an archive time as confirmed while that archive is still pending", () => {
+    const archivedAt = new Date("2026-03-08T11:00:00.000Z");
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "worker", parentAgentId: "parent", archivedAt }),
+    ]);
+    const lookup = (pending: Record<string, true>) =>
+      selectManagedSubagentLookup(
+        useSessionStore.getState(),
+        { serverId: SERVER_ID, agentId: "worker" },
+        { serverId: SERVER_ID, agentId: "parent" },
+        pending,
+      );
+    expect(lookup({ [`${SERVER_ID}:worker`]: true })).toBe("missing");
+    expect(lookup({})).toBe("archived");
+  });
+});
+
+describe("countActiveManagedSubagents", () => {
+  it("stops counting a working child as soon as its archive is pending", () => {
+    const open = {
+      phase: "open" as const,
+      turnId: null,
+      startedAt: null,
+      cancellationRequestId: null,
+    };
+    setAgents([
+      makeAgent({ id: "parent" }),
+      makeAgent({ id: "child", parentAgentId: "parent", status: "running", turn: open }),
+    ]);
+    const state = useSessionStore.getState();
+    expect(countActiveManagedSubagents(state, SERVER_ID, ["parent"], {})).toBe(1);
+    // The pending-archive state is keyed by host and thread, as the archive hook writes it.
+    expect(
+      countActiveManagedSubagents(state, SERVER_ID, ["parent"], { [`${SERVER_ID}:child`]: true }),
+    ).toBe(0);
+  });
 });
 
 describe("createSubagentsForParentSelector", () => {
@@ -797,5 +1020,142 @@ describe("createSubagentsForParentSelector", () => {
       unsubscribe();
       useSessionStore.getState().clearSession(SERVER_ID);
     }
+  });
+});
+
+describe("countActiveProviderSubagentsForParent", () => {
+  type Descriptors = ReturnType<typeof useProviderSubagentStore.getState>["descriptors"];
+  type Descriptor = Descriptors extends Map<string, infer Value> ? Value : never;
+
+  class WalkCountingDescriptors extends Map<string, Descriptor> {
+    walks = 0;
+    override entries() {
+      this.walks += 1;
+      return super.entries();
+    }
+    override [Symbol.iterator]() {
+      this.walks += 1;
+      return super[Symbol.iterator]();
+    }
+  }
+
+  const SERVERS = [SERVER_ID, "server-2"];
+  const PARENTS = Array.from({ length: 100 }, (_, index) => `parent-${index}`);
+  // Per parent: running, failed, running beneath the first, running but hidden, completed.
+  const STATUSES = ["running", "failed", "running", "running", "completed"] as const;
+
+  function seedProviderChildren(): WalkCountingDescriptors {
+    const descriptors = new WalkCountingDescriptors();
+    const hiddenFromTrack = new Set<string>();
+    for (const serverId of SERVERS) {
+      for (const parentAgentId of PARENTS) {
+        STATUSES.forEach((status, index) => {
+          const key = `${serverId}\0${parentAgentId}\0child-${index}`;
+          descriptors.set(key, {
+            id: `child-${index}`,
+            parentAgentId,
+            parentSubagentId: index === 2 ? "child-0" : null,
+            provider: "claude",
+            title: "general-purpose",
+            description: null,
+            subtitle: null,
+            status,
+            createdAt: "2026-09-04T10:00:00.000Z",
+            updatedAt: "2026-09-04T10:00:00.000Z",
+            toolCallId: null,
+          });
+          if (index === 3) hiddenFromTrack.add(key);
+        });
+      }
+    }
+    useProviderSubagentStore.setState({ descriptors, hiddenFromTrack });
+    return descriptors;
+  }
+
+  function countAll(supported: boolean, nestingSupported: boolean): number[] {
+    const state = useProviderSubagentStore.getState();
+    return SERVERS.flatMap((serverId) =>
+      PARENTS.map((parentAgentId) =>
+        countActiveProviderSubagentsForParent(
+          state,
+          { serverId, parentAgentId },
+          supported,
+          nestingSupported,
+        ),
+      ),
+    );
+  }
+
+  function countAllFromRows(supported: boolean, nestingSupported: boolean): number[] {
+    const state = useProviderSubagentStore.getState();
+    return SERVERS.flatMap((serverId) =>
+      PARENTS.map(
+        (parentAgentId) =>
+          selectProviderSubagentsForParent(
+            state,
+            { serverId, parentAgentId },
+            supported,
+            nestingSupported,
+          ).filter(isActiveSubagent).length,
+      ),
+    );
+  }
+
+  // The sidebar asks for one number per parent on every provider-store write. Counting through
+  // the row selector walked all descriptors once per parent; 200 parents here walked 200 times.
+  it("counts every parent like the row selector from one walk of the descriptors", () => {
+    const descriptors = seedProviderChildren();
+
+    for (const supported of [true, false]) {
+      for (const nestingSupported of [false, true]) {
+        const expected = countAllFromRows(supported, nestingSupported);
+        descriptors.walks = 0;
+        expect(countAll(supported, nestingSupported)).toEqual(expected);
+        // One walk the first time a nesting mode is asked for, none when unsupported.
+        expect(descriptors.walks).toBe(supported ? 1 : 0);
+        expect(countAll(supported, nestingSupported)).toEqual(expected);
+        expect(descriptors.walks).toBe(supported ? 1 : 0);
+      }
+    }
+    expect(countAll(true, false).slice(0, PARENTS.length)).toEqual(PARENTS.map(() => 2));
+    expect(countAll(true, true).slice(0, PARENTS.length)).toEqual(PARENTS.map(() => 1));
+
+    // A child's timeline event rewrites the store but not the descriptors: nothing is recounted.
+    const beforeTimeline = countAllFromRows(true, true);
+    useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: "parent-0",
+      subagentId: "child-0",
+      provider: "claude",
+      item: { type: "assistant_message", text: "working" },
+      timestamp: "2026-09-04T10:00:01.000Z",
+      seq: 1,
+      epoch: "epoch-1",
+    });
+    expect(useProviderSubagentStore.getState().descriptors).toBe(descriptors);
+    descriptors.walks = 0;
+    expect(countAll(true, true)).toEqual(beforeTimeline);
+    expect(descriptors.walks).toBe(0);
+  });
+
+  it("recounts when a child changes state or is dismissed", () => {
+    seedProviderChildren();
+    const store = useProviderSubagentStore.getState();
+    const first = useProviderSubagentStore
+      .getState()
+      .descriptors.get(`${SERVER_ID}\0parent-0\0child-0`);
+    if (!first) throw new Error("seeded child is missing");
+    expect(countAll(true, true)[0]).toBe(1);
+
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: { ...first, status: "completed" } });
+    expect(countAll(true, true)[0]).toBe(0);
+    expect(countAll(true, true)).toEqual(countAllFromRows(true, true));
+
+    // Dismissing replaces only the hidden set; the descriptors keep their identity.
+    useProviderSubagentStore.setState((state) => ({
+      hiddenFromTrack: new Set(state.hiddenFromTrack).add(`${SERVER_ID}\0parent-1\0child-0`),
+    }));
+    expect(countAll(true, true)[1]).toBe(0);
+    expect(countAll(true, false)).toEqual(countAllFromRows(true, false));
   });
 });

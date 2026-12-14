@@ -171,6 +171,8 @@ import { createJournalTools } from "../journal/tools.js";
 import { createChecklistTools } from "../task-checklist/tools.js";
 import { createQuestionTools } from "../questions/tools.js";
 import { createPreviewTools } from "../../previews/tools.js";
+import type { ExecutionNodeRegistry } from "../../nodes/registry.js";
+import { registerExecutionNodeTools } from "../../nodes/agent-tools.js";
 import { isLeanFactoryMethod, type LeanHandlers } from "../../factory/lean/handlers.js";
 
 export interface PaseoToolHostDependencies {
@@ -179,6 +181,7 @@ export interface PaseoToolHostDependencies {
   finishSubscriptions?: () => FinishSubscriptions;
   serverId?: string;
   hosts?: () => ToolHosts;
+  executionNodes?: () => ExecutionNodeRegistry | undefined;
   agentManager: AgentManager;
   agentStorage: AgentStorage;
   terminalManager?: TerminalManager | null;
@@ -1871,6 +1874,8 @@ function createToolCatalog(
       };
     },
   );
+
+  maybeRegisterExecutionNodeTools(registerTool, options, agentManager, callerAgentId);
 
   registerTool(
     "create_workspace",
@@ -4441,4 +4446,33 @@ function archiveWorktreeDependencies(
       ),
     sessionLogger: context.logger,
   };
+}
+
+function maybeRegisterExecutionNodeTools(
+  registerTool: Parameters<typeof registerExecutionNodeTools>[0],
+  options: PaseoToolHostDependencies,
+  agentManager: AgentManager,
+  callerAgentId: string | undefined,
+): void {
+  const nodeRegistry = options.executionNodes?.();
+  if (!nodeRegistry) return;
+  registerExecutionNodeTools(registerTool, nodeRegistry, {
+    hostId: options.serverId ?? "local",
+    paseoHome: options.paseoHome,
+    callerAgentId,
+    resolveScope: () => {
+      if (!callerAgentId) return {};
+      const managed = agentManager.getAgent(callerAgentId);
+      if (!managed) {
+        return { attachedNodeIds: [] };
+      }
+      return {
+        workspaceId: managed.workspaceId,
+        workspaceCwd: managed.cwd,
+        workspaceRootIdentity: managed.workspaceRootIdentity,
+        attachedNodeIds: managed.config.attachedNodeIds,
+        primaryNodeId: managed.config.primaryNodeId,
+      };
+    },
+  });
 }

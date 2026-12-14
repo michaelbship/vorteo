@@ -204,6 +204,45 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("guarded worker archive sends the parent and returns the daemon's refusal reason", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "guarded-archive-test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ features: { guardedWorkerArchive: true } });
+  await connecting;
+
+  const parent = { serverId: "srv_test_1", agentId: "parent" };
+  const archiving = client.archiveFinishedWorker("worker", parent);
+  await expect.poll(() => mock.sent.length).toBe(1);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "archive_agent_request",
+    agentId: "worker",
+    ifFinishedWorkerOf: parent,
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "rpc_error",
+      payload: {
+        requestId: request.requestId,
+        requestType: "archive_agent_request",
+        code: "archive_worker_failed",
+        error: "Not archived: this worker failed.",
+      },
+    }),
+  );
+  await expect(archiving).resolves.toEqual({
+    refused: "failed",
+    message: "Not archived: this worker failed.",
+  });
+});
+
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {
   const mock = createMockTransport();
   const recorder = createTraceRecorder();

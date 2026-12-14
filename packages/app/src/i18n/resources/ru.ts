@@ -2196,7 +2196,6 @@ export const ru: TranslationResources = {
     archiveAction: "Архивировать {{label}}",
     archiveTooltip: "Архивировать субагента",
     archiveFinishedAction: "Убрать завершённые",
-    archiveFinishedRetry: "Повторить ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "Фоновая работа",
@@ -2382,6 +2381,38 @@ export const ru: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "Закрыть",
+  },
+  buildQueue: {
+    counts: "выполняется: {{running}} · ждут: {{waiting}}",
+    holdsUp: "задерживает веток: {{n}}",
+    holdsUpOne: "задерживает 1 ветку",
+    spoken: {
+      running: "выполняется",
+      position: "№{{n}} в очереди",
+      startedBy: "запустила ветка «{{thread}}»",
+      noThread: "запущено не из ветки",
+      opens: "Открывает ветку, которая запустила задачу.",
+    },
+    title: "Очередь сборок",
+    scope: "Все ветки на этом компьютере",
+    scopeMany: "Все ветки на этих компьютерах",
+    idleLine: "простой",
+    asOf: "на {{time}}",
+    now: "сейчас",
+    minutesAgo: "−{{n}} мин",
+    running: "Выполняются",
+    waiting: "Ждут, по очереди",
+    next: "следующая",
+    yours: "ваша",
+    unknownThread: "Неизвестная ветка",
+    noThread: "Не из ветки",
+    legendRunning: "выполняется",
+    legendWaiting: "ждёт с",
+    reason: {
+      slot: "№1 ждёт {{job}}",
+      starting: "№1 запускается",
+      memory: "Пауза: мало памяти",
+    },
   },
   contextWindow: {
     noData: "Нет данных о контексте",
@@ -2895,6 +2926,20 @@ export const ru: TranslationResources = {
         contentWidthAccessibility: "Ширина содержимого в пикселях",
         reset: "Сбросить",
         resetAccessibility: "Сбросить ширину содержимого",
+        browserTitleBar: "Строка заголовка браузера",
+        browserTitleBarHidden: "Скрыта",
+        browserTitleBarShown: "Показана",
+        browserTitleBarUnavailable: "Недоступно",
+        browserTitleBarHiddenHint:
+          "Верхняя строка Vorteo находится в самом верху этого окна. Чтобы снова показать строку заголовка, нажмите стрелку в правом верхнем углу.",
+        browserTitleBarShownHint:
+          "Чтобы скрыть её, нажмите стрелку справа в строке заголовка. Стрелки нет? Закройте это окно и снова откройте Vorteo.",
+        browserTitleBarTabHint:
+          "Доступно, если Vorteo установлен как приложение из Chrome, Edge или Brave и открыт в отдельном окне.",
+        browserTitleBarUnsupportedHint:
+          "Доступно в Chrome, Edge и Brave на компьютере, если Vorteo установлен как приложение.",
+        browserTitleBarDesktopAppHint:
+          "Настольное приложение Vorteo рисует собственную строку заголовка.",
       },
       syntax: {
         title: "Синтаксис",

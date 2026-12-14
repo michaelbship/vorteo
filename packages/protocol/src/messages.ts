@@ -129,6 +129,23 @@ import {
   HostsRouteFrameSchema,
   HostsRouteClosedSchema,
 } from "./hosts.js";
+import {
+  NodesListRequestSchema,
+  NodesPairCreateRequestSchema,
+  NodesRegisterRequestSchema,
+  NodesRemoveRequestSchema,
+  NodesRefreshRequestSchema,
+  NodesAuditListRequestSchema,
+  NodesDrainRequestSchema,
+  NodesListResponseSchema,
+  NodesPairCreateResponseSchema,
+  NodesRegisterResponseSchema,
+  NodesRemoveResponseSchema,
+  NodesRefreshResponseSchema,
+  NodesAuditListResponseSchema,
+  NodesDrainResponseSchema,
+} from "./nodes.js";
+export * from "./nodes.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
 export {
   AgentProfileSchema,
@@ -178,6 +195,7 @@ import {
   AgentContextGetBreakdownRequestSchema,
   AgentContextGetBreakdownResponseSchema,
 } from "./agent-context.js";
+import { HeavyJobsGetStatusRequestSchema, HeavyJobsGetStatusResponseSchema } from "./heavy-jobs.js";
 import {
   AgentUsageLimitSetResumeRequestSchema,
   AgentUsageLimitSetResumeResponseSchema,
@@ -1040,6 +1058,22 @@ const ProfileSwitchEndpointSchema = z.object({
   profileName: z.string().optional(),
 });
 
+const ProfileSwitchHandoffCountsSchema = z.object({
+  userMessages: z.number().nonnegative(),
+  assistantMessages: z.number().nonnegative(),
+  agentMessages: z.number().nonnegative(),
+  toolCalls: z.number().nonnegative(),
+  compactionSummaries: z.number().nonnegative(),
+});
+
+const ProfileSwitchHandoffReportSchema = z.object({
+  budgetChars: z.number().nonnegative(),
+  usedChars: z.number().nonnegative(),
+  included: ProfileSwitchHandoffCountsSchema,
+  omitted: ProfileSwitchHandoffCountsSchema,
+  shortened: z.number().nonnegative(),
+});
+
 export const ProfileSwitchTimelineItemSchema = z.object({
   type: z.literal("profile_switch"),
   switchId: z.string(),
@@ -1047,6 +1081,10 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   from: ProfileSwitchEndpointSchema,
   to: ProfileSwitchEndpointSchema,
   carriedContextChars: z.number().nonnegative(),
+  nativeSession: z.boolean().optional(),
+  carryAbandoned: z.boolean().optional(),
+  // Optional: older daemons and retained markers have no report.
+  handoff: ProfileSwitchHandoffReportSchema.optional(),
 });
 
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
@@ -1065,6 +1103,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     type: z.literal("assistant_message"),
     text: z.string(),
     messageId: z.string().optional(),
+    model: z.string().optional(),
   }),
   z.object({
     type: z.literal("reasoning"),
@@ -1222,6 +1261,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   id: z.string(),
   profile: z.object({ id: z.string(), name: z.string() }).optional(),
   quotaPausedAt: z.string().optional(),
+  // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05; older daemons omit it. Names the
+  // switch whose carried session had a turn fail before any turn completed on it. While it is
+  // set, a switch request with `recordedContext` replaces that session.
+  failedCarrySwitchId: z.string().optional(),
   // COMPAT(usageLimitResume): added 2026-10-22; older daemons omit it.
   usageLimitHold: UsageLimitHoldSchema.optional(),
   provider: AgentProviderSchema,
@@ -1261,6 +1304,9 @@ export const AgentSnapshotPayloadSchema = z.object({
   internal: z.boolean().optional(),
   // COMPAT(agentToolAccess): added 2026-11-04, remove gate after 2027-05-04; older daemons omit it.
   toolAccess: z.literal("none").optional(),
+  // COMPAT(executionNodes): added 2026-12-13; older daemons omit attached/primary execution nodes.
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -1347,6 +1393,7 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   type: z.literal("archive_agent_request"),
   agentId: z.string(),
   requestId: z.string(),
+  ifFinishedWorkerOf: z.object({ serverId: z.string(), agentId: z.string() }).optional(),
 });
 
 export const CloseItemsRequestMessageSchema = z.object({
@@ -2015,6 +2062,11 @@ export const DashboardSampleSchema = z.object({
   values: z.record(z.string(), z.number()),
   unavailable: z.array(z.string()),
   newsletter: DashboardNewsletterSchema.optional(),
+  // COMPAT(dashboardNamedSources): added 2026-12-12. The optional sources this daemon's private
+  // settings name at this observation, such as "repositories" or "newsletter"; empty when none,
+  // absent when the settings could not be read or the daemon predates the field. Clients read it
+  // only from daemons that advertise `dashboardNamedSources`.
+  namedSources: z.array(z.string()).optional(),
 });
 export type DashboardSample = z.infer<typeof DashboardSampleSchema>;
 
@@ -2542,6 +2594,9 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
+  // COMPAT(executionNodes): added 2026-12-13; attaches execution nodes to a thread/workspace.
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   requestId: z.string(),
 });
@@ -2872,6 +2927,13 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   model: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   reason: z.enum(["manual", "quota"]).optional(),
+  // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05. Starts a new session with
+  // recorded context where the native session would be carried. Accepted only while the thread's
+  // snapshot names a `failedCarrySwitchId`. An older daemon ignores it and carries the session,
+  // so clients send it only when `server_info.features` advertises it.
+  recordedContext: z.boolean().optional(),
+  // The offer the owner selected. A later failed switch must require a new choice.
+  expectedSwitchId: z.string().optional(),
   dryRun: z.boolean().optional(),
   explanation: z.string().optional(),
   sourceScope: z
@@ -3970,8 +4032,8 @@ export const WorkspaceScriptRestartPreviewRequestSchema = z.object({
   workspaceId: z.string(),
   scriptName: z.string(),
   requestId: z.string(),
-  // "stop" requires `features.previewStop`; an older daemon rejects it.
-  mode: z.enum(["start", "restart", "stop"]).optional(),
+  // "stop" requires `features.previewStop`; "retire" requires `features.previewRetire`; an older daemon rejects them.
+  mode: z.enum(["start", "restart", "stop", "retire"]).optional(),
 });
 
 /**
@@ -4199,6 +4261,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   HostsRouteOpenRequestSchema,
   HostsRouteFrameRequestSchema,
   HostsRouteCloseRequestSchema,
+  NodesListRequestSchema,
+  NodesPairCreateRequestSchema,
+  NodesRegisterRequestSchema,
+  NodesRemoveRequestSchema,
+  NodesRefreshRequestSchema,
+  NodesAuditListRequestSchema,
+  NodesDrainRequestSchema,
 
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
@@ -4349,6 +4418,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalSetRequestSchema,
   AgentGoalClearRequestSchema,
   AgentContextGetBreakdownRequestSchema,
+  HeavyJobsGetStatusRequestSchema,
   AgentUsageLimitSetResumeRequestSchema,
   CoordinatorBootstrapListRequestSchema,
   BootstrapPreclaimRecoveryListRequestSchema,
@@ -4688,6 +4758,8 @@ export const ServerInfoStatusPayloadSchema = z
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
+        // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
+        executionNodes: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -4738,6 +4810,8 @@ export const ServerInfoStatusPayloadSchema = z
         dashboardMetrics: z.boolean().optional(),
         // COMPAT(dashboardScopedMetrics): clients gate the separate scoped request on this flag.
         dashboardScopedMetrics: z.boolean().optional(),
+        // COMPAT(dashboardNamedSources): added 2026-12-12; samples carry `namedSources`.
+        dashboardNamedSources: z.boolean().optional(),
         daemonStatusRpc: z.boolean().optional(),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: z.boolean().optional(),
@@ -4882,9 +4956,17 @@ export const ServerInfoStatusPayloadSchema = z
         providerOrdering: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: z.boolean().optional(),
+        guardedWorkerArchive: z.boolean().optional(),
+        // COMPAT(finishedWorkerArchive): added in Unreleased after 26.12.1006; the guarded archive
+        // judges workers by the shared finish rule (`worker-finish.ts`), released (`closed`) ones
+        // included. Without it, clients group workers as main does and use main's plain archive.
+        finishedWorkerArchive: z.boolean().optional(),
         agentGoals: z.boolean().optional(),
         // COMPAT(agentContextBreakdown): added 2026-10-21; gate the on-demand context breakdown request.
         agentContextBreakdown: z.boolean().optional(),
+        // COMPAT(heavyJobStatus): added 2026-12-07; gate the heavy-job queue status request. Remove the
+        // gate after 2027-06-07 once the daemon floor answers it.
+        heavyJobStatus: z.boolean().optional(),
         // COMPAT(usageLimitResume): added 2026-10-22; gate the usage-limit resume controls.
         usageLimitResume: z.boolean().optional(),
         coordinatorBootstrapReview: z.boolean().optional(),
@@ -4949,6 +5031,9 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(checklistProgress): added October 2026; send progress and checks only when advertised.
         checklistProgress: z.boolean().optional(),
         agentJournal: z.boolean().optional(),
+        // COMPAT(agentReplyModel): added in Vorteo 2026-12; show reply models only when advertised.
+        // Remove the gate after 2027-06-05 once the daemon floor includes it.
+        agentReplyModel: z.boolean().optional(),
         // COMPAT(agentDefaultModel): added 2026-12-08; agent snapshots may carry defaultModelId. Remove the gate after 2027-06-08, once the supported daemon floor includes it.
         agentDefaultModel: z.boolean().optional(),
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; gate the Open questions card until the daemon floor includes it.
@@ -5078,6 +5163,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitch: z.boolean().optional(),
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
+        agentProfileSwitchRecordedContext: z.boolean().optional(),
         // COMPAT(workerTeams): gate worker team editing on daemon support.
         workerTeams: z.boolean().optional(),
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
@@ -5112,6 +5199,13 @@ export const ServerInfoStatusPayloadSchema = z
         // unconfirmed stop as a stop. Clients send broker stops only with this capability:
         // a daemon with `previewStop` alone reports a failed stop like a failed start.
         previewStopOutcome: z.boolean().optional(),
+        // COMPAT(previewRetire): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // workspace.script.restart_preview.request accepts mode "retire" to stop and release
+        // a broker reservation slot, and globalLiveUrls may report brokerCapacity and orphanedReservations.
+        previewRetire: z.boolean().optional(),
+        // COMPAT(previewsGlobalDelete): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // previews.action.request accepts scope "global" for owner UI deletions across workspaces.
+        previewsGlobalDelete: z.boolean().optional(),
       })
       .optional(),
   })
@@ -6138,6 +6232,8 @@ export const WorkspaceScriptRestartPreviewResponseMessageSchema = z.object({
      * is in use). Clients show the error text for a code they do not know.
      */
     refusalCode: z.string().nullable().optional(),
+    // COMPAT(previewRetire): added December 2026; terminal broker outcome for mode "retire".
+    outcome: z.enum(["retired", "failed", "unconfirmed"]).optional(),
     error: z.string().nullable(),
   }),
 });
@@ -8635,6 +8731,13 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   HostsRouteOpenResponseSchema,
   HostsRouteFrameSchema,
   HostsRouteClosedSchema,
+  NodesListResponseSchema,
+  NodesPairCreateResponseSchema,
+  NodesRegisterResponseSchema,
+  NodesRemoveResponseSchema,
+  NodesRefreshResponseSchema,
+  NodesAuditListResponseSchema,
+  NodesDrainResponseSchema,
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,
@@ -8790,6 +8893,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentGoalSetResponseSchema,
   AgentGoalClearResponseSchema,
   AgentContextGetBreakdownResponseSchema,
+  HeavyJobsGetStatusResponseSchema,
   AgentUsageLimitSetResumeResponseSchema,
   CoordinatorBootstrapListResponseSchema,
   BootstrapPreclaimRecoveryListResponseSchema,

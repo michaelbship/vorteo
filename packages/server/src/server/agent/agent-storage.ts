@@ -105,6 +105,8 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
       .optional(),
+    attachedNodeIds: z.array(z.string().min(1)).optional(),
+    primaryNodeId: z.string().min(1).optional(),
   })
   .nullable()
   .optional();
@@ -242,6 +244,8 @@ export type SerializableAgentConfig = Pick<
   | "toolAccess"
   | "factoryReviewHead"
   | "factoryCodexBoundary"
+  | "attachedNodeIds"
+  | "primaryNodeId"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;

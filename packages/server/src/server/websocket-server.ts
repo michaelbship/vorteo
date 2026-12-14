@@ -1,4 +1,5 @@
 import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-state/store.js";
+import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
@@ -35,6 +36,7 @@ import { createToolHosts } from "./agent/host-operations/index.js";
 import { HOST_ROUTE_OPCODE } from "@getpaseo/protocol/binary-frames/index";
 import { DaemonLinkEndpoint, VirtualHostSocket } from "./connected-hosts/index.js";
 import { ConnectedHosts } from "./connected-hosts/index.js";
+import { ExecutionNodeRegistry } from "./nodes/registry.js";
 import { stat } from "node:fs/promises";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
@@ -703,6 +705,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly sidebarState: SidebarStateStore;
   private readonly paseoHome: string;
   private readonly connectedHosts: ConnectedHosts;
+  readonly executionNodes: ExecutionNodeRegistry;
   private readonly servicePrincipals: ServicePrincipalStore;
   private readonly servicePrincipalManagement: ServicePrincipalManagement;
 
@@ -981,6 +984,7 @@ export class VoiceAssistantWebSocketServer {
       onChanged: (snapshot) => this.publishSidebarStateChanged(snapshot),
     });
     this.connectedHosts = new ConnectedHosts(paseoHome, { serverId, label: getHostName() });
+    this.executionNodes = new ExecutionNodeRegistry(paseoHome, { serverId, label: getHostName() });
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
     this.servicePrincipalManagement = {
       list: () => this.servicePrincipals.list(),
@@ -2191,6 +2195,7 @@ export class VoiceAssistantWebSocketServer {
       coordinatorBootstrap: this.coordinatorBootstrap,
       maintenanceRestart: this.maintenanceRestart,
       connectedHosts: this.connectedHosts,
+      executionNodes: this.executionNodes,
       getConnectedHostBufferedAmount: () => {
         let total = 0;
         for (const socket of this.sessions.keys()) {
@@ -2606,6 +2611,16 @@ export class VoiceAssistantWebSocketServer {
     connection.session.setHostSource(sourceId);
   }
 
+  private previewControlFeatures(): Record<string, boolean> {
+    if (!this.passwordHash) return {};
+    return {
+      previewRestart: true,
+      previewStop: true,
+      previewStopOutcome: true,
+      ...(cachedPreviewBrokerSupportsRetire() ? { previewRetire: true } : {}),
+    };
+  }
+
   /**
    * Offered, with the account's name, only to a connection that could run a command: the
    * owner's app, signed in with the daemon password, connected directly.
@@ -2660,6 +2675,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceMatchSuggestions: true,
         connectedHosts: true,
         hostMultiplexing: true,
+        executionNodes: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -2699,9 +2715,9 @@ export class VoiceAssistantWebSocketServer {
         // has no session that could use it.
         // COMPAT(previewStopOutcome): added in Vorteo 2026-11, remove gate after 2027-05-23.
         // Outcomes name their mode, so a client can word a failed stop as a stop.
-        ...(this.passwordHash
-          ? { previewRestart: true, previewStop: true, previewStopOutcome: true }
-          : {}),
+        // COMPAT(previewRetire): added in Vorteo 2026-12, remove gate after 2027-06-30.
+        // Advertised only when the running broker consumer positively reports `capabilities.retire`.
+        ...this.previewControlFeatures(),
         // COMPAT(ownerCommand): added in Vorteo 2026-12, remove gate after 2027-06-05.
         ...ownerCommand.feature,
         workspaceSetupObservation: true,
@@ -2740,6 +2756,8 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
         dashboardMetrics: true,
         dashboardScopedMetrics: dashboardScopedHistoryAvailable,
+        // COMPAT(dashboardNamedSources): added 2026-12-12; samples carry `namedSources`.
+        dashboardNamedSources: true,
         ...(this.advertiseDaemonStatusRpc ? { daemonStatusRpc: true } : {}),
         // COMPAT(daemonConfigReload): added in v0.4.0, remove gate after 2027-02-14.
         daemonConfigReload: true,
@@ -2868,8 +2886,11 @@ export class VoiceAssistantWebSocketServer {
         ).some((client) => Boolean(client?.openAccountLoginSession)),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: true,
+        guardedWorkerArchive: true,
+        finishedWorkerArchive: true,
         agentGoals: true,
         agentContextBreakdown: true,
+        heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
@@ -2908,6 +2929,9 @@ export class VoiceAssistantWebSocketServer {
         checklistReviewStatus: true,
         checklistProgress: true,
         agentJournal: true,
+        // COMPAT(agentReplyModel): added in Vorteo 2026-12; retain until the client floor includes it,
+        // revisit after 2027-06-05.
+        agentReplyModel: true,
         // COMPAT(agentDefaultModel): added 2026-12-08; retain until the client floor includes it, after 2027-06-08.
         agentDefaultModel: true,
         // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; retain until the client floor includes it.
@@ -2924,6 +2948,8 @@ export class VoiceAssistantWebSocketServer {
         previews: this.agentManager.previews !== null,
         // COMPAT(artifactsV2): added December 2026; retain until the client floor includes it.
         artifactsV2: this.agentManager.previews !== null,
+        // COMPAT(previewsGlobalDelete): added December 2026; requires password-authenticated owner authority.
+        previewsGlobalDelete: this.agentManager.previews !== null && Boolean(this.passwordHash),
         // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain advertisement.
         projectedSubagentTimeline: true,
         wholeTurnTimeline: true,
@@ -3009,6 +3035,8 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitch: true,
         // COMPAT(agentProfileSwitchPreview): added 2026-11-17; retain gate through 2027-05-17.
         agentProfileSwitchPreview: true,
+        // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
+        agentProfileSwitchRecordedContext: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.

@@ -45,6 +45,7 @@ export const OWNER_ONLY_OPERATIONS: readonly string[] = [
   // Issue #639: dismissing a failure hides it from the owner's Health count. Only the owner may.
   "health-dismissal",
   "lean-factory-owner",
+  "preview-reservation-release",
 ];
 
 /** Whether the full maintenance grant may approve the operation. Default in. */

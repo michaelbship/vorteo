@@ -39,6 +39,8 @@ import {
   FileTransferOpcode,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
+import { PreviewsService } from "./previews/service.js";
+import { PreviewStore } from "./previews/store.js";
 import { Session } from "./session.js";
 import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { OwnerCommandService } from "./owner-command/owner-command-service.js";
@@ -7429,4 +7431,150 @@ test("deduplicates repeated command names in list_commands_response for live age
       commands: expected,
     },
   });
+});
+
+test("previews.action.request requires per-request authenticated owner authority for global deletes and unloaded-author fallback", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "paseo-session-previews-"));
+  try {
+    const workspaces: Record<string, string | undefined> = { a1: "wks_a", b1: "wks_b" };
+    const store = new PreviewStore(join(dir, "previews"));
+    const previews = new PreviewsService({
+      store,
+      describeAgent: (id) => (workspaces[id] ? { workspaceId: workspaces[id] } : null),
+      onChanged: () => undefined,
+      loopbackBaseUrl: () => null,
+      warn: () => undefined,
+    });
+    const targetA = await previews.publish(
+      { title: "Preview A", kind: "url", lineage: "app", url: "https://h:32768/" },
+      "a1",
+    );
+    const siblingA = await previews.publish(
+      { title: "Other A", kind: "url", lineage: "other", url: "https://h:32769/" },
+      "a1",
+    );
+    const targetB = await previews.publish(
+      { title: "Preview B", kind: "url", lineage: "app", url: "https://h:32770/" },
+      "b1",
+    );
+    // Simulate both authoring threads being unloaded/deleted.
+    delete workspaces.a1;
+    delete workspaces.b1;
+
+    const sendAction = async (opts: {
+      principalId: string | null;
+      clientType: "browser" | "mobile" | "cli";
+      credential: "password" | "local" | "service" | "open" | "plugin" | null;
+      scope?: "workspace" | "global";
+      agentId?: string;
+      action:
+        | { kind: "remove"; versionId: string }
+        | { kind: "removeLineage"; lineage: string; versionId?: string };
+    }) => {
+      const messages: SessionOutboundMessage[] = [];
+      const source = {};
+      const session = createSessionForTest({
+        messages,
+        principalId: opts.principalId,
+        clientType: opts.clientType,
+        agentManager: { previews },
+      });
+      if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+      await session.handleMessage(
+        {
+          type: "previews.action.request",
+          requestId: "req-1",
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          ...(opts.scope ? { scope: opts.scope } : {}),
+          action: opts.action,
+        },
+        source,
+      );
+      return {
+        response: findByType(messages, "previews.action.response"),
+        rpcError: findByType(messages, "rpc_error"),
+      };
+    };
+
+    // Non-owner callers (service, null principal, local, open, plugin, missing credential, non-app client) are refused on global & fallback deletes without modifying any data.
+    for (const denied of [
+      {
+        principalId: "service:svc_1",
+        clientType: "browser" as const,
+        credential: "service" as const,
+      },
+      {
+        principalId: "service:svc_1",
+        clientType: "browser" as const,
+        credential: "password" as const,
+      },
+      { principalId: null, clientType: "browser" as const, credential: "password" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: "local" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: "open" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
+      { principalId: "owner", clientType: "browser" as const, credential: null },
+      { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+    ]) {
+      const globalResult = await sendAction({
+        ...denied,
+        scope: "global",
+        action: { kind: "removeLineage", lineage: "app", versionId: targetA.id },
+      });
+      expect(
+        globalResult.response?.payload.error ?? globalResult.rpcError?.payload.error,
+      ).toBeTruthy();
+      const fallbackResult = await sendAction({
+        ...denied,
+        agentId: "b1",
+        action: { kind: "removeLineage", lineage: "app" },
+      });
+      expect(
+        fallbackResult.response?.payload.error ?? fallbackResult.rpcError?.payload.error,
+      ).toBeTruthy();
+    }
+    expect((await previews.globalLiveUrls()).versions).toHaveLength(3);
+
+    // Even an authenticated owner is refused if versionId and lineage disagree.
+    const mismatchResp = (
+      await sendAction({
+        principalId: "owner",
+        clientType: "browser",
+        credential: "password",
+        scope: "global",
+        action: { kind: "removeLineage", lineage: "other", versionId: targetA.id },
+      })
+    ).response;
+    expect(mismatchResp?.payload.error).toMatch(/does not match/);
+    expect((await previews.globalLiveUrls()).versions).toHaveLength(3);
+
+    // Authenticated owner succeeds on global delete, removing only targetA while preserving siblingA and targetB.
+    const okGlobal = (
+      await sendAction({
+        principalId: "owner",
+        clientType: "browser",
+        credential: "password",
+        scope: "global",
+        action: { kind: "removeLineage", lineage: "app", versionId: targetA.id },
+      })
+    ).response;
+    expect(okGlobal?.payload.error).toBeNull();
+    expect((await previews.globalLiveUrls()).versions.map((v) => v.id).sort()).toEqual(
+      [siblingA.id, targetB.id].sort(),
+    );
+
+    // Authenticated owner also succeeds on unloaded-author fallback, leaving siblingA untouched.
+    const okFallback = (
+      await sendAction({
+        principalId: "owner",
+        clientType: "browser",
+        credential: "password",
+        agentId: "b1",
+        action: { kind: "removeLineage", lineage: "app" },
+      })
+    ).response;
+    expect(okFallback?.payload.error).toBeNull();
+    expect((await previews.globalLiveUrls()).versions.map((v) => v.id)).toEqual([siblingA.id]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

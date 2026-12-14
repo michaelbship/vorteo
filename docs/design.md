@@ -15,6 +15,26 @@ Theme identity includes surfaces and shell textures. The appearance catalog reco
 semantic adapters in `packages/app/src/styles/theme.ts` keep working text,
 status signals and terminal output readable.
 
+Two token groups beyond the palette describe how the chrome looks, so an appearance can change it
+without a mode switch: every component renders the same tree and reads tokens.
+
+- **Shape tokens** (`theme.shape`): panel and control radii, sidebar control, header, split-button
+  and tab heights, tab padding and the gap inside a tab. Each field in `ThemeShape` names exactly
+  what it moves. Every built-in appearance uses `VORTON_SHAPE`; a plugin theme may author a more
+  compact set for pointer layouts. Touch and compact layouts always use `VORTON_SHAPE`, so primary
+  targets stay 44px, and compact heights grow with the interface text size up to the default.
+  Layout math that cannot live in a stylesheet reads active values with `useThemeDimension()`.
+  Toolbar fit uses the same button size as the rendered controls, including the fixed touch target.
+- **Signal tokens** (`footnote*`, `glyph*`, `artworkFilter`): how loudly diff stats, CI and
+  service footnotes, the merged pull-request glyph, the context meter and project icons speak.
+  Built-in appearances keep them in the text tones and show project icons in grayscale; a
+  [plugin theme](plugins.md#contribute-a-theme) may map them to its status family and show project
+  icons in color. Agent-state marks are not signal tokens: they keep the built-in status mark colours (`statusDot*`), which a plugin theme cannot set yet.
+- **Selection and panel surfaces** (`surfaceSidebarSelected`, `surfaceSelectedTab`,
+  `surfacePanel`): the selected sidebar row, the active workspace tab and the cards in the card
+  column. Built-in appearances paint the tab with `surface2` and the cards with `surfaceSidebar`; a
+  plugin theme may tint selection with its accent or lift the cards onto their own surface.
+
 Native builds embed the licensed Barlow, Barlow Condensed, Manrope and Space
 Grotesk faces through Expo's font plugin. See the [native font assets](../packages/app/assets/appearance-fonts/README.md)
 for provenance, weight registration and native rebuild requirements. Keep
@@ -137,7 +157,7 @@ Destructive is a color, not a click. Restart-daemon and remove-host are `<Button
 
 The button is `<Button>` (`packages/app/src/components/ui/button.tsx`). It has five variants. Each has one job.
 
-`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentBright` on hover). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
+`default` is the one primary action on a surface — a solid borderless `accent` fill (`accentHover` on hover, which follows `accentBright` unless a plugin theme sets it). At most one per page. The primary slot inside an `<AdaptiveModalSheet>` and the highlighted action on the welcome screen are the canonical uses.
 
 `secondary` is the paired action when two actions carry equal weight — a solid borderless `surface3` fill (`surface4` on hover), keeping visual noise low without bold contrast outlines. The component default is `secondary`, which matches its frequency in the codebase.
 
@@ -328,11 +348,27 @@ Every sidebar bottom (`LeftSidebar` desktop/mobile, `SettingsSidebar` desktop/mo
 
 There is exactly one token per status signal — `statusSuccess`, `statusDanger`, `statusWarning`, `statusMerged` — and every status surface uses it: PR state icons, CI check icons and pies, diff stats, file-change icons, status pills, usage bars. A surface does not get a quieter or louder variant because of where it sits. If a dense list feels loud, that is a density or weight problem; fix the density, not the color. The tokens are generated, not hand-picked — see the rule in `packages/app/src/styles/theme.ts` and regenerate rather than nudging one value. The level is set by the densest consumer, the sidebar workspace list.
 
-Status **dots** are the one exception, and they are a family of their own — `statusDotSuccess`, `statusDotDanger`, `statusDotWarning`, `statusDotRunning`, read only by `getStatusDotColor` (`packages/app/src/utils/status-dot-color.ts`). Same hues and the same generation rule, but their own band: 90% of gamut chroma against the status family's 55–60%. A dot is a few points of solid color with no shape to read and no label attached, and the running one pulses, so at the status band's chroma the dots read dimmer than the metadata beside them — backwards, since the dot is the row's state. Lightness is set by hue separation rather than by distance from the surface: at 6pt four dark hues on a light surface all read as one dark blob no matter how much contrast they have. So the light band runs as bright as the contrast floor allows at L=0.62, the last step where all four clear 3:1 against the sidebar's `surface2`; the dark band sits at L=0.72, where danger turns pink above. All four move together; regenerate the set, never one hue.
+Status **marks** are the one exception, and they are a family of their own — `statusDotSuccess`, `statusDotDanger`, `statusDotWarning`, `statusDotRunning`. Agent state marks read the first three only through `statusMarkColor` (`packages/app/src/utils/status-mark-color.ts`); the host page's connection dot and the Factory overview's stage track still read the tokens directly. `statusDotRunning` is no longer an agent state colour; it survives as the Factory track's active stage and a chart and meter accent. Same hues and the same generation rule, but their own band: 90% of gamut chroma against the status family's 55–60%. A mark is a few points of solid color with no label attached, so at the status band's chroma the marks read dimmer than the metadata beside them — backwards, since the mark is the row's state. Lightness is set by hue separation rather than by distance from the surface: at 6pt four dark hues on a light surface all read as one dark blob no matter how much contrast they have. So the light band runs as bright as the contrast floor allows at L=0.62, the last step where all four clear 3:1 against the sidebar's `surface2`; the dark band sits at L=0.72, where danger turns pink above. All four move together; regenerate the set, never one hue.
 
 Status pills use the status token for text on the shared `surface3` and `border` shell. The neutral shell keeps the signal legible without manufacturing translucent colors outside the theme. The `<StatusBadge>` primitive (`packages/app/src/components/ui/status-badge.tsx`) is canonical; a pill never reaches into `palette`.
 
-Status dots — the small filled circles next to a host or agent name — are `borderRadius.full` filled with the status token. Which token a given agent state maps to is owned by `getStatusDotColor` (`packages/app/src/utils/status-dot-color.ts`); a row, a group header, and a project icon all call it rather than restating the mapping. They sit in the trailing slot of a sidebar row or as a leading marker on a status pill.
+Status marks say how a thread, a workspace, a sub-agent or a Factory role is doing, and each state has exactly one. `agentStateMark` (`packages/app/src/utils/sidebar-agent-state.ts`) gives each state its mark beside the word `agentStateWord` gives it, and `<StatusMark>` (`packages/app/src/components/status-mark.tsx`) draws it. Sidebar rows (including the review-wait hourglass) and status headings, the compact sidebar strip, tabs, the tab switcher, the command palette, sub-agent rows and the sub-agent pill, project icons, Factory role chips and the Factory card's Needs you row, the workspace hover card and the hover key all render `<StatusMark>` rather than drawing their own.
+
+| State           | Mark                         |
+| --------------- | ---------------------------- |
+| Needs input     | Amber filled circle with a ! |
+| Failed          | Red filled circle with a ×   |
+| Ready to review | Green dot                    |
+| Working         | Grey turning ring            |
+| Waiting         | Grey hourglass, draining     |
+| Idle            | Faint grey dot               |
+
+- **Colour reports an outcome or a request.** Green went well, amber needs the owner or soon will, red failed. Working, Waiting and Idle ask nothing of the owner, so they are grey. The accent is never a status: it means selected, the primary action or a link.
+- **A turning ring means live work right now, and nothing else.** A ring that stands still shows an amount, such as quota left or checklist progress. No ring stands for a state by itself.
+- **Shape tells the states that want the owner apart**, so Failed and Ready to review never differ by colour alone.
+- **Idle on an icon's corner draws nothing** (`cornerStateMark`), because the icon already holds the place. Where a mark has a slot of its own, such as a sidebar row, Idle keeps the faint dot so the rail has an edge.
+
+Marks sit in the leading slot of a sidebar row, on an icon's bottom-right corner, or as a leading marker on a pill or chip. Pointing at a sidebar mark shows the key: every state's mark and word, drawn by the same component. Runs that end, such as a command, a check or an update, keep their own words; follow the same colour rule when giving them a mark.
 
 Identity badges — the project icon, the sidebar host badge, and the PR-panel participant avatar — do not use the theme palette. They draw from the fixed ten-color identity table in `packages/app/src/styles/identity-colors.ts`, whose hexes are held to one contrast band so a color identifies rather than ranks. Project icons and PR avatars use it as a fill with a white letter — that is `identityColor`, one theme-independent hex per identity. Host badges use it as a _foreground_ on both the glyph and the label, which is a different contrast problem that the fill table cannot solve: no single hex clears 4.5:1 against both a near-white and a dark sidebar. Foregrounds therefore come from `identityForeground(name, colorScheme)`, one set per scheme, hue unchanged. That set is generated on the **status family's** lightness and chroma fraction, because a meta row puts a host badge beside a CI check and a diff stat, and two families at different lightness make the brighter one shout. Change the status band and this one changes with it. A host with no color assigned falls back to `foregroundMuted`. The table is theme-independent by design; do not fork it per theme, and do not add hexes to it without recomputing the band.
 

@@ -2176,7 +2176,6 @@ export const ar: TranslationResources = {
     archiveAction: "أرشيف{{label}}",
     archiveTooltip: "أرشفة الوكيل الفرعي",
     archiveFinishedAction: "مسح المكتمل",
-    archiveFinishedRetry: "إعادة المحاولة ({{failed}}/{{total}})",
   },
   backgroundWork: {
     title: "العمل في الخلفية",
@@ -2358,6 +2357,38 @@ export const ar: TranslationResources = {
   },
   sidebarCallout: {
     dismiss: "رفض",
+  },
+  buildQueue: {
+    counts: "قيد التشغيل: {{running}} · بانتظار الدور: {{waiting}}",
+    holdsUp: "يؤخر محادثات: {{n}}",
+    holdsUpOne: "يؤخر محادثة واحدة",
+    spoken: {
+      running: "قيد التشغيل",
+      position: "الترتيب {{n}} في الدور",
+      startedBy: "بدأته {{thread}}",
+      noThread: "لم يبدأ من محادثة",
+      opens: "يفتح المحادثة التي بدأته.",
+    },
+    title: "قائمة البناء",
+    scope: "كل المحادثات على هذا الجهاز",
+    scopeMany: "كل المحادثات على هذه الأجهزة",
+    idleLine: "خاملة",
+    asOf: "حتى {{time}}",
+    now: "الآن",
+    minutesAgo: "−{{n}} د",
+    running: "قيد التشغيل",
+    waiting: "بانتظار الدور، بالترتيب",
+    next: "التالي",
+    yours: "لك",
+    unknownThread: "محادثة غير معروفة",
+    noThread: "ليس من محادثة",
+    legendRunning: "قيد التشغيل",
+    legendWaiting: "بانتظار منذ",
+    reason: {
+      slot: "رقم 1 ينتظر {{job}}",
+      starting: "رقم 1 يبدأ",
+      memory: "متوقف: الذاكرة منخفضة",
+    },
   },
   contextWindow: {
     noData: "لا توجد بيانات للسياق",
@@ -2896,6 +2927,19 @@ export const ar: TranslationResources = {
         contentWidthAccessibility: "عرض المحتوى بالبكسل",
         reset: "إعادة تعيين",
         resetAccessibility: "إعادة عرض المحتوى إلى الافتراضي",
+        browserTitleBar: "شريط عنوان المتصفح",
+        browserTitleBarHidden: "مخفي",
+        browserTitleBarShown: "ظاهر",
+        browserTitleBarUnavailable: "غير متاح",
+        browserTitleBarHiddenHint:
+          "الصف العلوي في Vorteo هو أعلى هذه النافذة. لإظهار شريط العنوان مرة أخرى، انقر على السهم في أعلى اليمين.",
+        browserTitleBarShownHint:
+          "لإخفائه، انقر على السهم في يمين شريط العنوان. لا يوجد سهم؟ أغلق هذه النافذة وافتح Vorteo مرة أخرى.",
+        browserTitleBarTabHint:
+          "متاح عند تثبيت Vorteo كتطبيق من Chrome أو Edge أو Brave وفتحه في نافذته الخاصة.",
+        browserTitleBarUnsupportedHint:
+          "متاح في Chrome وEdge وBrave على الكمبيوتر، عند تثبيت Vorteo كتطبيق.",
+        browserTitleBarDesktopAppHint: "يرسم تطبيق Vorteo لسطح المكتب شريط العنوان الخاص به.",
       },
       syntax: {
         title: "بناء الجملة",

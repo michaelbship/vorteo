@@ -1,34 +1,89 @@
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
-import type { Agent } from "@/stores/session-store";
+import type { ArchiveWorkerRefusal } from "@getpaseo/protocol/archive-worker-refusal";
+import {
+  isClearableSubagent,
+  managedWorkerGroupOnHost,
+  managedWorkerHold,
+  type ManagedWorkerFacts,
+} from "./row-group";
 import type { SubagentRow } from "./select";
+
+export { hasFinishedTurn, isClearableSubagent } from "./row-group";
 
 export type ArchiveFinishedStatus =
   | { kind: "idle" }
-  | { kind: "archiving"; completedCount: number; totalCount: number }
-  | { kind: "failed"; failedCount: number; totalCount: number };
+  | { kind: "archiving"; completedCount: number; totalCount: number };
+
+/** Why Clear left a worker in the card: the daemon's reason, or one the card saw first. */
+export type ArchiveKeptReason = Exclude<ArchiveWorkerRefusal, "gone"> | "connecting";
+
+/** A worker the result line names: its address and the label its row showed. */
+export interface ArchiveFinishedWorker {
+  address: AgentAddress;
+  label: string;
+}
+
+/**
+ * What the last Clear did, when anything was kept or could not be archived. It stays until it is
+ * dismissed or Clear runs again, whatever else changes in the card, and names every worker it
+ * kept or could not archive.
+ */
+export interface ArchiveFinishedResult {
+  totalCount: number;
+  clearedCount: number;
+  kept: Array<{ reason: ArchiveKeptReason; workers: ArchiveFinishedWorker[] }>;
+  failures: Array<{ message: string; workers: ArchiveFinishedWorker[] }>;
+}
 
 export interface ArchiveFinishedState {
   eligibleCount: number;
   status: ArchiveFinishedStatus;
+  result: ArchiveFinishedResult | null;
 }
 
 export interface ArchiveFinishedOutcome {
   archivedPaseoIds: string[];
   dismissedProviderIds: string[];
+  /** Kept in the card, with the reason. */
   skippedPaseoIds: string[];
-  failures: Array<{ id: string; error: unknown }>;
+  kept: Array<{ worker: ArchiveFinishedWorker; reason: ArchiveKeptReason }>;
+  failures: Array<{ worker: ArchiveFinishedWorker; error: unknown }>;
 }
 
-export type ManagedSubagentSnapshot = Pick<
-  Agent,
-  "id" | "status" | "turn" | "parentAgentId" | "archivedAt"
->;
+/** The daemon's answer to one archive: archived (or already gone), or kept with a reason. */
+export type ManagedArchiveAnswer =
+  | { archived: true }
+  | { refused: ArchiveWorkerRefusal | "connecting" };
+
+/**
+ * A worker as the store holds it now: its facts, archived, under another parent, or missing. A
+ * missing worker proves nothing (the store may not have it yet, or lost its host), so only its
+ * host can settle it.
+ */
+export type ManagedSubagentLookup = ManagedWorkerFacts | "archived" | "moved" | "missing";
 
 export interface ArchiveFinishedSubagentsDeps {
-  parentAgentId: string;
-  getManagedSubagent: (address: AgentAddress) => ManagedSubagentSnapshot | undefined;
-  archiveManagedSubagent: (address: AgentAddress) => Promise<void>;
+  /** Read again before each request. */
+  getManagedSubagent: (address: AgentAddress) => ManagedSubagentLookup;
+  /** Throws when the request could not be made or the host refused it for another rule. */
+  /**
+   * `guarded` names the archive the worker was selected under: the daemon's guarded archive for a
+   * worker judged by the shared rule, main's plain archive for one judged by main's rule.
+   */
+  archiveManagedSubagent: (
+    address: AgentAddress,
+    options: { guarded: boolean },
+  ) => Promise<ManagedArchiveAnswer>;
+  /**
+   * Reads a worker again from its host into the store. Resolves false when the host has no such
+   * thread or has archived it; throws when the host cannot be asked.
+   */
+  refreshManagedSubagent?: (address: AgentAddress) => Promise<boolean>;
+  /** After a Clear, with the hosts where it archived something, to refresh their lists once. */
+  onArchivedOn?: (serverIds: readonly string[]) => void;
   dismissProviderSubagents: (ids: string[]) => void;
+  /** The message a failure shows. */
+  describeError?: (error: unknown) => string;
 }
 
 export interface ArchiveFinishedSubagents {
@@ -36,31 +91,81 @@ export interface ArchiveFinishedSubagents {
   setRows(rows: readonly SubagentRow[]): void;
   subscribe(listener: () => void): () => void;
   archiveFinished(confirmed?: readonly AgentAddress[]): Promise<ArchiveFinishedOutcome>;
+  dismissResult(): void;
 }
 
-export function hasFinishedTurn(agent: Pick<Agent, "status" | "turn">): boolean {
-  return (
-    agent.status !== "initializing" && agent.status !== "running" && agent.turn.phase === "idle"
-  );
+/** Why the card itself would keep a worker that is not finished, by the rows' own rule. */
+function keptReasonFor(worker: ManagedWorkerFacts): ArchiveKeptReason | null {
+  // COMPAT(finishedWorkerArchive): a host without the shared rule keeps main's grouping.
+  if (worker.mainFinishRule) {
+    const group = managedWorkerGroupOnHost(worker);
+    if (group === "finished") return null;
+    if (group === "working") return "working";
+    return worker.status === "error" ? "failed" : "needs_you";
+  }
+  const hold = managedWorkerHold(worker);
+  if (hold) return hold;
+  return worker.unfinishedBelow ? "subagents" : null;
 }
 
-export function isFinishedSubagent(row: SubagentRow): boolean {
-  if (row.kind === "paseo") return hasFinishedTurn(row);
-  return row.status === "completed" || row.status === "failed" || row.status === "canceled";
+/** What one Clear request did: archived, or kept with the reason, or not sent while connecting. */
+export type ClearArchiveResult =
+  | { archivedAt: string }
+  | { refused: ArchiveWorkerRefusal | "connecting" };
+
+/** The parts of a host connection that decide how Clear finished may archive a worker. */
+export interface ClearArchiveConnection {
+  /** The handshake of the connection now open; null while connecting or reconnecting. */
+  serverInfo(): { features?: { finishedWorkerArchive?: boolean } | null } | null;
+  /** Main's archive, which takes the workers below without checking them. */
+  archivePlain(address: AgentAddress): Promise<{ archivedAt: string }>;
+  /** The daemon's guarded archive, which refuses a worker that is not finished, with the reason. */
+  archiveGuarded(
+    address: AgentAddress,
+  ): Promise<{ archivedAt: string } | { refused: ArchiveWorkerRefusal }>;
 }
 
-function canArchiveManagedSubagent(
-  agent: ManagedSubagentSnapshot | undefined,
-  parentAgentId: string,
-): boolean {
-  return Boolean(
-    agent && !agent.archivedAt && agent.parentAgentId === parentAgentId && hasFinishedTurn(agent),
-  );
+/** One Clear request: the worker, and the archive it was selected under. */
+export interface ClearArchiveVariables extends AgentAddress {
+  /** Selected under the daemon's guarded archive (shared rule), or main's plain one (main's rule). */
+  guarded: boolean;
 }
 
-function eligibleSignature(rows: readonly SubagentRow[]): string {
-  return identitySignature(rowIdentities(rows));
+/**
+ * The function a Clear finished archive mutation runs. It reads the host's handshake when it runs,
+ * not when Clear was pressed, and sends only the archive the request was selected under: guarded
+ * with guarded, plain with plain. If the host's capability is now different, in either direction,
+ * or unknown because no handshake is in, it sends nothing and the worker is kept as "connecting":
+ * the rows follow the new handshake and the owner can press Clear again. So a request paused
+ * offline can never cross a daemon upgrade or rollback.
+ */
+export function clearArchiveMutationFn(
+  connectionFor: (serverId: string) => ClearArchiveConnection | null,
+): (request: ClearArchiveVariables) => Promise<ClearArchiveResult> {
+  return async ({ guarded, ...address }) => {
+    const connection = connectionFor(address.serverId);
+    if (!connection) throw new Error("this app lost its connection");
+    const info = connection.serverInfo();
+    if (!info || (info.features?.finishedWorkerArchive === true) !== guarded) {
+      return { refused: "connecting" };
+    }
+    if (guarded) return connection.archiveGuarded(address);
+    // COMPAT(finishedWorkerArchive): a worker judged by main's rule keeps main's plain archive.
+    return connection.archivePlain(address);
+  };
 }
+
+/** Kept reasons in the order the result line lists them. */
+const KEPT_ORDER: readonly ArchiveKeptReason[] = [
+  "working",
+  "needs_you",
+  "waiting",
+  "failed",
+  "subagents",
+  "moved",
+  "not_finished",
+  "connecting",
+];
 
 function managedRowIdentity(address: AgentAddress): string {
   return `paseo:${address.serverId}:${address.agentId}`;
@@ -70,93 +175,117 @@ function rowIdentity(row: SubagentRow): string {
   return row.kind === "paseo" ? managedRowIdentity(row.address) : `provider:${row.id}`;
 }
 
-function rowIdentities(rows: readonly SubagentRow[]): Set<string> {
-  return new Set(rows.map(rowIdentity));
-}
-
-function identitySignature(ids: ReadonlySet<string>): string {
-  return [...ids].sort().join("\0");
-}
-
 function emptyOutcome(): ArchiveFinishedOutcome {
   return {
     archivedPaseoIds: [],
     dismissedProviderIds: [],
     skippedPaseoIds: [],
+    kept: [],
     failures: [],
   };
+}
+
+function defaultDescribeError(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function summarize(
+  outcome: ArchiveFinishedOutcome,
+  totalCount: number,
+  describeError: (error: unknown) => string,
+): ArchiveFinishedResult | null {
+  if (outcome.kept.length === 0 && outcome.failures.length === 0) return null;
+  const kept = KEPT_ORDER.flatMap((reason) => {
+    const workers = outcome.kept
+      .filter((item) => item.reason === reason)
+      .map((item) => item.worker);
+    return workers.length > 0 ? [{ reason, workers }] : [];
+  });
+  const failures: ArchiveFinishedResult["failures"] = [];
+  for (const failure of outcome.failures) {
+    const message = describeError(failure.error);
+    const existing = failures.find((item) => item.message === message);
+    if (existing) existing.workers.push(failure.worker);
+    else failures.push({ message, workers: [failure.worker] });
+  }
+  return {
+    totalCount,
+    clearedCount: totalCount - outcome.kept.length - outcome.failures.length,
+    kept,
+    failures,
+  };
+}
+
+/** The label a row shows, which the result line uses to name a worker. */
+function rowLabel(row: SubagentRow): string {
+  const label = (row.kind === "provider" ? (row.description ?? row.title) : row.title)?.trim();
+  return label || row.id;
 }
 
 export function createArchiveFinishedSubagents(
   initialRows: readonly SubagentRow[],
   deps: ArchiveFinishedSubagentsDeps,
 ): ArchiveFinishedSubagents {
-  let eligibleRows = initialRows.filter(isFinishedSubagent);
-  let signature = eligibleSignature(eligibleRows);
-  let failedSignature: string | null = null;
+  let eligibleRows = initialRows.filter(isClearableSubagent);
+  // Every row's label, so the result line can name a worker that has since left the card.
+  const labels = new Map<string, string>();
+  const rememberLabels = (rows: readonly SubagentRow[]) => {
+    for (const row of rows) labels.set(rowIdentity(row), rowLabel(row));
+  };
+  rememberLabels(initialRows);
   let state: ArchiveFinishedState = {
     eligibleCount: eligibleRows.length,
     status: { kind: "idle" },
+    result: null,
   };
   const listeners = new Set<() => void>();
 
-  const publish = () => {
-    for (const listener of listeners) listener();
-  };
   const setState = (next: ArchiveFinishedState) => {
     state = next;
-    publish();
+    for (const listener of listeners) listener();
   };
 
   const setRows = (rows: readonly SubagentRow[]) => {
-    const nextEligibleRows = rows.filter(isFinishedSubagent);
-    const nextSignature = eligibleSignature(nextEligibleRows);
-    const eligibilityChanged = signature !== nextSignature;
-    eligibleRows = nextEligibleRows;
-    signature = nextSignature;
-
-    if (state.status.kind === "failed" && failedSignature !== signature) {
-      failedSignature = null;
-      setState({ eligibleCount: eligibleRows.length, status: { kind: "idle" } });
-      return;
-    }
-    if (state.eligibleCount !== eligibleRows.length || eligibilityChanged) {
+    rememberLabels(rows);
+    eligibleRows = rows.filter(isClearableSubagent);
+    // The result line is about the last Clear, so other changes in the card leave it alone.
+    if (state.eligibleCount !== eligibleRows.length) {
       setState({ ...state, eligibleCount: eligibleRows.length });
     }
   };
 
+  const worker = (address: AgentAddress): ArchiveFinishedWorker => ({
+    address,
+    label: labels.get(managedRowIdentity(address)) ?? address.agentId,
+  });
+
   const archiveFinished = (confirmed?: readonly AgentAddress[]) => {
-    const addresses = confirmed && new Set(confirmed.map(managedRowIdentity));
-    const snapshot = addresses
-      ? eligibleRows.filter((row) => addresses.has(rowIdentity(row)))
-      : eligibleRows;
-    if (state.status.kind === "archiving" || snapshot.length === 0) {
+    // A confirmed batch is exactly what the owner confirmed: each worker in it is checked again
+    // before its request, and one that changed meanwhile is reported, not dropped.
+    const providerRows = confirmed ? [] : eligibleRows.filter((row) => row.kind === "provider");
+    const managed = (
+      confirmed ?? eligibleRows.flatMap((row) => (row.kind === "paseo" ? [row.address] : []))
+    ).map(worker);
+    const totalCount = providerRows.length + managed.length;
+    if (state.status.kind === "archiving" || totalCount === 0) {
       return Promise.resolve(emptyOutcome());
     }
 
-    const totalCount = snapshot.length;
     setState({
       eligibleCount: eligibleRows.length,
       status: { kind: "archiving", completedCount: 0, totalCount },
+      result: null,
     });
-    return runArchiveFinished(snapshot, deps, (completedCount) => {
+    return runArchiveFinished(providerRows, managed, deps, (completedCount) => {
       setState({
-        eligibleCount: eligibleRows.length,
+        ...state,
         status: { kind: "archiving", completedCount, totalCount },
       });
-    }).then(({ outcome, retryableFailureIds }) => {
-      failedSignature =
-        retryableFailureIds.size > 0 ? identitySignature(retryableFailureIds) : null;
+    }).then((outcome) => {
       setState({
         eligibleCount: eligibleRows.length,
-        status:
-          retryableFailureIds.size > 0
-            ? {
-                kind: "failed",
-                failedCount: retryableFailureIds.size,
-                totalCount: retryableFailureIds.size,
-              }
-            : { kind: "idle" },
+        status: { kind: "idle" },
+        result: summarize(outcome, totalCount, deps.describeError ?? defaultDescribeError),
       });
       return outcome;
     });
@@ -170,19 +299,21 @@ export function createArchiveFinishedSubagents(
       return () => listeners.delete(listener);
     },
     archiveFinished,
+    dismissResult() {
+      if (state.result) setState({ ...state, result: null });
+    },
   };
 }
 
 async function runArchiveFinished(
-  rows: readonly SubagentRow[],
+  providerRows: readonly SubagentRow[],
+  managed: readonly ArchiveFinishedWorker[],
   deps: ArchiveFinishedSubagentsDeps,
   reportProgress: (completedCount: number) => void,
-): Promise<{ outcome: ArchiveFinishedOutcome; retryableFailureIds: Set<string> }> {
-  const providerIds = rows.filter((row) => row.kind === "provider").map((row) => row.id);
-  const paseoAddresses = rows.filter((row) => row.kind === "paseo").map((row) => row.address);
+): Promise<ArchiveFinishedOutcome> {
+  const providerIds = providerRows.map((row) => row.id);
   let completedCount = 0;
   const outcome = emptyOutcome();
-  const retryableFailureIds = new Set<string>();
 
   if (providerIds.length > 0) {
     deps.dismissProviderSubagents(providerIds);
@@ -191,24 +322,125 @@ async function runArchiveFinished(
     reportProgress(completedCount);
   }
 
-  for (const address of paseoAddresses) {
-    const id = address.agentId;
-    if (canArchiveManagedSubagent(deps.getManagedSubagent(address), deps.parentAgentId)) {
-      try {
-        await deps.archiveManagedSubagent(address);
-        outcome.archivedPaseoIds.push(id);
-      } catch (error) {
-        outcome.failures.push({ id, error });
-        if (canArchiveManagedSubagent(deps.getManagedSubagent(address), deps.parentAgentId)) {
-          retryableFailureIds.add(managedRowIdentity(address));
-        }
-      }
-    } else {
-      outcome.skippedPaseoIds.push(id);
-    }
+  const archivedOn = new Set<string>();
+  for (const item of managed) {
+    const archived = await archiveOne(item, deps, outcome);
+    if (archived) archivedOn.add(item.address.serverId);
     completedCount += 1;
     reportProgress(completedCount);
   }
+  if (archivedOn.size > 0) deps.onArchivedOn?.([...archivedOn]);
+  return outcome;
+}
 
-  return { outcome, retryableFailureIds };
+/** Reads a worker again from its host; null when the host could not be asked. */
+async function readFromHost(
+  address: AgentAddress,
+  deps: ArchiveFinishedSubagentsDeps,
+): Promise<ManagedSubagentLookup | null> {
+  if (!deps.refreshManagedSubagent) return null;
+  try {
+    // No such thread on its host, or an archived one: what Clear asked for.
+    if (!(await deps.refreshManagedSubagent(address))) return "archived";
+  } catch {
+    return null;
+  }
+  return deps.getManagedSubagent(address);
+}
+
+const UNCONFIRMED = "Its host could not confirm this worker";
+
+/** Archives one confirmed worker, or records why not. True when it was archived. */
+async function archiveOne(
+  worker: ArchiveFinishedWorker,
+  deps: ArchiveFinishedSubagentsDeps,
+  outcome: ArchiveFinishedOutcome,
+): Promise<boolean> {
+  const { address } = worker;
+  const id = address.agentId;
+  const keep = (reason: ArchiveKeptReason) => {
+    outcome.skippedPaseoIds.push(id);
+    outcome.kept.push({ worker, reason });
+    return false;
+  };
+  const archived = () => {
+    outcome.archivedPaseoIds.push(id);
+    return true;
+  };
+  let current = deps.getManagedSubagent(address);
+  // A worker the card no longer has, or would keep, is read again from its host first: the
+  // card's copy may be stale, and only the host can say it is archived.
+  if (
+    current === "missing" ||
+    current === "moved" ||
+    (typeof current === "object" && keptReasonFor(current))
+  ) {
+    const fresh = await readFromHost(address, deps);
+    if (fresh) current = fresh;
+  }
+  if (current === "missing") {
+    outcome.failures.push({ worker, error: new Error(UNCONFIRMED) });
+    return false;
+  }
+  if (current === "archived") return archived();
+  if (current === "moved") return keep("moved");
+  const kept = keptReasonFor(current);
+  if (kept) return keep(kept);
+  let answer: ManagedArchiveAnswer;
+  try {
+    answer = await deps.archiveManagedSubagent(address, { guarded: !current.mainFinishRule });
+  } catch (error) {
+    outcome.failures.push({ worker, error });
+    return false;
+  }
+  if ("archived" in answer) return archived();
+  // The host knew better than this card's copy: read the worker again so the card catches up.
+  await deps.refreshManagedSubagent?.(address).catch(() => true);
+  return answer.refused === "gone" ? archived() : keep(answer.refused);
+}
+
+const KEPT_WORDS: Record<ArchiveKeptReason, string> = {
+  working: "started working again",
+  needs_you: "now needs you",
+  waiting: "is waiting on something that will wake it",
+  failed: "failed",
+  subagents: "has subagents that are not finished",
+  moved: "no longer belongs to this thread",
+  not_finished: "is no longer finished",
+  connecting: "was not sent because its host reconnected",
+};
+
+// A host refuses every thread archive in a workspace that has a schedule. Say so in the card's
+// words rather than the workspace archive's.
+const SCHEDULE_RULE = "Remove schedules to archive";
+
+function names(workers: readonly ArchiveFinishedWorker[]): string {
+  return workers.map((item) => item.label).join(", ");
+}
+
+/**
+ * One failure, naming its workers. A host refuses every thread archive in a workspace that has a
+ * schedule; that refusal gets the card's words, for the workers it stopped only.
+ */
+function describeFailure(failure: ArchiveFinishedResult["failures"][number]): string {
+  if (failure.message.includes(SCHEDULE_RULE)) {
+    const them = failure.workers.length === 1 ? "it" : "them";
+    return `${names(failure.workers)}: the workspace has a schedule, and while it stands no thread in it can be archived. Complete or remove the schedule to clear ${them}`;
+  }
+  return `${names(failure.workers)}: ${failure.message.replace(/\.$/, "")}`;
+}
+
+/** The line under the card's heading after a Clear that kept or could not archive something. */
+export function describeArchiveFinishedResult(result: ArchiveFinishedResult): string {
+  const keptCount = result.kept.reduce((sum, item) => sum + item.workers.length, 0);
+  const failedCount = result.failures.reduce((sum, item) => sum + item.workers.length, 0);
+  const failures = result.failures.map(describeFailure).join("; ");
+  if (result.clearedCount === 0 && keptCount === 0) return `Nothing was cleared. ${failures}.`;
+  const parts = [`Cleared ${result.clearedCount} of ${result.totalCount}.`];
+  if (keptCount > 0) {
+    const reasons = result.kept.map((item) => `${names(item.workers)} ${KEPT_WORDS[item.reason]}`);
+    parts.push(`Kept ${keptCount}: ${reasons.join("; ")}.`);
+  }
+  if (failedCount > 0) parts.push(`${failedCount} could not be archived. ${failures}.`);
+  return parts.join(" ");
 }

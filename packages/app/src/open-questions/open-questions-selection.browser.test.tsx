@@ -18,7 +18,12 @@ vi.mock("@/hooks/use-action-error", () => ({
   useReportActionError: () => vi.fn(),
 }));
 vi.mock("@/components/toast-host", () => ({
-  ToastHost: () => null,
+  ToastViewport: () => null,
+  useToastHost: () => ({
+    api: { show: () => () => {}, copied: () => {}, error: () => {} },
+    toast: null,
+    dismiss: () => {},
+  }),
 }));
 vi.mock("./expanded-modal", () => ({
   ExpandedOpenQuestionsModal: () => null,

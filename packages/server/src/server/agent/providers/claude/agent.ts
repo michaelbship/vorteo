@@ -87,6 +87,7 @@ import {
   getClaudeModelsWithSettings,
   normalizeClaudeRuntimeModelId,
   resolveConfiguredClaudeModel,
+  resolveObservedClaudeModelId,
 } from "./models.js";
 import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
@@ -147,8 +148,10 @@ import {
   type ClaudeRewindSdk,
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
+import { ClaudeMemoryPoolError, claudeMemoryPoolDirectory } from "./memory-pool.js";
 import { claudeConfigDir, claudeProjectDirSync, claudeTranscriptPath } from "./project-dir.js";
 import { readClaudeGoal } from "./goal.js";
+import { carryClaudeSession, readClaudeSettingsEnv, sameFile } from "./session-carry.js";
 import { readSessionFileSettings } from "../session-file-settings.js";
 import { CLAUDE_SESSION_ID, lastClaudeReplySettings } from "./transcript-settings.js";
 import {
@@ -200,6 +203,7 @@ import {
   type ImportProviderSessionContext,
   type ImportProviderSessionInput,
   type ListImportableSessionsOptions,
+  type NativeSessionLocation,
   type McpServerConfig,
   type ProviderCatalog,
   type ProviderRefreshContext,
@@ -628,6 +632,8 @@ interface ClaudeAgentClientOptions {
   defaults?: { agents?: Record<string, AgentDefinition> };
   logger: Logger;
   runtimeSettings?: ProviderRuntimeSettings;
+  /** The daemon's home folder, which holds the memory pools; required by a provider with a pool. */
+  paseoHome?: string;
   queryFactory?: ClaudeQueryFactory;
   resolveBinary?: () => Promise<string>;
   resolveVersion?: (signal?: AbortSignal) => Promise<string>;
@@ -645,6 +651,7 @@ type ClaudeImportDescriptorResult =
 interface ClaudeAgentSessionOptions {
   defaults?: { agents?: Record<string, AgentDefinition> };
   runtimeSettings?: ProviderRuntimeSettings;
+  paseoHome?: string;
   handle?: AgentPersistenceHandle;
   agentId?: string;
   launchEnv?: Record<string, string>;
@@ -1185,6 +1192,36 @@ function isPermissionMode(value: string | undefined): value is PermissionMode {
   return typeof value === "string" && VALID_CLAUDE_MODES.has(value);
 }
 
+/**
+ * The service a Claude Code process launched with `env` talks to. A session's signed thinking
+ * and tool history come from that service, so only an account on the same one resumes it.
+ */
+function claudeBackend(env: NodeJS.ProcessEnv): string {
+  const endpoint =
+    env.ANTHROPIC_BASE_URL?.trim().replace(/\/+$/, "") || "https://api.anthropic.com";
+  const transports = CLAUDE_TRANSPORTS.filter((name) =>
+    isTruthyEnvValue(env[`CLAUDE_CODE_USE_${name}`]),
+  );
+  return [endpoint, ...transports].join(" ");
+}
+
+const CLAUDE_TRANSPORTS = ["BEDROCK", "VERTEX", "FOUNDRY"];
+const CLAUDE_BACKEND_KEYS = [
+  "ANTHROPIC_BASE_URL",
+  ...CLAUDE_TRANSPORTS.map((name) => `CLAUDE_CODE_USE_${name}`),
+];
+
+/**
+ * `claudeBackend` for an account, counting what its own `settings.json` declares: Claude Code
+ * applies that file's `env` over the launch environment. Unsure when the file cannot be read.
+ */
+async function claudeAccountBackend(
+  env: NodeJS.ProcessEnv,
+): Promise<{ backend: string; unsure: boolean }> {
+  const declared = await readClaudeSettingsEnv(claudeConfigDir(env), CLAUDE_BACKEND_KEYS);
+  return { backend: claudeBackend({ ...env, ...declared }), unsure: declared === null };
+}
+
 function isTruthyEnvValue(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();
   return (
@@ -1477,6 +1514,8 @@ interface TimelineFragment {
 
 interface TimelineMessageState {
   id: string;
+  /** The model Claude reported for this reply, from its first frame that names one. */
+  model: string | null;
   assistantText: string;
   reasoningText: string;
   emittedAssistantLength: number;
@@ -1520,6 +1559,7 @@ class TimelineAssembler {
       return [];
     }
     const state = this.ensureMessageState(messageId, runId);
+    state.model ??= resolveObservedClaudeModelId(readTrimmedString(message.message?.model));
     const fragments = this.extractFragments(message.message?.content);
     return this.applyAbsoluteFragments(state, fragments);
   }
@@ -1542,7 +1582,10 @@ class TimelineAssembler {
       if (!messageId) {
         return [];
       }
-      this.ensureMessageState(messageId, runId);
+      const state = this.ensureMessageState(messageId, runId);
+      state.model ??= resolveObservedClaudeModelId(
+        readTrimmedString(toObjectRecord(event.message)?.model),
+      );
       return [];
     }
 
@@ -1656,7 +1699,12 @@ class TimelineAssembler {
       !isClaudeTranscriptNoiseText(nextAssistantText)
     ) {
       state.emittedAssistantLength = state.assistantText.length;
-      items.push({ type: "assistant_message", text: nextAssistantText, messageId: state.id });
+      items.push({
+        type: "assistant_message",
+        text: nextAssistantText,
+        messageId: state.id,
+        ...(state.model ? { model: state.model } : {}),
+      });
     }
 
     const nextReasoningText = state.reasoningText.slice(state.emittedReasoningLength);
@@ -1678,6 +1726,7 @@ class TimelineAssembler {
     }
     const created: TimelineMessageState = {
       id: messageId,
+      model: null,
       assistantText: "",
       reasoningText: "",
       emittedAssistantLength: 0,
@@ -1855,6 +1904,7 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   private readonly logger: Logger;
   private readonly runtimeSettings?: ProviderRuntimeSettings;
+  private readonly paseoHome?: string;
   private readonly queryFactory?: ClaudeQueryFactory;
   private readonly autoAnswerSetting?: AutoAnswerSetting;
   private readonly resolveBinary: () => Promise<string>;
@@ -1876,6 +1926,7 @@ export class ClaudeAgentClient implements AgentClient {
     this.defaults = options.defaults;
     this.logger = options.logger.child({ module: "agent", provider: "claude" });
     this.runtimeSettings = options.runtimeSettings;
+    this.paseoHome = options.paseoHome;
     this.queryFactory = options.queryFactory;
     this.autoAnswerSetting = options.autoAnswerSetting;
     this.resolveBinary = options.resolveBinary ?? (() => resolveClaudeBinary(this.runtimeSettings));
@@ -1901,6 +1952,7 @@ export class ClaudeAgentClient implements AgentClient {
     return new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
+      paseoHome: this.paseoHome,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
       persistSession: options?.persistSession,
@@ -1938,6 +1990,7 @@ export class ClaudeAgentClient implements AgentClient {
     const session = new ClaudeAgentSession(claudeConfig, {
       defaults: this.defaults,
       runtimeSettings: this.runtimeSettings,
+      paseoHome: this.paseoHome,
       handle,
       agentId: launchContext?.agentId,
       launchEnv: launchContext?.env,
@@ -2157,6 +2210,54 @@ export class ClaudeAgentClient implements AgentClient {
       readSettings: () => this.readTranscriptSettings(input, configDir),
       ...(renamedTitle ? { config: { title: renamedTitle } } : {}),
     });
+  }
+
+  async locateNativeSession(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<NativeSessionLocation | null> {
+    if (!(handle.nativeHandle ?? handle.sessionId)) return null;
+    const env = this.buildProviderEnv(launchEnv);
+    const { backend, unsure } = await claudeAccountBackend(env);
+    return {
+      handle,
+      home: claudeConfigDir(env),
+      backend,
+      ...(unsure ? { backendUnsure: true } : {}),
+    };
+  }
+
+  /** Copies another Claude account's session into this account's config directory. */
+  async carryNativeSession(
+    source: NativeSessionLocation,
+    launchEnv?: Record<string, string>,
+  ): Promise<AgentPersistenceHandle | null> {
+    const sessionId = source.handle.nativeHandle ?? source.handle.sessionId;
+    if (!sessionId || (await isPrivateAcceptanceNativeSession("claude", sessionId))) return null;
+    const env = this.buildProviderEnv(launchEnv);
+    const own = await claudeAccountBackend(env);
+    if (source.backend !== own.backend) return null;
+    // A profile change stays in one config directory, whose settings then cannot differ.
+    if (
+      (source.backendUnsure || own.unsure) &&
+      !(await sameFile(source.home, claudeConfigDir(env)))
+    )
+      return null;
+    const { cwd } = coerceSessionMetadata(source.handle.metadata);
+    const carried = await carryClaudeSession({
+      sessionId,
+      cwd,
+      sourceConfigDir: source.home,
+      targetConfigDir: claudeConfigDir(env),
+    });
+    if (!carried) return null;
+    // The target's own configuration applies; none of the source account's settings ride along.
+    return {
+      provider: "claude",
+      sessionId,
+      nativeHandle: sessionId,
+      metadata: { provider: "claude", ...(cwd ? { cwd } : {}) },
+    };
   }
 
   /** The transcript's last main-thread model and effort; null when it holds neither. */
@@ -2845,6 +2946,7 @@ class ClaudeAgentSession implements AgentSession {
   private readonly defaults?: { agents?: Record<string, AgentDefinition> };
   /** Changes only when the account is upgraded from a setup token to full sign-in. */
   private runtimeSettings?: ProviderRuntimeSettings;
+  private readonly paseoHome?: string;
   private readonly persistSession?: boolean;
   private readonly logger: Logger;
   private readonly queryFactory?: ClaudeQueryFactory;
@@ -2998,6 +3100,7 @@ class ClaudeAgentSession implements AgentSession {
     this.agentId = options.agentId;
     this.defaults = options.defaults;
     this.runtimeSettings = options.runtimeSettings;
+    this.paseoHome = options.paseoHome;
     this.harnessEnvironment = this.buildSdkEnv();
     this.persistSession = options.persistSession;
     this.logger = privateAcceptanceLogger(options.logger, config.cwd, { agentId: this.agentId });
@@ -4677,25 +4780,63 @@ class ClaudeAgentSession implements AgentSession {
     // Internal agents do daemon work such as naming a branch, so the user's and
     // project's hooks must not run for them.
     const disableAllHooks = this.config.internal === true;
-    if (fastMode === null && !input.ultracode && !disableAllHooks) {
-      return {};
-    }
+    const memoryPool = await this.resolveMemoryPoolDirectory();
     const updates = {
       ...(fastMode === null ? {} : { fastMode }),
       ...(input.ultracode ? { ultracode: true } : {}),
       ...(disableAllHooks ? { disableAllHooks: true } : {}),
     };
+    const hasUpdates = Object.keys(updates).length > 0;
+    if (!hasUpdates && memoryPool === null) {
+      return {};
+    }
     // The SDK replaces extraArgs.settings with Options.settings, so a user's
     // `--settings` would be dropped whenever Paseo sets flag settings. Fold it in.
     const { settings: extraArgsSettings, ...extraArgs } = providerOptions.extraArgs ?? {};
     if (typeof extraArgsSettings !== "string") {
-      return { settings: mergeClaudeSettings(providerOptions.settings, updates) };
+      const memory = await this.useMemoryPool(memoryPool);
+      return { settings: mergeClaudeSettings(providerOptions.settings, { ...updates, ...memory }) };
     }
     const cliSettings = await readClaudeCliSettings(extraArgsSettings, this.config.cwd);
+    // A memory folder in the user's own --settings is an explicit choice, so it wins over the pool.
+    const memory =
+      cliSettings.autoMemoryDirectory === undefined ? await this.useMemoryPool(memoryPool) : {};
+    if (!hasUpdates && memory.autoMemoryDirectory === undefined) {
+      return {};
+    }
     return {
       extraArgs,
-      settings: { ...cliSettings, ...providerOptions.settings, ...updates },
+      settings: { ...cliSettings, ...providerOptions.settings, ...updates, ...memory },
     };
+  }
+
+  /**
+   * The pool's folder for this project, or null when this launch shares no memory. Internal
+   * agents do daemon work and stay out of the memory that the owner's threads share. The Factory
+   * Reviewer and a thread without tools launch with their own fixed settings, which drop a memory
+   * folder, so none is resolved or created for them.
+   */
+  private async resolveMemoryPoolDirectory(): Promise<string | null> {
+    const pool = this.runtimeSettings?.memoryPool;
+    if (pool === undefined || this.config.internal === true) return null;
+    if (this.config.factoryReviewHead || this.config.toolAccess === "none") return null;
+    if (this.paseoHome === undefined) {
+      throw new ClaudeMemoryPoolError(pool, this.config.cwd, "no-daemon-home");
+    }
+    return await claudeMemoryPoolDirectory({
+      paseoHome: this.paseoHome,
+      pool,
+      cwd: this.config.cwd,
+    });
+  }
+
+  /** Creates the folder owner-only before launch. Nothing here removes, moves or copies memory. */
+  private async useMemoryPool(
+    directory: string | null,
+  ): Promise<Pick<ClaudeSettingsObject, "autoMemoryDirectory">> {
+    if (directory === null) return {};
+    await fsPromises.mkdir(directory, { recursive: true, mode: 0o700 });
+    return { autoMemoryDirectory: directory };
   }
 
   private resolveFastModeSetting(): boolean | null {
@@ -7678,13 +7819,11 @@ async function mapAssistantHistoryBlocksWithMessageId(
   const items = await mapBlocks(content);
   const assistantMessageId =
     typeof entry.uuid === "string" && entry.uuid.length > 0 ? entry.uuid : null;
-  if (!assistantMessageId) {
-    return items;
-  }
+  const model = resolveObservedClaudeModelId(readTrimmedString(entry.message?.model));
   for (const item of items) {
-    if (item.type === "assistant_message" && !item.messageId) {
-      item.messageId = assistantMessageId;
-    }
+    if (item.type !== "assistant_message") continue;
+    if (assistantMessageId && !item.messageId) item.messageId = assistantMessageId;
+    if (model && !item.model) item.model = model;
   }
   return items;
 }
