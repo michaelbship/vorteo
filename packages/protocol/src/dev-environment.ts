@@ -25,6 +25,10 @@ export const DevMigrationInventorySchema = z.object({
   python3Detail: z.string().optional(),
   devContainerRunning: z.boolean().optional(),
   runningAgents: z.array(z.string()).optional(),
+  /** Full IDs of the running Dev agents, in the order of `runningAgents`. */
+  runningAgentIds: z.array(z.string()).optional(),
+  /** The Dev daemon could not be asked, so the running agents are not known. */
+  runningAgentsUnknown: z.boolean().optional(),
 });
 export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
@@ -149,10 +153,16 @@ export const DevEnvironmentChangeSchema = z
      */
     confirmStopContainer: z.literal(true).optional(),
     /**
-     * The running Dev agents named in the confirmation the owner accepted. The Host refuses the
-     * stop when an agent is running that is not listed, so new work is never interrupted unseen.
+     * Full IDs of the running Dev agents named in the confirmation the owner accepted. The Host
+     * refuses the stop when an agent is running that is not listed, so new work is never
+     * interrupted unseen.
      */
     acknowledgedRunningAgents: z.array(z.string().min(1)).max(200).optional(),
+    /**
+     * The owner was told that Dev could not be asked which agents are running and confirmed
+     * anyway. Without it the Host refuses to stop a Dev daemon it could not ask.
+     */
+    acknowledgedAgentsUnknown: z.literal(true).optional(),
     /** The owner confirmed quitting Docker Desktop on the Host. */
     confirmQuitDocker: z.literal(true).optional(),
   })
@@ -178,7 +188,10 @@ export const DevEnvironmentChangeSchema = z
     { message: "Stopping the Dev container is only valid when migrating or removing it." },
   )
   .refine(
-    (input) => input.acknowledgedRunningAgents === undefined || input.confirmStopContainer === true,
+    (input) =>
+      (input.acknowledgedRunningAgents === undefined &&
+        input.acknowledgedAgentsUnknown === undefined) ||
+      input.confirmStopContainer === true,
     { message: "Acknowledged agents are only valid with a confirmed container stop." },
   )
   .refine((input) => (input.action === "quit-docker") === (input.confirmQuitDocker === true), {

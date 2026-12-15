@@ -538,20 +538,40 @@ export async function countRunningContainers(
 
 /**
  * Asks Docker Desktop on macOS to quit. Docker's own `docker desktop stop` goes first because it
- * needs no macOS Automation permission, which a background service may not be granted; the
- * AppleScript quit request is the fallback for Docker Desktop versions without that command.
+ * needs no macOS Automation permission, which a background service may not be granted. The
+ * AppleScript quit request is used only when that subcommand does not exist. A command that
+ * fails or times out while Docker is in fact going away is not reported as a failure: the engine
+ * is asked again, and an engine that no longer answers counts as quit.
  */
 export async function quitDockerDesktop(engine: Engine): Promise<void> {
   if (process.platform !== "darwin")
     throw new DevEnvironmentConflict("Vorteo can only quit Docker Desktop on macOS.");
+  const env = { PATH: "/usr/bin:/bin", HOME: os.homedir() };
+  const engineGone = async () => {
+    try {
+      await promisify(execFile)(engine.docker, ["--host", "unix://" + engine.socket, "version"], {
+        timeout: 15_000,
+        env,
+      });
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  const notQuit = new DevEnvironmentConflict(
+    "Docker Desktop did not quit. Quit it from its menu bar icon instead.",
+  );
+  let subcommandMissing = false;
   try {
-    await promisify(execFile)(engine.docker, ["desktop", "stop"], {
-      timeout: 60_000,
-      env: { PATH: "/usr/bin:/bin", HOME: os.homedir() },
-    });
+    await promisify(execFile)(engine.docker, ["desktop", "stop"], { timeout: 60_000, env });
     return;
-  } catch {
-    // Fall through to the quit request.
+  } catch (error) {
+    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    subcommandMissing = /is not a docker command|unknown command|unknown shorthand/i.test(stderr);
+    if (!subcommandMissing) {
+      if (await engineGone()) return;
+      throw notQuit;
+    }
   }
   try {
     await promisify(execFile)(
@@ -560,8 +580,7 @@ export async function quitDockerDesktop(engine: Engine): Promise<void> {
       { timeout: 30_000 },
     );
   } catch {
-    throw new DevEnvironmentConflict(
-      "Docker Desktop did not quit. Quit it from its menu bar icon instead.",
-    );
+    if (await engineGone()) return;
+    throw notQuit;
   }
 }

@@ -28,6 +28,7 @@ import {
 interface StopConfirmation {
   confirmStopContainer?: true;
   acknowledgedRunningAgents?: string[];
+  acknowledgedAgentsUnknown?: true;
 }
 
 const SNAP_POINTS = ["90%"];
@@ -45,12 +46,15 @@ function unavailableDescription(reason?: DevMigrationInventory["unavailableReaso
 
 /** What the owner is told about a running Dev container, by whether the Host can stop it. */
 export function runningContainerNotice(
-  inventory: Pick<DevMigrationInventory, "runningAgents">,
+  inventory: Pick<DevMigrationInventory, "runningAgents" | "runningAgentsUnknown">,
   hostStopsContainer: boolean,
 ): string {
-  const agents = inventory.runningAgents?.length
-    ? ` (active agents: ${inventory.runningAgents.join(", ")})`
-    : "";
+  let agents = "";
+  if (inventory.runningAgents?.length)
+    agents = ` (active agents: ${inventory.runningAgents.join(", ")})`;
+  // "Nobody" is only said when Dev answered; a Dev that could not be asked is named as such.
+  else if (inventory.runningAgentsUnknown)
+    agents = " (Vorteo could not ask Dev which agents are running)";
   // COMPAT(devMigrationStopContainer): the second wording is for a Host that cannot stop Dev.
   return hostStopsContainer
     ? `Dev container is running${agents}. Vorteo asks before stopping it, then moves its data. Stopping interrupts any work still running in Dev.`
@@ -784,7 +788,8 @@ export function DevMigrationWizard({
         status: fresh,
         stop: {
           confirmStopContainer: true,
-          acknowledgedRunningAgents: inventory.runningAgents ?? [],
+          acknowledgedRunningAgents: inventory.runningAgentIds ?? [],
+          ...(inventory.runningAgentsUnknown ? { acknowledgedAgentsUnknown: true as const } : {}),
         },
       };
     },

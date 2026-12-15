@@ -9,6 +9,7 @@ import type {
 } from "@getpaseo/protocol/dev-environment";
 import { parseInstallationConfig, type InstallationConfig } from "./config.js";
 import { connectInstallationDaemon } from "./daemon.js";
+import type { RunningDevAgents } from "./dev-environment-idle.js";
 import {
   countRunningContainers,
   devContainerRunning,
@@ -57,6 +58,12 @@ interface LifecycleOptions {
   ) => Promise<void>;
   /** Read-only probe for running agent names when the Dev container is still running. */
   inspectRunningAgents?: (config: InstallationConfig) => Promise<string[]>;
+  /**
+   * The same probe with full agent IDs, and with "could not ask" told apart from "no agents".
+   * A confirmed stop is checked against this; `inspectRunningAgents` remains for callers that
+   * only have names.
+   */
+  probeRunningAgents?: (config: InstallationConfig) => Promise<RunningDevAgents>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
   /** Test hook replacing the macOS request that quits Docker Desktop. */
@@ -265,15 +272,27 @@ async function verifyResume(config: InstallationConfig, serverId: string) {
 }
 
 /**
- * A confirmed stop interrupts running Dev agents, so the confirmation is bound to the agents the
- * owner was shown: any agent running now that was not named then refuses the stop.
+ * A confirmed stop interrupts running Dev agents, so the confirmation is bound to what the owner
+ * was shown. An agent running now whose full ID was not acknowledged refuses the stop, and so
+ * does a Dev daemon that cannot be asked unless the owner confirmed knowing that.
  */
-function assertRunningAgentsAcknowledged(runningAgents: string[], acknowledged?: string[]) {
-  const seen = new Set(acknowledged ?? []);
-  const unseen = runningAgents.filter((agent) => !seen.has(agent));
+function assertRunningAgentsAcknowledged(running: RunningDevAgents, request: DevEnvironmentChange) {
+  if (!running.reachable) {
+    if (request.acknowledgedAgentsUnknown === true) return;
+    throw new DevEnvironmentConflict(
+      "Vorteo could not ask Dev which agents are running. Confirm stopping the Dev container again; any work running in Dev will be interrupted.",
+    );
+  }
+  const seen = new Set(request.acknowledgedRunningAgents ?? []);
+  const unseen = running.agents.filter((agent) => !seen.has(agent.id));
   if (unseen.length > 0)
     throw new DevEnvironmentConflict(
-      `Dev has running agent(s) that were not in your confirmation: ${unseen.slice(0, 5).join(", ")}${unseen.length > 5 ? ` (+${unseen.length - 5} more)` : ""}. Confirm stopping the Dev container again.`,
+      `Dev has running agent(s) that were not in your confirmation: ${unseen
+        .slice(0, 5)
+        .map((agent) => agent.label)
+        .join(
+          ", ",
+        )}${unseen.length > 5 ? ` (+${unseen.length - 5} more)` : ""}. Confirm stopping the Dev container again.`,
     );
 }
 
@@ -350,16 +369,28 @@ class Transition {
         "Docker did not stop the Dev container. Check Docker and retry.",
       );
   }
+  /** Asks the running Dev daemon for its agents; a name-only probe counts as reachable. */
+  private async probeRunningAgents(): Promise<RunningDevAgents> {
+    if (this.options.probeRunningAgents)
+      return this.options
+        .probeRunningAgents(this.input.config)
+        .catch(() => ({ reachable: false, agents: [] }));
+    if (!this.options.inspectRunningAgents) return { reachable: true, agents: [] };
+    try {
+      const labels = await this.options.inspectRunningAgents(this.input.config);
+      return { reachable: true, agents: labels.map((label) => ({ id: label, label })) };
+    } catch {
+      return { reachable: false, agents: [] };
+    }
+  }
   /** Stops a running container for a confirmed request, bound to the agents the owner saw. */
   private async stopForConfirmedRequest(request: DevEnvironmentChange) {
-    if (request.confirmStopContainer !== true) return;
+    if (request.confirmStopContainer !== true) return false;
     const target = await this.identify({ allowComposeReplacement: true });
-    if (!target || !(await devContainerRunning(target, this.run))) return;
-    const runningAgents = this.options.inspectRunningAgents
-      ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
-      : [];
-    assertRunningAgentsAcknowledged(runningAgents, request.acknowledgedRunningAgents);
+    if (!target || !(await devContainerRunning(target, this.run))) return false;
+    assertRunningAgentsAcknowledged(await this.probeRunningAgents(), request);
     await this.stopConfirmedContainer(target);
+    return true;
   }
   async remove(options?: { reverifyAfterStop?: () => Promise<void> }) {
     const target = await this.identify({ allowComposeReplacement: true });
@@ -393,6 +424,7 @@ class Transition {
   private async checkRunningContainerState(): Promise<{
     running: boolean;
     runningAgents: string[];
+    probe?: RunningDevAgents;
   }> {
     let target;
     try {
@@ -408,10 +440,8 @@ class Transition {
       return { running: false, runningAgents: [] };
     }
     if (!running) return { running: false, runningAgents: [] };
-    const runningAgents = this.options.inspectRunningAgents
-      ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
-      : [];
-    return { running: true, runningAgents };
+    const probe = await this.probeRunningAgents();
+    return { running: true, runningAgents: probe.agents.map((agent) => agent.label), probe };
   }
   private async resolveMigrationSource() {
     const direct = await resolveDevMigrationSource(this.input.config);
@@ -445,7 +475,10 @@ class Transition {
       inventory.devContainerRunning = true;
       if (containerState.runningAgents.length > 0) {
         inventory.runningAgents = containerState.runningAgents;
+        inventory.runningAgentIds = containerState.probe?.agents.map((agent) => agent.id);
       }
+      if (containerState.probe && !containerState.probe.reachable)
+        inventory.runningAgentsUnknown = true;
     }
     const prevStage = this.record.migration?.stage;
     const stage =
@@ -464,12 +497,12 @@ class Transition {
     // Design Change A + Required #4: Fail closed on identification errors; refuse if container is running.
     const target = await this.identify({ allowComposeReplacement: true });
     if (target && (await devContainerRunning(target, this.run))) {
-      const runningAgents = this.options.inspectRunningAgents
-        ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
-        : [];
+      const running = await this.probeRunningAgents();
       if (request.confirmStopContainer !== true)
-        throw new DevEnvironmentConflict(formatStoppedContainerRequiredError(runningAgents));
-      assertRunningAgentsAcknowledged(runningAgents, request.acknowledgedRunningAgents);
+        throw new DevEnvironmentConflict(
+          formatStoppedContainerRequiredError(running.agents.map((agent) => agent.label)),
+        );
+      assertRunningAgentsAcknowledged(running, request);
       // Nothing is saved before the copy succeeds: a failed stop or copy must leave the
       // revision the wizard holds valid, so its next request is not refused as stale.
       await this.stopConfirmedContainer(target);
@@ -676,9 +709,9 @@ class Transition {
     try {
       if (hostStarted) await this.startContainerForConversion(target);
       const converted = await convertLegacyDevToNode({
-        // A Host-started container gets its legacy service stopped before anything else, and
-        // the migration is verified again once it is: whatever that service wrote in the
-        // seconds it ran is caught here instead of being left behind unmigrated.
+        // The migration is verified again once the legacy service is stopped, on every
+        // conversion: whatever that service wrote up to then is caught here instead of being
+        // left behind unmigrated. A Host-started container has it stopped before anything else.
         stopLegacyServiceFirst: hostStarted,
         afterLegacyServiceStopped: () => this.assertMigrationReconciledForCutover("convert"),
         supervisorWaitMs: this.options.supervisorWaitMs,
@@ -712,14 +745,21 @@ class Transition {
     } catch (error) {
       // A container the Host started goes back to stopped, so a failed conversion never leaves
       // a legacy Dev daemon running that could take work.
-      if (hostStarted)
+      let stillRunning = false;
+      if (hostStarted) {
         await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]).catch(
           () => "",
         );
-      const detail =
+        // Unknown counts as running: the owner must hear about a container that may be up.
+        stillRunning = await devContainerRunning(target, this.run).catch(() => true);
+      }
+      const cause =
         error instanceof DevEnvironmentConflict
           ? error.message
           : "Container conversion did not complete. Check Docker and Node status and retry.";
+      const detail = stillRunning
+        ? `${cause} Vorteo started the Dev container for this conversion and could not stop it again, so it may still be running.`
+        : cause;
       await this.save({ detail });
       throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
     }
@@ -778,12 +818,16 @@ class Transition {
         // Required #8: Removal is only defined from active or ignored states.
         if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
-        // Stop first, verify second: the migration is checked against a container that can no
+        // Verify, stop, verify again. The first check refuses a request that cannot succeed
+        // before any agent is interrupted. The second runs against a container that can no
         // longer write, so nothing Dev wrote while shutting down is removed unmigrated.
-        await this.stopForConfirmedRequest(request);
         await this.assertMigrationReconciledForCutover("remove", {
           confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
         });
+        if (await this.stopForConfirmedRequest(request))
+          await this.assertMigrationReconciledForCutover("remove", {
+            confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
+          });
         await this.save({
           state: "removing",
           detail: undefined,
@@ -791,12 +835,14 @@ class Transition {
         break;
       case "retry": {
         if (this.record.state !== "removing") return;
-        await this.stopForConfirmedRequest(request);
         const target = await this.identify({ allowComposeReplacement: true });
         if (target) {
-          await this.assertMigrationReconciledForCutover("remove", {
-            confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
-          });
+          const verify = () =>
+            this.assertMigrationReconciledForCutover("remove", {
+              confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
+            });
+          await verify();
+          if (await this.stopForConfirmedRequest(request)) await verify();
         }
         break;
       }

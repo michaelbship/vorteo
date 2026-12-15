@@ -12,34 +12,46 @@ export function formatRunningAgents(agents: ReadonlyArray<{ id: string; title?: 
   return `${names.join(", ")}${suffix}`;
 }
 
+/** What the Dev daemon said about its running agents, or that it could not be asked. */
+export interface RunningDevAgents {
+  /** False when the daemon did not answer, so "no agents" is not known. */
+  reachable: boolean;
+  agents: Array<{ id: string; label: string }>;
+}
+
 /**
- * Best-effort read-only inspection of running agents on a running Dev container daemon.
- * Never sends drain, hold, cancel, or restart requests.
+ * Read-only inspection of running agents on a running Dev container daemon. Never sends drain,
+ * hold, cancel, or restart requests. A daemon that cannot be reached, does not answer in time or
+ * is not this installation's reports `reachable: false` instead of an empty list.
  */
-export async function inspectRunningDevAgents(config: InstallationConfig): Promise<string[]> {
+export async function probeRunningDevAgents(config: InstallationConfig): Promise<RunningDevAgents> {
+  const unknown: RunningDevAgents = { reachable: false, agents: [] };
   let daemon;
   try {
     daemon = await connectInstallationDaemon(config, "container");
   } catch {
-    return [];
+    return unknown;
   }
   try {
     const info = daemon.getLastServerInfoMessage();
     const expected = config.public.environments.find(
       (environment) => environment.kind === "container",
     );
-    if (!expected || info?.serverId !== expected.serverId) return [];
+    if (!expected || info?.serverId !== expected.serverId) return unknown;
     const reply = await daemon.restartServer(undefined, undefined, {
       idleMode: "inspect",
       timeout: 3_000,
     });
-    const agents = reply.impact?.agents ?? [];
-    return agents.map((agent) => {
-      const title = agent.title?.trim();
-      return title || agent.id.slice(0, 8);
-    });
+    if (!reply.impact) return unknown;
+    return {
+      reachable: true,
+      agents: reply.impact.agents.map((agent) => ({
+        id: agent.id,
+        label: agent.title?.trim() || agent.id.slice(0, 8),
+      })),
+    };
   } catch {
-    return [];
+    return unknown;
   } finally {
     await daemon.close().catch(() => {});
   }

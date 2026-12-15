@@ -491,10 +491,25 @@ describe("Legacy Dev container migration", () => {
       workerRunning: true,
       doctorMode: "ok" as "ok" | "stopped" | "ok-false" | "plain-text",
       paseoRestoreMode: "ok" as "ok" | "start-throws" | "status-fatal",
+      // Whether `supervisorctl stop paseo` takes effect, and whether it has been asked.
+      legacyStopsOnRequest: false,
+      legacyStopRequested: false,
     };
     const mockSupervisorctl = (args: string[]): string => {
       const action = args[args.length - 2];
       const targetProg = args[args.length - 1];
+      if (action === "stop" && targetProg === "paseo") dockerState.legacyStopRequested = true;
+      if (action === "start" && targetProg === "paseo") dockerState.legacyStopRequested = false;
+      // Supervisor exits 3 from `status` for a program that is not running, and a failed
+      // command yields no output, as with the real Docker runner.
+      if (
+        action === "status" &&
+        targetProg === "paseo" &&
+        dockerState.legacyStopsOnRequest &&
+        dockerState.legacyStopRequested
+      ) {
+        throw new Error("exit status 3");
+      }
       if (action === "status" && targetProg === "vorteo-worker") {
         return dockerState.workerRunning
           ? "vorteo-worker   RUNNING   pid 42, uptime 0:00:05"
@@ -539,6 +554,20 @@ describe("Legacy Dev container migration", () => {
       });
     };
 
+    const mockShell = (args: string[]): string => {
+      // The shell-wrapped status read always exits 0, whatever the program's state.
+      if (args.some((a) => a.includes("status paseo"))) {
+        return dockerState.legacyStopsOnRequest && dockerState.legacyStopRequested
+          ? "paseo   STOPPED   Dec 15 09:00 AM"
+          : "paseo   RUNNING   pid 99, uptime 0:00:02";
+      }
+      if (args.some((a) => a.includes("supervisord.conf"))) {
+        return "/etc/personal-tailscale/supervisord.conf";
+      }
+      if (args.some((a) => a.includes("id -u paseo"))) return "yes";
+      return "";
+    };
+
     const dockerCalls: string[][] = [];
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       dockerCalls.push(args);
@@ -560,10 +589,7 @@ describe("Legacy Dev container migration", () => {
       }
       if (args[0] !== "exec") return "";
       if (args[2] === "uname") return "Linux aarch64";
-      if (args[2] === "sh" && args.some((a) => a.includes("supervisord.conf"))) {
-        return "/etc/personal-tailscale/supervisord.conf";
-      }
-      if (args[2] === "sh" && args.some((a) => a.includes("id -u paseo"))) return "yes";
+      if (args[2] === "sh") return mockShell(args);
       if (args.includes("version")) return `vorteo-node ${pinnedVersion} (linux/arm64, wire v1)`;
       if (args.includes("supervisorctl")) return mockSupervisorctl(args);
       if (args.includes("doctor")) return mockDoctor();
@@ -658,6 +684,23 @@ describe("Legacy Dev container migration", () => {
     expect(dockerCalls.some((c) => c[0] === "container" && c[1] === "start")).toBe(true);
     expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
+
+    // 4c. When the legacy service does stop, supervisor's exit 3 for a stopped program is read
+    // as stopped and conversion goes on to its next step (here it stops at the missing payload).
+    dockerState.legacyStopsOnRequest = true;
+    dockerCalls.length = 0;
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/No version-pinned verifiable worker payload/i);
+    expect(dockerCalls.some((c) => c.includes("supervisorctl") && c.includes("stop"))).toBe(true);
+    expect(dockerState.running).toBe(false);
+    dockerState.legacyStopsOnRequest = false;
+    dockerState.legacyStopRequested = false;
     dockerState.running = true;
 
     // 5. Refuses conversion when pinned payload is missing — NEVER stops legacy paseo!
@@ -964,6 +1007,37 @@ describe("Legacy Dev container migration", () => {
     expect(quitDocker).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps the revision when a move fails after the confirmed stop, so the wizard's next request is not refused as stale", async () => {
+    const f = await setupLifecycleFixture();
+    let containerRunning = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return f.containerId;
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: containerRunning } });
+      }
+      if (args[0] === "container" && args[1] === "stop") containerRunning = false;
+      return "";
+    };
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+      dirFdOptions: {
+        timeoutMs: 250,
+        helperScriptOverride: "import sys, time\nsys.stdin.readline()\ntime.sleep(30)\n",
+      },
+    });
+    const revision = lifecycle.status().revision;
+    await expect(
+      lifecycle.transition({ action: "migrate-data", revision, confirmStopContainer: true }),
+    ).rejects.toThrow(/timed out/i);
+    expect(containerRunning).toBe(false);
+    expect(lifecycle.status().revision).toBe(revision);
+  });
+
   it("verifies the migration after a confirmed stop, so writes made while Dev shut down are not removed unmigrated", async () => {
     const f = await setupLifecycleFixture();
     let containerRunning = false;
@@ -992,6 +1066,9 @@ describe("Legacy Dev container migration", () => {
       dockerCommand,
     });
     await lifecycle.transition({ action: "migrate-data", revision: lifecycle.status().revision });
+    // With the Host import applied, nothing but the post-stop check stands between this
+    // request and removal: the same request succeeds when Dev writes nothing on the way down.
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
 
     // The container is started again after the move, then removal is confirmed.
     containerRunning = true;
@@ -2241,6 +2318,25 @@ describe("Legacy Dev container migration", () => {
       }),
     ).rejects.toThrow(/not in your confirmation: Schema Audit/i);
     expect(stopCalls).toEqual([]);
+    // A Dev daemon that cannot be asked is not "no agents": the stop needs that acknowledged.
+    const unreachableLc = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      probeRunningAgents: async () => ({ reachable: false, agents: [] }),
+      dockerCommand,
+    });
+    await expect(
+      unreachableLc.transition({
+        action: "migrate-data",
+        revision: unreachableLc.status().revision,
+        confirmStopContainer: true,
+        acknowledgedRunningAgents: [],
+      }),
+    ).rejects.toThrow(/could not ask Dev which agents are running/i);
+    expect(stopCalls).toEqual([]);
 
     // 3. Stale upgrade.lock left by a dead PID is recovered cleanly
     await mkdir(path.join(f.root, "state"), { recursive: true, mode: 0o700 });
@@ -2264,16 +2360,13 @@ describe("Legacy Dev container migration", () => {
       },
     });
 
-    const revisionBeforeFailedMove = stallingLifecycle.status().revision;
     await expect(
       stallingLifecycle.transition({
         action: "migrate-data",
-        revision: revisionBeforeFailedMove,
+        revision: stallingLifecycle.status().revision,
         confirmStopContainer: true,
       }),
     ).rejects.toThrow(/timed out/i);
-    // A move that fails after the confirmed stop leaves the revision the wizard holds valid.
-    expect(stallingLifecycle.status().revision).toBe(revisionBeforeFailedMove);
     expect(stopCalls).toEqual([["container", "stop", "--timeout", "90", f.containerId]]);
     expect(containerRunning).toBe(false);
     await expect(stat(path.join(f.root, "state", "upgrade.lock"))).rejects.toThrow();

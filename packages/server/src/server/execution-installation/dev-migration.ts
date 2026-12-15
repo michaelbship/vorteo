@@ -2075,7 +2075,19 @@ async function stopLegacyServiceAfterHostStart(input: {
     // `stop` fails while supervisord is still starting and when the service is already stopped;
     // `status` afterwards tells the two apart.
     await ctl("stop", "paseo").catch(() => "");
-    const status = await ctl("status", "paseo").catch(() => undefined);
+    // `supervisorctl status` exits 3 for a program that is not running, and a failed command
+    // loses its output, so the status is read through a shell that always exits 0.
+    const status = await input
+      .run(input.target, [
+        "exec",
+        input.target.containerId,
+        "sh",
+        "-c",
+        'supervisorctl -c "$1" status paseo || true',
+        "sh",
+        input.supervisorConf,
+      ])
+      .catch(() => undefined);
     if (status !== undefined && /^paseo\s+(STOPPED|EXITED|FATAL)\b/m.test(status)) return;
     if (Date.now() >= deadline)
       throw new DevEnvironmentConflict(
@@ -2096,11 +2108,15 @@ export async function convertLegacyDevToNode(input: {
   liveRetryCount?: number;
   liveRetryDelayMs?: number;
   /**
-   * Set when the Host itself just started a stopped container. The legacy service is then
-   * stopped before anything else, and `afterLegacyServiceStopped` runs once it is confirmed
-   * stopped, so the caller can re-verify that nothing changed since the data was migrated.
+   * Set when the Host itself just started a stopped container: the legacy service is then
+   * stopped before anything else instead of after the worker is staged.
    */
   stopLegacyServiceFirst?: boolean;
+  /**
+   * Runs once the legacy service is stopped, early or at the usual point, so the caller can
+   * verify that nothing changed since the data was migrated. If it throws, a legacy service
+   * that was running before the conversion is started again.
+   */
   afterLegacyServiceStopped?: () => Promise<void>;
   supervisorWaitMs?: number;
 }): Promise<{
@@ -2183,6 +2199,22 @@ export async function convertLegacyDevToNode(input: {
       "stop",
       "paseo",
     ]);
+    try {
+      await input.afterLegacyServiceStopped?.();
+    } catch (error) {
+      // Dev was running before this conversion: put its service back before refusing.
+      const recovery = await restoreLegacyPaseoService({
+        target: input.target,
+        run: input.run,
+        supervisorConf: supervision.supervisorConf,
+      });
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new DevEnvironmentConflict(
+        recovery.restored
+          ? cause
+          : `${cause} The legacy Dev service could not be restarted (${recovery.detail}).`,
+      );
+    }
   }
 
   let doctorReport: LiveWorkerDoctorReport;
