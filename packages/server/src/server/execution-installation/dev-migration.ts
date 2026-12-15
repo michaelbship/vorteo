@@ -2093,13 +2093,13 @@ async function stopLegacyServiceAfterHostStart(input: {
       input.supervisorConf,
       ...args,
     ]);
-  // A block left by an earlier attempt would have started the worker with the container.
-  await removeSupervisedWorker(input);
   const deadline = Date.now() + input.waitMs;
   for (;;) {
     // `stop` fails while supervisord is still starting and when the service is already stopped;
     // `status` afterwards tells the two apart.
     await ctl("stop", "paseo").catch(() => "");
+    // A block left by an earlier attempt starts the worker with the container: keep it down too.
+    await ctl("stop", "vorteo-worker").catch(() => "");
     // `supervisorctl status` exits 3 for a program that is not running, and a failed command
     // loses its output, so the status is read through a shell that always exits 0.
     const status = await input
@@ -2113,7 +2113,12 @@ async function stopLegacyServiceAfterHostStart(input: {
         input.supervisorConf,
       ])
       .catch(() => undefined);
-    if (status !== undefined && /^paseo\s+(STOPPED|EXITED|FATAL)\b/m.test(status)) return;
+    if (status !== undefined && /^paseo\s+(STOPPED|EXITED|FATAL)\b/m.test(status)) {
+      // Supervisor is answering now, so removing a leftover worker block takes effect; done
+      // earlier, its reread and update could fail silently against a supervisor still starting.
+      await removeSupervisedWorker(input);
+      return;
+    }
     if (Date.now() >= deadline)
       throw new DevEnvironmentConflict(
         "The legacy Dev service could not be confirmed stopped after starting the container. Conversion was not attempted; retry.",
