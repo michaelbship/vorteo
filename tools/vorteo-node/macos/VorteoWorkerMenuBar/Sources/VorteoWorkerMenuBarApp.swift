@@ -631,7 +631,7 @@ struct WorkerPopoverView: View {
                     .lineLimit(2)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 FooterGitHubButton()
 
                 FooterTextButton(title: "Copy hostname", disabled: false) {
@@ -799,7 +799,10 @@ private struct FooterTextButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isHovered && !disabled ? .primary : .secondary)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize()
+                .footerButtonChrome(hovered: isHovered && !disabled)
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -807,6 +810,19 @@ private struct FooterTextButton: View {
         .onHover { hovering in
             isHovered = hovering
         }
+    }
+}
+
+private extension View {
+    /// Solid muted footer button: the same fill as the telemetry and job cards, slightly
+    /// stronger on hover.
+    func footerButtonChrome(hovered: Bool) -> some View {
+        self
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(Color.primary.opacity(hovered ? 0.10 : 0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -818,9 +834,11 @@ private struct FooterGitHubButton: View {
         Button(action: {
             NSWorkspace.shared.open(Self.repoURL)
         }) {
+            // Same muted tone as the text buttons beside it.
             GitHubMarkShape()
-                .fill(Color.primary.opacity(isHovered ? 1.0 : 0.85))
-                .frame(width: 16, height: 16)
+                .fill(Color.secondary)
+                .frame(width: 14, height: 14)
+                .footerButtonChrome(hovered: isHovered)
         }
         .buttonStyle(.plain)
         .help("Open terran-labs/vorteo on GitHub")

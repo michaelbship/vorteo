@@ -1,6 +1,6 @@
 ### Improvements
 
-- Add wider gaps at the four section breaks in the `Vorteo Node.app` panel (below the header, above **Pause Job Queue**, above Preferences and above the footer) and make the footer GitHub icon larger and more opaque.
+- Add wider gaps at the four section breaks in the `Vorteo Node.app` panel (below the header, above **Pause Job Queue**, above Preferences and above the footer) and give the footer actions solid muted button backgrounds matching the cards, with the GitHub icon in the same muted tone as the text buttons.
 
 ## Maintenance review
 
