@@ -46,6 +46,11 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const [shown, setShownState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
   const [scrolling, setScrollingState] = useState<ReadonlySet<GlobalCardKind>>(() => new Set());
   const [trailingContentShown, setTrailingContentShown] = useState(false);
+  const [trailingHeight, setTrailingHeight] = useState(0);
+  const reportTrailingContentHeight = useCallback(
+    (height: number) => setTrailingHeight(Math.max(0, Math.ceil(height))),
+    [],
+  );
   const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
   const [contentHeights, setContentHeights] = useState<HeightByKind>({});
   const [bodyShares, setBodyShares] = useState<HeightByKind>({});
@@ -103,8 +108,13 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     [expandedFlags],
   );
   const totalBodyBudget = useMemo(
-    () => computeGlobalCardBudget({ sidebarHeight, shownCount: shown.size }),
-    [shown.size, sidebarHeight],
+    () =>
+      computeGlobalCardBudget({
+        sidebarHeight,
+        shownCount: shown.size,
+        trailingHeight: trailingContentShown ? trailingHeight : 0,
+      }),
+    [shown.size, sidebarHeight, trailingContentShown, trailingHeight],
   );
   const allocations = useMemo(
     () =>
@@ -134,6 +144,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       scrolling,
       setScrolling,
       setTrailingContentShown,
+      reportTrailingContentHeight,
       reportBodyShare,
       allocations,
       reportDraggedHeight,
@@ -143,6 +154,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       allocations,
       baseLayout,
       reportBodyShare,
+      reportTrailingContentHeight,
       reportContentHeight,
       reportDraggedHeight,
       scrolling,

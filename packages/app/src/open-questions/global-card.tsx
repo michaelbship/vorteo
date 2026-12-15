@@ -1,6 +1,6 @@
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
 import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
-import { Text, View, type GestureResponderEvent } from "react-native";
+import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
@@ -195,7 +195,12 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
   const update = useInstallationUpdate();
-  const { setTrailingContentShown } = useContext(GlobalCardLayoutContext);
+  const { setTrailingContentShown, reportTrailingContentHeight } =
+    useContext(GlobalCardLayoutContext);
+  const measureUpdate = useCallback(
+    (event: LayoutChangeEvent) => reportTrailingContentHeight(event.nativeEvent.layout.height),
+    [reportTrailingContentHeight],
+  );
   const hasUpdate = Boolean(update);
   useLayoutEffect(() => {
     setTrailingContentShown(hasUpdate);
@@ -309,7 +314,13 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
           />
         </>
       ) : null}
-      {update ? <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} /> : null}
+      {update ? (
+        // The card keeps its full height and reports it, so the sections above give up that
+        // room instead of running underneath it.
+        <View style={styles.trailingUpdate} onLayout={measureUpdate}>
+          <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} />
+        </View>
+      ) : null}
     </>
   );
 }
@@ -452,6 +463,7 @@ function QuestionContext({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  trailingUpdate: { flexShrink: 0 },
   origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   originText: { flex: 1, minWidth: 0 },
   thread: {
