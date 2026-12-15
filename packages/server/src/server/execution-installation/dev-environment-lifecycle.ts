@@ -22,6 +22,12 @@ import {
   type DockerQuitResult,
 } from "./dev-environment-docker.js";
 import {
+  clearLegacyAutostartJournal,
+  disableLegacyAutostart,
+  readLegacyAutostartJournal,
+  restoreLegacyAutostart,
+} from "./dev-legacy-autostart.js";
+import {
   DevEnvironmentConflict,
   type DevContainerTarget,
   readDevEnvironmentJournal,
@@ -714,6 +720,10 @@ class Transition {
         "The Dev container is running. Conversion needs it stopped and its data moved again first: use Move data to Host, which stops Dev after you confirm, then convert.",
       );
     const nodeProfile = request.nodeProfile ?? "scoped-user";
+    const stateDir = this.input.config.stateDir;
+    // The legacy service is kept from starting at all: its autostart is switched off in the
+    // stopped container before the start. A refusal here leaves the container untouched.
+    await disableLegacyAutostart({ target, run: this.run, stateDir });
     try {
       await this.startContainerForConversion(target);
       const converted = await convertLegacyDevToNode({
@@ -748,19 +758,29 @@ class Transition {
           workerHealthVerified: converted.workerHealthVerified,
         },
       });
+      // Converted: the legacy service stays switched off and the saved original is dropped.
+      await clearLegacyAutostartJournal(stateDir);
     } catch (error) {
       // The container goes back to stopped, as it was, so a failed conversion never leaves a
       // legacy Dev daemon running that could take work.
       await this.run(target, ["container", "stop", "-t", "90", target.containerId]).catch(() => "");
       // Unknown counts as running: the owner must hear about a container that may be up.
       const stillRunning = await devContainerRunning(target, this.run).catch(() => true);
+      // Put the supervisor config back exactly, so a Dev started later behaves as before.
+      const restored = await restoreLegacyAutostart({ target, run: this.run, stateDir });
       const cause =
         error instanceof DevEnvironmentConflict
           ? error.message
           : "Container conversion did not complete. Check Docker and Node status and retry.";
-      const detail = stillRunning
-        ? `${cause} Vorteo started the Dev container for this conversion and could not stop it again, so it may still be running.`
-        : cause;
+      const detail = [
+        cause,
+        stillRunning
+          ? "Vorteo started the Dev container for this conversion and could not stop it again, so it may still be running."
+          : "",
+        restored.ok ? "" : restored.detail,
+      ]
+        .filter(Boolean)
+        .join(" ");
       await this.save({ detail });
       throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
     }
@@ -806,7 +826,33 @@ class Transition {
           : undefined,
     });
   }
+  /**
+   * A Host restart in the middle of a conversion leaves the container started by the Host with
+   * its legacy service switched off. Before anything else is done to this environment, stop
+   * that container and put its supervisor config back.
+   */
+  private async recoverInterruptedConversion() {
+    const journal = await readLegacyAutostartJournal(this.input.config.stateDir);
+    if (!journal) return;
+    // Only the container the journal names, found again by its verified ID.
+    const target = await this.identify({ allowComposeReplacement: true }).catch(() => null);
+    if (!target || journal.containerId !== target.containerId) return;
+    if (this.record.state === "converted") {
+      await clearLegacyAutostartJournal(this.input.config.stateDir);
+      return;
+    }
+    if (await devContainerRunning(target, this.run).catch(() => false))
+      await this.run(target, ["container", "stop", "-t", "90", target.containerId]).catch(() => "");
+    const restored = await restoreLegacyAutostart({
+      target,
+      run: this.run,
+      stateDir: this.input.config.stateDir,
+    });
+    if (!restored.ok) throw new DevEnvironmentConflict(restored.detail);
+  }
   async apply(request: DevEnvironmentChange) {
+    if (request.action !== "ignore" && request.action !== "quit-docker")
+      await this.recoverInterruptedConversion();
     switch (request.action) {
       case "quit-docker":
         return this.quitDocker(request);

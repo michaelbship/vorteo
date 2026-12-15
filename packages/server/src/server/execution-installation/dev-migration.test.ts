@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import {
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   MIGRATED_FROM_DEV_LABEL,
@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DevDockerCommand } from "./dev-environment-docker.js";
+import { disableLegacyAutostart, disableLegacyAutostartInConf } from "./dev-legacy-autostart.js";
 import { createDevEnvironmentLifecycle } from "./dev-environment-lifecycle.js";
 import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import {
@@ -192,6 +193,21 @@ afterEach(async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+const ORIGINAL_SUPERVISOR_CONF = [
+  "[supervisord]",
+  "nodaemon=true",
+  "",
+  "[program:tailscale]",
+  "command=/usr/sbin/tailscaled",
+  "autostart=true",
+  "",
+  "[program:paseo]",
+  "command=/bin/bash start",
+  "autostart=true",
+  "autorestart=unexpected",
+  "",
+].join("\n");
 
 describe("Legacy Dev container migration", () => {
   it("validates confirmConvert requirement and normalizes confined cwd remapping", () => {
@@ -497,6 +513,8 @@ describe("Legacy Dev container migration", () => {
       legacyStopRequested: false,
       // Runs when the legacy service is asked to stop, to model a last write on its way down.
       onLegacyStop: undefined as (() => void) | undefined,
+      // The container's supervisor config, as `docker cp` reads and writes it.
+      conf: ORIGINAL_SUPERVISOR_CONF as string,
     };
     const mockSupervisorctl = (args: string[]): string => {
       const action = args[args.length - 2];
@@ -578,11 +596,24 @@ describe("Legacy Dev container migration", () => {
       return "";
     };
 
+    const supervisorConfInContainer = `${f.containerId}:/etc/personal-tailscale/supervisord.conf`;
+    const mockCopy = (args: string[]): string => {
+      const [from, to] = [args.at(-2)!, args.at(-1)!];
+      if (from === supervisorConfInContainer) writeFileSync(to, dockerState.conf);
+      else if (to === supervisorConfInContainer) dockerState.conf = readFileSync(from, "utf8");
+      // The other known config path does not exist in this image.
+      else if (from.startsWith(`${f.containerId}:/etc/`)) throw new Error("no such file");
+      // Anything else is the worker payload being copied in.
+      return "";
+    };
+
     const dockerCalls: string[][] = [];
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       dockerCalls.push(args);
+      if (args[0] === "cp") return mockCopy(args);
       if (args[0] === "container") {
         if (args[1] === "ls") return dockerState.present ? f.containerId : "";
+        if (args[1] === "inspect" && args.includes("{{json .Mounts}}")) return "[]";
         if (args[1] === "inspect") {
           return JSON.stringify({
             Id: f.containerId,
@@ -700,6 +731,14 @@ describe("Legacy Dev container migration", () => {
     expect(issued("supervisorctl")).toBe(false);
     dockerState.running = false;
 
+    // 4a2. Before starting anything, the Host switches the legacy service's autostart off in the
+    // stopped container. A config without that service is refused and nothing is started.
+    dockerState.conf = "[supervisord]\nnodaemon=true\n";
+    dockerCalls.length = 0;
+    await expect(convert()).rejects.toThrow(/no legacy Dev service to disable/i);
+    expect(issued("container", "start")).toBe(false);
+    dockerState.conf = ORIGINAL_SUPERVISOR_CONF;
+
     // 4b. The Host starts the stopped container. When its legacy service cannot be confirmed
     // stopped, conversion is refused and the container is stopped again, never left running.
     dockerState.legacyStopsOnRequest = false;
@@ -708,6 +747,14 @@ describe("Legacy Dev container migration", () => {
     expect(issued("container", "start")).toBe(true);
     expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
+    // The config was edited before the start and is back, byte for byte, after the failure.
+    const editIdx = dockerCalls.findIndex(
+      (c) => c[0] === "cp" && c.at(-1) === supervisorConfInContainer,
+    );
+    const startIdx = dockerCalls.findIndex((c) => c[0] === "container" && c[1] === "start");
+    expect(editIdx).toBeGreaterThanOrEqual(0);
+    expect(editIdx).toBeLessThan(startIdx);
+    expect(dockerState.conf).toBe(ORIGINAL_SUPERVISOR_CONF);
     dockerState.legacyStopsOnRequest = true;
 
     // The stop is the first thing the Host does in the started container, before detection.
@@ -789,10 +836,37 @@ describe("Legacy Dev container migration", () => {
     dockerState.onLegacyStop = undefined;
     await rm(lateWrite);
 
+    // 8c. A Host restart in the middle of a conversion leaves the container started with its
+    // legacy service switched off. The next request stops it and restores the config first.
+    await disableLegacyAutostart({
+      target: {
+        containerId: f.containerId,
+        docker: "/usr/bin/docker",
+        socket: "/var/run/docker.sock",
+      },
+      run: dockerCommand,
+      stateDir: f.stateDir,
+    });
+    expect(dockerState.conf).not.toBe(ORIGINAL_SUPERVISOR_CONF);
+    dockerState.running = true;
+    await lifecycle.transition({
+      action: "inspect-migration",
+      revision: lifecycle.status().revision,
+    });
+    expect(dockerState.running).toBe(false);
+    expect(dockerState.conf).toBe(ORIGINAL_SUPERVISOR_CONF);
+
     // 9. Retry: the Host starts the container, stops the legacy service, verifies, installs and
     // registers the worker, and the live doctor passes -> cleanly converted, container running.
     const converted = await convert();
     expect(dockerState.running).toBe(true);
+    // Afterwards the legacy service no longer starts by itself; other programs are untouched.
+    expect(dockerState.conf).toBe(
+      ORIGINAL_SUPERVISOR_CONF.replace(
+        "[program:paseo]\ncommand=/bin/bash start\nautostart=true",
+        "[program:paseo]\ncommand=/bin/bash start\nautostart=false",
+      ),
+    );
     expect(converted.state).toBe("converted");
     expect(converted.recoveryImageId).toBe(f.recoveryDigest);
     expect(converted.migration?.stage).toBe("converted");
@@ -1128,6 +1202,18 @@ describe("Legacy Dev container migration", () => {
       confirmRemoval: true,
     });
     expect(removed.state).toBe("removed");
+  });
+
+  it("switches off only the legacy service's autostart, by section, and refuses an ambiguous config", () => {
+    // Another program's autostart is untouched, and a missing key is added to the right section.
+    expect(
+      disableLegacyAutostartInConf("[program:other]\nautostart=true\n[program:paseo]\ncommand=x\n"),
+    ).toBe("[program:other]\nautostart=true\n[program:paseo]\nautostart=false\ncommand=x\n");
+    expect(() =>
+      disableLegacyAutostartInConf(
+        "[program:paseo]\nautostart=true\n[program:paseo]\nautostart=true\n",
+      ),
+    ).toThrow(/more than once/i);
   });
 
   it("keeps the revision when a move fails after the confirmed stop, so the wizard's next request is not refused as stale", async () => {
