@@ -25,6 +25,7 @@ import type { DevDockerCommand } from "./dev-environment-docker.js";
 import { createDevEnvironmentLifecycle } from "./dev-environment-lifecycle.js";
 import { readDevEnvironmentRecord } from "./dev-environment-state.js";
 import {
+  EARLY_LEGACY_STOP_SCRIPT,
   inspectLegacyDevData,
   migrateLegacyDevData,
   parseLiveWorkerDoctorOutput,
@@ -549,6 +550,14 @@ describe("Legacy Dev container migration", () => {
     };
 
     const mockShell = (args: string[]): string => {
+      // The first call after the Host's start: stop the legacy service before any detection.
+      if (args[4] === EARLY_LEGACY_STOP_SCRIPT) {
+        if (!dockerState.legacyStopRequested) {
+          dockerState.legacyStopRequested = true;
+          dockerState.onLegacyStop?.();
+        }
+        return "";
+      }
       // The shell-wrapped status read always exits 0, whatever the program's state.
       // Exactly the call the Host makes: sh -c '<script>' sh <supervisord.conf>.
       if (
@@ -700,6 +709,10 @@ describe("Legacy Dev container migration", () => {
     expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
     dockerState.legacyStopsOnRequest = true;
+
+    // The stop is the first thing the Host does in the started container, before detection.
+    const firstExec = dockerCalls.find((call) => call[0] === "exec");
+    expect(firstExec?.[4]).toBe(EARLY_LEGACY_STOP_SCRIPT);
 
     // 5. Supervisor's exit 3 for a stopped program is read as stopped, and conversion goes on to
     // its next step: a missing pinned payload refuses it, and the container is stopped again.

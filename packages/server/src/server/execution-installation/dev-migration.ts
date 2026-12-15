@@ -2087,6 +2087,10 @@ async function stopLegacyServiceAfterHostStart(input: {
   }
 }
 
+/** Stops the legacy service under whichever known supervisor config exists; never fails. */
+export const EARLY_LEGACY_STOP_SCRIPT =
+  'for c in /etc/personal-tailscale/supervisord.conf /etc/supervisor/supervisord.conf; do [ -f "$c" ] && supervisorctl -c "$c" stop paseo; done; true';
+
 export async function convertLegacyDevToNode(input: {
   config?: InstallationConfig;
   stateDir: string;
@@ -2121,6 +2125,13 @@ export async function convertLegacyDevToNode(input: {
       "Start the registered Dev container in Docker before converting it to a Node.",
     );
   }
+
+  // The legacy daemon rewrites its own records about two seconds after the container starts.
+  // Ask it to stop in the very first call, before any detection, at both places a supervisor
+  // config can be. This call is best effort; the confirmed, fail-closed stop follows below.
+  await input
+    .run(input.target, ["exec", input.target.containerId, "sh", "-c", EARLY_LEGACY_STOP_SCRIPT])
+    .catch(() => "");
 
   // 2. Verify container architecture and supervisord setup BEFORE mutating anything.
   const unameOut = await input.run(input.target, [
