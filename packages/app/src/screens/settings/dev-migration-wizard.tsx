@@ -801,6 +801,35 @@ export function DevMigrationWizard({
     [client],
   );
 
+  /**
+   * Moves anything that changed since the last move, right before a cutover. A Dev that ran, or
+   * a stopped one whose files changed, would otherwise have the cutover refused for changed
+   * data; a repeat move copies only what differs. Stops Dev first when the owner confirmed it.
+   * Returns null, with the reason shown, when the move leaves items that need a decision.
+   */
+  const moveChangesBeforeCutover = useCallback(
+    async (
+      prepared: { status: DevEnvironmentStatus; stop: StopConfirmation },
+      doing: "converting" | "deleting",
+    ): Promise<DevEnvironmentStatus | null> => {
+      // COMPAT(devMigrationStopContainer): an older Host is left to its own refusals.
+      if (!client || prepared.status.capabilities?.stopContainer !== true) return prepared.status;
+      if (prepared.status.migration?.stage !== "migrated") return prepared.status;
+      const moved = await client.changeDevEnvironment({
+        action: "migrate-data",
+        revision: prepared.status.revision,
+        ...prepared.stop,
+      });
+      setStatus(moved);
+      if (!hasUnresolvedMigrationIssues(moved.migration?.result)) return moved;
+      setError(
+        `Dev's changes were moved, but some items need a decision before ${doing}. Resolve them below, then try again.`,
+      );
+      return null;
+    },
+    [client],
+  );
+
   const moveData = useCallback(
     async (options: { excludeAllConflicts?: true; resetExclusions?: true }) => {
       if (!client || !status) return;
@@ -898,17 +927,31 @@ export function DevMigrationWizard({
         confirmLabel: "Stop and delete Dev",
       });
       if (!prepared) return;
+      // Retiring without data has nothing to move; otherwise pick up what changed first.
+      const current = withoutDataMigration
+        ? prepared.status
+        : await moveChangesBeforeCutover(prepared, "deleting");
+      if (!current) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "remove",
-          revision: prepared.status.revision,
+          revision: current.revision,
           confirmRemoval: true,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
           ...prepared.stop,
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, prepareStop, runAction]);
+  }, [
+    applyRemovalStatus,
+    client,
+    status,
+    busy,
+    withoutDataMigration,
+    prepareStop,
+    moveChangesBeforeCutover,
+    runAction,
+  ]);
 
   const handleRetryRemoval = useCallback(() => {
     if (!client || !status || busy) return;
@@ -949,21 +992,8 @@ export function DevMigrationWizard({
         confirmLabel: "Stop Dev, move changes and convert",
       });
       if (!prepared) return;
-      let current = prepared.status;
-      if (prepared.stop.confirmStopContainer) {
-        current = await client.changeDevEnvironment({
-          action: "migrate-data",
-          revision: current.revision,
-          ...prepared.stop,
-        });
-        setStatus(current);
-        if (hasUnresolvedMigrationIssues(current.migration?.result)) {
-          setError(
-            "Dev is stopped and its changes were moved, but some items need a decision before converting. Resolve them below, then convert again.",
-          );
-          return;
-        }
-      }
+      const current = await moveChangesBeforeCutover(prepared, "converting");
+      if (!current) return;
       const next = await client.changeDevEnvironment({
         action: "convert-to-node",
         revision: current.revision,
@@ -974,7 +1004,16 @@ export function DevMigrationWizard({
       setStep("done");
       onCompleted?.(next);
     });
-  }, [client, status, busy, profile, onCompleted, prepareStop, runAction]);
+  }, [
+    client,
+    status,
+    busy,
+    profile,
+    onCompleted,
+    prepareStop,
+    moveChangesBeforeCutover,
+    runAction,
+  ]);
 
   const selectScoped = useCallback(() => setProfile("scoped-user"), []);
   const selectFull = useCallback(() => setProfile("full-user"), []);
