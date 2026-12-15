@@ -8,6 +8,7 @@ const execFileAsync = promisify(execFile);
 const CACHE_TTL_MS = 5_000;
 
 let cached: { value: HostTelemetry; at: number } | null = null;
+let inFlight: Promise<HostTelemetry> | null = null;
 
 /** Parse macOS `vm_stat` output to estimate available memory (free + inactive + speculative + purgeable). */
 export function parseDarwinVmStatAvailableBytes(stdout: string): number | null {
@@ -80,24 +81,37 @@ export async function collectHostTelemetry(options?: {
   if (!options?.bypassCache && cached && now - cached.at < CACHE_TTL_MS) {
     return cached.value;
   }
-  const [availBytes, diskFreeBytes] = await Promise.all([
-    readAvailableMemoryBytes(),
-    readDiskFreeBytes(),
-  ]);
-  const [load1 = 0, load5 = 0] = os.loadavg();
-  const totalMemoryMiB = Math.round(os.totalmem() / (1024 * 1024));
-  const availableMemoryMiB = Math.min(
-    totalMemoryMiB,
-    Math.max(0, Math.round(availBytes / (1024 * 1024))),
-  );
-  const value: HostTelemetry = {
-    cpuCores: Math.max(1, os.cpus().length),
-    load1: round2(load1),
-    load5: round2(load5),
-    totalMemoryMiB,
-    availableMemoryMiB,
-    diskFreeBytes,
-  };
-  cached = { value, at: now };
-  return value;
+  if (inFlight) {
+    return inFlight;
+  }
+  const run = (async (): Promise<HostTelemetry> => {
+    const [availBytes, diskFreeBytes] = await Promise.all([
+      readAvailableMemoryBytes(),
+      readDiskFreeBytes(),
+    ]);
+    const [load1 = 0, load5 = 0] = os.loadavg();
+    const totalMemoryMiB = Math.round(os.totalmem() / (1024 * 1024));
+    const availableMemoryMiB = Math.min(
+      totalMemoryMiB,
+      Math.max(0, Math.round(availBytes / (1024 * 1024))),
+    );
+    const value: HostTelemetry = {
+      cpuCores: Math.max(1, os.cpus().length),
+      load1: round2(load1),
+      load5: round2(load5),
+      totalMemoryMiB,
+      availableMemoryMiB,
+      diskFreeBytes,
+    };
+    cached = { value, at: Date.now() };
+    return value;
+  })();
+  inFlight = run;
+  try {
+    return await run;
+  } finally {
+    if (inFlight === run) {
+      inFlight = null;
+    }
+  }
 }

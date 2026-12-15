@@ -76,7 +76,7 @@ export class ExecutionNodeSession {
           const req = message as NodeRequest<"nodes.refresh.request">;
           const [nodes, hostTelemetry] = await Promise.all([
             this.registry.refreshNodes(req.nodeId),
-            collectHostTelemetry({ bypassCache: true }),
+            collectHostTelemetry(),
           ]);
           this.emit({
             type: "nodes.refresh.response",

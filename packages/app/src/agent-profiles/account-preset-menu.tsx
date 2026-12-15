@@ -138,7 +138,12 @@ function useStage1NodeSelection({
     const session = state.sessions[serverId];
     return session?.agentDetails.get(activeAgentId) ?? session?.agents.get(activeAgentId);
   });
-  const isLiveThread = Boolean(activeAgentId && activeAgent && serverId === activeServerId);
+  // S6: Only drive live active-thread node mutations when the daemon advertises
+  // executionNodesLiveAttach; against older daemons, fall back to the draft store.
+  const supportsLiveNodeAttach = Boolean(hostClient?.supportsExecutionNodesLiveAttach());
+  const isLiveThread = Boolean(
+    activeAgentId && activeAgent && serverId === activeServerId && supportsLiveNodeAttach,
+  );
   const [optimisticLiveNodes, setOptimisticLiveNodes] = useState<{
     agentId: string;
     includeHost: boolean;
@@ -824,9 +829,15 @@ function EnvironmentButton({
     ),
     [selected, isPrimary, makePrimary, busy, environment.serverId],
   );
-  const subtitle = environment.available
-    ? (telemetrySummary ?? environment.description ?? "Connected")
-    : "Disconnected";
+  const hostAccessLabel = environment.description ?? "Full host access";
+  let subtitle = hostAccessLabel;
+  if (!environment.available) {
+    subtitle = "Disconnected";
+  } else if (!selected) {
+    subtitle = "Prefer remote nodes (Host tools stay available)";
+  } else if (telemetrySummary) {
+    subtitle = `${hostAccessLabel} · ${telemetrySummary}`;
+  }
   return (
     <ProfileSelectorTile
       label={environment.label}

@@ -40,6 +40,7 @@ export interface ExecutionNodeToolScope {
     workspaceCwd?: string;
     workspaceRootIdentity?: WorkspaceRootIdentity;
     attachedNodeIds?: string[];
+    attachedNodeFingerprints?: Record<string, string>;
     primaryNodeId?: string;
   };
 }
@@ -182,11 +183,58 @@ async function resolveStatusNodes(
   return all.filter((n) => attached.includes(n.nodeId));
 }
 
+async function verifyPinnedFingerprint(
+  registry: ExecutionNodeRegistry,
+  nodeId: string,
+  expectedFingerprints: Record<string, string> | undefined,
+): Promise<void> {
+  const expected = expectedFingerprints?.[nodeId];
+  if (!expected) return;
+  const live = await registry.getNode(nodeId);
+  if (live && live.fingerprint && live.fingerprint !== expected) {
+    throw new Error(
+      `Node "${nodeId}" certificate fingerprint changed since attachment (expected ${expected.slice(0, 12)}, got ${live.fingerprint.slice(0, 12)}); re-attach this node to authorize the replacement machine.`,
+    );
+  }
+}
+
+async function isJobOwnedByCaller(
+  registry: ExecutionNodeRegistry,
+  nodeId: string,
+  jobId: string,
+  callerAgentId: string | undefined,
+  startedJobsByNode: Map<string, Set<string>>,
+): Promise<boolean> {
+  if (startedJobsByNode.get(nodeId)?.has(jobId)) {
+    return true;
+  }
+  if (!callerAgentId) return false;
+  try {
+    const listed = (await registry.execList(nodeId)) as
+      | { jobs?: Array<{ jobId?: string; agentId?: string; threadId?: string }> }
+      | Array<{ jobId?: string; agentId?: string; threadId?: string }>;
+    let jobs: Array<{ jobId?: string; agentId?: string; threadId?: string }> = [];
+    if (Array.isArray(listed)) {
+      jobs = listed;
+    } else if (Array.isArray(listed?.jobs)) {
+      jobs = listed.jobs;
+    }
+    return jobs.some(
+      (job) =>
+        job.jobId === jobId && (job.agentId === callerAgentId || job.threadId === callerAgentId),
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function registerExecutionNodeTools(
   registerTool: RegisterNodeToolFn,
   registry: ExecutionNodeRegistry,
   scope: ExecutionNodeToolScope,
 ): void {
+  const startedJobsByNode = new Map<string, Set<string>>();
+
   const getAttachedNodeIds = (): string[] => {
     const current = scope.resolveScope?.();
     if (!Array.isArray(current?.attachedNodeIds)) {
@@ -195,13 +243,15 @@ export function registerExecutionNodeTools(
     return current.attachedNodeIds.filter((id) => id.trim().length > 0);
   };
 
-  const assertAllowedNode = (nodeId: string): void => {
+  const assertAllowedNode = async (nodeId: string): Promise<void> => {
     const attached = getAttachedNodeIds();
     if (!attached.includes(nodeId)) {
       const detail =
         attached.length > 0 ? `attached: ${attached.join(", ")}` : "no execution nodes attached";
       throw new Error(`Node "${nodeId}" is not attached to this workspace/thread (${detail})`);
     }
+    const current = scope.resolveScope?.();
+    await verifyPinnedFingerprint(registry, nodeId, current?.attachedNodeFingerprints);
   };
 
   const buildAttribution = (requestId?: string) => {
@@ -233,10 +283,14 @@ export function registerExecutionNodeTools(
       },
     },
     async (input: { nodeId?: string; refresh?: boolean }) => {
-      if (input.nodeId) assertAllowedNode(input.nodeId);
+      if (input.nodeId) await assertAllowedNode(input.nodeId);
       const current = scope.resolveScope?.();
       const attached = getAttachedNodeIds();
-      const nodes = await resolveStatusNodes(registry, input, attached);
+      const rawNodes = await resolveStatusNodes(registry, input, attached);
+      const fps = current?.attachedNodeFingerprints;
+      const nodes = fps
+        ? rawNodes.filter((n) => !fps[n.nodeId] || fps[n.nodeId] === n.fingerprint)
+        : rawNodes;
       const primaryNodeId =
         current?.primaryNodeId && attached.includes(current.primaryNodeId)
           ? current.primaryNodeId
@@ -325,7 +379,28 @@ export function registerExecutionNodeTools(
       jobId?: string;
       logOffset?: number;
     }) => {
-      assertAllowedNode(input.nodeId);
+      if (input.action === "cancel") {
+        if (!input.jobId) throw new Error("jobId is required for action=cancel");
+        const attached = getAttachedNodeIds();
+        if (attached.includes(input.nodeId)) {
+          await assertAllowedNode(input.nodeId);
+        } else {
+          const ownsJob = await isJobOwnedByCaller(
+            registry,
+            input.nodeId,
+            input.jobId,
+            scope.callerAgentId,
+            startedJobsByNode,
+          );
+          if (!ownsJob) {
+            await assertAllowedNode(input.nodeId);
+          }
+        }
+        const data = await registry.execCancel(input.nodeId, input.jobId);
+        return { content: [], structuredContent: ensureValidJson(data) };
+      }
+
+      await assertAllowedNode(input.nodeId);
       let data: unknown;
       if (input.action === "start") {
         data = await registry.execStart(input.nodeId, {
@@ -341,6 +416,18 @@ export function registerExecutionNodeTools(
           restartable: input.restartable,
           timeoutSec: input.timeoutSec,
         });
+        const jobId =
+          data && typeof data === "object" && "jobId" in data && typeof data.jobId === "string"
+            ? data.jobId
+            : null;
+        if (jobId) {
+          let set = startedJobsByNode.get(input.nodeId);
+          if (!set) {
+            set = new Set<string>();
+            startedJobsByNode.set(input.nodeId, set);
+          }
+          set.add(jobId);
+        }
       } else if (input.action === "wait") {
         if (!input.jobId) throw new Error("jobId is required for action=wait");
         data = await registry.execWait(input.nodeId, {
@@ -348,11 +435,8 @@ export function registerExecutionNodeTools(
           logOffset: input.logOffset ?? 0,
           timeoutSec: Math.min(50, input.timeoutSec ?? 30),
         });
-      } else if (input.action === "list") {
-        data = await registry.execList(input.nodeId);
       } else {
-        if (!input.jobId) throw new Error("jobId is required for action=cancel");
-        data = await registry.execCancel(input.nodeId, input.jobId);
+        data = await registry.execList(input.nodeId);
       }
       return { content: [], structuredContent: ensureValidJson(data) };
     },
@@ -400,7 +484,7 @@ export function registerExecutionNodeTools(
       },
     },
     async (input: Record<string, unknown> & { nodeId: string }) => {
-      assertAllowedNode(input.nodeId);
+      await assertAllowedNode(input.nodeId);
       const { nodeId, ...rest } = input;
       const data = await registry.fsOp(nodeId, {
         attribution: buildAttribution(),
@@ -439,7 +523,7 @@ export function registerExecutionNodeTools(
       overwrite?: boolean;
       transferId?: string;
     }) => {
-      assertAllowedNode(input.nodeId);
+      await assertAllowedNode(input.nodeId);
       const current = scope.resolveScope?.();
       const confined = await resolveConfinedLocalPath(input.localPath, {
         workspaceCwd: current?.workspaceCwd,

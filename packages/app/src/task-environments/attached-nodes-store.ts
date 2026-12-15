@@ -330,17 +330,49 @@ export function resetAttachedNodesStore(serverId: string): void {
   notify();
 }
 
+export interface DraftNodeCapabilities {
+  supportsExecutionNodes?: boolean;
+  supportsLiveAttach?: boolean;
+}
+
 /**
  * Resolves the wire fields for `createAgent` from the draft store.
- * When `explicit` is true, sends `attachedNodeIds` even if `[]` so the server honors
- * manual disabling of all nodes instead of re-attaching defaults.
+ *
+ * Capability-gated:
+ * - Against a daemon advertising `executionNodesLiveAttach`, sends the visible app picker's
+ *   default-all list (or explicit `[]` when the owner unchecked every node), plus `primaryNodeId`
+ *   and advisory `hostExcluded`. Per owner decision, `clearAttachedNodes` resets overrides after
+ *   each create so each new thread in the app picker starts with all nodes visibly checked.
+ * - Against an older daemon advertising only `executionNodes`, sends `attachedNodeIds` only when
+ *   the owner explicitly picked non-empty nodes (never silently sending default-all or `hostExcluded`).
+ * - Against a daemon without execution-node support, returns `{}`.
  */
-export function resolveDraftNodeCreationPayload(serverId: string | null | undefined): {
+export function resolveDraftNodeCreationPayload(
+  serverId: string | null | undefined,
+  capabilities: DraftNodeCapabilities = {
+    supportsExecutionNodes: true,
+    supportsLiveAttach: true,
+  },
+): {
   attachedNodeIds?: string[];
   primaryNodeId?: string;
   hostExcluded?: boolean;
 } {
+  const supportsExecutionNodes = capabilities.supportsExecutionNodes === true;
+  const supportsLiveAttach = capabilities.supportsLiveAttach === true;
+  if (!supportsExecutionNodes && !supportsLiveAttach) {
+    return {};
+  }
   const selection = getAttachedNodesSelection(serverId);
+  if (!supportsLiveAttach) {
+    if (!selection.explicit || selection.attachedNodeIds.length === 0) {
+      return {};
+    }
+    return {
+      attachedNodeIds: [...selection.attachedNodeIds],
+      ...(selection.primaryNodeId ? { primaryNodeId: selection.primaryNodeId } : {}),
+    };
+  }
   const sendAttached = selection.explicit || selection.attachedNodeIds.length > 0;
   return {
     ...(sendAttached ? { attachedNodeIds: [...selection.attachedNodeIds] } : {}),

@@ -326,13 +326,50 @@ describe("agent lifecycle commands", () => {
       error: "Nothing to update (provide name, labels, or execution node settings)",
     });
 
+    const executionNodes = {
+      listNodes: async () => [
+        { nodeId: "node_m5", fingerprint: "fp_m5" },
+        { nodeId: "node_studio", fingerprint: "fp_studio" },
+        { nodeId: "node_gpu", fingerprint: "fp_gpu" },
+      ],
+    };
+
+    // Unknown node IDs are rejected (S7)
     await expect(
       updateAgentCommand(
-        { agentManager: manager },
+        { agentManager: manager, executionNodes },
+        {
+          agentId: "agent-1",
+          attachedNodeIds: ["node_unknown"],
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: false,
+      error: "Unknown execution node(s): node_unknown",
+    });
+
+    // Primary node must be one of the attached nodes (S7)
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, executionNodes },
+        {
+          agentId: "agent-1",
+          attachedNodeIds: ["node_m5"],
+          primaryNodeId: "node_gpu",
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: false,
+      error: 'Primary node "node_gpu" must be one of the attached execution nodes.',
+    });
+
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, executionNodes },
         {
           agentId: "agent-1",
           attachedNodeIds: ["node_m5", "node_m5", "node_studio"],
-          primaryNodeId: "node_gpu",
+          primaryNodeId: "node_studio",
           hostExcluded: true,
         },
       ),
@@ -350,8 +387,12 @@ describe("agent lifecycle commands", () => {
       {
         agentId: "agent-1",
         updates: {
-          attachedNodeIds: ["node_gpu", "node_m5", "node_studio"],
-          primaryNodeId: "node_gpu",
+          attachedNodeIds: ["node_m5", "node_studio"],
+          attachedNodeFingerprints: {
+            node_m5: "fp_m5",
+            node_studio: "fp_studio",
+          },
+          primaryNodeId: "node_studio",
           hostExcluded: true,
         },
       },

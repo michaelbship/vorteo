@@ -587,6 +587,9 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.attachedNodeIds !== undefined) {
     serializable.attachedNodeIds = [...config.attachedNodeIds];
   }
+  if (config.attachedNodeFingerprints && Object.keys(config.attachedNodeFingerprints).length > 0) {
+    serializable.attachedNodeFingerprints = { ...config.attachedNodeFingerprints };
+  }
   if (config.primaryNodeId) serializable.primaryNodeId = config.primaryNodeId;
   if (config.hostExcluded) serializable.hostExcluded = true;
 }

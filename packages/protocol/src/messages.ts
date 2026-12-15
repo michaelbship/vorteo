@@ -1304,10 +1304,10 @@ export const AgentSnapshotPayloadSchema = z.object({
   internal: z.boolean().optional(),
   // COMPAT(agentToolAccess): added 2026-11-04, remove gate after 2027-05-04; older daemons omit it.
   toolAccess: z.literal("none").optional(),
-  // COMPAT(executionNodes): added 2026-12-13; older daemons omit attached/primary execution nodes.
+  // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
-  // COMPAT(executionNodesLiveAttach): added 2026-12-15; true when Host execution is explicitly deselected for a thread.
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
   hostExcluded: z.boolean().optional(),
 });
 
@@ -1410,7 +1410,7 @@ export const UpdateAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   name: z.string().optional(),
   labels: z.record(z.string(), z.string()).optional(),
-  // COMPAT(executionNodesLiveAttach): added 2026-12-15; live node attachment updates on active threads.
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Live node attachment updates on active threads.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().nullable().optional(),
   hostExcluded: z.boolean().optional(),
@@ -2600,10 +2600,10 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
-  // COMPAT(executionNodes): added 2026-12-13; attaches execution nodes to a thread/workspace.
+  // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
-  // COMPAT(executionNodesLiveAttach): added 2026-12-15; true when Host execution is explicitly deselected for a thread.
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
   hostExcluded: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   requestId: z.string(),
@@ -4762,9 +4762,9 @@ export const ServerInfoStatusPayloadSchema = z
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
-        // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
+        // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
         executionNodes: z.boolean().optional(),
-        // COMPAT(executionNodesLiveAttach): added 2026-12-15; advertises live node updates on active threads and Host telemetry.
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodesLiveAttach: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),

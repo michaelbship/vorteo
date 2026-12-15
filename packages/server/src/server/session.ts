@@ -3811,11 +3811,18 @@ export class Session {
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
-        return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId, {
-          attachedNodeIds: msg.attachedNodeIds,
-          primaryNodeId: msg.primaryNodeId,
-          hostExcluded: msg.hostExcluded,
-        });
+        return this.handleUpdateAgentRequest(
+          msg.agentId,
+          msg.name,
+          msg.labels,
+          msg.requestId,
+          {
+            attachedNodeIds: msg.attachedNodeIds,
+            primaryNodeId: msg.primaryNodeId,
+            hostExcluded: msg.hostExcluded,
+          },
+          source,
+        );
       case "project.rename.request":
         return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
       case "project.icon.set.request":
@@ -4937,6 +4944,23 @@ export class Session {
     };
   }
 
+  /**
+   * Per-request server-side owner admission check for live execution-node changes.
+   * Requires server-verified admission facts (owner principal, password credential, direct
+   * non-routed, non-host-linked socket, and owner app clientType) so a CLI, MCP, service
+   * principal, routed session, or local process declaring clientType="browser" cannot widen
+   * node access. Remains fence-grade on passwordless daemons until #525 lands.
+   */
+  private canMutateExecutionNodes(source: object | undefined): boolean {
+    return (
+      isOwnerAppClient(this.clientType) &&
+      this.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null &&
+      !this.routed
+    );
+  }
+
   private async handleUpdateAgentRequest(
     agentId: string,
     name: string | undefined,
@@ -4947,18 +4971,20 @@ export class Session {
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
     },
+    source?: object,
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
     if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
     const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
-    if (cleanedNodeUpdates && !isOwnerAppClient(this.clientType)) {
+    if (cleanedNodeUpdates && !this.canMutateExecutionNodes(source)) {
       this.emit({
         type: "update_agent_response",
         payload: {
           requestId,
           agentId,
           accepted: false,
-          error: "Only an owner app session can change a thread's execution nodes.",
+          error:
+            "Only a direct, password-authenticated owner app session can change a thread's execution nodes.",
         },
       });
       return;
@@ -4975,8 +5001,9 @@ export class Session {
     );
 
     try {
+      const wasLive = Boolean(this.agentManager.getAgent(agentId));
       const result = await updateAgentCommand(
-        { agentManager: this.agentManager },
+        { agentManager: this.agentManager, executionNodes: this.executionNodes },
         { agentId, name, labels, ...cleanedNodeUpdates },
       );
 
@@ -4991,6 +5018,13 @@ export class Session {
           },
         });
         return;
+      }
+
+      if (!wasLive && this.agentUpdates.hasSubscription()) {
+        const stored = await this.agentStorage.get(agentId);
+        if (stored) {
+          await this.agentUpdates.emitStoredRecord(stored);
+        }
       }
 
       this.emit({
@@ -6682,28 +6716,27 @@ export class Session {
       }),
     });
     config = { ...config, cwd: intent.cwd };
-    let nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
-    // New root threads default to all registered nodes (online or offline) unless the caller
-    // explicitly specified attachedNodeIds (including [] when nodes are manually disabled).
-    // Subagents keep fail-closed parent inheritance via resolveThreadExecutionNodeBinding.
-    if (
-      !callerAgent &&
-      request.attachedNodeIds === undefined &&
-      !request.primaryNodeId &&
-      this.executionNodes
-    ) {
-      const registered = await this.executionNodes.listNodes();
-      if (registered.length > 0) {
-        nodeBinding = { attachedNodeIds: registered.map((node) => node.nodeId) };
-      }
-    }
+    // Server stays fail-closed on absent attachedNodeIds: threads started by agents,
+    // schedules, Factory, CLI, or older clients get zero nodes unless explicitly attached.
+    // The owner's app picker sends the explicit node list.
+    const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
     if (nodeBinding.attachedNodeIds !== undefined) {
       config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
+      if (nodeBinding.attachedNodeIds.length > 0 && this.executionNodes) {
+        const fingerprints = await resolveNodeFingerprints(
+          nodeBinding.attachedNodeIds,
+          this.executionNodes,
+          callerAgent?.config.attachedNodeFingerprints,
+        );
+        if (Object.keys(fingerprints).length > 0) {
+          config = { ...config, attachedNodeFingerprints: fingerprints };
+        }
+      }
     }
     if (nodeBinding.primaryNodeId) {
       config = { ...config, primaryNodeId: nodeBinding.primaryNodeId };
     }
-    if (request.hostExcluded) {
+    if (nodeBinding.hostExcluded) {
       config = { ...config, hostExcluded: true };
     }
 
@@ -12375,10 +12408,26 @@ function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: st
   return out;
 }
 
+async function resolveNodeFingerprints(
+  nodeIds: readonly string[],
+  registry: Pick<ExecutionNodeRegistry, "listNodes">,
+  inheritedFingerprints?: Record<string, string>,
+): Promise<Record<string, string>> {
+  const registered = await registry.listNodes();
+  const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
+  const fingerprints: Record<string, string> = {};
+  for (const id of nodeIds) {
+    const fp = inheritedFingerprints?.[id] ?? byId.get(id);
+    if (fp) fingerprints[id] = fp;
+  }
+  return fingerprints;
+}
+
 function inheritCallerExecutionNodeBinding(callerConfig?: {
   attachedNodeIds?: readonly string[];
   primaryNodeId?: string;
-}): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  hostExcluded?: boolean;
+}): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
   if (callerConfig === undefined) {
     return {};
   }
@@ -12393,6 +12442,7 @@ function inheritCallerExecutionNodeBinding(callerConfig?: {
   return {
     attachedNodeIds: [...callerAttached],
     ...(primaryNodeId ? { primaryNodeId } : {}),
+    ...(callerConfig.hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
@@ -12400,7 +12450,8 @@ function scopeExplicitExecutionNodeBinding(
   normalized: string[],
   requestedPrimary: string | undefined,
   callerAttached: readonly string[],
-): { attachedNodeIds: string[]; primaryNodeId?: string } {
+  hostExcluded?: boolean,
+): { attachedNodeIds: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
   const callerSet = new Set(callerAttached);
   const scoped = normalized.filter((id) => callerSet.has(id));
   if (normalized.length > 0 && scoped.length === 0) {
@@ -12411,16 +12462,30 @@ function scopeExplicitExecutionNodeBinding(
   return {
     attachedNodeIds: scoped,
     ...(primary ? { primaryNodeId: primary } : {}),
+    ...(hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
 export function resolveThreadExecutionNodeBinding(
-  request: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
-  callerConfig?: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
-): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  request: {
+    attachedNodeIds?: readonly string[];
+    primaryNodeId?: string;
+    hostExcluded?: boolean;
+  },
+  callerConfig?: {
+    attachedNodeIds?: readonly string[];
+    primaryNodeId?: string;
+    hostExcluded?: boolean;
+  },
+): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
   const requestedPrimary = request.primaryNodeId?.trim() || undefined;
+  const effectiveHostExcluded = Boolean(request.hostExcluded || callerConfig?.hostExcluded);
   if (!requestedPrimary && request.attachedNodeIds === undefined) {
-    return inheritCallerExecutionNodeBinding(callerConfig);
+    const inherited = inheritCallerExecutionNodeBinding(callerConfig);
+    return {
+      ...inherited,
+      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
+    };
   }
 
   const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
@@ -12430,15 +12495,24 @@ export function resolveThreadExecutionNodeBinding(
     const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
       ? callerConfig.attachedNodeIds
       : [];
-    return scopeExplicitExecutionNodeBinding(normalized, requestedPrimary, callerAttached);
+    return scopeExplicitExecutionNodeBinding(
+      normalized,
+      requestedPrimary,
+      callerAttached,
+      effectiveHostExcluded,
+    );
   }
 
   if (request.attachedNodeIds !== undefined && normalized.length === 0) {
-    return { attachedNodeIds: [] };
+    return {
+      attachedNodeIds: [],
+      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
+    };
   }
 
   return {
     ...(normalized.length ? { attachedNodeIds: normalized } : {}),
     ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
+    ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
   };
 }

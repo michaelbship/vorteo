@@ -30,7 +30,10 @@ export async function requestWorkspaceDraftAgent(
 ): Promise<AgentSnapshotPayload> {
   const images = await encodeImages(request.images);
   const serverId = client.getLastServerInfoMessage()?.serverId ?? null;
-  const fallbackNodes = resolveDraftNodeCreationPayload(serverId);
+  const fallbackNodes = resolveDraftNodeCreationPayload(serverId, {
+    supportsExecutionNodes: client.supportsExecutionNodes(),
+    supportsLiveAttach: client.supportsExecutionNodesLiveAttach(),
+  });
   const attachedNodeIds = request.attachedNodeIds ?? fallbackNodes.attachedNodeIds;
   const primaryNodeId = request.primaryNodeId ?? fallbackNodes.primaryNodeId;
   const hostExcluded = request.hostExcluded ?? fallbackNodes.hostExcluded;

@@ -2151,6 +2151,16 @@ export class DaemonClient {
       });
   }
 
+  supportsExecutionNodes(): boolean {
+    // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
+    return this.lastServerInfoMessage?.features?.executionNodes === true;
+  }
+
+  supportsExecutionNodesLiveAttach(): boolean {
+    // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    return this.lastServerInfoMessage?.features?.executionNodesLiveAttach === true;
+  }
+
   async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {
     this.requireExecutionNodes();
     const res = await this.sendCorrelatedSessionRequest({
@@ -3835,7 +3845,10 @@ export class DaemonClient {
     options: CreateAgentRequestOptions,
   ): Promise<AgentSnapshotPayload> {
     const requestId = this.createRequestId(options.requestId);
-    const message = createLegacyAgentMessage(options, requestId);
+    const message = createLegacyAgentMessage(options, requestId, {
+      supportsExecutionNodes: this.supportsExecutionNodes(),
+      supportsLiveAttach: this.supportsExecutionNodesLiveAttach(),
+    });
 
     const status = await this.sendRequest({
       requestId,
@@ -3989,7 +4002,7 @@ export class DaemonClient {
       updates.attachedNodeIds !== undefined ||
       updates.primaryNodeId !== undefined ||
       updates.hostExcluded !== undefined;
-    if (hasNodeUpdates && this.lastServerInfoMessage?.features?.executionNodesLiveAttach !== true) {
+    if (hasNodeUpdates && !this.supportsExecutionNodesLiveAttach()) {
       throw Object.assign(
         new Error("Update this Host daemon to toggle execution nodes on an active thread."),
         { code: "unsupported_capability" },
@@ -9762,15 +9775,28 @@ export class DaemonClient {
   }
 }
 
-function extractNodeAttachmentFields(options: CreateAgentRequestOptions) {
+function extractNodeAttachmentFields(
+  options: CreateAgentRequestOptions,
+  caps: { supportsExecutionNodes: boolean; supportsLiveAttach: boolean },
+) {
+  if (!caps.supportsExecutionNodes && !caps.supportsLiveAttach) {
+    return {};
+  }
+  const sendAttachedNodeIds = caps.supportsLiveAttach
+    ? options.attachedNodeIds !== undefined
+    : Boolean(options.attachedNodeIds?.length);
   return {
-    ...(options.attachedNodeIds !== undefined ? { attachedNodeIds: options.attachedNodeIds } : {}),
+    ...(sendAttachedNodeIds ? { attachedNodeIds: options.attachedNodeIds } : {}),
     ...(options.primaryNodeId ? { primaryNodeId: options.primaryNodeId } : {}),
-    ...(options.hostExcluded ? { hostExcluded: true } : {}),
+    ...(caps.supportsLiveAttach && options.hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
-function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId: string) {
+function createLegacyAgentMessage(
+  options: CreateAgentRequestOptions,
+  requestId: string,
+  caps: { supportsExecutionNodes: boolean; supportsLiveAttach: boolean },
+) {
   const config = resolveAgentConfig(options);
 
   return SessionInboundMessageSchema.parse({
@@ -9794,7 +9820,7 @@ function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId:
     ...(options.worktree ? { worktree: options.worktree } : {}),
     ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
     ...(options.background !== undefined ? { background: options.background } : {}),
-    ...extractNodeAttachmentFields(options),
+    ...extractNodeAttachmentFields(options, caps),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
   });

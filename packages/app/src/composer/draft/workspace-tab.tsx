@@ -141,8 +141,11 @@ function resolveLaunchProfile(
   return autoSubmitConfig ? autoSubmitConfig.profileId : selectedProfileId;
 }
 
-function buildAttachedNodeOptions(serverId: string) {
-  return resolveDraftNodeCreationPayload(serverId);
+function buildAttachedNodeOptions(serverId: string, client: DaemonClient) {
+  return resolveDraftNodeCreationPayload(serverId, {
+    supportsExecutionNodes: client.supportsExecutionNodes(),
+    supportsLiveAttach: client.supportsExecutionNodesLiveAttach(),
+  });
 }
 
 async function submitDraftCreateRequest(input: {
@@ -219,7 +222,7 @@ async function submitDraftCreateRequest(input: {
     ...(attempt.goal ? { initialGoal: attempt.goal } : {}),
     ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
     ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
-    ...buildAttachedNodeOptions(input.serverId),
+    ...buildAttachedNodeOptions(input.serverId, client),
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);

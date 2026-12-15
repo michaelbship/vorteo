@@ -782,10 +782,13 @@ export interface AgentSessionConfig {
   /** Internal macOS Factory policy. No wire input may set it. */
   factoryCodexBoundary?: "checkout-write" | "no-tool-effects";
   /** Linked Execution Node IDs scoped to this thread. */
+  /** Attached Execution Node IDs authorized for this thread. */
   attachedNodeIds?: string[];
+  /** Pinned TLS certificate SHA-256 fingerprints captured when each node was attached. */
+  attachedNodeFingerprints?: Record<string, string>;
   /** Optional primary remote Execution Node ID for remote-first workspace framing. */
   primaryNodeId?: string;
-  /** True when Host execution is explicitly deselected for this thread. */
+  /** Advisory preference: prefer remote nodes for workloads (Host tools remain available). */
   hostExcluded?: boolean;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.

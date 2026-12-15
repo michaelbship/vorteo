@@ -498,6 +498,131 @@ describe("registerExecutionNodeTools", () => {
     });
   });
 
+  it("allows cancelling caller's own in-flight job after live detach while blocking other calls (S5)", async () => {
+    const handlers = new Map<
+      string,
+      { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+    >();
+    let attached = ["node_m5"];
+    const fakeRegistry = {
+      getNode: vi.fn().mockResolvedValue({ nodeId: "node_m5", fingerprint: "fp_m5_v1" }),
+      execStart: vi.fn().mockResolvedValue({ jobId: "job_own_1", state: "running" }),
+      execCancel: vi.fn().mockResolvedValue({ jobId: "job_own_1", state: "cancelled" }),
+      execList: vi
+        .fn()
+        .mockResolvedValue([
+          { jobId: "job_other_2", agentId: "agent_other", threadId: "agent_other" },
+        ]),
+    } as unknown as ExecutionNodeRegistry;
+
+    registerExecutionNodeTools(
+      (name, config, handler) => {
+        handlers.set(name, { config, handler });
+      },
+      fakeRegistry,
+      {
+        hostId: "srv_m2",
+        callerAgentId: "agent_mira",
+        resolveScope: () => ({
+          workspaceId: "ws_1",
+          attachedNodeIds: attached,
+          attachedNodeFingerprints: { node_m5: "fp_m5_v1" },
+        }),
+      },
+    );
+
+    await handlers.get("node_exec")!.handler({
+      nodeId: "node_m5",
+      action: "start",
+      command: "sleep 30",
+    });
+
+    // Detach node_m5 live
+    attached = [];
+
+    // New start is blocked
+    await expect(
+      handlers.get("node_exec")!.handler({
+        nodeId: "node_m5",
+        action: "start",
+        command: "echo blocked",
+      }),
+    ).rejects.toThrow(/no execution nodes attached/i);
+
+    // Cancelling another agent's job is blocked
+    await expect(
+      handlers.get("node_exec")!.handler({
+        nodeId: "node_m5",
+        action: "cancel",
+        jobId: "job_other_2",
+      }),
+    ).rejects.toThrow(/no execution nodes attached/i);
+
+    // Cancelling this agent's own started job still succeeds
+    await handlers.get("node_exec")!.handler({
+      nodeId: "node_m5",
+      action: "cancel",
+      jobId: "job_own_1",
+    });
+    expect(fakeRegistry.execCancel).toHaveBeenCalledWith("node_m5", "job_own_1");
+  });
+
+  it("fails closed when a re-registered node reuses a nodeId with a different fingerprint (S7)", async () => {
+    const handlers = new Map<
+      string,
+      { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+    >();
+    const fakeRegistry = {
+      getNode: vi.fn().mockResolvedValue({
+        nodeId: "node_m5",
+        label: "Replacement Machine",
+        fingerprint: "fp_replaced_9999",
+        status: "online",
+      }),
+      listNodes: vi.fn().mockResolvedValue([
+        {
+          nodeId: "node_m5",
+          label: "Replacement Machine",
+          fingerprint: "fp_replaced_9999",
+          status: "online",
+        },
+      ]),
+      execStart: vi.fn(),
+    } as unknown as ExecutionNodeRegistry;
+
+    registerExecutionNodeTools(
+      (name, config, handler) => {
+        handlers.set(name, { config, handler });
+      },
+      fakeRegistry,
+      {
+        hostId: "srv_m2",
+        callerAgentId: "agent_mira",
+        resolveScope: () => ({
+          workspaceId: "ws_1",
+          attachedNodeIds: ["node_m5"],
+          attachedNodeFingerprints: { node_m5: "fp_original_1111" },
+        }),
+      },
+    );
+
+    await expect(
+      handlers.get("node_exec")!.handler({
+        nodeId: "node_m5",
+        action: "start",
+        command: "whoami",
+      }),
+    ).rejects.toThrow(/fingerprint changed since attachment/i);
+    expect(fakeRegistry.execStart).not.toHaveBeenCalled();
+
+    const status = await handlers.get("node_status")!.handler({});
+    expect(status.structuredContent).toEqual({
+      primaryNodeId: null,
+      attachedNodeIds: ["node_m5"],
+      nodes: [],
+    });
+  });
+
   it("emits primary and attached node guidance only when nodes are configured", () => {
     expect(executionNodesGuidance({})).toBeUndefined();
     const guidance = executionNodesGuidance({

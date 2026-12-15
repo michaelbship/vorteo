@@ -570,6 +570,9 @@ function restoreNodeBinding(
   if (stored.attachedNodeIds !== undefined) {
     config.attachedNodeIds = [...stored.attachedNodeIds];
   }
+  if (stored.attachedNodeFingerprints && Object.keys(stored.attachedNodeFingerprints).length > 0) {
+    config.attachedNodeFingerprints = { ...stored.attachedNodeFingerprints };
+  }
   if (stored.primaryNodeId) {
     config.primaryNodeId = stored.primaryNodeId;
   }
@@ -1109,6 +1112,7 @@ interface AgentMetadataPatch {
   title?: string;
   labels?: AgentLabelPatch;
   attachedNodeIds?: string[];
+  attachedNodeFingerprints?: Record<string, string>;
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
 }
@@ -1120,6 +1124,16 @@ function applyStoredNodeBindingPatch(
   const next: NonNullable<StoredAgentRecord["config"]> = existing ? { ...existing } : {};
   if (patch.attachedNodeIds !== undefined) {
     next.attachedNodeIds = [...patch.attachedNodeIds];
+    if (next.primaryNodeId && !next.attachedNodeIds.includes(next.primaryNodeId)) {
+      delete next.primaryNodeId;
+    }
+  }
+  if (patch.attachedNodeFingerprints !== undefined) {
+    if (Object.keys(patch.attachedNodeFingerprints).length > 0) {
+      next.attachedNodeFingerprints = { ...patch.attachedNodeFingerprints };
+    } else {
+      delete next.attachedNodeFingerprints;
+    }
   }
   if (patch.primaryNodeId !== undefined) {
     if (patch.primaryNodeId) {
@@ -8022,6 +8036,7 @@ export class AgentManager {
       title?: string;
       labels?: Record<string, string>;
       attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
     },
@@ -8054,12 +8069,59 @@ export class AgentManager {
     });
   }
 
+  private async cascadeNarrowAttachedNodesToDescendants(
+    rootAgentId: string,
+    allowedIds: readonly string[],
+    allowedFingerprints?: Record<string, string>,
+  ): Promise<void> {
+    const allowedSet = new Set(allowedIds);
+    const parentIds = new Set<string>([rootAgentId]);
+    const descendants: ManagedAgent[] = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const candidate of this.agents.values()) {
+        if (parentIds.has(candidate.id)) continue;
+        const parentId = candidate.createdByAgentId ?? getParentAgentIdFromLabels(candidate.labels);
+        if (parentId && parentIds.has(parentId)) {
+          parentIds.add(candidate.id);
+          descendants.push(candidate);
+          added = true;
+        }
+      }
+    }
+    for (const child of descendants) {
+      const currentIds = child.config.attachedNodeIds ?? [];
+      const narrowed = currentIds.filter((id) => allowedSet.has(id));
+      if (narrowed.length === currentIds.length) continue;
+      child.config.attachedNodeIds = narrowed;
+      if (child.config.attachedNodeFingerprints) {
+        const nextFps: Record<string, string> = {};
+        for (const id of narrowed) {
+          const fp = child.config.attachedNodeFingerprints[id] ?? allowedFingerprints?.[id];
+          if (fp) nextFps[id] = fp;
+        }
+        if (Object.keys(nextFps).length > 0) {
+          child.config.attachedNodeFingerprints = nextFps;
+        } else {
+          delete child.config.attachedNodeFingerprints;
+        }
+      }
+      if (child.config.primaryNodeId && !allowedSet.has(child.config.primaryNodeId)) {
+        delete child.config.primaryNodeId;
+      }
+      await this.persistSnapshot(child);
+      this.emitState(child);
+    }
+  }
+
   private async updateAgentMetadataUnlocked(
     agentId: string,
     updates: {
       title?: string;
       labels?: Record<string, string>;
       attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
     },
@@ -8074,11 +8136,25 @@ export class AgentManager {
       }
       const hasNodeUpdates =
         updates.attachedNodeIds !== undefined ||
+        updates.attachedNodeFingerprints !== undefined ||
         updates.primaryNodeId !== undefined ||
         updates.hostExcluded !== undefined;
       if (hasNodeUpdates) {
         if (updates.attachedNodeIds !== undefined) {
           liveAgent.config.attachedNodeIds = [...updates.attachedNodeIds];
+          if (
+            liveAgent.config.primaryNodeId &&
+            !liveAgent.config.attachedNodeIds.includes(liveAgent.config.primaryNodeId)
+          ) {
+            delete liveAgent.config.primaryNodeId;
+          }
+        }
+        if (updates.attachedNodeFingerprints !== undefined) {
+          if (Object.keys(updates.attachedNodeFingerprints).length > 0) {
+            liveAgent.config.attachedNodeFingerprints = { ...updates.attachedNodeFingerprints };
+          } else {
+            delete liveAgent.config.attachedNodeFingerprints;
+          }
         }
         if (updates.primaryNodeId !== undefined) {
           if (updates.primaryNodeId) {
@@ -8096,6 +8172,13 @@ export class AgentManager {
         }
         await this.persistSnapshot(liveAgent);
         this.emitState(liveAgent);
+        if (updates.attachedNodeIds !== undefined) {
+          await this.cascadeNarrowAttachedNodesToDescendants(
+            agentId,
+            liveAgent.config.attachedNodeIds ?? [],
+            liveAgent.config.attachedNodeFingerprints,
+          );
+        }
       }
       return;
     }

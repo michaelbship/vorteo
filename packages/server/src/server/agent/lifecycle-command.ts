@@ -8,7 +8,9 @@ import {
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProviderNotice } from "./agent-sdk-types.js";
 
-export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
+export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal"> & {
+  config?: Pick<ManagedAgent["config"], "attachedNodeIds">;
+};
 
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
@@ -35,6 +37,10 @@ export interface LifecycleAgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
     },
   ): Promise<void>;
 }
@@ -185,15 +191,12 @@ function normalizeNodeUpdateFields(input: {
     input.hostExcluded !== undefined;
   if (!hasNodeUpdates) return { hasNodeUpdates: false };
 
-  let attachedNodeIds = input.attachedNodeIds
+  const attachedNodeIds = input.attachedNodeIds
     ? Array.from(new Set(input.attachedNodeIds.map((id) => id.trim()).filter(Boolean)))
     : undefined;
   const primaryNodeId =
     input.primaryNodeId === undefined ? undefined : input.primaryNodeId?.trim() || null;
 
-  if (primaryNodeId && attachedNodeIds && !attachedNodeIds.includes(primaryNodeId)) {
-    attachedNodeIds = [primaryNodeId, ...attachedNodeIds];
-  }
   return {
     hasNodeUpdates: true,
     ...(attachedNodeIds !== undefined ? { attachedNodeIds } : {}),
@@ -202,8 +205,70 @@ function normalizeNodeUpdateFields(input: {
   };
 }
 
+interface NodeValidationResult {
+  error?: string;
+  attachedNodeFingerprints?: Record<string, string>;
+}
+
+async function validateNodeUpdateTargets(
+  agentManager: AgentLifecycleCommandDependencies["agentManager"],
+  agentId: string,
+  nodeFields: {
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+  },
+  executionNodes?: {
+    listNodes(): Promise<readonly { nodeId: string; fingerprint: string }[]>;
+  },
+): Promise<NodeValidationResult> {
+  const liveAgent =
+    typeof agentManager.getAgent === "function" ? agentManager.getAgent(agentId) : undefined;
+  const effectiveAttached =
+    nodeFields.attachedNodeIds !== undefined
+      ? nodeFields.attachedNodeIds
+      : (liveAgent?.config?.attachedNodeIds ?? []);
+
+  if (nodeFields.primaryNodeId && !effectiveAttached.includes(nodeFields.primaryNodeId)) {
+    return {
+      error: `Primary node "${nodeFields.primaryNodeId}" must be one of the attached execution nodes.`,
+    };
+  }
+
+  if (nodeFields.attachedNodeIds === undefined) {
+    return {};
+  }
+
+  if (nodeFields.attachedNodeIds.length === 0) {
+    return { attachedNodeFingerprints: {} };
+  }
+
+  if (!executionNodes) {
+    return { error: "Execution node registry is unavailable on this daemon." };
+  }
+
+  const registered = await executionNodes.listNodes();
+  const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
+  const unknown = nodeFields.attachedNodeIds.filter((id) => !byId.has(id));
+  if (unknown.length > 0) {
+    return {
+      error: `Unknown execution node(s): ${unknown.join(", ")}`,
+    };
+  }
+
+  const fingerprints: Record<string, string> = {};
+  for (const id of nodeFields.attachedNodeIds) {
+    const fp = byId.get(id);
+    if (fp) fingerprints[id] = fp;
+  }
+  return { attachedNodeFingerprints: fingerprints };
+}
+
 export async function updateAgentCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager"> & {
+    executionNodes?: {
+      listNodes(): Promise<readonly { nodeId: string; fingerprint: string }[]>;
+    };
+  },
   input: {
     agentId: string;
     name?: string;
@@ -224,11 +289,26 @@ export async function updateAgentCommand(
     };
   }
 
+  const validation = nodeFields.hasNodeUpdates
+    ? await validateNodeUpdateTargets(
+        dependencies.agentManager,
+        input.agentId,
+        nodeFields,
+        dependencies.executionNodes,
+      )
+    : {};
+  if (validation.error) {
+    return { accepted: false, error: validation.error };
+  }
+
   const { hasNodeUpdates: _hasNodeUpdates, ...nodeUpdates } = nodeFields;
   await dependencies.agentManager.updateAgentMetadata(input.agentId, {
     ...(title ? { title } : {}),
     ...(labels ? { labels } : {}),
     ...nodeUpdates,
+    ...(validation.attachedNodeFingerprints !== undefined
+      ? { attachedNodeFingerprints: validation.attachedNodeFingerprints }
+      : {}),
   });
 
   return {

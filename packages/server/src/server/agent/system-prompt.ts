@@ -65,7 +65,7 @@ export function executionNodesGuidance(config: {
   const parts: string[] = [];
   if (config.hostExcluded) {
     parts.push(
-      "Host execution is deselected for this thread. Run workspace shell, filesystem, and file transfer operations on the attached Execution Nodes rather than locally on this Host.",
+      "Advisory preference: prefer running workspace shell, filesystem, and file transfer operations on the attached Execution Nodes rather than locally on this Host when possible. Host tools remain available for local coordination.",
     );
   }
   if (primary) {

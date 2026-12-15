@@ -42,7 +42,7 @@ export const NodeTelemetrySchema = z.object({
 });
 export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
-// COMPAT(hostTelemetry): added 2026-12-15; live Host RAM/disk/CPU telemetry on nodes.list.response.
+// COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
 export const HostTelemetrySchema = z.object({
   cpuCores: z.number(),
   load1: z.number(),
@@ -211,7 +211,7 @@ export const NodesListResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     nodes: z.array(NodeSummarySchema),
-    // COMPAT(hostTelemetry): added 2026-12-15; older daemons omit live Host telemetry.
+    // COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
     hostTelemetry: HostTelemetrySchema.optional(),
   }),
 });
@@ -245,7 +245,7 @@ export const NodesRefreshResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     nodes: z.array(NodeSummarySchema),
-    // COMPAT(hostTelemetry): added 2026-12-15; older daemons omit live Host telemetry.
+    // COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
     hostTelemetry: HostTelemetrySchema.optional(),
   }),
 });

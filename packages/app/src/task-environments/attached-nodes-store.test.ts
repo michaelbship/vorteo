@@ -132,4 +132,49 @@ describe("attached-nodes-store", () => {
       primaryNodeId: null,
     });
   });
+
+  it("capability-gates default-all and hostExcluded against older daemons (S1/S2)", () => {
+    setKnownNodes("srv_old", ["node_m5", "node_studio"]);
+
+    // Daemon without executionNodes support receives nothing
+    expect(
+      resolveDraftNodeCreationPayload("srv_old", {
+        supportsExecutionNodes: false,
+        supportsLiveAttach: false,
+      }),
+    ).toEqual({});
+
+    // Older daemon with executionNodes but without executionNodesLiveAttach does NOT get silent default-all
+    expect(
+      resolveDraftNodeCreationPayload("srv_old", {
+        supportsExecutionNodes: true,
+        supportsLiveAttach: false,
+      }),
+    ).toEqual({});
+
+    // Explicit user toggle on older daemon sends only attachedNodeIds + primaryNodeId (omits hostExcluded)
+    toggleHostExecution("srv_old");
+    expect(
+      resolveDraftNodeCreationPayload("srv_old", {
+        supportsExecutionNodes: true,
+        supportsLiveAttach: false,
+      }),
+    ).toEqual({
+      attachedNodeIds: ["node_m5", "node_studio"],
+      primaryNodeId: "node_m5",
+    });
+
+    // New daemon with executionNodesLiveAttach receives full payload including hostExcluded
+    expect(
+      resolveDraftNodeCreationPayload("srv_old", {
+        supportsExecutionNodes: true,
+        supportsLiveAttach: true,
+      }),
+    ).toEqual({
+      attachedNodeIds: ["node_m5", "node_studio"],
+      primaryNodeId: "node_m5",
+      hostExcluded: true,
+    });
+    resetAttachedNodesStore("srv_old");
+  });
 });

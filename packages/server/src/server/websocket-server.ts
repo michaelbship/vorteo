@@ -1332,8 +1332,8 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
     if (message.type === "session") {
-      for (const session of this.listSessions()) {
-        session.publish(message.message);
+      for (const connection of new Set(this.sessions.values())) {
+        connection.session.publish(message.message);
       }
       return;
     }
@@ -2675,7 +2675,9 @@ export class VoiceAssistantWebSocketServer {
         workspaceMatchSuggestions: true,
         connectedHosts: true,
         hostMultiplexing: true,
+        // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
         executionNodes: true,
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodesLiveAttach: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,

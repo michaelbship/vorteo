@@ -4471,6 +4471,7 @@ function maybeRegisterExecutionNodeTools(
         workspaceCwd: managed.cwd,
         workspaceRootIdentity: managed.workspaceRootIdentity,
         attachedNodeIds: managed.config.attachedNodeIds,
+        attachedNodeFingerprints: managed.config.attachedNodeFingerprints,
         primaryNodeId: managed.config.primaryNodeId,
       };
     },
