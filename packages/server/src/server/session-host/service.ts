@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { realpath, rename, rm, writeFile } from "node:fs/promises";
+import { realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import pino, { type Logger } from "pino";
@@ -24,6 +24,7 @@ import { createProviderSessionFactory, type HostedClientFactory } from "./provid
 import { createToolRelay, type ToolRelay } from "./tool-relay.js";
 import { DEFAULT_RELEASE_CHECK_MS, readDurableSessionsSettings } from "./settings.js";
 import { DEFAULT_HANG_TIMEOUT_MS, startSessionHostWatchdog } from "./watchdog.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 /** File in the session host directory that receives the service log as JSON lines. */
 export const SESSION_HOST_LOG_FILE_NAME = "host.log";
@@ -60,6 +61,12 @@ export interface SessionHostServiceOptions {
    * to resolving it from process.argv; tests inject it. Undefined means it cannot be told.
    */
   installedRelease?: () => Promise<string | undefined>;
+  /**
+   * The resolved release root reached through the entrypoint path launchd ran. Detects
+   * same-version Host updates (Lab self-updates, source upgrades) where `host-current`
+   * moved to a new release folder without bumping `package.json` version.
+   */
+  installedReleaseRoot?: () => Promise<string | null>;
   /** Defaults to the setting file's releaseCheckMs, else one minute. */
   releaseCheckMs?: number;
 }
@@ -72,6 +79,33 @@ async function installedReleaseFromArgv(): Promise<string | undefined> {
     return resolveDaemonVersion(pathToFileURL(await realpath(entrypoint)).href);
   } catch {
     return undefined;
+  }
+}
+
+/** The release directory that process.argv names once symlinks are resolved. */
+async function installedReleaseRootFromArgv(): Promise<string | null> {
+  const entrypoint = process.argv[1];
+  if (!entrypoint) return null;
+  try {
+    return sessionHostReleaseRoot(await realpath(entrypoint));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Compares two release root paths, falling back to filesystem (dev, ino) identity so
+ * case-insensitive volumes (such as default APFS) never treat two spellings of the
+ * same directory as an installed upgrade.
+ */
+export async function sameReleaseDirectory(a: string | null, b: string | null): Promise<boolean> {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  try {
+    const [statA, statB] = await Promise.all([stat(a), stat(b)]);
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch {
+    return false;
   }
 }
 
@@ -198,11 +232,12 @@ async function loadProviderClientFactory(
  * repository, which the Codex adapter already treats as "no repository".
  */
 async function resolveRepoRoot(cwd: string): Promise<string> {
+  const gitEnv = await gitProcessEnv({ cwd, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
   return new Promise((resolve, reject) => {
     execFile(
       "git",
       ["rev-parse", "--show-toplevel"],
-      { cwd, timeout: 5_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } },
+      { cwd, timeout: 5_000, env: gitEnv },
       (error, stdout) => {
         const root = String(stdout).trim();
         if (error || !root) reject(error ?? new Error("Not inside a git repository."));
@@ -229,7 +264,12 @@ export async function startSessionHostService(
   const exit = options.exit ?? ((code: number) => process.exit(code));
   const shutdownDeadlineMs = options.shutdownDeadlineMs ?? DEFAULT_SHUTDOWN_DEADLINE_MS;
   const release = options.release ?? resolveDaemonVersion(import.meta.url);
+  const runningModulePath = await realpath(fileURLToPath(import.meta.url)).catch(() =>
+    fileURLToPath(import.meta.url),
+  );
+  const runningReleaseRoot = sessionHostReleaseRoot(runningModulePath);
   const installedRelease = options.installedRelease ?? installedReleaseFromArgv;
+  const installedReleaseRoot = options.installedReleaseRoot ?? installedReleaseRootFromArgv;
   const releaseCheckMs =
     options.releaseCheckMs ??
     readDurableSessionsSettings(paseoHome).releaseCheckMs ??
@@ -302,11 +342,31 @@ export async function startSessionHostService(
   async function checkInstalledRelease(): Promise<void> {
     if (upgradePending || shuttingDown) return;
     const installed = await installedRelease();
-    if (!shuttingDown && installed && installed !== release)
+    if (!shuttingDown && installed && installed !== release) {
       markUpgradePending("A newer release is installed; exiting once no session runs", {
         installed,
         running: release,
       });
+      return;
+    }
+    const shouldCheckReleaseRoot =
+      Boolean(options.installedReleaseRoot) ||
+      (Boolean(runningReleaseRoot) && !options.installedRelease);
+    if (!shuttingDown && shouldCheckReleaseRoot) {
+      const installedRoot = await installedReleaseRoot();
+      if (
+        !shuttingDown &&
+        installedRoot &&
+        !(await sameReleaseDirectory(installedRoot, runningReleaseRoot))
+      ) {
+        markUpgradePending("A newer release is installed; exiting once no session runs", {
+          installed: installed ?? release,
+          running: release,
+          installedRoot,
+          runningRoot: runningReleaseRoot,
+        });
+      }
+    }
   }
 
   /** Exits for an upgrade only when no session runs, rechecking after the grace period. */

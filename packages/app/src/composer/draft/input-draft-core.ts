@@ -30,6 +30,7 @@ export function buildDraftAgentControls(input: {
     providerDefinitions: formState.providerDefinitions,
     selectedProvider: formState.selectedProvider,
     selectedProfileId: formState.selectedProfileId,
+    accountChosenByOwner: formState.accountChosenByOwner,
     modeOptions: formState.modeOptions,
     selectedMode: formState.selectedMode,
     onSelectMode: formState.setModeFromUser,

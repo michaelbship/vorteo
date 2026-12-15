@@ -20,11 +20,14 @@ import { Button } from "@/components/ui/button";
 import { useToast } from "@/contexts/toast-context";
 import { AgentProfileRow } from "./agent-profile-row";
 import { toErrorMessage } from "@/utils/error-messages";
+import { useProfileLibrary } from "@/execution-installation/profile-library";
+import { ProviderProfilesReadOnly } from "./provider-profiles-read-only";
 
 export function SharedProviderSection({
   serverId,
   provider,
   embedded = false,
+  listProviderType,
 }: {
   serverId: string;
   provider: string;
@@ -33,6 +36,12 @@ export function SharedProviderSection({
    * rather than as separate sections with cards of their own.
    */
   embedded?: boolean;
+  /**
+   * The provider type whose profiles to list when the installation has the shared profile list.
+   * They are then read only, with a link to Settings › Profiles: this per-provider editor sees
+   * each profile as one model and must never be where a multi-model profile is edited.
+   */
+  listProviderType?: string;
 }) {
   const {
     shared,
@@ -43,6 +52,7 @@ export function SharedProviderSection({
     error: installationError,
   } = useSharedProviderProfiles(serverId, provider);
   const [reviewing, setReviewing] = useState(false);
+  const { library } = useProfileLibrary();
   const [editing, setEditing] = useState<string | null>(null);
   const closeEditor = useCallback(() => setEditing(null), []);
   const { entries } = useProvidersSnapshot(serverId, { cwd: null });
@@ -282,6 +292,25 @@ export function SharedProviderSection({
       ) : null}
     </View>
   );
+
+  // KNOWN-LIMITATION(per-provider-editor-older-coordinators): on a coordinator without the
+  // shared profile list, this per-provider editor stays editable (it is the only editor there,
+  // and such a coordinator has no multi-model profiles); accepted because nothing there can lose
+  // a model; to close: retire it once no supported coordinator lacks the list.
+  if (embedded && listProviderType && library)
+    return (
+      <View testID="shared-provider-profiles">
+        {review}
+        <ProviderProfilesReadOnly
+          providerType={listProviderType}
+          library={library}
+          entries={entries}
+        />
+        <View testID="shared-provider-settings">{defaultsRow(true)}</View>
+        {editor}
+      </View>
+    );
+
   if (embedded)
     return (
       <View testID="shared-provider-profiles">

@@ -20,3 +20,16 @@ export function isSystemManagedWorkspace(
 ): boolean {
   return systemWorkspaceKind(workspace, supported) === "managed";
 }
+
+/** System roles that Project Factory adopts on Vorteo System without overwriting systemMembership. */
+export function fallbackFactoryRoleForSystemRole(
+  role: string | null | undefined,
+): "factory-mechanic" | "factory-builds" | null {
+  if (role === "optimization-runner") return "factory-mechanic";
+  if (role === "builds-runner") return "factory-builds";
+  return null;
+}
+
+export function isSystemFactoryRole(role: string | null | undefined): boolean {
+  return fallbackFactoryRoleForSystemRole(role) !== null;
+}

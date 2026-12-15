@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ProfileLibrarySchema } from "./agent-profile.js";
 import {
   StandingInterruptionSchema,
   CooperativeDrainPreparationSchema,
@@ -609,6 +610,14 @@ export type SupervisorEffectObservation = z.infer<typeof SupervisorEffectObserva
 export const OPERATION_PROGRESS_REPLY = 1;
 
 /**
+ * COMPAT(holdStopsAt): added 2026-12-14. Present only when this protocol build's
+ * `RestartJobSchema` defines the reply-only `holdStopsAt`. A client sends `holdStopsAt=1` only
+ * when this export exists, so it never asks for a field its own strict schema would reject.
+ * Remove it together with the request gate, after 2027-06-14.
+ */
+export const HOLD_STOPS_AT_REPLY = 1;
+
+/**
  * COMPAT(serviceRecoveryLink): present only when this protocol build's `MaintenanceServiceViewSchema`
  * defines the optional `resolvedBy` reply field. A client sends `recoveryLink=1` only when this
  * export exists, so it never asks for a field its own strict schema would reject. Remove it
@@ -715,6 +724,10 @@ export const RestartJobSchema = RestartRequestSchema.extend({
   /** When the hold's deadline falls, as the coordinator actually applies it. */
   holdDeadlineAt: z.string().datetime().optional(),
   holdReleasedAt: z.string().datetime().optional(),
+  // COMPAT(holdStopsAt): added 2026-12-14; reply-only, sent only to clients that request
+  // holdStopsAt=1 and never journaled: the coordinator keeps it in its private hold record.
+  /** An installation's hold: agents were told that turns still running at this time are stopped. */
+  holdStopsAt: z.string().datetime().optional(),
   finishedAt: z.string().datetime().optional(),
   /**
    * The hold passed its deadline and the agent that requested it was not told by the system;
@@ -837,6 +850,12 @@ export const InstallationProfilesSnapshotSchema = ProfileSharingStatusSchema.ext
   workerTeams: z.boolean().optional(),
   uncappedManagedWorkers: z.boolean().optional(),
   providers: z.record(z.string(), ProviderPreferencesSchema),
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. Only for owner clients that send
+   * `X-Vorteo-Profile-Library: 1`; older clients edit `providers` and the coordinator
+   * merges their saves back into this list.
+   */
+  profileLibrary: ProfileLibrarySchema.optional(),
 });
 export type InstallationProfilesSnapshot = z.infer<typeof InstallationProfilesSnapshotSchema>;
 
@@ -846,11 +865,23 @@ export const InstallationProfilesPatchSchema = z.strictObject({
 });
 export type InstallationProfilesPatch = z.infer<typeof InstallationProfilesPatchSchema>;
 
+/** COMPAT(profileLibrary): added 2026-12-09. A save from a client that reads the version 2 list. */
+export const InstallationProfileLibraryPatchSchema = z.strictObject({
+  expectedRevision: z.number().int().positive(),
+  library: ProfileLibrarySchema,
+});
+export type InstallationProfileLibraryPatch = z.infer<typeof InstallationProfileLibraryPatchSchema>;
+
 export const InstallationProfilesAdmissionSchema = z.strictObject({
   installationId: z.string().uuid(),
   environment: ExecutionEnvironmentKindSchema,
   serverId: z.string().min(1),
   preferences: SharedProviderPreferencesSchema,
+  /**
+   * COMPAT(profileLibrary): added 2026-12-09. Sent only to daemons that ask with
+   * `?profileLibrary=1`; older daemons parse this schema strictly and never receive it.
+   */
+  profileLibrary: ProfileLibrarySchema.optional(),
 });
 export type InstallationProfilesAdmission = z.infer<typeof InstallationProfilesAdmissionSchema>;
 

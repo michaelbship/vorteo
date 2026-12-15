@@ -92,89 +92,31 @@ export type PreviewGallery = z.infer<typeof PreviewGallerySchema>;
 
 export const PublishPreviewSchema = z
   .object({
-    title: z
-      .string()
-      .trim()
-      .min(1)
-      .max(200)
-      .describe(
-        "Vivid, memorable Title Case name describing what the owner will see (never a raw lowercase script or branch slug like 'preview', 'web', or 'issue-720').",
-      ),
-    description: z
-      .string()
-      .trim()
-      .max(500)
-      .optional()
-      .describe("Short summary shown alongside the artifact or live preview link."),
-    kind: PreviewKindSchema.describe(
-      "web: an HTML page or site. deck: HTML slides. image: one image file. pdf: one PDF file. url: a live page that is not frozen, such as a running preview.",
-    ),
-    lineage: z
-      .string()
-      .trim()
-      .min(1)
-      .max(120)
-      .describe(
-        "Stable key for this artifact, for example genii-deck. Publishing again with the same key adds a new version to the same gallery entry.",
-      ),
-    path: z
-      .string()
-      .max(4000)
-      .optional()
-      .describe(
-        "Absolute path to the file or directory to freeze. Required unless kind is url. A directory is copied whole, without node_modules, .git or symlinks.",
-      ),
-    entry: z
-      .string()
-      .max(500)
-      .optional()
-      .describe("Entry file inside a directory path. Defaults to index.html."),
-    url: z
-      .string()
-      .max(2000)
-      .optional()
-      .describe("Required when kind is url: the https preview link the owner can open."),
-    thumbnailPath: z
-      .string()
-      .max(4000)
-      .optional()
-      .describe(
-        "Optional absolute path to a preview image file (PNG, JPEG, WebP, GIF, AVIF, or SVG) shown as a compact thumbnail tile on kind: url live preview rows.",
-      ),
-    note: z
-      .string()
-      .max(2000)
-      .optional()
-      .describe("What changed in this version, or what you want feedback on."),
+    title: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(500).optional(),
+    kind: PreviewKindSchema,
+    lineage: z.string().trim().min(1).max(120),
+    path: z.string().max(4000).optional(),
+    entry: z.string().max(500).optional(),
+    url: z.string().max(2000).optional(),
+    thumbnailPath: z.string().max(4000).optional(),
+    note: z.string().max(2000).optional(),
     variantSet: z
       .object({
-        key: z
-          .string()
-          .trim()
-          .min(1)
-          .max(120)
-          .describe("Shared key for the options being compared."),
+        key: z.string().trim().min(1).max(120),
         title: z.string().trim().min(1).max(200).optional(),
-        label: z
-          .string()
-          .trim()
-          .min(1)
-          .max(80)
-          .describe("This option's name, for example A or Serif."),
+        label: z.string().trim().min(1).max(80),
       })
       .strict()
-      .optional()
-      .describe(
-        "Publish several options with the same key so the owner can pick a winner with a reason.",
-      ),
+      .optional(),
   })
   .strict();
 export type PublishPreviewInput = z.infer<typeof PublishPreviewSchema>;
 
 export const GetPreviewFeedbackSchema = z
   .object({
-    lineage: z.string().trim().min(1).max(120).optional().describe("Limit to one artifact."),
-    versionId: PreviewVersionIdSchema.optional().describe("Limit to one version."),
+    lineage: z.string().trim().min(1).max(120).optional(),
+    versionId: PreviewVersionIdSchema.optional(),
   })
   .strict();
 export type GetPreviewFeedbackInput = z.infer<typeof GetPreviewFeedbackSchema>;

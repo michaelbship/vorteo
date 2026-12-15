@@ -842,7 +842,12 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
     await firstRow.getByRole("checkbox", { name: "Complete First agent-created task" }).click();
     await expect(spinner).not.toBeAttached();
     await expect(page.getByTestId("checklist-count")).toHaveText("1 / 1");
-    await page.getByTestId("checklist-clear-completed").click();
+    // Clearing deletes for good, so it asks first.
+    // The browser's confirmation holds the press open until it is answered, so answer it first.
+    const ask = page.waitForEvent("dialog", { timeout: 10_000 });
+    const pressed = page.getByTestId("checklist-clear-completed").click();
+    await (await ask).accept();
+    await pressed;
     await expect(page.getByTestId("agent-task-progress-card")).not.toBeAttached();
     await client.mutateAgentChecklist(agent.agentId, {
       operation: "create",
@@ -1013,7 +1018,18 @@ test("manual checklist controls preserve drafts and report conflicts at 1400px",
     });
     const clear = page.getByTestId("checklist-clear-completed");
     await expect(clear).toBeVisible();
-    await clear.click();
+    // Clearing deletes for good, so it asks first; declining keeps every task.
+    const declined = page.waitForEvent("dialog", { timeout: 10_000 });
+    const firstPress = clear.click();
+    const firstAsk = await declined;
+    expect(firstAsk.message()).toContain("Delete 2 completed tasks?");
+    await firstAsk.dismiss();
+    await firstPress;
+    await expect(page.getByTestId("checklist-count")).toHaveText("2 / 4");
+    const accepted = page.waitForEvent("dialog", { timeout: 10_000 });
+    const secondPress = clear.click();
+    await (await accepted).accept();
+    await secondPress;
     await expect(page.getByTestId("checklist-count")).toHaveText("0 / 2");
     await expect(clear).not.toBeAttached();
     const remaining = await client.getAgentChecklist(agent.agentId);
@@ -1348,7 +1364,8 @@ test.describe("Background work", () => {
         await expect(card).toBeVisible({ timeout: 30_000 });
         await card.scrollIntoViewIfNeeded();
 
-        // Running work leads in the order it started; what ended follows, most recent first.
+        // What did not finish leads, then running work, then what ended, newest first in each:
+        // a failure by when it ended, running work by when it started.
         const rows = card.locator('[data-testid^="background-work-row-"]');
         await expect(rows).toHaveCount(6);
         expect(
@@ -1359,11 +1376,11 @@ test.describe("Background work", () => {
           }),
         ).toEqual(
           [
-            "mock-dev",
-            "mock-ci",
             "mock-lost",
-            "mock-old-watch",
             "mock-tests",
+            "mock-ci",
+            "mock-dev",
+            "mock-old-watch",
             "mock-typecheck",
           ].map((id) => `background-work-row-${id}`),
         );

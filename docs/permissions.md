@@ -135,6 +135,15 @@ its parent's records with this tool. Retrieval guidance lives in the tool
 description so owner prompts and transcript text remain unchanged. Records are
 retained across task archive and daemon restart.
 
+A receipt whose text starts with `! ` can be the owner's request to run a shell
+command, and one that starts with `[Ran from the agent's reply] ! ` a request to
+run a code block an agent wrote. The daemon writes the receipt when it admits
+the request, before the command starts, so a receipt does not show that the
+command ran; the owner command record holds the outcome. An ordinary owner
+message can also start with either text, and is read as a message. When a
+receipt is a command request, nothing in its command, comments included, is an
+owner statement.
+
 This is review evidence, not an executable permission grant. Actor, target,
 actions and supersession still require interpretation of the original words.
 There is no automatic grant extraction or legacy transcript backfill. The

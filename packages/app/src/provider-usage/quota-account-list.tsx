@@ -14,7 +14,10 @@ import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { usePanelStore } from "@/stores/panel-store";
 
+import { AccountOrderBox } from "./account-order-box";
+import { accountOrderLine, topOfQuotaList } from "./account-order-line";
 import { bestChoice, rankedRows, type BestChoice, type RankedAccount } from "./best-account";
+import { useAccountOrderStatus } from "./use-account-order";
 import { providerConnectionAction } from "./connection-action";
 import { formatAmount } from "./format";
 import type { QuotaAccount, QuotaBalanceRow, QuotaWindowRow } from "./global-quota";
@@ -31,20 +34,20 @@ import {
   type DayTick,
 } from "./runway";
 import { DayAxis, LaneLabels, RunwayLane } from "./runway-lane";
-import { deriveTone } from "./tone";
+import { usageTone } from "./tone";
 import type { ProviderUsageTone, ProviderUsageView } from "./types";
 
 const OBSERVED_NOTE = "From last limit message";
 
 type Tone = "ok" | "warning" | "danger" | "stale";
 
-/** Matches the usage tiles: a provider's own tone wins, else tone.ts thresholds. */
+/** Matches the usage bars: amber when low or nearly out, red only when nothing is left. */
 function toneOf(
   remaining: number | null,
   { stale = false, tone = null }: { stale?: boolean; tone?: ProviderUsageTone | null } = {},
 ): Tone {
   if (stale) return "stale";
-  const derived = tone ?? deriveTone(remaining === null ? null : 100 - remaining);
+  const derived = usageTone(remaining === null ? null : 100 - remaining, tone);
   if (derived === "danger" || derived === "warning") return derived;
   return "ok";
 }
@@ -64,9 +67,14 @@ export function QuotaAccountList({
   const rows = useMemo(() => rankedRows(accounts, now), [accounts, now]);
   const choice = useMemo(() => bestChoice(rows, now), [rows, now]);
   const ticks = useMemo(() => dayTicks(now), [now]);
+  // While moves are on, the order's line takes Best now's place; never both, nothing while off.
+  const { status: order } = useAccountOrderStatus(serverId);
+  const line = useMemo(() => accountOrderLine(order, accounts), [order, accounts]);
+  const top = topOfQuotaList(line, choice !== null);
   return (
     <View style={styles.list}>
-      {choice ? <BestNow choice={choice} /> : null}
+      {top === "order" && line ? <AccountOrderBox line={line} now={now} /> : null}
+      {top === "best" && choice ? <BestNow choice={choice} /> : null}
       <View style={[taskCardStyles.proseInset, styles.axis]}>
         <DayAxis ticks={ticks} />
       </View>

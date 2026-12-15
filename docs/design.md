@@ -354,6 +354,8 @@ Status pills use the status token for text on the shared `surface3` and `border`
 
 Status marks say how a thread, a workspace, a sub-agent or a Factory role is doing, and each state has exactly one. `agentStateMark` (`packages/app/src/utils/sidebar-agent-state.ts`) gives each state its mark beside the word `agentStateWord` gives it, and `<StatusMark>` (`packages/app/src/components/status-mark.tsx`) draws it. Sidebar rows (including the review-wait hourglass) and status headings, the compact sidebar strip, tabs, the tab switcher, the command palette, sub-agent rows and the sub-agent pill, project icons, Factory role chips and the Factory card's Needs you row, the workspace hover card and the hover key all render `<StatusMark>` rather than drawing their own.
 
+In the project list, a workspace with two or more threads shows its thread count with a caret just before the row's trailing area. Pressing it folds the workspace's own threads out under the row, one sidebar level in: each line draws `<StatusMark>`, the thread's title, its open-question badge and its state word, most urgent first in the hover key's order and the newest first within a state, and pressing a line opens that thread. Lines are 28px on desktop and 44px on touch. Workspaces start folded and the choice is remembered on the device. Each line's tooltip explains its mark with the same mark, and the workspace hover card explains the count (`packages/app/src/components/sidebar/workspace-thread-rows.tsx`).
+
 | State           | Mark                         |
 | --------------- | ---------------------------- |
 | Needs input     | Amber filled circle with a ! |
@@ -445,6 +447,10 @@ Installed web app icons and the manifest use content-addressed filenames. Keep o
 ### Transient card status
 
 Brief progress messages belong at the right edge of the heading, immediately before its action buttons. Use `CardHeaderStatus` as a mounted single-line slot, including while idle, so status changes cannot add a row or change card height. Truncate long text visually while preserving its accessible label. Keep persistent errors and recovery controls in the body where users can read and act on them. Settings sections expose the same slot through `status`.
+
+### Card list order
+
+Lists in conversation cards share one order. Need decides the group, in the sidebar's status order (`STATUS_BUCKET_ORDER`): needs input, failed, ready to review, working, then done. Inside a group the newest is first, by when the row entered its state, so a row moves only when its state changes; use `orderCardRows` (`packages/app/src/card-list/order.ts`). When a record's time also moves for changes that are not a state change, such as a rename, keep the first time seen while the row stays in its state. A row that moves to another group while the list is on screen is tinted for 1.6 seconds, in its new state's status colour or the row hover fill for grey states, then fades over 0.4 seconds; nothing is tinted on first render or for a move made while the list was hidden, a second move restarts the tint, and reduced motion keeps the hold and drops only the fade (`useBandChangeTints`, `CardRowTint`). While anything above them is live, more than three ended rows fold behind one line that names the most recent of them (`foldsEndedRows`). Background work follows the order: failed and lost work first, then running work, then what ended. Where this guide already gives a card its own order, that order stands: the journal and the conversation keep the order they were written, and the message queue keeps its sending order.
 
 ### Conversation card disclosures
 

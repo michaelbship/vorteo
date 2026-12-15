@@ -41,10 +41,13 @@ import type {
 import {
   buildProviderRegistry,
   shutdownAgentClients,
+  toProviderAccountMetadata,
   type ProviderDefinition,
   type ResolveFactoryManagedCodexAccount,
 } from "./provider-registry.js";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
+import { accountState, isFoundAccount } from "@getpaseo/protocol/account-state";
+import type { ProviderDetection } from "@getpaseo/protocol/agent-types";
 import { applyMutableProviderConfigToOverrides } from "../daemon-config-store.js";
 import {
   formatProviderDiagnostic,
@@ -58,8 +61,18 @@ import {
 } from "./agent-configuration-validator.js";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import type { HostKeyStore } from "../host-keys/host-key-store.js";
+import { providerFailureDetail } from "../gateway/gateway-provider.js";
+import type { GatewaySource } from "../gateway/gateway-source.js";
 
 const DEFAULT_REFRESH_TIMEOUT_MS = 120_000;
+/** How soon a found sign-in's availability check that could not finish is tried again. */
+const AVAILABILITY_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000] as const;
+
+/** The wait before retry number `attempt` (from 0): 1, then 5, then every 15 minutes. */
+function retryDelay(attempt: number): number {
+  return AVAILABILITY_RETRY_MS[Math.min(attempt, AVAILABILITY_RETRY_MS.length - 1)]!;
+}
 const MAX_REFRESH_TIMEOUT_MS = 2_147_483_647;
 const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 120_000;
 const PROVIDER_REFRESH_DEADLINE_ENV = "PASEO_PROVIDER_REFRESH_TIMEOUT_MS";
@@ -132,9 +145,24 @@ export interface ProviderSnapshotManagerOptions {
   /** Routes eligible sessions through the durable session host. */
   sessionHost?: HostedSessionRouting;
   resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
-  /** The daemon's home folder, which holds the Claude memory pools. */
+  /**
+   * Whether this daemon belongs to an installation, read at each check. There a provider's own
+   * sign-in that nobody switched on or off is found-only: used while it is ready, and otherwise
+   * published as unavailable and off, never as an error. Standalone daemons keep their defaults.
+   */
+  isInstallation?: () => boolean;
+  /** The daemon's one host key store, for model gateway accounts. */
+  hostKeys?: HostKeyStore;
+  /** Where gateway accounts' models come from. */
+  gatewaySource?: GatewaySource;
+  /** Where gateway accounts' own Claude folders live. */
+  gatewayAccountsRoot?: string;
+  /** The daemon's home folder, which holds the host key store a gateway's key helper reads and the Claude memory pools. */
   paseoHome?: string;
 }
+
+/** How a provider's own sign-in stands with the owner: never chosen, or chosen. */
+type FoundKind = "found-only" | "chosen";
 
 interface ProviderSnapshotRefreshOptions {
   cwd: string;
@@ -231,7 +259,7 @@ interface RegistryGeneration {
   order: readonly AgentProvider[];
   providerStates: ReadonlyMap<
     AgentProvider,
-    { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction }
+    { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction; foundOnly: boolean }
   >;
 }
 
@@ -261,8 +289,22 @@ export class ProviderSnapshotManager {
   private readonly openCodeBridge?: OpenCodeBridge;
   private readonly sessionHost?: HostedSessionRouting;
   private readonly resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
+  private readonly hostKeys?: HostKeyStore;
+  private readonly gatewaySource?: GatewaySource;
+  private readonly gatewayAccountsRoot?: string;
   private readonly paseoHome?: string;
   private readonly isDev: boolean;
+  private readonly isInstallation: () => boolean;
+  /** Availability-only answers for found sign-ins, used by usage paths; see foundAvailability. */
+  private readonly availabilityChecks = new Map<
+    AgentProvider,
+    Promise<void> | boolean | { retryAt: number; failures: number }
+  >();
+  /** Found sign-ins whose settled check failed: attempts so far, and when to check again. */
+  private readonly failedSignInRechecks = new Map<
+    AgentProvider,
+    { retryAt: number; attempts: number; running: boolean }
+  >();
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
   private providerOverrides: Record<string, ProviderOverride> | undefined;
@@ -283,11 +325,15 @@ export class ProviderSnapshotManager {
     this.openCodeBridge = options.openCodeBridge;
     this.sessionHost = options.sessionHost;
     this.resolveFactoryManagedCodexAccount = options.resolveFactoryManagedCodexAccount;
+    this.hostKeys = options.hostKeys;
+    this.gatewaySource = options.gatewaySource;
+    this.gatewayAccountsRoot = options.gatewayAccountsRoot;
     this.paseoHome = options.paseoHome;
     if (this.sessionHost && this.resolveFactoryManagedCodexAccount) {
       this.sessionHost.resolveFactoryManagedCodexAccount = this.resolveFactoryManagedCodexAccount;
     }
     this.isDev = options.isDev === true;
+    this.isInstallation = options.isInstallation ?? (() => false);
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
     this.providerOverrides = options.providerOverrides;
@@ -298,7 +344,9 @@ export class ProviderSnapshotManager {
       this.refreshTimeoutMs,
     );
     this.generation = this.createGeneration(
-      this.buildRegistry(this.runtimeSettings, this.providerOverrides),
+      this.buildRegistry(this.runtimeSettings, this.providerOverrides, {
+        allowUnresolvedPluginExtends: true,
+      }),
       this.providerOverrides,
     );
     this.providerClients = {
@@ -326,6 +374,26 @@ export class ProviderSnapshotManager {
     const providers = this.resolveRefreshProviders(options.providers);
     const providersToRefresh = providers ?? this.getProviderIds();
     await this.refreshProviders(target, providersToRefresh);
+  }
+
+  /**
+   * The owner's Test succeeded with this key: gateway accounts latched on rejecting it ask their
+   * gateway again now, so their status follows the Test instead of waiting for a restart.
+   */
+  gatewayKeyAccepted(test: { key: string; address: string; plainHttp: boolean }): void {
+    this.refreshReopenedGateways(this.gatewaySource?.keyAccepted(test) ?? []);
+  }
+
+  /** The coordinator delivered this gateway account's key again: a cached rejection may retry. */
+  gatewayKeyDelivered(accountId: string): void {
+    if (this.gatewaySource?.keyDelivered(accountId)) this.refreshReopenedGateways([accountId]);
+  }
+
+  private refreshReopenedGateways(reopened: string[]): void {
+    if (!reopened.length) return;
+    void this.refreshSettingsSnapshot({ providers: reopened }).catch((error: unknown) => {
+      this.logger.warn({ err: error }, "Failed to refresh gateway accounts after an accepted key");
+    });
   }
 
   async refreshSettingsSnapshot(
@@ -396,6 +464,10 @@ export class ProviderSnapshotManager {
     return this.generation.definitions[provider]?.label ?? provider;
   }
 
+  getProviderDefinition(provider: AgentProvider): ProviderDefinition | undefined {
+    return this.generation.definitions[provider];
+  }
+
   getAgentManagerProviderState(): AgentManagerProviderState {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
@@ -435,10 +507,14 @@ export class ProviderSnapshotManager {
   private warnUnknownProviderOverrides(): void {
     if (!this.pluginProvidersSettled) return;
     for (const [provider, override] of Object.entries(this.providerOverrides ?? {})) {
-      const unmatched =
-        !override.extends && !override.removed && !this.generation.definitions[provider];
+      const unmatched = !override.removed && !this.generation.definitions[provider];
       if (unmatched) {
-        this.logger.warn({ provider }, "Provider override matches no registered provider");
+        this.logger.warn(
+          { provider, ...(override.extends ? { extends: override.extends } : {}) },
+          override.extends
+            ? "Derived provider extends no registered provider"
+            : "Provider override matches no registered provider",
+        );
       }
     }
   }
@@ -462,14 +538,18 @@ export class ProviderSnapshotManager {
         previousPlugins[provider] !== plugins[provider] &&
         !this.providerOverrides?.[provider]?.extends,
     );
-    const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides);
+    const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides, {
+      allowUnresolvedPluginExtends: true,
+    });
     const changed = new Set<AgentProvider>();
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
+      const baseProviderId = after?.derivedFromProviderId;
       const registrationChanged =
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends;
+        (previousPlugins[provider] !== plugins[provider] &&
+          !this.providerOverrides?.[provider]?.extends) ||
+        Boolean(baseProviderId && previousPlugins[baseProviderId] !== plugins[baseProviderId]);
       if (
         registrationChanged ||
         !before ||
@@ -512,7 +592,9 @@ export class ProviderSnapshotManager {
     const override = this.providerOverrides?.[handle.provider];
     const overrides = { ...this.providerOverrides };
     if (override) overrides[handle.provider] = { ...override, removed: false };
-    const registry = this.buildRegistry(this.runtimeSettings, overrides);
+    const registry = this.buildRegistry(this.runtimeSettings, overrides, {
+      allowUnresolvedPluginExtends: true,
+    });
     const definition = registry[handle.provider];
     if (!definition)
       throw new Error(
@@ -698,7 +780,20 @@ export class ProviderSnapshotManager {
       baseProviderOverrides,
       mutableProviders,
     );
-    const definitions = this.buildRegistry(runtimeSettings, providerOverrides);
+    const preservedUnresolvedPluginExtends = new Set<string>();
+    for (const [providerId, override] of Object.entries(providerOverrides ?? {})) {
+      const existing = this.providerOverrides?.[providerId];
+      if (
+        override.extends &&
+        existing?.extends === override.extends &&
+        !this.generation.definitions[providerId]
+      ) {
+        preservedUnresolvedPluginExtends.add(providerId);
+      }
+    }
+    const definitions = this.buildRegistry(runtimeSettings, providerOverrides, {
+      allowUnresolvedPluginExtends: preservedUnresolvedPluginExtends,
+    });
     const changed = new Set<AgentProvider>();
     const clients = { ...this.providerClients };
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
@@ -709,6 +804,13 @@ export class ProviderSnapshotManager {
         delete clients[provider];
       } else {
         definitions[provider] = before;
+        // Switching a found sign-in on or off from no choice keeps its configuration but changes
+        // how its check is published, so it is checked again.
+        if (
+          this.foundKind(provider, this.providerOverrides) !==
+          this.foundKind(provider, providerOverrides)
+        )
+          changed.add(provider);
       }
     }
     Object.assign(clients, this.extraClients);
@@ -732,6 +834,8 @@ export class ProviderSnapshotManager {
   ): void {
     for (const provider of changed) {
       this.generation.providerStates.get(provider)?.discoveryLimit.clearQueue();
+      this.availabilityChecks.delete(provider);
+      this.failedSignInRechecks.delete(provider);
     }
     this.generation = generation;
     this.providerClients = clients;
@@ -790,16 +894,23 @@ export class ProviderSnapshotManager {
   private buildRegistry(
     runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
     providerOverrides: Record<string, ProviderOverride> | undefined,
+    options?: { allowUnresolvedPluginExtends?: boolean | ReadonlySet<string> },
   ): Record<AgentProvider, ProviderDefinition> {
     const registry = buildProviderRegistry(this.logger, {
       runtimeSettings,
       providerOverrides,
       pluginProviders: this.pluginProviders.definitions(),
+      ...(options?.allowUnresolvedPluginExtends !== undefined
+        ? { allowUnresolvedPluginExtends: options.allowUnresolvedPluginExtends }
+        : {}),
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
       sessionHost: this.sessionHost,
       resolveFactoryManagedCodexAccount: this.resolveFactoryManagedCodexAccount,
+      hostKeys: this.hostKeys,
+      gatewayAccountsRoot: this.gatewayAccountsRoot,
+      gatewaySource: this.gatewaySource,
       paseoHome: this.paseoHome,
       isDev: this.isDev,
     });
@@ -816,7 +927,8 @@ export class ProviderSnapshotManager {
           client.resolveCreateConfig?.bind(client) ?? definition.resolveCreateConfig,
         isCreateConfigUnattended:
           client.isCreateConfigUnattended?.bind(client) ?? definition.isCreateConfigUnattended,
-        fetchCatalog: (options, _client, context) => client.fetchCatalog(options, context),
+        fetchCatalog: (fetchOptions, _client, context) =>
+          client.fetchCatalog(fetchOptions, context),
       };
     }
 
@@ -862,6 +974,128 @@ export class ProviderSnapshotManager {
       throw new Error(entry.error ?? `Failed to load provider '${entry.provider}'`);
     }
     throw new Error(`Provider '${entry.provider}' is not available`);
+  }
+
+  /**
+   * Providers nothing may read or use: switched off in the daemon's config, or a provider's own
+   * sign-in nobody chose that this daemon does not report ready. Usage readers and plugin usage
+   * sources consult this one list.
+   */
+  providersOutOfUse(): AgentProvider[] {
+    const off = new Set(
+      Object.entries(this.providerOverrides ?? {}).flatMap(([provider, override]) =>
+        override.enabled === false ? [provider] : [],
+      ),
+    );
+    const global = this.targets.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.snapshot.records;
+    for (const provider of this.generation.order) {
+      const entry = global?.find((record) => record.entry.provider === provider)?.entry;
+      const settled = entry && entry.status !== "loading";
+      if (settled) this.recheckFailedFoundSignIn(provider, entry);
+      const state = accountState({
+        choice: this.providerOverrides?.[provider]?.enabled,
+        kind: this.foundKind(provider) ? "found" : "added",
+        signedIn: settled
+          ? entry.status === "ready" && entry.enabled
+          : this.foundAvailability(provider),
+      });
+      if (state !== "on") off.add(provider);
+    }
+    return [...off].sort();
+  }
+
+  /**
+   * A found sign-in nobody chose whose settled check failed (a timeout, or a Host that could not
+   * read the credential) has no answer yet. Its catalogue is checked again 1, 5, then every 15
+   * minutes after the failure was seen, each delay counted from when the last attempt finished,
+   * for as long as the checks keep failing. A definite sign-out stays settled.
+   */
+  private recheckFailedFoundSignIn(provider: AgentProvider, entry: ProviderSnapshotEntry): void {
+    if (entry.detected !== "check-failed" || this.foundKind(provider) !== "found-only") {
+      this.failedSignInRechecks.delete(provider);
+      return;
+    }
+    const known = this.failedSignInRechecks.get(provider);
+    if (!known) {
+      this.failedSignInRechecks.set(provider, {
+        retryAt: Date.now() + retryDelay(0),
+        attempts: 0,
+        running: false,
+      });
+      return;
+    }
+    if (known.running || this.destroyed || Date.now() < known.retryAt) return;
+    known.running = true;
+    known.attempts += 1;
+    void this.refreshSettingsSnapshot({ providers: [provider] })
+      .catch((error: unknown) => {
+        this.logger.warn({ err: error, provider }, "Found sign-in recheck failed");
+      })
+      .finally(() => {
+        // Scheduled whatever the attempt published: a repeated failure may leave the same entry.
+        known.running = false;
+        known.retryAt = Date.now() + retryDelay(known.attempts);
+      });
+  }
+
+  /**
+   * For usage paths that never ask for a catalogue (the background sampler with no client open):
+   * whether a found sign-in nobody chose answers its availability check, which for Claude asks
+   * whether it is signed in. Only that check runs, once per provider and configuration, never a
+   * catalogue. Undefined until it has answered; a settled snapshot entry takes precedence.
+   */
+  private foundAvailability(provider: AgentProvider): boolean | undefined {
+    if (this.foundKind(provider) !== "found-only") return undefined;
+    const known = this.availabilityChecks.get(provider);
+    if (typeof known === "boolean") return known;
+    // A check that could not finish is unknown, and is retried after 1, 5, then every 15 minutes.
+    if (known && !("retryAt" in known)) return undefined;
+    if (known && Date.now() < known.retryAt) return undefined;
+    const failures = known?.failures ?? 0;
+    const definition = this.generation.definitions[provider];
+    if (!definition?.enabled) return undefined;
+    const client = this.ensureClient(provider, definition);
+    const run = async (): Promise<void> => {
+      let answer: boolean | { retryAt: number; failures: number };
+      try {
+        answer = await withTimeout(
+          client.isAvailable(undefined, createFetchCatalogOptions({ scope: "global" }, false)),
+          this.refreshTimeoutMs,
+          `Timed out checking ${provider}`,
+        );
+      } catch (error) {
+        // Signed out is an answer; a timeout or failed check is not, so it is tried again later.
+        const delay = retryDelay(failures);
+        answer =
+          detectionOf(error) === "signed-out"
+            ? false
+            : { retryAt: Date.now() + delay, failures: failures + 1 };
+      }
+      // A configuration change since the check began discards its answer.
+      if (this.availabilityChecks.get(provider) === check)
+        this.availabilityChecks.set(provider, answer);
+    };
+    // Registered before the provider is asked, so even an immediate throw lands in run's catch.
+    const check = Promise.resolve().then(run);
+    this.availabilityChecks.set(provider, check);
+    return undefined;
+  }
+
+  /** A provider's own sign-in on an installation daemon, and whether the owner chose it. */
+  private foundKind(
+    provider: AgentProvider,
+    overrides: Record<string, ProviderOverride> | undefined = this.providerOverrides,
+  ): FoundKind | null {
+    const override = overrides?.[provider];
+    // Built-in providers only: plugin providers keep their own behaviour.
+    if (
+      !this.isInstallation() ||
+      !BUILTIN_PROVIDER_IDS.includes(provider) ||
+      this.pluginProviders.has(provider) ||
+      !isFoundAccount(provider, override)
+    )
+      return null;
+    return override?.enabled === undefined ? "found-only" : "chosen";
   }
 
   private requireProvider(provider: AgentProvider): ProviderDefinition {
@@ -913,6 +1147,18 @@ export class ProviderSnapshotManager {
     }
   }
 
+  private resolveAccountsMetadata(
+    definition: ProviderDefinition,
+    definitions: Record<AgentProvider, ProviderDefinition>,
+  ) {
+    const raw =
+      definition.accounts ??
+      (definition.derivedFromProviderId
+        ? definitions[definition.derivedFromProviderId]?.accounts
+        : undefined);
+    return toProviderAccountMetadata(raw);
+  }
+
   private createGeneration(
     definitions: Record<AgentProvider, ProviderDefinition>,
     overrides: Record<string, ProviderOverride> | undefined,
@@ -924,30 +1170,38 @@ export class ProviderSnapshotManager {
     );
     const providerStates = new Map<
       AgentProvider,
-      { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction }
+      { initial: ProviderSnapshotRecord; discoveryLimit: LimitFunction; foundOnly: boolean }
     >();
     for (const provider of order) {
       const definition = definitions[provider]!;
       const previous = this.generation?.providerStates.get(provider);
-      if (this.generation?.definitions[provider] === definition) {
-        providerStates.set(provider, previous!);
+      // A found sign-in nobody chose is off until its first check says it is ready.
+      const foundOnly = this.foundKind(provider, overrides) === "found-only";
+      if (
+        this.generation?.definitions[provider] === definition &&
+        previous?.foundOnly === foundOnly
+      ) {
+        providerStates.set(provider, previous);
         continue;
       }
       const custom =
         this.pluginProviders.has(provider) ||
         (!BUILTIN_PROVIDER_IDS.includes(provider) && !!overrides?.[provider]?.extends);
+      const accounts = this.resolveAccountsMetadata(definition, definitions);
       providerStates.set(provider, {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
         initial: identifyEntry({
           provider,
           status: definition.enabled ? "loading" : "unavailable",
-          enabled: definition.enabled,
+          enabled: definition.enabled && !foundOnly,
           source: custom ? "custom" : "builtin",
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,
           defaultModeId: definition.defaultModeId ?? null,
+          ...(accounts ? { accounts } : {}),
         }),
+        foundOnly,
       });
     }
     return { definitions, order, providerStates };
@@ -1041,11 +1295,13 @@ export class ProviderSnapshotManager {
       if (currentBinding() !== binding) return currentBinding()?.promise;
       binding.force = false;
       binding.key = undefined;
-      binding.failure = identifyEntry({
-        ...this.generation.providerStates.get(provider)!.initial.entry,
-        status: "error",
-        error: toErrorMessage(error),
-      });
+      binding.failure = identifyEntry(
+        keyFailureEntry(
+          this.generation.providerStates.get(provider)!.initial.entry,
+          this.foundKind(provider),
+          error,
+        ),
+      );
       this.publishTargets([snapshotCwd]);
       return;
     }
@@ -1122,6 +1378,10 @@ export class ProviderSnapshotManager {
       publish: setEntry,
     } = options;
 
+    const found = this.foundKind(provider);
+    // A found sign-in nobody chose that cannot be used is not there: off, and never an error.
+    const notThere = (detected: ProviderDetection, host: Partial<ProviderSnapshotEntry> = {}) =>
+      setEntry({ ...base, status: "unavailable", enabled: false, detected, ...host });
     try {
       const catalog = await runProviderRefreshWithDeadline({
         label: definition.label,
@@ -1134,6 +1394,9 @@ export class ProviderSnapshotManager {
             ),
           );
           if (!available) {
+            // A reason with a code (a gateway key missing on this host) is the entry's error.
+            const reason = await client.unavailableReason?.();
+            if (reason) throw reason;
             return null;
           }
 
@@ -1141,7 +1404,14 @@ export class ProviderSnapshotManager {
         },
       });
       if (!catalog) {
-        setEntry({ ...base, status: "unavailable", enabled: true });
+        if (found === "found-only") notThere("missing");
+        else
+          setEntry({
+            ...base,
+            status: "unavailable",
+            enabled: true,
+            ...(found ? { detected: "missing" as const } : {}),
+          });
         return;
       }
 
@@ -1164,22 +1434,20 @@ export class ProviderSnapshotManager {
         fetchedAt: new Date().toISOString(),
       });
     } catch (error) {
-      const hostGrantExpiresAt =
-        error instanceof ClaudeAuthenticationError && error.code === "HOST_CREDENTIAL_UNAVAILABLE"
-          ? error.hostGrantExpiresAt
-          : undefined;
+      // Kept on a found sign-in too, so the grant's expiry rechecks it (resolveCatalog).
+      const host = hostCredentialFields(error);
+      if (found === "found-only") {
+        notThere(detectionOf(error), host);
+        return;
+      }
       const emitted = setEntry({
         ...base,
         status: "error",
         enabled: true,
         error: toErrorMessage(error),
-        ...(hostGrantExpiresAt !== undefined
-          ? {
-              hostCredentialUnavailable: true,
-              hostGrantExpiresAt,
-              fetchedAt: new Date().toISOString(),
-            }
-          : {}),
+        ...(found ? { detected: detectionOf(error) } : {}),
+        ...providerFailureDetail(error),
+        ...host,
       });
       if (emitted) {
         this.logger.warn(
@@ -1347,4 +1615,51 @@ export function sameSnapshotRecords(
       );
     })
   );
+}
+
+/** The Host credential diagnosis a failed Claude check carries, if any. */
+function hostCredentialFields(error: unknown): Partial<ProviderSnapshotEntry> {
+  if (!(error instanceof ClaudeAuthenticationError) || error.code !== "HOST_CREDENTIAL_UNAVAILABLE")
+    return {};
+  const hostGrantExpiresAt = error.hostGrantExpiresAt;
+  if (hostGrantExpiresAt === undefined) return {};
+  return {
+    hostCredentialUnavailable: true,
+    hostGrantExpiresAt,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/** A failed key resolution follows the found-sign-in rule like any other failed check. */
+function keyFailureEntry(
+  initial: ProviderSnapshotEntry,
+  found: FoundKind | null,
+  error: unknown,
+): ProviderSnapshotEntry {
+  return found === "found-only"
+    ? { ...initial, status: "unavailable", enabled: false, detected: detectionOf(error) }
+    : {
+        ...initial,
+        status: "error",
+        error: toErrorMessage(error),
+        ...(found ? { detected: detectionOf(error) } : {}),
+      };
+}
+
+/** A provider check that says "sign in" carries the code SIGN_IN_REQUIRED (Claude does). */
+function detectionOf(error: unknown): ProviderDetection {
+  const code =
+    typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+  return code === "SIGN_IN_REQUIRED" ? "signed-out" : "check-failed";
+}
+
+/**
+ * A built-in provider's own sign-in that nobody chose, while its first check runs: published as
+ * loading and off so nothing uses it yet. A provider switched off is published as unavailable,
+ * never as loading, so this shape means "wait for the check", not "refuse".
+ */
+export function isFoundSignInAwaitingCheck(
+  entry: Pick<ProviderSnapshotEntry, "status" | "enabled" | "source">,
+): boolean {
+  return entry.status === "loading" && !entry.enabled && entry.source === "builtin";
 }

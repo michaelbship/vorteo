@@ -165,6 +165,17 @@ describe("test-daemon-connection connectToDaemon", () => {
     await client.close();
   });
 
+  it("puts a probe client that the host runtime can adopt in wire provider-snapshot mode", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const { client } = await connectToDaemon(
+      { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" },
+      undefined,
+      probe.deps,
+    );
+    expect(client.config.providerSnapshots).toBe("wire");
+    await client.close();
+  });
+
   it("encodes the local socket target into the client config", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const result = await connectToDaemon(

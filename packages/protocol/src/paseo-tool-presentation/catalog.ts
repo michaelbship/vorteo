@@ -157,6 +157,7 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Read artifact feedback",
   },
   get_thread_goal: { label: "Read thread goal", completedLabel: "Read thread goal" },
+  get_thread_history: { label: "Read earlier history", completedLabel: "Read earlier history" },
   update_thread_goal: { label: "Update thread goal", completedLabel: "Updated thread goal" },
   pause_goal: { label: "Pause goal", completedLabel: "Paused goal" },
   // Agents
@@ -212,6 +213,12 @@ export const PASEO_TOOL_CATALOG = {
     completedLabel: "Updated agent",
     context: fieldOrTargetAgent("name"),
     detail: { inputOrder: AGENT_FIELDS },
+  },
+  move_agent: {
+    label: "Move threads",
+    completedLabel: "Moved threads",
+    context: field("workspaceId"),
+    detail: { inputOrder: ["agentIds", "workspaceId"] },
   },
   set_agent_mode: {
     label: "Set agent mode",

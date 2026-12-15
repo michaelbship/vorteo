@@ -1,3 +1,4 @@
+import React from "react";
 import { lightHighlightColors } from "@getpaseo/highlight";
 
 const testTheme = {
@@ -6,6 +7,7 @@ const testTheme = {
     syntax: lightHighlightColors,
     foreground: "#111111",
     foregroundMuted: "#666666",
+    foregroundExtraMuted: "#9ca3af",
     statusSuccess: "#15803d",
     statusDanger: "#b91c1c",
     statusWarning: "#d97706",
@@ -32,7 +34,8 @@ const testTheme = {
       amber: { 500: "#f59e0b" },
       blue: { 300: "#93c5fd" },
       green: { 500: "#22c55e" },
-      red: { 300: "#fca5a5" },
+      red: { 300: "#fca5a5", 600: "#dc2626", 800: "#991b1b" },
+      zinc: { 600: "#52525b" },
       white: "#ffffff",
     },
   },
@@ -150,7 +153,18 @@ export const StyleSheet = {
     resolveStyles(isStyleFactory(styles) ? styles(testTheme) : styles),
 };
 
-export const withUnistyles = <T>(Component: T): T => Component;
+export const withUnistyles = <T>(
+  Component: T,
+  mapTheme?: (theme: typeof testTheme, rt: Record<string, unknown>) => Record<string, unknown>,
+): T => {
+  if (!mapTheme || typeof Component !== "function") return Component;
+  const Wrapped = (props: Record<string, unknown>) =>
+    React.createElement(Component as React.ComponentType<Record<string, unknown>>, {
+      ...mapTheme(testTheme, {}),
+      ...props,
+    });
+  return Wrapped as T;
+};
 
 export const useUnistyles = () => ({
   theme: testTheme,

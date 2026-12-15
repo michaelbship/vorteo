@@ -63,6 +63,7 @@ test("a provider definition's memory pool reaches Claude Code under the daemon's
   await mkdir(cwd);
   // Node runs a portable stand-in that records the settings passed at launch.
   const argvFile = join(root, "argv.json");
+  const settingsCopyFile = join(root, "settings-copy.json");
   const claude = join(root, "claude.mjs");
   await writeFile(
     claude,
@@ -70,6 +71,12 @@ test("a provider definition's memory pool reaches Claude Code under the daemon's
       'import fs from "node:fs";',
       "const args = process.argv.slice(2);",
       `fs.writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(args));`,
+      'const idx = args.indexOf("--settings");',
+      "if (idx >= 0 && args[idx + 1]) {",
+      "  const raw = args[idx + 1];",
+      `  const content = raw.startsWith("{") ? raw : fs.readFileSync(raw, "utf8");`,
+      `  fs.writeFileSync(${JSON.stringify(settingsCopyFile)}, content);`,
+      "}",
     ].join("\n"),
     { mode: 0o755 },
   );
@@ -102,7 +109,9 @@ test("a provider definition's memory pool reaches Claude Code under the daemon's
       await session.close();
     }
     const argv: string[] = JSON.parse(await readFile(argvFile, "utf8"));
-    expect(JSON.parse(argv[argv.indexOf("--settings") + 1]!)).toEqual({
+    const settingsArg = argv[argv.indexOf("--settings") + 1];
+    expect(settingsArg).toBeTruthy();
+    expect(JSON.parse(await readFile(settingsCopyFile, "utf8"))).toEqual({
       autoMemoryDirectory: await claudeMemoryPoolDirectory({ paseoHome, pool: "team", cwd }),
     });
   } finally {

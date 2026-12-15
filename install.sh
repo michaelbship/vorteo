@@ -1531,9 +1531,11 @@ VORTEO_BANNER
           "Commit or discard the changes in $source_dir, or move it aside, then rerun."
       fi
       working "Updating $source_dir to Vorteo $release_tag"
+      # Fetched from the release repository by address, not from the checkout's origin: an
+      # adopted installation's source can have an origin that does not carry release tags.
       # shellcheck disable=SC2015 # Either step failing should fail.
-      git -C "$source_dir" fetch --quiet --depth 1 origin "refs/tags/$release_tag:refs/tags/$release_tag" \
-        </dev/null 3<&- &&
+      git -C "$source_dir" fetch --quiet --depth 1 "https://github.com/$repository.git" \
+        "refs/tags/$release_tag:refs/tags/$release_tag" </dev/null 3<&- &&
         git -C "$source_dir" -c advice.detachedHead=false checkout --quiet --detach "$release_tag" \
           </dev/null 3<&- ||
         fail "Could not update $source_dir to $release_tag." "Check your internet connection, then rerun."
@@ -1571,6 +1573,12 @@ VORTEO_BANNER
       return 0
     fi
     mkdir -p "$bin_dir" || return 0
+    # Prefer the selected Host release link when present so `vorteo` CLI commands resolve
+    # against the built release rather than the raw source checkout.
+    local shim_source="$source_dir"
+    if [ -e "$root/host/releases/host-current" ]; then
+      shim_source="$root/host/releases/host-current"
+    fi
     # shellcheck disable=SC2016 # The shim expands these when it runs, not now.
     {
       printf '#!/usr/bin/env bash\n'
@@ -1578,9 +1586,8 @@ VORTEO_BANNER
       printf '# Installed by the Vorteo installer. Forwards to the command in the release source.\n'
       printf 'VORTEO_ROOT=${VORTEO_ROOT:-%s}\n' "$(printf '%q' "$root")"
       printf 'VORTEO_NODE=${VORTEO_NODE:-%s}\n' "$(printf '%q' "$node_bin")"
-      # The source is the release checkout under the root, or the checkout installed with
-      # VORTEO_INSTALL_SOURCE; in-app upgrades keep using the same folder.
-      printf 'VORTEO_SOURCE=${VORTEO_SOURCE:-%s}\n' "$(printf '%q' "$source_dir")"
+      # The source is the active Host release link (or release checkout before first build).
+      printf 'VORTEO_SOURCE=${VORTEO_SOURCE:-%s}\n' "$(printf '%q' "$shim_source")"
       printf 'export VORTEO_ROOT VORTEO_NODE VORTEO_SOURCE\n'
       printf 'script="$VORTEO_SOURCE/scripts/installer/vorteo.sh"\n'
       printf 'if [ ! -f "$script" ]; then\n'

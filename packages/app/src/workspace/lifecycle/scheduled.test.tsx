@@ -62,14 +62,18 @@ const state = vi.hoisted(() => ({
   scheduleEvents: new Map<string, boolean>([["host-1", true]]),
   active: true,
   clients: new Map<string, MockHost>(),
-  lastFetchInputs: [] as Array<{ refetchInterval: number | false }>,
+  lastFetchInputs: [] as Array<{
+    refetchInterval: number | false | ((query: unknown) => number | false);
+  }>,
 }));
 
 vi.mock("@/data/query", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/data/query")>();
   return {
     ...actual,
-    useFetchQueries: (inputs: Array<{ refetchInterval: number | false }>) => {
+    useFetchQueries: (
+      inputs: Array<{ refetchInterval: number | false | ((query: unknown) => number | false) }>,
+    ) => {
       state.lastFetchInputs = inputs;
       return actual.useFetchQueries(inputs as never);
     },
@@ -133,7 +137,8 @@ describe("ScheduledWorkspaceProvider", () => {
 
     await waitFor(() => expect(host1.scheduleList).toHaveBeenCalledTimes(1));
     expect(host1.observeEvents).toHaveBeenCalledWith(["schedule.changed"]);
-    expect(state.lastFetchInputs[0]?.refetchInterval).toBe(60_000);
+    const interval60 = state.lastFetchInputs[0]?.refetchInterval;
+    expect(typeof interval60 === "function" ? interval60({ state: {} }) : interval60).toBe(60_000);
 
     act(() => {
       host1.observer?.update({
@@ -159,7 +164,8 @@ describe("ScheduledWorkspaceProvider", () => {
 
     await waitFor(() => expect(host1.scheduleList).toHaveBeenCalledTimes(1));
     expect(host1.observeEvents).not.toHaveBeenCalled();
-    expect(state.lastFetchInputs[0]?.refetchInterval).toBe(15_000);
+    const interval15 = state.lastFetchInputs[0]?.refetchInterval;
+    expect(typeof interval15 === "function" ? interval15({ state: {} }) : interval15).toBe(15_000);
   });
 
   it("keeps unaffected host subscriptions stable and invalidates a host immediately after brief disconnect or deactivation", async () => {

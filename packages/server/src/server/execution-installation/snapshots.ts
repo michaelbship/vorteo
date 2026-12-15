@@ -19,8 +19,7 @@ import {
   symlink,
   utimes,
 } from "node:fs/promises";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -31,6 +30,8 @@ import {
   type SnapshotPartKind,
 } from "@getpaseo/protocol/installation-upgrades";
 import { ensurePrivateDirectory, writePrivateFileAtomicSync } from "../private-files.js";
+import { HOST_KEY_DIRECTORY_NAME } from "../host-keys/host-key-store.js";
+import { keepOutOfTimeMachine } from "../time-machine-exclusion.js";
 import type { InstallationConfig } from "./config.js";
 import type { ManagedService, ServiceControl } from "./service-control.js";
 
@@ -39,7 +40,13 @@ export const SNAPSHOT_RETENTION = 5;
 export class SnapshotBusyError extends Error {}
 
 /** Path segments never copied: package caches rebuild themselves and can be gigabytes. */
-export const SNAPSHOT_EXCLUDED_NAMES: readonly string[] = [".npm", ".cache", ".pnpm-store"];
+/** Host key folders stay out too: a removed key must not survive in a snapshot. */
+export const SNAPSHOT_EXCLUDED_NAMES: readonly string[] = [
+  ".npm",
+  ".cache",
+  ".pnpm-store",
+  HOST_KEY_DIRECTORY_NAME,
+];
 
 /** Top-level entries of Dev's deployment directory that belong to other parts or none. */
 // Dev releases are rebuilt from source; a restore keeps the ones in place.
@@ -72,35 +79,6 @@ export const SnapshotSourceSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type SnapshotSource = z.infer<typeof SnapshotSourceSchema>;
-
-const TIME_MACHINE_EXCLUDE = "com.apple.metadata:com_apple_backup_excludeItem";
-// Binary plist holding "com.apple.backupd", byte for byte what `tmutil addexclusion` writes.
-const TIME_MACHINE_EXCLUDE_VALUE =
-  "62706c69737430305f1011636f6d2e6170706c652e6261636b75706408000000000000010100000000000000010000000000000000000000000000001c";
-
-/**
- * Snapshots are copies of state Time Machine already backs up, so their folder carries Time
- * Machine's sticky exclusion (owner decision 2026-11-11). Only that folder is marked, never
- * through a link. A failure only costs backup space, so it is ignored.
- */
-export async function keepOutOfTimeMachine(
-  folder: string,
-  platform = process.platform,
-): Promise<void> {
-  if (platform !== "darwin") return;
-  const run = (args: string[]) => promisify(execFile)("/usr/bin/xattr", args);
-  try {
-    await run(["-s", "-p", TIME_MACHINE_EXCLUDE, folder]);
-    return;
-  } catch {
-    // Not marked yet.
-  }
-  try {
-    await run(["-s", "-wx", TIME_MACHINE_EXCLUDE, TIME_MACHINE_EXCLUDE_VALUE, folder]);
-  } catch {
-    // Backed up as before.
-  }
-}
 
 /** Where snapshots live: `<installRoot>/state/snapshots`, or null before the one-command installer. */
 export function snapshotRoot(config: Pick<InstallationConfig, "deployment">): string | null {
@@ -437,6 +415,9 @@ export function createInstallationSnapshots(input: {
     },
     async __takeOnce({ reason, upgradeId, release, offlineDev }) {
       ensurePrivateDirectory(root);
+      // Snapshots are copies of state Time Machine already backs up, so their folder carries
+      // Time Machine's sticky exclusion (owner decision 2026-11-11). A failure only costs
+      // backup space, so it is ignored.
       await keepOutOfTimeMachine(root);
       for (const name of readdirSync(root))
         if (name.startsWith(".") && name.endsWith(".partial"))

@@ -8,6 +8,7 @@ import {
   SystemdUserServiceSchema,
   type InstallationConfig,
 } from "./config.js";
+import { gitProcessEnv } from "../../utils/git-process-env.js";
 
 /**
  * Stops, starts and restarts the installation's own services for snapshot restore
@@ -33,9 +34,19 @@ export type CommandRunner = (
 const execFileAsync = promisify(execFile);
 
 export const runCommand: CommandRunner = async (command, args, options) => {
+  const git = path.basename(command) === "git";
   const { stdout } = await execFileAsync(command, [...args], {
     timeout: options?.timeoutMs ?? 120_000,
     maxBuffer: options?.maxBuffer ?? 1024 * 1024,
+    // git runs programs a repository can name; it gets the daemon's git environment.
+    ...(git
+      ? {
+          env: await gitProcessEnv({
+            gitPath: command,
+            locationArgs: args[0] === "-C" && args[1] !== undefined ? ["-C", args[1]] : [],
+          }),
+        }
+      : {}),
   });
   return stdout;
 };

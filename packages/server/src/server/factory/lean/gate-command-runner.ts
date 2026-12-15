@@ -11,6 +11,7 @@ import {
   type GateTarget,
   type IssueGateCommand,
 } from "./gate-receipts.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const exec = promisify(execFile);
 const probeTimeout = 30_000;
@@ -70,7 +71,11 @@ async function privateCheckout(
     const result = await exec(
       gitBinary,
       ["--no-replace-objects", "-c", `core.hooksPath=${empty}`, "-C", cwd, ...args],
-      { env, timeout: probeTimeout, maxBuffer: maxOutputBytes },
+      {
+        env: await gitProcessEnv({ env, gitPath: gitBinary, locationArgs: ["-C", cwd] }),
+        timeout: probeTimeout,
+        maxBuffer: maxOutputBytes,
+      },
     );
     return result.stdout.trim();
   }

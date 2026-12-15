@@ -19,10 +19,16 @@ import {
   protectAcceptanceNativeSession,
 } from "../private-acceptance-workspace.js";
 import {
-  verifySkillSnapshot,
+  applySkillSnapshot,
+  resolveSkillSnapshot,
   sessionSkillSnapshot,
+  verifySkillSnapshot,
 } from "../../orchestration-skills/internal/policy.js";
-import { codexSkillFilter } from "../../orchestration-skills/internal/codex-policy.js";
+import {
+  codexSkillFilter,
+  equivalentCodexSkillPaths,
+} from "../../orchestration-skills/internal/codex-policy.js";
+import { SkillLibraryError } from "../../orchestration-skills/internal/inventory.js";
 import { validateProviderOptions } from "../provider-options.js";
 import {
   QuotaObserverDisposedError,
@@ -32,6 +38,7 @@ import {
   type QuotaAdmissionRequest,
   type QuotaGovernedSessionInput,
 } from "../agent-sdk-types.js";
+import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { QuotaObservation } from "@getpaseo/protocol/quota-governor";
 import {
   isCodexRefreshRejection,
@@ -3740,7 +3747,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     name: string;
   } | null = null;
   private skillFilter: Array<{ path: string; enabled: boolean }> | null = null;
-  private skillCatalogSignature: string | null = null;
+  private readonly skillCatalogPaths = new Map<SkillSnapshot["skills"][number], string>();
   private cachedSkills: Array<{ name: string; description: string; path: string }> | null = null;
 
   private readonly usageSessionKey = randomUUID();
@@ -3892,7 +3899,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async establishConnection(): Promise<void> {
     this.verifiedQuotaThreads.clear();
     this.verifiedFactoryThreads.clear();
-    this.skillCatalogSignature = null;
+    this.skillCatalogPaths.clear();
     if (this.initialResumePurpose === "history") {
       this.stagedHistory = await this.readArchivedHistory();
       this.connectionState = "history-ready";
@@ -3922,9 +3929,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         await client.request("initialize", buildCodexAppServerInitializeParams()),
       );
       this.threadRollbackAvailable = this.verifiedThreadRollback(initialized?.userAgent);
-      await verifySkillSnapshot(this.config);
+      const snapshot = sessionSkillSnapshot(this.config);
+      if (!snapshot) await verifySkillSnapshot(this.config);
       if (
-        sessionSkillSnapshot(this.config) &&
+        snapshot &&
         (typeof initialized?.userAgent !== "string" ||
           !codexVersionAtLeast(initialized.userAgent, [0, 159, 2]))
       ) {
@@ -3980,7 +3988,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async loadOpeningDefaults(): Promise<void> {
-    if (this.config.factoryCodexBoundary) return;
+    if (this.config.factoryCodexBoundary) {
+      if (sessionSkillSnapshot(this.config)) await this.loadSkills();
+      return;
+    }
     await this.loadResolvedWorkspaceWrite();
     await this.loadCollaborationModes();
     await this.loadSkills();
@@ -4188,44 +4199,61 @@ export class CodexAppServerAgentSession implements AgentSession {
       );
       const entries = Array.isArray(response?.data) ? response.data : [];
       const allSkills: unknown[] = [];
+      let catalogIncomplete = !Array.isArray(response?.data);
       for (const entry of entries) {
         const entryRecord = toObjectRecord(entry);
-        const list = Array.isArray(entryRecord?.skills) ? entryRecord.skills : [];
-        allSkills.push(...list);
+        const list = entryRecord?.skills;
+        if (Array.isArray(list)) allSkills.push(...list);
+        if (
+          !Array.isArray(list) ||
+          (Array.isArray(entryRecord?.errors) && entryRecord.errors.length)
+        )
+          catalogIncomplete = true;
       }
-      this.cachedSkills = enabledCodexSkills(allSkills);
-      const snapshot = sessionSkillSnapshot(this.config);
-      if (snapshot) {
-        await verifySkillSnapshot(this.config);
-        const catalog = allSkills
-          .map((entry) => toObjectRecord(entry))
-          .flatMap((entry) => {
-            if (typeof entry?.name !== "string" || typeof entry.path !== "string") return [];
-            return [{ name: entry.name, path: entry.path }];
-          });
-        const skillFilter = await codexSkillFilter(snapshot, catalog);
-        const selected = new Set(
-          skillFilter.filter((entry) => entry.enabled).map((entry) => entry.path),
-        );
-        // Codex finishes syncing remote plugin skills after its first listing, so unselected
-        // entries come and go. Each turn sends a filter rebuilt from the current listing that
-        // disables them; only a change to the selected packages breaks the frozen selection.
-        const signature = JSON.stringify([...selected].sort());
-        if (this.skillCatalogSignature !== null && signature !== this.skillCatalogSignature)
+      const recorded = sessionSkillSnapshot(this.config);
+      if (!recorded) {
+        this.cachedSkills = enabledCodexSkills(allSkills);
+        return;
+      }
+      const catalog = allSkills
+        .map((entry) => toObjectRecord(entry))
+        .flatMap((entry) => {
+          if (typeof entry?.name !== "string" || typeof entry.path !== "string") return [];
+          return [{ name: entry.name, path: entry.path }];
+        });
+      const resolved = await resolveSkillSnapshot(this.config, recorded, async (skill, phase) => {
+        const [copy] = await equivalentCodexSkillPaths(skill, catalog);
+        if (copy) return path.dirname(copy);
+        if (catalogIncomplete && phase === "recorded")
+          throw new SkillLibraryError(
+            "incomplete_inventory",
+            `Codex skill discovery is incomplete. Retry before changing the selection for ${skill.name}.`,
+          );
+        return undefined;
+      });
+      const { filter, pathsBySkill } = await codexSkillFilter(resolved.snapshot, catalog);
+      // A verified remap or drop replaces the old entry. Unchanged entries must still map to
+      // their prior paths, even while the provider refreshes unselected catalog entries.
+      for (const [skill, paths] of pathsBySkill) {
+        const previous = this.skillCatalogPaths.get(skill);
+        if (previous !== undefined && previous !== paths)
           throw new Error(
             "Provider skill catalog changed during this task. Reconnect before continuing with its frozen selection.",
           );
-        this.skillCatalogSignature = signature;
-        this.skillFilter = skillFilter;
-        this.cachedSkills = enabledCodexSkills(
-          allSkills.map((item) => {
-            const entry = toObjectRecord(item);
-            return entry
-              ? Object.assign({}, entry, { enabled: selected.has(String(entry.path)) })
-              : item;
-          }),
-        );
       }
+      const selected = new Set(filter.filter((entry) => entry.enabled).map((entry) => entry.path));
+      applySkillSnapshot(this.config, recorded, resolved, this.logger);
+      this.skillCatalogPaths.clear();
+      for (const [skill, paths] of pathsBySkill) this.skillCatalogPaths.set(skill, paths);
+      this.skillFilter = filter;
+      this.cachedSkills = enabledCodexSkills(
+        allSkills.map((item) => {
+          const entry = toObjectRecord(item);
+          return entry
+            ? Object.assign({}, entry, { enabled: selected.has(String(entry.path)) })
+            : item;
+        }),
+      );
     } catch (error) {
       this.logger.trace(
         {
@@ -9066,6 +9094,12 @@ export class CodexAppServerAgentClient implements AgentClient {
       backend,
       ...(unsure ? { backendUnsure: true } : {}),
     };
+  }
+
+  async describeServiceBackend(
+    launchEnv?: Record<string, string>,
+  ): Promise<{ backend: string; unsure: boolean }> {
+    return this.nativeSessionBackend(buildCodexAppServerEnv(this.runtimeSettings, launchEnv));
   }
 
   /** Copies another Codex account's thread into this account's `CODEX_HOME`. */

@@ -1,6 +1,23 @@
+import { describe, expect, test, vi } from "vitest";
 import { withProviderHome } from "../providers/test-utils/provider-home.js";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
-import { expect, test } from "vitest";
+import { SessionHostOpeningError } from "../../session-host/hosted-agent-client.js";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import {
+  accountOrderReservationHold,
+  createAccountOrderTurnPreparer,
+  liveView,
+  storedView,
+  hasAccountOrderCandidate,
+  type AccountOrderTurnOptions,
+  type EndOfOrderListener,
+} from "../account-order/owner-send.js";
+import {
+  ACCOUNT_ORDER_HOLD_REFUSAL,
+  sendPromptToAgent,
+  startAgentRun,
+  waitForAgentRunStartWithTimeout,
+} from "../agent-prompt.js";
 import { createAgentCommand } from "../create-agent/create.js";
 import { buildClaudeFeatures } from "../providers/claude/feature-definitions.js";
 import { getClaudeManifestModels } from "../providers/claude/model-manifest.js";
@@ -26,11 +43,21 @@ import { formatAgentMessage, formatOwnerCommandBody } from "../agent-messages/in
 import { OwnerCommandLedger } from "../../owner-command/owner-command-ledger.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { claudeProjectDirSync } from "../providers/claude/project-dir.js";
-import { selectProfileSwitchCandidates, switchAgentProfileCommand } from "./command.js";
+import {
+  selectProfileSwitchCandidates,
+  switchAgentProfileCommand,
+  type ProfileSwitchTarget,
+} from "./command.js";
+import { createThreadHistoryTools } from "../history/tools.js";
+import { admitOwnerHistoryAnswer } from "../history/owner-answer.js";
+import { pageThreadHistory, type HistoryPage } from "../history/page.js";
+import { AgentHistoryLookupDisableRequestMessageSchema } from "@getpaseo/protocol/messages";
 import { MessageQueueService } from "../../message-queue/service.js";
 import { MessageQueueStore } from "../../message-queue/store.js";
 import { QueueAttachmentStore } from "../../message-queue/attachments.js";
 import { createAgentQueueDelivery } from "../../message-queue/agent-delivery.js";
+import { ACCOUNT_ORDER_HELD_MESSAGE } from "../account-order/hold-error.js";
+import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import { AgentStorage, type StoredAgentRecord } from "../agent-storage.js";
 import { buildStoredAgentPayload, toAgentPayload } from "../agent-projections.js";
 import type {
@@ -98,9 +125,11 @@ class FakeSession implements AgentSession {
 
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private turnId: string | undefined;
+  beforeTurn?: () => void;
   private turns = 0;
 
   async startTurn(prompt: AgentPromptInput, options?: { clientMessageId?: string }) {
+    this.beforeTurn?.();
     this.onProviderCall();
     if (typeof prompt === "string")
       this.history.push({
@@ -208,6 +237,10 @@ class FakeSession implements AgentSession {
     this.mode = modeId;
   }
 
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    return prompt === "/pause-fixture" ? { run: async () => {} } : null;
+  }
+
   getPendingPermissions() {
     return [];
   }
@@ -238,6 +271,7 @@ class FakeClient implements AgentClient {
   history: AgentTimelineItem[] = [];
   locateNativeSession?: AgentClient["locateNativeSession"];
   carryNativeSession?: AgentClient["carryNativeSession"];
+  describeServiceBackend?: AgentClient["describeServiceBackend"];
   catalog: ProviderCatalog = { models: [], modes: [] };
   features: AgentFeature[] = [];
   availabilityCalls = 0;
@@ -250,6 +284,7 @@ class FakeClient implements AgentClient {
   runtimeThinkingOptionId?: string | null;
   runtimeModel?: string | null;
   beforeCatalog?: () => Promise<void>;
+  beforeTurn?: () => void;
 
   constructor(readonly provider: AgentProvider) {}
 
@@ -293,6 +328,7 @@ class FakeClient implements AgentClient {
         this.providerCalls += 1;
       },
     );
+    session.beforeTurn = this.beforeTurn;
     session.script = this.script;
     this.sessions.push(session);
     return session;
@@ -1445,6 +1481,36 @@ test.each([
     }
   },
 );
+
+test("a carried switch whose host may still be opening fails instead of opening again", async () => {
+  const { workdir, manager, codex, second, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    codex.locateNativeSession = async (handle) => ({
+      handle,
+      home: "/accounts/codex",
+      backend: "codex",
+    });
+    second.carryNativeSession = async (source) => ({ ...source.handle, provider: second.provider });
+    // The reply to the carried open was lost: the host may still be starting that session.
+    second.resumeError = new SessionHostOpeningError(agent.id);
+    const createdBefore = second.created.length;
+    await expect(
+      manager.switchAgentProfile(agent.id, {
+        config: { provider: second.provider, cwd: workdir },
+        reason: "manual",
+        carriedContextChars: 0,
+        carryContext: (text) => `recorded: ${text}`,
+      }),
+    ).rejects.toThrow(SessionHostOpeningError);
+    expect(second.created).toHaveLength(createdBefore);
+  } finally {
+    await manager.flush();
+    cleanup();
+  }
+});
 
 test("a second native carry skips the oversized fallback segment", async () => {
   const { manager, storage, agent, workdir, second, codex, record, historyDir, cleanup } =
@@ -3786,5 +3852,1572 @@ test("profile switch clears usageLimitHold and wakes waiting queued messages on 
     await manager.closeAgent(agent.id);
   } finally {
     cleanup();
+  }
+});
+
+// History lookups after a switch. The owner's rules: one vendor may look up what it produced;
+// another vendor only when the owner ticked the box in the switch confirmation; a move nobody
+// confirmed counts as unticked; the owner can turn lookups off, and nothing turns them back on.
+
+const VAULT_OUTPUT = "vault.txt: the door code is 7-4-1-9";
+const OPENAI = { backend: "https://api.openai.com" };
+
+/** A codex thread that ran one command before any switch. */
+async function threadWithToolResult(secondBackend = OPENAI) {
+  const context = await fixture();
+  const { workdir, codex, second, manager } = context;
+  codex.describeServiceBackend = async () => OPENAI;
+  second.describeServiceBackend = async () => secondBackend;
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  await manager.appendTimelineItem(agent.id, {
+    type: "tool_call",
+    callId: "call-vault",
+    name: "shell",
+    status: "completed",
+    error: null,
+    detail: { type: "shell", command: "cat vault.txt", output: VAULT_OUTPUT, exitCode: 0 },
+  });
+  return { ...context, agent };
+}
+
+/** How a switch is asked for: the owner's app with or without its answer, an agent, the daemon. */
+interface SwitchRequest {
+  provider: string;
+  /** Set only by the session handler, after the owner gate admits the answer. */
+  ownerHistoryLookups?: boolean;
+  /** The agent tool and the CLI always explain; their switches stay within a provider family. */
+  byAgent?: boolean;
+  /** An answer written into the request itself, as any client could. */
+  forgedAnswer?: boolean;
+}
+
+async function requestSwitch(
+  context: Awaited<ReturnType<typeof threadWithToolResult>>,
+  request: SwitchRequest,
+) {
+  const target = {
+    agentId: context.agent.id,
+    provider: request.provider,
+    ...(request.byAgent ? { explanation: "Continue on the other account" } : {}),
+    ...(request.forgedAnswer ? { historyLookups: true } : {}),
+  } as ProfileSwitchTarget;
+  const result = await switchAgentProfileCommand(
+    switchDependencies(context.manager, context.storage),
+    target,
+    {
+      includeResult: true,
+      ...(request.byAgent ? { actor: { kind: "agent" as const, id: "requesting-agent" } } : {}),
+      ...(request.ownerHistoryLookups !== undefined
+        ? { ownerHistoryLookups: request.ownerHistoryLookups }
+        : {}),
+    },
+  );
+  expect(result.outcome, JSON.stringify(result)).toBe("switched");
+}
+
+async function readHistory(
+  manager: AgentManager,
+  agentId: string,
+  input: Record<string, unknown> = {},
+): Promise<HistoryPage> {
+  const [tool] = createThreadHistoryTools(manager, agentId);
+  return (await tool!.handler(input, {})).structuredContent as HistoryPage;
+}
+
+function visibleText(page: HistoryPage): string {
+  return page.refused ? "" : JSON.stringify(page.items);
+}
+
+test.each([
+  {
+    rule: "1: another account of the same vendor, moved by an agent",
+    request: { provider: "codex-second", byAgent: true },
+    earlier: true,
+  },
+  {
+    rule: "2: another vendor, owner left the box ticked",
+    request: { provider: "claude", ownerHistoryLookups: true },
+    earlier: true,
+  },
+  {
+    rule: "2: another vendor, owner unticked the box",
+    request: { provider: "claude", ownerHistoryLookups: false },
+    earlier: false,
+    reason: "the owner did not allow history lookups",
+  },
+  {
+    rule: "3: another vendor, moved by the daemon with no dialog",
+    request: { provider: "claude" },
+    earlier: false,
+    reason: "without the owner's confirmation",
+  },
+  {
+    rule: "3: another vendor, an answer forged into the request",
+    request: { provider: "claude", forgedAnswer: true },
+    earlier: false,
+    reason: "without the owner's confirmation",
+  },
+] satisfies Array<{ rule: string; request: SwitchRequest; earlier: boolean; reason?: string }>)(
+  "history lookups follow rule $rule",
+  async ({ request, earlier, reason }) => {
+    const context = await threadWithToolResult();
+    const { manager, agent, cleanup } = context;
+    try {
+      await requestSwitch(context, request);
+      // What the new session itself ran is its own vendor's, so it is always available.
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: "call-after",
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "ls", output: "after-switch listing", exitCode: 0 },
+      });
+      const page = await readHistory(manager, agent.id);
+      expect(page.refused).toBeUndefined();
+      expect(visibleText(page)).toContain("after-switch listing");
+      expect(visibleText(page).includes(VAULT_OUTPUT)).toBe(earlier);
+      if (reason) expect(page.refused ? "" : page.withheld?.reason).toContain(reason);
+      else expect(page.refused ? undefined : page.withheld).toBeUndefined();
+      // The marker's control reads the same decision the tool applies.
+      const marker = (await manager.getTimelineRows(agent.id)).findLast(
+        (row) => row.item.type === "profile_switch",
+      )?.item;
+      expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup).toMatchObject({
+        switchId: marker?.type === "profile_switch" ? marker.switchId : null,
+        scope: earlier ? "all" : "this-provider",
+      });
+    } finally {
+      await manager.closeAgent(agent.id);
+      cleanup();
+    }
+  },
+);
+
+test("an account of the same provider type on another company's service counts as another vendor", async () => {
+  const context = await threadWithToolResult({ backend: "https://api.other-vendor.example" });
+  const { manager, agent, cleanup } = context;
+  try {
+    await requestSwitch(context, { provider: "codex-second", byAgent: true });
+    const page = await readHistory(manager, agent.id);
+    expect(visibleText(page)).not.toContain(VAULT_OUTPUT);
+    expect(page.refused ? "" : page.withheld?.reason).toContain("without the owner's confirmation");
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
+test("rule 4: turning lookups off holds through later switches and nothing turns them back on", async () => {
+  const context = await threadWithToolResult();
+  const { manager, storage, agent, cleanup } = context;
+  try {
+    await requestSwitch(context, { provider: "claude", ownerHistoryLookups: true });
+    expect(visibleText(await readHistory(manager, agent.id))).toContain(VAULT_OUTPUT);
+
+    await manager.disableHistoryLookups(agent.id);
+    const refused = await readHistory(manager, agent.id);
+    expect(refused).toEqual({
+      refused: true,
+      reason: expect.stringContaining("The owner turned off history lookups for this thread."),
+    });
+    expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup?.scope).toBe("off");
+
+    // Neither the owner ticking the box on a later switch, nor an agent's move, nor a reload
+    // turns them back on.
+    await requestSwitch(context, { provider: "codex", ownerHistoryLookups: true });
+    await requestSwitch(context, { provider: "codex-second", byAgent: true });
+    expect((await readHistory(manager, agent.id)).refused).toBe(true);
+    await manager.flush();
+    const stored = await storage.get(agent.id);
+    expect(
+      buildStoredAgentPayload(stored!, ["codex", "codex-second", "claude"]).historyLookup?.scope,
+    ).toBe("off");
+
+    // The request can only turn lookups off: it has no field that could ask for on.
+    expect(Object.keys(AgentHistoryLookupDisableRequestMessageSchema.shape).toSorted()).toEqual([
+      "agentId",
+      "requestId",
+      "type",
+    ]);
+  } finally {
+    await manager.closeAgent(agent.id);
+    cleanup();
+  }
+});
+
+test("history pages stay within their limits, page without repeats and read only their own thread", async () => {
+  const { workdir, manager, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const other = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.appendTimelineItem(other.id, {
+      type: "assistant_message",
+      text: "the other thread's secret",
+    });
+    // Below the timeline's own cap per tool call, so the whole result is stored.
+    const huge = `BEGIN${"x".repeat(40_000)}END`;
+    await manager.appendTimelineItem(agent.id, {
+      type: "tool_call",
+      callId: "call-huge",
+      name: "shell",
+      status: "completed",
+      error: null,
+      detail: { type: "shell", command: "cat big.log", output: huge, exitCode: 0 },
+    });
+    for (let index = 0; index < 30; index += 1) {
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: `call-${index}`,
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: `step ${index}`, output: "y".repeat(3_000), exitCode: 0 },
+      });
+    }
+    // What a call ran is cut too: a command can hold a whole file.
+    for (let index = 0; index < 30; index += 1) {
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: `call-heredoc-${index}`,
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: {
+          type: "shell",
+          command: `cat > dump.sql <<EOF\n${"z".repeat(50_000)}\nEOF && cat dump.sql`,
+          output: "w".repeat(3_000),
+        },
+      });
+    }
+
+    // The tool's own earlier calls are left out: they only repeat what they returned.
+    await manager.appendTimelineItem(agent.id, {
+      type: "tool_call",
+      callId: "call-lookup",
+      name: "mcp__paseo__get_thread_history",
+      status: "completed",
+      error: null,
+      detail: { type: "unknown", input: { query: "step" }, output: "an earlier page" },
+    });
+
+    const first = await readHistory(manager, agent.id);
+    if (first.refused) throw new Error("refused");
+    expect(JSON.stringify(first.items)).not.toContain("an earlier page");
+    // Every recorded string the page returns counts toward its total.
+    const recordedChars = (page: Extract<HistoryPage, { items: unknown }>) =>
+      page.items.reduce((sum, item) => {
+        if (item.kind === "tool_call")
+          return sum + item.result.length + item.ran.length + item.name.length + item.callId.length;
+        return sum + item.text.length + (item.kind === "agent_message" ? item.from.length : 0);
+      }, 0);
+    expect(first.items.length).toBeLessThanOrEqual(20);
+    expect(recordedChars(first)).toBeLessThanOrEqual(20_000);
+    expect(JSON.stringify(first).length).toBeLessThan(30_000);
+    expect(first.nextBefore).not.toBeNull();
+    const second = await readHistory(manager, agent.id, {
+      before: first.nextBefore,
+      epoch: first.epoch,
+    });
+    if (second.refused) throw new Error("refused");
+    const seen = [...first.items, ...second.items].map((item) => item.seq);
+    expect(new Set(seen).size).toBe(seen.length);
+    expect(second.items.every((item) => item.seq < first.nextBefore!)).toBe(true);
+
+    const one = await readHistory(manager, agent.id, { toolCallId: "call-huge", maxChars: 16_000 });
+    if (one.refused) throw new Error("refused");
+    expect(one.items).toHaveLength(1);
+    const [item] = one.items;
+    if (item?.kind !== "tool_call") throw new Error("expected the tool call");
+    expect(item.result.length).toBeLessThanOrEqual(16_000);
+    expect(item).toMatchObject({ cut: true, resultChars: huge.length });
+    expect(item.result.startsWith("BEGIN") && item.result.endsWith("END")).toBe(true);
+    expect(item.result).toContain("characters cut");
+
+    // Bound to the calling thread: it takes no thread id and never reads another thread.
+    expect(JSON.stringify(first)).not.toContain("the other thread's secret");
+    const [tool] = createThreadHistoryTools(manager, agent.id);
+    await expect(tool!.handler({ agentId: other.id }, {})).rejects.toThrow();
+    await manager.closeAgent(agent.id);
+    await manager.closeAgent(other.id);
+  } finally {
+    cleanup();
+  }
+});
+
+test.each([
+  { change: "the same model", model: "model-a", earlier: true },
+  { change: "another company's model", model: "model-b", earlier: false },
+])(
+  "on one account of a program that serves several companies, $change keeps or withholds history",
+  async ({ model, earlier }) => {
+    const { workdir, manager, cleanup } = await fixture();
+    try {
+      // The fixture's claude client names no service, as OpenCode, Copilot and ACP programs.
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model: "model-a" },
+        undefined,
+        { workspaceId: undefined },
+      );
+      await manager.appendTimelineItem(agent.id, {
+        type: "tool_call",
+        callId: "call-vault",
+        name: "shell",
+        status: "completed",
+        error: null,
+        detail: { type: "shell", command: "cat vault.txt", output: VAULT_OUTPUT, exitCode: 0 },
+      });
+      await manager.switchAgentProfile(agent.id, {
+        config: { provider: "claude", cwd: workdir, model },
+        reason: "manual",
+        carriedContextChars: 0,
+        carryContext: (context) => context,
+      });
+      expect(visibleText(await readHistory(manager, agent.id)).includes(VAULT_OUTPUT)).toBe(
+        earlier,
+      );
+      await manager.closeAgent(agent.id);
+    } finally {
+      cleanup();
+    }
+  },
+);
+
+test("a writer holding an older copy of a stored thread cannot undo turning lookups off", async () => {
+  const context = await threadWithToolResult();
+  const { manager, storage, agent, cleanup } = context;
+  try {
+    await requestSwitch(context, { provider: "claude", ownerHistoryLookups: false });
+    expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup?.declinedBefore).toBe(true);
+    // A later tick still leaves the earlier decline on record, so the next question starts at no.
+    await requestSwitch(context, { provider: "codex", ownerHistoryLookups: true });
+    expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup).toMatchObject({
+      scope: "all",
+      declinedBefore: true,
+    });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+    const stale = await storage.get(agent.id);
+    await manager.disableHistoryLookups(agent.id);
+    await storage.upsert({ ...stale!, title: "Renamed meanwhile" });
+    await storage.flush();
+    const stored = await storage.get(agent.id);
+    expect(stored?.title).toBe("Renamed meanwhile");
+    expect(
+      buildStoredAgentPayload(stored!, ["codex", "codex-second", "claude"]).historyLookup?.scope,
+    ).toBe("off");
+  } finally {
+    cleanup();
+  }
+});
+
+// A switch recorded before lookups existed carries no decision. Reported live: two accounts of one
+// service, then a same-account model change that carried the session, showed history from "the
+// other provider" withheld.
+test.each([
+  { earlier: "codex-second", judgedBy: "the next switch", visible: true },
+  { earlier: "codex-second", judgedBy: "loading the thread", visible: true },
+  { earlier: "claude", judgedBy: "loading the thread", visible: false },
+] as const)(
+  "an older switch to $earlier is judged by $judgedBy",
+  async ({ earlier, judgedBy, visible }) => {
+    const context = await threadWithToolResult();
+    const { manager, storage, second, agent, cleanup } = context;
+    try {
+      await requestSwitch(context, {
+        provider: earlier,
+        ...(earlier === "claude" ? { ownerHistoryLookups: true } : { byAgent: true }),
+      });
+      // As an older daemon stored it: no decision.
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+      const stored = await storage.get(agent.id);
+      const undecided = stored!.profileSwitches!.map(
+        ({ historyLookup: _decision, ...record }) => record,
+      );
+      await storage.upsert({ ...stored!, profileSwitches: undecided });
+      await storage.flush();
+      expect(
+        buildStoredAgentPayload((await storage.get(agent.id))!, ["codex", "codex-second", "claude"])
+          .historyLookup?.scope,
+      ).toBe("this-provider");
+      if (judgedBy === "the next switch") {
+        // The owner moves to another model on the same account, which carries the session.
+        second.locateNativeSession = async (handle) => ({
+          handle,
+          home: "/accounts/second",
+          backend: "openai",
+        });
+        second.carryNativeSession = async (source) => ({
+          ...source.handle,
+          provider: second.provider,
+        });
+        const result = await switchAgentProfileCommand(
+          switchDependencies(manager, storage),
+          { agentId: agent.id, provider: "codex-second", model: "another-model", reason: "quota" },
+          { includeResult: true },
+        );
+        expect(result.outcome, JSON.stringify(result)).toBe("switched");
+        const latest = manager.getAgent(agent.id)!.profileSwitches!.at(-1)!;
+        expect(latest.marker.nativeSession).toBe(true);
+        // Nothing crossed a vendor, so no marker has anything to say about another provider.
+        expect(toAgentPayload(manager.getAgent(agent.id)!).historyLookup).toEqual({
+          switchId: latest.marker.switchId,
+          scope: "all",
+        });
+      } else {
+        await manager.resumeAgentFromPersistence(stored!.persistence!, {}, agent.id);
+      }
+      const page = await readHistory(manager, agent.id);
+      expect(visibleText(page).includes(VAULT_OUTPUT)).toBe(visible);
+      const lookup = toAgentPayload(manager.getAgent(agent.id)!).historyLookup;
+      if (visible) {
+        expect(lookup).toMatchObject({ scope: "all" });
+        expect(lookup?.crossedVendor).toBeUndefined();
+      } else {
+        expect(page.refused ? "" : page.withheld?.reason).toContain("before Vorteo recorded");
+        expect(lookup).toMatchObject({
+          scope: "this-provider",
+          crossedVendor: true,
+          withheldReason: "unrecorded",
+        });
+      }
+    } finally {
+      await manager.closeAgent(agent.id).catch(() => undefined);
+      cleanup();
+    }
+  },
+);
+
+test("history before a switch the daemon cannot locate stays out", () => {
+  const rows = [
+    {
+      seq: 1,
+      timestamp: "2026-12-06T10:00:00.000Z",
+      item: {
+        type: "tool_call" as const,
+        callId: "call-vault",
+        name: "shell",
+        status: "completed" as const,
+        error: null,
+        detail: { type: "shell" as const, command: "cat vault.txt", output: VAULT_OUTPUT },
+      },
+    },
+  ];
+  const boundary = { switchId: "missing", from: "codex", to: "claude", reason: "no-owner-answer" };
+  for (const access of [
+    { scope: "this-provider", boundary },
+    { scope: "this-provider" },
+  ] as const) {
+    const page = pageThreadHistory({ rows, epoch: "epoch", access, query: {} });
+    expect(visibleText(page)).not.toContain(VAULT_OUTPUT);
+    expect(page.refused ? 0 : page.withheld?.items).toBe(1);
+  }
+});
+
+/** Three connected Claude accounts in the order Home, Paid, Studio; Home has 1% left. */
+interface OwnerSendFixtureOptions {
+  /** Studio's newer sample arrives at the second usage read (the first scope check). */
+  studioTurnsPaid?: boolean;
+  /** It arrives while the final scope check waits on a quota check. */
+  studioPaidDuringFinalCheck?: boolean;
+  /** It arrives while the source is rechecked, just before the old session closes. */
+  studioPaidBeforeClose?: boolean;
+  /** It arrives as the old session closes, after the commit point. */
+  studioPaidAfterClose?: boolean;
+  /** The usage cache hands out a new copy of its sample on every read, as a test host does. */
+  copyPerRead?: boolean;
+  /** Studio's extra usage is on from the first reading. */
+  studioPaidFromStart?: boolean;
+  /** Adds Work, a Max account with extra usage off and room, after Studio in the order. */
+  withWork?: boolean;
+  /** Adds a second provider for Studio's own sign-in, outside the order. */
+  withStudioAlias?: boolean;
+}
+
+async function ownerSendFixture(options: OwnerSendFixtureOptions = {}) {
+  const workdir = mkdtempSync(join(tmpdir(), "account-order-owner-send-"));
+  const logger = createTestLogger();
+  const storage = new TestStorage(join(workdir, "agents"), logger);
+  await storage.initialize();
+  const home = new FakeClient("claude");
+  const studio = new FakeClient("claude-studio");
+  const paid = new FakeClient("claude-paid");
+  const work = new FakeClient("claude-work");
+  const alias = new FakeClient("claude-studio-alias");
+  const accounts = options.withWork ? [home, paid, studio, work] : [home, paid, studio];
+  const model = "claude-opus-4-6";
+  for (const client of [...accounts, alias]) {
+    client.catalog.models = [{ provider: client.provider, id: model, label: "Model" }];
+  }
+  const manager = new AgentManager({
+    clients: {
+      claude: home,
+      "claude-paid": paid,
+      "claude-studio": studio,
+      "claude-work": work,
+      "claude-studio-alias": alias,
+    },
+    providerDefinitions: {
+      claude: { enabled: true },
+      "claude-paid": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-studio": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-work": { enabled: true, derivedFromProviderId: "claude" },
+      "claude-studio-alias": { enabled: true, derivedFromProviderId: "claude" },
+    },
+    registry: storage,
+    logger,
+  });
+  const now = Date.parse("2026-12-09T18:00:00.000Z");
+  const resetsAt = new Date(now + 90 * 60_000).toISOString();
+  // Accounts as Settings connects them: web sign-ins with their own folders and no
+  // installationAccountId, which connected accounts never carry.
+  const settings = MutableDaemonConfigSchema.parse({
+    mcp: { injectIntoAgents: false },
+    providers: {
+      claude: {
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "home") },
+      },
+      "claude-paid": {
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "paid") },
+      },
+      "claude-studio": {
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: workdir },
+      },
+      "claude-work": {
+        extends: "claude",
+        env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: join(workdir, "work") },
+      },
+      ...(options.withStudioAlias
+        ? {
+            "claude-studio-alias": {
+              extends: "claude",
+              env: { VORTEO_CLAUDE_SIGN_IN: "full", CLAUDE_CONFIG_DIR: workdir },
+            },
+          }
+        : {}),
+    },
+  });
+  // The order as the move rule reads it from Settings: Home, then Paid, then Studio.
+  // The order's moves switch can be turned off and on; both reads see the same value.
+  let movesOn = true;
+  const readOrder = () => ({
+    kind: "stored" as const,
+    revision: movesOn ? 1 : 2,
+    order: {
+      version: 1 as const,
+      enabled: movesOn,
+      rows: accounts.map(({ provider }) => ({ account: provider })),
+      afterLast: "wait" as const,
+    },
+  });
+  const order = { read: async () => readOrder(), readNow: readOrder };
+  // The usage cache hands out the same sample, stamped with its own time, until a refresh
+  // replaces it. Studio's newer sample
+  // may show extra usage on: from the second read (the final check), or while the final check
+  // is waiting on a quota check after it read usage.
+  let reads = 0;
+  let studioPaid = options.studioPaidFromStart === true;
+  const studioPaidAfterFirstRead = () => studioPaid;
+  let current: ProviderUsageListResult | null = null;
+  // The usage cache's sample can expire: then it hands out none.
+  let expired = false;
+  const readUsage = (): ProviderUsageListResult | null => {
+    if (expired) return null;
+    reads += 1;
+    if (options.studioTurnsPaid === true && reads === 2 && !studioPaid) {
+      studioPaid = true;
+      current = null;
+    }
+    current ??= readUsageNow();
+    return options.copyPerRead === true ? structuredClone(current) : current;
+  };
+  const refreshStudioPaid = () => {
+    studioPaid = true;
+    current = readUsageNow();
+  };
+  /** A newer sample with the same billing. */
+  const refreshSample = () => {
+    current = readUsageNow();
+  };
+  // Provider reads can fail, or show Studio as still loading its catalog.
+  let providerReads: "ready" | "fail" | "studio-loading" = "ready";
+  let samples = 0;
+  const readUsageNow = (): ProviderUsageListResult => {
+    samples += 1;
+    const fetchedAt = new Date(now - 60_000 + samples * 1000).toISOString();
+    return {
+      fetchedAt,
+      providers: accounts.map(({ provider }, index) => ({
+        providerId: provider,
+        displayName: provider,
+        status: "available",
+        planLabel: "Max 20x",
+        fetchedAt,
+        windows: [{ id: "weekly", label: "Weekly", remainingPct: index === 0 ? 1 : 30, resetsAt }],
+        details: [
+          {
+            id: "extra_usage",
+            label: "Extra usage",
+            value:
+              provider === paid.provider ||
+              (provider === studio.provider && studioPaidAfterFirstRead())
+                ? "Enabled"
+                : "Disabled",
+          },
+        ],
+      })),
+    };
+  };
+
+  const waits: Parameters<EndOfOrderListener["noteWaiting"]>[0][] = [];
+  const turns: AccountOrderTurnOptions = {
+    store: order,
+    endOfOrder: {
+      async noteWaiting(input) {
+        waits.push(input);
+      },
+    },
+    getSettings: () => settings,
+    readUsage,
+    readProviders: async () => {
+      if (providerReads === "fail") throw new Error("provider snapshot unavailable");
+      return accounts.map(({ provider, catalog }) => ({
+        provider,
+        enabled: true,
+        status:
+          providerReads === "studio-loading" && provider === studio.provider ? "loading" : "ready",
+        models: catalog.models,
+      }));
+    },
+    now: () => now,
+    switchDependencies: {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+      getSharedProviderConfig: () => settings,
+      providerSnapshotManager: {
+        async listModels() {
+          return [];
+        },
+        async resolveCreateConfig(input) {
+          return { modeId: input.requestedMode, featureValues: input.featureValues };
+        },
+        async *readSessionHistory() {},
+      },
+    },
+  };
+  manager.setAccountOrderReservationCheck(
+    (agent) => accountOrderReservationHold(turns, liveView(agent)),
+    (record) => accountOrderReservationHold(turns, storedView(record)),
+  );
+  manager.setAccountOrderTurnPreparer(createAccountOrderTurnPreparer(turns), {
+    hasCandidate: (record) => hasAccountOrderCandidate(turns, record),
+    load: async () => {},
+  });
+  if (options.studioPaidDuringFinalCheck) {
+    // The switch checks its scope twice, and the last check commits. Each check reads usage,
+    // then awaits Studio's quota check; the refresh lands during the last one, after the sample
+    // it judges was taken (quota checks: the plan, the first scope check, the last one).
+    const allowed = manager.isAccountQuotaAllowed.bind(manager);
+    let checks = 0;
+    vi.spyOn(manager, "isAccountQuotaAllowed").mockImplementation(async (...args) => {
+      checks += 1;
+      if (checks === 3) refreshStudioPaid();
+      return allowed(...args);
+    });
+  }
+  if (options.studioPaidBeforeClose === true || options.studioPaidAfterClose === true) {
+    // Both land once the switch has written its history, during its last steps.
+    const internals = manager as unknown as Record<string, (...args: unknown[]) => Promise<void>>;
+    const writeSegment = storage.switchHistory.writeSegment.bind(storage.switchHistory);
+    let segmentWritten = false;
+    vi.spyOn(storage.switchHistory, "writeSegment").mockImplementation(async (...args) => {
+      await writeSegment(...args);
+      segmentWritten = true;
+    });
+    const step = options.studioPaidBeforeClose
+      ? "assertProfileSwitchSourceCurrent"
+      : "closeReloadedSession";
+    const original = internals[step]!.bind(manager);
+    vi.spyOn(internals, step).mockImplementation(async (...args) => {
+      if (segmentWritten && !studioPaid) refreshStudioPaid();
+      return original(...args);
+    });
+  }
+  const expireUsage = () => {
+    expired = true;
+  };
+  return {
+    workdir,
+    logger,
+    storage,
+    home,
+    studio,
+    paid,
+    work,
+    model,
+    manager,
+    resetsAt,
+    waits,
+    refreshStudioPaid,
+    refreshSample,
+    expireUsage,
+    setMoves: (on: boolean) => {
+      movesOn = on;
+    },
+    setProviderReads: (mode: typeof providerReads) => {
+      providerReads = mode;
+    },
+  };
+}
+
+test("an idle owner send moves a connected account at 1% to the next with usage left, before dispatch", async () => {
+  const { workdir, logger, storage, home, studio, paid, model, manager, resetsAt } =
+    await ownerSendFixture();
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    expect(
+      await startAgentRun(manager, agent.id, "/pause-fixture", logger, { applyAccountOrder: true }),
+    ).toEqual({ disposition: "out_of_band" });
+    expect(studio.sessions).toHaveLength(0);
+    await startAgentRun(manager, agent.id, "A system prompt", logger);
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    expect(studio.sessions).toHaveLength(0);
+
+    expect(
+      await startAgentRun(manager, agent.id, "Don’t replace the active turn", logger, {
+        applyAccountOrder: true,
+        activeTurnBehavior: "steer",
+        deferWhenBusy: true,
+      }),
+    ).toEqual({ disposition: "deferred" });
+    expect(studio.sessions).toHaveLength(0);
+    home.sessions[0]?.completeTurn("Original turn finished");
+    await manager.waitForAgentEvent(agent.id);
+    await manager.flush();
+
+    let persistedBeforeDispatch: ReturnType<AgentStorage["get"]> | undefined;
+    studio.beforeTurn = () => {
+      persistedBeforeDispatch = storage.get(agent.id);
+    };
+    await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+    expect(paid.sessions).toHaveLength(0);
+    expect(await persistedBeforeDispatch).toMatchObject({
+      provider: "claude-studio",
+      profileSwitches: [
+        {
+          accountOrderReturnAfter: resetsAt,
+          marker: {
+            reason: "auto",
+            from: { provider: "claude" },
+            to: { provider: "claude-studio", model },
+          },
+        },
+      ],
+    });
+    expect(manager.getAgent(agent.id)?.journal?.at(-1)?.text).toContain("1% left");
+    studio.sessions[0]?.completeTurn();
+    await manager.waitForAgentEvent(agent.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  { caller: "owner's app with the daemon password", answer: true },
+  { caller: "the local credential file agents can read", credential: "local", answer: false },
+  { caller: "a service principal", principalId: "service:ci", answer: false },
+  { caller: "a plugin session", credential: "plugin", answer: false },
+  { caller: "an open daemon", credential: "open", answer: false },
+  { caller: "an internal call with no socket", credential: null, answer: false },
+  { caller: "a session routed through another daemon", routed: true, answer: false },
+  { caller: "the CLI run from an agent's shell", callerAgentId: "agent-1", answer: false },
+] as const)("only the owner's own connection answers the history question: $caller", (row) => {
+  expect(
+    admitOwnerHistoryAnswer({
+      principalId: "principalId" in row ? row.principalId : "owner",
+      credential: "credential" in row ? row.credential : "password",
+      routed: "routed" in row ? row.routed : false,
+      callerAgentId: "callerAgentId" in row ? row.callerAgentId : undefined,
+    }),
+  ).toBe(row.answer);
+});
+
+test.each([
+  ["before the final check starts", { studioTurnsPaid: true }],
+  ["while the final check waits on a quota check", { studioPaidDuringFinalCheck: true }],
+  ["just before the old session closes", { studioPaidBeforeClose: true }],
+] as const)(
+  "a destination whose newer reading shows extra usage on is refused, arriving %s",
+  async (_when, variant) => {
+    const { workdir, logger, storage, studio, model, manager } = await ownerSendFixture(variant);
+    try {
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {},
+      );
+      await manager.flush();
+      heldOwnerQueue(manager);
+      const result = await sendPromptToAgent({
+        agentManager: manager,
+        agentStorage: storage,
+        agentId: agent.id,
+        prompt: "Continue",
+        applyAccountOrder: true,
+        logger,
+      });
+      if (result.disposition === "turn_started")
+        await waitForAgentRunStartWithTimeout(manager, agent.id);
+      // Planned on Studio's first reading, refused on its newer one: the thread stays on Home.
+      expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+      expect(studio.sessions).toHaveLength(0);
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+/** A queue that records the owner messages the account order holds into it. */
+function heldOwnerQueue(manager: AgentManager) {
+  const held: Array<{ agentId: string; text: string }> = [];
+  manager.setMessageQueueControl({
+    pause: async () => {},
+    wake: () => {},
+    acceptedHistory: () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: () => {},
+    queueRestartContinuation: async () => "queued",
+    read: async () => ({ items: [], paused: false }),
+    queueOwnerMessage: async (agentId: string, _messageId: string, text: string) => {
+      held.push({ agentId, text });
+    },
+  } as unknown as Parameters<AgentManager["setMessageQueueControl"]>[0]);
+  return held;
+}
+
+const IMAGE_SEND: AgentPromptInput = [
+  { type: "text", text: "Continue" },
+  { type: "image", data: "aGk=", mimeType: "image/png" },
+];
+
+/**
+ * After a move's commit point the switch stays, and the turn that triggered it is admitted on
+ * the newest sample: an account the order chose takes it only while the move rule still accepts
+ * it. Paid's extra usage is always on, so without Work no other account can take the turn.
+ */
+test.each(
+  [
+    ...([
+      {
+        name: "a newer reading arriving after the old session closes does not undo the move, and its turn waits in the queue",
+        variant: { studioPaidAfterClose: true },
+        prompt: "Continue" as AgentPromptInput,
+        ends: "claude-studio",
+        switches: 1,
+        outcome: "queued",
+      },
+      {
+        name: "with another eligible account after it, the turn moves on once more and runs there",
+        variant: { studioPaidAfterClose: true, withWork: true },
+        prompt: "Continue" as AgentPromptInput,
+        ends: "claude-work",
+        switches: 2,
+        outcome: "turn_started",
+      },
+      {
+        name: "a usage cache that hands out a new copy of the same sample on every read still moves",
+        variant: { copyPerRead: true },
+        prompt: "Continue" as AgentPromptInput,
+        ends: "claude-studio",
+        switches: 1,
+        outcome: "turn_started",
+      },
+      {
+        name: "a held send with an image is refused with a reason, and nothing is queued",
+        variant: { studioPaidAfterClose: true },
+        prompt: IMAGE_SEND,
+        ends: "claude-studio",
+        switches: 1,
+        outcome: "refused",
+      },
+    ] as const),
+  ].map((row) => [row.name, row] as const),
+)("%s", async (_name, row) => {
+  const { variant, prompt, ends, switches, outcome } = row;
+  const { workdir, logger, storage, model, manager, waits } = await ownerSendFixture(variant);
+  const started = vi.spyOn(FakeSession.prototype, "startTurn");
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    const held = heldOwnerQueue(manager);
+    const send = sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt,
+      applyAccountOrder: true,
+      logger,
+    });
+    if (outcome === "refused") {
+      await expect(send).rejects.toThrow(ACCOUNT_ORDER_HOLD_REFUSAL);
+    } else {
+      expect((await send).disposition).toBe(outcome);
+      if (outcome === "turn_started") await waitForAgentRunStartWithTimeout(manager, agent.id);
+    }
+    // The completed switch stays.
+    expect(manager.getAgent(agent.id)?.provider).toBe(ends);
+    expect(manager.getAgent(agent.id)?.profileSwitches).toHaveLength(switches);
+    const turnsOn = started.mock.contexts.map((session) => (session as FakeSession).provider);
+    if (outcome === "turn_started") {
+      expect(turnsOn).toEqual([ends]);
+      expect(held).toEqual([]);
+    } else {
+      // No turn starts on the account that would bill; the owner's words wait or stay theirs.
+      expect(turnsOn).toEqual([]);
+      expect(held).toEqual(outcome === "queued" ? [{ agentId: agent.id, text: "Continue" }] : []);
+      expect(waits.at(-1)?.billing).toEqual({ account: "claude-studio", cause: "extra-usage" });
+      // The admission queued delivery and continuations use says the same.
+      expect(await manager.prepareAccountOrderTurn(agent.id)).toBe("hold");
+    }
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    started.mockRestore();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("an owner send on an account the owner chose goes out there whatever its billing", async () => {
+  const { workdir, logger, storage, model, manager } = await ownerSendFixture({
+    studioPaidFromStart: true,
+  });
+  const started = vi.spyOn(FakeSession.prototype, "startTurn");
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude-studio", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    const held = heldOwnerQueue(manager);
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("turn_started");
+    await waitForAgentRunStartWithTimeout(manager, agent.id);
+    expect(started.mock.contexts.map((session) => (session as FakeSession).provider)).toEqual([
+      "claude-studio",
+    ]);
+    expect(held).toEqual([]);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    started.mockRestore();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+/** Moves a thread from Home to Studio with an owner send and finishes that turn there. */
+async function threadMovedToStudio(setup: Awaited<ReturnType<typeof ownerSendFixture>>) {
+  const { workdir, logger, storage, studio, model, manager } = setup;
+  const agent = await manager.createAgent(
+    { provider: "claude", cwd: workdir, model },
+    undefined,
+    {},
+  );
+  await manager.flush();
+  await sendPromptToAgent({
+    agentManager: manager,
+    agentStorage: storage,
+    agentId: agent.id,
+    prompt: "Continue",
+    applyAccountOrder: true,
+    logger,
+  });
+  await waitForAgentRunStartWithTimeout(manager, agent.id);
+  expect(manager.getAgent(agent.id)?.provider).toBe("claude-studio");
+  studio.sessions.at(-1)!.completeTurn("Done");
+  await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle"));
+  return agent.id;
+}
+
+/**
+ * A turn's commit point is the last step before it is handed to the provider. A newer reading
+ * that arrives during the last await before dispatch, on the owner path or the queued path,
+ * holds the turn when it shows the account the order chose would bill.
+ */
+test.each([["owner send, during the session reload"], ["queued message, while its prompt loads"]])(
+  "the turn's last check is at dispatch: a reading arriving %s holds it",
+  async (path) => {
+    const setup = await ownerSendFixture();
+    const { workdir, logger, storage, manager, refreshStudioPaid } = setup;
+    try {
+      const agentId = await threadMovedToStudio(setup);
+      const held = heldOwnerQueue(manager);
+      const started = vi.spyOn(FakeSession.prototype, "startTurn");
+      if (path.startsWith("owner")) {
+        const reload = manager.reloadStalePluginSession.bind(manager);
+        vi.spyOn(manager, "reloadStalePluginSession").mockImplementation(async (id) => {
+          refreshStudioPaid();
+          return reload(id);
+        });
+        const result = await sendPromptToAgent({
+          agentManager: manager,
+          agentStorage: storage,
+          agentId,
+          prompt: "Continue",
+          applyAccountOrder: true,
+          logger,
+        });
+        expect(result.disposition).toBe("queued");
+        expect(held).toEqual([{ agentId, text: "Continue" }]);
+      } else {
+        const port = createAgentQueueDelivery({
+          attachments: {
+            prompt: async () => {
+              refreshStudioPaid();
+              return "Continue";
+            },
+          } as unknown as QueueAttachmentStore,
+          agentManager: manager,
+          agentStorage: storage,
+          logger,
+        });
+        const item = {
+          id: "queued-1",
+          revision: 0,
+          createdAt: new Date().toISOString(),
+          text: "Continue",
+          attachments: [],
+          delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+        } as QueueItem;
+        const prompt = await port.load(item);
+        // Null: no provider call happened, so delivery releases the claimed item to the queue.
+        expect(await port.start(agentId, item, prompt, () => true)).toBeNull();
+      }
+      expect(started).not.toHaveBeenCalled();
+      expect(manager.getAgent(agentId)?.provider).toBe("claude-studio");
+      started.mockRestore();
+      await manager.closeAgent(agentId);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a would-bill reading on an account the order chose holds after the usage cache expires", async () => {
+  const setup = await ownerSendFixture({ studioPaidAfterClose: true });
+  const { workdir, logger, storage, model, manager, expireUsage } = setup;
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    heldOwnerQueue(manager);
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("queued");
+    // No sample now, and none newer has said otherwise: the last known reading still holds.
+    expireUsage();
+    expect(await manager.prepareAccountOrderTurn(agent.id)).toBe("hold");
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a queue pause during the final check at dispatch starts nothing", async () => {
+  const setup = await ownerSendFixture();
+  const { workdir, logger, storage, manager } = setup;
+  try {
+    const agentId = await threadMovedToStudio(setup);
+    const started = vi.spyOn(FakeSession.prototype, "startTurn");
+    let paused = false;
+    const admit = manager.prepareAccountOrderTurn.bind(manager);
+    vi.spyOn(manager, "prepareAccountOrderTurn").mockImplementation(async (id) => {
+      paused = true;
+      return admit(id);
+    });
+    const port = createAgentQueueDelivery({
+      attachments: { prompt: async () => "Continue" } as unknown as QueueAttachmentStore,
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    const item = {
+      id: "queued-1",
+      revision: 0,
+      createdAt: new Date().toISOString(),
+      text: "Continue",
+      attachments: [],
+      delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+    } as QueueItem;
+    // Null: no provider call happened, so delivery releases the claim and the item stays queued.
+    expect(await port.start(agentId, item, "Continue", () => !paused)).toBeNull();
+    expect(started).not.toHaveBeenCalled();
+    started.mockRestore();
+    await manager.closeAgent(agentId);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("samples that keep changing through the final check hold a turn on an account known to bill", async () => {
+  const setup = await ownerSendFixture();
+  const { workdir, logger, storage, manager, refreshStudioPaid } = setup;
+  try {
+    const agentId = await threadMovedToStudio(setup);
+    const held = heldOwnerQueue(manager);
+    const started = vi.spyOn(FakeSession.prototype, "startTurn");
+    // Studio's extra usage is on, and a newer copy of that reading lands during every judgement.
+    refreshStudioPaid();
+    const allowed = manager.isAccountQuotaAllowed.bind(manager);
+    vi.spyOn(manager, "isAccountQuotaAllowed").mockImplementation(async (...args) => {
+      refreshStudioPaid();
+      return allowed(...args);
+    });
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("queued");
+    expect(held).toEqual([{ agentId, text: "Continue" }]);
+    expect(started).not.toHaveBeenCalled();
+    started.mockRestore();
+    await manager.closeAgent(agentId);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("another thread on the same sign-in keeps an account's remembered would-bill reading", async () => {
+  const setup = await ownerSendFixture({ studioPaidAfterClose: true, withStudioAlias: true });
+  const { workdir, logger, storage, model, manager, expireUsage } = setup;
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    heldOwnerQueue(manager);
+    const result = await sendPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Continue",
+      applyAccountOrder: true,
+      logger,
+    });
+    expect(result.disposition).toBe("queued");
+    // A thread on Studio's own sign-in under another name reads the order with Studio left out.
+    const other = await manager.createAgent(
+      { provider: "claude-studio-alias", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    await manager.flush();
+    await manager.prepareAccountOrderTurn(other.id);
+    expireUsage();
+    expect(await manager.prepareAccountOrderTurn(agent.id)).toBe("hold");
+    await manager.closeAgent(other.id);
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+/** An idle thread on Studio, which the order chose, with Studio's newest reading set to bill. */
+async function heldOnStudio(options: OwnerSendFixtureOptions = {}) {
+  const setup = await ownerSendFixture(options);
+  const agentId = await threadMovedToStudio(setup);
+  const held = heldOwnerQueue(setup.manager);
+  const started = vi.spyOn(FakeSession.prototype, "startTurn");
+  return { ...setup, agentId, held, started };
+}
+
+function ownerSend(setup: Awaited<ReturnType<typeof heldOnStudio>>, extra = {}) {
+  return sendPromptToAgent({
+    agentManager: setup.manager,
+    agentStorage: setup.storage,
+    agentId: setup.agentId,
+    prompt: "Continue",
+    applyAccountOrder: true,
+    logger: setup.logger,
+    ...extra,
+  });
+}
+
+async function closeHeld(setup: Awaited<ReturnType<typeof heldOnStudio>>) {
+  setup.started.mockRestore();
+  if (setup.manager.getAgent(setup.agentId)) await setup.manager.closeAgent(setup.agentId);
+  await setup.manager.flush();
+  rmSync(setup.workdir, { recursive: true, force: true });
+}
+
+/**
+ * Only the reservation's own synchronous check authorizes a turn on an account the order chose.
+ * Each case reaches the reservation by a route or with an input the earlier admission missed.
+ */
+describe("a turn on an account the order chose is held at its reservation", () => {
+  test("samples that keep changing until the newest one says it would bill", async () => {
+    const setup = await heldOnStudio();
+    try {
+      const allowed = setup.manager.isAccountQuotaAllowed.bind(setup.manager);
+      let checks = 0;
+      vi.spyOn(setup.manager, "isAccountQuotaAllowed").mockImplementation(async (...args) => {
+        checks += 1;
+        if (checks < 3) setup.refreshSample();
+        else if (checks === 3) setup.refreshStudioPaid();
+        return allowed(...args);
+      });
+      expect((await ownerSend(setup)).disposition).toBe("queued");
+      expect(setup.started).not.toHaveBeenCalled();
+      expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]);
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test.each([["interrupt"], ["steer"]] as const)(
+    "an owner send replacing a running turn (%s) cancels it and holds the new one",
+    async (activeTurnBehavior) => {
+      const setup = await heldOnStudio();
+      try {
+        setup.started.mockRestore();
+        await ownerSend(setup);
+        await waitForAgentRunStartWithTimeout(setup.manager, setup.agentId);
+        const session = setup.studio.sessions.at(-1)!;
+        session.interrupt = async () => session.completeTurn();
+        setup.refreshStudioPaid();
+        const started = vi.spyOn(FakeSession.prototype, "startTurn");
+        setup.started = started;
+        expect((await ownerSend(setup, { activeTurnBehavior })).disposition).toBe("queued");
+        expect(started).not.toHaveBeenCalled();
+        expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]);
+        await vi.waitFor(() =>
+          expect(setup.manager.getAgent(setup.agentId)?.lifecycle).toBe("idle"),
+        );
+      } finally {
+        await closeHeld(setup);
+      }
+    },
+  );
+
+  test("an owner send whose runtime closes and reloads before the reservation", async () => {
+    const setup = await heldOnStudio();
+    try {
+      const reload = setup.manager.reloadStalePluginSession.bind(setup.manager);
+      vi.spyOn(setup.manager, "reloadStalePluginSession").mockImplementation(async (id) => {
+        await setup.manager.closeAgent(id);
+        setup.refreshStudioPaid();
+        return reload(id);
+      });
+      await ownerSend(setup);
+      await vi.waitFor(() =>
+        expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]),
+      );
+      expect(setup.started).not.toHaveBeenCalled();
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test.each([["fail"], ["studio-loading"]] as const)(
+    "an owner send while provider reads %s",
+    async (mode) => {
+      const setup = await heldOnStudio();
+      try {
+        setup.refreshStudioPaid();
+        setup.setProviderReads(mode);
+        expect((await ownerSend(setup)).disposition).toBe("queued");
+        expect(setup.started).not.toHaveBeenCalled();
+        expect(setup.held).toEqual([{ agentId: setup.agentId, text: "Continue" }]);
+      } finally {
+        await closeHeld(setup);
+      }
+    },
+  );
+
+  test("a queued message whose admission fails is released, not failed", async () => {
+    const setup = await heldOnStudio();
+    try {
+      setup.refreshStudioPaid();
+      setup.setProviderReads("fail");
+      const port = createAgentQueueDelivery({
+        attachments: { prompt: async () => "Continue" } as unknown as QueueAttachmentStore,
+        agentManager: setup.manager,
+        agentStorage: setup.storage,
+        logger: setup.logger,
+      });
+      const item = {
+        id: "queued-1",
+        revision: 0,
+        createdAt: new Date().toISOString(),
+        text: "Continue",
+        attachments: [],
+        delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+      } as QueueItem;
+      // Null, not a throw: delivery releases the claim and the item stays queued.
+      await expect(port.start(setup.agentId, item, "Continue", () => true)).resolves.toBeNull();
+      expect(setup.started).not.toHaveBeenCalled();
+      // The owner's own send now overrides the hold.
+      const sendNow = { ...item, id: "queued-2", sendNow: { expectedTurnId: null } } as QueueItem;
+      const stream = await port.start(setup.agentId, sendNow, "Continue", () => true);
+      expect(stream).not.toBeNull();
+      await stream!.next();
+      expect(setup.started.mock.contexts.map((s) => (s as FakeSession).provider)).toEqual([
+        "claude-studio",
+      ]);
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test("an owner send while moves are turned on during its admission", async () => {
+    const setup = await heldOnStudio();
+    try {
+      setup.refreshStudioPaid();
+      setup.setMoves(false);
+      const admit = setup.manager.prepareAccountOrderTurn.bind(setup.manager);
+      vi.spyOn(setup.manager, "prepareAccountOrderTurn").mockImplementation(async (id) => {
+        const disposition = await admit(id);
+        setup.setMoves(true);
+        return disposition;
+      });
+      expect((await ownerSend(setup)).disposition).toBe("queued");
+      expect(setup.started).not.toHaveBeenCalled();
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+
+  test("a queued message during runtime collection returns null without settling as uncertain, then wakes after collection", async () => {
+    const setup = await heldOnStudio();
+    let releaseClose: (() => void) | undefined;
+    const closeSpy = vi.spyOn(FakeSession.prototype, "close");
+    try {
+      setup.refreshStudioPaid();
+      setup.setProviderReads("fail");
+      const wake = vi.fn();
+      setup.manager.setMessageQueueControl({
+        pause: async () => {},
+        wake,
+        acceptedHistory: () => [],
+        recordProviderMessageId: async () => {},
+        reconcileHistory: async () => {},
+        suppressHistoryRestoration: () => {},
+        queueRestartContinuation: async () => "queued",
+        read: async () => ({ items: [], paused: false }),
+      } as unknown as Parameters<AgentManager["setMessageQueueControl"]>[0]);
+      const candidate = setup.manager
+        .getRuntimeCleanupCandidates()
+        .find((entry) => entry.agentId === setup.agentId);
+      expect(candidate).toBeDefined();
+      let enteredClose!: () => void;
+      const inClose = new Promise<void>((resolve) => {
+        enteredClose = resolve;
+      });
+      const allowClose = new Promise<void>((resolve) => {
+        releaseClose = resolve;
+      });
+      closeSpy.mockImplementationOnce(async () => {
+        enteredClose();
+        await allowClose;
+      });
+      const closing = candidate!.closeIfEligible(() => true);
+      await inClose;
+      const port = createAgentQueueDelivery({
+        attachments: { prompt: async () => "Continue" } as unknown as QueueAttachmentStore,
+        agentManager: setup.manager,
+        agentStorage: setup.storage,
+        logger: setup.logger,
+      });
+      const item = {
+        id: "queued-collecting-1",
+        revision: 0,
+        createdAt: new Date().toISOString(),
+        text: "Continue",
+        attachments: [],
+        delivery: { status: "dispatching", attemptId: "attempt-1", startedAt: "now" },
+      } as QueueItem;
+      // Returns null synchronously inside startQueuedMessage rather than returning
+      // streamAfterRuntimeCollection (whose later AccountOrderHoldError would settle as uncertain).
+      await expect(port.start(setup.agentId, item, "Continue", () => true)).resolves.toBeNull();
+      expect(setup.started).not.toHaveBeenCalled();
+      expect(wake).not.toHaveBeenCalled();
+
+      releaseClose!();
+      expect(await closing).toBe(true);
+      expect(wake).toHaveBeenCalledWith(setup.agentId);
+      expect(setup.manager.getAgent(setup.agentId)).toBeNull();
+      expect(
+        setup.manager.accountOrderWouldHold(setup.agentId, await setup.storage.get(setup.agentId)),
+      ).toBe(true);
+    } finally {
+      releaseClose?.();
+      closeSpy.mockRestore();
+      await closeHeld(setup);
+    }
+  });
+
+  test("a message from another thread is refused with a plain reason", async () => {
+    const setup = await heldOnStudio();
+    try {
+      setup.refreshStudioPaid();
+      await expect(
+        sendPromptToAgent({
+          agentManager: setup.manager,
+          agentStorage: setup.storage,
+          agentId: setup.agentId,
+          prompt: "Status?",
+          runOptions: { origin: "agent" },
+          logger: setup.logger,
+        }),
+      ).rejects.toThrow(ACCOUNT_ORDER_HELD_MESSAGE);
+      expect(setup.started).not.toHaveBeenCalled();
+      expect(setup.held).toEqual([]);
+    } finally {
+      await closeHeld(setup);
+    }
+  });
+});
+
+/** A queue whose usage-limit continuation answers as told, recording what it saw. */
+function continuationQueue(
+  manager: AgentManager,
+  answer: () => Promise<"queued" | "existing" | "paused">,
+) {
+  const calls: Array<{ key: string; providerAtCall: string | undefined }> = [];
+  manager.setMessageQueueControl({
+    pause: async () => {},
+    wake: () => {},
+    acceptedHistory: () => [],
+    recordProviderMessageId: async () => {},
+    reconcileHistory: async () => {},
+    suppressHistoryRestoration: () => {},
+    queueRestartContinuation: async () => "queued",
+    read: async () => ({ items: [], paused: false }),
+    queueUsageLimitContinuation: async (agentId: string, key: string) => {
+      calls.push({ key, providerAtCall: manager.getAgent(agentId)?.provider });
+      return answer();
+    },
+  } as unknown as Parameters<AgentManager["setMessageQueueControl"]>[0]);
+  return calls;
+}
+
+test.each([
+  ["queued", "claude-studio", 1],
+  ["paused", "claude", 1],
+] as const)(
+  "a thread stopped at its limit with the continuation %s ends on %s, continuation queued first",
+  async (answer, provider, queueCalls) => {
+    const { workdir, model, manager } = await ownerSendFixture();
+    try {
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {},
+      );
+      const stoppedAt = new Date(Date.now() - 60_000).toISOString();
+      await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+      const calls = continuationQueue(manager, async () => answer);
+      const moved = await manager.continueUsageLimitOnNextAccount(agent.id, "Continue.");
+      expect(moved).toBe(answer === "queued");
+      expect(manager.getAgent(agent.id)?.provider).toBe(provider);
+      // Queued under the stop's own key, before any switch, so the reset path finds it.
+      expect(calls).toEqual(
+        Array.from({ length: queueCalls }, () => ({
+          key: `${stoppedAt}-0`,
+          providerAtCall: "claude",
+        })),
+      );
+      await manager.closeAgent(agent.id);
+      await manager.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a failed continuation write leaves the thread on its account with its stop kept", async () => {
+  const { workdir, model, manager } = await ownerSendFixture();
+  try {
+    const agent = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model },
+      undefined,
+      {},
+    );
+    const stoppedAt = new Date(Date.now() - 60_000).toISOString();
+    await manager.updateUsageLimitHold(agent.id, () => ({ stoppedAt, attempts: 0 }));
+    continuationQueue(manager, async () => {
+      throw new Error("queue store unavailable");
+    });
+    await expect(manager.continueUsageLimitOnNextAccount(agent.id, "Continue.")).rejects.toThrow(
+      "queue store unavailable",
+    );
+    // Nothing moved and the stop is still there for the next pass to retry.
+    expect(manager.getAgent(agent.id)?.provider).toBe("claude");
+    expect(manager.getAgent(agent.id)?.config.usageLimitHold).toMatchObject({ stoppedAt });
+    await manager.closeAgent(agent.id);
+    await manager.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
   }
 });

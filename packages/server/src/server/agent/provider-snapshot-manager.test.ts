@@ -1,9 +1,12 @@
 import pino from "pino";
 import { ClaudeAuthenticationError } from "./providers/claude/authentication.js";
 import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createHostKeyStore, HostKeyStoreError } from "../host-keys/host-key-store.js";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import type {
   ProviderEvent,
   ProviderRegistration,
@@ -32,6 +35,7 @@ import {
   probeExecutable,
   readVersionOutput,
 } from "../../executable-resolution/executable-resolution.js";
+import type { GatewayAccountList } from "../gateway/gateway-source.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -281,6 +285,86 @@ describe("ProviderSnapshotManager public surface", () => {
     }
   });
 
+  test("publishes stripped serializable accounts metadata on plugin and derived provider snapshots", async () => {
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: {
+        loginMode: "oauth-code",
+        fields: [{ key: "project", label: "Project", kind: "text", required: false }],
+        signInButtonLabel: "Sign in",
+        codeInputPrompt: "Enter code",
+        startFailureMessage: "Could not start",
+        buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+        async prepareDirectory() {},
+        async openLoginSession() {
+          throw new Error("not opened");
+        },
+      },
+      async connect() {
+        let listener: ((event: ProviderEvent) => void) | undefined;
+        return {
+          version: 1,
+          capabilities: [],
+          async send(input) {
+            if (input.type === "catalog") {
+              listener?.({
+                type: "catalog",
+                requestId: input.requestId,
+                catalog: { models: [{ id: "gemini-pro", label: "Gemini Pro" }], modes: [] },
+              });
+            }
+          },
+          onEvent(next) {
+            listener = next;
+            return () => {
+              listener = undefined;
+            };
+          },
+          async close() {},
+        };
+      },
+    };
+    const manager = new ProviderSnapshotManager({ logger: createTestLogger() });
+
+    try {
+      manager.replacePluginProviders([registration]);
+      manager.applyMutableProviderConfig({
+        "antigravity-work": {
+          extends: "antigravity",
+          label: "Antigravity Work",
+          env: { HOME: "/tmp/ag-work" },
+        },
+      });
+
+      const expectedAccounts = {
+        loginMode: "oauth-code",
+        fields: [{ key: "project", label: "Project", kind: "text", required: false }],
+        signInButtonLabel: "Sign in",
+        codeInputPrompt: "Enter code",
+        startFailureMessage: "Could not start",
+      };
+
+      const baseEntry = await manager.getProvider({ provider: "antigravity", wait: true });
+      const derivedEntry = await manager.getProvider({ provider: "antigravity-work", wait: true });
+      expect(baseEntry).toMatchObject({
+        provider: "antigravity",
+        status: "ready",
+        accounts: expectedAccounts,
+      });
+      expect(derivedEntry).toMatchObject({
+        provider: "antigravity-work",
+        status: "ready",
+        accounts: expectedAccounts,
+      });
+      expect(Reflect.get(baseEntry, "accounts")).toEqual(expectedAccounts);
+      expect(Reflect.get(derivedEntry, "accounts")).toEqual(expectedAccounts);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
+
   test("validates catalog choices while leaving provider options opaque", async () => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
@@ -422,6 +506,151 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(codex?.defaultModeId).toBe("auto-review");
     } finally {
       manager.destroy();
+    }
+  });
+
+  test("a gateway account without its key on this host reports gateway_key_missing", async () => {
+    const daemonHome = mkdtempSync(resolve(tmpdir(), "gateway-snapshot-"));
+    let asked = 0;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...Object.fromEntries(
+          BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: false }]),
+        ),
+        "gateway-acme": {
+          extends: "claude",
+          label: "Acme gateway",
+          gateway: {},
+          env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/tmp/acme" },
+        },
+      },
+      hostKeys: createHostKeyStore(daemonHome, { platform: "linux" }),
+      gatewayAccountsRoot: resolve(daemonHome, "gateway-accounts"),
+      gatewaySource: {
+        list: async () => {
+          asked += 1;
+          return { outcome: "ok", models: [] };
+        },
+        forget: () => {},
+      },
+    });
+    try {
+      expect(
+        await manager.getProvider({ cwd: "/tmp/project", provider: "gateway-acme", wait: true }),
+      ).toMatchObject({ status: "error", errorCode: "gateway_key_missing" });
+      expect(asked).toBe(0);
+    } finally {
+      manager.destroy();
+      rmSync(daemonHome, { recursive: true, force: true });
+    }
+  });
+
+  test("a gateway account whose key folder cannot be used reports gateway_key_store_unusable", async () => {
+    const daemonHome = mkdtempSync(resolve(tmpdir(), "gateway-snapshot-"));
+    const hostKeys = createHostKeyStore(daemonHome, { platform: "linux" });
+    hostKeys.keyFor = async () => {
+      throw new HostKeyStoreError("The host key folder has the wrong owner");
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...Object.fromEntries(
+          BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: false }]),
+        ),
+        "gateway-acme": {
+          extends: "claude",
+          label: "Acme gateway",
+          gateway: {},
+          env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/tmp/acme" },
+        },
+      },
+      hostKeys,
+      gatewayAccountsRoot: resolve(daemonHome, "gateway-accounts"),
+      gatewaySource: { list: async () => ({ outcome: "ok", models: [] }), forget: () => {} },
+    });
+    try {
+      expect(
+        await manager.getProvider({ cwd: "/tmp/project", provider: "gateway-acme", wait: true }),
+      ).toMatchObject({ status: "error", errorCode: "gateway_key_store_unusable" });
+    } finally {
+      manager.destroy();
+      rmSync(daemonHome, { recursive: true, force: true });
+    }
+  });
+
+  test("a gateway account's models come from its gateway, and a failure carries a code and the last list", async () => {
+    let answer: GatewayAccountList = {
+      outcome: "ok",
+      models: ["claude-test-model", "hidden-model"],
+    };
+    const cwd = "/tmp/project";
+    // A real Claude client, as the daemon builds it: availability is the key store's answer and
+    // the catalog the gateway's, with no Claude Code process started.
+    const daemonHome = mkdtempSync(resolve(tmpdir(), "gateway-snapshot-"));
+    const hostKeys = createHostKeyStore(daemonHome, { platform: "linux" });
+    await hostKeys.save("gateway-acme", {
+      address: "https://gw.example.test",
+      key: "sk-synthetic",
+    });
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        ...Object.fromEntries(
+          BUILTIN_PROVIDER_IDS.map((provider) => [provider, { enabled: false }]),
+        ),
+        "gateway-acme": {
+          extends: "claude",
+          label: "Acme gateway",
+          gateway: { hiddenModels: ["hidden-model"] },
+          models: [
+            { id: "claude-test-model", label: "Configured gateway label" },
+            { id: "unadvertised-replacement", label: "Unadvertised replacement" },
+          ],
+          additionalModels: [
+            { id: "unadvertised-addition", label: "Unadvertised addition" },
+            { id: "hidden-model", label: "Hidden model" },
+          ],
+          env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/tmp/acme" },
+        },
+      },
+      hostKeys,
+      gatewayAccountsRoot: resolve(daemonHome, "gateway-accounts"),
+      gatewaySource: { list: async () => answer, forget: () => {} },
+    });
+    try {
+      expect(
+        await manager.getProvider({ cwd, provider: "gateway-acme", wait: true }),
+      ).toMatchObject({
+        status: "ready",
+        models: [
+          expect.objectContaining({ id: "claude-test-model", label: "Configured gateway label" }),
+        ],
+      });
+      answer = { outcome: "key_rejected", lastModels: ["claude-test-model", "hidden-model"] };
+      await manager.refreshSnapshotForCwd({ cwd, providers: ["gateway-acme"] });
+      expect(
+        await manager.getProvider({ cwd, provider: "gateway-acme", wait: true }),
+      ).toMatchObject({
+        status: "error",
+        errorCode: "gateway_key_rejected",
+        models: [expect.objectContaining({ id: "claude-test-model" })],
+      });
+
+      answer = { outcome: "ok", models: ["claude-test-model", "hidden-model"] };
+      manager.applyMutableProviderConfig({
+        "gateway-acme": { gateway: { hiddenModels: ["claude-test-model"] } },
+      });
+      await manager.refreshSnapshotForCwd({ cwd, providers: ["gateway-acme"] });
+      expect(
+        await manager.getProvider({ cwd, provider: "gateway-acme", wait: true }),
+      ).toMatchObject({
+        status: "ready",
+        models: [expect.objectContaining({ id: "hidden-model" })],
+      });
+    } finally {
+      manager.destroy();
+      rmSync(daemonHome, { recursive: true, force: true });
     }
   });
 
@@ -3906,6 +4135,169 @@ describe("plugin provider overrides and launch", () => {
       manager.destroy();
     }
   });
+
+  test("constructs with persisted plugin-derived accounts before plugins load, activates on registration, and warns only if unsettled", async () => {
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write(line: string) {
+          warnings.push(line);
+        },
+      },
+    );
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: {
+        loginMode: "oauth-code",
+        buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+      },
+      async connect() {
+        let listener: ((event: ProviderEvent) => void) | undefined;
+        return {
+          version: 1,
+          capabilities: [],
+          async send(input) {
+            if (input.type === "catalog") {
+              listener?.({
+                type: "catalog",
+                requestId: input.requestId,
+                catalog: { models: [{ id: "gemini-pro", label: "Gemini Pro" }], modes: [] },
+              });
+            }
+          },
+          onEvent(next) {
+            listener = next;
+            return () => {
+              listener = undefined;
+            };
+          },
+          async close() {},
+        };
+      },
+    };
+    const derivedOverride = {
+      extends: "antigravity",
+      label: "Example Work Account",
+      enabled: true,
+      env: { HOME: "/tmp/ag-account-1" },
+    };
+
+    const manager = new ProviderSnapshotManager({
+      logger,
+      providerOverrides: {
+        "antigravity-account-1": derivedOverride,
+      },
+    });
+    try {
+      expect(warnings).toEqual([]);
+      expect(manager.hasProvider("antigravity-account-1")).toBe(false);
+
+      manager.replacePluginProviders([]);
+      expect(warnings).toEqual([]);
+      expect(manager.hasProvider("antigravity-account-1")).toBe(false);
+
+      manager.replacePluginProviders([registration]);
+      manager.settlePluginProviders();
+      expect(warnings).toEqual([]);
+      expect(manager.hasProvider("antigravity-account-1")).toBe(true);
+      expect(
+        await manager.getProvider({ provider: "antigravity-account-1", wait: true }),
+      ).toMatchObject({
+        provider: "antigravity-account-1",
+        label: "Example Work Account",
+        status: "ready",
+        accounts: { loginMode: "oauth-code" },
+      });
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+
+    const unsettledWarnings: string[] = [];
+    const unsettledLogger = pino(
+      { level: "warn" },
+      {
+        write(line: string) {
+          unsettledWarnings.push(line);
+        },
+      },
+    );
+    const missingPluginManager = new ProviderSnapshotManager({
+      logger: unsettledLogger,
+      providerOverrides: {
+        "antigravity-account-1": derivedOverride,
+      },
+    });
+    try {
+      expect(unsettledWarnings).toEqual([]);
+      missingPluginManager.settlePluginProviders();
+      missingPluginManager.settlePluginProviders();
+      expect(unsettledWarnings).toHaveLength(1);
+      expect(JSON.parse(unsettledWarnings[0]!)).toMatchObject({
+        provider: "antigravity-account-1",
+        extends: "antigravity",
+        msg: "Derived provider extends no registered provider",
+      });
+    } finally {
+      await missingPluginManager.shutdown();
+      missingPluginManager.destroy();
+    }
+  });
+
+  test("preserves existing unresolved plugin-derived accounts across mutable config patches while rejecting newly introduced unknown extends", async () => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "antigravity-account-1": {
+          extends: "antigravity",
+          label: "Persisted Antigravity",
+          enabled: true,
+        },
+      },
+    });
+    try {
+      // Unrelated config patch before the plugin registers must preserve the persisted entry.
+      expect(() =>
+        manager.applyMutableProviderConfig(
+          {
+            claude: { label: "Updated Claude" },
+            "antigravity-account-1": {
+              extends: "antigravity",
+              label: "Persisted Antigravity",
+              enabled: true,
+            },
+          },
+          { replace: true },
+        ),
+      ).not.toThrow();
+      expect(manager.getProviderLabel("claude")).toBe("Updated Claude");
+      expect(manager.hasProvider("antigravity-account-1")).toBe(false);
+
+      // Adding a brand-new unknown extends target must still fail closed.
+      expect(() =>
+        manager.prepareMutableProviderConfig(
+          {
+            "antigravity-account-1": {
+              extends: "antigravity",
+              label: "Persisted Antigravity",
+              enabled: true,
+            },
+            "new-unknown-account": {
+              extends: "unknown-plugin",
+              label: "Bad Account",
+              enabled: true,
+            },
+          },
+          { replace: true },
+        ),
+      ).toThrow(/unknown provider 'unknown-plugin'/i);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
 });
 
 test("model overrides preserve negotiated plugin capabilities and connection shutdown", async () => {
@@ -3955,4 +4347,264 @@ test("model overrides preserve negotiated plugin capabilities and connection shu
     await manager.shutdown();
     manager.destroy();
   }
+});
+
+describe("ProviderSnapshotManager found sign-ins on an installation", () => {
+  // Every other built-in is off, so no real provider program is asked.
+  const othersOff = {
+    codex: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const signedOut = () =>
+    Object.assign(new Error("Claude is not connected. Connect your subscription."), {
+      code: "SIGN_IN_REQUIRED",
+    });
+  function manager(options: {
+    installation: boolean;
+    claude?: { enabled?: boolean };
+    isAvailable: () => Promise<boolean>;
+  }) {
+    return new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => options.installation,
+      providerOverrides: { ...othersOff, ...(options.claude ? { claude: options.claude } : {}) },
+      extraClients: { claude: createExtraClient("claude", { isAvailable: options.isAvailable }) },
+    });
+  }
+  const claudeEntry = async (snapshots: ProviderSnapshotManager) =>
+    (await snapshots.listProviders({ wait: true })).find((entry) => entry.provider === "claude");
+
+  test("a signed-out sign-in nobody chose is off and not there, never an error", async () => {
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      const entry = await claudeEntry(snapshots);
+      expect(entry).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "signed-out",
+      });
+      expect(entry?.error).toBeUndefined();
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await expect(snapshots.listModels({ provider: "claude" })).rejects.toThrow("disabled");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("the same sign-in keeps its error once the owner switches it on, and is checked again", async () => {
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      expect(await claudeEntry(snapshots)).toMatchObject({ enabled: false });
+      snapshots.applyMutableProviderConfig({ claude: { enabled: true } });
+      await vi.waitFor(async () =>
+        expect(await claudeEntry(snapshots)).toMatchObject({
+          status: "error",
+          enabled: true,
+          detected: "signed-out",
+        }),
+      );
+      expect(snapshots.providersOutOfUse()).not.toContain("claude");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  function keyFails() {
+    return new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+      providerOverrides: othersOff,
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: async () => true,
+          getCatalogCacheKey: async () => {
+            throw new Error("Timed out resolving claude catalogue key");
+          },
+        }),
+      },
+    });
+  }
+
+  test("a found sign-in is off before its first check", () => {
+    const snapshots = keyFails();
+    try {
+      const initial = snapshots
+        .getSnapshot()
+        .records.find((record) => record.entry.provider === "claude")?.entry;
+      expect(initial).toMatchObject({ status: "loading", enabled: false });
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose catalogue key cannot be resolved is not there, never an error", async () => {
+    const snapshots = keyFails();
+    try {
+      const entry = await claudeEntry(snapshots);
+      expect(entry).toMatchObject({
+        status: "unavailable",
+        enabled: false,
+        detected: "check-failed",
+      });
+      expect(entry?.error).toBeUndefined();
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("usage paths ask a found sign-in's availability on a cold daemon, and fetch no catalogue", async () => {
+    const claudeAvailable = vi.fn(async () => true);
+    const claudeCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+    const piAvailable = vi.fn(async () => true);
+    const piCatalog = vi.fn(async () => ({ models: [], modes: [] }));
+    const snapshots = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      isInstallation: () => true,
+      // Codex, Copilot and OpenCode are off; Claude and Pi are found sign-ins nobody chose.
+      providerOverrides: {
+        codex: { enabled: false },
+        copilot: { enabled: false },
+        opencode: { enabled: false },
+      },
+      extraClients: {
+        claude: createExtraClient("claude", {
+          isAvailable: claudeAvailable,
+          fetchCatalog: claudeCatalog,
+        }),
+        pi: createExtraClient("pi", { isAvailable: piAvailable, fetchCatalog: piCatalog }),
+      },
+    });
+    try {
+      // Nothing has asked for a catalogue yet: out of use until the availability check answers.
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+      expect(snapshots.providersOutOfUse()).not.toContain("pi");
+      expect(claudeAvailable).toHaveBeenCalledTimes(1);
+      expect(piAvailable).toHaveBeenCalledTimes(1);
+      // No model discovery, no provider runtime, for a usage lookup.
+      expect(claudeCatalog).not.toHaveBeenCalled();
+      expect(piCatalog).not.toHaveBeenCalled();
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("an availability check that throws at once leaves the sign-in out of use, with no unhandled rejection", async () => {
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      // Not async: the throw happens before any promise exists.
+      isAvailable: () => {
+        attempts += 1;
+        throw new Error("Claude check crashed");
+      },
+    });
+    try {
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((done) => setTimeout(done, 0));
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose first availability check times out is tried again later and recovers", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(1_000_000);
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("Timed out checking claude");
+        return true;
+      },
+    });
+    try {
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      await new Promise((done) => setTimeout(done, 0));
+      // Unknown, not "no": still out of use, and not asked again within the minute.
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(attempts).toBe(1);
+      // A later usage read, with the app still closed and nothing reconfigured, asks again.
+      vi.setSystemTime(1_000_000 + 61_000);
+      snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+      expect(attempts).toBe(2);
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  test("a found sign-in whose check keeps failing after the snapshot settled is still checked again", async ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    vi.setSystemTime(1_000_000);
+    let attempts = 0;
+    const snapshots = manager({
+      installation: true,
+      isAvailable: async () => {
+        attempts += 1;
+        // Two identical timeouts publish the same entry; the third check succeeds.
+        if (attempts <= 2) throw new Error("Timed out checking claude");
+        return true;
+      },
+    });
+    try {
+      // An app has warmed the global snapshot, so the failure is a settled entry.
+      expect(await claudeEntry(snapshots)).toMatchObject({ detected: "check-failed" });
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(snapshots.providersOutOfUse()).toContain("claude");
+      expect(attempts).toBe(1);
+      vi.setSystemTime(1_000_000 + 61_000);
+      snapshots.providersOutOfUse();
+      await vi.waitFor(() => expect(attempts).toBe(2));
+      // Each later usage read finds the next retry due once the last attempt has finished.
+      await vi.waitFor(() => {
+        vi.setSystemTime(Date.now() + 6 * 60_000);
+        snapshots.providersOutOfUse();
+        expect(attempts).toBe(3);
+      });
+      await vi.waitFor(() => expect(snapshots.providersOutOfUse()).not.toContain("claude"));
+    } finally {
+      snapshots.destroy();
+    }
+  });
+
+  // Guards behaviour that must not change.
+  test("a ready sign-in nobody chose is used, and a standalone daemon keeps today's error", async () => {
+    const ready = manager({ installation: true, isAvailable: async () => true });
+    const standalone = manager({
+      installation: false,
+      isAvailable: async () => Promise.reject(signedOut()),
+    });
+    try {
+      expect(await claudeEntry(ready)).toMatchObject({ status: "ready", enabled: true });
+      const entry = await claudeEntry(standalone);
+      expect(entry).toMatchObject({ status: "error", enabled: true });
+      expect(entry?.detected).toBeUndefined();
+    } finally {
+      ready.destroy();
+      standalone.destroy();
+    }
+  });
 });

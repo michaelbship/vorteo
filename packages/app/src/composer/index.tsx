@@ -1,4 +1,6 @@
+import { newThreadConfigurationReady } from "@/agent-profiles/library/new-thread-start";
 import { FLOATING_PANEL_INSET } from "@/styles/floating-panel";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { ComposerSendError } from "@/execution-installation/maintenance-status";
 import type { NativeSessionRefusal } from "@getpaseo/protocol/messages";
 import { NativeSessionBusyNotice } from "./native-session-busy-notice";
@@ -1380,7 +1382,9 @@ function ComposerContentImpl({
   const clearSendError = useCallback(() => setSendError(null), [setSendError]);
   useResetOnReconnect(serverId, clearSendError);
   // A host rejection stays visible until the owner edits the draft it describes.
-  const ownerCommandIntent = useOwnerCommandIntent(textSource, agentId);
+  // The thread's draft key, as the agent panel's draft uses it.
+  const ownerCommandDraftKey = agentId ? buildDraftStoreKey({ serverId, agentId }) : undefined;
+  const ownerCommandIntent = useOwnerCommandIntent(textSource, ownerCommandDraftKey);
   const ownerCommandTarget = useOwnerCommandTarget(serverId);
   const editUserInput = useCallback(
     (text: string) => {
@@ -1410,7 +1414,13 @@ function ComposerContentImpl({
   });
 
   const configurationRequired = Boolean(
-    mode.showAgentControls && agentControls && !agentControls.selectedProfileId,
+    mode.showAgentControls &&
+    agentControls &&
+    !newThreadConfigurationReady({
+      selectedProfileId: agentControls.selectedProfileId,
+      selectedProvider: agentControls.selectedProvider,
+      availableProviders: agentControls.modelSelectorProviders.map((entry) => entry.id),
+    }),
   );
   const submitDisabledReason = configurationRequired
     ? "Select a configuration before submitting."
@@ -1469,7 +1479,7 @@ function ComposerContentImpl({
   );
 
   const runOwnerCommand = useCallback(
-    (command: string, submittedText: string): boolean => {
+    (command: string, submittedText: string, origin?: "reply"): boolean => {
       if (!client || !agentId) return false;
       if (blurOnSubmit) messageInputRef.current?.blur();
       clearDraft("sent");
@@ -1482,14 +1492,24 @@ function ComposerContentImpl({
         client.getLastServerInfoMessage()?.features?.ownerCommandSubmissionKey === true
           ? crypto.randomUUID()
           : undefined;
-      // A refused command returns to the input, so the owner can send it another way.
+      // A refused command returns to the input, so the owner can send it another way. A
+      // reply's command put back is still the reply's.
       const refuse = (message: string) => {
-        if (textSource.getSnapshot() === "") replaceUserInput(submittedText);
+        if (textSource.getSnapshot() === "") {
+          replaceUserInput(submittedText);
+          if (origin === "reply") ownerCommandIntent.noteEditFirst(submittedText);
+        }
         setSendError(message);
       };
       const run = async () => {
         try {
-          const result = await client.runOwnerCommand(agentId, command, undefined, submissionKey);
+          const result = await client.runOwnerCommand(
+            agentId,
+            command,
+            undefined,
+            submissionKey,
+            origin ? { origin } : undefined,
+          );
           if (!result.accepted) refuse(result.error ?? "The command could not be run.");
         } catch (error) {
           if (isRequestOutcomeUnknown(error)) {
@@ -1509,6 +1529,7 @@ function ComposerContentImpl({
       blurOnSubmit,
       clearDraft,
       client,
+      ownerCommandIntent,
       replaceUserInput,
       resetSuppression,
       serverId,
@@ -1845,24 +1866,88 @@ function ComposerContentImpl({
 
   /** True when the text was a command and is handled: run, or waiting on the owner's answer. */
   const runConfirmedOwnerCommand = useCallback(
-    (command: string, text: string) => {
-      if (!runOwnerCommand(command, text)) setSendError("The command could not be run.");
+    (command: string, text: string, origin?: "reply") => {
+      if (!runOwnerCommand(command, text, origin)) setSendError("The command could not be run.");
     },
     [runOwnerCommand, setSendError],
   );
   // The queue gesture clears the box before the question is answered.
   const restoreDeclinedOwnerCommand = useCallback(
-    (text: string) => {
-      if (textSource.getSnapshot() === "") replaceUserInput(text);
+    (text: string, origin?: "reply") => {
+      if (textSource.getSnapshot() !== "") return;
+      replaceUserInput(text);
+      if (origin === "reply") ownerCommandIntent.noteEditFirst(text);
     },
-    [replaceUserInput, textSource],
+    [ownerCommandIntent, replaceUserInput, textSource],
   );
-  const { ask: askBeforeOwnerCommand, sheet: ownerCommandSheet } = useOwnerCommandConfirmation({
+  // Run on a block in the agent's reply: the message box and its draft stay as the owner left
+  // them, and a refusal is reported here.
+  const runReplyOwnerCommand = useCallback(
+    (command: string) => {
+      const refuse = (message: string) => setSendError(message);
+      if (!client || !agentId) {
+        refuse("The command could not be run.");
+        return;
+      }
+      setSendError(null);
+      setUncertainCommand(undefined);
+      const submissionKey =
+        client.getLastServerInfoMessage()?.features?.ownerCommandSubmissionKey === true
+          ? crypto.randomUUID()
+          : undefined;
+      const run = async () => {
+        try {
+          const result = await client.runOwnerCommand(agentId, command, submissionKey, undefined, {
+            origin: "reply",
+          });
+          if (!result.accepted) refuse(result.error ?? "The command could not be run.");
+        } catch (error) {
+          // The server may have run it: say so, as for a "!" line, rather than report a refusal.
+          if (isRequestOutcomeUnknown(error)) {
+            setUncertainCommand({ serverId, agentId });
+            return;
+          }
+          refuse(error instanceof Error ? toErrorMessage(error) : "The command could not be run.");
+        }
+      };
+      void run();
+    },
+    [agentId, client, serverId, setSendError],
+  );
+  // Edit first: the command goes in the empty box after a "!". It was put there, not typed, so
+  // sending it asks again.
+  const editReplyOwnerCommand = useCallback(
+    (command: string) => {
+      if (textSource.getSnapshot().trim() !== "") return;
+      // "! " and not "!": a command that starts with "[" would otherwise read as an image.
+      const text = `! ${command}`;
+      replaceUserInput(text, { start: text.length, end: text.length });
+      // Changed or not, it is still mostly the agent's text, and is asked about as a reply's
+      // until the box is emptied.
+      ownerCommandIntent.noteEditFirst(text);
+      messageInputRef.current?.focus();
+    },
+    [ownerCommandIntent, replaceUserInput, textSource],
+  );
+  const {
+    ask: askBeforeOwnerCommand,
+    askReply: askBeforeReplyOwnerCommand,
+    sheet: ownerCommandSheet,
+  } = useOwnerCommandConfirmation({
     target: ownerCommandTarget,
+    folder: cwd || undefined,
     thread: hasAgent ? agentId : undefined,
     run: runConfirmedOwnerCommand,
     declined: restoreDeclinedOwnerCommand,
+    runReply: runReplyOwnerCommand,
+    edit: editReplyOwnerCommand,
+    canEdit: !hasText,
   });
+  // The thread's replies offer Run only while this box is here to ask.
+  useEffect(() => {
+    if (!supportsOwnerCommand || !hasAgent) return undefined;
+    return editingSession.attachCommandAsker(askBeforeReplyOwnerCommand);
+  }, [askBeforeReplyOwnerCommand, editingSession, hasAgent, supportsOwnerCommand]);
   const submitOwnerCommand = useCallback(
     (payload: MessagePayload, hasAttachments: boolean, gesture: "send" | "queue"): boolean => {
       const { text, typed } = ownerCommandSubmission(payload, ownerCommandIntent.typedAsCommand);
@@ -1874,11 +1959,22 @@ function ComposerContentImpl({
         gesture,
       });
       if (decision.action === "message") return false;
+      if (ownerCommandIntent.fromEditFirst(text)) {
+        askBeforeReplyOwnerCommand(decision.command, text);
+        return true;
+      }
       if (decision.action === "run") return runOwnerCommand(decision.command, text);
       askBeforeOwnerCommand(decision.command, text);
       return true;
     },
-    [askBeforeOwnerCommand, hasAgent, ownerCommandIntent, runOwnerCommand, supportsOwnerCommand],
+    [
+      askBeforeOwnerCommand,
+      askBeforeReplyOwnerCommand,
+      hasAgent,
+      ownerCommandIntent,
+      runOwnerCommand,
+      supportsOwnerCommand,
+    ],
   );
 
   const handleSubmit = useCallback(

@@ -65,7 +65,9 @@ export type {
   PaseoTerminalCaptureResult,
   PaseoWorkspaceTerminalActions,
 } from "./terminals/index.js";
-import type { PluginTimelineItem } from "@getpaseo/protocol/agent-types";
+import type { JsonValue, PluginTimelineItem } from "@getpaseo/protocol/agent-types";
+import type { ProviderAccountCreated } from "@getpaseo/protocol/provider-login";
+export type { ProviderAccountCreated } from "@getpaseo/protocol/provider-login";
 import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
@@ -486,6 +488,12 @@ export interface PaseoProviderActions {
     options?: { requestId?: string },
   ): Promise<PaseoProviderDiagnosticResult>;
   listUsage(options?: PaseoProviderUsageOptions): Promise<PaseoProviderUsageResult>;
+  createProviderAccount(
+    baseProviderId: string,
+    creationId: string,
+    name: string,
+    options?: Record<string, JsonValue>,
+  ): Promise<ProviderAccountCreated>;
   subscribe(handler: (update: PaseoProviderSnapshotUpdate) => void): () => void;
 }
 
@@ -801,6 +809,8 @@ export function createPaseoApi(
       refresh: (options) => daemonClient.refreshProvidersSnapshot(options),
       diagnostic: (provider, options) => daemonClient.getProviderDiagnostic(provider, options),
       listUsage: (options) => listProviderUsage(daemonClient, options),
+      createProviderAccount: (baseProviderId, creationId, name, options) =>
+        daemonClient.createProviderAccount(baseProviderId, creationId, name, options),
       subscribe: (handler) => {
         return subscribeEvent("providers_snapshot_update", (message) => {
           if (message.type === "providers_snapshot_update") handler(message.payload);

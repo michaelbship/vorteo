@@ -1,4 +1,35 @@
 import { z } from "zod";
+import type { JsonValue } from "./agent-types.js";
+
+export const JsonValueSchema: z.ZodType<JsonValue> = z.json() as unknown as z.ZodType<JsonValue>;
+
+export const ProviderAccountLoginModeSchema = z.enum([
+  "oauth-code",
+  "device-code",
+  "api-key",
+  "none",
+]);
+export type ProviderAccountLoginMode = z.infer<typeof ProviderAccountLoginModeSchema>;
+
+export const ProviderAccountOptionFieldSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  kind: z.enum(["text", "url", "boolean"]),
+  required: z.boolean().optional(),
+  placeholder: z.string().optional(),
+  description: z.string().optional(),
+  defaultValue: z.union([z.string(), z.boolean()]).optional(),
+});
+export type ProviderAccountOptionField = z.infer<typeof ProviderAccountOptionFieldSchema>;
+
+export const ProviderAccountMetadataSchema = z.object({
+  loginMode: ProviderAccountLoginModeSchema,
+  fields: z.array(ProviderAccountOptionFieldSchema).optional(),
+  signInButtonLabel: z.string().optional(),
+  codeInputPrompt: z.string().optional(),
+  startFailureMessage: z.string().optional(),
+});
+export type ProviderAccountMetadata = z.infer<typeof ProviderAccountMetadataSchema>;
 
 export const CodexAccountCreateRequestSchema = z.object({
   type: z.literal("provider.codex.create_account.request"),
@@ -78,6 +109,30 @@ export const ClaudeAccountCreateResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), providerId: z.string(), name: z.string() }),
 });
 /**
+ * Creates a model gateway account binding: its own Claude folder, the gateway mark and the
+ * address. The key is delivered separately. Requires `features.gatewayAccountCreation`.
+ */
+export const GatewayAccountCreateRequestSchema = z.strictObject({
+  type: z.literal("provider.gateway.create_account.request"),
+  requestId: z.string(),
+  creationId: z.string().uuid(),
+  name: z.string().min(1).max(100),
+  address: z.string().min(1).max(2048),
+  plainHttp: z.boolean().optional(),
+});
+export type GatewayAccountCreateInput = Omit<
+  z.infer<typeof GatewayAccountCreateRequestSchema>,
+  "type" | "requestId"
+>;
+export const GatewayAccountCreateResponseSchema = z.object({
+  type: z.literal("provider.gateway.create_account.response"),
+  payload: z.object({ requestId: z.string(), providerId: z.string(), name: z.string() }),
+});
+export type GatewayAccountCreated = Omit<
+  z.infer<typeof GatewayAccountCreateResponseSchema>["payload"],
+  "requestId"
+>;
+/**
  * Switches an existing managed Claude binding to full web sign-in in place, keeping its provider
  * ID and CLAUDE_CONFIG_DIR. The daemon applies it only after the installation definition already
  * records `signIn: "full"`, which the coordinator writes after a verified sign-in. A missing
@@ -108,3 +163,25 @@ export const ProviderLoginSubmitResponseSchema = z.object({
   type: z.literal("provider.login.submit_code.response"),
   payload: z.object({ requestId: z.string(), state: ProviderLoginStateSchema }),
 });
+
+/**
+ * Creates a generic plugin-owned provider account binding with optional validated provider
+ * options. Requires `features.genericAccountCreation`.
+ */
+export const ProviderAccountCreateRequestSchema = z.strictObject({
+  type: z.literal("provider.account.create.request"),
+  requestId: z.string(),
+  baseProviderId: z.string().min(1).max(64),
+  creationId: z.string().uuid(),
+  name: z.string().min(1).max(100),
+  options: z.record(z.string(), JsonValueSchema).optional(),
+});
+export type ProviderAccountCreateRequest = z.infer<typeof ProviderAccountCreateRequestSchema>;
+export type ProviderAccountCreateInput = Omit<ProviderAccountCreateRequest, "type" | "requestId">;
+
+export const ProviderAccountCreateResponseSchema = z.object({
+  type: z.literal("provider.account.create.response"),
+  payload: z.object({ requestId: z.string(), providerId: z.string(), name: z.string() }),
+});
+export type ProviderAccountCreateResponse = z.infer<typeof ProviderAccountCreateResponseSchema>;
+export type ProviderAccountCreated = Omit<ProviderAccountCreateResponse["payload"], "requestId">;

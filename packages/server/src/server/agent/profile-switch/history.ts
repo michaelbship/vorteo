@@ -9,6 +9,7 @@ import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 
 export const ProfileSwitchRecordSchema = z.object({
   switchedAt: z.string(),
+  accountOrderReturnAfter: z.string().nullable().optional(),
   marker: ProfileSwitchTimelineItemSchema,
   /**
    * Set on a switch that carried the native session to another account, until a turn there
@@ -17,6 +18,28 @@ export const ProfileSwitchRecordSchema = z.object({
    * with recorded context; nothing changes without that choice.
    */
   unconfirmedCarry: z.object({ failed: z.boolean().optional() }).optional(),
+  /**
+   * What the new session may look up of the thread's earlier history, decided by the daemon at
+   * switch time. Absent on switches recorded before history lookups existed.
+   */
+  historyLookup: z
+    .object({
+      /** Both accounts reach the same vendor's service, so a lookup exposes nothing new. */
+      sameVendor: z.boolean(),
+      /**
+       * The owner's answer in the app's switch confirmation, counted only from the owner's own
+       * connection. Absent when nobody answered: an agent, a tool or the daemon made the move.
+       */
+      ownerAllowed: z.boolean().optional(),
+      /** The owner turned lookups off for the thread. Nothing turns them back on. */
+      turnedOffAt: z.string().optional(),
+      /**
+       * Judged after the fact for a switch recorded before lookups existed, from the accounts it
+       * names; nobody could have answered it.
+       */
+      inferred: z.boolean().optional(),
+    })
+    .optional(),
 });
 export type ProfileSwitchRecord = z.infer<typeof ProfileSwitchRecordSchema>;
 

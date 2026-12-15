@@ -10,6 +10,7 @@ import {
   resolveStructuredGenerationProviders,
   type StructuredGenerationDaemonConfig,
 } from "./agent/structured-generation-providers.js";
+import { strictRepositoryIsolation } from "../utils/repository-isolation.js";
 
 const TitlesSchema = z.object({ titles: z.array(z.string().min(1).max(80)).length(3) });
 
@@ -87,6 +88,7 @@ export class WorkspaceTitleSuggestions {
       schemaName: "WorkspaceTitleSuggestions",
       maxRetries: 1,
       persistSession: false,
+      lean: strictRepositoryIsolation(),
       agentConfigOverrides: { title: "Workspace title suggestions", internal: true },
       prompt: [
         "Suggest exactly three distinct, concise titles for this workspace's first user message.",

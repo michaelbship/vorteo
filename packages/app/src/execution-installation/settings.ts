@@ -1,15 +1,21 @@
 import { useOwnerAccess } from "./owner-access";
 import { useCallback, useEffect } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import {
   InstallationSettingsSnapshotSchema,
   type InstallationSettingsSnapshot,
   type InstallationSettingsUpdate,
 } from "@getpaseo/protocol/installation-settings";
 import { useFetchQuery } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import { readExecutionInstallation } from "./policy";
 import { OwnerAccessExpired } from "./client";
 import { PrimaryConnectionUnavailableError } from "./primary-connection-error";
+import {
+  GATEWAY_SETTINGS_READER_HEADERS,
+  gatewayDefinitionsPaused,
+  supportsManagedGatewaySettings,
+} from "@/provider-gateway/managed-gateway-adapter";
 
 type InstallationSettingsListener = (snapshot: InstallationSettingsSnapshot) => void;
 const installationSettingsListeners = new Set<InstallationSettingsListener>();
@@ -41,7 +47,15 @@ export class InstallationSettingsConflictError extends Error {
   }
 }
 
-export async function requestInstallationSettings(update?: InstallationSettingsUpdate) {
+export type GatewayAwareInstallationSettings = InstallationSettingsSnapshot & {
+  gatewayAccountsSupported?: true;
+  /** Saved gateways are paused until the coordinator restarts with a readable definitions file. */
+  gatewayDefinitionsPaused?: true;
+};
+
+export async function requestInstallationSettings(
+  update?: InstallationSettingsUpdate,
+): Promise<GatewayAwareInstallationSettings> {
   const response = await fetch(`/api/installation/owner/${update ? "settings" : "settings/read"}`, {
     method: update ? "PATCH" : "POST",
     credentials: "same-origin",
@@ -54,6 +68,11 @@ export async function requestInstallationSettings(update?: InstallationSettingsU
       "X-Vorteo-Project-Policies": "1",
       "X-Vorteo-Primary-Connection": "1",
       "X-Vorteo-Time-Zone": "1",
+      "X-Vorteo-Account-Order-Moves": "1",
+      // COMPAT(paidUsage): "When a plan runs out" (Settings › Accounts).
+      "X-Vorteo-Paid-Usage": "1",
+      "X-Vorteo-Automatic-Primary": "1",
+      ...GATEWAY_SETTINGS_READER_HEADERS,
     },
     body: JSON.stringify(update ?? {}),
   }).catch((error: unknown) => {
@@ -68,11 +87,23 @@ export async function requestInstallationSettings(update?: InstallationSettingsU
   if (response.status === 409) throw new InstallationSettingsConflictError();
   if (response.status === 400) throw await readRefusal(response);
   if (!response.ok) throw new Error("Unable to access shared installation settings.");
-  const snapshot = InstallationSettingsSnapshotSchema.parse(await response.json());
+  const parsed = InstallationSettingsSnapshotSchema.parse(await response.json());
+  const snapshot = withGatewaySettings(parsed, response.headers);
   if (update) {
     publishInstallationSettingsSnapshot(snapshot);
   }
   return snapshot;
+}
+
+/** Marks a snapshot from a coordinator that speaks gateway settings, and whether gateways are paused. */
+function withGatewaySettings(
+  snapshot: InstallationSettingsSnapshot,
+  headers: Headers,
+): GatewayAwareInstallationSettings {
+  if (!supportsManagedGatewaySettings(headers)) return snapshot;
+  return gatewayDefinitionsPaused(headers)
+    ? { ...snapshot, gatewayAccountsSupported: true, gatewayDefinitionsPaused: true }
+    : { ...snapshot, gatewayAccountsSupported: true };
 }
 
 async function readRefusal(response: Response): Promise<Error> {
@@ -111,8 +142,19 @@ export function useInstallationSettings(enabled = true) {
       return cached && cached.revision > snapshot.revision ? cached : snapshot;
     },
     enabled: enabled && installation !== null && owner.status === "unlocked",
-    refetchInterval: (current) =>
-      isInstallationSettingsSyncPending(current.state.data) ? 5_000 : 60_000,
+    refetchInterval: pollingInterval(
+      (
+        current: Query<
+          InstallationSettingsSnapshot,
+          Error,
+          InstallationSettingsSnapshot,
+          readonly unknown[]
+        >,
+      ) => ({
+        activeMs: isInstallationSettingsSyncPending(current.state.data) ? 5_000 : 60_000,
+        idleMs: 60_000,
+      }),
+    ),
     retry: false,
     dataShape: "value",
     staleTimeMs: 5000,

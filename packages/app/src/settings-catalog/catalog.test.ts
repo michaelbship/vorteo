@@ -26,6 +26,7 @@ const PANE_SOURCES: Record<string, readonly string[]> = {
   ],
   "general.about": ["screens/settings/general/help-section.tsx"],
   "workspaces.newWorkspace": ["screens/settings/general/workspace-defaults-section.tsx"],
+  "workspaces.importConversations": ["screens/settings/import-conversations-section.tsx"],
   "chat.sending": ["screens/settings/general/sending-section.tsx"],
   "general.notifications": ["desktop/components/desktop-notifications-section.tsx"],
   "chat.chat": ["screens/settings/chat/chat-section.tsx"],
@@ -227,9 +228,10 @@ it("groups the sections by scope and preserves renamed section links", () => {
   });
   // Upstream's per-host voice links land on the top-level Voice section.
   expect(resolveSettingsTarget("voice")).toEqual({ section: "voice", pane: null });
-  expect(
-    SETTINGS_ENTRIES.filter((entry) => entry.label === "Default profile").every(
-      (entry) => entry.pane === "workspaces.newWorkspace",
-    ),
-  ).toBe(true);
+  // There is no default profile per account in New workspace, and so no "Default profile" row for search to find.
+  expect(SETTINGS_ENTRIES.filter((entry) => entry.label === "Default profile")).toEqual([]);
+  expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain("accounts.profiles.default");
+  expect(SETTINGS_ENTRIES.map((entry) => entry.id)).not.toContain(
+    "workspaces.newWorkspace.profile",
+  );
 });

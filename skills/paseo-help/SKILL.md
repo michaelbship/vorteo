@@ -1,6 +1,6 @@
 ---
 name: paseo-help
-description: Answer questions about the Vorteo product and app, including setup, configuration, connectivity, providers, workspaces, updates, logs, and troubleshooting. Use when a user inside Vorteo asks how Vorteo works, how to configure it, or why something is broken; use the paseo skill instead to operate agents and workspaces through MCP or the CLI.
+description: Answer how Vorteo works and troubleshoot setup, config, providers, updates, connectivity, or logs. Use paseo instead to operate agents or workspaces.
 ---
 
 # Vorteo Help

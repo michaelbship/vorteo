@@ -1,10 +1,19 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { readSharedAccountOrder } from "../../agent/account-order/shared-order.js";
+import { stampAccountOrderPlaces } from "./account-order-places.js";
 import { expect, test, vi } from "vitest";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import {
   InstallationSettingsSnapshotSchema,
   effectiveTimeZone,
 } from "@getpaseo/protocol/installation-settings";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
+import type { InstallationConfig } from "../config.js";
 import { SettingsEnvironmentFake, SettingsJournalFake } from "./fakes.js";
+import { createInstallationSettings } from "./runtime.js";
 import {
   InstallationSettingsConflict,
   InstallationSettingsInvalidUpdate,
@@ -1764,4 +1773,514 @@ test("the owner's time zone persists, reaches daemons that know it and resolves 
   expect(applied.sources.container.error).toBeNull();
   const restarted = new InstallationSettingsService(journal, [host, container]);
   expect((await restarted.reconcile()).settings?.timeZone?.override).toBe("Europe/Berlin");
+});
+
+test("state saved before stored places gets them once, as one revision with a backup", async () => {
+  const { host, container, journal, service } = fixture();
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+  await service.reconcile();
+  // The same state as a release before stored places wrote it: no account carries a place.
+  const earlier = structuredClone(journal.state!);
+  for (const entry of earlier.settings!.providerDefinitions!) delete entry.policy.order;
+  journal.state = earlier;
+  journal.backups = [];
+  const upgraded = new InstallationSettingsService(journal, [host, container]);
+  const clientCopy = upgraded.snapshot();
+
+  const first = await upgraded.reconcile();
+  expect(first.revision).toBe(clientCopy.revision + 1);
+  expect(journal.backups.filter(({ reason }) => reason === "account-order-places")).toHaveLength(1);
+  const places = (first.settings?.providerDefinitions ?? [])
+    .filter((entry) => entry.providerType === "claude")
+    .map((entry) => [entry.policy.label, entry.policy.order]);
+  expect(places).toEqual([
+    ["Home", expect.any(Number)],
+    ["Work", expect.any(Number)],
+  ]);
+  expect(places[0]![1]).toBeLessThan(places[1]![1] as number);
+
+  // Idempotent: the next passes change nothing and loop on nothing.
+  const second = await upgraded.reconcile();
+  expect(second.revision).toBe(first.revision);
+  expect(journal.backups.filter(({ reason }) => reason === "account-order-places")).toHaveLength(1);
+
+  // A client still holding the earlier copy is refused, not merged.
+  await expect(
+    upgraded.update({
+      expectedRevision: clientCopy.revision,
+      settings: { appendSystemPrompt: "From an open Settings page" },
+    }),
+  ).rejects.toBeInstanceOf(InstallationSettingsConflict);
+});
+
+test("the coordinator stamps the Settings order so daemons follow it before anyone reorders", async () => {
+  const { service, host } = fixture();
+  host.config.accountOrderMoves = { enabled: false, afterLast: "wait" };
+  // This daemon lists Work before Home.
+  host.config.providers = {
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const home = definitions.find((entry) => entry.policy.label === "Home")!;
+  const work = definitions.find((entry) => entry.policy.label === "Work")!;
+  // An older client puts Home first without stamping places; moves stay off.
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [home, work, ...definitions.filter((e) => e !== home && e !== work)],
+    },
+  });
+  await service.reconcile();
+  const claudeRows = readSharedAccountOrder(host.config)
+    .order.rows.map(({ account }) => account)
+    .filter((account) => account.startsWith("claude-"));
+  expect(claudeRows).toEqual(["claude-home", "claude-work"]);
+  // Stamped once: another pass changes nothing.
+  const revision = service.snapshot().revision;
+  await service.reconcile();
+  expect(service.snapshot().revision).toBe(revision);
+  expect(revision).toBeGreaterThanOrEqual(saved.revision);
+});
+
+test("the account order setting reaches daemons that know it, and an older client's save keeps the order", async () => {
+  const { service, host, container } = fixture();
+  // Dev predates the setting and reports no key; it must stay synchronized without one.
+  host.config.accountOrderMoves = { enabled: false, afterLast: "wait" };
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const names = (list: typeof definitions) => list.map((entry) => entry.policy.label);
+  expect(names(definitions)).toEqual(["Home", "Work"]);
+
+  // The owner's app moves Work above Home inside the Claude family and turns moves on.
+  const moved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [definitions[1]!, definitions[0]!],
+      accountOrderMoves: { enabled: true, afterLast: "ask" },
+    },
+  });
+  expect(names(moved.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+
+  // An older app never sees the setting. Its family reorder rewrites every definition's family
+  // rank in place and sends no accountOrderMoves.
+  const older = await service.update({
+    expectedRevision: moved.revision,
+    settings: {
+      providerDefinitions: (moved.settings?.providerDefinitions ?? []).map((entry) =>
+        Object.assign(structuredClone(entry), { policy: { ...entry.policy, order: 0 } }),
+      ),
+    },
+  });
+  expect(names(older.settings?.providerDefinitions ?? [])).toEqual(["Work", "Home"]);
+  expect(older.settings?.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+
+  const applied = await service.reconcile();
+  expect(host.config.accountOrderMoves).toEqual({ enabled: true, afterLast: "ask" });
+  expect(container.config.accountOrderMoves).toBeUndefined();
+  expect(applied.sources.host.error).toBeNull();
+  // Dev lacks these Host accounts; the setting it predates must not fail its verification.
+  expect(applied.sources.container.error).not.toBe("verification_failed");
+});
+
+test("the paid-usage setting reaches daemons that know it, keyed by each daemon's own account", async () => {
+  const { service, host, container } = fixture();
+  // Dev predates the setting and reports no key; it must stay synchronized without one.
+  host.config.paidUsage = { mode: "per-account", accounts: {} };
+  host.config.providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "codex-work": { extends: "codex", label: "Work", enabled: true },
+  };
+  const initial = await service.reconcile();
+  const definitions = initial.settings?.providerDefinitions ?? [];
+  const id = (label: string) => definitions.find((entry) => entry.policy.label === label)!.id;
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      paidUsage: { mode: "per-account", accounts: { [id("Home")]: "use", [id("Work")]: "pick" } },
+    },
+  });
+  expect(saved.settings?.paidUsage?.accounts).toEqual({
+    [id("Home")]: "use",
+    [id("Work")]: "pick",
+  });
+
+  // An older app's save sends no paidUsage; the setting stays.
+  const older = await service.update({
+    expectedRevision: saved.revision,
+    settings: { appendSystemPrompt: "From an older app" },
+  });
+  expect(older.settings?.paidUsage?.mode).toBe("per-account");
+
+  const applied = await service.reconcile();
+  expect(host.config.paidUsage).toEqual({
+    mode: "per-account",
+    accounts: { "claude-home": "use", "codex-work": "pick" },
+  });
+  expect(container.config.paidUsage).toBeUndefined();
+  expect(applied.sources.host.error).toBeNull();
+  expect(applied.sources.container.error).not.toBe("verification_failed");
+
+  // A daemon restarted after a re-upgrade is projected the same choices again.
+  host.config.paidUsage = { mode: "per-account", accounts: {} };
+  await service.reconcile();
+  expect(host.config.paidUsage.accounts).toEqual({ "claude-home": "use", "codex-work": "pick" });
+});
+
+test("a model gateway in the Claude family gets no place in the account order", () => {
+  const account = (id: string) => ({
+    id,
+    providerType: "claude",
+    bindings: { host: id },
+    policy: {},
+  });
+  const gateway = {
+    id: "managed/gateway",
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId: "g",
+      address: "https://gw.example.test",
+    },
+    bindings: { host: "gateway-account-g" },
+    policy: {},
+  };
+  const stamped = stampAccountOrderPlaces([
+    account("claude-home"),
+    gateway,
+    account("claude-work"),
+  ])!;
+  // The two subscription accounts get places 0 and 1, as if the gateway were not there.
+  expect(stamped.map((entry) => [entry.id, entry.policy.order])).toEqual([
+    ["claude-home", 0],
+    ["managed/gateway", undefined],
+    ["claude-work", 0.01],
+  ]);
+  // Once stamped, the gateway changes nothing.
+  expect(stampAccountOrderPlaces(stamped)).toBeNull();
+});
+
+test("a legacy Dev container is never bound to a saved gateway and settles without spurious account_binding_unavailable", async () => {
+  const { service, host, container } = fixture();
+  host.gatewaySupported = true;
+  const initial = await service.reconcile();
+  container.offline = true;
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId,
+      address: "https://gateway.example.test",
+    },
+    bindings: { host: `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  };
+  await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway],
+    },
+  });
+  const bound = () =>
+    service.snapshot().settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!
+      .bindings;
+
+  // Offline, then online, then reporting gateway support: legacy Dev is never asked or bound
+  // and settles cleanly with no spurious account_binding_unavailable error.
+  await service.reconcile();
+  expect(bound()).toEqual({ host: gateway.bindings.host });
+  container.offline = false;
+  container.gatewaySupported = true;
+  const revision = service.snapshot().revision;
+  const after = await service.reconcile();
+  expect(bound()).toEqual({ host: gateway.bindings.host });
+  expect(after.revision).toBe(revision);
+  expect(container.gatewaySupportChecks).toBe(0);
+  expect(after.sources.host).toMatchObject({ appliedRevision: revision, error: null });
+  expect(after.sources.container).toMatchObject({ appliedRevision: revision, error: null });
+});
+
+test("a Host that reconnects with gateway support is bound to a saved gateway without another owner save", async () => {
+  const { service, host, journal } = fixture();
+  const initial = await service.reconcile();
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId,
+      address: "https://gateway.example.test",
+    },
+    bindings: {},
+    policy: { label: "Model gateway" },
+  };
+  await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway],
+    },
+  });
+  const bound = () =>
+    service.snapshot().settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!
+      .bindings;
+
+  await service.reconcile();
+  expect(bound()).toEqual({});
+
+  host.gatewaySupported = true;
+  const revision = service.snapshot().revision;
+  await service.reconcile();
+  expect(bound()).toEqual({ host: `gateway-account-${creationId}` });
+  expect(service.snapshot().revision).toBe(revision + 1);
+  expect(journal.backups.at(-1)?.reason).toBe("gateway-account-binding");
+
+  const checks = host.gatewaySupportChecks;
+  await service.reconcile();
+  expect(host.gatewaySupportChecks).toBe(checks);
+  expect(service.snapshot().revision).toBe(revision + 1);
+});
+
+test("a refused Host gateway binding leaves Host unbound while unrelated settings still sync", async () => {
+  const { service, host, container } = fixture();
+  const initial = await service.reconcile();
+  const creationId = "0b8f8a0e-3c1e-4f55-9a52-1f1f6b0f4e7a";
+  const localId = `gateway-account-${creationId}`;
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId,
+      address: "https://gateway.example.test",
+    },
+    bindings: {},
+    policy: { label: "Model gateway" },
+  };
+  // Another definition already binds Host's local account of that name, so binding the gateway
+  // there would bind one local account twice.
+  const squatter = {
+    id: "squatter",
+    providerType: "opencode",
+    bindings: { host: localId },
+    policy: { label: "Squatter" },
+  };
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      appendSystemPrompt: "Shared instruction",
+      providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway, squatter],
+    },
+  });
+  host.gatewaySupported = true;
+  const after = await service.reconcile();
+  expect(
+    after.settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!.bindings,
+  ).toEqual({});
+  expect(after.revision).toBe(saved.revision);
+  expect(container.config.appendSystemPrompt).toBe("Shared instruction");
+  expect(after.sources.host.error).toBe("account_binding_unavailable");
+  expect(after.sources.container).toMatchObject({ appliedRevision: saved.revision, error: null });
+});
+
+test("generic account setup validates baseProviderId and deterministic bindings and keeps excluded or unsupported environments non-blocking", async () => {
+  const { service, host, container } = fixture();
+  await service.reconcile();
+  const creationId = "9d4b5f0a-7c1e-4b3a-8c2e-1a2b3c4d5e6f";
+  const providerId = `antigravity-account-${creationId}`;
+  const definition: InstallationProvider = {
+    id: `managed/${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+      options: { project: "alpha" },
+    },
+    bindings: { host: providerId, container: providerId },
+    policy: { label: "Antigravity Work", enabled: true },
+  };
+  await expect(
+    service.update({
+      expectedRevision: service.snapshot().revision,
+      settings: { providerDefinitions: [{ ...definition, providerType: "claude" }] },
+    }),
+  ).rejects.toThrow("deterministic binding IDs");
+  await expect(
+    service.update({
+      expectedRevision: service.snapshot().revision,
+      settings: {
+        providerDefinitions: [
+          { ...definition, bindings: { host: "other-id", container: providerId } },
+        ],
+      },
+    }),
+  ).rejects.toThrow("deterministic binding IDs");
+
+  await service.update({
+    expectedRevision: service.snapshot().revision,
+    settings: {
+      providerDefinitions: [definition],
+      resourceExclusions: {
+        container: {
+          providerIds: [definition.id],
+          terminalProfileIds: [],
+          metadataProviderIds: [],
+        },
+      },
+    },
+  });
+  const excludedSync = await service.reconcile();
+  expect(host.accountCreations).toEqual([providerId]);
+  expect(container.accountCreations).toEqual([]);
+  expect(host.config.providers[providerId]).toMatchObject({
+    extends: "antigravity",
+    label: "Antigravity Work",
+    enabled: true,
+  });
+  expect(container.config.providers[providerId]).toBeUndefined();
+  expect(excludedSync.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(excludedSync.sources.container).toMatchObject({ pendingRevision: null, error: null });
+
+  // Generic plugin accounts stay strictly on the Home Host: removing container exclusions
+  // never provisions the account in legacy Dev or reports account_binding_unavailable there.
+  container.rejectAccountSetup = true;
+  await service.update({
+    expectedRevision: excludedSync.revision,
+    settings: { resourceExclusions: {} },
+  });
+  const withoutExclusion = await service.reconcile();
+  expect(withoutExclusion.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(withoutExclusion.sources.container).toMatchObject({ pendingRevision: null, error: null });
+  expect(container.accountCreations).toEqual([]);
+  expect(container.config.providers[providerId]).toBeUndefined();
+
+  container.rejectAccountSetup = false;
+  const ready = await service.reconcile();
+  expect(container.accountCreations).toEqual([]);
+  expect(container.config.providers[providerId]).toBeUndefined();
+  expect(ready.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(ready.sources.container).toMatchObject({ pendingRevision: null, error: null });
+});
+
+test("runtime prepareProviderAccounts gates generic accounts on genericAccountCreation and dispatches to createProviderAccount", async () => {
+  const creationId = "4f7c9b12-83d1-4a52-9d60-2b8e4c1a7f30";
+  const providerId = `antigravity-account-${creationId}`;
+  const definition: InstallationProvider = {
+    id: `managed/${creationId}`,
+    providerType: "antigravity",
+    accountSetup: {
+      provider: "generic",
+      baseProviderId: "antigravity",
+      creationId,
+      options: { workspace: "demo" },
+    },
+    bindings: { "host-id": providerId, "dev-id": providerId },
+    policy: { label: "Antigravity Work" },
+  };
+  const hostClient = {
+    getLastServerInfoMessage: () => ({
+      features: {
+        installationSettingsAuthority: true,
+        genericAccountCreation: true,
+      },
+    }),
+    createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
+    close: vi.fn(async () => undefined),
+  };
+  const devClient = {
+    getLastServerInfoMessage: () => ({
+      features: { installationSettingsAuthority: true },
+    }),
+    createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
+    close: vi.fn(async () => undefined),
+  };
+  const stateDir = mkdtempSync(path.join(tmpdir(), "settings-service-generic-"));
+  try {
+    const config = {
+      stateDir,
+      ownerPasswordFile: path.join(stateDir, "owner-password"),
+      public: {
+        environments: [
+          { serverId: "host-id", kind: "host" },
+          { serverId: "dev-id", kind: "container" },
+        ],
+      },
+    } as unknown as InstallationConfig;
+    const runtimeService = createInstallationSettings(
+      config,
+      undefined,
+      async (kind) => (kind === "host" ? hostClient : devClient) as unknown as DaemonClient,
+    );
+    const [hostEnv, devEnv] = runtimeService["environments"];
+
+    await expect(hostEnv.prepareProviderAccounts([definition])).resolves.toBeUndefined();
+    expect(hostClient.createProviderAccount).toHaveBeenCalledExactlyOnceWith(
+      "antigravity",
+      creationId,
+      "Antigravity Work",
+      { workspace: "demo" },
+    );
+
+    // Legacy Dev containers skip generic plugin accounts even if a stale binding exists.
+    await expect(devEnv.prepareProviderAccounts([definition])).resolves.toBeUndefined();
+    expect(devClient.createProviderAccount).not.toHaveBeenCalled();
+
+    await expect(
+      devEnv.prepareProviderAccounts([{ ...definition, bindings: { "host-id": providerId } }]),
+    ).resolves.toBeUndefined();
+    expect(devClient.createProviderAccount).not.toHaveBeenCalled();
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("reconciling a legacy Dev container with a stale gateway entry disables it and settles cleanly", async () => {
+  const { service, host, container } = fixture();
+  const creationId = "9f1a2b3c-4d5e-4f6a-8b9c-0d1e2f3a4b5c";
+  const localId = `gateway-account-${creationId}`;
+  const gatewayProvider = {
+    extends: "claude",
+    label: "Model gateway",
+    enabled: true,
+    gateway: {},
+    env: { ANTHROPIC_BASE_URL: "https://gateway.example.test" },
+  };
+  host.config.providers = { [localId]: structuredClone(gatewayProvider) };
+  container.config.providers = { [localId]: structuredClone(gatewayProvider) };
+  const initial = await service.reconcile();
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [
+        {
+          id: `managed/${creationId}`,
+          providerType: "claude",
+          accountSetup: {
+            provider: "gateway",
+            creationId,
+            address: "https://gateway.example.test",
+          },
+          bindings: { host: localId, container: localId },
+          policy: { label: "Model gateway", enabled: true },
+        },
+      ],
+    },
+  });
+  expect(saved.settings?.providerDefinitions).toHaveLength(1);
+  const reconciled = await service.reconcile();
+  expect(reconciled.sources.host.error).toBeNull();
+  expect(reconciled.sources.container.error).toBeNull();
+  expect(host.config.providers[localId]?.enabled).toBe(true);
+  expect(container.config.providers[localId]?.enabled).toBe(false);
 });

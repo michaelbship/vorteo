@@ -40,6 +40,10 @@ export interface PaseoSubagentRow {
   /** Set when its host does not advertise `finishedWorkerArchive`: main's rule judges it. */
   mainFinishRule?: boolean;
   createdAt: Agent["createdAt"];
+  /** When the worker last did something: for a stopped worker, when it entered its state. */
+  lastActivityAt?: Agent["lastActivityAt"] | null;
+  /** When the worker last received a message; it changes with each new run, even in one state. */
+  lastUserMessageAt?: Agent["lastUserMessageAt"];
 }
 
 export interface ProviderSubagentRow {
@@ -59,6 +63,8 @@ export interface ProviderSubagentRow {
   /** Set when its host does not advertise `finishedWorkerArchive`: main's rule judges it. */
   mainFinishRule?: boolean;
   createdAt: Date;
+  /** When the provider last reported a change to it. */
+  updatedAt?: Date;
 }
 
 export type SubagentRow = PaseoSubagentRow | ProviderSubagentRow;
@@ -232,6 +238,8 @@ function toSubagentRow(
     unfinishedBelow: hasUnfinishedWorkerBelow(index, agent),
     ...finishRuleMark(state, agent.serverId),
     createdAt: agent.createdAt,
+    lastActivityAt: agent.lastActivityAt,
+    lastUserMessageAt: agent.lastUserMessageAt,
   };
 }
 
@@ -401,6 +409,7 @@ export function selectProviderSubagentsForParent(
       status: subagent.status,
       requiresAttention: subagent.status === "failed",
       createdAt: new Date(subagent.createdAt),
+      updatedAt: new Date(subagent.updatedAt),
     });
   }
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());

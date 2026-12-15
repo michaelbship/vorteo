@@ -1,0 +1,1053 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
+import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
+import { AgentManager } from "../agent-manager.js";
+import { AgentStorage } from "../agent-storage.js";
+import { createAgentCommand, type CreateAgentCommandDependencies } from "./create.js";
+import { withProfileModels, type ProfileLibrary } from "@getpaseo/protocol/agent-profile";
+import type { AgentSessionConfig } from "../agent-sdk-types.js";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import { readProfileRouteFacts, type OtherPayerPolicy } from "../account-order/profile-facts.js";
+import type { AccountOrderTurnOptions } from "../account-order/owner-send.js";
+import type { AccountOrderReading } from "../account-order/shared-order.js";
+import {
+  ProfileRouteHoldError,
+  describeHold,
+  routeNewThreadProfile,
+} from "./profile-route-launch.js";
+import { ProfileLaunchError } from "./profile.js";
+
+// Demo for step 5c: a NEW thread on a two-model profile, through the real facts reader and the
+// real resolver, with synthetic accounts, catalogs and usage readings. No provider is started.
+const OPUS = "claude-opus-4-6";
+const SONNET = "claude-sonnet-4-6";
+const LABELS: Record<string, string> = { [OPUS]: "Opus", [SONNET]: "Sonnet", astra: "Astra" };
+const now = Date.parse("2026-12-10T22:00:00.000Z");
+const iso = (minutes: number) => new Date(now + minutes * 60_000).toISOString();
+
+function claudeReading(providerId: string, opusUsed: number, sonnetUsed: number) {
+  return {
+    providerId,
+    displayName: providerId,
+    status: "available" as const,
+    planLabel: "Max 20x",
+    fetchedAt: iso(-1),
+    details: [{ id: "extra_usage", label: "Extra usage", value: "Disabled" }],
+    windows: [
+      {
+        id: "weekly-opus",
+        label: "Opus",
+        claudeModelFamily: "opus" as const,
+        usedPct: opusUsed,
+        remainingPct: 100 - opusUsed,
+        resetsAt: iso(300),
+      },
+      {
+        id: "weekly-sonnet",
+        label: "Sonnet",
+        claudeModelFamily: "sonnet" as const,
+        usedPct: sonnetUsed,
+        remainingPct: 100 - sonnetUsed,
+        resetsAt: iso(600),
+      },
+    ],
+    balances: [],
+    error: null,
+  };
+}
+
+function codexReading(providerId: string, used: number) {
+  return {
+    providerId,
+    displayName: providerId,
+    status: "available" as const,
+    planLabel: "pro",
+    fetchedAt: iso(-1),
+    details: [],
+    windows: [
+      { id: "primary", label: "5h", usedPct: used, remainingPct: 100 - used, resetsAt: iso(120) },
+    ],
+    balances: [],
+    error: null,
+  };
+}
+
+function entry(provider: string, models: string[], status = "ready") {
+  return {
+    provider,
+    status,
+    enabled: true,
+    label: provider,
+    models: models.map((id) => ({ provider, id, label: LABELS[id] ?? id })),
+  };
+}
+
+function world(input: {
+  /** The owner's order rows. The real store always has an order (readSharedAccountOrder). */
+  order: string[];
+  /** "Move in order"; it governs only automatic moves of running threads, never routing. */
+  movesOn?: boolean;
+  providers: ReturnType<typeof entry>[];
+  /** null: the usage cache is empty, as in the first minute after a restart. */
+  readings: unknown[] | null;
+  overrides?: Record<string, unknown>;
+}): AccountOrderTurnOptions {
+  const settings = {
+    providers: {
+      "claude-work": { extends: "claude", label: "Work" },
+      "claude-home": { extends: "claude", label: "Home" },
+      "codex-work": { extends: "codex", label: "Codex" },
+      "gateway-account-studio": { extends: "claude", label: "Studio", gateway: { id: "studio" } },
+      ...input.overrides,
+    },
+  };
+  return {
+    store: {
+      // Only the shape the real store returns (shared-order.ts AccountOrderReading).
+      read: async (): Promise<AccountOrderReading> => ({
+        kind: "stored",
+        revision: 1,
+        order: {
+          version: 1,
+          enabled: input.movesOn ?? true,
+          afterLast: "wait",
+          rows: input.order.map((account) => ({ account })),
+        },
+      }),
+    },
+    getSettings: () => settings,
+    readUsage: () =>
+      input.readings === null ? null : { fetchedAt: iso(-1), providers: input.readings },
+    readProviders: async () => input.providers,
+    switchDependencies: {
+      agentManager: { isAccountQuotaAllowed: async () => ({ allowed: true }) },
+    },
+    now: () => now,
+  } as unknown as AccountOrderTurnOptions;
+}
+
+const planner = withProfileModels(
+  { id: "shared-profile/claude/planner", name: "Planner", provider: "claude" },
+  [
+    { provider: "claude", model: OPUS, thinkingOptionId: "high" },
+    { provider: "claude", model: SONNET, thinkingOptionId: "medium", modeId: "acceptEdits" },
+  ],
+);
+const library: ProfileLibrary = {
+  version: 2,
+  profiles: [planner],
+  defaultProfileId: null,
+  aliases: {},
+};
+const built: AgentSessionConfig = {
+  provider: "claude",
+  model: OPUS,
+  thinkingOptionId: "high",
+  cwd: "/tmp/demo",
+} as AgentSessionConfig;
+
+async function launch(
+  options: AccountOrderTurnOptions,
+  profile = planner,
+  policy?: OtherPayerPolicy,
+  extra: {
+    provider?: string;
+    accountChosenByOwner?: boolean;
+    readFreshUsage?: () => Promise<ProviderUsageListResult | null>;
+    deadlineMs?: number;
+  } = {},
+) {
+  const { readFreshUsage, deadlineMs, ...config } = extra;
+  return routeNewThreadProfile({
+    config: { profileId: profile.id, ...config },
+    built: { ...built, model: profileModelsModel(profile) },
+    settings: {
+      ...(options.getSettings() as object),
+      profileLibrary: { ...library, profiles: [profile] },
+    } as never,
+    readFacts: async ({ choices, cwd, explicitAccount }) => ({
+      ...(await readProfileRouteFacts({
+        options,
+        choices,
+        cwd,
+        policy,
+        explicitAccount,
+        readFreshUsage,
+        deadlineMs,
+      })),
+      timeZone: "America/Los_Angeles",
+    }),
+  });
+}
+function profileModelsModel(profile: typeof planner) {
+  return profile.model;
+}
+
+describe("step 5c demo: a new thread on a two-model profile", () => {
+  it("runs the second model when no account in the order can run the first", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS, SONNET])],
+      readings: [claudeReading("claude-work", 100, 30), claudeReading("claude-home", 100, 10)],
+    });
+    const config = await launch(options);
+    expect(config).toMatchObject({
+      provider: "claude-work",
+      model: SONNET,
+      thinkingOptionId: "medium",
+      modeId: "acceptEdits",
+    });
+  });
+
+  it("keeps the first model, on the next account in order, while any account can run it", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS, SONNET])],
+      readings: [claudeReading("claude-work", 100, 30), claudeReading("claude-home", 40, 10)],
+    });
+    const config = await launch(options);
+    expect(config).toMatchObject({
+      provider: "claude-home",
+      model: OPUS,
+      thinkingOptionId: "high",
+    });
+  });
+
+  it("holds with a reason the owner can read when no account can run any of its models", async () => {
+    const options = world({
+      order: ["claude-work"],
+      providers: [entry("claude-work", [OPUS, SONNET])],
+      readings: [claudeReading("claude-work", 100, 100)],
+    });
+    const error = await launch(options).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProfileLaunchError);
+    expect((error as Error).message).toBe(
+      "No account can run Planner right now. Opus: Work is out. Sonnet: Work is out. Earliest reset: 7:00 pm.",
+    );
+    // The machine facts stay on the error.
+    expect((error as ProfileRouteHoldError).hold).toMatchObject({
+      reason: "no-route",
+      earliestResetAt: "2026-12-11T03:00:00.000Z",
+      models: [
+        { model: OPUS, accounts: [{ account: "claude-work", reason: "out" }] },
+        { model: SONNET, accounts: [{ account: "claude-work", reason: "out" }] },
+      ],
+    });
+  });
+});
+
+describe("the wall between profiles and the account-order mover", () => {
+  it("places a new thread on a Codex account for a profile naming a Codex model", async () => {
+    const codexFirst = withProfileModels(
+      { id: "shared-profile/codex/reviewer", name: "Reviewer", provider: "codex" },
+      [
+        { provider: "codex", model: "astra" },
+        { provider: "claude", model: SONNET },
+      ],
+    );
+    const options = world({
+      order: ["claude-work", "codex-work"],
+      providers: [entry("claude-work", [OPUS, SONNET]), entry("codex-work", ["astra"])],
+      readings: [claudeReading("claude-work", 10, 10), codexReading("codex-work", 20)],
+    });
+    const config = await launch(options, codexFirst, "quota-gate");
+    expect(config).toMatchObject({ provider: "codex-work", model: "astra" });
+    // Under "pinned-only" the unpinned Codex account is skipped and the Claude model runs.
+    const pinnedOnly = await launch(options, codexFirst, "pinned-only");
+    expect(pinnedOnly).toMatchObject({ provider: "claude-work", model: SONNET });
+  });
+
+  it("never picks a gateway the profile does not name, and runs one it names", async () => {
+    const unnamed = world({
+      order: ["gateway-account-studio", "claude-work"],
+      // A subscription offers Opus too, so the gateway first in the order is not used for it.
+      providers: [entry("gateway-account-studio", [OPUS]), entry("claude-work", [OPUS, SONNET])],
+      readings: [claudeReading("claude-work", 0, 10)],
+    });
+    expect(await launch(unnamed)).toMatchObject({ provider: "claude-work", model: OPUS });
+
+    const named = withProfileModels(
+      { id: "shared-profile/claude/studio", name: "Studio", provider: "claude" },
+      [
+        { provider: "gateway-account-studio", model: OPUS },
+        { provider: "claude", model: SONNET },
+      ],
+    );
+    expect(await launch(unnamed, named)).toMatchObject({
+      provider: "gateway-account-studio",
+      model: OPUS,
+    });
+  });
+});
+
+describe("the hold message the owner reads", () => {
+  it("groups accounts with the same reason and uses the catalog's labels", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS])],
+      readings: [claudeReading("claude-work", 100, 100), claudeReading("claude-home", 100, 10)],
+    });
+    const message = await launch(options).catch((error: unknown) => (error as Error).message);
+    expect(message).toBe(
+      "No account can run Planner right now. Opus: Work and Home are out. Sonnet: Work is out. Earliest reset: 7:00 pm.",
+    );
+  });
+
+  it("names a reset on another day by its weekday, in the owner's time zone", () => {
+    const text = describeHold(
+      planner,
+      {
+        kind: "hold",
+        reason: "no-route",
+        earliestResetAt: "2026-12-12T03:00:00.000Z",
+        models: [{ model: OPUS, offered: false, accounts: [] }],
+      },
+      { model: (id) => LABELS[id] ?? id, timeZone: "America/Los_Angeles", nowMs: now },
+    );
+    expect(text).toBe(
+      "No account can run Planner right now. Opus: no account offers it. Earliest reset: Fri 7:00 pm.",
+    );
+  });
+});
+
+describe("step 5d demo: a single-model profile follows the account order", () => {
+  // A migrated profile stores its model's provider as the provider type (one profile for every
+  // account of that type), so the owner's order names the account.
+  const deepWork = withProfileModels(
+    { id: "shared-profile/claude/deep-work", name: "Deep work", provider: "claude" },
+    [{ provider: "claude", model: OPUS, thinkingOptionId: "high" }],
+  );
+  const both = (homeUsed: number, workUsed: number) =>
+    world({
+      order: ["claude-home", "claude-work"],
+      providers: [entry("claude-home", [OPUS]), entry("claude-work", [OPUS])],
+      readings: [
+        claudeReading("claude-home", homeUsed, 0),
+        claudeReading("claude-work", workUsed, 0),
+      ],
+    });
+  const pickWork = { provider: "claude-work", accountChosenByOwner: true };
+
+  it("starts on the first account in the order with room", async () => {
+    const config = await launch(both(10, 10), deepWork);
+    expect(config).toMatchObject({
+      provider: "claude-home",
+      model: OPUS,
+      thinkingOptionId: "high",
+    });
+  });
+
+  it("moves to the next account when the first is out", async () => {
+    const config = await launch(both(100, 10), deepWork);
+    expect(config).toMatchObject({ provider: "claude-work", model: OPUS });
+  });
+
+  it("holds with the readable message when every account is out, with no other model", async () => {
+    const error = await launch(both(100, 100), deepWork).catch((caught: unknown) => caught);
+    expect((error as Error).message).toBe(
+      "No account can run Deep work right now. Opus: Home and Work are out. Earliest reset: 7:00 pm.",
+    );
+  });
+
+  it("uses the account the owner picked, even when an earlier one in the order has room", async () => {
+    const config = await launch(both(10, 10), deepWork, undefined, pickWork);
+    expect(config).toMatchObject({ provider: "claude-work", model: OPUS });
+  });
+
+  it("holds, naming the picked account, rather than switching to another", async () => {
+    const error = await launch(both(10, 100), deepWork, undefined, pickWork).catch(
+      (caught: unknown) => caught,
+    );
+    expect((error as Error).message).toBe(
+      "No account can run Deep work right now. Opus: Work is out. Earliest reset: 7:00 pm.",
+    );
+  });
+
+  it("follows the order when the account was filled in automatically", async () => {
+    const config = await launch(both(10, 10), deepWork, undefined, { provider: "claude-work" });
+    expect(config.provider).toBe("claude-home");
+  });
+
+  it("with moves off, still follows the owner's order rows, not the provider list", async () => {
+    // "Move in order" off governs only automatic moves of running threads; a new thread still
+    // starts on the first account in the owner's order. The provider snapshot lists the
+    // accounts the other way round, so following it would start on Home.
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      movesOn: false,
+      providers: [entry("claude-home", [OPUS]), entry("claude-work", [OPUS])],
+      readings: [claudeReading("claude-home", 10, 0), claudeReading("claude-work", 10, 0)],
+    });
+    expect((await launch(options, deepWork)).provider).toBe("claude-work");
+  });
+
+  it("never lets the per-launch flag reach the agent's config", async () => {
+    const routed = await launch(both(10, 10), deepWork, undefined, pickWork);
+    expect("accountChosenByOwner" in routed).toBe(false);
+    const unrouted = await routeNewThreadProfile({
+      config: pickWork,
+      built: { ...built, accountChosenByOwner: true } as AgentSessionConfig,
+      settings: undefined,
+      readFacts: undefined,
+    });
+    expect("accountChosenByOwner" in unrouted).toBe(false);
+  });
+});
+
+/** Creates a thread through createAgentCommand, wired as bootstrap.ts wires its facts reader. */
+async function createThroughCommand(input: {
+  options: AccountOrderTurnOptions;
+  provider: string;
+  routeProfile: boolean | undefined;
+  workflow: Record<string, unknown>;
+  profile: typeof planner;
+}) {
+  const { options } = input;
+  const settings = {
+    ...MutableDaemonConfigSchema.parse({
+      mcp: { injectIntoAgents: false },
+      providers: options.getSettings().providers,
+      sharedProviderPreferences: {
+        version: 1,
+        revision: 1,
+        legacyProfiles: {},
+        providers: {
+          claude: {
+            defaults: {},
+            preferredModels: [],
+            preferredThinkingOptions: [],
+            defaultWorkflowId: null,
+            workflows: [{ provider: "claude", ...input.workflow }],
+          },
+        },
+      },
+    }),
+    profileLibrary: { ...library, profiles: [input.profile] },
+  };
+  const workdir = mkdtempSync(join(tmpdir(), "profile-route-command-"));
+  const logger = createTestLogger();
+  const agentStorage = new AgentStorage(join(workdir, "agents"), logger);
+  const agentManager = new AgentManager({
+    clients: Object.fromEntries(
+      ["claude-work", "claude-home", "codex-work"].map((id) => [id, createTestAgentClient(id)]),
+    ),
+    registry: agentStorage,
+    logger,
+  });
+  const snapshots = createProviderSnapshotManagerStub();
+  // The provider's own resolution keeps the requested mode, as a real catalog with that mode does.
+  snapshots.resolveCreateConfig.mockImplementation(async ({ requestedMode, featureValues }) => ({
+    modeId: requestedMode,
+    featureValues,
+  }));
+  const dependencies: CreateAgentCommandDependencies = {
+    agentManager,
+    agentStorage,
+    logger,
+    providerSnapshotManager: snapshots.manager,
+    getSharedProviderConfig: () => settings as never,
+    validateSharedConfiguration: async () => [],
+    // As bootstrap.ts wires it for every caller of its create path.
+    readProfileRouteFacts: async ({ choices, cwd, explicitAccount }) =>
+      readProfileRouteFacts({ options, choices, cwd, explicitAccount }),
+  };
+  try {
+    const { snapshot } = await createAgentCommand(dependencies, {
+      kind: "session",
+      config: { provider: input.provider, cwd: workdir, profileId: input.profile.id },
+      ...(input.routeProfile === undefined ? {} : { routeProfile: input.routeProfile }),
+      workspaceId: "ws-route-command",
+      labels: {},
+      provisionalTitle: null,
+      firstAgentContext: {},
+    });
+    return {
+      provider: snapshot.provider,
+      model: snapshot.config.model,
+      modeId: snapshot.config.modeId,
+      thinkingOptionId: snapshot.config.thinkingOptionId,
+      systemPrompt: snapshot.config.systemPrompt,
+      profileLaunch: snapshot.config.profileLaunch,
+    };
+  } finally {
+    agentManager.prepareForShutdown();
+    await Promise.all(agentManager.listAgents().map((agent) => agentManager.closeAgent(agent.id)));
+    await agentManager.flushForShutdown();
+    await agentStorage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+}
+
+describe("only the owner's new app thread is routed", () => {
+  // The bootstrap's create path carries a facts reader for every caller. Factory, MCP,
+  // schedules, lead launches, re-creates and profile switches go through it with kind
+  // "session" and an explicit account; having a facts reader must not route them.
+  async function launchThroughCommand(routeProfile: boolean | undefined) {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS, SONNET])],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+    const created = await createThroughCommand({
+      options,
+      provider: "claude-home",
+      routeProfile,
+      workflow: { id: "planner", name: "Planner", model: OPUS },
+      profile: planner,
+    });
+    return { provider: created.provider, model: created.model };
+  }
+
+  it("a Factory-shaped launch keeps its account and model even when an earlier account has room", async () => {
+    expect(await launchThroughCommand(undefined)).toEqual({
+      provider: "claude-home",
+      model: OPUS,
+    });
+  });
+
+  it("a launch that opts in is routed to the first account in the order with room", async () => {
+    expect(await launchThroughCommand(true)).toEqual({ provider: "claude-work", model: OPUS });
+  });
+});
+
+const opusOnly = withProfileModels(
+  { id: "shared-profile/claude/opus-only", name: "Opus only", provider: "claude" },
+  [{ provider: "claude", model: OPUS, thinkingOptionId: "high" }],
+);
+const extraOn = (reading: ReturnType<typeof claudeReading>) => ({
+  ...reading,
+  details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
+});
+const failMessage = (promise: Promise<unknown>) =>
+  promise.then(
+    () => "launched",
+    (error: unknown) => (error as Error).message,
+  );
+
+describe("S2: an unknown reading never holds a launch that works today", () => {
+  it("a launch in the first minute after a restart, with an empty usage cache, starts", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS]), entry("claude-home", [OPUS])],
+      readings: null,
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-work", model: OPUS });
+  });
+
+  it("an empty cache takes one bounded fresh read and uses what it returns", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS]), entry("claude-home", [OPUS])],
+      readings: null,
+    });
+    let reads = 0;
+    const readFreshUsage = async () => {
+      reads += 1;
+      return {
+        fetchedAt: iso(0),
+        providers: [claudeReading("claude-work", 100, 0), claudeReading("claude-home", 10, 0)],
+      } as unknown as ProviderUsageListResult;
+    };
+    const config = await launch(options, opusOnly, undefined, { readFreshUsage });
+    expect(config).toMatchObject({ provider: "claude-home", model: OPUS });
+    expect(reads).toBe(1);
+  });
+
+  it("an empty cache and a fresh read that does not answer in time: the account is eligible", async () => {
+    const options = world({
+      order: ["claude-work"],
+      providers: [entry("claude-work", [OPUS])],
+      readings: null,
+    });
+    // The launch's one deadline (shortened here) ends the wait.
+    const readFreshUsage = () => new Promise<ProviderUsageListResult>(() => {});
+    expect(
+      await launch(options, opusOnly, undefined, { readFreshUsage, deadlineMs: 20 }),
+    ).toMatchObject({
+      provider: "claude-work",
+      model: OPUS,
+    });
+  });
+
+  it("an install whose only Claude account is an API key launches", async () => {
+    const options = world({
+      order: ["claude-api"],
+      overrides: { "claude-api": { extends: "claude", label: "API key" } },
+      providers: [entry("claude-api", [OPUS])],
+      readings: [],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-api", model: OPUS });
+  });
+
+  it("Codex under quota-gate with no measured windows launches", async () => {
+    const codexOnly = withProfileModels(
+      { id: "shared-profile/codex/astra", name: "Astra", provider: "codex" },
+      [{ provider: "codex", model: "astra" }],
+    );
+    const options = world({
+      order: ["codex-work"],
+      providers: [entry("codex-work", ["astra"])],
+      readings: [{ ...codexReading("codex-work", 0), windows: [] }],
+    });
+    expect(await launch(options, codexOnly, "quota-gate")).toMatchObject({
+      provider: "codex-work",
+      model: "astra",
+    });
+  });
+});
+
+describe("S2: extra usage and pay-per-use are spent only by the owner's choice", () => {
+  const orderWorkHome = (work: unknown, home: unknown) =>
+    world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS]), entry("claude-home", [OPUS])],
+      readings: [work, home],
+    });
+
+  it("extra usage on and the plan has room: eligible", async () => {
+    const options = orderWorkHome(
+      extraOn(claudeReading("claude-work", 10, 0)),
+      claudeReading("claude-home", 10, 0),
+    );
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-work" });
+  });
+
+  it("extra usage on and the plan is out: skipped for the next account", async () => {
+    const options = orderWorkHome(
+      extraOn(claudeReading("claude-work", 100, 0)),
+      claudeReading("claude-home", 10, 0),
+    );
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-home" });
+  });
+
+  it("the hold says extra usage was not spent and how to use it", async () => {
+    const options = orderWorkHome(
+      extraOn(claudeReading("claude-work", 100, 0)),
+      claudeReading("claude-home", 100, 0),
+    );
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Work is out of its plan and would use extra usage; Home is out. Earliest reset: 7:00 pm. Pick Work yourself to use its extra usage.",
+    );
+  });
+
+  it("extra usage on, the plan is out, and the owner picked it: it runs", async () => {
+    const options = orderWorkHome(
+      extraOn(claudeReading("claude-work", 100, 0)),
+      claudeReading("claude-home", 10, 0),
+    );
+    const config = await launch(options, opusOnly, undefined, {
+      provider: "claude-work",
+      accountChosenByOwner: true,
+    });
+    expect(config).toMatchObject({ provider: "claude-work", model: OPUS });
+  });
+
+  it("a gateway the profile does not name is skipped while a subscription offers the model", async () => {
+    const options = world({
+      order: ["gateway-account-studio", "claude-work"],
+      providers: [entry("gateway-account-studio", [OPUS]), entry("claude-work", [OPUS])],
+      readings: [claudeReading("claude-work", 10, 0)],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-work" });
+  });
+
+  it("literal rule: a subscription of the type is configured but lacks the model: holds, naming both", async () => {
+    const options = world({
+      order: ["claude-work", "gateway-account-studio"],
+      providers: [entry("claude-work", [SONNET]), entry("gateway-account-studio", [OPUS])],
+      readings: [claudeReading("claude-work", 10, 0)],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Work doesn't offer it; Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+    );
+  });
+});
+
+describe("R-B1: a subscription that is not ready never hands the launch to a gateway", () => {
+  const signedOut = (reading: ReturnType<typeof claudeReading>) => ({
+    ...reading,
+    authRecovery: { reason: "expired" },
+  });
+
+  it("subscription signed out, a gateway offers the model: holds and names it; gateway not used", async () => {
+    const options = world({
+      order: ["claude-home", "gateway-account-studio"],
+      providers: [entry("claude-home", [OPUS]), entry("gateway-account-studio", [OPUS])],
+      readings: [signedOut(claudeReading("claude-home", 10, 10))],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Home is signed out; Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("subscription catalog in error, a gateway offers the model: holds and names it", async () => {
+    const options = world({
+      order: ["claude-home", "gateway-account-studio"],
+      providers: [entry("claude-home", [], "error"), entry("gateway-account-studio", [OPUS])],
+      readings: [claudeReading("claude-home", 10, 10)],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Home has an error; Studio is pay-per-use. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("subscription turned off (so not in the order), a gateway offers the model: holds and names it", async () => {
+    const options = world({
+      order: ["gateway-account-studio"],
+      providers: [
+        { ...entry("claude-home", [OPUS]), enabled: false },
+        entry("gateway-account-studio", [OPUS]),
+      ],
+      readings: [],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      "No account can run Opus only right now. Opus: Studio is pay-per-use. Home is turned off. Pick Studio yourself to pay for it per use.",
+    );
+  });
+
+  it("the owner picks the gateway: it runs there", async () => {
+    const options = world({
+      order: ["claude-home", "gateway-account-studio"],
+      providers: [entry("claude-home", [OPUS]), entry("gateway-account-studio", [OPUS])],
+      readings: [signedOut(claudeReading("claude-home", 10, 10))],
+    });
+    expect(
+      await launch(options, opusOnly, undefined, {
+        provider: "gateway-account-studio",
+        accountChosenByOwner: true,
+      }),
+    ).toMatchObject({ provider: "gateway-account-studio", model: OPUS });
+  });
+
+  it("no subscription account of the type at all: the gateway runs (the kept exception)", async () => {
+    const options = world({
+      order: ["gateway-account-studio"],
+      providers: [entry("gateway-account-studio", [OPUS])],
+      readings: [],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({
+      provider: "gateway-account-studio",
+      model: OPUS,
+    });
+  });
+});
+
+describe("R-S1: a metered account with unknown usage never takes a launch from one with room", () => {
+  it("Work (metered: no reading, so not a measured plan) then Home (plan, room): Home", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [OPUS]), entry("claude-home", [OPUS])],
+      readings: [claudeReading("claude-home", 10, 0)],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-home" });
+  });
+
+  it("Work alone, metered and unknown: it still runs (nothing that works today holds)", async () => {
+    const options = world({
+      order: ["claude-work"],
+      providers: [entry("claude-work", [OPUS])],
+      readings: [],
+    });
+    expect(await launch(options, opusOnly)).toMatchObject({ provider: "claude-work" });
+  });
+});
+
+describe("a catalog still loading is not a model the account does not offer", () => {
+  it("ready catalogs without the model: the hold says no account offers it", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [SONNET]), entry("claude-home", [SONNET])],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+    expect(await failMessage(launch(options, opusOnly))).toBe(
+      // No ready catalog lists Opus, so the message has only its id for a label.
+      "No account can run Opus only right now. claude-opus-4-6: no account offers it.",
+    );
+  });
+
+  it("catalogs still loading at the deadline: the launch is not routed and runs as named", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [], "loading"), entry("claude-home", [], "loading")],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+    // No waiting reader here: the catalog is as loading as it was. The app's own config stands.
+    expect(await launch(options, opusOnly, undefined, { provider: "claude-work" })).toEqual({
+      ...built,
+      model: opusOnly.model,
+    });
+  });
+});
+
+describe("a gateway still loading is unknown, not missing", () => {
+  it("a subscription of the type is configured, an unnamed gateway is loading: holds with the pick hint", async () => {
+    // Under the literal rule this gateway could never run unchosen, so its loading changes nothing.
+    const options = world({
+      order: ["claude-work", "gateway-account-studio"],
+      providers: [entry("claude-work", [SONNET]), entry("gateway-account-studio", [], "loading")],
+      readings: [claudeReading("claude-work", 10, 10)],
+    });
+    expect(
+      await failMessage(launch(options, opusOnly, undefined, { provider: "claude-work" })),
+    ).toBe(
+      "No account can run Opus only right now. claude-opus-4-6: Work doesn't offer it. Studio is still loading and is pay-per-use; pick it yourself to use it.",
+    );
+  });
+
+  it("no subscription of the type configured, an unnamed gateway is loading: not a hold, not routed", async () => {
+    // The gateway might run it once loaded (the kept exception), so the launch is not explained.
+    const options = world({
+      order: ["gateway-account-studio"],
+      providers: [entry("gateway-account-studio", [], "loading")],
+      readings: [],
+    });
+    expect(
+      await launch(options, opusOnly, undefined, { provider: "gateway-account-studio" }),
+    ).toEqual({ ...built, model: opusOnly.model });
+  });
+});
+
+describe("N3: a hold for the account the owner picked names it", () => {
+  it("names the picked account when it offers none of the profile's models", async () => {
+    const options = world({
+      order: ["claude-work", "claude-home"],
+      providers: [entry("claude-work", [SONNET]), entry("claude-home", [OPUS])],
+      readings: [claudeReading("claude-work", 10, 10), claudeReading("claude-home", 10, 10)],
+    });
+    const message = await failMessage(
+      launch(options, opusOnly, undefined, { provider: "claude-work", accountChosenByOwner: true }),
+    );
+    expect(message).toBe("No account can run Opus only right now. Opus: Work doesn't offer it.");
+  });
+});
+
+describe("N5: the hold's reset time names its zone", () => {
+  const hold = {
+    kind: "hold" as const,
+    reason: "no-route" as const,
+    earliestResetAt: "2026-12-10T23:30:00.000Z",
+    models: [
+      {
+        model: OPUS,
+        offered: true,
+        accounts: [{ account: "claude-work", reason: "out" as const }],
+      },
+    ],
+  };
+  it("uses the owner's time zone when one is set", () => {
+    expect(describeHold(opusOnly, hold, { timeZone: "America/Los_Angeles", nowMs: now })).toBe(
+      `No account can run Opus only right now. ${OPUS}: claude-work is out. Earliest reset: 3:30 pm.`,
+    );
+  });
+  it("says UTC when no owner time zone is set, never the server's clock zone silently", () => {
+    expect(describeHold(opusOnly, hold, { nowMs: now })).toBe(
+      `No account can run Opus only right now. ${OPUS}: claude-work is out. Earliest reset: 11:30 pm UTC.`,
+    );
+  });
+});
+
+describe("N4: a profile that crosses provider type runs the chosen entry", () => {
+  it("the Claude entry is out, so the Codex entry runs with its own settings and metadata", async () => {
+    const reviewer = withProfileModels(
+      { id: "shared-profile/claude/reviewer", name: "Reviewer", provider: "claude" },
+      [
+        { provider: "claude", model: OPUS, thinkingOptionId: "high", modeId: "plan" },
+        { provider: "codex", model: "astra", thinkingOptionId: "xhigh", modeId: "full-access" },
+      ],
+    );
+    const options = world({
+      order: ["claude-work", "codex-work"],
+      providers: [entry("claude-work", [OPUS]), entry("codex-work", ["astra"])],
+      readings: [claudeReading("claude-work", 100, 0), codexReading("codex-work", 10)],
+    });
+    const created = await createThroughCommand({
+      options,
+      provider: "claude-work",
+      routeProfile: true,
+      workflow: {
+        id: "reviewer",
+        name: "Reviewer",
+        model: OPUS,
+        thinkingOptionId: "high",
+        modeId: "plan",
+        instructions: "Review every diff twice.",
+      },
+      profile: reviewer,
+    });
+    expect(created).toMatchObject({
+      provider: "codex-work",
+      model: "astra",
+      modeId: "full-access",
+      thinkingOptionId: "xhigh",
+    });
+    // Profile-wide instructions stay.
+    expect(created.systemPrompt).toContain("Review every diff twice.");
+    // The launch record describes the entry that runs, not the first entry.
+    expect(created.profileLaunch).toMatchObject({
+      providerType: "codex",
+      profile: {
+        id: "shared-profile/claude/reviewer",
+        provider: "codex-work",
+        model: "astra",
+        modeId: "full-access",
+        thinkingOptionId: "xhigh",
+      },
+    });
+  });
+});
+
+describe("Round 1 review regressions: turned-off installation accounts, loading gateways, and gateway entry modeId", () => {
+  it("R9-2: pressed turned-off installation account is refused as turned off and hold messages use its label", async () => {
+    const deepWork = withProfileModels(
+      { id: "shared-profile/claude/deep-work", name: "Deep work", provider: "claude" },
+      [{ provider: "claude", model: OPUS }],
+    );
+    const inheritProfile = {
+      id: "shared-profile/claude/inherit",
+      name: "Default",
+      provider: "claude",
+    };
+    const options = world({
+      order: ["claude-home"],
+      providers: [
+        entry("claude-home", [OPUS]),
+        { ...entry("claude-work", [OPUS]), enabled: false },
+      ],
+      readings: [claudeReading("claude-home", 100, 0)],
+    });
+    options.readSettings = () => ({
+      providers: {
+        "claude-home": {
+          extends: "claude",
+          label: "Home",
+          enabled: true,
+          installationAccountId: "acct-home-uuid",
+          order: 0,
+        },
+        "claude-work": {
+          extends: "claude",
+          label: "Work",
+          enabled: false,
+          installationAccountId: "acct-work-uuid",
+          order: 0.01,
+        },
+      },
+    });
+
+    // Pressed turned-off installation account with models: "Work is turned off.", never "isn't available any more".
+    const pickedModelsErr = await launch(options, deepWork, undefined, {
+      provider: "claude-work",
+      accountChosenByOwner: true,
+    }).catch((caught: unknown) => caught);
+    expect((pickedModelsErr as Error).message).toBe("Work is turned off.");
+
+    // Pressed turned-off installation account on an inherit profile: same refusal.
+    const pickedInheritErr = await routeNewThreadProfile({
+      config: { profileId: inheritProfile.id, provider: "claude-work", accountChosenByOwner: true },
+      built: { ...built, provider: "claude-work" },
+      settings: {
+        ...(options.getSettings() as object),
+        profileLibrary: { ...library, profiles: [inheritProfile] },
+      } as never,
+      readFacts: async ({ choices, cwd, explicitAccount }) => ({
+        ...(await readProfileRouteFacts({ options, choices, cwd, explicitAccount })),
+        timeZone: "America/Los_Angeles",
+      }),
+    }).catch((caught: unknown) => caught);
+    expect((pickedInheritErr as Error).message).toBe("Work is turned off.");
+
+    // Hold message with subscriptionsTurnedOff names "Work", never raw "installation-account/acct-work-uuid".
+    const holdErr = await launch(options, deepWork).catch((caught: unknown) => caught);
+    expect((holdErr as Error).message).toContain("Work is turned off.");
+    expect((holdErr as Error).message).not.toContain("installation-account/");
+  });
+
+  it("SEC-2: unchosen unnamed gateway is held instead of launching unrouted when a subscription catalog is still loading", async () => {
+    const loadingPlanner = withProfileModels(
+      { id: "shared-profile/claude/planner", name: "Planner", provider: "claude" },
+      [{ provider: "claude", model: OPUS }],
+    );
+    const gatewayId = "gateway-account-studio";
+    const options = world({
+      order: ["claude-work", gatewayId],
+      providers: [{ ...entry("claude-work", []), status: "loading" }, entry(gatewayId, [OPUS])],
+      readings: [],
+    });
+    options.readSettings = () => ({
+      providers: {
+        "claude-work": { extends: "claude", label: "Work", enabled: true, order: 0 },
+        [gatewayId]: {
+          extends: "claude",
+          label: "Studio",
+          enabled: true,
+          gateway: {
+            id: "studio",
+            address: "http://127.0.0.1:4000",
+          },
+          order: 0.99,
+        },
+      },
+    });
+    const error = await routeNewThreadProfile({
+      config: {
+        profileId: loadingPlanner.id,
+        provider: gatewayId,
+        accountChosenByOwner: false,
+      },
+      built: { ...built, provider: gatewayId, model: OPUS },
+      settings: {
+        ...(options.getSettings() as object),
+        profileLibrary: { ...library, profiles: [loadingPlanner] },
+      } as never,
+      readFacts: async ({ choices, cwd, explicitAccount }) => ({
+        ...(await readProfileRouteFacts({ options, choices, cwd, explicitAccount })),
+        timeZone: "America/Los_Angeles",
+      }),
+    }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(ProfileRouteHoldError);
+    expect((error as Error).message).toContain("Studio is pay-per-use");
+  });
+
+  it("SEC-3: applyRoute preserves the gateway-pinned entry's stricter modeId when sharing a model with a subscription entry", async () => {
+    const gatewayId = "gateway-account-studio";
+    const dual = withProfileModels(
+      { id: "shared-profile/claude/dual", name: "Dual", provider: "claude" },
+      [
+        { provider: "claude", model: OPUS, modeId: "bypassPermissions", thinkingOptionId: "xhigh" },
+        { provider: gatewayId, model: OPUS, modeId: "default", thinkingOptionId: "low" },
+      ],
+    );
+    const options = world({
+      order: ["claude-work", gatewayId],
+      providers: [entry("claude-work", [OPUS]), entry(gatewayId, [OPUS])],
+      readings: [claudeReading("claude-work", 100, 0)],
+    });
+    options.readSettings = () => ({
+      providers: {
+        "claude-work": { extends: "claude", label: "Work", enabled: true, order: 0 },
+        [gatewayId]: {
+          extends: "claude",
+          label: "Studio",
+          enabled: true,
+          gateway: {
+            id: "studio",
+            address: "http://127.0.0.1:4000",
+          },
+          order: 0.99,
+        },
+      },
+    });
+    const config = await launch(options, dual);
+    expect(config).toMatchObject({
+      provider: gatewayId,
+      model: OPUS,
+      modeId: "default",
+      thinkingOptionId: "low",
+    });
+  });
+});

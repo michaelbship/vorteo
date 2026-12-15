@@ -6,6 +6,7 @@ import {
   isFeatureActive,
   normalizeModelId,
   resolveAgentModelSelection,
+  resolveSettingDefaults,
 } from "./utils";
 
 describe("getAgentControlHintKey", () => {
@@ -290,5 +291,58 @@ describe("resolveAgentModelSelection", () => {
     expect(selection.activeModelId).toBe("gpt-6.1-sol");
     expect(selection.displayModel).toBe("gpt-6.1-sol");
     expect(selection.displayThinking).toBe("Max");
+  });
+});
+
+describe("resolveSettingDefaults", () => {
+  it.each([
+    {
+      name: "a conversation that recorded its model and level",
+      agent: { model: "gpt-5.2", thinkingOptionId: "high" },
+      expected: { modelIsDefault: false, reasoningIsDefault: false },
+    },
+    {
+      name: "a level reported only by the running provider",
+      agent: { model: "gpt-5.2", runtimeThinkingOptionId: "high" },
+      expected: { modelIsDefault: false, reasoningIsDefault: false },
+    },
+    {
+      name: "an import whose conversation named no model or level",
+      agent: { model: "gpt-5.4", defaultModelId: "gpt-5.4" },
+      expected: { modelIsDefault: true, reasoningIsDefault: true },
+    },
+    {
+      name: "a model chosen after that import",
+      agent: { model: "gpt-5.2", defaultModelId: "gpt-5.4", thinkingOptionId: "default" },
+      expected: { modelIsDefault: false, reasoningIsDefault: true },
+    },
+    {
+      name: "a daemon that does not report defaults",
+      agent: { model: "gpt-5.2", defaultModelId: "gpt-5.2" },
+      supportsDefaultModel: false,
+      expected: { modelIsDefault: false, reasoningIsDefault: true },
+    },
+    {
+      // Nothing recorded that an older import was given the default, but it is the default.
+      name: "a thread on the provider's default model",
+      agent: { model: "gpt-5.4" },
+      expected: { modelIsDefault: true, reasoningIsDefault: true },
+    },
+    {
+      name: "a thread with no model at all",
+      agent: { model: null },
+      expected: { modelIsDefault: true, reasoningIsDefault: true },
+    },
+  ])("marks what is a default for $name", ({ agent, supportsDefaultModel = true, expected }) => {
+    const activeModelId = agent.model ?? "gpt-5.4";
+    const catalogDefaultModelId = "gpt-5.4";
+    expect(
+      resolveSettingDefaults({
+        ...agent,
+        activeModelId,
+        catalogDefaultModelId,
+        supportsDefaultModel,
+      }),
+    ).toEqual(expected);
   });
 });

@@ -3,6 +3,7 @@ import {
   isAnonymousAssistantError,
   isTimelineTurnTrigger,
 } from "@getpaseo/protocol/timeline-turn";
+import { isSystemErrorRow } from "@/agent-stream/quota-notice";
 import type { StreamItem } from "@/types/stream";
 
 /**
@@ -15,7 +16,9 @@ export function continuesTurn(previous: StreamItem | null, next: StreamItem | nu
 }
 
 export function isAssistantErrorNotice(item: StreamItem): boolean {
-  return item.kind === "assistant_message" && isAnonymousAssistantError(item);
+  return (
+    item.kind === "assistant_message" && (isAnonymousAssistantError(item) || isSystemErrorRow(item))
+  );
 }
 
 /**

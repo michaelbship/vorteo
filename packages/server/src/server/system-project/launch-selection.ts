@@ -327,8 +327,9 @@ function rankAutomaticCandidates(
         : undefined;
     const scoped =
       reading && usageForLaunchModel(reading, safeProviderType(provider, settings), model);
-    const bare = remainingQuota(reading);
-    const remaining = remainingQuota(scoped) ?? bare;
+    // The scoped reading keeps every account-wide window; another family's limit says nothing
+    // about this launch's model, so a reading with only that limit is unknown, not exhausted.
+    const remaining = remainingQuota(scoped);
     if (remaining !== null && remaining <= 0) return [];
     if (model && scoped !== reading) launch.expectedQuotaModel = model;
     return [{ launch, remaining, order }];
