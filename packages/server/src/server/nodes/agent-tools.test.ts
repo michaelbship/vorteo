@@ -9,6 +9,7 @@ import type { ExecutionNodeRegistry } from "./registry.js";
 import { createPaseoToolCatalog } from "../agent/tools/paseo-tools.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
 import { executionNodesGuidance } from "../agent/system-prompt.js";
+import { applyRepinnedFingerprintsToConfig } from "../agent/agent-manager.js";
 import { resolveThreadExecutionNodeBinding } from "../session.js";
 
 const tempDirs: string[] = [];
@@ -496,6 +497,184 @@ describe("registerExecutionNodeTools", () => {
     expect(resolveThreadExecutionNodeBinding({ attachedNodeIds: ["node_m5"] }, undefined)).toEqual({
       attachedNodeIds: ["node_m5"],
     });
+  });
+
+  it("allows cancelling caller's own in-flight job after live detach while blocking other calls (S5)", async () => {
+    const handlers = new Map<
+      string,
+      { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+    >();
+    let attached = ["node_m5"];
+    const fakeRegistry = {
+      getNode: vi.fn().mockResolvedValue({ nodeId: "node_m5", fingerprint: "fp_m5_v1" }),
+      execStart: vi.fn().mockResolvedValue({ jobId: "job_own_1", state: "running" }),
+      execCancel: vi.fn().mockResolvedValue({ jobId: "job_own_1", state: "cancelled" }),
+      execList: vi
+        .fn()
+        .mockResolvedValue([
+          { jobId: "job_other_2", agentId: "agent_other", threadId: "agent_other" },
+        ]),
+    } as unknown as ExecutionNodeRegistry;
+
+    registerExecutionNodeTools(
+      (name, config, handler) => {
+        handlers.set(name, { config, handler });
+      },
+      fakeRegistry,
+      {
+        hostId: "srv_m2",
+        callerAgentId: "agent_mira",
+        resolveScope: () => ({
+          workspaceId: "ws_1",
+          attachedNodeIds: attached,
+          attachedNodeFingerprints: { node_m5: "fp_m5_v1" },
+        }),
+      },
+    );
+
+    await handlers.get("node_exec")!.handler({
+      nodeId: "node_m5",
+      action: "start",
+      command: "sleep 30",
+    });
+
+    // Detach node_m5 live
+    attached = [];
+
+    // New start is blocked
+    await expect(
+      handlers.get("node_exec")!.handler({
+        nodeId: "node_m5",
+        action: "start",
+        command: "echo blocked",
+      }),
+    ).rejects.toThrow(/no execution nodes attached/i);
+
+    // Cancelling another agent's job is blocked WITHOUT probing execList (S-b)
+    await expect(
+      handlers.get("node_exec")!.handler({
+        nodeId: "node_m5",
+        action: "cancel",
+        jobId: "job_other_2",
+      }),
+    ).rejects.toThrow(/no execution nodes attached/i);
+    expect(fakeRegistry.execList).not.toHaveBeenCalled();
+
+    // Cancelling this agent's own started job still succeeds
+    await handlers.get("node_exec")!.handler({
+      nodeId: "node_m5",
+      action: "cancel",
+      jobId: "job_own_1",
+    });
+    expect(fakeRegistry.execCancel).toHaveBeenCalledWith("node_m5", "job_own_1");
+  });
+
+  it("narrows an unloaded child's restored nodes against its parent's current attached set (S-e)", async () => {
+    const { intersectChildNodeBindingWithParent } = await import("../agent/agent-manager.js");
+    const childConfig: {
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string;
+    } = {
+      attachedNodeIds: ["node_m5", "node_studio"],
+      attachedNodeFingerprints: { node_m5: "fp_m5", node_studio: "fp_studio" },
+      primaryNodeId: "node_studio",
+    };
+
+    const changed = intersectChildNodeBindingWithParent(childConfig, ["node_m5"]);
+    expect(changed).toBe(true);
+    expect(childConfig).toEqual({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_m5" },
+    });
+
+    // Parent detached all nodes -> child restores to [] and clears fingerprints
+    const cleared = intersectChildNodeBindingWithParent(childConfig, []);
+    expect(cleared).toBe(true);
+    expect(childConfig).toEqual({
+      attachedNodeIds: [],
+    });
+  });
+
+  it("fails closed when a re-registered node reuses a nodeId with a different fingerprint (S7)", async () => {
+    const handlers = new Map<
+      string,
+      { config: PaseoToolConfig; handler: (input: unknown) => Promise<PaseoToolResult> }
+    >();
+    const fakeRegistry = {
+      getNode: vi.fn().mockResolvedValue({
+        nodeId: "node_m5",
+        label: "Replacement Machine",
+        fingerprint: "fp_replaced_9999",
+        status: "online",
+      }),
+      listNodes: vi.fn().mockResolvedValue([
+        {
+          nodeId: "node_m5",
+          label: "Replacement Machine",
+          fingerprint: "fp_replaced_9999",
+          status: "online",
+        },
+      ]),
+      execStart: vi.fn(),
+    } as unknown as ExecutionNodeRegistry;
+
+    registerExecutionNodeTools(
+      (name, config, handler) => {
+        handlers.set(name, { config, handler });
+      },
+      fakeRegistry,
+      {
+        hostId: "srv_m2",
+        callerAgentId: "agent_mira",
+        resolveScope: () => ({
+          workspaceId: "ws_1",
+          attachedNodeIds: ["node_m5"],
+          attachedNodeFingerprints: { node_m5: "fp_original_1111" },
+        }),
+      },
+    );
+
+    await expect(
+      handlers.get("node_exec")!.handler({
+        nodeId: "node_m5",
+        action: "start",
+        command: "whoami",
+      }),
+    ).rejects.toThrow(/fingerprint changed since attachment/i);
+    expect(fakeRegistry.execStart).not.toHaveBeenCalled();
+
+    const status = await handlers.get("node_status")!.handler({});
+    expect(status.structuredContent).toEqual({
+      primaryNodeId: null,
+      attachedNodeIds: ["node_m5"],
+      nodes: [],
+    });
+  });
+
+  it("propagates re-pinned certificate fingerprints to descendants holding the old pin without widening (F6)", () => {
+    const childConfig: {
+      provider: "codex";
+      cwd: string;
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+    } = {
+      provider: "codex",
+      cwd: "/tmp",
+      attachedNodeIds: ["node_a"],
+      attachedNodeFingerprints: { node_a: "fp_a_old" },
+    };
+    const updated = applyRepinnedFingerprintsToConfig(childConfig, ["node_a", "node_b"], {
+      node_a: "fp_a_new",
+      node_b: "fp_b_new",
+    });
+    expect(updated).toEqual(["node_a"]);
+    expect(childConfig.attachedNodeIds).toEqual(["node_a"]);
+    expect(childConfig.attachedNodeFingerprints).toEqual({ node_a: "fp_a_new" });
+    // Second pass is a no-op once already matching
+    expect(
+      applyRepinnedFingerprintsToConfig(childConfig, ["node_a"], { node_a: "fp_a_new" }),
+    ).toEqual([]);
   });
 
   it("emits primary and attached node guidance only when nodes are configured", () => {

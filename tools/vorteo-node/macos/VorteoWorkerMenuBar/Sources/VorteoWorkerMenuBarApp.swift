@@ -131,7 +131,7 @@ struct WorkerPopoverView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(vm.status?.name ?? "Vorteo Worker")
+                    Text(vm.status?.name ?? "Vorteo Node")
                         .font(.system(size: 13.5, weight: .semibold))
                         .lineLimit(1)
                     if let ver = vm.status?.version {
@@ -167,7 +167,7 @@ struct WorkerPopoverView: View {
                     title: "Active / Queued",
                     value: "\(st.activeJobs) / \(st.queuedJobs)",
                     detail: st.workerRssMiB > 0
-                        ? "Worker RAM \(formatMiB(st.workerRssMiB))"
+                        ? "Node RAM \(formatMiB(st.workerRssMiB))"
                         : "\(st.activePeers) linked \(st.activePeers == 1 ? "Host" : "Hosts")",
                     accent: st.activeJobs > 0 ? .green : (st.queuedJobs > 0 ? .orange : .secondary)
                 )
@@ -306,7 +306,7 @@ struct WorkerPopoverView: View {
 
     private var offlineSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("The background Worker daemon is stopped or has not opened its local control socket yet.")
+            Text("The background Vorteo Node daemon is stopped or has not opened its local control socket yet.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -315,7 +315,7 @@ struct WorkerPopoverView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "play.circle.fill")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("Start Worker Daemon")
+                    Text("Start Node Daemon")
                         .font(.system(size: 12.5, weight: .semibold))
                     Spacer()
                 }
@@ -364,7 +364,7 @@ struct WorkerPopoverView: View {
             )
 
             PreferenceSwitchRow(
-                title: "Auto-start & keep Worker running",
+                title: "Auto-start & keep Node running",
                 subtitle: "LaunchAgent RunAtLoad & KeepAlive on startup",
                 isOn: Binding(
                     get: { vm.workerAutoStart },

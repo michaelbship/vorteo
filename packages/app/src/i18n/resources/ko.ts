@@ -1543,6 +1543,8 @@ export const ko: TranslationResources = {
       untitled: "제목 없는 스레드",
       foldHint: "스레드 {{count}}개. 숫자를 누르면 이 워크스페이스 아래에 펼쳐집니다.",
       openQuestions: "열린 질문 {{count}}개",
+      migratedFromDevBadge: "Dev에서 이전",
+      migratedFromDevTooltip: "기존 Dev 컨테이너에서 이전됨",
     },
     display: {
       showBackground: "백그라운드 표시",

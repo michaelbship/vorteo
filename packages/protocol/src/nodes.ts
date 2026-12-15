@@ -42,6 +42,17 @@ export const NodeTelemetrySchema = z.object({
 });
 export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
+// COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+export const HostTelemetrySchema = z.object({
+  cpuCores: z.number(),
+  load1: z.number(),
+  load5: z.number(),
+  totalMemoryMiB: z.number(),
+  availableMemoryMiB: z.number(),
+  diskFreeBytes: z.number(),
+});
+export type HostTelemetry = z.infer<typeof HostTelemetrySchema>;
+
 export const NodeQueueStatsSchema = z.object({
   completed1h: z.number(),
   memGiBCompleted1h: z.number(),
@@ -124,6 +135,8 @@ export const NodeRegisterInputSchema = z.object({
   profile: NodeExecutionProfileSchema.optional(),
   allowedRoots: z.array(z.string().max(1024)).optional(),
   defaultRoot: z.string().max(1024).optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Explicit confirmation to replace an existing nodeId's certificate fingerprint.
+  replaceExisting: z.boolean().optional(),
 });
 export type NodeRegisterInput = z.infer<typeof NodeRegisterInputSchema>;
 
@@ -222,6 +235,8 @@ export const NodesListResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     nodes: z.array(NodeSummarySchema),
+    // COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    hostTelemetry: HostTelemetrySchema.optional(),
   }),
 });
 
@@ -254,6 +269,8 @@ export const NodesRefreshResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     nodes: z.array(NodeSummarySchema),
+    // COMPAT(hostTelemetry): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    hostTelemetry: HostTelemetrySchema.optional(),
   }),
 });
 

@@ -2,7 +2,23 @@ import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { ChooserReveal } from "./chooser-reveal";
 import { ExecutionEnvironmentIcon } from "@/execution-installation/environment-icon";
-import { AttachedNodesPicker } from "@/task-environments/attached-nodes-picker";
+import {
+  formatResourceTelemetry,
+  RemoteNodeTile,
+  useExecutionNodesSnapshot,
+  WorkerTileControls,
+} from "@/task-environments/attached-nodes-picker";
+import {
+  setHostAsPrimary,
+  setHostExecution,
+  setPrimaryNode,
+  toggleAttachedNode,
+  toggleHostExecution,
+  useAttachedNodesSelection,
+} from "@/task-environments/attached-nodes-store";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { useReportActionError } from "@/hooks/use-action-error";
 import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
 import { useVortonTouch } from "@/vorton-touch";
 import { ProfileAction } from "./profile-action";
@@ -55,6 +71,8 @@ export interface PresetEnvironment {
 interface AccountPresetMenuProps {
   inline?: boolean;
   serverId: string | null;
+  /** Present when opened on an active thread so node toggles persist live via update_agent_request. */
+  activeAgentId?: string;
   environments: PresetEnvironment[];
   onEnvironment: (serverId: string) => void;
   loading?: boolean;
@@ -88,6 +106,248 @@ interface AccountPresetMenuProps {
   renderAccountDetails: (row: AgentProfilePickerRow) => ReactNode;
   /** True while the account's usage or reset credits are refreshing; rings its icon. */
   isAccountLoading?: (row: AgentProfilePickerRow) => boolean;
+}
+
+function resolveLivePrimaryNodeId(
+  attachedNodeIds: string[],
+  includeHost: boolean,
+  requestedPrimary: string | undefined,
+): string | null {
+  if (requestedPrimary && attachedNodeIds.includes(requestedPrimary)) {
+    return requestedPrimary;
+  }
+  if (!includeHost) {
+    return attachedNodeIds[0] ?? null;
+  }
+  return null;
+}
+
+function useStage1NodeSelection({
+  serverId,
+  activeAgentId,
+  activeServerId,
+  selectEnvironment,
+}: {
+  serverId: string | null;
+  activeAgentId?: string;
+  activeServerId: string | null;
+  selectEnvironment: (id: string) => void;
+}) {
+  const hostClient = useHostRuntimeClient(serverId ?? "");
+  const reportError = useReportActionError();
+  const {
+    nodes: remoteNodes,
+    hostTelemetry,
+    loading: nodesLoading,
+  } = useExecutionNodesSnapshot(serverId);
+  const draftNodeSelection = useAttachedNodesSelection(serverId);
+  const activeAgent = useSessionStore((state) => {
+    if (!serverId || !activeAgentId) return undefined;
+    const session = state.sessions[serverId];
+    return session?.agentDetails.get(activeAgentId) ?? session?.agents.get(activeAgentId);
+  });
+  // S6: Only drive live active-thread node mutations when the daemon advertises
+  // executionNodesLiveAttach; against older daemons, fall back to the draft store.
+  // B2: Disable the live toggle with an explanation when this session is not permitted to
+  // mutate live nodes (e.g. passwordless `open` daemon or `local`-credential session).
+  const supportsLiveNodeAttach = Boolean(hostClient?.supportsExecutionNodesLiveAttach());
+  const canMutateLiveNodes = Boolean(hostClient?.canMutateExecutionNodesLive());
+  const liveAttachDisabledReason = hostClient?.executionNodesLiveAttachReason() ?? null;
+  const isLiveThread = Boolean(
+    activeAgentId && activeAgent && serverId === activeServerId && supportsLiveNodeAttach,
+  );
+  const liveToggleDisabled = isLiveThread && !canMutateLiveNodes;
+  const mismatchedNodeIds = useMemo(
+    () => (isLiveThread ? (activeAgent?.mismatchedNodeIds ?? []) : []),
+    [isLiveThread, activeAgent?.mismatchedNodeIds],
+  );
+  const [optimisticLiveNodes, setOptimisticLiveNodes] = useState<{
+    agentId: string;
+    includeHost: boolean;
+    attachedNodeIds: string[];
+    primaryNodeId: string | null;
+  } | null>(null);
+  const [nodeUpdateBusy, setNodeUpdateBusy] = useState(false);
+
+  const liveNodeState = useMemo(() => {
+    if (!isLiveThread || !activeAgent) return null;
+    if (optimisticLiveNodes && optimisticLiveNodes.agentId === activeAgent.id) {
+      return optimisticLiveNodes;
+    }
+    const attachedNodeIds = activeAgent.attachedNodeIds ?? [];
+    const includeHost = activeAgent.hostExcluded !== true;
+    return {
+      agentId: activeAgent.id,
+      includeHost,
+      attachedNodeIds,
+      primaryNodeId: resolveLivePrimaryNodeId(
+        attachedNodeIds,
+        includeHost,
+        activeAgent.primaryNodeId,
+      ),
+    };
+  }, [isLiveThread, activeAgent, optimisticLiveNodes]);
+
+  const commitLiveNodeUpdate = useCallback(
+    (next: {
+      includeHost: boolean;
+      attachedNodeIds: string[];
+      primaryNodeId: string | null;
+      repinNodeIds?: string[];
+    }) => {
+      if (!hostClient || !activeAgentId || !canMutateLiveNodes) return;
+      const resolvedPrimary = resolveLivePrimaryNodeId(
+        next.attachedNodeIds,
+        next.includeHost,
+        next.primaryNodeId ?? undefined,
+      );
+      setOptimisticLiveNodes({
+        agentId: activeAgentId,
+        includeHost: next.includeHost,
+        attachedNodeIds: next.attachedNodeIds,
+        primaryNodeId: resolvedPrimary,
+      });
+      setNodeUpdateBusy(true);
+      void hostClient
+        .updateAgent(activeAgentId, {
+          attachedNodeIds: next.attachedNodeIds,
+          primaryNodeId: resolvedPrimary,
+          hostExcluded: !next.includeHost,
+          ...(next.repinNodeIds?.length ? { repinNodeIds: next.repinNodeIds } : {}),
+        })
+        .catch((error: unknown) => {
+          setOptimisticLiveNodes(null);
+          reportError(error);
+        })
+        .finally(() => {
+          setNodeUpdateBusy(false);
+          setOptimisticLiveNodes((cur) => (cur?.agentId === activeAgentId ? null : cur));
+        });
+    },
+    [hostClient, activeAgentId, canMutateLiveNodes, reportError],
+  );
+
+  const handleEnvironmentPress = useCallback(
+    (id: string) => {
+      if (id !== serverId) {
+        setHostExecution(id, true);
+        selectEnvironment(id);
+        return;
+      }
+      if (isLiveThread && liveNodeState) {
+        const nextIncludeHost = !liveNodeState.includeHost;
+        commitLiveNodeUpdate({
+          includeHost: nextIncludeHost,
+          attachedNodeIds: liveNodeState.attachedNodeIds,
+          primaryNodeId: nextIncludeHost
+            ? liveNodeState.primaryNodeId
+            : (liveNodeState.primaryNodeId ?? liveNodeState.attachedNodeIds[0] ?? null),
+        });
+        return;
+      }
+      toggleHostExecution(id);
+    },
+    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate, selectEnvironment],
+  );
+
+  const handleHostMakePrimary = useCallback(
+    (id: string) => {
+      if (id !== serverId) {
+        setHostAsPrimary(id);
+        selectEnvironment(id);
+        return;
+      }
+      if (isLiveThread && liveNodeState) {
+        commitLiveNodeUpdate({
+          includeHost: true,
+          attachedNodeIds: liveNodeState.attachedNodeIds,
+          primaryNodeId: null,
+        });
+        return;
+      }
+      setHostAsPrimary(id);
+    },
+    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate, selectEnvironment],
+  );
+
+  const handleRemoteNodeToggle = useCallback(
+    (nodeId: string) => {
+      if (!serverId) return;
+      if (isLiveThread && liveNodeState) {
+        const exists = liveNodeState.attachedNodeIds.includes(nodeId);
+        const nextAttached = exists
+          ? liveNodeState.attachedNodeIds.filter((id) => id !== nodeId)
+          : [...liveNodeState.attachedNodeIds, nodeId];
+        const nextPrimary =
+          exists && liveNodeState.primaryNodeId === nodeId ? null : liveNodeState.primaryNodeId;
+        commitLiveNodeUpdate({
+          includeHost: liveNodeState.includeHost,
+          attachedNodeIds: nextAttached,
+          primaryNodeId: nextPrimary,
+        });
+        return;
+      }
+      toggleAttachedNode(serverId, nodeId);
+    },
+    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate],
+  );
+
+  const handleRemoteNodeMakePrimary = useCallback(
+    (nodeId: string) => {
+      if (!serverId) return;
+      if (isLiveThread && liveNodeState) {
+        const nextAttached = liveNodeState.attachedNodeIds.includes(nodeId)
+          ? liveNodeState.attachedNodeIds
+          : [...liveNodeState.attachedNodeIds, nodeId];
+        commitLiveNodeUpdate({
+          includeHost: liveNodeState.includeHost,
+          attachedNodeIds: nextAttached,
+          primaryNodeId: nodeId,
+        });
+        return;
+      }
+      setPrimaryNode(serverId, nodeId);
+    },
+    [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate],
+  );
+
+  const handleRemoteNodeRepin = useCallback(
+    (nodeId: string) => {
+      if (!isLiveThread || !liveNodeState || !canMutateLiveNodes) return;
+      commitLiveNodeUpdate({
+        includeHost: liveNodeState.includeHost,
+        attachedNodeIds: liveNodeState.attachedNodeIds,
+        primaryNodeId: liveNodeState.primaryNodeId,
+        repinNodeIds: [nodeId],
+      });
+    },
+    [isLiveThread, liveNodeState, canMutateLiveNodes, commitLiveNodeUpdate],
+  );
+
+  const hostTelemetrySummary = useMemo(
+    () => (hostTelemetry ? formatResourceTelemetry(hostTelemetry) : null),
+    [hostTelemetry],
+  );
+
+  return {
+    remoteNodes,
+    nodesLoading,
+    hostTelemetrySummary,
+    nodeUpdateBusy,
+    liveToggleDisabled,
+    liveAttachDisabledReason,
+    mismatchedNodeIds,
+    includeHost: liveNodeState ? liveNodeState.includeHost : draftNodeSelection.includeHost,
+    attachedNodeIds: liveNodeState
+      ? liveNodeState.attachedNodeIds
+      : draftNodeSelection.attachedNodeIds,
+    primaryNodeId: liveNodeState ? liveNodeState.primaryNodeId : draftNodeSelection.primaryNodeId,
+    handleEnvironmentPress,
+    handleHostMakePrimary,
+    handleRemoteNodeToggle,
+    handleRemoteNodeMakePrimary,
+    handleRemoteNodeRepin,
+  };
 }
 
 export function AccountPresetMenu(props: AccountPresetMenuProps) {
@@ -184,23 +444,120 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       ),
     [account, inspected, rows, props, profileHeading],
   );
+  const {
+    remoteNodes,
+    nodesLoading,
+    hostTelemetrySummary,
+    nodeUpdateBusy,
+    liveToggleDisabled,
+    liveAttachDisabledReason,
+    mismatchedNodeIds,
+    includeHost: effectiveIncludeHost,
+    attachedNodeIds: effectiveAttachedNodeIds,
+    primaryNodeId: effectivePrimaryNodeId,
+    handleEnvironmentPress,
+    handleHostMakePrimary,
+    handleRemoteNodeToggle,
+    handleRemoteNodeMakePrimary,
+    handleRemoteNodeRepin,
+  } = useStage1NodeSelection({
+    serverId: props.serverId,
+    activeAgentId: props.activeAgentId,
+    activeServerId: props.activeServerId,
+    selectEnvironment,
+  });
+
   const environments = useMemo(
     () => (
       <View style={styles.accountList}>
-        {props.environments.map((item) => (
-          <EnvironmentButton
-            singleLine={props.inline}
-            key={item.serverId}
-            environment={item}
-            selected={item.serverId === props.serverId}
-            onSelect={selectEnvironment}
-          />
-        ))}
-        <AttachedNodesPicker serverId={props.serverId} />
+        {props.environments.map((item) => {
+          const isActiveEnv = item.serverId === props.serverId;
+          const isSelected = isActiveEnv && effectiveIncludeHost;
+          const isHostPrimary = isSelected && effectivePrimaryNodeId === null;
+          return (
+            <EnvironmentButton
+              key={item.serverId}
+              environment={item}
+              telemetrySummary={isActiveEnv ? hostTelemetrySummary : null}
+              selected={isSelected}
+              isPrimary={isHostPrimary}
+              busy={nodeUpdateBusy}
+              toggleDisabled={isActiveEnv && liveToggleDisabled}
+              onSelect={handleEnvironmentPress}
+              onMakePrimary={handleHostMakePrimary}
+            />
+          );
+        })}
+        {remoteNodes.map((node) => {
+          const attached = effectiveAttachedNodeIds.includes(node.nodeId);
+          const isPrimary = attached && effectivePrimaryNodeId === node.nodeId;
+          const mismatched = attached && mismatchedNodeIds.includes(node.nodeId);
+          return (
+            <RemoteNodeTile
+              key={node.nodeId}
+              node={node}
+              selected={attached}
+              isPrimary={isPrimary}
+              busy={nodeUpdateBusy}
+              disabled={liveToggleDisabled}
+              mismatched={mismatched}
+              onToggle={handleRemoteNodeToggle}
+              onMakePrimary={handleRemoteNodeMakePrimary}
+              onRepin={mismatched ? handleRemoteNodeRepin : undefined}
+            />
+          );
+        })}
+        {nodesLoading && remoteNodes.length === 0 ? (
+          <Text style={styles.empty} testID="preset-nodes-loading">
+            Loading linked Nodes...
+          </Text>
+        ) : null}
+        {liveToggleDisabled ? (
+          <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
+            {liveAttachDisabledReason === "password_not_configured"
+              ? "Set a daemon password on this Host to change Nodes on a running thread."
+              : "Sign in directly with your daemon password to change Nodes on a running thread."}
+          </Text>
+        ) : null}
       </View>
     ),
-    [props.environments, props.serverId, props.inline, selectEnvironment],
+    [
+      props.environments,
+      props.serverId,
+      effectiveIncludeHost,
+      effectivePrimaryNodeId,
+      effectiveAttachedNodeIds,
+      hostTelemetrySummary,
+      nodeUpdateBusy,
+      liveToggleDisabled,
+      liveAttachDisabledReason,
+      mismatchedNodeIds,
+      nodesLoading,
+      remoteNodes,
+      handleEnvironmentPress,
+      handleHostMakePrimary,
+      handleRemoteNodeToggle,
+      handleRemoteNodeMakePrimary,
+      handleRemoteNodeRepin,
+    ],
   );
+  const environmentSummaryLabel = useMemo(() => {
+    const baseLabel = environment?.label ?? "Nodes";
+    const remoteCount = effectiveAttachedNodeIds.length;
+    if (effectiveIncludeHost) {
+      return remoteCount > 0 ? `${baseLabel} + ${remoteCount}` : baseLabel;
+    }
+    if (remoteCount === 0) return "None";
+    const primaryRemote = remoteNodes.find((node) => node.nodeId === effectivePrimaryNodeId);
+    if (remoteCount === 1 && primaryRemote) return primaryRemote.label;
+    return remoteCount === 1 ? "1 node" : `${remoteCount} nodes`;
+  }, [
+    environment?.label,
+    effectiveIncludeHost,
+    effectiveAttachedNodeIds.length,
+    effectivePrimaryNodeId,
+    remoteNodes,
+  ]);
   const environmentIcon = useMemo(
     () => <ExecutionEnvironmentIcon serverId={props.serverId} />,
     [props.serverId],
@@ -242,7 +599,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
           inline={props.inline}
           navigation={navigation.section}
           onSection={showSection}
-          environmentLabel={environment?.label ?? "Workers"}
+          environmentLabel={environmentSummaryLabel}
           accountLabel={account?.label ?? ""}
           profileLabel={profileLabel}
           environmentIcon={environmentIcon}
@@ -260,7 +617,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             ]}
             testID="preset-environment-card"
           >
-            <ColumnHeading section="environment" label="Workers" />
+            <ColumnHeading section="environment" label="Nodes" />
             <ScrollView>{environments}</ScrollView>
           </View>
           <View
@@ -522,15 +879,23 @@ function SectionButton({
 }
 
 function EnvironmentButton({
-  singleLine,
   environment,
+  telemetrySummary,
   selected,
+  isPrimary,
+  busy,
+  toggleDisabled,
   onSelect,
+  onMakePrimary,
 }: {
-  singleLine?: boolean;
   environment: PresetEnvironment;
+  telemetrySummary: string | null;
   selected: boolean;
+  isPrimary: boolean;
+  busy?: boolean;
+  toggleDisabled?: boolean;
   onSelect: (id: string) => void;
+  onMakePrimary: (id: string) => void;
 }) {
   const environmentIcon = useMemo(
     () => <ExecutionEnvironmentIcon serverId={environment.serverId} />,
@@ -540,14 +905,40 @@ function EnvironmentButton({
     () => onSelect(environment.serverId),
     [onSelect, environment.serverId],
   );
+  const makePrimary = useCallback(
+    () => onMakePrimary(environment.serverId),
+    [onMakePrimary, environment.serverId],
+  );
+  const trailing = useMemo(
+    () => (
+      <WorkerTileControls
+        selected={selected}
+        isPrimary={isPrimary}
+        onMakePrimary={makePrimary}
+        primaryDisabled={busy || toggleDisabled}
+        primaryTestID={`preset-environment-primary-${environment.serverId}`}
+        checkTestID={selected ? `preset-environment-check-${environment.serverId}` : undefined}
+      />
+    ),
+    [selected, isPrimary, makePrimary, busy, toggleDisabled, environment.serverId],
+  );
+  const hostAccessLabel = environment.description ?? "Full host access";
+  let subtitle = hostAccessLabel;
+  if (!environment.available) {
+    subtitle = "Disconnected";
+  } else if (!selected) {
+    subtitle = "Prefer remote nodes (Host tools stay available)";
+  } else if (telemetrySummary) {
+    subtitle = `${hostAccessLabel} · ${telemetrySummary}`;
+  }
   return (
     <ProfileSelectorTile
-      singleLine={singleLine}
       label={environment.label}
       leading={environmentIcon}
+      trailing={trailing}
       selected={selected}
-      disabled={!environment.available}
-      subtitle={environment.available ? (environment.description ?? "Connected") : "Disconnected"}
+      disabled={!environment.available || toggleDisabled}
+      subtitle={subtitle}
       onPress={select}
       testID={`preset-environment-${environment.serverId}`}
     />
@@ -1044,7 +1435,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   inlineSplit: { padding: 0, gap: theme.spacing[2] },
-  environmentCard: { flex: 0.9, minWidth: 240 },
+  environmentCard: { flex: 1.15, minWidth: 280 },
   accountCard: { flex: 1.3, minWidth: 320 },
   inlineColumn: { minWidth: 0, borderRadius: theme.borderRadius["2xl"], overflow: "hidden" },
   profileCard: { flex: 1.7, minWidth: 0 },

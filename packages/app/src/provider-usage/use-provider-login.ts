@@ -17,10 +17,7 @@ import {
 } from "./codex-installation-login";
 import { useCallback, useEffect, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type {
-  ProviderAccountMetadata,
-  ProviderLoginState,
-} from "@getpaseo/protocol/provider-login";
+import type { ProviderLoginState } from "@getpaseo/protocol/provider-login";
 import { useFetchQuery } from "@/data/query";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useForceProviderUsageRefresh } from "./use-provider-usage";
@@ -273,7 +270,6 @@ export function useProviderLogin(
   providerId: string,
   provider: string = "codex",
   flow: ProviderLoginFlow = "connect",
-  _accounts?: ProviderAccountMetadata,
 ) {
   const client = useHostRuntimeClient(serverId ?? "");
   const hostConnected = useHostRuntimeIsConnected(serverId ?? "");

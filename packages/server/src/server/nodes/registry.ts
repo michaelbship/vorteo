@@ -121,6 +121,7 @@ export class ExecutionNodeRegistry {
   constructor(
     private readonly paseoHome: string,
     private readonly hostInfo: { serverId: string; label: string; defaultEndpoint?: string },
+    private readonly logger?: { warn(obj: Record<string, unknown>, msg: string): void },
   ) {
     this.nodesFile = path.join(paseoHome, "nodes.json");
     this.witness = new NodeAuditWitness(paseoHome);
@@ -174,7 +175,7 @@ export class ExecutionNodeRegistry {
     });
     return {
       token,
-      command: `vorteo-worker link ${token}`,
+      command: `vorteo-node link ${token}`,
       hostId: this.hostInfo.serverId,
       hostLabel: this.hostInfo.label,
       hostFingerprint: this.identity.fingerprint,
@@ -196,6 +197,22 @@ export class ExecutionNodeRegistry {
     if (!NODE_ID_REGEX.test(nodeId)) {
       throw new Error(
         `Invalid nodeId "${nodeId}": must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-' (max 96 chars)`,
+      );
+    }
+    const existing = this.records.get(nodeId);
+    if (existing && existing.fingerprint !== fingerprint) {
+      if (!input.replaceExisting) {
+        throw new Error(
+          `Execution node "${nodeId}" is already registered with a different certificate fingerprint (${existing.fingerprint.slice(0, 12)} vs ${fingerprint.slice(0, 12)}). Remove the existing node first or pass replaceExisting to replace its certificate.`,
+        );
+      }
+      this.logger?.warn(
+        {
+          nodeId,
+          previousFingerprintPrefix: existing.fingerprint.slice(0, 12),
+          newFingerprintPrefix: fingerprint.slice(0, 12),
+        },
+        "execution-nodes: replacing existing node certificate fingerprint",
       );
     }
     const record: StoredNodeRecord = {
@@ -243,6 +260,11 @@ export class ExecutionNodeRegistry {
     return rec
       ? buildNodeSummary(rec, this.witness.getCachedHead(rec.nodeId, rec.fingerprint))
       : null;
+  }
+
+  /** Synchronously returns the registered certificate fingerprint for a nodeId, if loaded. */
+  getFingerprintSync(nodeId: string): string | null {
+    return this.records.get(nodeId)?.fingerprint ?? null;
   }
 
   async refreshNodes(nodeId?: string): Promise<NodeSummary[]> {

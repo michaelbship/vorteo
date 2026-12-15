@@ -1361,9 +1361,13 @@ export const AgentSnapshotPayloadSchema = z.object({
   internal: z.boolean().optional(),
   // COMPAT(agentToolAccess): added 2026-11-04, remove gate after 2027-05-04; older daemons omit it.
   toolAccess: z.literal("none").optional(),
-  // COMPAT(executionNodes): added 2026-12-13; older daemons omit attached/primary execution nodes.
+  // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
+  hostExcluded: z.boolean().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Attached node IDs whose registered certificate fingerprint changed since pinning.
+  mismatchedNodeIds: z.array(z.string()).optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -1465,6 +1469,12 @@ export const UpdateAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   name: z.string().optional(),
   labels: z.record(z.string(), z.string()).optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Live node attachment updates on active threads.
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().nullable().optional(),
+  hostExcluded: z.boolean().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Explicitly re-pin these attached node IDs to their current registry certificate fingerprints.
+  repinNodeIds: z.array(z.string()).optional(),
   requestId: z.string(),
 });
 
@@ -2651,9 +2661,11 @@ export const CreateAgentRequestMessageSchema = z.object({
   internal: z.boolean().optional(),
   // Workspace creation intent, rejected when selecting an existing workspace.
   background: z.boolean().optional(),
-  // COMPAT(executionNodes): added 2026-12-13; attaches execution nodes to a thread/workspace.
+  // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
+  hostExcluded: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   requestId: z.string(),
 });
@@ -4913,8 +4925,16 @@ export const ServerInfoStatusPayloadSchema = z
         prepaidQuotaAuthorization: z.boolean().optional(),
         connectedHosts: z.boolean().optional(),
         hostMultiplexing: z.boolean().optional(),
-        // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
+        // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
         executionNodes: z.boolean().optional(),
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+        executionNodesLiveAttach: z.boolean().optional(),
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Per-session indicator of whether this socket may mutate a running thread's nodes.
+        executionNodesLiveAttachAllowed: z.boolean().optional(),
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Distinguishes passwordless daemons from ineligible sessions when live attach is disallowed.
+        executionNodesLiveAttachReason: z
+          .enum(["password_not_configured", "session_not_eligible"])
+          .optional(),
         // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodeUpdate: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.

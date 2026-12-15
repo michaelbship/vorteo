@@ -323,7 +323,63 @@ describe("agent lifecycle commands", () => {
       updateAgentCommand({ agentManager: manager }, { agentId: "agent-1", name: "   " }),
     ).resolves.toEqual({
       accepted: false,
-      error: "Nothing to update (provide name and/or labels)",
+      error: "Nothing to update (provide name, labels, or execution node settings)",
+    });
+
+    const executionNodes = {
+      listNodes: async () => [
+        { nodeId: "node_m5", fingerprint: "fp_m5" },
+        { nodeId: "node_studio", fingerprint: "fp_studio" },
+        { nodeId: "node_gpu", fingerprint: "fp_gpu" },
+      ],
+    };
+
+    // Unknown node IDs are rejected (S7)
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, executionNodes },
+        {
+          agentId: "agent-1",
+          attachedNodeIds: ["node_unknown"],
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: false,
+      error: "Unknown execution node(s): node_unknown",
+    });
+
+    // Primary node must be one of the attached nodes (S7)
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, executionNodes },
+        {
+          agentId: "agent-1",
+          attachedNodeIds: ["node_m5"],
+          primaryNodeId: "node_gpu",
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: false,
+      error: 'Primary node "node_gpu" must be one of the attached execution nodes.',
+    });
+
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, executionNodes },
+        {
+          agentId: "agent-1",
+          attachedNodeIds: ["node_m5", "node_m5", "node_studio"],
+          primaryNodeId: "node_studio",
+          hostExcluded: true,
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: true,
+      error: null,
+      pinEvents: [
+        { kind: "attach_pin", nodeId: "node_m5", newFingerprintPrefix: "fp_m5" },
+        { kind: "attach_pin", nodeId: "node_studio", newFingerprintPrefix: "fp_studio" },
+      ],
     });
 
     expect(storage.upserts).toHaveLength(0);
@@ -333,6 +389,18 @@ describe("agent lifecycle commands", () => {
         updates: {
           title: "Renamed agent",
           labels: { team: "infra" },
+        },
+      },
+      {
+        agentId: "agent-1",
+        updates: {
+          attachedNodeIds: ["node_m5", "node_studio"],
+          attachedNodeFingerprints: {
+            node_m5: "fp_m5",
+            node_studio: "fp_studio",
+          },
+          primaryNodeId: "node_studio",
+          hostExcluded: true,
         },
       },
     ]);
@@ -374,6 +442,169 @@ describe("agent lifecycle commands", () => {
       previousParentAgentId: null,
       record: storedAgent("agent-1"),
     });
+  });
+
+  test("toggling one node preserves existing pins on other nodes unless repinNodeIds is explicit (S-d/S-c)", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const existingRecord: StoredAgentRecord = {
+      ...storedAgent("agent-pin"),
+      config: {
+        attachedNodeIds: ["node_a"],
+        attachedNodeFingerprints: { node_a: "fp_a_original" },
+      },
+    };
+    storage.records.set("agent-pin", existingRecord);
+    const manager = new FakeLifecycleAgentManager(storage);
+    const executionNodes = {
+      listNodes: async () => [
+        { nodeId: "node_a", fingerprint: "fp_a_REPLACED" },
+        { nodeId: "node_b", fingerprint: "fp_b_new" },
+      ],
+    };
+
+    // Adding node_b must NOT silently re-pin node_a to fp_a_REPLACED
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, agentStorage: storage, executionNodes },
+        {
+          agentId: "agent-pin",
+          attachedNodeIds: ["node_a", "node_b"],
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: true,
+      error: null,
+      pinEvents: [{ kind: "attach_pin", nodeId: "node_b", newFingerprintPrefix: "fp_b_new" }],
+    });
+
+    expect(manager.metadataUpdates[0]).toEqual({
+      agentId: "agent-pin",
+      updates: {
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: {
+          node_a: "fp_a_original",
+          node_b: "fp_b_new",
+        },
+      },
+    });
+
+    // Explicit repinNodeIds deliberately re-pins ONLY node_a and passes repinnedNodeIds (F4/F6)
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, agentStorage: storage, executionNodes },
+        {
+          agentId: "agent-pin",
+          attachedNodeIds: ["node_a", "node_b"],
+          repinNodeIds: ["node_a"],
+        },
+      ),
+    ).resolves.toEqual({
+      accepted: true,
+      error: null,
+      pinEvents: [
+        {
+          kind: "repin",
+          nodeId: "node_a",
+          previousFingerprintPrefix: "fp_a_origina",
+          newFingerprintPrefix: "fp_a_REPLACE",
+        },
+        { kind: "attach_pin", nodeId: "node_b", newFingerprintPrefix: "fp_b_new" },
+      ],
+    });
+
+    expect(manager.metadataUpdates[1]).toEqual({
+      agentId: "agent-pin",
+      updates: {
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: {
+          node_a: "fp_a_REPLACED",
+          node_b: "fp_b_new",
+        },
+        repinnedNodeIds: ["node_a"],
+      },
+    });
+  });
+
+  test("refuses attaching a Worker the parent thread does not have (F2)", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    storage.records.set("parent-1", {
+      ...storedAgent("parent-1"),
+      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+    });
+    storage.records.set("child-1", {
+      ...storedAgent("child-1"),
+      createdByAgentId: "parent-1",
+      config: { attachedNodeIds: ["node_a"], attachedNodeFingerprints: { node_a: "fp_a" } },
+    });
+    const manager = new FakeLifecycleAgentManager(storage);
+    const executionNodes = {
+      listNodes: async () => [
+        { nodeId: "node_a", fingerprint: "fp_a" },
+        { nodeId: "node_b", fingerprint: "fp_b" },
+      ],
+    };
+
+    const result = await updateAgentCommand(
+      { agentManager: manager, agentStorage: storage, executionNodes },
+      { agentId: "child-1", attachedNodeIds: ["node_a", "node_b"] },
+    );
+    expect(result.accepted).toBe(false);
+    expect(result.error).toMatch(/parent thread does not have this Node/i);
+    expect(manager.metadataUpdates).toHaveLength(0);
+  });
+
+  test("silently drops stale already-attached removed Workers on update while rejecting newly requested unknown IDs (F3)", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    storage.records.set("agent-stale", {
+      ...storedAgent("agent-stale"),
+      config: {
+        attachedNodeIds: ["node_removed", "node_a"],
+        attachedNodeFingerprints: { node_removed: "fp_old", node_a: "fp_a" },
+        primaryNodeId: "node_removed",
+      },
+    });
+    const manager = new FakeLifecycleAgentManager(storage);
+    const executionNodes = {
+      listNodes: async () => [
+        { nodeId: "node_a", fingerprint: "fp_a" },
+        { nodeId: "node_b", fingerprint: "fp_b" },
+      ],
+    };
+
+    // Unfiltered client list still carrying node_removed succeeds and silently drops node_removed
+    const ok = await updateAgentCommand(
+      { agentManager: manager, agentStorage: storage, executionNodes },
+      {
+        agentId: "agent-stale",
+        attachedNodeIds: ["node_removed", "node_a", "node_b"],
+        primaryNodeId: "node_removed",
+      },
+    );
+    expect(ok).toEqual({
+      accepted: true,
+      error: null,
+      droppedUnknownNodeIds: ["node_removed"],
+      pinEvents: [{ kind: "attach_pin", nodeId: "node_b", newFingerprintPrefix: "fp_b" }],
+    });
+    expect(manager.metadataUpdates[0]).toEqual({
+      agentId: "agent-stale",
+      updates: {
+        attachedNodeIds: ["node_a", "node_b"],
+        primaryNodeId: null,
+        attachedNodeFingerprints: { node_a: "fp_a", node_b: "fp_b" },
+      },
+    });
+
+    // Newly requested unknown node ID is still rejected
+    const bad = await updateAgentCommand(
+      { agentManager: manager, agentStorage: storage, executionNodes },
+      {
+        agentId: "agent-stale",
+        attachedNodeIds: ["node_a", "node_never_attached"],
+      },
+    );
+    expect(bad.accepted).toBe(false);
+    expect(bad.error).toMatch(/Unknown execution node\(s\): node_never_attached/);
   });
 
   test("sets an agent mode and returns the accepted mode", async () => {

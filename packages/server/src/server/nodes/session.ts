@@ -1,4 +1,5 @@
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import { collectHostTelemetry } from "./host-telemetry.js";
 import type { ExecutionNodeRegistry } from "./registry.js";
 
 type NodeRequest<T extends SessionInboundMessage["type"]> = Extract<
@@ -21,15 +22,21 @@ export class ExecutionNodeSession {
     const requestId = "requestId" in message ? message.requestId : undefined;
     try {
       switch (message.type) {
-        case "nodes.list.request":
+        case "nodes.list.request": {
+          const [nodes, hostTelemetry] = await Promise.all([
+            this.registry.listNodes(),
+            collectHostTelemetry(),
+          ]);
           this.emit({
             type: "nodes.list.response",
             payload: {
               requestId: message.requestId,
-              nodes: await this.registry.listNodes(),
+              nodes,
+              hostTelemetry,
             },
           });
           return;
+        }
 
         case "nodes.pair.create.request": {
           const req = message as NodeRequest<"nodes.pair.create.request">;
@@ -67,10 +74,13 @@ export class ExecutionNodeSession {
 
         case "nodes.refresh.request": {
           const req = message as NodeRequest<"nodes.refresh.request">;
-          const nodes = await this.registry.refreshNodes(req.nodeId);
+          const [nodes, hostTelemetry] = await Promise.all([
+            this.registry.refreshNodes(req.nodeId),
+            collectHostTelemetry(),
+          ]);
           this.emit({
             type: "nodes.refresh.response",
-            payload: { requestId: req.requestId, nodes },
+            payload: { requestId: req.requestId, nodes, hostTelemetry },
           });
           return;
         }

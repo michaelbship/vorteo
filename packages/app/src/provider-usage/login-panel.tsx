@@ -128,7 +128,7 @@ function resolveInstallationGenericGate(input: {
     return {
       testID: "provider-login-installation-unsupported",
       message:
-        "Sign-in for additional accounts is only available after migrating off the legacy Dev container in Settings > System > Workers.",
+        "Sign-in for additional accounts is only available after migrating off the legacy Dev container in Settings > System > Nodes.",
     };
   }
   return null;
@@ -274,7 +274,7 @@ function AccountLoginContent({
   startOnOpen,
   finishOnSuccess,
 }: LoginPanelProps) {
-  const login = useProviderLogin(serverId, providerId, provider, "connect", accounts);
+  const login = useProviderLogin(serverId, providerId, provider);
   const upgradeAvailable = useClaudeSignInUpgradeAvailable(serverId, providerId);
   // A running or finished upgrade stays on screen after the account stops offering it.
   const [upgradeEngaged, setUpgradeEngaged] = useState(false);

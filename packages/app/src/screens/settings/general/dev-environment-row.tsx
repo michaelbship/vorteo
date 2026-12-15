@@ -13,7 +13,7 @@ const LABELS = {
   ignored: "Ignored",
   removing: "Removal pending",
   removed: "Removed",
-  converted: "Converted to Worker",
+  converted: "Converted to Node",
   "not-installed": "Not installed",
 };
 const ACTION_LABELS = {
@@ -35,7 +35,7 @@ function devEnvironmentHint(status: DevEnvironmentStatus | null) {
   if (status?.detail) return status.detail;
   switch (status?.state) {
     case "converted":
-      return "Retired as a legacy Dev environment and prepared to run as a Worker. All primary conversations live on Home.";
+      return "Retired as a legacy Dev environment and prepared to run as a Node. All primary conversations live on Home.";
     case "removed":
       return status.recoveryImageId
         ? `Removed. Its local recovery image is ${status.recoveryImageId}.`
@@ -145,7 +145,7 @@ export function DevEnvironmentRow({ standaloneCard = false }: { standaloneCard?:
         <DropdownMenuContent side="bottom" align="end">
           {canMigrate ? (
             <DropdownMenuItem onSelect={openMigration} testID="settings-dev-environment-migrate">
-              Migrate to Workers…
+              Migrate to Nodes…
             </DropdownMenuItem>
           ) : null}
           {availableActions(status).map((action) => (

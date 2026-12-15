@@ -41,7 +41,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import { PreviewsService } from "./previews/service.js";
 import { PreviewStore } from "./previews/store.js";
-import { Session } from "./session.js";
+import { resolveThreadExecutionNodeBinding, Session } from "./session.js";
 import { OwnerCommandLedger } from "./owner-command/owner-command-ledger.js";
 import { OwnerCommandService } from "./owner-command/owner-command-service.js";
 import {
@@ -546,6 +546,7 @@ interface SessionForTestOptions {
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
   workspaceLabelService?: WorkspaceLabelService;
   clientType?: SessionOptions["clientType"];
+  executionNodes?: SessionOptions["executionNodes"];
   daemonConfigStore?: Parameters<typeof asDaemonConfigStore>[0];
 }
 
@@ -647,6 +648,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       list: vi.fn().mockResolvedValue([]),
     },
     coordinatorBootstrap: options.coordinatorBootstrap,
+    executionNodes: options.executionNodes,
     workspaceLabelService: options.workspaceLabelService,
     scheduleService: asScheduleService(),
     checkoutDiffManager: asCheckoutDiffManager(checkoutDiffManager),
@@ -7577,4 +7579,337 @@ test("previews.action.request requires per-request authenticated owner authority
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("update_agent_request execution node mutations require server-side owner admission facts (B1)", async () => {
+  const registeredNodes = [
+    { nodeId: "node_m5", fingerprint: "fp_m5_aaaa" },
+    { nodeId: "node_studio", fingerprint: "fp_studio_bbbb" },
+  ];
+  const executionNodes = {
+    listNodes: vi.fn(async () => registeredNodes),
+  } as unknown as NonNullable<SessionOptions["executionNodes"]>;
+
+  const runAttempt = async (opts: {
+    principalId: string | null;
+    clientType: "browser" | "mobile" | "cli" | "mcp" | "hub";
+    credential: "password" | "local" | "service" | "open" | "plugin" | null;
+    routed?: boolean;
+    hostLinked?: boolean;
+  }) => {
+    const messages: SessionOutboundMessage[] = [];
+    const source = {};
+    const updateAgentMetadata = vi.fn(async () => {});
+    const session = createSessionForTest({
+      messages,
+      principalId: opts.principalId,
+      clientType: opts.clientType,
+      executionNodes,
+      agentManager: {
+        getAgent: () => ({ id: "agent-1", config: { attachedNodeIds: [] } }),
+        updateAgentMetadata,
+      },
+    });
+    if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
+
+    await session.handleMessage(
+      {
+        type: "update_agent_request",
+        requestId: "req-node-1",
+        agentId: "agent-1",
+        attachedNodeIds: ["node_m5"],
+        primaryNodeId: "node_m5",
+      },
+      source,
+    );
+    return {
+      canMutate: session.canMutateExecutionNodes(source),
+      response: findByType(messages, "update_agent_response"),
+      rpcError: findByType(messages, "rpc_error"),
+      updateAgentMetadata,
+    };
+  };
+
+  for (const denied of [
+    { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "mcp" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "hub" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "local" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "open" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: null },
+    {
+      principalId: "service:svc_1",
+      clientType: "browser" as const,
+      credential: "service" as const,
+    },
+    {
+      principalId: "service:svc_1",
+      clientType: "browser" as const,
+      credential: "password" as const,
+    },
+    { principalId: null, clientType: "browser" as const, credential: "password" as const },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      routed: true,
+    },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      hostLinked: true,
+    },
+  ]) {
+    const res = await runAttempt(denied);
+    expect(res.canMutate).toBe(false);
+    if (res.response) {
+      expect(res.response.payload.accepted).toBe(false);
+      expect(res.response.payload.error).toMatch(/owner app session/i);
+    } else {
+      expect(res.rpcError?.payload.error).toBeTruthy();
+    }
+    expect(res.updateAgentMetadata).not.toHaveBeenCalled();
+  }
+
+  const allowed = await runAttempt({
+    principalId: "owner",
+    clientType: "browser",
+    credential: "password",
+  });
+  expect(allowed.canMutate).toBe(true);
+  expect(allowed.response?.payload).toEqual({
+    requestId: "req-node-1",
+    agentId: "agent-1",
+    accepted: true,
+    error: null,
+  });
+  expect(allowed.updateAgentMetadata).toHaveBeenCalledWith(
+    "agent-1",
+    expect.objectContaining({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_m5_aaaa" },
+      primaryNodeId: "node_m5",
+    }),
+  );
+
+  // N1: A routed resumed socket on the same session does not revoke a direct socket's mutation ability
+  const directSocket = {};
+  const routedSocket = {};
+  const sharedSession = createSessionForTest({
+    messages: [],
+    principalId: "owner",
+    clientType: "browser",
+    executionNodes,
+  });
+  sharedSession.setSourceCredential(directSocket, "password");
+  sharedSession.setSourceRouted(directSocket, false);
+  sharedSession.setSourceCredential(routedSocket, "password");
+  sharedSession.setSourceRouted(routedSocket, true);
+  expect(sharedSession.canMutateExecutionNodes(directSocket)).toBe(true);
+  expect(sharedSession.canMutateExecutionNodes(routedSocket)).toBe(false);
+});
+
+test("create_agent_request rejects unknown node IDs and pins registered fingerprints (S-a)", async () => {
+  const cwd = tmpdir();
+  const registeredNodes = [{ nodeId: "node_m5", fingerprint: "fp_m5_create_pin" }];
+  const executionNodes = {
+    listNodes: vi.fn(async () => registeredNodes),
+    getFingerprintSync: (id: string) =>
+      registeredNodes.find((n) => n.nodeId === id)?.fingerprint ?? null,
+  } as unknown as NonNullable<SessionOptions["executionNodes"]>;
+
+  const messages: SessionOutboundMessage[] = [];
+  const createAgent = vi.fn(
+    async (config: { attachedNodeFingerprints?: Record<string, string> }) => ({
+      id: "created-1",
+      provider: "codex",
+      cwd,
+      lifecycle: "idle",
+      config,
+      labels: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      attention: {
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: new Date(),
+      },
+    }),
+  );
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    executionNodes,
+    agentManager: {
+      createAgent,
+      getAgent: () => null,
+      getRegisteredProviderIds: () => ["codex"],
+    },
+    workspaceRegistry: {
+      get: vi.fn(async () => ({
+        id: "ws-1",
+        projectId: "proj-1",
+        cwd,
+        name: "work",
+      })),
+      list: vi.fn(async () => []),
+    },
+  });
+  const source = {};
+  session.setSourceCredential(source, "password");
+
+  await session.handleMessage(
+    {
+      type: "create_agent_request",
+      requestId: "req-create-unknown",
+      workspaceId: "ws-1",
+      config: { provider: "codex", cwd },
+      attachedNodeIds: ["node_nonexistent"],
+      labels: {},
+    },
+    source,
+  );
+  const failedStatus = messages.find(
+    (m) => m.type === "status" && m.payload.status === "agent_create_failed",
+  );
+  expect(failedStatus).toBeDefined();
+  if (failedStatus && failedStatus.type === "status" && "error" in failedStatus.payload) {
+    expect(failedStatus.payload.error).toMatch(/Unknown execution node\(s\): node_nonexistent/);
+  }
+  expect(createAgent).not.toHaveBeenCalled();
+
+  messages.length = 0;
+  await session.handleMessage(
+    {
+      type: "create_agent_request",
+      requestId: "req-create-valid",
+      workspaceId: "ws-1",
+      config: { provider: "codex", cwd },
+      attachedNodeIds: ["node_m5"],
+      labels: {},
+    },
+    source,
+  );
+  expect(
+    messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
+  ).toBeUndefined();
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_m5_create_pin" },
+    }),
+    undefined,
+    expect.anything(),
+  );
+
+  // F3: Child inheriting a parent that holds a removed Worker drops the removed ID instead of failing
+  createAgent.mockClear();
+  const childSession = createSessionForTest({
+    messages: [],
+    principalId: "owner",
+    clientType: "browser",
+    executionNodes,
+    agentManager: {
+      createAgent,
+      getRegisteredProviderIds: () => ["codex"],
+      getAgent: (id: string) =>
+        id === "parent-1"
+          ? {
+              id: "parent-1",
+              config: {
+                attachedNodeIds: ["node_m5", "node_removed"],
+                attachedNodeFingerprints: {
+                  node_m5: "fp_parent_pinned",
+                  node_removed: "fp_removed",
+                },
+                primaryNodeId: "node_removed",
+              },
+            }
+          : null,
+    },
+    workspaceRegistry: {
+      get: vi.fn(async () => ({
+        id: "ws-1",
+        projectId: "proj-1",
+        cwd,
+        name: "work",
+      })),
+      list: vi.fn(async () => []),
+    },
+  });
+  const childSource = {};
+  childSession.setSourceCredential(childSource, "password");
+  await childSession.handleMessage(
+    {
+      type: "create_agent_request",
+      requestId: "req-child-inherit",
+      workspaceId: "ws-1",
+      callerAgentId: "parent-1",
+      config: { provider: "codex", cwd },
+      labels: {},
+    },
+    childSource,
+  );
+  expect(
+    messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
+  ).toBeUndefined();
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_parent_pinned" },
+    }),
+    undefined,
+    expect.anything(),
+  );
+});
+
+test("create-path node binding table stays fail-closed on absent field and blocks subagent widening (B2)", () => {
+  // Absent field on root thread -> none (never attaches registered nodes silently)
+  expect(resolveThreadExecutionNodeBinding({}, undefined)).toEqual({});
+  // Explicit empty array -> explicit []
+  expect(resolveThreadExecutionNodeBinding({ attachedNodeIds: [] }, undefined)).toEqual({
+    attachedNodeIds: [],
+  });
+  // Explicit node list from app picker -> exact list
+  expect(
+    resolveThreadExecutionNodeBinding(
+      { attachedNodeIds: ["node_m5", "node_studio"], primaryNodeId: "node_m5" },
+      undefined,
+    ),
+  ).toEqual({
+    attachedNodeIds: ["node_m5", "node_studio"],
+    primaryNodeId: "node_m5",
+  });
+  // Subagent inherits parent scope and cannot widen via explicit list or absent field
+  expect(
+    resolveThreadExecutionNodeBinding({}, { attachedNodeIds: ["node_m5"], hostExcluded: true }),
+  ).toEqual({
+    attachedNodeIds: ["node_m5"],
+    hostExcluded: true,
+  });
+  expect(
+    resolveThreadExecutionNodeBinding(
+      { attachedNodeIds: ["node_m5", "node_studio"] },
+      { attachedNodeIds: ["node_m5"] },
+    ),
+  ).toEqual({
+    attachedNodeIds: ["node_m5"],
+  });
+  expect(() =>
+    resolveThreadExecutionNodeBinding(
+      { attachedNodeIds: ["node_studio"] },
+      { attachedNodeIds: ["node_m5"] },
+    ),
+  ).toThrow(/outside the caller's attached node scope/i);
+  expect(resolveThreadExecutionNodeBinding({}, { attachedNodeIds: [] })).toEqual({
+    attachedNodeIds: [],
+  });
 });

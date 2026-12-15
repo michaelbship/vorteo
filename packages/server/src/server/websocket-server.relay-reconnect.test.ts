@@ -118,9 +118,22 @@ const sessionMock = vi.hoisted(() => {
         ? null
         : { code: "owner_app_only" };
     private routed = false;
+    private readonly sourceRouted = new WeakMap<object, boolean>();
     setRouted = (routed: boolean) => {
       this.routed = routed;
     };
+    setSourceRouted = (source: object, routed: boolean) => {
+      this.sourceRouted.set(source, routed);
+    };
+    routedFor = (source: object | undefined) =>
+      source && this.sourceRouted.has(source)
+        ? this.sourceRouted.get(source) === true
+        : this.routed;
+    canMutateExecutionNodes = (source: object | undefined) =>
+      this.args.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null &&
+      !this.routedFor(source);
     isRouted = () => this.routed;
     setHostSource = (sourceId: string) => {
       this.args.sourceId = sourceId;

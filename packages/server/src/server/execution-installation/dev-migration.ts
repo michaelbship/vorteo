@@ -1656,7 +1656,7 @@ export function buildContainerNodeBootstrapCommand(
   const versionFlag = pinnedVersion ? ` --version ${pinnedVersion}` : "";
   return [
     `bash <payload-dir>/install-node.sh --payload-dir <payload-dir>${versionFlag} --profile ${profile}${rootsFlag} --listen 0.0.0.0:9443 --no-service`,
-    `vorteo-worker doctor --live --expect-profile ${profile}`,
+    `vorteo-node doctor --live --expect-profile ${profile}`,
   ].join(" && ");
 }
 
@@ -1911,7 +1911,7 @@ export function parseLiveWorkerDoctorOutput(
     parsed.live?.profile !== expectedProfile
   ) {
     throw new DevEnvironmentConflict(
-      "Worker live endpoint identity/profile did not match on-disk worker state.",
+      "Node live endpoint identity/profile did not match on-disk state.",
     );
   }
   return parsed;
@@ -1931,7 +1931,7 @@ async function verifySupervisedWorkerLive(input: {
   retries: number;
   retryDelayMs: number;
 }): Promise<LiveWorkerDoctorReport> {
-  let lastError = "Worker did not become reachable.";
+  let lastError = "Node did not become reachable.";
   for (let attempt = 0; attempt < input.retries; attempt += 1) {
     try {
       const supStatus = await input.run(input.target, [
@@ -2074,7 +2074,7 @@ export async function convertLegacyDevToNode(input: {
   // 1. Container MUST be online and identifiable before touching legacy service.
   if (!(await devContainerRunning(input.target, input.run))) {
     throw new DevEnvironmentConflict(
-      "Start the registered Dev container in Docker before converting it to a Worker.",
+      "Start the registered Dev container in Docker before converting it to a Node.",
     );
   }
 
@@ -2159,11 +2159,11 @@ export async function convertLegacyDevToNode(input: {
     });
     if (recovery.restored) {
       throw new DevEnvironmentConflict(
-        `Worker live verification failed after stopping legacy Dev (${failureReason}). Legacy Dev service (paseo) was restarted and verified running; recovery image ${recoveryImageId} is preserved. Retry conversion once resolved.`,
+        `Node live verification failed after stopping legacy Dev (${failureReason}). Legacy Dev service (paseo) was restarted and verified running; recovery image ${recoveryImageId} is preserved. Retry conversion once resolved.`,
       );
     }
     throw new DevEnvironmentConflict(
-      `Worker live verification failed (${failureReason}), and legacy Dev service recovery FAILED (${recovery.detail}). Legacy Dev is NOT confirmed running; Docker recovery image ${recoveryImageId} is preserved for manual restore.`,
+      `Node live verification failed (${failureReason}), and legacy Dev service recovery FAILED (${recovery.detail}). Legacy Dev is NOT confirmed running; Docker recovery image ${recoveryImageId} is preserved for manual restore.`,
     );
   }
 

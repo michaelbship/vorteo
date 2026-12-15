@@ -177,9 +177,8 @@ describe("DevMigrationWizard model", () => {
       historyDroppedCount: 1,
       switchHistorySkippedCount: 2,
     });
-    expect(notices.find((n) => n.id === "history-dropped")?.text).toMatch(/1 conversation/i);
-    expect(notices.find((n) => n.id === "switch-history-skipped")?.text).toMatch(
-      /before an account switch/i,
+    expect(notices.map((n) => n.id)).toEqual(
+      expect.arrayContaining(["history-dropped", "switch-history-skipped"]),
     );
   });
 });

@@ -170,11 +170,13 @@ function WorkspaceThreadLine({
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou =
     row.state === "needs_input" || row.state === "failed" || row.state === "attention";
+  const migratedBadge = t("sidebar.threads.migratedFromDevBadge");
+  const migratedTooltip = t("sidebar.threads.migratedFromDevTooltip");
   const a11yLabel = row.migratedFromDev
-    ? `${title}, Migrated from Dev, ${word}`
+    ? `${title}, ${migratedTooltip}, ${word}`
     : `${title}, ${word}`;
   const tipParts: string[] = [];
-  if (row.migratedFromDev) tipParts.push("Migrated from legacy Dev container");
+  if (row.migratedFromDev) tipParts.push(migratedTooltip);
   if (row.openQuestions > 0) {
     tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
   }
@@ -209,7 +211,7 @@ function WorkspaceThreadLine({
               style={styles.migratedBadge}
               testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
             >
-              <Text style={styles.migratedText}>From Dev</Text>
+              <Text style={styles.migratedText}>{migratedBadge}</Text>
             </View>
           ) : null}
           {row.openQuestions > 0 ? (

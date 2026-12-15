@@ -183,12 +183,20 @@ export async function validateImportedHostPath(input: {
     return { ok: false, reason: "startup import time budget exceeded" };
   }
   const worktreesRoot = path.join(input.context.projectsRootReal, ".vorteo", "worktrees");
-  const ownership = await runWithHardenedGitEnv(() =>
-    isPaseoOwnedWorktreeCwd(candidateReal, {
-      paseoHome: input.context.hostPaseoHome,
-      worktreesRoot,
-    }),
-  ).catch(() => ({ allowed: false }));
+  let ownership: { allowed: boolean };
+  try {
+    ownership = await runWithHardenedGitEnv(() =>
+      isPaseoOwnedWorktreeCwd(candidateReal, {
+        paseoHome: input.context.hostPaseoHome,
+        worktreesRoot,
+      }),
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `unable to verify worktree ownership for ${input.field} (${input.rawPath}): ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
   if (ownership.allowed) {
     return {
       ok: false,

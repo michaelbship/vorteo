@@ -38,23 +38,23 @@ type agentQuestion struct {
 }
 
 func printInstallHelp() {
-	fmt.Println(`Vorteo Worker Installer — Zero-root, mTLS-pinned burst & remote execution daemon
+	fmt.Println(`Vorteo Node Installer: zero-root, mTLS-pinned burst and remote execution daemon
 
-Usage: vorteo-worker install [options]
+Usage: vorteo-node install [options]
 
 Modes:
   (default)             Interactive setup (or in-place upgrade if already installed)
   --yes, -y             Accept smart defaults without prompting
   --non-interactive     Emit structured agent questions and exit 3 when input is needed
   --demo                Preview the animated installer without touching files or services
-  --upgrade             Upgrade an existing Worker in place (preserves identity, peers, audit)
+  --upgrade             Upgrade an existing Node in place (preserves identity, peers, audit)
   --repair              Refresh OS background service registration and verify live health
-  --uninstall           Stop and unregister the background Worker service (keeps state dir)
-  --purge               With --uninstall, also remove the Worker state directory
+  --uninstall           Stop and unregister the background Node service (keeps state dir)
+  --purge               With --uninstall, also remove the Node state directory
 
 Configuration:
   --state <dir>         Private state directory (default: ~/.vorteo-node)
-  --name <label>        Human-friendly Worker name (default: machine hostname)
+  --name <label>        Human-friendly Node name (default: machine hostname)
   --profile <mode>      full-user (default, shell + files) | scoped-user (files only)
   --roots <dirs>        Comma-separated allowed directories (required for scoped-user)
   --listen <addr>       Inbound mTLS address (default: 0.0.0.0:9443, or 'none' for outbound)
@@ -66,10 +66,10 @@ Configuration:
   -h, --help            Show this help
 
 Examples:
-  vorteo-worker install --demo
-  vorteo-worker install --yes
-  vorteo-worker install --yes --governor steward --pair vnode1.<token>
-  vorteo-worker install --upgrade --yes`)
+  vorteo-node install --demo
+  vorteo-node install --yes
+  vorteo-node install --yes --governor steward --pair vnode1.<token>
+  vorteo-node install --upgrade --yes`)
 }
 
 func cmdInstall(args []string) error {
@@ -83,7 +83,7 @@ func cmdInstall(args []string) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	stateDir := fs.String("state", defaultStateDir(), "private state directory")
-	name := fs.String("name", "", "human-friendly Worker name")
+	name := fs.String("name", "", "human-friendly Node name")
 	prof := fs.String("profile", "", "execution profile: full-user | scoped-user")
 	roots := fs.String("roots", "", "comma-separated allowed directory roots")
 	listen := fs.String("listen", "", "inbound mTLS listen address")
@@ -95,7 +95,7 @@ func cmdInstall(args []string) error {
 	yesShort := fs.Bool("y", false, "shorthand for --yes")
 	nonInteractive := fs.Bool("non-interactive", false, "emit agent-mode questions and exit 3 when input is needed")
 	demo := fs.Bool("demo", false, "preview the installer animation and steps without making changes")
-	upgrade := fs.Bool("upgrade", false, "upgrade existing Worker in place")
+	upgrade := fs.Bool("upgrade", false, "upgrade existing Node in place")
 	repair := fs.Bool("repair", false, "refresh service registration and verify health")
 	uninstall := fs.Bool("uninstall", false, "stop and unregister background service")
 	purge := fs.Bool("purge", false, "remove state directory during --uninstall")
@@ -122,10 +122,10 @@ func cmdInstall(args []string) error {
 	existingStore, existingErr := identity.Open(*stateDir)
 	isExisting := existingErr == nil
 	if !isExisting && hasExistingFiles {
-		return fmt.Errorf("refusing to overwrite existing Worker state at %s: %w", *stateDir, existingErr)
+		return fmt.Errorf("refusing to overwrite existing Node state at %s: %w", *stateDir, existingErr)
 	}
 	if (*upgrade || *repair) && !isExisting {
-		return fmt.Errorf("no existing Worker found at %s (run `vorteo-worker install` first)", *stateDir)
+		return fmt.Errorf("no existing Node found at %s (run `vorteo-node install` first)", *stateDir)
 	}
 
 	stewardDetected := governor.DetectSteward()
@@ -162,7 +162,7 @@ func cmdInstall(args []string) error {
 			qs := []agentQuestion{
 				{
 					ID:      "profile",
-					Prompt:  "Choose Worker execution profile: full-user (shell + files as your OS user) or scoped-user (files only inside allowed roots)",
+					Prompt:  "Choose Node execution profile: full-user (shell + files as your OS user) or scoped-user (files only inside allowed roots)",
 					Options: []string{"full-user", "scoped-user"},
 					Default: "full-user",
 					Flag:    "--profile",
@@ -183,7 +183,7 @@ func cmdInstall(args []string) error {
 			fmt.Println("VORTEO_QUESTIONS_END")
 			return &ExitError{Code: 3}
 		}
-		return errors.New("non-interactive terminal requires --yes or explicit --profile (full-user|scoped-user)")
+		return errors.New("non-interactive install requires an explicit execution profile: pass --profile full-user (or --profile scoped-user --roots <dirs>), or --yes to accept full-user")
 	}
 
 	// Render Matrix collider banner header.
@@ -194,7 +194,7 @@ func cmdInstall(args []string) error {
 		reader := bufio.NewReader(os.Stdin)
 		if resolvedProf == "" {
 			fmt.Printf("\n%s\n", banner.Bright("Execution profile:", color))
-			fmt.Printf("  1) %s  (run commands + access files as %s — recommended for personal machines & Steward accounts)\n",
+			fmt.Printf("  1) %s  (run commands + access files as %s, recommended for personal machines and Steward accounts)\n",
 				banner.Green("full-user", color), currentUsername())
 			fmt.Printf("  2) %s (file access only inside explicit directories; remote commands disabled)\n",
 				banner.Dim("scoped-user", color))
@@ -242,7 +242,7 @@ func cmdInstall(args []string) error {
 	}
 
 	steps := []installStep{
-		{ID: "env", Label: "Inspect environment & existing Worker state", Status: "pending"},
+		{ID: "env", Label: "Inspect environment & existing Node state", Status: "pending"},
 		{ID: "state", Label: "Initialize / preserve cryptographic identity & config", Status: "pending"},
 		{ID: "service", Label: "Register background system service", Status: "pending"},
 		{ID: "pair", Label: "Host pairing & live health verification", Status: "pending"},
@@ -293,7 +293,7 @@ func cmdInstall(args []string) error {
 		store = existingStore
 		cfg := store.Config()
 		if cfg.Profile != profVal {
-			return fmt.Errorf("existing Worker at %s uses profile %q, not requested %q", *stateDir, cfg.Profile, profVal)
+			return fmt.Errorf("existing Node at %s uses profile %q, not requested %q", *stateDir, cfg.Profile, profVal)
 		}
 		// Enforce 0600 on private key during repair/upgrade.
 		_ = os.Chmod(store.Path("node.key"), 0600)
@@ -313,7 +313,7 @@ func cmdInstall(args []string) error {
 				next.MinFreeDiskBytes = cfg.MinFreeDiskBytes
 				return nil
 			}); err != nil {
-				return fmt.Errorf("update worker config: %w", err)
+				return fmt.Errorf("update node config: %w", err)
 			}
 		}
 		steps[1].Status = "done"
@@ -367,7 +367,7 @@ func cmdInstall(args []string) error {
 			liveHealth, liveErr = probeLiveHealth(store, 2*time.Second)
 			if liveErr == nil {
 				if daemon.BuildVersion != "" && daemon.BuildVersion != "dev" && liveHealth.Version != daemon.BuildVersion {
-					liveErr = fmt.Errorf("live worker serves version %q, expected %q", liveHealth.Version, daemon.BuildVersion)
+					liveErr = fmt.Errorf("live node serves version %q, expected %q", liveHealth.Version, daemon.BuildVersion)
 				} else {
 					break
 				}
@@ -395,7 +395,7 @@ func cmdInstall(args []string) error {
 
 	// Summary & next step
 	fmt.Println()
-	fmt.Printf("%s %s\n", banner.Bright("Vorteo Worker ready.", color), banner.Dim(fmt.Sprintf("v%s (%s/%s)", daemon.BuildVersion, runtime.GOOS, runtime.GOARCH), color))
+	fmt.Printf("%s %s\n", banner.Bright("Vorteo Node ready.", color), banner.Dim(fmt.Sprintf("v%s (%s/%s)", daemon.BuildVersion, runtime.GOOS, runtime.GOARCH), color))
 	endpoint := sys.ResolveReachableEndpoint(store.Config().ListenAddr)
 	fmt.Printf("  State:       %s\n", store.Root)
 	fmt.Printf("  Fingerprint: %s\n", store.FP)
@@ -403,9 +403,9 @@ func cmdInstall(args []string) error {
 	if len(store.ActivePeers()) == 0 {
 		fmt.Println()
 		fmt.Printf("%s\n", banner.Green("Next step: connect to your Vorteo Host:", color))
-		fmt.Println("  1. Open Settings -> System -> Workers on your Vorteo Host and click \"Add worker\".")
+		fmt.Println("  1. Open Settings -> System -> Nodes on your Vorteo Host and click \"Add node\".")
 		fmt.Println("  2. Paste the command here:")
-		fmt.Println("     vorteo-worker link <pairing-token>")
+		fmt.Println("     vorteo-node link <pairing-token>")
 	}
 	return nil
 }
@@ -423,7 +423,7 @@ func runInstallDemo(color, interactiveTTY bool) error {
 		"node_demo_94f1 · fp=7a3c9e12b84d01f6 (0600 key)",
 		"steward host.json (<1 ms) + steward-run >=4 GiB wrap",
 		"LaunchAgent / systemd user unit (KeepAlive)",
-		"HTTP 200 OK · wire v1 · ready for vorteo-worker link",
+		"HTTP 200 OK · wire v1 · ready for vorteo-node link",
 	}
 
 	cols, rows := banner.TerminalSize()
@@ -434,10 +434,10 @@ func runInstallDemo(color, interactiveTTY bool) error {
 			for frame := 0; frame < 4; frame++ {
 				sec := time.Since(start).Seconds()
 				fmt.Print("\x1b[2J\x1b[H")
-				for _, line := range banner.ColliderFrame(sec, cols, rows, color, "W O R K E R") {
+				for _, line := range banner.ColliderFrame(sec, cols, rows, color, "N O D E") {
 					fmt.Println(line)
 				}
-				fmt.Printf("\n  %s\n\n", banner.Dim("Demo mode — previewing Vorteo Worker setup (no files or services modified)", color))
+				fmt.Printf("\n  %s\n\n", banner.Dim("Demo mode: previewing Vorteo Node setup (no files or services modified)", color))
 				for _, st := range demoSteps {
 					printStepLine(st, color)
 				}
@@ -449,16 +449,16 @@ func runInstallDemo(color, interactiveTTY bool) error {
 		fmt.Print("\x1b[2J\x1b[H")
 	}
 
-	for _, line := range banner.ColliderFrame(1.4, cols, rows, color, "W O R K E R") {
+	for _, line := range banner.ColliderFrame(1.4, cols, rows, color, "N O D E") {
 		fmt.Println(line)
 	}
-	fmt.Printf("\n  %s\n\n", banner.Dim("Demo mode — no files or services were modified", color))
+	fmt.Printf("\n  %s\n\n", banner.Dim("Demo mode: no files or services were modified", color))
 	for i := range demoSteps {
 		demoSteps[i].Status = "done"
 		demoSteps[i].Detail = details[i]
 		printStepLine(demoSteps[i], color)
 	}
-	fmt.Printf("\n%s\n", banner.Green("Run `vorteo-worker install` to set up this machine for real.", color))
+	fmt.Printf("\n%s\n", banner.Green("Run `vorteo-node install` to set up this machine for real.", color))
 	return nil
 }
 
@@ -483,9 +483,9 @@ func runInstallUninstall(stateDir string, purge, color bool) error {
 		if err := os.RemoveAll(stateDir); err != nil {
 			return fmt.Errorf("purge %s: %w", stateDir, err)
 		}
-		fmt.Printf("  %s Purged Worker state directory %s\n", banner.Green("✓", color), stateDir)
+		fmt.Printf("  %s Purged Node state directory %s\n", banner.Green("✓", color), stateDir)
 	} else {
-		fmt.Printf("  %s Preserved Worker identity & audit logs at %s (pass --purge to delete)\n", banner.Green("✓", color), stateDir)
+		fmt.Printf("  %s Preserved Node identity & audit logs at %s (pass --purge to delete)\n", banner.Green("✓", color), stateDir)
 	}
 	return nil
 }
@@ -496,19 +496,19 @@ func renderHeaderBanner(color, interactiveTTY, isExisting bool, existingStore *i
 		start := time.Now()
 		for i := 0; i < 6; i++ {
 			fmt.Print("\x1b[2J\x1b[H")
-			for _, line := range banner.ColliderFrame(time.Since(start).Seconds(), cols, rows, color, "W O R K E R") {
+			for _, line := range banner.ColliderFrame(time.Since(start).Seconds(), cols, rows, color, "N O D E") {
 				fmt.Println(line)
 			}
 			time.Sleep(85 * time.Millisecond)
 		}
 	} else {
-		lines := banner.ColliderFrame(0.8, cols, rows, color, "W O R K E R")
+		lines := banner.ColliderFrame(0.8, cols, rows, color, "N O D E")
 		if len(lines) > 0 {
 			for _, line := range lines {
 				fmt.Println(line)
 			}
 		} else {
-			fmt.Printf("=== VORTEO WORKER v%s ===\n", daemon.BuildVersion)
+			fmt.Printf("=== VORTEO NODE v%s ===\n", daemon.BuildVersion)
 		}
 	}
 	fmt.Println()
@@ -519,7 +519,7 @@ func renderHeaderBanner(color, interactiveTTY, isExisting bool, existingStore *i
 			banner.Green("v"+daemon.BuildVersion, color))
 	} else {
 		fmt.Printf("  %s %s (%s/%s)\n",
-			banner.Bright("Vorteo Worker:", color),
+			banner.Bright("Vorteo Node:", color),
 			banner.Green("v"+daemon.BuildVersion, color),
 			runtime.GOOS,
 			runtime.GOARCH)
@@ -546,7 +546,7 @@ func printStepLine(st installStep, color bool) {
 		icon = banner.Red("✗", color)
 	}
 	if st.Detail != "" {
-		fmt.Printf("  %s %s %s\n", icon, st.Label, banner.Dim("— "+st.Detail, color))
+		fmt.Printf("  %s %s %s\n", icon, st.Label, banner.Dim("("+st.Detail+")", color))
 	} else {
 		fmt.Printf("  %s %s\n", icon, st.Label)
 	}
@@ -635,10 +635,10 @@ func registerUserService(store *identity.Store) (string, bool, error) {
 			}
 			return "LaunchAgent active (" + plist + ")", true, nil
 		}
-		return "wrote " + plist + " (no GUI session; for headless boot, install LaunchDaemon via `vorteo-worker service --system`)", false, nil
+		return "wrote " + plist + " (no GUI session; for headless boot, install LaunchDaemon via `vorteo-node service --system`)", false, nil
 	case "linux":
 		if _, err := exec.LookPath("systemctl"); err != nil {
-			return "systemctl not found; run `vorteo-worker serve` under your supervisor", false, nil
+			return "systemctl not found; run `vorteo-node serve` under your supervisor", false, nil
 		}
 		unitPath := filepath.Join(home, ".config", "systemd", "user", "vorteo-node.service")
 		if err := os.MkdirAll(filepath.Dir(unitPath), 0755); err != nil {

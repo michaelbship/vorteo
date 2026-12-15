@@ -1369,6 +1369,48 @@ describe("Execution Node security hardening", () => {
         f.endsWith(".jsonl"),
       );
       expect(auditFiles.length).toBe(2);
+
+      // F5: Re-linking the SAME machine (same cert fingerprint) succeeds in place
+      const warn = vi.fn();
+      const guardedRegistry = new ExecutionNodeRegistry(
+        home,
+        { serverId: "srv_home", label: "Home" },
+        { warn },
+      );
+      await guardedRegistry.registerNode({
+        nodeId: "mac-studio",
+        label: "Mac Studio Renamed",
+        endpoint: `127.0.0.1:${srv2.port}`,
+        nodeCertPem: secondKey.certPem,
+      });
+      expect(warn).not.toHaveBeenCalled();
+
+      // F5: Replacing an existing nodeId with a DIFFERENT certificate is refused unless replaceExisting=true
+      await expect(
+        guardedRegistry.registerNode({
+          nodeId: "mac-studio",
+          label: "Impostor",
+          endpoint: `127.0.0.1:${srv1.port}`,
+          nodeCertPem: firstKey.certPem,
+        }),
+      ).rejects.toThrow(/already registered with a different certificate fingerprint/i);
+
+      // Explicit replaceExisting succeeds and logs old/new fingerprint prefixes
+      await guardedRegistry.registerNode({
+        nodeId: "mac-studio",
+        label: "Mac Studio Replaced",
+        endpoint: `127.0.0.1:${srv1.port}`,
+        nodeCertPem: firstKey.certPem,
+        replaceExisting: true,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nodeId: "mac-studio",
+          previousFingerprintPrefix: expect.any(String),
+          newFingerprintPrefix: expect.any(String),
+        }),
+        expect.stringMatching(/replacing existing node certificate/i),
+      );
     } finally {
       await srv1.close();
       await srv2.close();

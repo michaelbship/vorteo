@@ -224,7 +224,7 @@ function InspectStep({
     <View style={styles.section}>
       <Text style={styles.lead}>
         Vorteo now stores all primary conversations permanently on Home and connects additional
-        machines or containers as Workers.
+        machines or containers as Nodes.
       </Text>
       <Text style={styles.hint}>
         Step 1 scans your legacy Dev container without modifying anything. Nothing is deleted until
@@ -420,10 +420,10 @@ function DisposeStep({
       </View>
 
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>Option B: Keep container as a Worker</Text>
+        <Text style={styles.cardTitle}>Option B: Keep container as a Node</Text>
         <Text style={styles.hint}>
-          Retires the legacy Dev server and replaces it with the lightweight vorteo-worker daemon.
-          All primary conversations live on Home while isolated Linux work runs in the container.
+          Retires the legacy Dev server and replaces it with the lightweight vorteo-node daemon. All
+          primary conversations live on Home while isolated Linux work runs in the container.
         </Text>
         <View style={styles.actions}>
           <Button
@@ -451,7 +451,7 @@ function DisposeStep({
             disabled={convertDisabled}
             testID="dev-migration-convert-node"
           >
-            {busy ? "Converting…" : "Replace with Worker"}
+            {busy ? "Converting…" : "Replace with Node"}
           </Button>
         </View>
       </View>
@@ -471,7 +471,7 @@ function DoneStep({
   return (
     <View style={styles.section} testID="dev-migration-done">
       <Text style={styles.lead}>
-        {converted ? "Legacy Dev container converted to Worker" : "Legacy Dev container retired"}
+        {converted ? "Legacy Dev container converted to Node" : "Legacy Dev container retired"}
       </Text>
       <Text style={styles.hint}>
         All primary conversations now live on Home, and Host updates run without waiting on Docker.
@@ -483,13 +483,13 @@ function DoneStep({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
             {status.migration.nodeInstalledInContainer
-              ? "Worker daemon initialized inside the container"
-              : "Finish installing the Worker daemon inside the container"}
+              ? "Node daemon initialized inside the container"
+              : "Finish installing the Node daemon inside the container"}
           </Text>
           <Text style={styles.hint}>
             {status.migration.nodeInstalledInContainer
-              ? "Connect the container in Workers → Add worker to attach it to new threads."
-              : "Run this command inside your Linux container, then connect it from Workers → Add worker:"}
+              ? "Connect the container in Nodes -> Add node to attach it to new threads."
+              : "Run this command inside your Linux container, then connect it from Nodes -> Add node:"}
           </Text>
           <Text style={styles.monoText} selectable>
             {status.migration.nodeBootstrapCommand}
@@ -757,10 +757,10 @@ export function DevMigrationWizard({
     if (!client || !status || busy) return;
     void runAction(async () => {
       const confirmed = await confirmDialog({
-        title: "Keep container as a Worker?",
+        title: "Keep container as a Node?",
         message:
-          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and prepares the container to run the lightweight Worker daemon.",
-        confirmLabel: "Convert to Worker",
+          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and prepares the container to run the lightweight Node daemon.",
+        confirmLabel: "Convert to Node",
       });
       if (!confirmed) return;
       const next = await client.changeDevEnvironment({

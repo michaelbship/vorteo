@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -307,7 +308,7 @@ test("install-node.sh verifies SHA-256 on --payload-url and refuses tampered dow
     ]);
     const cfg = JSON.parse(readFileSync(path.join(stateDir, "config.json"), "utf8"));
     assert.equal(cfg.profile, "scoped-user");
-    assert.equal(existsSync(path.join(stateDir, "releases", pinnedVersion, "vorteo-worker")), true);
+    assert.equal(existsSync(path.join(stateDir, "releases", pinnedVersion, "vorteo-node")), true);
     // Keep unused import check clean by exercising copyFileSync in a corrupted-sums test
     const badDir = path.join(tmp, "bad-payload");
     mkdirSync(badDir, { recursive: true });
@@ -369,7 +370,7 @@ test("install-worker.sh runs unified Matrix installer UX (--help, --demo, --yes,
     writeFileSync(path.join(payloadDir, "SHA256SUMS.txt"), `${binDigest}  ${asset}\n`);
 
     const helpOut = execFileSync("bash", [WORKER_SCRIPT, "--help"], { encoding: "utf8" });
-    assert.match(helpOut, /Vorteo Worker Installer/);
+    assert.match(helpOut, /Vorteo Node Installer/);
     assert.match(helpOut, /--governor/);
     assert.match(helpOut, /--demo/);
 
@@ -571,6 +572,117 @@ fi
       },
     );
     assert.match(out, /STUB_WORKER_DEMO install --demo/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("install-node.sh preserves real previous rollback target on same-version vorteo-worker->vorteo-node reinstall and fails closed without profile", async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "vorteo-node-samever-"));
+  try {
+    const pinnedVersion = "26.12.15-samever";
+    const priorVersion = "26.12.14-prior";
+    const payloadDir = path.join(tmp, "payload");
+    const assetName = hostAssetName();
+    mkdirSync(payloadDir, { recursive: true });
+    const binPath = path.join(payloadDir, assetName);
+    execFileSync(
+      "go",
+      [
+        "build",
+        "-ldflags",
+        `-X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${pinnedVersion}`,
+        "-o",
+        binPath,
+        "./cmd/vorteo-node",
+      ],
+      { cwd: GO_MODULE_DIR, stdio: "pipe" },
+    );
+    const binDigest = sha256File(binPath);
+    writeFileSync(path.join(payloadDir, "VERSION"), `${pinnedVersion}\n`);
+    writeFileSync(path.join(payloadDir, "SHA256SUMS.txt"), `${binDigest}  ${assetName}\n`);
+
+    const stateDir = path.join(tmp, "state");
+    const binDir = path.join(tmp, "bin");
+    mkdirSync(binDir, { recursive: true });
+
+    // Non-TTY fresh install without --profile or --yes must fail closed with clear guidance
+    await assert.rejects(
+      () =>
+        execFileAsync(
+          "bash",
+          [
+            INSTALL_SCRIPT,
+            "--payload-dir",
+            payloadDir,
+            "--version",
+            pinnedVersion,
+            "--sha256",
+            binDigest,
+            "--state",
+            stateDir,
+            "--bin",
+            path.join(binDir, "vorteo-node"),
+            "--no-service",
+          ],
+          { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: tmp } },
+        ),
+      /pass --profile full-user \(or --profile scoped-user --roots <dirs>\), or --yes/i,
+    );
+
+    // Seed an existing installation where current points to releases/<pinnedVersion>/vorteo-worker
+    // and previous points to releases/<priorVersion>/vorteo-worker.
+    const priorRelease = path.join(stateDir, "releases", priorVersion, "vorteo-worker");
+    const sameVerLegacy = path.join(stateDir, "releases", pinnedVersion, "vorteo-worker");
+    mkdirSync(path.dirname(priorRelease), { recursive: true });
+    mkdirSync(path.dirname(sameVerLegacy), { recursive: true });
+    copyFileSync(binPath, priorRelease);
+    copyFileSync(binPath, sameVerLegacy);
+    await execFileAsync("bash", [
+      INSTALL_SCRIPT,
+      "--payload-dir",
+      payloadDir,
+      "--version",
+      pinnedVersion,
+      "--sha256",
+      binDigest,
+      "--profile",
+      "full-user",
+      "--listen",
+      "127.0.0.1:19453",
+      "--state",
+      stateDir,
+      "--bin",
+      path.join(binDir, "vorteo-node"),
+      "--no-service",
+    ]);
+    // Re-point current to legacy same-version vorteo-worker and previous to priorVersion
+    rmSync(path.join(stateDir, "current"), { force: true });
+    rmSync(path.join(stateDir, "previous"), { force: true });
+    await execFileAsync("ln", ["-s", sameVerLegacy, path.join(stateDir, "current")]);
+    await execFileAsync("ln", ["-s", priorRelease, path.join(stateDir, "previous")]);
+
+    // Reinstalling the SAME version as vorteo-node must NOT overwrite previous with sameVerLegacy
+    await execFileAsync("bash", [
+      INSTALL_SCRIPT,
+      "--payload-dir",
+      payloadDir,
+      "--version",
+      pinnedVersion,
+      "--sha256",
+      binDigest,
+      "--upgrade",
+      "--state",
+      stateDir,
+      "--bin",
+      path.join(binDir, "vorteo-node"),
+      "--no-service",
+    ]);
+    assert.equal(
+      readlinkSync(path.join(stateDir, "current")),
+      path.join(stateDir, "releases", pinnedVersion, "vorteo-node"),
+    );
+    assert.equal(readlinkSync(path.join(stateDir, "previous")), priorRelease);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

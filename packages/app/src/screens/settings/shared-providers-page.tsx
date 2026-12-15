@@ -740,7 +740,7 @@ function ProviderCatalog({
         header={addHeader}
       >
         <Text style={settingsStyles.rowHint}>
-          Install or sign in once on this Host. Connected Workers execute jobs without needing local
+          Install or sign in once on this Host. Connected Nodes execute jobs without needing local
           provider credentials.
         </Text>
         {availableFamilies.map((family) => (

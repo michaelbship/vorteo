@@ -1599,6 +1599,8 @@ export const ptBR: TranslationResources = {
       untitled: "Conversa sem título",
       foldHint: "{{count}} conversas. Toque no número para abri-las sob este espaço de trabalho.",
       openQuestions: "{{count}} perguntas abertas",
+      migratedFromDevBadge: "Do Dev",
+      migratedFromDevTooltip: "Migrado do contêiner Dev legado",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",

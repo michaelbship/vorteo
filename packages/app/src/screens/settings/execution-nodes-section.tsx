@@ -33,11 +33,11 @@ const PROFILE_LABELS: Record<NodeExecutionProfile, string> = {
 
 const PROFILE_DESCRIPTIONS: Record<NodeExecutionProfile, string> = {
   "full-user":
-    "Best for your own Macs and Linux servers. Agents can run shell commands, builds, renders, and file transfers under this Worker's user account.",
+    "Best for your own Macs and Linux servers. Agents can run shell commands, builds, renders, and file transfers under this Node's user account.",
   "scoped-user":
-    "File transfers and inspection only (remote shell commands are disabled). Access is jailed to the exact folder(s) configured with --roots when installing vorteo-worker on that machine.",
+    "File transfers and inspection only (remote shell commands are disabled). Access is jailed to the exact folder(s) configured with --roots when installing vorteo-node on that machine.",
   "multi-tenant-system":
-    "Legacy multi-tenant profile. For shared hardware, run one unprivileged Full access Worker per OS user account.",
+    "Legacy multi-tenant profile. For shared hardware, run one unprivileged Full access Node per OS user account.",
 };
 
 const ENDPOINT_EXAMPLE_HINT = "e.g. studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
@@ -133,12 +133,12 @@ function resolveRegistrationInput(input: {
   const trimmedLabel = input.label.trim() || parsed?.name || "";
   if (!trimmedLabel || !targetEndpoint || !nodeCertPem) {
     throw new Error(
-      `Provide a worker name, link JSON (or certificate), and reachable Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT}).`,
+      `Provide a node name, link JSON (or certificate), and reachable Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT}).`,
     );
   }
   if (isWildcardBindAddress(targetEndpoint)) {
     throw new Error(
-      `Endpoint cannot be a wildcard bind address; enter the worker's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}).`,
+      `Endpoint cannot be a wildcard bind address; enter the node's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}).`,
     );
   }
   return {
@@ -248,7 +248,7 @@ function RegisterNodePanel({
           size="sm"
           variant="outline"
           onPress={handleCopyCommand}
-          accessibilityLabel="Copy worker link command"
+          accessibilityLabel="Copy node link command"
           testID="settings-nodes-copy-command-btn"
         >
           {copiedCommand ? "Copied" : "Copy command"}
@@ -262,11 +262,11 @@ function RegisterNodePanel({
         {pairingOffer.hostFingerprint.slice(0, 12)}
       </Text>
 
-      <Text style={styles.pairTitle}>2. Paste output &amp; name this worker</Text>
+      <Text style={styles.pairTitle}>2. Paste output &amp; name this node</Text>
       <EditingTextInput
         key={`cert-${formResetKey}`}
         style={styles.multilineInput}
-        placeholder="Paste output JSON from `vorteo-worker link` (auto-fills endpoint & profile)"
+        placeholder="Paste output JSON from `vorteo-node link` (auto-fills endpoint & profile)"
         initialValue={certOrJson}
         onChangeText={handleCertOrJsonChange}
         multiline
@@ -278,8 +278,8 @@ function RegisterNodePanel({
         style={styles.input}
         placeholder={
           parsedPayload?.name
-            ? `Worker name (default: ${parsedPayload.name})`
-            : "Worker name (e.g. Studio or Build Box)"
+            ? `Node name (default: ${parsedPayload.name})`
+            : "Node name (e.g. Studio or Build Box)"
         }
         initialValue={label || parsedPayload?.name || ""}
         onChangeText={onChangeLabel}
@@ -310,7 +310,7 @@ function RegisterNodePanel({
           <Text style={styles.pairHint}>
             {detectedEndpoint
               ? `Leave blank to use ${detectedEndpoint} from the pasted JSON, or enter a custom Tailscale address.`
-              : `Enter this worker's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}) if not included in the link JSON.`}
+              : `Enter this node's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}) if not included in the link JSON.`}
           </Text>
         </>
       )}
@@ -333,7 +333,7 @@ function RegisterNodePanel({
           disabled={submitting}
           testID="settings-nodes-save-btn"
         >
-          {submitting ? "Connecting..." : "Connect worker"}
+          {submitting ? "Connecting..." : "Connect node"}
         </Button>
         <Button variant="ghost" size="sm" onPress={onCancel}>
           Cancel
@@ -439,7 +439,7 @@ function NodeListItem({
       {confirmingRemove ? (
         <View style={styles.confirmBox} testID={`settings-node-confirm-remove-box-${node.nodeId}`}>
           <Text style={styles.confirmText}>
-            {`Remove from Host? To also revoke this Host's certificate on the remote machine, run \`vorteo-worker unlink ${hostId || "<hostId>"}\` there.`}
+            {`Remove from Host? To also revoke this Host's certificate on the remote machine, run \`vorteo-node unlink ${hostId || "<hostId>"}\` there.`}
           </Text>
           <View style={styles.rowActions}>
             <Button
@@ -661,7 +661,7 @@ export function ExecutionNodesSection({
         const confirmed = await confirmDialog({
           title: `Update ${node.label}?`,
           message:
-            "This asks the Worker to verify the latest signed release on its configured channel, drain active jobs (aborting if jobs remain after 60 seconds), restart its background service, and roll back automatically if live health verification fails.",
+            "This asks the Node to verify the latest signed release on its configured channel, drain active jobs (aborting if jobs remain after 60 seconds), restart its background service, and roll back automatically if live health verification fails.",
           confirmLabel: "Check & update",
         });
         if (!confirmed || serverEpochRef.current !== epoch) return;
@@ -776,7 +776,7 @@ export function ExecutionNodesSection({
           onPress={handleCreateOffer}
           testID="settings-nodes-link-btn"
         >
-          Add worker
+          Add node
         </Button>
         <Button
           variant="ghost"
@@ -816,7 +816,7 @@ export function ExecutionNodesSection({
       {nodes.length === 0 ? (
         <View style={styles.emptyRow}>
           <Text style={settingsStyles.rowHint}>
-            No remote workers connected yet. Click “Add worker” to attach another Mac, Linux
+            No remote nodes connected yet. Click “Add node” to attach another Mac, Linux
             workstation, or shared compute server.
           </Text>
         </View>
@@ -845,7 +845,7 @@ export function ExecutionNodesSection({
   );
 
   if (embedded) return card;
-  return <SettingsGroup title="Workers">{card}</SettingsGroup>;
+  return <SettingsGroup title="Nodes">{card}</SettingsGroup>;
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -1,127 +1,158 @@
 #!/usr/bin/env bash
-# One-line bootstrap installer for vorteo-worker / vorteo-node (macOS + Linux).
-# Supports explicit CLI flags (--profile, --roots, --listen, --state, --channel, --tag,
-# --payload-dir, --payload-url, --version, --sha256, --binary, --bin, --no-service)
-# as well as VORTEO_NODE_* environment variables.
-# Fails closed on unknown flags, invalid profiles, scoped-user without --roots,
-# missing checksums, version mismatches, or SHA-256 verification failures.
+# Unified Vorteo Node installer (macOS + Linux).
+# Downloads and SHA-256-verifies vorteo-node, installs the versioned binary under
+# ~/.vorteo-node/releases/<ver>/vorteo-node with symlinks in ~/.local/bin, and
+# hands off to `vorteo-node install` for the animated Matrix banner, interactive
+# or agent-mode setup, Steward governor detection, and in-place upgrades.
 set -euo pipefail
 
-REPO="${VORTEO_NODE_REPO:-terran-labs/vorteo}"
-CHANNEL="${VORTEO_NODE_CHANNEL:-beta}"
-STATE_DIR="${VORTEO_NODE_STATE:-$HOME/.vorteo-node}"
-PROFILE="${VORTEO_NODE_PROFILE:-full-user}"
-ROOTS="${VORTEO_NODE_ROOTS:-}"
-LISTEN="${VORTEO_NODE_LISTEN:-}"
-BIN_LINK="${VORTEO_NODE_BIN:-$HOME/.local/bin/vorteo-node}"
-TAG="${VORTEO_NODE_TAG:-}"
-PAYLOAD_DIR="${VORTEO_NODE_PAYLOAD_DIR:-}"
-PAYLOAD_URL="${VORTEO_NODE_PAYLOAD_URL:-}"
-PINNED_VERSION="${VORTEO_NODE_VERSION:-}"
-PINNED_SHA256="${VORTEO_NODE_SHA256:-}"
-LOCAL_BINARY="${VORTEO_NODE_BINARY:-}"
-GOVERNOR="${VORTEO_WORKER_GOVERNOR:-auto}"
-MIN_FREE_DISK="${VORTEO_WORKER_MIN_FREE_DISK:-}"
+REPO="${VORTEO_NODE_REPO:-${VORTEO_WORKER_REPO:-terran-labs/vorteo}}"
+CHANNEL="${VORTEO_NODE_CHANNEL:-${VORTEO_WORKER_CHANNEL:-beta}}"
+STATE_DIR="${VORTEO_NODE_STATE:-${VORTEO_WORKER_STATE:-$HOME/.vorteo-node}}"
+PROFILE="${VORTEO_NODE_PROFILE:-${VORTEO_WORKER_PROFILE:-}}"
+ROOTS="${VORTEO_NODE_ROOTS:-${VORTEO_WORKER_ROOTS:-}}"
+LISTEN="${VORTEO_NODE_LISTEN:-${VORTEO_WORKER_LISTEN:-}}"
+GOVERNOR="${VORTEO_NODE_GOVERNOR:-${VORTEO_WORKER_GOVERNOR:-auto}}"
+MIN_FREE_DISK="${VORTEO_NODE_MIN_FREE_DISK:-${VORTEO_WORKER_MIN_FREE_DISK:-}}"
+PAIR_TOKEN="${VORTEO_NODE_PAIR:-${VORTEO_WORKER_PAIR:-}}"
+NAME="${VORTEO_NODE_NAME:-${VORTEO_WORKER_NAME:-}}"
+BIN_LINK="${VORTEO_NODE_BIN:-${VORTEO_WORKER_BIN:-$HOME/.local/bin/vorteo-node}}"
+TAG="${VORTEO_NODE_TAG:-${VORTEO_WORKER_TAG:-}}"
+PAYLOAD_DIR="${VORTEO_NODE_PAYLOAD_DIR:-${VORTEO_WORKER_PAYLOAD_DIR:-}}"
+PAYLOAD_URL="${VORTEO_NODE_PAYLOAD_URL:-${VORTEO_WORKER_PAYLOAD_URL:-}}"
+PINNED_VERSION="${VORTEO_NODE_VERSION:-${VORTEO_WORKER_VERSION:-}}"
+PINNED_SHA256="${VORTEO_NODE_SHA256:-${VORTEO_WORKER_SHA256:-}}"
+LOCAL_BINARY="${VORTEO_NODE_BINARY:-${VORTEO_WORKER_BINARY:-}}"
 REGISTER_SERVICE="${VORTEO_NODE_REGISTER_SERVICE:-1}"
+INSTALL_MENUBAR="${VORTEO_NODE_MENU_BAR:-${VORTEO_WORKER_MENU_BAR:-auto}}"
+
+YES_FLAG=0
+NON_INTERACTIVE=0
+DEMO_MODE=0
+UPGRADE_MODE=0
+REPAIR_MODE=0
+UNINSTALL_MODE=0
+PURGE_MODE=0
 
 usage() {
   cat <<'EOF'
-Usage: install-node.sh [options] (compat alias for install-worker.sh)
-  --profile <full-user|scoped-user>
-  --roots <comma-separated-dirs>   Required when --profile scoped-user
-  --listen <host:port|none>        Inbound mTLS listen address
-  --governor <auto|steward|none>   Optional host resource governor (default: auto)
-  --min-free-disk <size>           OS free-disk safety floor (e.g. 20G, 60GiB)
-  --state <dir>                    Private state directory (default: ~/.vorteo-node)
-  --bin <path>                     Destination binary symlink (default: ~/.local/bin/vorteo-node)
-  --channel <beta|stable>          Release channel (default: beta)
-  --tag <release-tag>              Explicit GitHub release tag (e.g. node-vX.Y.Z or release-X.Y.Z)
-  --payload-dir <dir>              Install from a staged payload dir with SHA256SUMS.txt + VERSION
-  --payload-url <base-url>         Install from a pinned base URL serving binary + SHA256SUMS.txt
-  --version <ver>                  Pinned worker version (required with --payload-url)
-  --sha256 <64-hex>                Expected SHA-256 digest pin for the target binary
-  --binary <local-path>            Install from an already-verified local binary file
-  --no-service                     Skip launchd / systemd service registration
-  -h, --help                       Show this help
+Vorteo Node Installer: zero-root, mTLS-pinned remote and burst execution daemon
+
+Usage: install-node.sh [options]
+
+Modes:
+  (default)                 Interactive setup (or in-place upgrade if already installed)
+  --yes, -y                 Accept smart defaults without prompting
+  --non-interactive         Emit structured agent questions and exit 3 when input is needed
+  --demo                    Preview the animated Matrix installer without making changes
+  --upgrade                 Upgrade an existing Node in place (preserves identity, peers, audit)
+  --repair                  Refresh background service registration and verify live health
+  --uninstall               Stop and unregister the background Node service
+  --purge                   With --uninstall, also remove the Node state directory
+
+Node configuration:
+  --name <label>            Human-friendly Node name (default: machine hostname)
+  --profile <mode>          full-user (default, shell + files) | scoped-user (files only)
+  --roots <dirs>            Comma-separated allowed directories (required for scoped-user)
+  --listen <host:port|none> Inbound mTLS address (default: 0.0.0.0:9443, or 'none' for outbound)
+  --governor <mode>         auto (default: enables steward if detected) | steward | none
+  --min-free-disk <size>    OS free-disk safety floor (e.g. 20G, 60GiB; 0 disables)
+  --pair <vnode1.token>     Immediately link to a Vorteo Host during installation
+  --state <dir>             Private state directory (default: ~/.vorteo-node)
+  --bin <path>              Destination binary symlink (default: ~/.local/bin/vorteo-node)
+  --no-service              Skip LaunchAgent / systemd user service registration
+  --menu-bar                Install macOS menu bar status monitor (default on macOS)
+  --no-menu-bar             Skip macOS menu bar status monitor installation
+
+Artifact source:
+  --channel <beta|stable>   Release channel (default: beta)
+  --tag <release-tag>       Explicit GitHub release tag (e.g. node-26.12.15-beta.12)
+  --payload-dir <dir>       Install from a staged payload dir with SHA256SUMS.txt + VERSION
+  --payload-url <base-url>  Install from a pinned base URL serving binary + SHA256SUMS.txt
+  --version <ver>           Pinned Node version (required with --payload-url)
+  --sha256 <64-hex>         Expected SHA-256 digest pin for the target binary
+  --binary <local-path>     Install from an already-verified local binary file
+  -h, --help                Show this help
 EOF
 }
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --name)
+      [ "$#" -ge 2 ] || { echo "Missing value for --name" >&2; exit 2; }
+      NAME="$2"; shift 2 ;;
+    --name=*) NAME="${1#*=}"; shift ;;
     --profile)
       [ "$#" -ge 2 ] || { echo "Missing value for --profile" >&2; exit 2; }
       PROFILE="$2"; shift 2 ;;
-    --profile=*)
-      PROFILE="${1#*=}"; shift ;;
+    --profile=*) PROFILE="${1#*=}"; shift ;;
     --roots)
       [ "$#" -ge 2 ] || { echo "Missing value for --roots" >&2; exit 2; }
       ROOTS="$2"; shift 2 ;;
-    --roots=*)
-      ROOTS="${1#*=}"; shift ;;
+    --roots=*) ROOTS="${1#*=}"; shift ;;
     --listen)
       [ "$#" -ge 2 ] || { echo "Missing value for --listen" >&2; exit 2; }
       LISTEN="$2"; shift 2 ;;
-    --listen=*)
-      LISTEN="${1#*=}"; shift ;;
+    --listen=*) LISTEN="${1#*=}"; shift ;;
     --governor)
       [ "$#" -ge 2 ] || { echo "Missing value for --governor" >&2; exit 2; }
       GOVERNOR="$2"; shift 2 ;;
-    --governor=*)
-      GOVERNOR="${1#*=}"; shift ;;
+    --governor=*) GOVERNOR="${1#*=}"; shift ;;
     --min-free-disk)
       [ "$#" -ge 2 ] || { echo "Missing value for --min-free-disk" >&2; exit 2; }
       MIN_FREE_DISK="$2"; shift 2 ;;
-    --min-free-disk=*)
-      MIN_FREE_DISK="${1#*=}"; shift ;;
+    --min-free-disk=*) MIN_FREE_DISK="${1#*=}"; shift ;;
+    --pair)
+      [ "$#" -ge 2 ] || { echo "Missing value for --pair" >&2; exit 2; }
+      PAIR_TOKEN="$2"; shift 2 ;;
+    --pair=*) PAIR_TOKEN="${1#*=}"; shift ;;
     --state)
       [ "$#" -ge 2 ] || { echo "Missing value for --state" >&2; exit 2; }
       STATE_DIR="$2"; shift 2 ;;
-    --state=*)
-      STATE_DIR="${1#*=}"; shift ;;
+    --state=*) STATE_DIR="${1#*=}"; shift ;;
     --bin)
       [ "$#" -ge 2 ] || { echo "Missing value for --bin" >&2; exit 2; }
       BIN_LINK="$2"; shift 2 ;;
-    --bin=*)
-      BIN_LINK="${1#*=}"; shift ;;
+    --bin=*) BIN_LINK="${1#*=}"; shift ;;
     --channel)
       [ "$#" -ge 2 ] || { echo "Missing value for --channel" >&2; exit 2; }
       CHANNEL="$2"; shift 2 ;;
-    --channel=*)
-      CHANNEL="${1#*=}"; shift ;;
+    --channel=*) CHANNEL="${1#*=}"; shift ;;
     --tag)
       [ "$#" -ge 2 ] || { echo "Missing value for --tag" >&2; exit 2; }
       TAG="$2"; shift 2 ;;
-    --tag=*)
-      TAG="${1#*=}"; shift ;;
+    --tag=*) TAG="${1#*=}"; shift ;;
     --payload-dir)
       [ "$#" -ge 2 ] || { echo "Missing value for --payload-dir" >&2; exit 2; }
       PAYLOAD_DIR="$2"; shift 2 ;;
-    --payload-dir=*)
-      PAYLOAD_DIR="${1#*=}"; shift ;;
+    --payload-dir=*) PAYLOAD_DIR="${1#*=}"; shift ;;
     --payload-url)
       [ "$#" -ge 2 ] || { echo "Missing value for --payload-url" >&2; exit 2; }
       PAYLOAD_URL="$2"; shift 2 ;;
-    --payload-url=*)
-      PAYLOAD_URL="${1#*=}"; shift ;;
+    --payload-url=*) PAYLOAD_URL="${1#*=}"; shift ;;
     --version)
       [ "$#" -ge 2 ] || { echo "Missing value for --version" >&2; exit 2; }
       PINNED_VERSION="$2"; shift 2 ;;
-    --version=*)
-      PINNED_VERSION="${1#*=}"; shift ;;
+    --version=*) PINNED_VERSION="${1#*=}"; shift ;;
     --sha256)
       [ "$#" -ge 2 ] || { echo "Missing value for --sha256" >&2; exit 2; }
       PINNED_SHA256="$2"; shift 2 ;;
-    --sha256=*)
-      PINNED_SHA256="${1#*=}"; shift ;;
+    --sha256=*) PINNED_SHA256="${1#*=}"; shift ;;
     --binary)
       [ "$#" -ge 2 ] || { echo "Missing value for --binary" >&2; exit 2; }
       LOCAL_BINARY="$2"; shift 2 ;;
-    --binary=*)
-      LOCAL_BINARY="${1#*=}"; shift ;;
-    --no-service)
-      REGISTER_SERVICE="0"; shift ;;
-    -h|--help)
-      usage; exit 0 ;;
+    --binary=*) LOCAL_BINARY="${1#*=}"; shift ;;
+    --yes|-y) YES_FLAG=1; shift ;;
+    --non-interactive) NON_INTERACTIVE=1; shift ;;
+    --demo) DEMO_MODE=1; shift ;;
+    --upgrade) UPGRADE_MODE=1; shift ;;
+    --repair) REPAIR_MODE=1; shift ;;
+    --uninstall) UNINSTALL_MODE=1; shift ;;
+    --purge) PURGE_MODE=1; shift ;;
+    --no-service) REGISTER_SERVICE="0"; shift ;;
+    --menu-bar) INSTALL_MENUBAR="1"; shift ;;
+    --no-menu-bar) INSTALL_MENUBAR="0"; shift ;;
+    -h|--help) usage; exit 0 ;;
     *)
       echo "Unknown option: $1" >&2
       usage >&2
@@ -129,16 +160,17 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$PROFILE" in
-  full-user|scoped-user) ;;
-  *)
-    echo "Invalid --profile '${PROFILE}': must be full-user or scoped-user." >&2
-    exit 2 ;;
-esac
-
-if [ "$PROFILE" = "scoped-user" ] && [ -z "$ROOTS" ]; then
-  echo "Refusing --profile scoped-user without explicit --roots <comma-separated-dirs>." >&2
-  exit 2
+if [ -n "$PROFILE" ]; then
+  case "$PROFILE" in
+    full-user|scoped-user) ;;
+    *)
+      echo "Invalid --profile '${PROFILE}': must be full-user or scoped-user (run one unprivileged full-user Node per OS user on shared machines)." >&2
+      exit 2 ;;
+  esac
+  if [ "$PROFILE" = "scoped-user" ] && [ -z "$ROOTS" ]; then
+    echo "Refusing --profile scoped-user without explicit --roots <comma-separated-dirs>." >&2
+    exit 2
+  fi
 fi
 
 case "$CHANNEL" in
@@ -147,6 +179,43 @@ case "$CHANNEL" in
     echo "Invalid --channel '${CHANNEL}': must be beta or stable." >&2
     exit 2 ;;
 esac
+
+case "$GOVERNOR" in
+  auto|none|steward) ;;
+  *)
+    echo "Invalid --governor '${GOVERNOR}': must be auto, none, or steward." >&2
+    exit 2 ;;
+esac
+
+# Reattach /dev/tty for interactive prompts when invoked via `curl ... | bash`,
+# while keeping agents (no terminal, CLAUDECODE, or --non-interactive) fail-closed.
+exec_installer() {
+  if [ ! -t 0 ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
+    { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
+    exec "$@" </dev/tty
+  fi
+  exec "$@"
+}
+
+if [ "$UNINSTALL_MODE" = "1" ]; then
+  if [ -x "${STATE_DIR}/current" ]; then
+    UNINSTALL_ARGS=(install --uninstall --state "$STATE_DIR")
+    [ "$PURGE_MODE" = "1" ] && UNINSTALL_ARGS+=(--purge)
+    exec_installer "${STATE_DIR}/current" "${UNINSTALL_ARGS[@]}"
+  fi
+  echo "No installed Node binary found at ${STATE_DIR}/current." >&2
+  exit 1
+fi
+
+if [ "$DEMO_MODE" = "1" ] && [ -z "$PAYLOAD_DIR" ] && [ -z "$PAYLOAD_URL" ] && [ -z "$LOCAL_BINARY" ]; then
+  if [ -x "${STATE_DIR}/current" ]; then
+    exec_installer "${STATE_DIR}/current" install --demo
+  elif command -v vorteo-node >/dev/null 2>&1; then
+    exec_installer vorteo-node install --demo
+  elif command -v vorteo-worker >/dev/null 2>&1; then
+    exec_installer vorteo-worker install --demo
+  fi
+fi
 
 if [ -n "$PINNED_SHA256" ]; then
   PINNED_SHA256="$(printf '%s' "$PINNED_SHA256" | tr 'A-F' 'a-f')"
@@ -227,7 +296,8 @@ atomic_symlink() {
 
 OS="$(os_name)"
 ARCH="$(arch_name)"
-ASSET="vorteo-node-${OS}-${ARCH}"
+PRIMARY_ASSET="vorteo-node-${OS}-${ARCH}"
+COMPAT_ASSET="vorteo-worker-${OS}-${ARCH}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
@@ -241,7 +311,7 @@ if [ -n "$PAYLOAD_DIR" ]; then
     FILE_VERSION="$(tr -d ' \t\r\n' < "${PAYLOAD_DIR}/VERSION")"
   fi
   if [ -n "$PINNED_VERSION" ] && [ -n "$FILE_VERSION" ] && [ "$PINNED_VERSION" != "$FILE_VERSION" ]; then
-    echo "Worker payload version mismatch (requested ${PINNED_VERSION}, payload has ${FILE_VERSION})." >&2
+    echo "Node payload version mismatch (requested ${PINNED_VERSION}, payload has ${FILE_VERSION})." >&2
     exit 1
   fi
   VERSION="${PINNED_VERSION:-$FILE_VERSION}"
@@ -249,11 +319,15 @@ if [ -n "$PAYLOAD_DIR" ]; then
     echo "Pinned version is required for --payload-dir (supply --version or a VERSION file)." >&2
     exit 1
   fi
-  CANDIDATE_BIN="${PAYLOAD_DIR}/${ASSET}"
-  if [ ! -f "$CANDIDATE_BIN" ]; then
-    echo "Worker payload binary missing: ${CANDIDATE_BIN}" >&2
+  if [ -f "${PAYLOAD_DIR}/${PRIMARY_ASSET}" ]; then
+    ASSET="$PRIMARY_ASSET"
+  elif [ -f "${PAYLOAD_DIR}/${COMPAT_ASSET}" ]; then
+    ASSET="$COMPAT_ASSET"
+  else
+    echo "Node payload binary missing: expected ${PAYLOAD_DIR}/${PRIMARY_ASSET}" >&2
     exit 1
   fi
+  CANDIDATE_BIN="${PAYLOAD_DIR}/${ASSET}"
   verify_checksums_file "${PAYLOAD_DIR}/SHA256SUMS.txt" "$CANDIDATE_BIN" "$ASSET"
   SOURCE_BIN="$CANDIDATE_BIN"
 elif [ -n "$PAYLOAD_URL" ]; then
@@ -274,9 +348,13 @@ elif [ -n "$PAYLOAD_URL" ]; then
   esac
   VERSION="$PINNED_VERSION"
   BASE_URL="${PAYLOAD_URL%/}"
-  echo "Installing vorteo-worker ${VERSION} (${OS}/${ARCH}) from pinned payload URL..."
-  curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
   curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+  if awk -v f="$PRIMARY_ASSET" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt"; then
+    ASSET="$PRIMARY_ASSET"
+  else
+    ASSET="$COMPAT_ASSET"
+  fi
+  curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
   verify_checksums_file "${TMP_DIR}/SHA256SUMS.txt" "${TMP_DIR}/${ASSET}" "$ASSET"
   SOURCE_BIN="${TMP_DIR}/${ASSET}"
 elif [ -n "$LOCAL_BINARY" ]; then
@@ -292,13 +370,10 @@ elif [ -n "$LOCAL_BINARY" ]; then
     fi
   fi
   VERSION="${PINNED_VERSION:-${TAG#node-}}"
-  if [ -z "$VERSION" ]; then
-    VERSION="local"
-  fi
+  [ -z "$VERSION" ] && VERSION="local"
   SOURCE_BIN="$LOCAL_BINARY"
 else
   if [ -z "$TAG" ]; then
-    # Resolve newest node-* release matching channel across paginated GitHub Releases (100/page).
     RELEASES_JSON="${TMP_DIR}/releases.json"
     for PAGE in 1 2 3 4 5; do
       API_URL="https://api.github.com/repos/${REPO}/releases?per_page=100&page=${PAGE}"
@@ -311,38 +386,42 @@ else
             if (ch == "stable" && $2 !~ /-beta\./) { print $2; exit }
           }
         }' "$RELEASES_JSON")"
-      if [ -n "$TAG" ]; then
-        break
-      fi
-      if ! grep -q '"tag_name"' "$RELEASES_JSON"; then
-        break
-      fi
+      [ -n "$TAG" ] && break
+      grep -q '"tag_name"' "$RELEASES_JSON" || break
     done
     if [ -z "$TAG" ]; then
-      echo "No vorteo-worker release found for channel '${CHANNEL}' in ${REPO}." >&2
+      echo "No vorteo-node release found for channel '${CHANNEL}' in ${REPO}." >&2
       exit 1
     fi
   fi
-
   VERSION="${PINNED_VERSION:-${TAG#node-}}"
   BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-  echo "Installing vorteo-worker ${VERSION} (${OS}/${ARCH}, channel=${CHANNEL})..."
-  curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
   curl -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+  if awk -v f="$PRIMARY_ASSET" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt"; then
+    ASSET="$PRIMARY_ASSET"
+  else
+    ASSET="$COMPAT_ASSET"
+  fi
+  curl -fsSL "${BASE_URL}/${ASSET}" -o "${TMP_DIR}/${ASSET}"
   verify_checksums_file "${TMP_DIR}/SHA256SUMS.txt" "${TMP_DIR}/${ASSET}" "$ASSET"
   SOURCE_BIN="${TMP_DIR}/${ASSET}"
 fi
 
-# Validate existing Worker config BEFORE swapping `current` so an incompatible
-# legacy directory never leaves a running service crash-looping.
+if [ "$DEMO_MODE" = "1" ]; then
+  chmod +x "$SOURCE_BIN" 2>/dev/null || true
+  exec_installer "$SOURCE_BIN" install --demo
+fi
+
+# Validate existing Node state BEFORE swapping `current` so an incompatible
+# legacy state directory (e.g. multi-tenant-system) never leaves a crash-looping service.
 if [ -f "${STATE_DIR}/config.json" ]; then
   EXISTING_PROFILE="$(sed -n -e 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e '/"profile"[[:space:]]*:/q' "${STATE_DIR}/config.json")"
   if [ "$EXISTING_PROFILE" = "multi-tenant-system" ]; then
-    echo "Refusing to upgrade legacy 'multi-tenant-system' Worker at ${STATE_DIR}: zero-root vorteo-worker runs one unprivileged full-user Worker per OS user account. Existing state and service were left untouched." >&2
+    echo "Refusing to upgrade legacy 'multi-tenant-system' Node at ${STATE_DIR}: zero-root vorteo-node runs one unprivileged full-user Node per OS user account. Existing state and service were left untouched." >&2
     exit 1
   fi
-  if [ -n "$EXISTING_PROFILE" ] && [ "$EXISTING_PROFILE" != "$PROFILE" ]; then
-    echo "Existing worker config at ${STATE_DIR}/config.json uses profile '${EXISTING_PROFILE}', not requested '${PROFILE}'." >&2
+  if [ -n "$PROFILE" ] && [ -n "$EXISTING_PROFILE" ] && [ "$EXISTING_PROFILE" != "$PROFILE" ]; then
+    echo "Existing Node config at ${STATE_DIR}/config.json uses profile '${EXISTING_PROFILE}', not requested '${PROFILE}'. Leaving current binary untouched." >&2
     exit 1
   fi
 fi
@@ -350,69 +429,115 @@ fi
 RELEASE_DIR="${STATE_DIR}/releases/${VERSION}"
 mkdir -p "$STATE_DIR" "$RELEASE_DIR" "$(dirname "$BIN_LINK")"
 chmod 700 "$STATE_DIR"
-install -m 755 "$SOURCE_BIN" "${RELEASE_DIR}/vorteo-worker"
+install -m 755 "$SOURCE_BIN" "${RELEASE_DIR}/vorteo-node"
 if [ -L "${STATE_DIR}/current" ]; then
   PREV_TARGET="$(readlink "${STATE_DIR}/current" || true)"
-  if [ -n "$PREV_TARGET" ] && [ "$PREV_TARGET" != "${RELEASE_DIR}/vorteo-worker" ]; then
+  if [ -n "$PREV_TARGET" ] && [ "$(dirname "$PREV_TARGET")" != "$RELEASE_DIR" ]; then
     atomic_symlink "$PREV_TARGET" "${STATE_DIR}/previous"
   fi
 fi
-atomic_symlink "${RELEASE_DIR}/vorteo-worker" "${STATE_DIR}/current"
+atomic_symlink "${RELEASE_DIR}/vorteo-node" "${STATE_DIR}/current"
 atomic_symlink "${STATE_DIR}/current" "$BIN_LINK"
-WORKER_LINK="$(dirname "$BIN_LINK")/vorteo-worker"
-if [ "$WORKER_LINK" != "$BIN_LINK" ]; then
-  atomic_symlink "${STATE_DIR}/current" "$WORKER_LINK"
-fi
+for alias_name in vorteo-node vorteo-worker; do
+  ALIAS_LINK="$(dirname "$BIN_LINK")/${alias_name}"
+  if [ "$ALIAS_LINK" != "$BIN_LINK" ]; then
+    atomic_symlink "${STATE_DIR}/current" "$ALIAS_LINK"
+  fi
+done
 
-if [ ! -f "${STATE_DIR}/config.json" ]; then
-  INIT_ARGS=(init --state "$STATE_DIR" --profile "$PROFILE" --channel "$CHANNEL" --governor "$GOVERNOR")
-  if [ -n "$ROOTS" ]; then
-    INIT_ARGS+=(--roots "$ROOTS")
-  fi
-  if [ -n "$LISTEN" ]; then
-    INIT_ARGS+=(--listen "$LISTEN")
-  fi
-  if [ -n "$MIN_FREE_DISK" ]; then
-    INIT_ARGS+=(--min-free-disk "$MIN_FREE_DISK")
-  fi
-  "${STATE_DIR}/current" "${INIT_ARGS[@]}" >/dev/null
-else
-  # Fail closed if an existing config.json disagrees with the requested execution profile.
-  EXISTING_PROFILE="$(sed -n -e 's/.*"profile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' -e '/"profile"[[:space:]]*:/q' "${STATE_DIR}/config.json")"
-  if [ -n "$EXISTING_PROFILE" ] && [ "$EXISTING_PROFILE" != "$PROFILE" ]; then
-    echo "Existing worker config at ${STATE_DIR}/config.json uses profile '${EXISTING_PROFILE}', not requested '${PROFILE}'." >&2
-    exit 1
-  fi
-fi
+INSTALL_ARGS=(install --state "$STATE_DIR" --channel "$CHANNEL" --governor "$GOVERNOR")
+[ -n "$NAME" ] && INSTALL_ARGS+=(--name "$NAME")
+[ -n "$PROFILE" ] && INSTALL_ARGS+=(--profile "$PROFILE")
+[ -n "$ROOTS" ] && INSTALL_ARGS+=(--roots "$ROOTS")
+[ -n "$LISTEN" ] && INSTALL_ARGS+=(--listen "$LISTEN")
+[ -n "$MIN_FREE_DISK" ] && INSTALL_ARGS+=(--min-free-disk "$MIN_FREE_DISK")
+[ -n "$PAIR_TOKEN" ] && INSTALL_ARGS+=(--pair "$PAIR_TOKEN")
+[ "$YES_FLAG" = "1" ] && INSTALL_ARGS+=(--yes)
+[ "$NON_INTERACTIVE" = "1" ] && INSTALL_ARGS+=(--non-interactive)
+[ "$UPGRADE_MODE" = "1" ] && INSTALL_ARGS+=(--upgrade)
+[ "$REPAIR_MODE" = "1" ] && INSTALL_ARGS+=(--repair)
+[ "$REGISTER_SERVICE" = "0" ] && INSTALL_ARGS+=(--no-service)
 
-if [ "$REGISTER_SERVICE" = "1" ]; then
-  if [ "$OS" = "darwin" ]; then
-    PLIST="$HOME/Library/LaunchAgents/com.terranlabs.vorteo.node.plist"
-    mkdir -p "$(dirname "$PLIST")"
-    "${STATE_DIR}/current" service --state "$STATE_DIR" --binary "${STATE_DIR}/current" \
-      --home "$HOME" --tmpdir "${TMPDIR:-$HOME/.tmp}" > "$PLIST"
-    if launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
-      launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.node" 2>/dev/null || true
-      launchctl bootstrap "gui/$(id -u)" "$PLIST"
-      echo "Registered LaunchAgent: ${PLIST}"
+install_macos_menubar() {
+  [ "$OS" = "darwin" ] || return 0
+  [ "$REGISTER_SERVICE" = "1" ] || return 0
+  [ "$DEMO_MODE" != "1" ] || return 0
+  [ "$UNINSTALL_MODE" != "1" ] || return 0
+
+  local want="$INSTALL_MENUBAR"
+  if [ "$want" = "auto" ]; then
+    # In non-interactive or agent runs, do not silently build/install the menu bar app or
+    # register a login LaunchAgent unless --menu-bar was passed explicitly.
+    if [ "$NON_INTERACTIVE" = "1" ] || [ -n "${CLAUDECODE-}" ] || { ! [ -t 1 ] && ! [ -t 2 ]; }; then
+      want="0"
     else
-      echo "Wrote LaunchAgent plist to ${PLIST}, but no macOS Aqua GUI session (gui/$(id -u)) is active (headless SSH)." >&2
-      echo "For unattended headless boot on macOS, install a system LaunchDaemon instead:" >&2
-      echo "  sudo ${STATE_DIR}/current service --system --user $(id -un) --group $(id -gn) --home ${HOME} --tmpdir ${TMPDIR:-$HOME/.tmp} --state ${STATE_DIR} --binary ${STATE_DIR}/current > /Library/LaunchDaemons/com.terranlabs.vorteo.node.$(id -un).plist" >&2
-      echo "  sudo launchctl bootstrap system /Library/LaunchDaemons/com.terranlabs.vorteo.node.$(id -un).plist" >&2
+      want="1"
+      if [ "$YES_FLAG" != "1" ] && (exec </dev/tty) 2>/dev/null; then
+        printf "\nInstall Vorteo Node menu bar monitor (shows queue/load, pause & battery controls)? [Y/n] "
+        local reply=""
+        IFS= read -r reply </dev/tty || reply=""
+        case "$reply" in
+          [nN]|[nN][oO]) want="0" ;;
+          *) want="1" ;;
+        esac
+      fi
     fi
-  elif [ "$OS" = "linux" ] && command -v systemctl >/dev/null 2>&1; then
-    UNIT="$HOME/.config/systemd/user/vorteo-node.service"
-    mkdir -p "$(dirname "$UNIT")"
-    "${STATE_DIR}/current" service --state "$STATE_DIR" --binary "${STATE_DIR}/current" \
-      --home "$HOME" --tmpdir "${TMPDIR:-$HOME/.tmp}" > "$UNIT"
-    systemctl --user daemon-reload
-    systemctl --user enable --now vorteo-node.service
-    echo "Registered systemd user service: ${UNIT}"
   fi
-fi
+  [ "$want" = "1" ] || return 0
 
-echo ""
-echo "vorteo-worker ${VERSION} installed at ${WORKER_LINK} (compat alias: ${BIN_LINK})"
-echo "Next step: link this machine to your Vorteo Host from Settings -> System -> Workers:"
-echo "  ${WORKER_LINK} link <pairing-token>"
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "Note: Xcode Command Line Tools (swiftc) not found; skipping optional macOS menu bar monitor." >&2
+    echo "      Run 'xcode-select --install' and rerun this installer to add the menu bar monitor." >&2
+    return 0
+  fi
+
+  local menubar_src=""
+  local script_dir=""
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -x "${script_dir}/../../tools/vorteo-node/macos/VorteoWorkerMenuBar/build.sh" ]; then
+      menubar_src="${script_dir}/../../tools/vorteo-node/macos/VorteoWorkerMenuBar"
+    fi
+  fi
+
+  if [ -z "$menubar_src" ] && [ -n "${BASE_URL:-}" ] && [ -f "${TMP_DIR}/SHA256SUMS.txt" ]; then
+    local mb_asset=""
+    for candidate in vorteo-node-menubar-src.tar.gz vorteo-worker-menubar-src.tar.gz; do
+      if awk -v f="$candidate" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt"; then
+        mb_asset="$candidate"
+        break
+      fi
+    done
+    if [ -n "$mb_asset" ]; then
+      if curl -fsSL "${BASE_URL}/${mb_asset}" -o "${TMP_DIR}/${mb_asset}"; then
+        verify_checksums_file "${TMP_DIR}/SHA256SUMS.txt" "${TMP_DIR}/${mb_asset}" "$mb_asset"
+        mkdir -p "${TMP_DIR}/menubar-extract"
+        tar -xzf "${TMP_DIR}/${mb_asset}" -C "${TMP_DIR}/menubar-extract"
+        if [ -x "${TMP_DIR}/menubar-extract/VorteoWorkerMenuBar/build.sh" ]; then
+          menubar_src="${TMP_DIR}/menubar-extract/VorteoWorkerMenuBar"
+        fi
+      fi
+    fi
+  fi
+
+  if [ -z "$menubar_src" ]; then
+    return 0
+  fi
+
+  echo "Installing Vorteo Node menu bar monitor to ~/Applications/Vorteo Node.app..."
+  if bash "${menubar_src}/build.sh" --output "${HOME}/Applications" --version "${VERSION}" --register-login --launch; then
+    echo "Menu bar monitor active (opens automatically at login)."
+  else
+    echo "Warning: menu bar monitor build failed; background Node daemon remains active." >&2
+  fi
+}
+
+# Run the Node CLI installer (reattaching /dev/tty when piped), then install the
+# macOS menu bar monitor when enabled.
+if [ ! -t 0 ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
+  { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
+  "${STATE_DIR}/current" "${INSTALL_ARGS[@]}" </dev/tty
+else
+  "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"
+fi
+install_macos_menubar

@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 
 import {
   AgentRunCancellationError,
@@ -8,7 +9,11 @@ import {
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type { AgentProviderNotice } from "./agent-sdk-types.js";
 
-export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal">;
+export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal"> & {
+  createdByAgentId?: string | null;
+  labels?: Record<string, string>;
+  config?: Pick<ManagedAgent["config"], "attachedNodeIds" | "attachedNodeFingerprints">;
+};
 
 export interface LifecycleAgentManager {
   getAgent(agentId: string): LifecycleAgentSnapshot | null;
@@ -35,6 +40,11 @@ export interface LifecycleAgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+      repinnedNodeIds?: string[];
     },
   ): Promise<{ labelWriteSkipped: boolean } | void>;
 }
@@ -164,40 +174,361 @@ export async function closeAgentCommand(
   await dependencies.agentManager.closeAgent(agentId);
 }
 
+export interface ExecutionNodePinEvent {
+  kind: "attach_pin" | "repin";
+  nodeId: string;
+  previousFingerprintPrefix?: string;
+  newFingerprintPrefix: string;
+}
+
 export interface UpdateAgentResult {
   accepted: boolean;
   error: string | null;
   /** A live thread already had the labels, so no other view was updated. */
   labelWriteSkipped?: boolean;
+  pinEvents?: ExecutionNodePinEvent[];
+  droppedUnknownNodeIds?: string[];
+}
+
+function normalizeNodeUpdateFields(input: {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+  repinNodeIds?: string[];
+}): {
+  hasNodeUpdates: boolean;
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+  repinNodeIds?: string[];
+} {
+  const repinNodeIds = input.repinNodeIds
+    ? Array.from(new Set(input.repinNodeIds.map((id) => id.trim()).filter(Boolean)))
+    : undefined;
+  const hasRepin = Boolean(repinNodeIds && repinNodeIds.length > 0);
+  const hasNodeUpdates =
+    input.attachedNodeIds !== undefined ||
+    input.primaryNodeId !== undefined ||
+    input.hostExcluded !== undefined ||
+    hasRepin;
+  if (!hasNodeUpdates) return { hasNodeUpdates: false };
+
+  const attachedNodeIds = input.attachedNodeIds
+    ? Array.from(new Set(input.attachedNodeIds.map((id) => id.trim()).filter(Boolean)))
+    : undefined;
+  const primaryNodeId =
+    input.primaryNodeId === undefined ? undefined : input.primaryNodeId?.trim() || null;
+
+  return {
+    hasNodeUpdates: true,
+    ...(attachedNodeIds !== undefined ? { attachedNodeIds } : {}),
+    ...(primaryNodeId !== undefined ? { primaryNodeId } : {}),
+    ...(input.hostExcluded !== undefined ? { hostExcluded: input.hostExcluded } : {}),
+    ...(hasRepin ? { repinNodeIds } : {}),
+  };
+}
+
+interface NodeValidationResult {
+  error?: string;
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  attachedNodeFingerprints?: Record<string, string>;
+  repinnedNodeIds?: string[];
+  pinEvents?: ExecutionNodePinEvent[];
+  droppedUnknownNodeIds?: string[];
+}
+
+interface AgentNodeScope {
+  attachedNodeIds: string[];
+  attachedNodeFingerprints: Record<string, string>;
+  parentAgentId: string | null;
+}
+
+async function loadAgentNodeScope(
+  agentManager: AgentLifecycleCommandDependencies["agentManager"],
+  agentStorage: Pick<LifecycleAgentStorage, "get"> | undefined,
+  agentId: string,
+): Promise<AgentNodeScope | null> {
+  const liveAgent =
+    typeof agentManager.getAgent === "function" ? agentManager.getAgent(agentId) : undefined;
+  if (liveAgent?.config) {
+    return {
+      attachedNodeIds: [...(liveAgent.config.attachedNodeIds ?? [])],
+      attachedNodeFingerprints: { ...liveAgent.config.attachedNodeFingerprints },
+      parentAgentId: liveAgent.createdByAgentId ?? getParentAgentIdFromLabels(liveAgent.labels),
+    };
+  }
+  const stored = agentStorage ? await agentStorage.get(agentId) : null;
+  if (!stored) return null;
+  return {
+    attachedNodeIds: [...(stored.config?.attachedNodeIds ?? [])],
+    attachedNodeFingerprints: { ...stored.config?.attachedNodeFingerprints },
+    parentAgentId: stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels),
+  };
+}
+
+async function loadAncestorAllowedNodeIds(
+  agentManager: AgentLifecycleCommandDependencies["agentManager"],
+  agentStorage: Pick<LifecycleAgentStorage, "get"> | undefined,
+  agentId: string,
+  initialParentId: string | null,
+): Promise<Set<string> | null> {
+  if (!initialParentId) return null;
+  const visited = new Set<string>([agentId]);
+  let cursor: string | null = initialParentId;
+  let allowed: Set<string> | null = null;
+  while (cursor && !visited.has(cursor)) {
+    visited.add(cursor);
+    const parent = await loadAgentNodeScope(agentManager, agentStorage, cursor);
+    if (!parent) break;
+    const parentSet = new Set(parent.attachedNodeIds);
+    if (allowed === null) {
+      allowed = parentSet;
+    } else {
+      const next = new Set<string>();
+      for (const id of allowed) {
+        if (parentSet.has(id)) next.add(id);
+      }
+      allowed = next;
+    }
+    cursor = parent.parentAgentId;
+  }
+  return allowed;
+}
+
+function buildUpdatedFingerprintsAndEvents(
+  survivingAttached: readonly string[],
+  existingAttachedSet: ReadonlySet<string>,
+  existingFingerprints: Record<string, string>,
+  repinSet: ReadonlySet<string>,
+  byId: ReadonlyMap<string, string>,
+): { fingerprints: Record<string, string>; pinEvents: ExecutionNodePinEvent[] } {
+  // S-d: Preserve existing pinned fingerprints for nodes already attached so toggling
+  // another node never silently accepts a replaced certificate. Only newly attached nodes
+  // or nodes explicitly listed in repinNodeIds take the current registry fingerprint.
+  const fingerprints: Record<string, string> = {};
+  const pinEvents: ExecutionNodePinEvent[] = [];
+  for (const id of survivingAttached) {
+    const existingPin = existingFingerprints[id];
+    const isExisting = existingAttachedSet.has(id);
+    if (isExisting && existingPin && !repinSet.has(id)) {
+      fingerprints[id] = existingPin;
+      continue;
+    }
+    const fp = byId.get(id);
+    if (!fp) continue;
+    fingerprints[id] = fp;
+    if (repinSet.has(id)) {
+      pinEvents.push({
+        kind: "repin",
+        nodeId: id,
+        ...(existingPin ? { previousFingerprintPrefix: existingPin.slice(0, 12) } : {}),
+        newFingerprintPrefix: fp.slice(0, 12),
+      });
+    } else {
+      pinEvents.push({
+        kind: "attach_pin",
+        nodeId: id,
+        newFingerprintPrefix: fp.slice(0, 12),
+      });
+    }
+  }
+  return { fingerprints, pinEvents };
+}
+
+function checkPrimaryAndRepinMembership(
+  effectiveAttached: readonly string[],
+  primaryNodeId: string | null | undefined,
+  repinSet: ReadonlySet<string>,
+): string | null {
+  if (primaryNodeId && !effectiveAttached.includes(primaryNodeId)) {
+    return `Primary node "${primaryNodeId}" must be one of the attached execution nodes.`;
+  }
+  for (const repinId of repinSet) {
+    if (!effectiveAttached.includes(repinId)) {
+      return `Cannot re-pin "${repinId}": node is not attached to this thread.`;
+    }
+  }
+  return null;
+}
+
+async function validateNodeUpdateTargets(
+  agentManager: AgentLifecycleCommandDependencies["agentManager"],
+  agentStorage: Pick<LifecycleAgentStorage, "get"> | undefined,
+  agentId: string,
+  nodeFields: {
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+    repinNodeIds?: string[];
+  },
+  executionNodes?: {
+    listNodes(): Promise<readonly { nodeId: string; fingerprint: string }[]>;
+  },
+): Promise<NodeValidationResult> {
+  const existing = (await loadAgentNodeScope(agentManager, agentStorage, agentId)) ?? {
+    attachedNodeIds: [],
+    attachedNodeFingerprints: {},
+    parentAgentId: null,
+  };
+  const existingAttachedSet = new Set(existing.attachedNodeIds);
+  const effectiveAttached =
+    nodeFields.attachedNodeIds !== undefined
+      ? nodeFields.attachedNodeIds
+      : existing.attachedNodeIds;
+  const repinSet = new Set(nodeFields.repinNodeIds ?? []);
+
+  const membershipError = checkPrimaryAndRepinMembership(
+    effectiveAttached,
+    nodeFields.primaryNodeId,
+    repinSet,
+  );
+  if (membershipError) return { error: membershipError };
+  if (nodeFields.attachedNodeIds === undefined && repinSet.size === 0) return {};
+  if (effectiveAttached.length === 0) return { attachedNodeFingerprints: {} };
+  if (!executionNodes) {
+    return { error: "Execution node registry is unavailable on this daemon." };
+  }
+
+  const registered = await executionNodes.listNodes();
+  const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
+
+  // F3: Reject newly requested unknown IDs; silently drop stale IDs that were already attached
+  // to this thread before the Worker was removed from the registry so the thread stays editable.
+  const newlyRequestedUnknown = effectiveAttached.filter(
+    (id) => !byId.has(id) && !existingAttachedSet.has(id),
+  );
+  if (newlyRequestedUnknown.length > 0) {
+    return { error: `Unknown execution node(s): ${newlyRequestedUnknown.join(", ")}` };
+  }
+  const repinUnknown = Array.from(repinSet).filter((id) => !byId.has(id));
+  if (repinUnknown.length > 0) {
+    return {
+      error: `Cannot re-pin "${repinUnknown[0]}": execution node is no longer registered.`,
+    };
+  }
+
+  const droppedUnknownNodeIds = effectiveAttached.filter(
+    (id) => !byId.has(id) && existingAttachedSet.has(id),
+  );
+  const survivingAttached = effectiveAttached.filter((id) => byId.has(id));
+
+  // F2: Refuse attaching a Node that an ancestor thread does not hold so resume-time
+  // narrowing cannot silently undo an owner attach later.
+  const allowedByAncestors = await loadAncestorAllowedNodeIds(
+    agentManager,
+    agentStorage,
+    agentId,
+    existing.parentAgentId,
+  );
+  if (allowedByAncestors !== null) {
+    const disallowed = survivingAttached.filter((id) => !allowedByAncestors.has(id));
+    if (disallowed.length > 0) {
+      return {
+        error: `Cannot attach Node(s) ${disallowed.join(", ")}: the parent thread does not have this Node.`,
+      };
+    }
+  }
+
+  const primaryDropped = Boolean(
+    nodeFields.primaryNodeId && droppedUnknownNodeIds.includes(nodeFields.primaryNodeId),
+  );
+  const { fingerprints, pinEvents } = buildUpdatedFingerprintsAndEvents(
+    survivingAttached,
+    existingAttachedSet,
+    existing.attachedNodeFingerprints,
+    repinSet,
+    byId,
+  );
+  return {
+    ...(droppedUnknownNodeIds.length > 0 ? { attachedNodeIds: survivingAttached } : {}),
+    ...(primaryDropped ? { primaryNodeId: null } : {}),
+    attachedNodeFingerprints: fingerprints,
+    ...(repinSet.size > 0 ? { repinnedNodeIds: Array.from(repinSet) } : {}),
+    ...(pinEvents.length > 0 ? { pinEvents } : {}),
+    ...(droppedUnknownNodeIds.length > 0 ? { droppedUnknownNodeIds } : {}),
+  };
+}
+
+function buildMetadataUpdatePayload(
+  title: string | undefined,
+  labels: Record<string, string> | undefined,
+  nodeFields: ReturnType<typeof normalizeNodeUpdateFields>,
+  validation: NodeValidationResult,
+) {
+  const {
+    hasNodeUpdates: _hasNodeUpdates,
+    repinNodeIds: _repinNodeIds,
+    ...nodeUpdates
+  } = nodeFields;
+  return {
+    ...(title ? { title } : {}),
+    ...(labels ? { labels } : {}),
+    ...nodeUpdates,
+    ...(validation.attachedNodeIds !== undefined
+      ? { attachedNodeIds: validation.attachedNodeIds }
+      : {}),
+    ...(validation.primaryNodeId !== undefined ? { primaryNodeId: validation.primaryNodeId } : {}),
+    ...(validation.attachedNodeFingerprints !== undefined
+      ? { attachedNodeFingerprints: validation.attachedNodeFingerprints }
+      : {}),
+    ...(validation.repinnedNodeIds?.length ? { repinnedNodeIds: validation.repinnedNodeIds } : {}),
+  };
 }
 
 export async function updateAgentCommand(
-  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager"> & {
+    agentStorage?: Pick<LifecycleAgentStorage, "get">;
+    executionNodes?: {
+      listNodes(): Promise<readonly { nodeId: string; fingerprint: string }[]>;
+    };
+  },
   input: {
     agentId: string;
     name?: string;
     labels?: Record<string, string>;
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+    hostExcluded?: boolean;
+    repinNodeIds?: string[];
   },
 ): Promise<UpdateAgentResult> {
   const title = input.name?.trim();
   const labels = input.labels && Object.keys(input.labels).length > 0 ? input.labels : undefined;
+  const nodeFields = normalizeNodeUpdateFields(input);
 
-  if (!title && !labels) {
+  if (!title && !labels && !nodeFields.hasNodeUpdates) {
     return {
       accepted: false,
-      error: "Nothing to update (provide name and/or labels)",
+      error: "Nothing to update (provide name, labels, or execution node settings)",
     };
   }
 
-  const outcome = await dependencies.agentManager.updateAgentMetadata(input.agentId, {
-    ...(title ? { title } : {}),
-    ...(labels ? { labels } : {}),
-  });
+  const validation = nodeFields.hasNodeUpdates
+    ? await validateNodeUpdateTargets(
+        dependencies.agentManager,
+        dependencies.agentStorage,
+        input.agentId,
+        nodeFields,
+        dependencies.executionNodes,
+      )
+    : {};
+  if (validation.error) {
+    return { accepted: false, error: validation.error };
+  }
+
+  const outcome = await dependencies.agentManager.updateAgentMetadata(
+    input.agentId,
+    buildMetadataUpdatePayload(title, labels, nodeFields, validation),
+  );
 
   return {
     accepted: true,
     error: null,
     ...(outcome?.labelWriteSkipped ? { labelWriteSkipped: true } : {}),
+    ...(validation.pinEvents?.length ? { pinEvents: validation.pinEvents } : {}),
+    ...(validation.droppedUnknownNodeIds?.length
+      ? { droppedUnknownNodeIds: validation.droppedUnknownNodeIds }
+      : {}),
   };
 }
 

@@ -1,6 +1,6 @@
 # <img src="packages/app/assets/brand/vorteo-color.png" width="48" height="48" alt="Vorteo icon" /> Vorteo
 
-Vorteo is an open-source, multi-account agent operating system built for direct [Vorton](https://github.com/terran-labs/vorton) integration. It brings together frontier account pooling, autonomous per-project software factories, horizontal remote Workers, reusable profiles, task goals, cross-device message queuing, and a refined multi-device interface. I have used it to build large open-source projects such as [Freed](https://freed.wtf), and I share it openly so other developers can get maximum agentic leverage.
+Vorteo is an open-source, multi-account agent operating system built for direct [Vorton](https://github.com/terran-labs/vorton) integration. It brings together frontier account pooling, autonomous per-project software factories, horizontal remote Vorteo Nodes, reusable profiles, task goals, cross-device message queuing, and a refined multi-device interface. I have used it to build large open-source projects such as [Freed](https://freed.wtf), and I share it openly so other developers can get maximum agentic leverage.
 
 ## Intelligent Frontier Account Pooling
 
@@ -10,21 +10,21 @@ Connect multiple Codex, Claude, Antigravity, and other provider accounts and dis
 
 Open your installation address on any phone, tablet, or desktop and sign in with your owner password to connect automatically. The built-in setup guide walks you through appearance, provider selection, Projects folders, and agent skills, and remains available anytime under **More > Show setup again**.
 
-## Horizontal Compute with Workers
+## Horizontal Compute with Vorteo Nodes
 
-Keep every conversation, journal, checklist, preview, and provider credential permanently on one **Vorteo Home Host**, then burst heavy builds, renders, and shell workloads onto any number of macOS or Linux machines running the lightweight Go **`vorteo-worker`** daemon over pinned TLS 1.3 mTLS.
+Keep every conversation, journal, checklist, preview, and provider credential permanently on one **Vorteo Home Host**, then burst heavy builds, renders, and shell workloads onto any number of macOS or Linux machines running the lightweight Go **`vorteo-node`** daemon over pinned TLS 1.3 mTLS.
 
 - **One Home Host, elastic fleet:** Threads on your Home Host inspect live machine telemetry, run commands, read or edit scoped files, and stream SHA-256-verified multi-gigabyte artifacts back to Home while keeping AI CLIs and credentials centralized on Home.
-- **Unprivileged by design, ready for shared hardware:** Each `vorteo-worker` runs inside a single OS user account with an intra-user priority queue, disk guardrails (`--min-free-disk`, `--max-storage`), a 4-rung pressure ladder, and a local `pressure.sock` hook for inference servers such as `oMLX`. On shared machines, run one Worker per OS user account and pair with `--governor steward` for host-level RAM and disk coordination.
+- **Unprivileged by design, ready for shared hardware:** Each `vorteo-node` runs inside a single OS user account with an intra-user priority queue, disk guardrails (`--min-free-disk`, `--max-storage`), a 4-rung pressure ladder, and a local `pressure.sock` hook for inference servers such as `oMLX`. On shared machines, run one Node per OS user account and pair with `--governor steward` for host-level RAM and disk coordination.
 - **Tamper-evident custody:** Every command, file mutation, transfer, and admission decision appends to an ECDSA P-256 hash-chained audit log witnessed live by connected Hosts.
-- **Independent self-updates:** Workers ship on their own `node-*` release channels with Ed25519-signed manifests and automatic 60-second rollback.
+- **Signed Host-initiated updates:** Nodes ship on independent `node-*` release channels with Ed25519-signed manifests, Host-triggered updates from **Settings > System > Nodes** or `vorteo node update`, and automatic 60-second rollback.
 
-See the [Workers architecture and Wire v1 API specification](docs/workers.md).
+See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 ## Native Execution & Isolation
 
-- **Native macOS and Linux execution:** Fresh installations run directly on your Host, and linked **Workers** enforce locally locked, unprivileged execution profiles (`full-user` for full compute, or `scoped-user` with Go `os.OpenRoot` kernel directory jails for bounded file access).
-- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Workers** that verifies and transfers conversation history to Home, then lets you retire the container or convert it into a supervised Worker. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
+- **Native macOS and Linux execution:** Fresh installations run directly on your Host, and linked **Vorteo Nodes** enforce locally locked, unprivileged execution profiles (`full-user` for full compute, or `scoped-user` with Go `os.OpenRoot` kernel directory jails for bounded file access).
+- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Nodes** that verifies and transfers conversation history to Home, then lets you retire the container or convert it into a supervised Node. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
 
 <img width="400" alt="Vorteo host versus dev container permissions authorization." src="https://github.com/user-attachments/assets/2429afbe-65fb-41d5-9899-b7c7aea20d04" />
 
@@ -62,7 +62,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 <img width="400" alt="Protected and scheduled workspaces" src="https://github.com/user-attachments/assets/757352aa-a2e7-457d-b95f-7ded601444f7" />
 
-- **Attach Workers to any thread.** In the composer chooser, attach one or more linked **Workers** (with an optional Primary Worker) while preserving draft text and uploaded files.
+- **Attach Nodes to any thread.** In the composer chooser, attach one or more linked **Vorteo Nodes** (with an optional Primary Node) while preserving draft text and uploaded files.
 
 - **Open Dashboard across all factories.** See each project's headline metric and collected history across connected environments. Filter by project, workspace, thread, or time range, or review newsletter issues and audience growth.
 
@@ -78,7 +78,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 - **Continue related active workspaces.** New workspace suggests related active workspaces and carries your draft, attachments, and model straight over. Configure suggestions in **Settings > New workspace**.
 
-- **Find any setting fast.** Settings is one scrolling page in two groups: **This device** and **Vorteo**. **System** opens with a Health list and Fix buttons for anything needing attention, followed by **Workers**, with typo-tolerant search jumping directly to any row.
+- **Find any setting fast.** Settings is one scrolling page in two groups: **This device** and **Vorteo**. **System** opens with a Health list and Fix buttons for anything needing attention, followed by **Nodes**, with typo-tolerant search jumping directly to any row.
 
 - **Explore with Demo mode.** Choose **Demo** on the browser welcome page to explore simulated projects, tasks, conversations, files, and changes across six Vorton themes (Dark Star by default) with a persistent zoom slider (`Cmd/Ctrl +`/`-`). Demo edits stay inside the current browser tab.
 
@@ -100,23 +100,23 @@ Preview the animated setup first with `--demo`:
 curl -fsSL https://github.com/terran-labs/vorteo/releases/latest/download/install.sh | bash -s -- --demo
 ```
 
-Installation takes about 5 to 20 minutes, creates `~/vorteo` (owner password in `~/vorteo/host/owner-password`) and `~/dev` (default Projects folder), prints your private connection address and QR code, and upgrades in place on reruns while preserving identity, agents, and data. Every setting, provider account, Worker link, and update afterward lives in the interface. Use `vorteo` for CLI commands (`vorteo status`, `vorteo worker ls`, `vorteo factory project list`, `vorteo help`). Windows and full WSL support are tracked in [#35](https://github.com/terran-labs/vorteo/issues/35). See [host execution and installation](docs/execution-installation.md) for advanced flags and Linux folder sharing.
+Installation takes about 5 to 20 minutes, creates `~/vorteo` (owner password in `~/vorteo/host/owner-password`) and `~/dev` (default Projects folder), prints your private connection address and QR code, and upgrades in place on reruns while preserving identity, agents, and data. Every setting, provider account, Node link, and update afterward lives in the interface. Use `vorteo` for CLI commands (`vorteo status`, `vorteo node ls`, `vorteo factory project list`, `vorteo help`). Windows and full WSL support are tracked in [#35](https://github.com/terran-labs/vorteo/issues/35). See [host execution and installation](docs/execution-installation.md) for advanced flags and Linux folder sharing.
 
-### Install a Worker
+### Install a Vorteo Node
 
-Run this on any extra Mac or Linux machine you want to connect to your Home Host as a remote Worker:
+Run this on any extra Mac or Linux machine you want to connect to your Home Host as a remote Node:
 
 ```sh
-curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.14-beta.9/install-worker.sh | bash
+curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.15-beta.13/install-worker.sh | bash
 ```
 
 Preview the animated setup first with `--demo`:
 
 ```sh
-curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.14-beta.9/install-worker.sh | bash -s -- --demo
+curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.15-beta.13/install-worker.sh | bash -s -- --demo
 ```
 
-The installer automatically resolves and SHA-256-verifies the latest `vorteo-worker` binary, registers the background service (LaunchAgent or systemd), and detects Steward when present. Once the next stable Vorteo release is promoted, `releases/latest/download/install-worker.sh` works with no version tag. Pair the Worker from **Settings > System > Workers > Add worker** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Workers operations](docs/workers.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
+The installer automatically resolves and SHA-256-verifies the latest `vorteo-node` binary, registers the background service (LaunchAgent or systemd), offers the macOS menu bar monitor (`Vorteo Node.app`) during interactive installs, and detects Steward when present. Once the next `node-*` release is published, `install-node.sh` becomes the unified installer URL, and once the next stable Vorteo release is promoted, `releases/latest/download/install-node.sh` works with no version tag. Pair the Node from **Settings > System > Nodes > Add node** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Vorteo Node operations](docs/nodes.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
 
 ### Instructions for installation agents
 
@@ -141,7 +141,7 @@ flowchart LR
 ## Further Reading
 
 - [Documentation index](docs/README.md): complete map of every architecture, protocol, UI, testing, and operations guide
-- [Workers architecture, Wire v1 API specification, and QoS scheduler](docs/workers.md)
+- [Vorteo Node architecture, Wire v1 API specification, and QoS scheduler](docs/nodes.md)
 - [System architecture](docs/architecture.md)
 - [Host execution and installation](docs/execution-installation.md)
 - [Vorteo customizations](docs/vorteo-customizations.md)
@@ -152,4 +152,4 @@ flowchart LR
 
 ## Origin
 
-Vorteo began as a fork of [Paseo](https://github.com/getpaseo/paseo), a great open-source foundation for running coding agents across devices. Vorteo builds on that work with multi-account pooling, per-project Factories, horizontal remote Workers, server-managed queuing, and direct Vorton integration.
+Vorteo began as a fork of [Paseo](https://github.com/getpaseo/paseo), a great open-source foundation for running coding agents across devices. Vorteo builds on that work with multi-account pooling, per-project Factories, horizontal remote Vorteo Nodes, server-managed queuing, and direct Vorton integration.

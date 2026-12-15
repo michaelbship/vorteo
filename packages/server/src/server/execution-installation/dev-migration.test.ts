@@ -32,6 +32,7 @@ import {
 } from "./dev-migration.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { assertNoReservedLabels } from "../agent/lead-launch/fence.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { claudeProjectDirName } from "../agent/providers/claude/project-dir.js";
 import { MessageQueueStore } from "../message-queue/store.js";
@@ -3349,6 +3350,7 @@ describe("Legacy Dev container migration", () => {
 
     const claudeAgentId = "00000000-0000-4000-8000-000000007001";
     const codexAgentId = "00000000-0000-4000-8000-000000007002";
+    const switchedAgentId = "00000000-0000-4000-8000-000000007003";
     const claudeSessionId = "00000000-0000-4000-8000-000000008001";
     const codexSessionId = "00000000-0000-4000-8000-000000008002";
     const nowIso = "2026-12-10T15:00:00.000Z";
@@ -3386,6 +3388,18 @@ describe("Legacy Dev container migration", () => {
         },
       }),
     );
+    await writeFile(
+      path.join(agentsDir, `${switchedAgentId}.json`),
+      JSON.stringify({
+        ...makeStoredAgent(switchedAgentId, workdir, "Migrated Switch Target"),
+        provider: "claude",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastStatus: "closed",
+        resumeOnStartup: false,
+        labels: { [MIGRATED_FROM_DEV_LABEL]: "true" },
+      }),
+    );
 
     // Continue migrated Claude conversation even with permissive caller override + permissive Host default
     const resumedClaude = await manager.resumeAgentFromPersistence(
@@ -3398,14 +3412,12 @@ describe("Legacy Dev container migration", () => {
     expect(claudeResumeSpy.mock.calls[0]?.[1]?.modeId).toBe("default");
     expect(resumedClaude.config.modeId).toBe("default");
 
-    // First hydration appends the one-time notice and stamps the noticed label
+    // First hydration appends the one-time notice (checked by ID, not copy) and stamps the noticed label
+    const expectedNoticeId = `migrated-from-dev:${claudeAgentId}`;
     await manager.hydrateTimelineFromProvider(claudeAgentId);
     const claudeNotices1 = manager
       .getTimeline(claudeAgentId)
-      .filter(
-        (item) =>
-          item.type === "notification" && /written inside the Dev container/i.test(item.message),
-      );
+      .filter((item) => item.type === "notification" && item.id === expectedNoticeId);
     expect(claudeNotices1).toHaveLength(1);
     expect(manager.getAgent(claudeAgentId)?.labels[MIGRATED_FROM_DEV_LABEL]).toBe("true");
     expect(manager.getAgent(claudeAgentId)?.labels[MIGRATED_DEV_CONTINUE_NOTICED_LABEL]).toBe(
@@ -3416,10 +3428,7 @@ describe("Legacy Dev container migration", () => {
     await manager.hydrateTimelineFromProvider(claudeAgentId);
     const claudeNotices2 = manager
       .getTimeline(claudeAgentId)
-      .filter(
-        (item) =>
-          item.type === "notification" && /written inside the Dev container/i.test(item.message),
-      );
+      .filter((item) => item.type === "notification" && item.id === expectedNoticeId);
     expect(claudeNotices2).toHaveLength(1);
 
     // Continue migrated Codex conversation -> starts in read-only despite full-access Host default
@@ -3433,8 +3442,36 @@ describe("Legacy Dev container migration", () => {
     expect(codexResumeSpy.mock.calls[0]?.[1]?.modeId).toBe("read-only");
     expect(resumedCodex.config.modeId).toBe("read-only");
 
+    // Profile-switching a never-opened closed migrated thread also enforces the target's strictest mode + notice
+    const loadedSwitchRecord = (await storage.get(switchedAgentId))!;
+    const switched = await manager.switchAgentProfile(switchedAgentId, {
+      config: { provider: "codex", cwd: workdir, modeId: "full-access" },
+      reason: "manual",
+      storedSource: { record: loadedSwitchRecord, rows: [] },
+    });
+    expect(switched.config.modeId).toBe("read-only");
+    expect(
+      manager
+        .getTimeline(switchedAgentId)
+        .filter(
+          (item) =>
+            item.type === "notification" && item.id === `migrated-from-dev:${switchedAgentId}`,
+        ),
+    ).toHaveLength(1);
+    expect(manager.getAgent(switchedAgentId)?.labels[MIGRATED_DEV_CONTINUE_NOTICED_LABEL]).toBe(
+      "true",
+    );
+
     // Owner can change mode freely afterwards like on any thread
     await manager.setAgentMode(claudeAgentId, "bypassPermissions");
     expect(manager.getAgent(claudeAgentId)?.config.modeId).toBe("bypassPermissions");
+
+    // Non-owner / agent label writes for either migrated-from-dev reserved label are refused
+    expect(() => assertNoReservedLabels({ [MIGRATED_FROM_DEV_LABEL]: "true" })).toThrow();
+    expect(() => assertNoReservedLabels({ [MIGRATED_FROM_DEV_LABEL]: "" })).toThrow();
+    expect(() =>
+      assertNoReservedLabels({ [MIGRATED_DEV_CONTINUE_NOTICED_LABEL]: "true" }),
+    ).toThrow();
+    expect(() => assertNoReservedLabels({ [MIGRATED_DEV_CONTINUE_NOTICED_LABEL]: "" })).toThrow();
   });
 });

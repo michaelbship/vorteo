@@ -129,6 +129,10 @@ class InMemoryAgentManager {
   subscribe() {
     return () => {};
   }
+
+  onAgentMoved() {
+    return () => {};
+  }
 }
 
 class EmptyAgentStorage {

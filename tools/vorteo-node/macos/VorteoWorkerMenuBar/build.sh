@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Builds the native macOS SwiftUI Menu Bar companion app (Vorteo Worker.app)
+# Builds the native macOS SwiftUI Menu Bar companion app (Vorteo Node.app)
 # using Apple's system swiftc (zero Xcode project or third-party dependencies).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." 2>/dev/null && pwd || true)"
 OUT_DIR="${HOME}/Applications"
-VERSION="${VORTEO_WORKER_VERSION:-26.12.14}"
+VERSION="${VORTEO_NODE_VERSION:-${VORTEO_WORKER_VERSION:-26.12.15}}"
 LAUNCH=0
 REGISTER_LOGIN=0
 
@@ -25,11 +25,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-APP_BUNDLE="${OUT_DIR}/Vorteo Worker.app"
+APP_BUNDLE="${OUT_DIR}/Vorteo Node.app"
 CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RES_DIR="${CONTENTS}/Resources"
-BIN_PATH="${MACOS_DIR}/VorteoWorkerMenuBar"
+BIN_PATH="${MACOS_DIR}/VorteoNodeMenuBar"
 
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
 
@@ -61,11 +61,11 @@ cat > "${CONTENTS}/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleExecutable</key><string>VorteoWorkerMenuBar</string>
-  <key>CFBundleIdentifier</key><string>com.terranlabs.vorteo.worker-menubar</string>
+  <key>CFBundleExecutable</key><string>VorteoNodeMenuBar</string>
+  <key>CFBundleIdentifier</key><string>com.terranlabs.vorteo.node-menubar</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>Vorteo Worker</string>
-  <key>CFBundleDisplayName</key><string>Vorteo Worker</string>
+  <key>CFBundleName</key><string>Vorteo Node</string>
+  <key>CFBundleDisplayName</key><string>Vorteo Node</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundleVersion</key><string>${VERSION}</string>
@@ -81,16 +81,25 @@ codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
 echo "Built ${APP_BUNDLE}"
 
+retire_legacy_menubar_agent() {
+  local la_dir="${HOME}/Library/LaunchAgents"
+  # Retire legacy worker-menubar login agent cleanly so only one icon runs and no
+  # dangling plist points at the removed legacy bundle.
+  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.worker-menubar" 2>/dev/null || true
+  rm -f "${la_dir}/com.terranlabs.vorteo.worker-menubar.plist"
+}
+
 if [ "$REGISTER_LOGIN" = "1" ]; then
   LA_DIR="${HOME}/Library/LaunchAgents"
-  PLIST="${LA_DIR}/com.terranlabs.vorteo.worker-menubar.plist"
+  retire_legacy_menubar_agent
+  PLIST="${LA_DIR}/com.terranlabs.vorteo.node-menubar.plist"
   mkdir -p "${LA_DIR}"
   cat > "${PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.terranlabs.vorteo.worker-menubar</string>
+  <key>Label</key><string>com.terranlabs.vorteo.node-menubar</string>
   <key>ProgramArguments</key>
   <array>
     <string>${BIN_PATH}</string>
@@ -101,12 +110,15 @@ if [ "$REGISTER_LOGIN" = "1" ]; then
 </dict>
 </plist>
 EOF
-  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.worker-menubar" 2>/dev/null || true
+  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.node-menubar" 2>/dev/null || true
   launchctl bootstrap "gui/$(id -u)" "${PLIST}" 2>/dev/null || true
 fi
 
 if [ "$LAUNCH" = "1" ]; then
+  retire_legacy_menubar_agent
   pkill -x VorteoWorkerMenuBar 2>/dev/null || true
+  pkill -x VorteoNodeMenuBar 2>/dev/null || true
+  rm -rf "${OUT_DIR}/Vorteo Worker.app" 2>/dev/null || true
   sleep 0.2
   open "${APP_BUNDLE}"
   echo "Launched ${APP_BUNDLE}"

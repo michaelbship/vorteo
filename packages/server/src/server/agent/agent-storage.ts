@@ -107,7 +107,9 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
       .optional(),
     attachedNodeIds: z.array(z.string().min(1)).optional(),
+    attachedNodeFingerprints: z.record(z.string(), z.string().min(1)).optional(),
     primaryNodeId: z.string().min(1).optional(),
+    hostExcluded: z.boolean().optional(),
   })
   .nullable()
   .optional();
@@ -246,7 +248,9 @@ export type SerializableAgentConfig = Pick<
   | "factoryReviewHead"
   | "factoryCodexBoundary"
   | "attachedNodeIds"
+  | "attachedNodeFingerprints"
   | "primaryNodeId"
+  | "hostExcluded"
 >;
 
 export type StoredAgentRecord = z.infer<typeof STORED_AGENT_SCHEMA>;

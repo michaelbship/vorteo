@@ -141,7 +141,7 @@ func (u *updateCoordinator) snapshot() (state, lastErr string) {
 }
 
 // ValidateManifestURL ensures a remote Host can only request manifests from official
-// terran-labs/vorteo node-* GitHub Releases or the Worker's explicitly configured URL.
+// terran-labs/vorteo node-* GitHub Releases or the Node's explicitly configured URL.
 func ValidateManifestURL(rawURL, configuredURL string) error {
 	if err := updater.ValidateDownloadURL(rawURL); err != nil {
 		return err
@@ -160,7 +160,7 @@ func ValidateManifestURL(rawURL, configuredURL string) error {
 			}
 		}
 	}
-	return fmt.Errorf("manifest URL %q is not an allowlisted Vorteo Worker release manifest", rawURL)
+	return fmt.Errorf("manifest URL %q is not an allowlisted Vorteo Node release manifest", rawURL)
 }
 
 func (d *NodeDaemon) resolveUpdatePublicKey() (ed25519.PublicKey, error) {
@@ -170,7 +170,7 @@ func (d *NodeDaemon) resolveUpdatePublicKey() (ed25519.PublicKey, error) {
 		pk = strings.TrimSpace(DefaultUpdatePublicKey)
 	}
 	if pk == "" {
-		return nil, errors.New("no trusted Ed25519 update public key configured on this Worker")
+		return nil, errors.New("no trusted Ed25519 update public key configured on this Node")
 	}
 	return updater.ParseHexPubKey(pk)
 }
@@ -205,7 +205,7 @@ func (d *NodeDaemon) resolveManifestURL(ctx context.Context, req protocol.Update
 
 	if tag := strings.TrimSpace(req.Tag); tag != "" {
 		if !validNodeTagRE.MatchString(tag) {
-			return "", "", fmt.Errorf("invalid Worker release tag %q", tag)
+			return "", "", fmt.Errorf("invalid Node release tag %q", tag)
 		}
 		return fmt.Sprintf("%s%s/%s.json", officialReleaseBaseURL, tag, channel), channel, nil
 	}
@@ -238,7 +238,7 @@ func (d *NodeDaemon) discoverLatestNodeTag(ctx context.Context, channel string) 
 			return "", err
 		}
 		httpReq.Header.Set("Accept", "application/vnd.github+json")
-		httpReq.Header.Set("User-Agent", "vorteo-worker/"+BuildVersion)
+		httpReq.Header.Set("User-Agent", "vorteo-node/"+BuildVersion)
 		resp, err := client.Do(httpReq)
 		if err != nil {
 			return "", err
@@ -346,11 +346,11 @@ func (d *NodeDaemon) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		_, _ = d.Audit.Append(audit.Event{
 			Action:   "update.requested",
 			Decision: "denied",
-			Reason:   "host-initiated updates disabled by Worker policy",
+			Reason:   "host-initiated updates disabled by Node policy",
 			HostID:   access.Peer.HostID,
 			Tenant:   access.Peer.Tenant,
 		})
-		writeJSONError(w, http.StatusForbidden, "host-initiated updates are disabled on this Worker")
+		writeJSONError(w, http.StatusForbidden, "host-initiated updates are disabled on this Node")
 		return
 	}
 	// Accept peers with explicit self_update capability or existing full-user drain capability.
@@ -465,7 +465,7 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 			CurrentVersion: BuildVersion,
 			TargetVersion:  payload.Version,
 			Channel:        payload.Channel,
-			Message:        "Worker is already up to date",
+			Message:        "Node is already up to date",
 		})
 		return
 	}

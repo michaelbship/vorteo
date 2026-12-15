@@ -43,6 +43,7 @@ import {
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
+  HostTelemetry,
   NodeAuditEntry,
   NodeDirection,
   NodePairingOffer,
@@ -613,6 +614,7 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   background?: CreateAgentRequestMessage["background"];
   attachedNodeIds?: CreateAgentRequestMessage["attachedNodeIds"];
   primaryNodeId?: CreateAgentRequestMessage["primaryNodeId"];
+  hostExcluded?: CreateAgentRequestMessage["hostExcluded"];
   /** @deprecated Prefer createWorkspace({ source, agent, idempotencyKey }). */
   worktreeName?: string;
   requestId?: string;
@@ -2184,6 +2186,29 @@ export class DaemonClient {
       });
   }
 
+  supportsExecutionNodes(): boolean {
+    // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
+    return this.lastServerInfoMessage?.features?.executionNodes === true;
+  }
+
+  supportsExecutionNodesLiveAttach(): boolean {
+    // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    return this.lastServerInfoMessage?.features?.executionNodesLiveAttach === true;
+  }
+
+  canMutateExecutionNodesLive(): boolean {
+    // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    return (
+      this.supportsExecutionNodesLiveAttach() &&
+      this.lastServerInfoMessage?.features?.executionNodesLiveAttachAllowed === true
+    );
+  }
+
+  executionNodesLiveAttachReason(): "password_not_configured" | "session_not_eligible" | null {
+    // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    return this.lastServerInfoMessage?.features?.executionNodesLiveAttachReason ?? null;
+  }
+
   supportsExecutionNodeUpdate(): boolean {
     // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
     return this.lastServerInfoMessage?.features?.executionNodeUpdate === true;
@@ -2192,20 +2217,25 @@ export class DaemonClient {
   requireExecutionNodeUpdate(): void {
     this.requireExecutionNodes();
     if (!this.supportsExecutionNodeUpdate())
-      throw Object.assign(
-        new Error("Update the managing daemon to trigger remote Worker updates"),
-        { code: "unsupported_capability" },
-      );
+      throw Object.assign(new Error("Update the managing daemon to trigger remote Node updates"), {
+        code: "unsupported_capability",
+      });
+  }
+
+  async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {
+    this.requireExecutionNodes();
+    const res = await this.sendCorrelatedSessionRequest({
+      message: { type: "nodes.list.request" },
+      responseType: "nodes.list.response",
+    });
+    return {
+      nodes: res.nodes,
+      ...(res.hostTelemetry ? { hostTelemetry: res.hostTelemetry } : {}),
+    };
   }
 
   async listNodes(): Promise<NodeSummary[]> {
-    this.requireExecutionNodes();
-    return (
-      await this.sendCorrelatedSessionRequest({
-        message: { type: "nodes.list.request" },
-        responseType: "nodes.list.response",
-      })
-    ).nodes;
+    return (await this.listNodesSnapshot()).nodes;
   }
 
   async createNodePairingOffer(options?: {
@@ -4056,7 +4086,10 @@ export class DaemonClient {
     options: CreateAgentRequestOptions,
   ): Promise<AgentSnapshotPayload> {
     const requestId = this.createRequestId(options.requestId);
-    const message = createLegacyAgentMessage(options, requestId);
+    const message = createLegacyAgentMessage(options, requestId, {
+      supportsExecutionNodes: this.supportsExecutionNodes(),
+      supportsLiveAttach: this.supportsExecutionNodesLiveAttach(),
+    });
 
     const status = await this.sendRequest({
       requestId,
@@ -4228,8 +4261,26 @@ export class DaemonClient {
 
   async updateAgent(
     agentId: string,
-    updates: { name?: string; labels?: Record<string, string> },
+    updates: {
+      name?: string;
+      labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+      repinNodeIds?: string[];
+    },
   ): Promise<void> {
+    const hasNodeUpdates =
+      updates.attachedNodeIds !== undefined ||
+      updates.primaryNodeId !== undefined ||
+      updates.hostExcluded !== undefined ||
+      (updates.repinNodeIds !== undefined && updates.repinNodeIds.length > 0);
+    if (hasNodeUpdates && !this.supportsExecutionNodesLiveAttach()) {
+      throw Object.assign(
+        new Error("Update this Host daemon to toggle execution nodes on an active thread."),
+        { code: "unsupported_capability" },
+      );
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "update_agent_request",
@@ -4237,6 +4288,14 @@ export class DaemonClient {
       ...(updates.name !== undefined ? { name: updates.name } : {}),
       ...(updates.labels && Object.keys(updates.labels).length > 0
         ? { labels: updates.labels }
+        : {}),
+      ...(updates.attachedNodeIds !== undefined
+        ? { attachedNodeIds: updates.attachedNodeIds }
+        : {}),
+      ...(updates.primaryNodeId !== undefined ? { primaryNodeId: updates.primaryNodeId } : {}),
+      ...(updates.hostExcluded !== undefined ? { hostExcluded: updates.hostExcluded } : {}),
+      ...(updates.repinNodeIds && updates.repinNodeIds.length > 0
+        ? { repinNodeIds: updates.repinNodeIds }
         : {}),
       requestId,
     });
@@ -10066,14 +10125,28 @@ export class DaemonClient {
   }
 }
 
-function extractNodeAttachmentFields(options: CreateAgentRequestOptions) {
+function extractNodeAttachmentFields(
+  options: CreateAgentRequestOptions,
+  caps: { supportsExecutionNodes: boolean; supportsLiveAttach: boolean },
+) {
+  if (!caps.supportsExecutionNodes && !caps.supportsLiveAttach) {
+    return {};
+  }
+  const sendAttachedNodeIds = caps.supportsLiveAttach
+    ? options.attachedNodeIds !== undefined
+    : Boolean(options.attachedNodeIds?.length);
   return {
-    ...(options.attachedNodeIds?.length ? { attachedNodeIds: options.attachedNodeIds } : {}),
+    ...(sendAttachedNodeIds ? { attachedNodeIds: options.attachedNodeIds } : {}),
     ...(options.primaryNodeId ? { primaryNodeId: options.primaryNodeId } : {}),
+    ...(caps.supportsLiveAttach && options.hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
-function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId: string) {
+function createLegacyAgentMessage(
+  options: CreateAgentRequestOptions,
+  requestId: string,
+  caps: { supportsExecutionNodes: boolean; supportsLiveAttach: boolean },
+) {
   const config = resolveAgentConfig(options);
 
   return SessionInboundMessageSchema.parse({
@@ -10097,7 +10170,7 @@ function createLegacyAgentMessage(options: CreateAgentRequestOptions, requestId:
     ...(options.worktree ? { worktree: options.worktree } : {}),
     ...(options.autoArchive !== undefined ? { autoArchive: options.autoArchive } : {}),
     ...(options.background !== undefined ? { background: options.background } : {}),
-    ...extractNodeAttachmentFields(options),
+    ...extractNodeAttachmentFields(options, caps),
     ...(options.worktreeName ? { worktreeName: options.worktreeName } : {}),
     ...(options.labels && Object.keys(options.labels).length > 0 ? { labels: options.labels } : {}),
   });
@@ -10122,6 +10195,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     background: _background,
     attachedNodeIds: _attachedNodeIds,
     primaryNodeId: _primaryNodeId,
+    hostExcluded: _hostExcluded,
     env: _env,
     workspaceId: _workspaceId,
     initialPrompt: _initialPrompt,

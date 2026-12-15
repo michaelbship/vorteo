@@ -88,9 +88,9 @@ final class WorkerViewModel: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Quit Vorteo Worker?"
-        alert.informativeText = "This will shut down both the menu bar monitor and the background Vorteo Worker daemon. Connected Hosts will not be able to run jobs on this machine until you start Vorteo Worker again."
-        alert.addButton(withTitle: "Quit Worker & Monitor")
+        alert.messageText = "Quit Vorteo Node?"
+        alert.informativeText = "This will shut down both the menu bar monitor and the background Vorteo Node daemon. Connected Hosts will not be able to run jobs on this machine until you start Vorteo Node again."
+        alert.addButton(withTitle: "Quit Node & Monitor")
         alert.addButton(withTitle: "Cancel")
         if let first = alert.buttons.first {
             first.hasDestructiveAction = true

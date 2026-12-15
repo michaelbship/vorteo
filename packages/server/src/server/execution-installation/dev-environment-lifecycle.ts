@@ -590,7 +590,7 @@ class Transition {
   async convertToNode(request: DevEnvironmentChange) {
     if (request.confirmConvert !== true)
       throw new DevEnvironmentConflict(
-        "Confirm conversion before replacing the Dev environment with a Worker.",
+        "Confirm conversion before replacing the Dev environment with a Node.",
       );
     if (this.record.state !== "active" && this.record.state !== "ignored")
       throw new DevEnvironmentConflict("Dev environment is already removed or converted.");
@@ -635,7 +635,7 @@ class Transition {
       const detail =
         error instanceof DevEnvironmentConflict
           ? error.message
-          : "Container conversion did not complete. Check Docker and Worker status and retry.";
+          : "Container conversion did not complete. Check Docker and Node status and retry.";
       await this.save({ detail });
       throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
     }
