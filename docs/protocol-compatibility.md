@@ -670,10 +670,17 @@ Provider snapshot entries may carry an optional `errorCode` beside `error`, a st
 
 ## Dev migration container control
 
-The Dev environment change request is a strict object, so an older Host rejects a request that carries a field or action it does not know. The Host therefore advertises each addition in `status.capabilities`, and the app sends the addition only when it is advertised:
+The Dev environment change request is a strict object, so an older Host rejects a request that carries a field or action it does not know. Each addition is therefore sent only to a Host that can read it. Three are advertised in `status.capabilities`:
 
 - `COMPAT(devMigrationExcludeAllConflicts)`, added 2026-12-14: `excludeAllConflicts` on `migrate-data`.
-- `COMPAT(devMigrationStopContainer)`, added 2026-12-15: `confirmStopContainer`, `acknowledgedRunningAgents` (full agent IDs) and `acknowledgedAgentsUnknown` on `migrate-data`, `remove` and `retry`, and the optional inventory fields `runningAgentIds` and `runningAgentsUnknown` that the app reads to build that confirmation. The three later fields have no gate of their own and ride on `stopContainer`: no Host was ever installed from a build that advertised `stopContainer` without them. Against a Host without it the wizard keeps the earlier wording, which tells the owner to stop Dev in Docker. An older app against a newer Host never sends the confirmation and receives the refusal, whose text also tells the owner to reload.
+- `COMPAT(devMigrationStopContainer)`, added 2026-12-15: `confirmStopContainer`, `acknowledgedRunningAgents` (full agent IDs) and `acknowledgedAgentsUnknown` on `migrate-data`, `remove` and `retry`, and the optional inventory fields `runningAgentIds` and `runningAgentsUnknown` that the app reads to build that confirmation. The later fields have no gate of their own and ride on `stopContainer`: no Host was ever installed from a build that advertised `stopContainer` without them. Against a Host without it the wizard keeps the earlier wording, which tells the owner to stop Dev in Docker. An older app against a newer Host never sends the confirmation and receives the refusal, whose text also tells the owner to reload.
 - `COMPAT(devMigrationQuitDocker)`, added 2026-12-15: the `quit-docker` action with `confirmQuitDocker`. Advertised only on macOS after the Dev container is removed.
+
+Two request fields added on 2026-12-15 have no capability flag. The app sends each only in answer to a status field that only a Host able to read the request field emits, so an older Host is never sent either:
+
+- `acknowledgeKeptFromHost` (a list of record paths) on `remove`, `retry` and `convert-to-node`, sent only when `status.migration.keptFromHostPending` lists conversations not yet in `status.migration.keptFromHostAcknowledged`. Both status fields are optional and new on the same date.
+- `keepEditedSupervisorConfig` on `convert-to-node`, sent only when `status.interruptedConversion.restoreProblem` is present. `interruptedConversion` is optional and new on the same date.
+
+The other optional status additions of that date need no gate because an older app ignores them: `keptFromHostConversations`, `bothChangedKeptHostCount` and `bothChangedPaths` on the migration result. An older app against a newer Host never sends either request field and receives the Host's refusal, whose text tells the owner to reload.
 
 Remove each gate after six months (2027-06-14 and 2027-06-15), once the supported Host floor includes it.

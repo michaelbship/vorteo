@@ -1,5 +1,21 @@
 import { z } from "zod";
 
+/**
+ * A conversation the Host imported from an earlier move whose Dev copy changed afterwards. The
+ * Host's thread was kept. `sessionId` and `cwd` say where Dev's newer session was copied on the
+ * Host, with no thread pointing at it, so the owner can resume it by hand.
+ */
+export const KeptFromHostConversationSchema = z.object({
+  path: z.string(),
+  title: z.string().optional(),
+  devUpdatedAt: z.string().optional(),
+  sessionId: z.string().optional(),
+  cwd: z.string().optional(),
+  /** Hash of Dev's copy when it was reported, so only a later change is asked about again. */
+  devSha256: z.string().optional(),
+});
+export type KeptFromHostConversation = z.infer<typeof KeptFromHostConversationSchema>;
+
 export const DevMigrationInventorySchema = z.object({
   sourceKind: z.enum(["bind-mount", "docker-cp", "unavailable"]),
   unavailableReason: z.enum(["container-absent", "no-bind-mount"]).optional(),
@@ -56,6 +72,12 @@ export const DevMigrationResultSchema = z.object({
   updatedOnRerunCount: z.number().int().nonnegative().optional(),
   bothChangedKeptHostCount: z.number().int().nonnegative().optional(),
   bothChangedPaths: z.array(z.string()).optional(),
+  /**
+   * Conversations the Host imported from an earlier move whose Dev copy changed afterwards. The
+   * Host's copy was kept; Dev's is only in this move's backup. Named so the owner can be asked
+   * before a cutover.
+   */
+  keptFromHostConversations: z.array(z.lazy(() => KeptFromHostConversationSchema)).optional(),
   excludedCount: z.number().int().nonnegative().optional(),
   excludedPaths: z.array(z.string()).optional(),
   conflictsCount: z.number().int().nonnegative().optional(),
@@ -94,6 +116,13 @@ export const DevMigrationStateSchema = z.object({
   workerHealthVerified: z.boolean().optional(),
   inventory: DevMigrationInventorySchema.optional(),
   result: DevMigrationResultSchema.optional(),
+  /**
+   * Every kept-from-Host conversation since the first move, by path. A later move adds to it and
+   * never removes from it: the latest move alone reports only what changed since the one before.
+   */
+  keptFromHostPending: z.array(KeptFromHostConversationSchema).optional(),
+  /** Paths of that set the owner has acknowledged for a cutover. */
+  keptFromHostAcknowledged: z.array(z.string()).optional(),
 });
 export type DevMigrationState = z.infer<typeof DevMigrationStateSchema>;
 
@@ -114,7 +143,8 @@ export const DevEnvironmentStatusSchema = z.object({
       // container itself when the owner confirms; the app sends confirmStopContainer,
       // acknowledgedRunningAgents and acknowledgedAgentsUnknown only when advertised, and a
       // Host that advertises it also reports runningAgentIds and runningAgentsUnknown in the
-      // inventory. Remove the gate after 2027-06-15.
+      // inventory, and accepts acknowledgeKeptFromHost and keepEditedSupervisorConfig. Remove the
+      // gate after 2027-06-15.
       stopContainer: z.boolean().optional(),
       // COMPAT(devMigrationQuitDocker): added 2026-12-15. The Host can quit Docker Desktop after
       // the Dev container is removed; the app sends the quit-docker action only when advertised.
@@ -123,6 +153,12 @@ export const DevEnvironmentStatusSchema = z.object({
     })
     .optional(),
   migration: DevMigrationStateSchema.optional(),
+  /**
+   * A conversion that did not finish left the Dev container's supervisor config edited (its
+   * legacy service does not start by itself). `restoreProblem` says why the saved original
+   * cannot be put back, when it cannot.
+   */
+  interruptedConversion: z.object({ restoreProblem: z.string().optional() }).optional(),
 });
 export type DevEnvironmentStatus = z.infer<typeof DevEnvironmentStatusSchema>;
 
@@ -167,6 +203,17 @@ export const DevEnvironmentChangeSchema = z
     acknowledgedAgentsUnknown: z.literal(true).optional(),
     /** The owner confirmed quitting Docker Desktop on the Host. */
     confirmQuitDocker: z.literal(true).optional(),
+    /**
+     * Paths of the kept-from-Host conversations the owner was shown and accepted for a cutover.
+     * The Host refuses when they are not exactly its unacknowledged set, so a list that changed
+     * since the dialog is asked about again. Sent only in response to a status that lists them.
+     */
+    acknowledgeKeptFromHost: z.array(z.string().min(1)).max(5000).optional(),
+    /**
+     * The saved original of the Dev container's supervisor config cannot be restored and the
+     * owner chose to keep the edited one: its legacy service will not start by itself.
+     */
+    keepEditedSupervisorConfig: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
@@ -195,6 +242,18 @@ export const DevEnvironmentChangeSchema = z
         input.acknowledgedAgentsUnknown === undefined) ||
       input.confirmStopContainer === true,
     { message: "Acknowledged agents are only valid with a confirmed container stop." },
+  )
+  .refine(
+    (input) =>
+      input.acknowledgeKeptFromHost === undefined ||
+      input.action === "remove" ||
+      input.action === "retry" ||
+      input.action === "convert-to-node",
+    { message: "Kept-from-Host acknowledgement is only valid for a cutover." },
+  )
+  .refine(
+    (input) => input.keepEditedSupervisorConfig !== true || input.action === "convert-to-node",
+    { message: "Keeping the edited supervisor config is only valid when converting." },
   )
   .refine((input) => (input.action === "quit-docker") === (input.confirmQuitDocker === true), {
     message: "Confirm quitting Docker only with the quit-docker action.",

@@ -295,6 +295,519 @@ async function startIsolatedHostDaemon(hostHome, staticDir, recordedCalls) {
   return { daemon, capturedLogs };
 }
 
+/**
+ * Real Dev image mode: `--real-dev-image <image> --node-binary <linux vorteo-node>`.
+ *
+ * The default run uses a bare placeholder container, so it never exercises a real supervisor, a
+ * booting legacy Dev daemon, or conversion to a Node. This mode starts the real Dev image with no
+ * network on a throwaway bind-mounted home and drives the lifecycle against it twice:
+ *   convert: confirmed stop then copy, a refused conversion when Dev writes after the Host's start,
+ *            then a Host-started conversion end to end, logging the migration digest before the
+ *            start, after the early legacy stop and after conversion.
+ *   remove:  confirmed stop then copy, Dev started and left to boot, removal refused because its
+ *            data changed, a second move, then removal.
+ * Like the default run it touches only its own temp root, container and recovery image.
+ */
+async function runRealDevImageMode(image, nodeBinary) {
+  const dm = await import(
+    path.join(
+      repoRoot,
+      "packages/server/dist/server/server/execution-installation/dev-migration.js",
+    )
+  );
+  const { devDockerCommand } = await import(
+    path.join(
+      repoRoot,
+      "packages/server/dist/server/server/execution-installation/dev-environment-docker.js",
+    )
+  );
+  const { applyPendingDevRegistryImport } = await import(
+    path.join(
+      repoRoot,
+      "packages/server/dist/server/server/migrations/dev-registry-import.migration.js",
+    )
+  );
+  const SUP = "/etc/personal-tailscale/supervisord.conf";
+  const dockerBin = await runCmd("which", ["docker"]);
+  const dockerSocket = (
+    await runCmd("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+  ).replace(/^unix:\/\//, "");
+  const realDevBefore = await snapshotRealDevContainers();
+  // The version the Host pins is its source checkout's; each scenario gets a stand-in checkout.
+  const pinnedVersion = JSON.parse(
+    await readFile(path.join(repoRoot, "packages/server/package.json"), "utf8"),
+  ).version;
+  const versionOut = await runCmd("file", [nodeBinary]);
+  assert.match(versionOut, /ELF 64-bit.*(aarch64|x86-64)/, "node binary must be a Linux build");
+  const arch = /aarch64/.test(versionOut) ? "arm64" : "amd64";
+  const sha = async (file) =>
+    createHash("sha256")
+      .update(await readFile(file))
+      .digest("hex");
+
+  const stopDelayIndex = process.argv.indexOf("--stop-delay-ms");
+  const stopDelayMs = stopDelayIndex === -1 ? 0 : Number(process.argv[stopDelayIndex + 1]);
+
+  async function scenario(kind) {
+    const runId = randomBytes(4).toString("hex");
+    const projectName = `vorteo-disposable-e2e-${runId}`;
+    const containerName = `${projectName}-paseo-1`;
+    const baseDir = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), `vorteo-disposable-e2e-${runId}-`)),
+    );
+    const log = (message) => console.log(`[e2e:${kind}] ${message}`);
+    let containerId = "";
+    let recoveryImageId = "";
+    try {
+      const installRoot = path.join(baseDir, "install");
+      const stateDir = path.join(installRoot, "state");
+      const hostHome = path.join(baseDir, "host-paseo");
+      const hostOsHome = path.join(baseDir, "host-os-home");
+      const containerDir = path.join(baseDir, "container");
+      const devHome = path.join(containerDir, "data", "home");
+      const devPaseo = path.join(devHome, ".paseo");
+      const projectsRoot = path.join(baseDir, "projects");
+      const payloadDir = path.join(baseDir, "worker-payload");
+      const sourceDir = path.join(baseDir, "source");
+      for (const dir of [
+        stateDir,
+        hostHome,
+        hostOsHome,
+        devHome,
+        projectsRoot,
+        payloadDir,
+        sourceDir,
+      ])
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(sourceDir, "package.json"),
+        JSON.stringify({ version: pinnedVersion }),
+      );
+      await writeFile(
+        path.join(hostHome, "projects-folder.json"),
+        JSON.stringify({ root: projectsRoot }),
+      );
+
+      // Version-pinned worker payload, laid out as a Host stages it.
+      const assetName = `vorteo-node-linux-${arch}`;
+      const installer = path.join(repoRoot, "scripts/vorteo-node/install-node.sh");
+      await writeFile(path.join(payloadDir, assetName), await readFile(nodeBinary), {
+        mode: 0o755,
+      });
+      await writeFile(path.join(payloadDir, "install-node.sh"), await readFile(installer), {
+        mode: 0o755,
+      });
+      await writeFile(path.join(payloadDir, "VERSION"), `${pinnedVersion}\n`);
+      await writeFile(
+        path.join(payloadDir, "SHA256SUMS.txt"),
+        `${await sha(path.join(payloadDir, assetName))}  ${assetName}\n${await sha(installer)}  install-node.sh\n`,
+      );
+
+      const composeFile = path.join(containerDir, "docker-compose.yml");
+      await writeFile(
+        composeFile,
+        [
+          "services:",
+          "  paseo:",
+          `    image: ${image}`,
+          `    container_name: ${containerName}`,
+          "    network_mode: none",
+          "    environment:",
+          `      PASEO_PASSWORD: disposable-${runId}`,
+          "      PASEO_NETWORK_MODE: gate",
+          "      PASEO_HOSTNAMES: disposable-e2e.invalid",
+          "      PASEO_CORS_ORIGINS: https://disposable-e2e.invalid",
+          "    volumes:",
+          `      - ${devHome}:/home/paseo`,
+          `      - ${projectsRoot}:/workspace`,
+          "",
+        ].join("\n"),
+      );
+      await runCmd("docker", ["compose", "-p", projectName, "-f", composeFile, "up", "-d"]);
+      containerId = await runCmd("docker", ["inspect", "--format", "{{.Id}}", containerName]);
+      const supervisor = (program) =>
+        runCmd("docker", [
+          "exec",
+          containerName,
+          "sh",
+          "-c",
+          `supervisorctl -c ${SUP} status ${program} || true`,
+        ]).catch(() => "");
+      const waitLegacyRunning = async () => {
+        for (let i = 0; i < 40; i += 1) {
+          if (/RUNNING/.test(await supervisor("paseo"))) return;
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+        }
+        throw new Error(`legacy Dev daemon did not boot: ${await supervisor("paseo")}`);
+      };
+      const isRunning = async () =>
+        (await runCmd("docker", ["inspect", "--format", "{{.State.Running}}", containerName])) ===
+        "true";
+      await waitLegacyRunning();
+      await new Promise((resolve) => setTimeout(resolve, 15_000));
+      log(
+        `real Dev image booted in ${containerName} (${containerId.slice(0, 12)}), legacy daemon RUNNING`,
+      );
+
+      // One ordinary conversation beside whatever the real daemon created for itself.
+      await mkdir(path.join(devPaseo, "agents", "workspace-app"), { recursive: true });
+      await writeFile(
+        path.join(devPaseo, "agents", "workspace-app", "e2e-conv-1.json"),
+        JSON.stringify(
+          makeStoredAgent(
+            "e2e-conv-1",
+            "/workspace/app",
+            "Disposable Thread",
+            // A conversation that was running when Dev was stopped: what a booting legacy
+            // daemon would rewrite to closed.
+            kind === "convert-running" ? { lastStatus: "running", resumeOnStartup: true } : {},
+          ),
+        ),
+      );
+
+      const configFile = path.join(installRoot, "config.json");
+      const setupFile = path.join(installRoot, "setup.json");
+      await writeFile(
+        configFile,
+        JSON.stringify({
+          public: {
+            version: 1,
+            installationId: randomUUID(),
+            origin: "https://disposable-e2e.invalid",
+            environments: [
+              { kind: "host", serverId: "srv_e2e_host", endpoint: "127.0.0.1:1", useTls: false },
+              {
+                kind: "container",
+                serverId: "srv_e2e_dev",
+                endpoint: "127.0.0.1:2",
+                useTls: false,
+              },
+            ],
+          },
+          webDistDir: path.join(baseDir, "host-static"),
+          stateDir,
+          listenPort: 41999,
+          ownerPasswordHash: "$2-disposable-e2e",
+          hostAgentTokenHash: "a".repeat(64),
+          containerAgentTokenHash: "b".repeat(64),
+          host: {
+            endpoint: "127.0.0.1:1",
+            password: "disposable-host-password",
+            launchdService: "gui/501/local.vorteo.disposable.e2e.host",
+          },
+          container: { endpoint: "127.0.0.1:2", password: "disposable-dev-password" },
+          deployment: {
+            installRoot,
+            sourceDirectory: sourceDir,
+            hostHome,
+            containerDirectory: containerDir,
+            containerHome: devHome,
+          },
+        }),
+        { mode: 0o600 },
+      );
+      await writeFile(
+        setupFile,
+        JSON.stringify({
+          configurationFile: configFile,
+          docker: dockerBin,
+          socket: dockerSocket,
+          containerId,
+        }),
+        { mode: 0o600 },
+      );
+
+      const digest = async () =>
+        (
+          await dm.inspectLegacyDevData({
+            source: { kind: "bind-mount", devPaseoHome: devPaseo, devHome },
+            hostPaseoHome: hostHome,
+          })
+        ).sourceDigest;
+      // Per-file hashes of the Dev home, to name what changed when the digest moves.
+      const fileHashes = async () => {
+        const out = await runCmd("sh", [
+          "-c",
+          'cd "$1" && find .paseo .claude .codex .pi -type f 2>/dev/null | sort | xargs shasum -a 256 2>/dev/null || true',
+          "sh",
+          devHome,
+        ]);
+        return new Map(
+          out
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => [line.slice(66), line.slice(0, 64)]),
+        );
+      };
+      const changedFiles = (before, after) =>
+        [...new Set([...before.keys(), ...after.keys()])].filter(
+          (file) => before.get(file) !== after.get(file),
+        );
+      // Hooks on the real Docker runner: observe the Host's own calls without changing them.
+      const hooks = { afterContainerStart: null, afterLegacyStopped: null };
+      const dockerCommand = async (engine, args) => {
+        const out = await devDockerCommand(engine, args);
+        if (args[0] === "container" && args[1] === "start") await hooks.afterContainerStart?.();
+        if (
+          args.includes('supervisorctl -c "$1" status paseo || true') &&
+          /STOPPED|EXITED|FATAL/.test(out)
+        )
+          await hooks.afterLegacyStopped?.();
+        return out;
+      };
+      const lifecycle = createDevEnvironmentLifecycle({
+        configFile,
+        setupFile,
+        hostOsHome,
+        workerPayloadDir: payloadDir,
+        assertIdle: async () => {},
+        activateConfig: async () => {},
+        dockerCommand,
+      });
+      const transition = (request) =>
+        lifecycle.transition({ ...request, revision: lifecycle.status().revision });
+
+      const inspected = await transition({ action: "inspect-migration" });
+      assert.equal(inspected.migration?.inventory?.devContainerRunning, true);
+      await assert.rejects(transition({ action: "migrate-data" }), /still running/i);
+      assert.equal(await isRunning(), true, "an unconfirmed move must not stop Dev");
+      let moved = await transition({ action: "migrate-data", confirmStopContainer: true });
+      const firstResult = moved.migration?.result;
+      if ((firstResult?.conflictsCount ?? 0) > 0) {
+        // What a real Dev home yields on its own; the wizard's "Leave out" is the way through.
+        log(
+          `move reported ${firstResult.conflictsCount} conflict(s): ${(firstResult.conflictPaths ?? []).join(", ")}`,
+        );
+        moved = await transition({ action: "migrate-data", excludeAllConflicts: true });
+        log(`left out: ${(moved.migration?.result?.excludedPaths ?? []).join(", ")}`);
+      }
+      assert.equal(await isRunning(), false, "the Host stops Dev for a confirmed move");
+      const movedDigest = moved.migration?.sourceDigest;
+      assert.equal(await digest(), movedDigest);
+      log(
+        `confirmed stop then copy PASS: ${moved.migration?.result?.filesCopied} files copied, digest ${movedDigest?.slice(0, 16)}`,
+      );
+      // Apply whatever the move staged for Host startup; a nearly empty home may stage nothing.
+      const imported = await applyPendingDevRegistryImport(hostHome);
+      log(`Host startup import applied=${imported.applied}`);
+
+      const confInContainer = `${containerName}:${SUP}`;
+      const readConf = async () => {
+        const out = path.join(baseDir, `conf-${randomBytes(3).toString("hex")}`);
+        await runCmd("docker", ["cp", "-L", confInContainer, out]);
+        return readFile(out);
+      };
+      // Owner and permission bits as the container holds them, from the archive header.
+      const confOwner = async () => {
+        const { stdout } = await execFileAsync("docker", ["cp", confInContainer, "-"], {
+          encoding: "buffer",
+          maxBuffer: 10 * 1024 * 1024,
+        });
+        const octal = (offset) =>
+          Number.parseInt(stdout.subarray(offset, offset + 7).toString(), 8);
+        return `${octal(108)}:${octal(116)} ${octal(100).toString(8)}`;
+      };
+      const ownerAtRest = await confOwner();
+      if (kind === "convert-fails") {
+        // Fail after the config edit and the start: the pinned payload no longer verifies.
+        const original = await readConf();
+        await writeFile(
+          path.join(payloadDir, "SHA256SUMS.txt"),
+          `${"0".repeat(64)}  ${assetName}\n${await sha(installer)}  install-node.sh\n`,
+        );
+        await assert.rejects(
+          transition({
+            action: "convert-to-node",
+            confirmConvert: true,
+            nodeProfile: "scoped-user",
+          }),
+          /checksum mismatch/i,
+        );
+        assert.equal(await isRunning(), false);
+        assert.equal(lifecycle.status().state, "active");
+        assert.ok(original.equals(await readConf()), "supervisor config must be restored exactly");
+        assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
+        log(
+          `failed conversion PASS: container stopped, supervisor config restored byte for byte (${original.length} bytes), owner and mode ${ownerAtRest} before and after`,
+        );
+      } else if (kind.startsWith("convert")) {
+        const lateWrite = path.join(devPaseo, "agents", "workspace-app", "e2e-late.json");
+        hooks.afterContainerStart = async () =>
+          writeFile(
+            lateWrite,
+            JSON.stringify(makeStoredAgent("e2e-late", "/workspace/app", "Late")),
+          );
+        await assert.rejects(
+          transition({
+            action: "convert-to-node",
+            confirmConvert: true,
+            nodeProfile: "scoped-user",
+          }),
+          /changed after migration/i,
+        );
+        assert.equal(await isRunning(), false, "a refused conversion stops the container again");
+        assert.equal(lifecycle.status().state, "active");
+        hooks.afterContainerStart = null;
+        await rm(lateWrite);
+        assert.equal(await digest(), movedDigest);
+        assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
+        log(
+          "failed post-stop check PASS: write after the Host's start refused, container stopped again",
+        );
+
+        log(`digest before start:      ${(await digest())?.slice(0, 16)}`);
+        const beforeStart = await fileHashes();
+        if (stopDelayMs > 0) {
+          // Let the legacy daemon win the race on purpose: it gets this long before the Host's
+          // first call in the started container.
+          hooks.afterContainerStart = async () => {
+            hooks.afterContainerStart = null;
+            await new Promise((resolve) => setTimeout(resolve, stopDelayMs));
+          };
+          log(`delaying the Host's first call after start by ${stopDelayMs} ms`);
+        }
+        hooks.afterLegacyStopped = async () => {
+          hooks.afterLegacyStopped = null;
+          log(`digest after early stop:  ${(await digest())?.slice(0, 16)}`);
+          log(
+            `files changed across start and early stop: ${changedFiles(beforeStart, await fileHashes()).join(", ") || "none"}`,
+          );
+        };
+        const converted = await transition({
+          action: "convert-to-node",
+          confirmConvert: true,
+          nodeProfile: "scoped-user",
+        });
+        log(`digest after conversion:  ${(await digest())?.slice(0, 16)}`);
+        assert.equal(converted.state, "converted");
+        assert.equal(converted.migration?.workerHealthVerified, true);
+        recoveryImageId = converted.recoveryImageId ?? "";
+        assert.equal(await isRunning(), true);
+        assert.match(await supervisor("vorteo-worker"), /RUNNING/);
+        const legacy = (await supervisor("paseo")).trim();
+        // "Not started" is supervisor's word for a program that never ran since it booted.
+        assert.match(legacy, /STOPPED\s+Not started/, `legacy service ran: ${legacy}`);
+        const confFacts = await runCmd("docker", [
+          "exec",
+          containerName,
+          "sh",
+          "-c",
+          `stat -c '%U:%G %a' ${SUP}; sed -n '/^\\[program:paseo\\]/,/^\\[/p' ${SUP} | grep -i autostart; grep -c 'BEGIN VORTEO-WORKER' ${SUP}`,
+        ]);
+        log(
+          `legacy service: ${legacy}; config owner/mode, paseo autostart, worker blocks: ${confFacts.replace(/\n/g, " | ")}`,
+        );
+        log(`Host-started convert PASS: worker ${(await supervisor("vorteo-worker")).trim()}`);
+      } else {
+        await runCmd("docker", ["start", containerName]);
+        await waitLegacyRunning();
+        await new Promise((resolve) => setTimeout(resolve, 25_000));
+        const remove = () =>
+          transition({ action: "remove", confirmRemoval: true, confirmStopContainer: true });
+        const bootedDigest = await digest();
+        log(
+          `digest after Dev booted again: ${bootedDigest?.slice(0, 16)} (moved ${movedDigest?.slice(0, 16)})`,
+        );
+        if (bootedDigest !== movedDigest) {
+          await assert.rejects(remove(), /changed after migration/i);
+          assert.equal(lifecycle.status().state, "active");
+          log("remove of a Dev whose data changed PASS: refused, nothing removed");
+        }
+        const unacknowledgedKept = () => {
+          const migration = lifecycle.status().migration;
+          const done = new Set(migration?.keptFromHostAcknowledged ?? []);
+          const paths = (migration?.keptFromHostPending ?? [])
+            .map((item) => item.path)
+            .filter((item) => !done.has(item));
+          return paths.length > 0 ? paths : undefined;
+        };
+        // A move the owner starts by hand first, then the one the wizard makes before a cutover:
+        // the second finds nothing new, and the gate must still hold for what the first kept.
+        const manual = await transition({ action: "migrate-data", confirmStopContainer: true });
+        await applyPendingDevRegistryImport(hostHome);
+        log(
+          `manual move after Dev ran PASS: ${manual.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host`,
+        );
+        const again = await transition({ action: "migrate-data", confirmStopContainer: true });
+        assert.equal(await isRunning(), false);
+        assert.equal(again.migration?.result?.conflictsCount ?? 0, 0);
+        await applyPendingDevRegistryImport(hostHome);
+        log(
+          `re-move after import PASS: ${again.migration?.result?.filesCopied} copied, ${again.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host, ${again.migration?.result?.systemEntriesSkipped ?? 0} system entries skipped`,
+        );
+        // The Host kept its copy of a conversation Dev changed: removal waits for the owner.
+        if ((unacknowledgedKept()?.length ?? 0) > 0) {
+          await assert.rejects(remove(), /changed in Dev after the Host imported them/i);
+          log(
+            `kept-from-Host gate PASS: removal refused until acknowledged (${JSON.stringify(lifecycle.status().migration?.keptFromHostPending)})`,
+          );
+        }
+        const removed = await transition({
+          action: "remove",
+          confirmRemoval: true,
+          confirmStopContainer: true,
+          acknowledgeKeptFromHost: unacknowledgedKept(),
+        });
+        assert.equal(removed.state, "removed");
+        recoveryImageId = removed.recoveryImageId ?? "";
+        assert.equal(
+          await runCmd("docker", [
+            "ps",
+            "-a",
+            "--filter",
+            `name=${containerName}`,
+            "--format",
+            "{{.ID}}",
+          ]),
+          "",
+        );
+        log(
+          `remove after stop PASS: container gone, recovery image ${recoveryImageId.slice(0, 19)}`,
+        );
+      }
+    } finally {
+      await runCmd("docker", ["rm", "-f", containerName]).catch(() => {});
+      if (recoveryImageId) await runCmd("docker", ["rmi", "-f", recoveryImageId]).catch(() => {});
+      if (containerId)
+        await runCmd("docker", [
+          "rmi",
+          "-f",
+          `vorteo-dev-recovery:${containerId.slice(0, 12)}`,
+        ]).catch(() => {});
+      await rm(baseDir, { recursive: true, force: true }).catch(() => {});
+      const lingering = await runCmd("docker", [
+        "ps",
+        "-a",
+        "--filter",
+        `name=${projectName}`,
+        "--format",
+        "{{.ID}}",
+      ]);
+      assert.equal(lingering, "", `Lingering disposable container found: ${lingering}`);
+    }
+  }
+
+  // `--scenarios convert,convert,remove` repeats or narrows the run; the default is one of each.
+  const scenariosIndex = process.argv.indexOf("--scenarios");
+  const scenarios =
+    scenariosIndex === -1 ? ["convert", "remove"] : process.argv[scenariosIndex + 1].split(",");
+  for (const kind of scenarios) await scenario(kind);
+  assert.deepEqual(
+    await snapshotRealDevContainers(),
+    realDevBefore,
+    "Real Dev container state changed!",
+  );
+  console.log("[e2e] Real Dev image mode PASS; real Dev container state unchanged.");
+}
+
+const realDevImageIndex = process.argv.indexOf("--real-dev-image");
+if (realDevImageIndex !== -1) {
+  const nodeBinaryIndex = process.argv.indexOf("--node-binary");
+  assert.ok(nodeBinaryIndex !== -1, "--real-dev-image needs --node-binary <linux vorteo-node>");
+  await runRealDevImageMode(process.argv[realDevImageIndex + 1], process.argv[nodeBinaryIndex + 1]);
+  process.exit(0);
+}
+
 const runId = randomBytes(4).toString("hex");
 const projectName = `vorteo-disposable-e2e-${runId}`;
 const containerName = `${projectName}-paseo-1`;
