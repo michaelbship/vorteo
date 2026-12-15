@@ -2558,6 +2558,47 @@ export class InstallationRestarts {
     return { ...next };
   }
 
+  /**
+   * Ends the Host restart of an upgrade the owner cancelled, in whatever phase it is. Synchronous,
+   * so the job is terminal before anything else runs.
+   * - Not dispatched (waiting, building, or holding turns): rejected, like a cancelled queued
+   *   restart. The dispatch path rechecks the status after every await and starts nothing.
+   * - Dispatched: failed, without replay or rollback. The coordinator stops following it, and the
+   *   installer's next phase check refuses: before the release link switches when it is still
+   *   validating, before interface publication when the Host is already restarting. A restart
+   *   the supervisor has already been asked for cannot be recalled, so the Host may be half
+   *   updated.
+   * Returns "ended" when the job is missing or already finished.
+   */
+  cancelForUpgrade(id: string): "queued" | "dispatched" | "ended" {
+    this.requireActive();
+    const job = this.jobs.find((candidate) => candidate.id === id);
+    if (!job || !["pending", "approved", "running"].includes(job.status)) return "ended";
+    const dispatched = job.status === "running";
+    this.replace({
+      ...job,
+      status: dispatched ? "failed" : "rejected",
+      detail: dispatched
+        ? "Cancelled with its upgrade after dispatch. The coordinator stopped following it and rolled nothing back; the Host may be half updated."
+        : "Cancelled with its upgrade before dispatch. The Host was not restarted.",
+    });
+    this.candidateChecks.get(id)?.abort();
+    return dispatched ? "dispatched" : "queued";
+  }
+
+  /**
+   * Releases a finished job's hold on new messages now. A drain releases it too, but only when
+   * it next starts, and a drain that is still awaiting a dispatch does not start. False when the
+   * target did not confirm; the drain then retries, as for any finished hold.
+   */
+  async releaseHoldNow(id: string): Promise<boolean> {
+    const job = this.jobs.find((candidate) => candidate.id === id);
+    if (!job || !["rejected", "failed", "succeeded"].includes(job.status)) return false;
+    if (!job.finishCurrentTurns && !job.continuationCaptureRequested) return true;
+    if (!job.holdReleased) await this.releaseCompletedHold(job);
+    return this.jobs.find((candidate) => candidate.id === id)?.holdReleased === true;
+  }
+
   private validateOperationDecisions(
     job: RestartJob,
     decision: RestartDecision,

@@ -39,6 +39,10 @@ interface ManagedJob {
   status: string;
 }
 type UpgradeCancellation = "cancel" | "cancel-remaining";
+/** Upgrades also report the safe wait they are paused at, which picks the way a running one ends. */
+type ManagedUpgrade = ManagedJob & { safeWait?: unknown };
+/** Named in the cancelled upgrade's detail, where the owner's own cancel says "the owner". */
+const AGENT_CANCEL = "a Host agent under maintenance delegation";
 /** Coordinator updates and settings changes; both restart the coordinator once approved. */
 export interface CoordinatorRestartQueues {
   follow(): {
@@ -61,13 +65,15 @@ export interface CoordinatorRestartQueues {
   } | null;
   /** Source upgrades on a Stable installation, awaiting dispatch or paused at a safe wait. */
   sourceUpgrades?: () => {
-    list(): ManagedJob[];
+    list(): ManagedUpgrade[];
     decide(id: string, revision: string, decision: UpgradeCancellation): Promise<ManagedJob>;
+    cancelRunning(id: string, by: string): Promise<ManagedJob>;
   } | null;
   /** Release upgrades awaiting dispatch or paused at a safe wait. */
   releaseUpgrades?: () => {
-    list(): ManagedJob[];
+    list(): ManagedUpgrade[];
     decide(id: string, revision: string, decision: UpgradeCancellation): ManagedJob;
+    cancelRunning(id: string, by: string): Promise<ManagedJob>;
   } | null;
 }
 interface Queue {
@@ -75,14 +81,19 @@ interface Queue {
   cancel(input: Cancellation): ManagedJob | Promise<ManagedJob>;
 }
 /**
- * An upgrade awaiting dispatch ends by `cancel`. A running one ends only by `cancel-remaining`:
- * the upgrader accepts it while the upgrade is paused at a safe wait, such as waiting for Dev's
- * current work, keeps the finished steps and refuses during any other running step.
+ * An upgrade awaiting dispatch ends by `cancel`. One paused at a safe wait, such as waiting for
+ * Dev's current work, ends by `cancel-remaining`, which the upgrader accepts only between its
+ * polls. Any other running upgrade ends by Cancel install (`cancel-running`), the agent door of
+ * the owner's button: it ends the upgrade's Host job and releases its hold on new messages too.
  */
-function upgradeCancellation(jobs: ManagedJob[], id: string): UpgradeCancellation {
+function upgradeCancellation(
+  jobs: ManagedUpgrade[],
+  id: string,
+): UpgradeCancellation | "cancel-running" {
   const job = jobs.find((item) => item.id === id);
   if (!job) throw new RestartRequestError("Installation request is missing");
-  return job.status === "running" ? "cancel-remaining" : "cancel";
+  if (job.status !== "running") return "cancel";
+  return job.safeWait ? "cancel-remaining" : "cancel-running";
 }
 function digest(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -225,11 +236,10 @@ export class InstallationManagement {
         cancel: (input) => {
           const sources = this.coordinatorRestarts?.sourceUpgrades?.();
           if (!sources) throw new RestartRequestError("Source upgrades are unavailable");
-          return sources.decide(
-            input.id,
-            input.revision,
-            upgradeCancellation(sources.list(), input.id),
-          );
+          const decision = upgradeCancellation(sources.list(), input.id);
+          return decision === "cancel-running"
+            ? sources.cancelRunning(input.id, AGENT_CANCEL)
+            : sources.decide(input.id, input.revision, decision);
         },
       },
       "release-upgrade": {
@@ -237,11 +247,10 @@ export class InstallationManagement {
         cancel: (input) => {
           const upgrades = this.coordinatorRestarts?.releaseUpgrades?.();
           if (!upgrades) throw new RestartRequestError("Release upgrades are unavailable");
-          return upgrades.decide(
-            input.id,
-            input.revision,
-            upgradeCancellation(upgrades.list(), input.id),
-          );
+          const decision = upgradeCancellation(upgrades.list(), input.id);
+          return decision === "cancel-running"
+            ? upgrades.cancelRunning(input.id, AGENT_CANCEL)
+            : upgrades.decide(input.id, input.revision, decision);
         },
       },
     };

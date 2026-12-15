@@ -138,7 +138,7 @@ import { installationHasDev, readExecutionInstallation } from "./policy";
 import { isDemoSession } from "@/demo/mode";
 import { InstallationClient, requestInstallationOwner, hasInstallationConnections } from "./client";
 import { SafetySnapshotsCard } from "./safety-snapshots";
-import { CoordinatorFollowCard } from "./installation-upgrade-card";
+import { CoordinatorFollowCard, InstallationUpgradeCard } from "./installation-upgrade-card";
 import { InstallationChangesCard } from "./installation-change-card";
 import { SourceUpgradesCard } from "./source-upgrades-card";
 import { CoordinatorSettingsCard } from "./coordinator-settings-card";
@@ -1149,6 +1149,7 @@ function InstallationSystemDetailsBody({
             ) : null}
             {target === "host" ? (
               <>
+                <InstallationUpgradeCard client={panelClient} />
                 <SafetySnapshotsCard client={panelClient} />
                 <CoordinatorFollowCard client={panelClient} />
                 <CoordinatorSettingsCard client={panelClient} />

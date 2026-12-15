@@ -328,6 +328,11 @@ export const UpgradeStatusSchema = z.object({
    * System Health can offer Dismiss on each failure. Older coordinators omit it.
    */
   acknowledgesFailures: z.literal(true).optional(),
+  /**
+   * The coordinator accepts `cancel-running` on an approved or running upgrade, so the
+   * interface can offer Cancel install. Older coordinators omit it and refuse the decision.
+   */
+  cancelsRunning: z.literal(true).optional(),
 });
 export type UpgradeStatus = z.infer<typeof UpgradeStatusSchema>;
 
@@ -340,7 +345,10 @@ export type UpgradeRequest = z.infer<typeof UpgradeRequestSchema>;
  * upgrade waiting for current work it stops waiting; `approve-after-work` waits for current work
  * first; `acknowledge` dismisses the notice of a finished automatic upgrade, or any failed upgrade on a
  * coordinator that reports `acknowledgesFailures`. Send the last two
- * only when the status has `policy`.
+ * only when the status has `policy`. `cancel-running` ends an approved or running upgrade at
+ * any step: finished steps stay, the rest are skipped, nothing is rolled back and the hold on
+ * new messages is released. Its `revision` is not compared, because a running upgrade's
+ * revision changes with every step. Send it only when the status has `cancelsRunning`.
  */
 export const UpgradeDecisionSchema = z.strictObject({
   revision: z.string().uuid(),
@@ -350,6 +358,7 @@ export const UpgradeDecisionSchema = z.strictObject({
     "reject",
     "cancel",
     "cancel-remaining",
+    "cancel-running",
     "defer-dev",
     "retry-wait",
     "acknowledge",
@@ -408,6 +417,8 @@ export const SourceUpgradeStatusSchema = z.object({
     until: z.string().datetime().optional(),
   }),
   upgrades: z.array(SourceUpgradeSchema),
+  /** As `cancelsRunning` on release upgrades: `cancel-running` is accepted here. */
+  cancelsRunning: z.literal(true).optional(),
 });
 export type SourceUpgradeStatus = z.infer<typeof SourceUpgradeStatusSchema>;
 
@@ -431,6 +442,7 @@ export const SourceUpgradeDecisionSchema = z.strictObject({
     "reject",
     "cancel",
     "cancel-remaining",
+    "cancel-running",
     "defer-dev",
     "retry-wait",
   ]),

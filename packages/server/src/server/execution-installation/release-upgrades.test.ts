@@ -1,7 +1,7 @@
 import { InstallationManagement } from "./management.js";
 import { changeMaintenanceDelegation, maintenanceDelegationStatus } from "./owner-delegation.js";
 import { ReleaseUpdates } from "./release-updates.js";
-import { InstallationRestarts, type RestartExecutor } from "./restarts.js";
+import { InstallationRestarts, type RestartExecutor, type RestartJournal } from "./restarts.js";
 import { createInstallationSnapshots } from "./snapshots.js";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -83,6 +83,8 @@ function fakePorts(changes: Partial<UpgradePorts> = {}) {
       return "00000000-0000-4000-8000-00000000000a";
     },
     hostUpdate: () => ({ status: hostJob, detail: `Host job ${hostJob}` }),
+    cancelHostUpdate: () => "queued",
+    releaseHostHold: async () => true,
     hostRelease: () => "/releases/new",
     runningRelease: () => "/releases/old",
     coordinatorRelease: () => "/releases/old",
@@ -643,6 +645,133 @@ test.each(["cancel-remaining", "defer-dev"] as const)(
     );
   },
 );
+
+/**
+ * An upgrade whose Host step runs through a real restart queue, with one Host turn still
+ * running. `install` stands in for the Host installer once the job is dispatched.
+ */
+function queuedHost(install: NonNullable<RestartExecutor["installUpdate"]>) {
+  let saved: ReturnType<RestartJournal["read"]> = [];
+  const release = vi.fn(async () => true);
+  const installUpdate = vi.fn(install);
+  const restarts = new InstallationRestarts(
+    {
+      read: () => structuredClone(saved),
+      write: (jobs) => {
+        saved = structuredClone(jobs);
+      },
+    },
+    {
+      restart: async () => "ready",
+      restartWhenIdle: async () => "ready",
+      inspect: async () => ({
+        target: "host",
+        checkedAt: new Date().toISOString(),
+        agents: [{ id: "task", title: "A running turn", status: "running" }],
+        pendingStarts: 0,
+        idleRestartSupported: true,
+        error: null,
+      }),
+      holdCurrentTurns: async () => {},
+      releaseCurrentTurns: async () => {},
+      captureRestartContinuation: async () => {},
+      releaseRestartContinuation: release,
+      prepareInstallation: async () => {},
+      installUpdate,
+      verifyLateHostUpdate: async () => {
+        throw new Error("The Host does not answer");
+      },
+    } as RestartExecutor,
+  );
+  const update = {
+    sourceCommit: RELEASE_COMMIT,
+    baseCommit: INSTALLED_COMMIT,
+    sha256: "c".repeat(64),
+    bytes: 12,
+  };
+  const fake = fakePorts({
+    requestHostUpdate: async (upgrade) => {
+      const job = restarts.request(
+        { target: "host", reason: `Upgrade (${upgrade.id})` },
+        "owner",
+        update,
+      );
+      const decision = upgrade.restart === "after-work" ? "finish-current-turns" : "approve";
+      return restarts.decide(job.id, job.revision, decision, update.sha256).id;
+    },
+    hostUpdate: (id) => {
+      const job = restarts.list().find((item) => item.id === id);
+      if (job?.status === "succeeded") return { status: "succeeded", detail: job.detail };
+      const over = !job || job.status === "failed" || job.status === "rejected";
+      return { status: over ? "failed" : "running", detail: job?.detail ?? "" };
+    },
+    cancelHostUpdate: (id) => restarts.cancelForUpgrade(id),
+    releaseHostHold: (id) => restarts.releaseHoldNow(id),
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  return { upgrades, restarts, release, installUpdate, hostJob: () => restarts.list()[0] };
+}
+
+const CANCELLED_AT_HOST = {
+  status: "cancelled",
+  steps: ["succeeded", "succeeded", "skipped", "skipped", "skipped"],
+};
+
+test("Cancel install ends a Host job that still waits for turns and releases its hold at once", async () => {
+  const { upgrades, restarts, release, installUpdate, hostJob } = queuedHost(async () => "unused");
+  const pending = await upgrades.request("release-26.10.3000");
+  // Nothing is installing yet, so there is nothing for Cancel install to end.
+  await expect(upgrades.cancelRunning(pending.id, "the owner")).rejects.toThrow("not installing");
+  upgrades.decide(pending.id, pending.revision, "approve-after-work");
+  await upgrades.drain();
+  // The queue builds, then holds new messages while the running turn finishes.
+  await restarts.drain();
+  expect(hostJob()).toMatchObject({ status: "approved", continuationCaptureRequested: true });
+
+  const done = await upgrades.cancelRunning(pending.id, "the owner");
+  expect(done.detail).toContain("the owner");
+  expect(done.detail).not.toContain("half done");
+  expect(statuses(upgrades)).toEqual(CANCELLED_AT_HOST);
+  // Released by the cancel itself, before any later queue tick.
+  expect(hostJob()).toMatchObject({ status: "rejected", holdReleased: true });
+  expect(release).toHaveBeenCalledWith("host", hostJob().id, "cancelled");
+
+  await restarts.drain();
+  await upgrades.drain();
+  expect(installUpdate).not.toHaveBeenCalled();
+  expect(upgrades.dispatching()).toBe(false);
+  await expect(upgrades.cancelRunning(pending.id, "the owner")).rejects.toThrow("not installing");
+});
+
+test("Cancel install stops following a Host job that is activating and says it may be half done", async () => {
+  const activating = Promise.withResolvers<string>();
+  const { upgrades, restarts, release, installUpdate, hostJob } = queuedHost(
+    async (_job, options) => {
+      options.onPhase?.("readiness");
+      return activating.promise;
+    },
+  );
+  const running = await approved(upgrades);
+  await upgrades.drain();
+  const dispatch = restarts.drain();
+  await vi.waitFor(() => expect(installUpdate).toHaveBeenCalled());
+  expect(hostJob().status).toBe("running");
+
+  const done = await upgrades.cancelRunning(running.id, "the owner");
+  expect(done.detail).toContain("half done");
+  expect(statuses(upgrades)).toEqual(CANCELLED_AT_HOST);
+  expect(hostJob()).toMatchObject({ status: "failed", holdReleased: true });
+  expect(release).toHaveBeenCalledOnce();
+
+  // The installer's late answer is not applied, and nothing follows or replays the job.
+  activating.resolve("Installed");
+  await dispatch;
+  await restarts.drain();
+  await upgrades.drain();
+  expect(hostJob().status).toBe("failed");
+  expect(installUpdate).toHaveBeenCalledOnce();
+  expect(statuses(upgrades)).toEqual(CANCELLED_AT_HOST);
+});
 
 test("a delegated Host agent cancels a paused upgrade through installation management, never mid-poll", async () => {
   if (typeof process.getuid !== "function") return;

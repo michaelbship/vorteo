@@ -8,8 +8,8 @@ import { settingsStyles } from "@/styles/settings";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { useVortonTouch } from "@/vorton-touch";
-import { canRetryUpgradeWait } from "./installation-upgrades-model";
-import { confirmWaitAction } from "./installation-upgrade-card";
+import { canCancelInstall, canRetryUpgradeWait } from "./installation-upgrades-model";
+import { confirmCancelInstall, confirmWaitAction } from "./installation-upgrade-card";
 import type { InstallationClient } from "./client";
 import { useSourceUpgradeActions, useSourceUpgrades } from "./use-installation-upgrades";
 
@@ -51,6 +51,7 @@ export function SourceUpgradesCard({ client }: { client: InstallationClient | nu
           client={client}
           upgrade={upgrade}
           canRetry={canRetryUpgradeWait(status, upgrade)}
+          canCancelInstall={canCancelInstall(status, upgrade)}
         />
       ))}
     </View>
@@ -61,10 +62,13 @@ function SourceUpgradeRow({
   client,
   upgrade,
   canRetry,
+  canCancelInstall: cancelsInstall,
 }: {
   client: InstallationClient;
   upgrade: SourceUpgrade;
   canRetry: boolean;
+  /** The coordinator ends an install under way at any step; see `canCancelInstall`. */
+  canCancelInstall: boolean;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const decide = useSourceUpgradeActions(client);
@@ -86,21 +90,14 @@ function SourceUpgradeRow({
     () => decide.mutate({ upgrade, decision: "cancel" }),
     [decide, upgrade],
   );
-  const stop = useCallback(
-    async (decision: "cancel-remaining" | "defer-dev") => {
-      if (await confirmWaitAction(decision)) decide.mutate({ upgrade, decision });
-    },
-    [decide, upgrade],
-  );
-  const stopRemaining = useCallback(() => void stop("cancel-remaining"), [stop]);
-  const deferDev = useCallback(() => void stop("defer-dev"), [stop]);
   const retry = useCallback(
     () => decide.mutate({ upgrade, decision: "retry-wait" }),
     [decide, upgrade],
   );
   const paused = upgrade.status === "running" && upgrade.safeWait;
   const pending = upgrade.status === "pending";
-  const canCancel = pending || upgrade.status === "approved";
+  // Cancel install covers an approved request too, and replaces Cancel remaining steps.
+  const canCancel = pending || (upgrade.status === "approved" && !cancelsInstall);
   return (
     <View style={styles.row}>
       <View style={styles.header}>
@@ -122,7 +119,7 @@ function SourceUpgradeRow({
           {upgrade.steps.find((step) => step.status === "running")?.detail}
         </Text>
       ) : null}
-      {pending || canCancel || paused || canRetry ? (
+      {pending || canCancel || paused || canRetry || cancelsInstall ? (
         <View style={styles.actions}>
           {pending ? (
             <Button
@@ -146,26 +143,12 @@ function SourceUpgradeRow({
               Reject
             </Button>
           ) : null}
-          {paused && paused.step === "dev" ? (
-            <Button
-              variant="outline"
-              size={controlSize}
-              onPress={deferDev}
-              disabled={decide.isPending}
-            >
-              Defer Dev
-            </Button>
-          ) : null}
-          {paused ? (
-            <Button
-              variant="outline"
-              size={controlSize}
-              onPress={stopRemaining}
-              disabled={decide.isPending}
-            >
-              Cancel remaining steps
-            </Button>
-          ) : null}
+          <StopActions
+            upgrade={upgrade}
+            decide={decide}
+            size={controlSize}
+            cancelsInstall={cancelsInstall}
+          />
           {canRetry ? (
             <Button size={controlSize} onPress={retry} disabled={decide.isPending}>
               Retry
@@ -190,6 +173,61 @@ function SourceUpgradeRow({
         </Text>
       ) : null}
     </View>
+  );
+}
+
+/**
+ * The ways to stop an upgrade under way: Defer Dev at a Dev wait, and one cancel button. That is
+ * Cancel install where the coordinator supports it, otherwise Cancel remaining steps at a wait.
+ */
+function StopActions({
+  upgrade,
+  decide,
+  size,
+  cancelsInstall,
+}: {
+  upgrade: SourceUpgrade;
+  decide: ReturnType<typeof useSourceUpgradeActions>;
+  size: "sm" | "md";
+  cancelsInstall: boolean;
+}) {
+  const stop = useCallback(
+    async (decision: "cancel-remaining" | "defer-dev") => {
+      if (await confirmWaitAction(decision)) decide.mutate({ upgrade, decision });
+    },
+    [decide, upgrade],
+  );
+  const stopRemaining = useCallback(() => void stop("cancel-remaining"), [stop]);
+  const deferDev = useCallback(() => void stop("defer-dev"), [stop]);
+  const cancelInstall = useCallback(async () => {
+    if (await confirmCancelInstall()) decide.mutate({ upgrade, decision: "cancel-running" });
+  }, [decide, upgrade]);
+  const pressCancelInstall = useCallback(() => void cancelInstall(), [cancelInstall]);
+  const paused = upgrade.status === "running" ? upgrade.safeWait : undefined;
+  return (
+    <>
+      {paused?.step === "dev" ? (
+        <Button variant="outline" size={size} onPress={deferDev} disabled={decide.isPending}>
+          Defer Dev
+        </Button>
+      ) : null}
+      {paused && !cancelsInstall ? (
+        <Button variant="outline" size={size} onPress={stopRemaining} disabled={decide.isPending}>
+          Cancel remaining steps
+        </Button>
+      ) : null}
+      {cancelsInstall ? (
+        <Button
+          variant="outline"
+          size={size}
+          onPress={pressCancelInstall}
+          disabled={decide.isPending}
+          testID="source-upgrade-cancel-install"
+        >
+          Cancel install
+        </Button>
+      ) : null}
+    </>
   );
 }
 
