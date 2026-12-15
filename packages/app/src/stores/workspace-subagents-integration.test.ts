@@ -139,7 +139,7 @@ afterEach(() => {
 });
 
 describe("workspace subagents integration", () => {
-  it("lists a child when its parent arrives without opening either thread", () => {
+  it("lists a child when its parent arrives, opening nothing beside the thread already shown", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -160,13 +160,15 @@ describe("workspace subagents integration", () => {
 
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
+    // With no parent known, the child is the workspace's only thread, so the workspace shows it.
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
 
     appendAgent(parent);
 
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
+    // The workspace is no longer empty, so the parent's arrival opens nothing more.
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -179,7 +181,7 @@ describe("workspace subagents integration", () => {
     ).toEqual(["child-agent"]);
   });
 
-  it("removes a detached child from the parent section without opening a tab", () => {
+  it("removes a detached child from the parent section without opening a tab for it", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -199,7 +201,8 @@ describe("workspace subagents integration", () => {
     initializeAgents([parent, child]);
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
+    // The empty workspace shows its parent thread; the child stays in the card.
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_parent-agent"]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -214,7 +217,7 @@ describe("workspace subagents integration", () => {
     appendAgent(makeAgent({ ...child, labels: {} }));
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_parent-agent"]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -227,7 +230,7 @@ describe("workspace subagents integration", () => {
     ).toEqual([]);
   });
 
-  it("retains a cross-workspace child in the parent section without opening a tab", () => {
+  it("retains a cross-workspace child in the parent section, and shows it in its own workspace", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -260,9 +263,11 @@ describe("workspace subagents integration", () => {
     initializeAgents([parent, child]);
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual([]);
+    // The child runs in this workspace while it is grouped under its parent's. A workspace that
+    // another thread created must not read as empty: its thread opens in place of the launcher.
+    expect(getWorkspaceAgentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
     const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[workspaceKey!];
-    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(initialTab?.tabId);
+    expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe("agent_child-agent");
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),

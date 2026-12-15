@@ -297,6 +297,47 @@ describe("selectSubagentsForParent", () => {
     expect(rows.map((row) => row.id)).toEqual(["child-a"]);
   });
 
+  it("lists the workspace's other threads for the Threads card, to open but not to manage", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    setHost();
+    const finished = {
+      status: "idle",
+      turn: { phase: "idle", cancellationRequestId: null },
+    } as const;
+    useSessionStore
+      .getState()
+      .setAgents(
+        SERVER_ID,
+        new Map(
+          [
+            makeAgent({ id: "me", workspaceId: "wks_a" }),
+            makeAgent({ id: "worker", parentAgentId: "me", workspaceId: "wks_a", ...finished }),
+            makeAgent({ id: "sibling", workspaceId: "wks_a", ...finished }),
+            makeAgent({ id: "elsewhere", workspaceId: "wks_b" }),
+            makeAgent({ id: "gone", workspaceId: "wks_a", archivedAt: AGENT_TIMESTAMP }),
+          ].map((agent) => [agent.id, agent]),
+        ),
+      );
+    const state = useSessionStore.getState();
+    const params = { serverId: SERVER_ID, parentAgentId: "me" };
+
+    // Without the option the selection is the thread's own workers, as before.
+    expect(
+      selectSubagentsForParent(state, params, EMPTY_PENDING_ARCHIVE_IDS).map((row) => row.id),
+    ).toEqual(["worker"]);
+
+    const rows = selectSubagentsForParent(
+      state,
+      { ...params, includeWorkspaceThreads: true },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    expect(rows.map((row) => row.id).toSorted()).toEqual(["sibling", "worker"]);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    // Clear finished takes this thread's own finished worker, never the other thread.
+    expect(isClearableSubagent(byId.get("worker")!)).toBe(true);
+    expect(isClearableSubagent(byId.get("sibling")!)).toBe(false);
+  });
+
   it("excludes siblings, unrelated agents, and grandchildren", () => {
     setAgents([
       makeAgent({ id: "parent-a" }),

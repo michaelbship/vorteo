@@ -124,5 +124,8 @@ export function subagentRowGroup(row: SubagentRow): SubagentRowGroup {
  * finished, so the badge, the fold, the button and the confirmation show one number.
  */
 export function isClearableSubagent(row: SubagentRow): boolean {
+  // Clear finished archives this thread's own finished workers, never another thread that only
+  // shares the workspace.
+  if (row.kind === "paseo" && row.ownWorker === false) return false;
   return subagentRowGroup(row) === "finished";
 }

@@ -771,12 +771,14 @@ export function SubagentsTrackRow({
   }, [onDetachSubagent, row]);
   const actionsAlwaysVisible = inline || isNative || isCompact;
   // A provider row can be dismissed from its own row once it has stopped, failed included.
+  // Another thread of the workspace is listed here to be opened; archiving or detaching it is
+  // done from that thread, not from this one's card.
+  const ownWorker = row.kind !== "paseo" || row.ownWorker !== false;
   const canArchive =
-    row.kind === "paseo" ||
-    row.status === "completed" ||
-    row.status === "failed" ||
-    row.status === "canceled";
-  const canDetach = row.kind === "paseo" && Boolean(onDetachSubagent);
+    (row.kind === "paseo" && ownWorker) ||
+    (row.kind === "provider" &&
+      (row.status === "completed" || row.status === "failed" || row.status === "canceled"));
+  const canDetach = row.kind === "paseo" && ownWorker && Boolean(onDetachSubagent);
   const detailsText = details.join("\n");
   const statusKey = useMemo(() => <SubagentRowStatusKey row={row} />, [row]);
 

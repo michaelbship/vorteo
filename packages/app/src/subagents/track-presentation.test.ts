@@ -104,22 +104,22 @@ describe("buildSubagentPillPresentation", () => {
 
   it("names what it opens once every child is done", () => {
     expect(pill([row({ id: "a" }), row({ id: "b" })])).toEqual({
-      segments: [{ bucket: null, text: "2 subagents" }],
-      accessibilityLabel: "2 subagents",
+      segments: [{ bucket: null, text: "2 threads" }],
+      accessibilityLabel: "2 threads",
     });
   });
 
   it("keeps the singular for a lone child", () => {
     expect(pill([row({ id: "a" })])).toEqual({
-      segments: [{ bucket: null, text: "1 subagent" }],
-      accessibilityLabel: "1 subagent",
+      segments: [{ bucket: null, text: "1 thread" }],
+      accessibilityLabel: "1 thread",
     });
   });
 
   it("has nothing to mark without rows", () => {
     expect(pill([])).toEqual({
-      segments: [{ bucket: null, text: "0 subagents" }],
-      accessibilityLabel: "0 subagents",
+      segments: [{ bucket: null, text: "0 threads" }],
+      accessibilityLabel: "0 threads",
     });
   });
 });
