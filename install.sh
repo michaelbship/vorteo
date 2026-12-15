@@ -1531,9 +1531,11 @@ VORTEO_BANNER
           "Commit or discard the changes in $source_dir, or move it aside, then rerun."
       fi
       working "Updating $source_dir to Vorteo $release_tag"
+      # Fetched from the release repository by address, not from the checkout's origin: an
+      # adopted installation's source can have an origin that does not carry release tags.
       # shellcheck disable=SC2015 # Either step failing should fail.
-      git -C "$source_dir" fetch --quiet --depth 1 origin "refs/tags/$release_tag:refs/tags/$release_tag" \
-        </dev/null 3<&- &&
+      git -C "$source_dir" fetch --quiet --depth 1 "https://github.com/$repository.git" \
+        "refs/tags/$release_tag:refs/tags/$release_tag" </dev/null 3<&- &&
         git -C "$source_dir" -c advice.detachedHead=false checkout --quiet --detach "$release_tag" \
           </dev/null 3<&- ||
         fail "Could not update $source_dir to $release_tag." "Check your internet connection, then rerun."
