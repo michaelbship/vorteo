@@ -59,6 +59,13 @@ export const ProviderProfileModelSchema = z.object({
   thinkingOptions: z.array(ProviderProfileThinkingOptionSchema).optional(),
 });
 
+export const ProviderGatewaySchema = z.object({
+  /** Model ids from the gateway's own list that this account leaves out. Absent means none. */
+  hiddenModels: z.array(z.string()).optional(),
+  /** The owner allowed this account's key over plain http to another machine. */
+  plainHttp: z.boolean().optional(),
+});
+
 export const ProviderOverrideSchema = z.object({
   extends: z.string().optional(),
   installationAccountId: z.string().uuid().optional(),
@@ -87,19 +94,40 @@ export const ProviderOverrideSchema = z.object({
   order: z.number().optional(),
   // Suppress a plugin registration after the user deletes its provider connection.
   removed: z.boolean().optional(),
+  // COMPAT(providerGateway): added 2026-12-08, retain until 2027-06-08. Marks an account that
+  // extends claude and reaches a model gateway with a key from the host key store. An older
+  // daemon strips the mark and launches the entry as an ordinary account without its key.
+  // KNOWN-LIMITATION(gateway-daemon-rollback): an older daemon drops this mark and writes the entry back without it; accepted because the release notes say to remove gateway accounts before a rollback and the newer daemon restores the mark it can; to close: have older daemons keep unknown provider fields, or refuse to start with a gateway account present.
+  gateway: ProviderGatewaySchema.optional(),
 });
 
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
-const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+const FORBIDDEN_PROVIDER_IDS = new Set(["__proto__", "constructor", "prototype"]);
+export const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]*$/;
+
+export function isValidProviderId(value: string): boolean {
+  return (
+    PROVIDER_ID_PATTERN.test(value) && !value.includes("..") && !FORBIDDEN_PROVIDER_IDS.has(value)
+  );
+}
+
+export function isValidGenericAccountBase(value: string): boolean {
+  return (
+    value.length <= 64 &&
+    value !== "acp" &&
+    value !== "claude" &&
+    value !== "codex" &&
+    isValidProviderId(value)
+  );
+}
 
 export const ProviderOverridesSchema = z
   .record(z.string(), ProviderOverrideSchema)
   .superRefine((providers, ctx) => {
     const builtinProviderIdSet = new Set<string>(BUILTIN_PROVIDER_IDS);
-    const validExtendsValues = new Set<string>([...BUILTIN_PROVIDER_IDS, "acp"]);
 
     for (const [providerId, provider] of Object.entries(providers)) {
-      if (!PROVIDER_ID_PATTERN.test(providerId)) {
+      if (!isValidProviderId(providerId)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [providerId],
@@ -109,9 +137,8 @@ export const ProviderOverridesSchema = z
 
       const isBuiltinProvider = builtinProviderIdSet.has(providerId);
       // Config loads before plugin registration. An entry without extends is an override;
-      // registry construction decides whether its provider exists. Configurable plugin IDs
-      // use this existing config alphabet; dots/underscores remain registration-only.
-      if (!isBuiltinProvider && provider.extends && !provider.label) {
+      // registry construction decides whether its base or target provider exists.
+      if (!isBuiltinProvider && provider.extends !== undefined && !provider.label) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [providerId, "label"],
@@ -119,12 +146,20 @@ export const ProviderOverridesSchema = z
         });
       }
 
-      if (provider.extends && !validExtendsValues.has(provider.extends)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [providerId, "extends"],
-          message: `Provider "${providerId}" extends unknown provider "${provider.extends}".`,
-        });
+      if (provider.extends !== undefined) {
+        if (!isValidProviderId(provider.extends)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [providerId, "extends"],
+            message: `Provider "${providerId}" extends invalid provider "${provider.extends}".`,
+          });
+        } else if (provider.extends === providerId) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: [providerId, "extends"],
+            message: `Provider "${providerId}" cannot extend itself.`,
+          });
+        }
       }
 
       if (provider.extends === "acp" && !provider.command) {

@@ -1,0 +1,808 @@
+import { isDeepStrictEqual } from "node:util";
+import { localInstallationProvider } from "@getpaseo/protocol/installation-settings";
+import type { MutableDaemonConfig, ProviderUsage } from "@getpaseo/protocol/messages";
+import type { ProviderOverride } from "@getpaseo/protocol/provider-config";
+import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
+import { safeProviderType } from "../../system-project/launch-selection.js";
+import { usageForLaunchModel } from "../account-pool/model-windows.js";
+import { ProfileSwitchError, type ManagedAgent } from "../agent-manager.js";
+import type { SerializableAgentConfig, StoredAgentRecord } from "../agent-storage.js";
+import { filterSelectableAgentModels, type ProviderSnapshotEntry } from "../agent-sdk-types.js";
+import {
+  switchAgentProfileCommand,
+  type ProfileSwitchDependencies,
+} from "../profile-switch/command.js";
+import { normalizeClaudeManifestModelId } from "../providers/claude/model-manifest.js";
+import { claudeSignInMode } from "../providers/claude/sign-in-mode.js";
+import { USAGE_LIMIT_UNKNOWN_RESET_MS } from "../usage-limit/account-quota-gate.js";
+import { hasManagedWorkers } from "../worker-limit.js";
+import type { AccountOrderReading, AccountOrderSource } from "./shared-order.js";
+import { capacityOf, decideMove, type MoveDecision, type RowFacts } from "./walk.js";
+
+/** Told about each ordinary thread that waits because every account in the order is out. */
+export interface EndOfOrderListener {
+  noteWaiting(input: {
+    agentId: string;
+    provider: string;
+    model: string;
+    /** The model's display name, never its id. */
+    modelLabel: string;
+    earliestResetAt: string | null;
+    /** Another account in the order has usage left but does not offer this model. */
+    modelOnlyElsewhere: boolean;
+    /** The order chose the thread's account, and its newest reading would bill per use. */
+    billing?: { account: string; cause: "plan" | "extra-usage" | "unknown" };
+  }): Promise<void>;
+}
+
+/**
+ * What the owner's account order says about the turn about to start: it goes out, or it waits in
+ * the thread's queue because the account the order chose would now bill per use and no other
+ * account in the order can take it.
+ */
+export type AccountOrderTurnDisposition = "ready" | "hold";
+
+export interface AccountOrderTurnOptions {
+  store: AccountOrderSource;
+  endOfOrder?: EndOfOrderListener;
+  getSettings: () => MutableDaemonConfig;
+  readUsage: () => ProviderUsageListResult | null;
+  readProviders: (cwd: string) => Promise<ProviderSnapshotEntry[]>;
+  switchDependencies: ProfileSwitchDependencies;
+  now?: () => number;
+}
+
+/**
+ * What the account check reads about a thread. A live thread and a saved record both provide it,
+ * so a closed thread can be checked for a real move before anything loads it.
+ */
+export interface ThreadView {
+  id: string;
+  provider: string;
+  cwd: string;
+  model: string | null | undefined;
+  config: Pick<
+    SerializableAgentConfig,
+    | "usageLimitHold"
+    | "featureValues"
+    | "controllerExecutionId"
+    | "quotaReserve"
+    | "quotaPausedAt"
+    | "profileLaunch"
+  >;
+  internal?: boolean;
+  managed: boolean;
+  profileSwitches?: ManagedAgent["profileSwitches"];
+}
+
+export function liveView(agent: ManagedAgent): ThreadView {
+  return {
+    id: agent.id,
+    provider: agent.provider,
+    cwd: agent.cwd,
+    model: agent.runtimeInfo?.model ?? agent.config.model,
+    config: agent.config,
+    internal: agent.internal,
+    managed: Boolean(agent.owner || agent.workerGovernance),
+    profileSwitches: agent.profileSwitches,
+  };
+}
+
+export function storedView(record: StoredAgentRecord): ThreadView {
+  return {
+    id: record.id,
+    provider: record.provider,
+    cwd: record.cwd,
+    model: record.runtimeInfo?.model ?? record.config?.model,
+    config: { ...record.config, featureValues: record.config?.featureValues ?? undefined },
+    internal: record.internal,
+    managed: Boolean(record.owner || record.workerGovernance),
+    profileSwitches: record.profileSwitches,
+  };
+}
+
+/**
+ * True when the saved order would move this closed thread now. Reads only the saved record,
+ * settings, cached usage and the provider snapshot, so callers can decide whether to load it.
+ */
+export async function hasAccountOrderCandidate(
+  options: AccountOrderTurnOptions,
+  record: StoredAgentRecord,
+): Promise<boolean> {
+  if (record.archivedAt) return false;
+  // A held thread checked in the background is told when it waits.
+  const evaluated = await evaluateMove(options, storedView(record), { noteWait: true });
+  return evaluated !== null;
+}
+
+export function accountLabel(settings: MutableDaemonConfig, provider: string): string {
+  const label = settings.providers?.[provider]?.label;
+  return typeof label === "string" && label ? label : provider;
+}
+
+function moveReason(
+  settings: MutableDaemonConfig,
+  from: string,
+  decision: Extract<MoveDecision, { kind: "move" }>,
+): string {
+  const label = accountLabel(settings, from);
+  const next = "The owner's account order selected the next eligible subscription.";
+  if (decision.why === "billing")
+    return `${label}'s newest reading shows it would bill per use. ${next}`;
+  return decision.why === "out"
+    ? `${label} reached its usage limit. ${next}`
+    : `${label} had ${decision.binding?.remainingPct ?? 0}% left in the limiting quota window. ${next}`;
+}
+
+/**
+ * Concurrent sends share their account check before either continues to normal dispatch. A check
+ * that fails lets the turn go out, as without the order.
+ */
+export function createAccountOrderTurnPreparer(options: AccountOrderTurnOptions) {
+  const pending = new Map<string, Promise<AccountOrderTurnDisposition>>();
+  return (agentId: string): Promise<AccountOrderTurnDisposition> => {
+    const current = pending.get(agentId);
+    if (current) return current;
+    const preparation = prepareAccountOrderTurn(options, agentId)
+      .catch((error: unknown): AccountOrderTurnDisposition => {
+        options.switchDependencies.logger.warn(
+          { agentId, errorName: error instanceof Error ? error.name : "unknown" },
+          "Could not prepare an automatic account move",
+        );
+        return "ready";
+      })
+      .finally(() => pending.delete(agentId));
+    pending.set(agentId, preparation);
+    return preparation;
+  };
+}
+
+/**
+ * KNOWN-LIMITATION(account-order-schedules): scheduled runs do not follow the account order;
+ * a run whose account is out holds on quota as before, and a new scheduled thread starts on its
+ * configured account; accepted because placing a scheduled thread needs the schedule service to
+ * hold, not use up, an occurrence refused before dispatch, without undoing concurrent edits;
+ * to close: the R7-schedules follow-up.
+ */
+export function ordinaryThread(thread: ThreadView): boolean {
+  const { config } = thread;
+  const managed = thread.internal || thread.managed || config.controllerExecutionId;
+  const protectedTurn =
+    config.quotaReserve || config.quotaPausedAt || hasManagedWorkers(config.profileLaunch);
+  const optedOut = config.usageLimitHold?.optOut || config.usageLimitHold?.gaveUp;
+  return !managed && !protectedTurn && !optedOut;
+}
+
+function ordinaryIdleThread(agent: ManagedAgent): boolean {
+  const idle = agent.lifecycle === "idle" || agent.lifecycle === "error";
+  return idle && agent.pendingPermissions.size === 0 && ordinaryThread(liveView(agent));
+}
+
+/**
+ * Accounts a thread left automatically and when it may return. A thread never moves back just
+ * because an earlier account recovered: it moves again only when its current account runs low,
+ * and then to the first account in the order with usage left, which may be the earlier one once
+ * its recorded reset has passed.
+ * KNOWN-LIMITATION(account-order-no-move-back): there is no move back up the order while the
+ * current account still has usage; accepted because such a move would spend the earlier
+ * account's fresh usage behind the owner's back and could bounce threads; to close: an
+ * owner-chosen "move back" control on the moved thread.
+ */
+export function accountCooldowns(thread: ThreadView, nowMs: number): ReadonlyMap<string, number> {
+  const cooldowns = new Map<string, number>();
+  for (const { marker, accountOrderReturnAfter } of thread.profileSwitches ?? []) {
+    if (marker.reason !== "auto" || accountOrderReturnAfter === undefined) continue;
+    // Without a verified reset, the earlier account can still be selected manually.
+    const reset = accountOrderReturnAfter === null ? Infinity : Date.parse(accountOrderReturnAfter);
+    const provider = marker.from.provider;
+    if (reset > nowMs) cooldowns.set(provider, Math.max(reset, cooldowns.get(provider) ?? 0));
+  }
+  return cooldowns;
+}
+
+/**
+ * The admission every turn the order handles passes at its commit point, the last step before
+ * the turn is handed to the provider: owner sends and ordinary queued messages, continuations
+ * included, after session reload, reserve, quota, claim and attachment loading. It judges on the
+ * newest sample with the stable-sample retry, applies the order's move, and judges again, because
+ * a sample after a move's commit point does not undo the move but does decide whether this turn
+ * goes out on the account the order chose. Such an account takes the turn only while the move
+ * rule still accepts it; otherwise the turn moves on once more or waits in the thread's queue.
+ * A sample that arrives after this admission is the next turn's to judge.
+ *
+ * A wait for usage is not a hold: the owner's own send is an override on any account the owner
+ * or the order chose, as without the order. Only an account the order chose that would now bill
+ * per use holds the turn.
+ */
+async function prepareAccountOrderTurn(
+  options: AccountOrderTurnOptions,
+  agentId: string,
+): Promise<AccountOrderTurnDisposition> {
+  const { agentManager } = options.switchDependencies;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const agent = agentManager.getAgent(agentId);
+    if (!agent || !ordinaryIdleThread(agent) || agentManager.hasInFlightRun(agentId))
+      return "ready";
+    const view = liveView(agent);
+    const judged = await judgeAtCommitPoint(options, view);
+    // Samples that keep changing cannot clear an account the order chose that is known to bill.
+    if (judged === UNSTABLE)
+      return chosenByOrder(view) && knownWouldBill(options, view.provider) ? "hold" : "ready";
+    if (!judged || agentManager.hasInFlightRun(agentId)) return "ready";
+    const { decision } = judged;
+    if (decision.kind === "wait" && decision.billing) {
+      await noteEndOfOrder(options, judged, decision);
+      return "hold";
+    }
+    if (decision.kind !== "move") return "ready";
+    // At most one further move per turn, and only away from an account that would bill.
+    if (pass > 0 && decision.why !== "billing") return "ready";
+    if (pass === 2) return "hold";
+    await applyOwnerMove(options, {
+      agent,
+      source: judged.source,
+      settings: judged.settings,
+      revision: judged.order.revision,
+      decision,
+    });
+  }
+  return "ready";
+}
+
+/** What the order says about a saved thread's next turn now, without changing anything. */
+export async function accountOrderTurnAdmits(
+  options: AccountOrderTurnOptions,
+  record: StoredAgentRecord,
+): Promise<boolean> {
+  if (record.archivedAt) return true;
+  const judged = await judgeMove(options, storedView(record));
+  return !(judged?.decision.kind === "wait" && judged.decision.billing);
+}
+
+/**
+ * The thread is on an account the order chose: its latest switch is an automatic account-order
+ * move onto the account it is on now. An account the owner chose keeps today's behaviour.
+ */
+function chosenByOrder(view: ThreadView): boolean {
+  const last = view.profileSwitches?.at(-1);
+  return Boolean(
+    last &&
+    last.marker.reason === "auto" &&
+    last.accountOrderReturnAfter !== undefined &&
+    last.marker.to.provider === view.provider,
+  );
+}
+
+/** The move rule's full judgement of one thread now, or null when the rule does not apply. */
+interface Judgement {
+  view: ThreadView;
+  order: Extract<AccountOrderReading, { kind: "stored" }>;
+  settings: MutableDaemonConfig;
+  source: ProviderOverride;
+  model: string;
+  /** The usage sample judged, by the time the cache stamped on it; null when it had none. */
+  sampleAt: string | null;
+  providers: readonly ProviderSnapshotEntry[];
+  rows: RowFacts[];
+  decision: MoveDecision;
+}
+
+/** The last sample that established an account's billing. */
+interface KnownBilling {
+  route: "subscription" | "manual";
+  routeCause?: "plan" | "extra-usage";
+  fetchedAt: string;
+}
+
+/**
+ * What samples established about each account's billing. D2 (a reading that says nothing lets
+ * the turn go out) applies only when nothing is known: a would-bill reading holds after the
+ * usage cache expires, and through newer samples that say nothing, until a newer sample shows
+ * the account would not bill. Keyed by account; an account that leaves the order, is removed or
+ * is switched off is dropped, so there is at most one entry per account in the order.
+ * KNOWN-LIMITATION(account-order-billing-memory): kept in memory, so a daemon restart forgets
+ * it and D2 applies until the first sample after start; accepted because the daemon samples
+ * usage at start, and holding every moved thread on no evidence would strand its turns; to
+ * close: keep the last known billing per account with the daemon's state.
+ */
+const knownBilling = new WeakMap<AccountOrderTurnOptions, Map<string, KnownBilling>>();
+
+function billingMemory(options: AccountOrderTurnOptions): Map<string, KnownBilling> {
+  let memory = knownBilling.get(options);
+  if (!memory) {
+    memory = new Map();
+    knownBilling.set(options, memory);
+  }
+  return memory;
+}
+
+/** Learns from this sample's rows, then reads unknown rows with what earlier samples showed. */
+function withKnownBilling(
+  options: AccountOrderTurnOptions,
+  settings: MutableDaemonConfig,
+  rows: readonly RowFacts[],
+  sampleAt: string,
+  inOrder: ReadonlySet<string>,
+): RowFacts[] {
+  const memory = billingMemory(options);
+  // Entries leave only with their account: out of the order, removed or switched off. Never
+  // because one thread's candidate filter left a row out.
+  for (const providerId of memory.keys()) {
+    const binding = settings.providers?.[providerId];
+    if (!inOrder.has(providerId) || !binding || binding.enabled === false)
+      memory.delete(providerId);
+  }
+  for (const row of rows) {
+    if (row.route === "unknown") continue;
+    const known = memory.get(row.providerId);
+    if (known && Date.parse(known.fetchedAt) >= Date.parse(sampleAt)) continue;
+    memory.set(row.providerId, {
+      route: row.route,
+      ...(row.routeCause ? { routeCause: row.routeCause } : {}),
+      fetchedAt: sampleAt,
+    });
+  }
+  return rows.map((row) => {
+    const known = memory.get(row.providerId);
+    if (row.route !== "unknown" || known?.route !== "manual") return row;
+    return Object.assign({}, row, { route: known.route, routeCause: known.routeCause });
+  });
+}
+
+/** The saved order's move for this thread now, or null when it stays. */
+async function evaluateMove(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+  { noteWait }: { noteWait: boolean },
+): Promise<Omit<OwnerMove, "agent"> | null> {
+  const judged = await judgeMove(options, view);
+  if (!judged) return null;
+  const { decision } = judged;
+  // Only a thread already stopped at its limit, checked in the background, waits.
+  const held = sourceStop(view, (options.now ?? Date.now)()) !== null;
+  if (decision.kind === "wait" && noteWait && view.id && held)
+    await noteEndOfOrder(options, judged, decision);
+  if (decision.kind !== "move") return null;
+  return {
+    source: judged.source,
+    settings: judged.settings,
+    revision: judged.order.revision,
+    decision,
+  };
+}
+
+/**
+ * Whether the owner's order governs this thread now: an ordinary thread, moves on, a Claude
+ * account with a direct web sign-in and an exact model, fast mode off. The judgement and the
+ * reservation's money check share it, so they can never disagree.
+ */
+function orderGoverns(
+  view: ThreadView,
+  settings: MutableDaemonConfig,
+  reading: AccountOrderReading,
+): { model: string; providerType: string; source: ProviderOverride } | null {
+  if (!ordinaryThread(view) || reading.kind !== "stored" || !reading.order.enabled) return null;
+  const providerType = safeProviderType(view.provider, settings);
+  const model = view.model;
+  if (!model || providerType !== "claude" || normalizeClaudeManifestModelId(model) !== model)
+    return null;
+  const source = settings.providers?.[view.provider];
+  if (!isDirectClaudeBinding(source) || view.config.featureValues?.fast_mode === true) return null;
+  return { model, providerType, source };
+}
+
+/**
+ * The money check of every turn's reservation: synchronous, on the newest state, so nothing can
+ * change between it and the reservation. A turn on an account the order chose is held while
+ * that account's newest sample, or failing one, its last known reading, shows it would bill.
+ * Returns the hold's reason, or null when the turn may go out. Asynchronous admission can move
+ * the thread or hold the turn earlier, but never authorizes it: only this check does.
+ */
+export function accountOrderReservationHold(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+): { account: string; cause: "plan" | "extra-usage" | "unknown" } | null {
+  const reading = options.store.readNow?.();
+  if (!reading) return null;
+  const settings = options.getSettings();
+  if (!orderGoverns(view, settings, reading) || !chosenByOrder(view)) return null;
+  const usage = options.readUsage();
+  const memory = billingMemory(options);
+  if (usage) {
+    const measured = billingRoute(
+      usage.providers.find(({ providerId }) => providerId === view.provider),
+    );
+    const known = memory.get(view.provider);
+    if (
+      measured.route !== "unknown" &&
+      (!known || Date.parse(known.fetchedAt) < Date.parse(usage.fetchedAt))
+    )
+      memory.set(view.provider, {
+        route: measured.route,
+        ...(measured.routeCause ? { routeCause: measured.routeCause } : {}),
+        fetchedAt: usage.fetchedAt,
+      });
+  }
+  const known = memory.get(view.provider);
+  if (known?.route !== "manual") return null;
+  return { account: accountLabel(settings, view.provider), cause: known.routeCause ?? "unknown" };
+}
+
+async function judgeMove(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+): Promise<Judgement | null> {
+  const reading = await options.store.read();
+  const settings = options.getSettings();
+  // KNOWN-LIMITATION(paid-usage-mover-plan-only): automatic moves judge plan windows only and
+  // ignore "When a plan runs out" (Settings › Accounts): a thread still moves off an account at 1%
+  // left even when that account may go past its plan, and a destination counts as having room
+  // only on its plan; accepted because the mover is Claude-only and moves between direct Claude
+  // sign-ins, where the default leaves extra usage to the owner's pick, and moving early never
+  // spends money; to close: pass the per-account paid-usage verdict (mayGoPastPlan) into the
+  // walk, keep a thread on an account allowed past its plan instead of moving it, rank a
+  // destination allowed past its plan after every one with plan room, and give the mover Codex
+  // rows (a Codex thread is "unsupported" today).
+  const governed = orderGoverns(view, settings, reading);
+  if (!governed) return null;
+  const { model, providerType, source } = governed;
+  const usage = options.readUsage();
+  if (!usage) {
+    // No sample: an account the order chose whose last known reading would bill still holds.
+    const known = billingMemory(options).get(view.provider);
+    if (!chosenByOrder(view) || known?.route !== "manual") return null;
+    const decision: MoveDecision = {
+      kind: "wait",
+      earliestResetAt: null,
+      billing: true,
+      ...(known.routeCause ? { cause: known.routeCause } : {}),
+    };
+    const base = { view, order: reading, settings, source, model, sampleAt: null };
+    return { ...base, providers: [], rows: [], decision };
+  }
+  const nowMs = (options.now ?? Date.now)();
+  const leftUntil = accountCooldowns(view, nowMs);
+  if (leftUntil.has(view.provider)) return null;
+
+  const providers = await options.readProviders(view.cwd);
+  const ordered = await readOrderRows({
+    options,
+    references: reading.order.rows.map(({ account }) => account),
+    thread: view,
+    model,
+    settings,
+    source,
+    usage,
+    providers,
+    nowMs,
+  });
+  const sampled = ordered.filter((row): row is RowFacts => !("excluded" in row));
+  const inOrder = new Set(ordered.flatMap(({ providerId }) => (providerId ? [providerId] : [])));
+  const rows = withKnownBilling(options, settings, sampled, usage.fetchedAt, inOrder);
+  const thread = {
+    providerId: view.provider,
+    providerType,
+    model,
+    leftUntil,
+    chosenByOrder: chosenByOrder(view),
+  };
+  const decision = decideMove({ order: reading.order, rows, thread, nowMs });
+  const sampleAt = usage.fetchedAt;
+  return { view, order: reading, settings, source, model, sampleAt, providers, rows, decision };
+}
+
+/** Samples kept changing through every judgement: not the same as no evidence. */
+const UNSTABLE = Symbol("unstable sample");
+
+/**
+ * The move rule's judgement on the usage sample that is current when the judgement ends. The
+ * judgement awaits quota checks after reading usage; if a newer sample arrived meanwhile, it is
+ * judged again on that one, and after repeated changes the move is refused for now. Samples are
+ * told apart by the time the usage cache stamped on them, not by object identity.
+ *
+ * A move's commit point is its switch's last scope check, right before the thread's old session
+ * closes: a newer sample up to there refuses the move. After it the move completes. A sample
+ * that arrives later never undoes it: the turn's own admission (prepareAccountOrderTurn), at its
+ * commit point right before dispatch, judges the turn on the newest sample, and it moves on or
+ * waits.
+ */
+async function judgeAtCommitPoint(
+  options: AccountOrderTurnOptions,
+  view: ThreadView,
+): Promise<Judgement | null | typeof UNSTABLE> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const judged = await judgeMove(options, view);
+    if (!judged || (options.readUsage()?.fetchedAt ?? null) === judged.sampleAt) return judged;
+  }
+  return UNSTABLE;
+}
+
+/** The last sample that established this account's billing showed it would bill. */
+function knownWouldBill(options: AccountOrderTurnOptions, providerId: string): boolean {
+  return billingMemory(options).get(providerId)?.route === "manual";
+}
+
+interface OwnerMove {
+  agent: ManagedAgent;
+  source: ProviderOverride;
+  settings: MutableDaemonConfig;
+  revision: number;
+  decision: Extract<MoveDecision, { kind: "move" }>;
+}
+
+async function applyOwnerMove(
+  options: AccountOrderTurnOptions,
+  { agent, source, settings, revision, decision }: OwnerMove,
+) {
+  const { agentManager, logger } = options.switchDependencies;
+  const agentId = agent.id;
+  const target = decision.toProviderId;
+  const targetBinding = structuredClone(settings.providers?.[target]);
+  const sourceBinding = structuredClone(source);
+  const explanation = moveReason(settings, agent.provider, decision);
+  const result = await switchAgentProfileCommand(
+    options.switchDependencies,
+    { agentId, provider: target, model: decision.model, explanation },
+    {
+      includeResult: true,
+      actor: { kind: "daemon", id: "account-order" },
+      accountOrderReturnAfter: decision.fromResetsAt,
+      expectedQuotaModel: decision.model,
+      async validateScope({ provider }) {
+        const latest = await options.store.read();
+        const current = options.getSettings().providers ?? {};
+        const expectedOrder = latest.kind === "stored" && latest.revision === revision;
+        const expectedSource =
+          provider === agent.provider && isDeepStrictEqual(current[provider], sourceBinding);
+        const live = agentManager.getAgent(agentId);
+        const eligible =
+          live &&
+          ordinaryIdleThread(live) &&
+          (live.runtimeInfo?.model ?? live.config.model) === decision.model &&
+          live.config.featureValues?.fast_mode !== true;
+        if (
+          !expectedOrder ||
+          !expectedSource ||
+          !eligible ||
+          !isDeepStrictEqual(current[target], targetBinding)
+        )
+          throw new ProfileSwitchError("The account order or route changed.", "source-changed");
+        // Decide again with the readings as they are now, at the last moment before the switch:
+        // a destination whose newer reading shows extra usage on, another plan or no usage left
+        // is refused rather than taken on the reading the move was planned with.
+        if (!live) throw new ProfileSwitchError("The thread is gone.", "source-changed");
+        const fresh = await judgeAtCommitPoint(options, liveView(live));
+        if (
+          fresh === UNSTABLE ||
+          fresh?.decision.kind !== "move" ||
+          fresh.decision.toProviderId !== target ||
+          fresh.decision.model !== decision.model
+        )
+          throw new ProfileSwitchError("The destination no longer qualifies.", "source-changed");
+      },
+    },
+  );
+  if (result.outcome !== "switched")
+    logger.info({ agentId, refusalCode: result.refusalCode }, "Automatic account move refused");
+}
+
+async function noteEndOfOrder(
+  options: AccountOrderTurnOptions,
+  judged: Judgement,
+  decision: Extract<MoveDecision, { kind: "wait" }>,
+) {
+  const { view, model, rows, providers } = judged;
+  const nowMs = (options.now ?? Date.now)();
+  const modelLabel =
+    providers
+      .find((entry) => entry.provider === view.provider)
+      ?.models?.find(({ id }) => id === model)?.label ?? model;
+  const modelOnlyElsewhere = rows.some(
+    (row) =>
+      row.providerId !== view.provider &&
+      row.ready &&
+      row.route === "subscription" &&
+      row.exactModel !== model &&
+      capacityOf(row, nowMs).kind === "room",
+  );
+  try {
+    await options.endOfOrder?.noteWaiting({
+      agentId: view.id,
+      provider: view.provider,
+      model,
+      modelLabel,
+      earliestResetAt: decision.earliestResetAt,
+      modelOnlyElsewhere,
+      ...(decision.billing
+        ? {
+            billing: {
+              account: accountLabel(judged.settings, view.provider),
+              cause: decision.cause ?? "unknown",
+            },
+          }
+        : {}),
+    });
+  } catch (error) {
+    options.switchDependencies.logger.warn(
+      { agentId: view.id, errorName: error instanceof Error ? error.name : "unknown" },
+      "Could not record a thread held at the end of the account order",
+    );
+  }
+}
+
+interface OwnerSendRowsInput {
+  options: Pick<AccountOrderTurnOptions, "switchDependencies">;
+  references: readonly string[];
+  /** The thread being moved, or null when describing the order without one. */
+  thread: ThreadView | null;
+  model: string;
+  settings: MutableDaemonConfig;
+  /** The thread's own binding; null without a thread. */
+  source: ProviderOverride | null;
+  usage: ProviderUsageListResult;
+  providers: readonly ProviderSnapshotEntry[];
+  nowMs: number;
+}
+
+/** A row the mover leaves out before judging it, and why. */
+export interface ExcludedRow {
+  readonly ref: string;
+  readonly providerId: string | null;
+  /** missing: names no account here; unsupported: not a Claude web sign-in on Anthropic's own address; same-sign-in: another provider for the thread's own sign-in. */
+  readonly excluded: "missing" | "unsupported" | "same-sign-in";
+}
+
+/** The facts the move rule judges, row by row, or why a row is left out. Shared with the status read. */
+export async function readOrderRows(
+  input: OwnerSendRowsInput,
+): Promise<(RowFacts | ExcludedRow)[]> {
+  const { options, references, thread, model, settings, source, usage, providers, nowMs } = input;
+  const overrides = settings.providers ?? {};
+  return Promise.all(
+    references.map(async (ref): Promise<RowFacts | ExcludedRow> => {
+      const providerId = localInstallationProvider(ref, overrides);
+      const provider = providers.find((entry) => entry.provider === providerId);
+      const excluded = rowExclusion({
+        providerId,
+        provider,
+        settings,
+        source,
+        thread,
+      });
+      if (excluded || !providerId || !provider)
+        return { ref, providerId, excluded: excluded ?? "missing" };
+      const measurement = usage.providers.find((entry) => entry.providerId === providerId);
+      const ready =
+        provider.enabled &&
+        provider.status === "ready" &&
+        !measurement?.authRecovery &&
+        measurement?.credentialsMissing !== true;
+      // Rows that reach here are Claude web sign-ins; only a measured plan with extra usage off
+      // takes a moved thread, so a move never bills per use.
+      const { route, routeCause } = billingRoute(measurement);
+      const stop =
+        thread && providerId === thread.provider
+          ? sourceStop(thread, nowMs)
+          : await destinationStop(
+              options.switchDependencies.agentManager,
+              providerId,
+              model,
+              ready && route === "subscription",
+            );
+      return {
+        ref,
+        providerId,
+        providerType: "claude",
+        ready,
+        exactModel: offersModel(provider, model) ? model : null,
+        route,
+        routeCause,
+        usage: modelUsage(measurement, model),
+        stop,
+      };
+    }),
+  );
+}
+
+export function offersModel(provider: ProviderSnapshotEntry, model: string): boolean {
+  return filterSelectableAgentModels(provider.models).some(({ id }) => id === model);
+}
+
+/** Why the mover leaves a row out before judging it, or null when it judges it. */
+function rowExclusion(input: {
+  providerId: string | null;
+  provider: ProviderSnapshotEntry | undefined;
+  settings: MutableDaemonConfig;
+  source: ProviderOverride | null;
+  thread: ThreadView | null;
+}): ExcludedRow["excluded"] | null {
+  const { providerId, provider, settings, source, thread } = input;
+  if (!providerId || !provider) return "missing";
+  // KNOWN-LIMITATION(account-order-claude-only): only Claude accounts are judged, and only Claude
+  // web sign-ins on Anthropic's own address move automatically; Codex and other families stay
+  // put; accepted because the switch and usage readings are verified for Claude sign-ins only;
+  // to close: add each family's capacity reading and switch checks.
+  if (safeProviderType(providerId, settings) !== "claude") return "unsupported";
+  const override = settings.providers?.[providerId];
+  // A setup-token sign-in, a custom command or another address is never a move destination.
+  if (!isDirectClaudeBinding(override)) return "unsupported";
+  const sameBinding = sameSignIn(source, override);
+  return sameBinding && providerId !== thread?.provider ? "same-sign-in" : null;
+}
+
+/**
+ * Whether two bindings are the same Claude sign-in: the same installation account or the same
+ * config folder. Two bindings with neither are not the same sign-in.
+ */
+function sameSignIn(left: ProviderOverride | null, right: ProviderOverride): boolean {
+  const account = left?.installationAccountId;
+  const dir = left?.env?.CLAUDE_CONFIG_DIR;
+  return (
+    (account !== undefined && account === right.installationAccountId) ||
+    (dir !== undefined && dir === right.env?.CLAUDE_CONFIG_DIR)
+  );
+}
+
+function modelUsage(reading: ProviderUsage | undefined, model: string): RowFacts["usage"] {
+  if (reading?.status !== "available" || !reading.fetchedAt) return null;
+  return {
+    fetchedAt: reading.fetchedAt,
+    windows: usageForLaunchModel(reading, "claude", model).windows,
+  };
+}
+
+/**
+ * A Claude web sign-in with its own config folder on Anthropic's own address. Accounts connected
+ * through Settings carry no `installationAccountId`; their identity is the shared definition, so
+ * the binding's own sign-in is what counts.
+ */
+export function isDirectClaudeBinding(
+  override: ProviderOverride | undefined,
+): override is ProviderOverride {
+  const env = override?.env;
+  return Boolean(
+    override &&
+    !override.removed &&
+    override.enabled !== false &&
+    !override.command &&
+    env?.CLAUDE_CONFIG_DIR &&
+    claudeSignInMode(env) === "full" &&
+    (!env.ANTHROPIC_BASE_URL || env.ANTHROPIC_BASE_URL === "https://api.anthropic.com"),
+  );
+}
+
+/**
+ * What the account's own reading establishes about billing, and why a manual route is manual,
+ * from that same reading; unknown when it does not say.
+ */
+function billingRoute(reading: ProviderUsage | undefined): Pick<RowFacts, "route" | "routeCause"> {
+  if (reading?.status !== "available" || !reading.planLabel) return { route: "unknown" };
+  if (!/^(?:Pro|Max)(?: |$)/.test(reading.planLabel))
+    return { route: "manual", routeCause: "plan" };
+  const extra = reading.details?.find(({ id }) => id === "extra_usage")?.value;
+  if (extra === undefined) return { route: "unknown" };
+  return extra === "Disabled"
+    ? { route: "subscription" }
+    : { route: "manual", routeCause: "extra-usage" };
+}
+
+function sourceStop(thread: ThreadView, nowMs: number): RowFacts["stop"] {
+  const hold = thread.config.usageLimitHold;
+  if (!hold || hold.releasedAt) return null;
+  const end = hold.resetsAt
+    ? Date.parse(hold.resetsAt)
+    : Date.parse(hold.stoppedAt) + USAGE_LIMIT_UNKNOWN_RESET_MS;
+  return end > nowMs ? { resetsAt: hold.resetsAt ?? null } : null;
+}
+
+export async function destinationStop(
+  manager: ProfileSwitchDependencies["agentManager"],
+  provider: string,
+  model: string,
+  mayQualify: boolean,
+): Promise<RowFacts["stop"]> {
+  if (!mayQualify) return null;
+  const verdict = await manager.isAccountQuotaAllowed(provider, model);
+  if (verdict.allowed || verdict.source === "usage_telemetry") return null;
+  return { resetsAt: verdict.resetsAt ?? null };
+}

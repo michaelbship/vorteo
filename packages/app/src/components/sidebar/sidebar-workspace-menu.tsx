@@ -1,5 +1,6 @@
 import { useSidebarWorkspaceBudget } from "./workspace-row-budget";
 import { openFactoryInstructions, useProjectFactory } from "./factory-instructions";
+import { isSystemFactoryRole } from "@/workspace/lifecycle/system-workspace";
 import { factoryOverviewRoute } from "./project-factory-model";
 import { selectWorkspace } from "@/stores/session-store-hooks/selectors";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -484,7 +485,7 @@ function FactoryWorkspaceMenuActions({
     roleWorkspace?.projectId ?? "",
     Boolean(
       roleWorkspace?.factoryMembership?.installationId.startsWith("project-factory:") ||
-      roleWorkspace?.systemMembership?.role === "optimization-runner",
+      isSystemFactoryRole(roleWorkspace?.systemMembership?.role),
     ),
   );
   const instructionRole = roleState.data?.roles.find((role) => role.workspaceId === workspaceId);

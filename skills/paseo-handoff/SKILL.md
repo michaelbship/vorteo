@@ -1,6 +1,6 @@
 ---
 name: paseo-handoff
-description: Hand off the current task to another agent with full context. Use when the user says "handoff", "hand off", "hand this to", or wants to pass work to another agent.
+description: Transfer the current task with full context to a fresh agent. Use for "handoff", "hand off", "hand this to", or passing work.
 user-invocable: true
 ---
 

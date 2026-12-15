@@ -1,3 +1,4 @@
+import { answerGatewayTest } from "./gateway/gateway-test.js";
 import { readDashboardHistory } from "./dashboard-history.js";
 import type { ExecutionNodeRegistry } from "./nodes/registry.js";
 import { ExecutionNodeSession } from "./nodes/session.js";
@@ -46,15 +47,26 @@ import {
   deleteManagedProviderCredentials,
   ProviderRemovalError,
   signOutClaudeFullSignIn,
+  signOutGenericAccount,
 } from "../services/provider-login/removal.js";
 import { QueueStoreError } from "./message-queue/store.js";
 import type { MessageQueueService } from "./message-queue/service.js";
 import { setAgentGoalWithContext } from "./agent/agent-goal.js";
 import {
+  AccountCreationError,
   createCodexAccount,
   createClaudeAccount,
+  createGatewayAccount,
+  createGenericAccount,
   upgradeClaudeAccount,
 } from "../services/provider-login/create-account.js";
+import {
+  checkProviderLaunchAvailable,
+  createProviderEnv,
+  resolveProviderLaunch,
+  type ProviderRuntimeSettings,
+} from "./agent/provider-launch-config.js";
+import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import type { ProviderLoginService } from "../services/provider-login/service.js";
 import { WorkspaceTitleSuggestionError } from "./workspace-title-suggestions.js";
 import type { WorkspaceMatchSuggestions } from "./workspace-match-suggestions.js";
@@ -221,6 +233,7 @@ import { buildWorkspaceSharedFileIndex, isExistingFile } from "./agent/timeline-
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type {
   AgentManagerEvent,
+  AgentMovedEvent,
   AgentTimelineCursor,
   AgentTimelineFetchDirection,
   AgentTimelineFetchOptions,
@@ -243,6 +256,7 @@ import {
   type PresetFenceRequest,
 } from "./agent/lead-launch/fence.js";
 import { switchAgentProfileCommand } from "./agent/profile-switch/command.js";
+import { admitOwnerHistoryAnswer } from "./agent/history/owner-answer.js";
 import {
   FACTORY_OWNER_ONLY_CODE,
   FactoryRefusal,
@@ -260,6 +274,8 @@ import {
   setAgentModeCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
+import { moveAgentCommand } from "./agent/move/command.js";
+import { AgentMoveRefusal } from "./agent/move/refusal.js";
 import { projectAgentSnapshotSummary, toAgentPayload } from "./agent/agent-projections.js";
 import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
@@ -281,6 +297,15 @@ import {
   listImportableProviderSessions,
   normalizeImportAgentRequest,
 } from "./agent/import-sessions.js";
+import {
+  CONVERSATION_IMPORT_KEEPALIVE_MS,
+  type ConversationImportDeps,
+  findImportableConversations,
+  importConversations,
+  stopConversationImportRun,
+  toConversationPayload,
+  trackConversationImportRun,
+} from "./agent/import-conversations.js";
 import { listProjectSuggestions, ProjectSuggestionsRequestError } from "./project-suggestions.js";
 import {
   checkoutLiteFromGitSnapshot,
@@ -385,6 +410,8 @@ import type { ForgeService } from "../services/forge-service.js";
 import type { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import type { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
+import type { ReadProfileRouteFacts } from "./agent/create-agent/profile-route-launch.js";
 import {
   activeWorkspaceRecords,
   resolveWorkspaceRootAgent,
@@ -807,6 +834,10 @@ export interface SessionOptions {
   providerQuotaObservationService?: Pick<ProviderQuotaObservationService, "read">;
   providerResetService?: ProviderResetService;
   providerLoginService?: ProviderLoginService;
+  /** What the move rule sees for each row of the order; absent on daemons that do not report it. */
+  readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
+  /** Facts for routing the profile of a new thread the owner starts from the app. */
+  readProfileRouteFacts?: ReadProfileRouteFacts;
   hubExecutionAgents?: HubExecutionAgents;
   hubRelationships?: HubRelationshipManagement;
   servicePrincipals?: ServicePrincipalManagement;
@@ -1024,6 +1055,7 @@ export class Session {
   private readonly authorization: SessionAuthorization;
   private readonly ownerEvidence: TaskOwnerEvidenceStore;
   private readonly principalId: string | null | undefined;
+  private readonly readProfileRouteFacts: ReadProfileRouteFacts | undefined;
   /** How each socket's own transport admission authenticated it; never request data. */
   private readonly sourceCredentials = new WeakMap<object, SessionCredentialKind | null>();
   private readonly clientType: SessionOptions["clientType"];
@@ -1203,6 +1235,7 @@ export class Session {
       providerQuotaObservationService,
       providerResetService,
       providerLoginService,
+      readAccountOrderStatus,
       serviceProxy,
       scriptRuntimeStore,
       workspaceSetupObservation,
@@ -1232,6 +1265,7 @@ export class Session {
     this.servicePrincipals = options.servicePrincipals ?? null;
     this.principalLabel = options.principalLabel;
     this.principalId = options.principalId;
+    this.readProfileRouteFacts = options.readProfileRouteFacts;
     this.clientType = options.clientType;
     this.ownerEvidence = new TaskOwnerEvidenceStore(paseoHome);
 
@@ -1433,6 +1467,7 @@ export class Session {
       emit: (msg) => this.emit(msg),
       runtime: pluginRuntime,
       logger: this.sessionLogger,
+      readAccountOrderStatus,
     });
     this.speechModelsSession = new SpeechModelsSession({
       emit: (msg) => this.emit(msg),
@@ -2389,7 +2424,7 @@ export class Session {
       this.unsubscribeAgentEvents();
     }
 
-    this.unsubscribeAgentEvents = this.agentManager.subscribe(
+    const unsubscribeEvents = this.agentManager.subscribe(
       (event) => {
         if (event.type === "timeline_replacement") {
           this.deliverTimelineReplacement(event.agentId, this.rewindInitiators.get(event.agentId));
@@ -2510,6 +2545,13 @@ export class Session {
       // listings see them; everything else above filters them out.
       { replayState: false, includeInternal: true },
     );
+    const unsubscribeMoves = this.agentManager.onAgentMoved((event) => {
+      void this.forwardAgentMove(event);
+    });
+    this.unsubscribeAgentEvents = () => {
+      unsubscribeEvents();
+      unsubscribeMoves();
+    };
   }
 
   private emitProviderSubagentWorkspaceUpdate(event: ProviderSubagentManagerEvent): void {
@@ -2722,6 +2764,23 @@ export class Session {
   /** The principal recorded as issuer of service principals this session creates. */
   private actorPrincipalId(): string {
     return this.principalId ?? "owner";
+  }
+
+  private isOwnerAccountOrderSend(): boolean {
+    return isOwnerAppClient(this.clientType) && !this.isServicePrincipal();
+  }
+
+  /**
+   * Only a new thread the owner starts from the app follows its profile's route; a request from
+   * an agent (local caller or delegated from another daemon), a CLI or a service keeps the
+   * account it names. Same test as the owner's account-order send.
+   */
+  // KNOWN-LIMITATION(profile-route-cli-unrouted): a create request from the command-line client
+  // keeps the account it names and is not routed by the profile; accepted because the CLI names
+  // its account explicitly, the way an owner's pick does; to close: let the CLI ask for routing
+  // (for example an --account-order flag that sends no account).
+  private isOwnerAppNewThread(msg: CreateAgentRequestMessage): boolean {
+    return !msg.callerAgentId && !msg.origin && this.isOwnerAccountOrderSend();
   }
 
   private isServicePrincipal(): boolean {
@@ -3156,9 +3215,23 @@ export class Session {
   ): Promise<void> | undefined {
     return (
       this.dispatchAgentRewindMessage(msg, source) ??
-      this.dispatchAgentRelationshipMessage(msg) ??
-      this.dispatchAgentTimelineMessage(msg, source)
+      this.dispatchAgentRelationshipMessage(msg, source) ??
+      this.dispatchAgentTimelineMessage(msg, source) ??
+      this.dispatchConversationImportMessage(msg)
     );
+  }
+
+  private dispatchConversationImportMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "agent.import.find_conversations.request":
+        return this.handleFindImportConversationsRequest(msg);
+      case "agent.import.import_conversations.request":
+        return this.handleImportConversationsRequest(msg);
+      case "agent.import.cancel_conversations.request":
+        return this.handleCancelImportConversationsRequest(msg);
+      default:
+        return undefined;
+    }
   }
 
   private dispatchHostServiceMessage(
@@ -3685,14 +3758,21 @@ export class Session {
     }
   }
 
-  private dispatchAgentRelationshipMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentRelationshipMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
       case "agent.native_session.continue_in_copy.request":
         return this.handleContinueInNativeCopyRequest(msg);
+      case "agent.move.request":
+        return this.handleMoveAgentRequest(msg);
       case "agent.profile.switch.request":
-        return this.handleAgentProfileSwitchRequest(msg);
+        return this.handleAgentProfileSwitchRequest(msg, source);
+      case "agent.history_lookup.disable.request":
+        return this.handleHistoryLookupDisableRequest(msg);
       default:
         return undefined;
     }
@@ -3863,6 +3943,20 @@ export class Session {
           });
         });
       }
+      case "provider.gateway.create_account.request":
+        return createGatewayAccount({
+          paseoHome: this.paseoHome,
+          store: this.daemonConfigStore,
+          creationId: msg.creationId,
+          name: msg.name,
+          address: msg.address,
+          ...(msg.plainHttp ? { plainHttp: true } : {}),
+        }).then((account) =>
+          this.emit({
+            type: "provider.gateway.create_account.response",
+            payload: { requestId: msg.requestId, ...account },
+          }),
+        );
       case "provider.claude.upgrade_account.request":
         return upgradeClaudeAccount({
           paseoHome: this.paseoHome,
@@ -3885,9 +3979,39 @@ export class Session {
             payload: { requestId: msg.requestId, ...account },
           });
         });
+      case "provider.account.create.request":
+        return this.handleGenericAccountCreateRequest(msg);
       default:
         return undefined;
     }
+  }
+
+  private async handleGenericAccountCreateRequest(
+    msg: Extract<SessionInboundMessage, { type: "provider.account.create.request" }>,
+  ): Promise<void> {
+    const baseProvider = this.providerSnapshotManager.getProviderDefinition?.(msg.baseProviderId);
+    if (!baseProvider?.accountSupport || baseProvider.derivedFromProviderId !== null) {
+      throw new AccountCreationError(
+        `Provider '${msg.baseProviderId}' does not support additional accounts.`,
+      );
+    }
+    const created = await createGenericAccount({
+      paseoHome: this.paseoHome,
+      store: this.daemonConfigStore,
+      baseProviderId: msg.baseProviderId,
+      creationId: msg.creationId,
+      name: msg.name,
+      ...(msg.options !== undefined ? { options: msg.options } : {}),
+      accountSupport: baseProvider.accountSupport,
+    });
+    this.emit({
+      type: "provider.account.create.response",
+      payload: {
+        requestId: msg.requestId,
+        providerId: created.providerId,
+        name: created.name,
+      },
+    });
   }
 
   private dispatchOriginAdmissionMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -4183,12 +4307,26 @@ export class Session {
       });
     } else {
       // Sign a full sign-in Claude account out first; its grant can outlive the directory.
-      const warning = await signOutClaudeFullSignIn(input, msg.revision);
-      if (warning)
+      let warning: string | null | undefined = await signOutClaudeFullSignIn(input, msg.revision);
+      if (warning) {
         this.sessionLogger.warn(
           { providerId: msg.providerId },
           "Claude sign-out failed during account removal",
         );
+      } else {
+        warning = await this.signOutGenericManagedAccount(
+          input,
+          msg.providerId,
+          providers[msg.providerId],
+          msg.revision,
+        );
+        if (warning) {
+          this.sessionLogger.warn(
+            { providerId: msg.providerId },
+            "Generic account sign-out failed during account removal",
+          );
+        }
+      }
       const plan = deleteManagedProviderCredentials(input, msg.revision);
       await this.daemonConfigStore.patchFromClient(
         this.daemonConfigStore.get().sharedProviderPreferences?.installation ||
@@ -4200,6 +4338,132 @@ export class Session {
         type: "provider.connection.remove.response",
         payload: { requestId: msg.requestId, plan, ...(warning ? { warning } : {}) },
       });
+    }
+  }
+
+  private resolveGenericSignOutAccountDir(
+    providerId: string,
+    baseProviderId: string,
+    configured: { env?: Record<string, string> } | undefined,
+    definition: ReturnType<NonNullable<ProviderSnapshotManager["getProviderDefinition"]>>,
+  ): string {
+    const configuredHome =
+      configured?.env?.HOME?.trim() ||
+      definition?.configuration?.runtimeSettings?.env?.HOME?.trim();
+    return configuredHome
+      ? resolve(configuredHome)
+      : join(this.paseoHome, `${baseProviderId}-accounts`, providerId);
+  }
+
+  private resolveGenericSignOutTarget(
+    providerId: string,
+    baseProviderId: string,
+    configured: { command?: string[]; env?: Record<string, string> } | undefined,
+    definition: ReturnType<NonNullable<ProviderSnapshotManager["getProviderDefinition"]>>,
+  ) {
+    const baseDefinition = this.providerSnapshotManager.getProviderDefinition?.(baseProviderId);
+    const accountSupport = baseDefinition?.accountSupport ?? definition?.accountSupport;
+    if (!accountSupport?.signOut) {
+      return undefined;
+    }
+    return {
+      accountSupport,
+      accountDir: this.resolveGenericSignOutAccountDir(
+        providerId,
+        baseProviderId,
+        configured,
+        definition,
+      ),
+      runtimeSettings: definition?.configuration?.runtimeSettings,
+      defaultCommand: baseDefinition?.defaultCommand ?? definition?.defaultCommand,
+    };
+  }
+
+  private async signOutGenericManagedAccount(
+    input: Parameters<typeof planProviderRemoval>[0],
+    providerId: string,
+    configured: { extends?: string; command?: string[]; env?: Record<string, string> } | undefined,
+    expectedRevision: string,
+  ): Promise<string | undefined> {
+    const definition = this.providerSnapshotManager.getProviderDefinition?.(providerId);
+    const baseProviderId = configured?.extends ?? definition?.derivedFromProviderId;
+    if (
+      !baseProviderId ||
+      baseProviderId === "claude" ||
+      baseProviderId === "codex" ||
+      baseProviderId === "acp"
+    ) {
+      return undefined;
+    }
+    const plan = planProviderRemoval(input);
+    if (plan.revision !== expectedRevision || plan.credentials !== "managed") {
+      return undefined;
+    }
+    const target = this.resolveGenericSignOutTarget(
+      providerId,
+      baseProviderId,
+      configured,
+      definition,
+    );
+    if (!target) {
+      return undefined;
+    }
+    const launch = await this.resolveGenericAccountLaunch(
+      baseProviderId,
+      configured,
+      target.runtimeSettings,
+      target.defaultCommand,
+    );
+    return await signOutGenericAccount({
+      accountSupport: target.accountSupport,
+      launch,
+      accountDir: target.accountDir,
+    });
+  }
+
+  private async resolveGenericAccountLaunch(
+    baseProviderId: string,
+    configured: { command?: string[]; env?: Record<string, string> } | undefined,
+    definitionRuntimeSettings: ProviderRuntimeSettings | undefined,
+    defaultCommand?: readonly [string, ...string[]],
+  ): Promise<ProviderLaunch> {
+    const runtimeSettings: ProviderRuntimeSettings | undefined =
+      definitionRuntimeSettings ??
+      (configured
+        ? {
+            ...(configured.command?.length
+              ? {
+                  command: {
+                    mode: "replace" as const,
+                    argv: configured.command as [string, ...string[]],
+                  },
+                }
+              : {}),
+            ...(configured.env ? { env: configured.env } : {}),
+          }
+        : undefined);
+    const env = createProviderEnv({ runtimeSettings });
+    const defaultBinary = defaultCommand?.[0] ?? baseProviderId;
+    const defaultArgs = defaultCommand ? defaultCommand.slice(1) : [];
+    try {
+      const launch = await resolveProviderLaunch({
+        commandConfig:
+          runtimeSettings?.command ??
+          (defaultCommand
+            ? { mode: "replace", argv: [...defaultCommand] as [string, ...string[]] }
+            : undefined),
+        defaultBinary,
+        env,
+        includeFallbackDirs: runtimeSettings?.env?.PATH === undefined,
+      });
+      const available = await checkProviderLaunchAvailable(launch);
+      return {
+        command: available.resolvedPath ?? launch.command,
+        args: launch.args,
+        env,
+      };
+    } catch {
+      return { command: defaultBinary, args: defaultArgs, env };
     }
   }
 
@@ -4228,6 +4492,8 @@ export class Session {
         return this.providerCatalogSession.handleProviderQuotaObservationRequest(msg);
       case "usage.list_reports.request":
         return this.usageSession.handleListReports(msg);
+      case "usage.account_order.status.request":
+        return this.usageSession.handleAccountOrderStatus(msg);
       default:
         return this.dispatchProviderAccountMessage(msg);
     }
@@ -4244,6 +4510,18 @@ export class Session {
       case "provider.reset.prepare.request":
       case "provider.reset.confirm.request":
         return this.providerCatalogSession.handleProviderResetRequest(msg);
+      case "provider.gateway.test.request":
+        return answerGatewayTest(msg).then((response) => {
+          // A confirmed owner Test reopens a cached rejection of the same key.
+          if (response.payload.outcome === "ok")
+            this.providerSnapshotManager.gatewayKeyAccepted({
+              key: msg.key,
+              address: msg.address,
+              plainHttp: msg.plainHttp === true,
+            });
+          this.emit(response);
+          return undefined;
+        });
       default:
         return undefined;
     }
@@ -4844,6 +5122,64 @@ export class Session {
     }
   }
 
+  private async handleMoveAgentRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.move.request" }>,
+  ): Promise<void> {
+    const { agentId, workspaceId, requestId } = msg;
+    try {
+      const moved = await moveAgentCommand(
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          workspaceRegistry: this.workspaceRegistry,
+          artifacts: this.agentManager.previews,
+        },
+        {
+          agentId,
+          workspaceId,
+          requester: msg.callerAgentId
+            ? { kind: "agent", agentId: msg.callerAgentId }
+            : { kind: "owner" },
+        },
+      );
+      if ("failed" in moved.artifacts)
+        this.sessionLogger.warn(
+          { agentId, requestId, reason: moved.artifacts.failed },
+          "Thread moved but its artifacts did not",
+        );
+      this.emit({
+        type: "agent.move.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      const refused = error instanceof AgentMoveRefusal;
+      if (!refused)
+        this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to move agent");
+      this.emit({
+        type: "agent.move.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to move this thread"),
+          ...(refused ? { refusal: error.code } : {}),
+        },
+      });
+    }
+  }
+
+  /** A moved thread leaves one workspace's list and joins another's; both need a fresh view. */
+  private async forwardAgentMove(event: AgentMovedEvent): Promise<void> {
+    try {
+      if (event.stored) await this.agentUpdates.emitStoredRecord(event.stored);
+      const workspaceIds = [event.toWorkspaceId];
+      if (event.fromWorkspaceId) workspaceIds.push(event.fromWorkspaceId);
+      await this.emitWorkspaceUpdatesForWorkspaceIds(workspaceIds);
+    } catch (error) {
+      this.sessionLogger.error({ err: error, agentId: event.agentId }, "Failed to emit agent move");
+    }
+  }
+
   private async handleCloseItemsRequest(msg: CloseItemsRequest): Promise<void> {
     const archiveResults = await Promise.allSettled(
       msg.agentIds.map((agentId) => this.archiveAgentForClose(agentId)),
@@ -4949,6 +5285,8 @@ export class Session {
       "session: update_agent_request",
     );
 
+    // The connection that sent the request; other tabs can share this session.
+    const requester = this.delivery.currentSource;
     try {
       const result = await updateAgentCommand(
         { agentManager: this.agentManager },
@@ -4968,6 +5306,16 @@ export class Session {
         return;
       }
 
+      // A label write that changed nothing was neither saved nor broadcast
+      // (AgentManager.writeLabels). The sender's view of the agent is stale, so only the sending
+      // connection's agent subscriptions get it back.
+      const live = result.labelWriteSkipped ? this.agentManager.getAgent(agentId) : null;
+      if (live && requester) {
+        void this.agentUpdates.refreshLiveAgent(
+          live,
+          new Set(this.delivery.subscriptionIds(requester, "agents")),
+        );
+      }
       this.emit({
         type: "update_agent_response",
         payload: { requestId, agentId, accepted: true, error: null },
@@ -5805,6 +6153,7 @@ export class Session {
         prompt,
         messageId,
         runOptions,
+        applyAccountOrder: this.isOwnerAccountOrderSend(),
         // A typed or spoken message from the human answers any permission the
         // agent is blocked on.
         clearPendingPermissions: true,
@@ -6087,12 +6436,64 @@ export class Session {
     }
   }
 
+  /**
+   * The owner's answer to the switch confirmation's history-lookup question, when this socket may
+   * give one. Any other answer is dropped, so the switch counts as one nobody confirmed.
+   */
+  private ownerHistoryLookupAnswer(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    source: object | undefined,
+  ): boolean | undefined {
+    if (msg.historyLookups === undefined) return undefined;
+    if (
+      admitOwnerHistoryAnswer({
+        principalId: this.principalId,
+        credential: this.credentialFor(source),
+        routed: this.hostLinkFor(source) !== null,
+        callerAgentId: msg.callerAgentId,
+      })
+    )
+      return msg.historyLookups;
+    this.sessionLogger.warn(
+      { agentId: msg.agentId, requestId: msg.requestId, credential: this.credentialFor(source) },
+      "session: history lookup answer ignored; it did not come from the owner's app",
+    );
+    return undefined;
+  }
+
+  private async handleHistoryLookupDisableRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.history_lookup.disable.request" }>,
+  ): Promise<void> {
+    const { agentId, requestId } = msg;
+    try {
+      const result = await this.agentManager.disableHistoryLookups(agentId);
+      if (!result.live) await this.agentUpdates.emitStoredRecord(result.record);
+      this.sessionLogger.info({ agentId }, "session: history lookups turned off");
+      this.emit({
+        type: "agent.history_lookup.disable.response",
+        payload: { requestId, agentId, accepted: true, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "agent.history_lookup.disable.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: getErrorMessageOr(error, "Failed to turn off history lookups"),
+        },
+      });
+    }
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    socket?: object,
   ): Promise<void> {
     const { agentId, requestId } = msg;
     const logFields = { agentId, requestId, provider: msg.provider, profileId: msg.profileId };
     this.sessionLogger.info(logFields, "session: agent.profile.switch.request");
+    const ownerHistoryLookups = this.ownerHistoryLookupAnswer(msg, socket);
     try {
       if (msg.callerAgentId && !msg.dryRun)
         await this.sessionPresetFence("session_switch_agent_profile", msg.callerAgentId, {
@@ -6122,6 +6523,7 @@ export class Session {
         {
           includeResult: true,
           actor: { kind: "principal", id: actorId, label: actorLabel },
+          ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
           // Only requests that carry a source precondition check scope.
           validateScope: sourceScope
             ? async (source) => {
@@ -6396,9 +6798,11 @@ export class Session {
           getSharedProviderConfig: () => this.daemonConfigStore.get(),
           validateSharedConfiguration: (selection) =>
             this.providerSnapshotManager.validateAgentConfiguration(selection),
+          readProfileRouteFacts: this.readProfileRouteFacts,
         },
         {
           kind: "session",
+          routeProfile: this.isOwnerAppNewThread(msg),
           onAgentReady: async (agent) => {
             createdAgentId = agent.id;
             await onAgentReady?.(await this.buildAgentPayload(agent));
@@ -6839,6 +7243,121 @@ export class Session {
         },
       });
     }
+  }
+
+  private conversationImportDeps(): ConversationImportDeps {
+    return {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      workspaceProvisioning: this.workspaceProvisioning,
+      workspaceRegistry: this.workspaceRegistry,
+      projectRegistry: this.projectRegistry,
+      providerLabel: (provider) => this.providerSnapshotManager.getProviderLabel(provider),
+      isDirectory: (path) => this.filesystem.isDirectory(path),
+      logger: this.sessionLogger,
+    };
+  }
+
+  private async handleFindImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.find_conversations.request" }>,
+  ): Promise<void> {
+    const deps = this.conversationImportDeps();
+    try {
+      const found = await findImportableConversations(deps);
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: found.conversations.map((conversation) =>
+            toConversationPayload(deps, conversation),
+          ),
+          limitedProviders: found.limitedProviders,
+          providerErrors: found.providerErrors,
+          error: null,
+        },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to find conversations to import");
+      this.emit({
+        type: "agent.import.find_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          conversations: [],
+          limitedProviders: [],
+          providerErrors: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  private async handleImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.import_conversations.request" }>,
+  ): Promise<void> {
+    // A real run can be stopped, from this connection or one that replaced it.
+    const run = msg.dryRun ? null : trackConversationImportRun(msg.requestId);
+    // A long conversation, or a run waiting behind another batch, sends no results for a while;
+    // a client that understands keep-alives hears every minute that the run is still going.
+    const progress = { completed: 0, total: 0 };
+    const keepAlive =
+      run && this.clientCapabilities.has(CLIENT_CAPS.conversationImportKeepAlive)
+        ? setInterval(
+            () =>
+              this.emit({
+                type: "agent.import.import_conversations.update",
+                payload: { requestId: msg.requestId, ...progress },
+              }),
+            CONVERSATION_IMPORT_KEEPALIVE_MS,
+          )
+        : null;
+    try {
+      const result = await importConversations(this.conversationImportDeps(), msg, {
+        onItem: (item, completed, total) => {
+          progress.completed = completed;
+          progress.total = total;
+          this.emit({
+            type: "agent.import.import_conversations.update",
+            payload: { requestId: msg.requestId, item, completed, total },
+          });
+        },
+        onWorkspaceCreated: (workspace) => this.registerWorkspaceForImportedAgent(workspace),
+        ...(run ? { shouldStop: run.shouldStop } : {}),
+      });
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: { requestId: msg.requestId, ...result, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error({ err: error }, "Failed to import conversations");
+      this.emit({
+        type: "agent.import.import_conversations.response",
+        payload: {
+          requestId: msg.requestId,
+          dryRun: msg.dryRun === true,
+          items: [],
+          projects: [],
+          otherProjectCount: 0,
+          sources: [],
+          error: error instanceof Error ? error.message : String(error),
+        },
+      });
+    } finally {
+      if (keepAlive) clearInterval(keepAlive);
+      run?.release();
+    }
+  }
+
+  private async handleCancelImportConversationsRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.import.cancel_conversations.request" }>,
+  ): Promise<void> {
+    this.emit({
+      type: "agent.import.cancel_conversations.response",
+      payload: {
+        requestId: msg.requestId,
+        stopping: stopConversationImportRun(msg.importRequestId),
+        error: null,
+      },
+    });
   }
 
   private async handleRefreshAgentRequest(
@@ -10449,15 +10968,16 @@ export class Session {
         command: request.command,
         submissionKey: request.submissionKey,
         caller: { clientId: this.clientId, credential: this.credentialFor(source) ?? undefined },
+        ...(request.origin === "reply" ? { origin: "reply" as const } : {}),
         // Written before the command starts: the receipt shows the daemon saw this command
         // from a password-admitted owner session, and a command with no receipt never runs.
-        recordReceipt: (id, command) =>
+        recordReceipt: (id, text) =>
           this.ownerEvidence.record({
             taskId: resolved.agentId,
             principalId: this.principalId,
             clientId: this.clientId,
             messageId: id,
-            text: `! ${command}`,
+            text,
           }),
       });
       respond(resolved.agentId, commandId);
@@ -11648,10 +12168,13 @@ export class Session {
           activeTurnBehavior: msg.activeTurnBehavior ?? "interrupt",
           runOptions: msg.origin ? { origin: msg.origin } : undefined,
           sessionMode: msg.sessionMode,
+          applyAccountOrder: !msg.origin && this.isOwnerAccountOrderSend(),
           // A service message must not answer the owner's pending approvals for them.
           clearPendingPermissions: !this.isServicePrincipal(),
           logger: this.sessionLogger,
         });
+        // The owner's account order held the send: it waits in the thread's queue.
+        if (result.disposition === "queued") deliveryStatus = "queued";
         if (result.disposition === "turn_started") {
           await waitForAgentRunStartWithTimeout(
             this.agentManager,

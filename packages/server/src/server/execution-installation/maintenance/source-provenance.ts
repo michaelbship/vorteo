@@ -14,6 +14,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { SourceUpdate } from "@getpaseo/protocol/execution-installation";
 import { assertBootstrapPathsProtected } from "../coordinator-bootstrap-artifact.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 const gitEnvironment = {
@@ -122,7 +123,7 @@ async function inspectRepositoryOrigin(repository: string, writableMountRoots: r
     await assertBootstrapPathsProtected([current], writableMountRoots);
     const common = (
       await execute("git", ["-C", current, "rev-parse", "--git-common-dir"], {
-        env: gitEnvironment,
+        env: await gitProcessEnv({ env: gitEnvironment, locationArgs: ["-C", current] }),
         timeout: 10_000,
         maxBuffer: 8192,
       })
@@ -136,7 +137,7 @@ async function inspectRepositoryOrigin(repository: string, writableMountRoots: r
         "git",
         ["config", "--no-includes", "--file", file, "--get", "remote.origin.url"],
         {
-          env: gitEnvironment,
+          env: await gitProcessEnv({ env: gitEnvironment, locationArgs: ["-C", current] }),
           timeout: 10_000,
           maxBuffer: 8192,
         },

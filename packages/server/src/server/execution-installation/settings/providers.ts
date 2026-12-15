@@ -1,3 +1,4 @@
+import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import type { InstallationSettings } from "@getpaseo/protocol/installation-settings";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { isDeepStrictEqual } from "node:util";
@@ -6,8 +7,13 @@ import {
   InstallationProviderPolicySchema,
   type InstallationProvider,
 } from "@getpaseo/protocol/installation-provider";
-import { type ProviderOverrides } from "@getpaseo/protocol/provider-config";
+import {
+  isValidGenericAccountBase,
+  type ProviderOverrides,
+} from "@getpaseo/protocol/provider-config";
 import { resolveProviderType } from "@getpaseo/protocol/provider-preferences";
+import { gatewayAddressAllowed } from "../../gateway/gateway-address.js";
+import { normalizeGatewayAddress } from "../../gateway/gateway-client.js";
 
 const policyKeys = InstallationProviderPolicySchema.keyof().options;
 
@@ -156,15 +162,27 @@ export function installationProvidersSettled(
   );
 }
 
+/**
+ * Model gateways and generic plugin accounts live strictly on the Home Host; legacy Dev
+ * containers are never provisioned, bound, or projected for them.
+ */
+export function isHostOnlyProviderDefinition(definition: InstallationProvider): boolean {
+  const provider = definition.accountSetup?.provider;
+  return provider === "gateway" || provider === "generic";
+}
+
 /** A projected policy is not a complete account connection when an environment has no binding. */
 export function installationAccountBindingsComplete(
   definitions: readonly InstallationProvider[],
   serverId: string,
   excludedIds: readonly string[] = [],
+  environmentKind?: ExecutionEnvironmentKind,
 ): boolean {
   return definitions.every((definition) => {
     const inactive = definition.removed || definition.policy.enabled === false;
     if (inactive || excludedIds.includes(definition.id)) return true;
+    // Model gateways and generic plugin accounts live strictly on the Home Host.
+    if (environmentKind === "container" && isHostOnlyProviderDefinition(definition)) return true;
     // An environment's built-in provider entry (local id equal to its type, no account)
     // belongs to that environment by identity; another environment can never be missing it.
     // A named account, even one defined in a single environment, still needs every binding.
@@ -187,15 +205,114 @@ export function installationAccountBindingsComplete(
 export function validateProviderAccountSetup(definition: InstallationProvider): void {
   const setup = definition.accountSetup;
   if (!setup) return;
-  const providerId = `${setup.provider}-account-${setup.creationId}`;
+  const providerId =
+    setup.provider === "generic"
+      ? `${setup.baseProviderId}-account-${setup.creationId}`
+      : `${setup.provider}-account-${setup.creationId}`;
+  let providerType: string = setup.provider;
+  if (setup.provider === "generic") providerType = setup.baseProviderId;
+  else if (setup.provider === "gateway") providerType = "claude";
   if (
-    definition.providerType !== setup.provider ||
+    (setup.provider === "generic" && !isValidGenericAccountBase(setup.baseProviderId)) ||
+    definition.providerType !== providerType ||
     (setup.signIn !== undefined && setup.provider !== "claude") ||
     Object.values(definition.bindings).some((id) => id !== providerId)
   )
     throw new Error(
       "Managed account setup must retain its provider type and deterministic binding IDs",
     );
+  if (
+    setup.provider === "gateway" &&
+    (definition.accountId ||
+      normalizeGatewayAddress(setup.address) !== setup.address ||
+      !gatewayAddressAllowed(setup.address, setup.plainHttp === true))
+  )
+    throw new Error("A shared gateway needs its canonical address and matching transport consent");
+}
+
+/**
+ * A saved gateway keeps its address, HTTP consent and creation. Moving it would need the old
+ * key withdrawn from every environment before the existing binding is rebound, and that path
+ * is not connected yet, so the owner removes the gateway and adds it again instead.
+ */
+// KNOWN-LIMITATION(gateway-address-immutable): a saved gateway's address and HTTP permission cannot be edited; accepted because withdrawing the old key everywhere and rebinding exists only in the authority and its tests, not on a production path; to close: call invalidateGatewayAddress on a committed address edit and gate the binding on gatewayAddressWithdrawalComplete, then lift this refusal.
+export function changesSavedGatewayAddress(
+  previous: readonly InstallationProvider[] = [],
+  next: readonly InstallationProvider[] = [],
+): boolean {
+  return next.some((definition) => {
+    const saved = previous.find((entry) => entry.id === definition.id)?.accountSetup;
+    if (saved?.provider !== "gateway") return false;
+    const setup = definition.accountSetup;
+    return (
+      setup?.provider !== "gateway" ||
+      setup.creationId !== saved.creationId ||
+      setup.address !== saved.address ||
+      (setup.plainHttp === true) !== (saved.plainHttp === true)
+    );
+  });
+}
+
+/**
+ * COMPAT(gatewayAccounts): added 2026-12-09. An owner client without the gateway capability never
+ * sees gateway definitions, so its catalog save would delete them. Put each saved gateway back
+ * after the nearest earlier entry the client kept. Returns null when the client's catalog names a
+ * gateway itself, which it can only do by crafting the entry.
+ */
+export function withHiddenGatewayDefinitions(
+  previous: readonly InstallationProvider[] = [],
+  next: readonly InstallationProvider[],
+): InstallationProvider[] | null {
+  const hidden = new Set(
+    previous.filter((entry) => entry.accountSetup?.provider === "gateway").map((entry) => entry.id),
+  );
+  if (next.some((entry) => hidden.has(entry.id) || entry.accountSetup?.provider === "gateway"))
+    return null;
+  const result = [...next];
+  previous.forEach((entry, index) => {
+    if (!hidden.has(entry.id)) return;
+    let at = 0;
+    for (let earlier = index - 1; earlier >= 0; earlier -= 1) {
+      const found = result.findIndex((kept) => kept.id === previous[earlier].id);
+      if (found >= 0) {
+        at = found + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, structuredClone(entry));
+  });
+  return result;
+}
+
+function unboundGateway(definition: InstallationProvider, serverId: string): boolean {
+  return (
+    definition.accountSetup?.provider === "gateway" &&
+    !definition.removed &&
+    !Object.hasOwn(definition.bindings, serverId)
+  );
+}
+
+/** Whether a saved gateway still has no binding for this environment. */
+export function gatewayBindingsMissing(
+  definitions: readonly InstallationProvider[],
+  serverId: string,
+): boolean {
+  return definitions.some((definition) => unboundGateway(definition, serverId));
+}
+
+/** Bind every saved gateway to these environments where it is not bound yet. */
+export function withGatewayBindings(
+  definitions: readonly InstallationProvider[],
+  serverIds: readonly string[],
+): InstallationProvider[] {
+  return definitions.map((definition) => {
+    const missing = serverIds.filter((serverId) => unboundGateway(definition, serverId));
+    if (!missing.length || definition.accountSetup?.provider !== "gateway") return definition;
+    const localId = `gateway-account-${definition.accountSetup.creationId}`;
+    const bindings = { ...definition.bindings };
+    for (const serverId of missing) bindings[serverId] = localId;
+    return { ...definition, bindings };
+  });
 }
 
 /** Add only plugin-owned runtime bindings. Never import subsequent daemon policy drift. */

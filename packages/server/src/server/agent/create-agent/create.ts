@@ -1,3 +1,9 @@
+import {
+  assertLaunchAccountConfigured,
+  routeNewThreadProfile,
+  type ReadProfileRouteFacts,
+} from "./profile-route-launch.js";
+import { readProjectExclusions } from "./project-exclusions.js";
 import { randomUUID } from "node:crypto";
 import { QuotaReserveAdmissionError } from "../quota-reserve/admission.js";
 import { assertInstallationProviderLaunch } from "../../execution-installation/settings/provider-admission.js";
@@ -88,6 +94,11 @@ export interface CreateAgentCommandDependencies {
   pickTeamWorkerAccount?: (input: TeamWorkerAccountRequest) => Promise<TeamWorkerAccountChoice>;
   getAgentProfiles?: () => readonly AgentProfile[];
   getSharedProviderConfig?: () => MutableDaemonConfig;
+  /**
+   * Account facts for routing a new thread's profile. Used only for an input that sets
+   * `routeProfile`; absent keeps today's launch.
+   */
+  readProfileRouteFacts?: ReadProfileRouteFacts;
   installationProfileReader?: InstallationProfileReader;
   installationProfilesAdmitted?: boolean;
   installationSettingsReader?: InstallationSettingsReader;
@@ -116,6 +127,12 @@ export type EnsureWorkspaceForCreate = (
 export interface CreateAgentFromSessionInput {
   onCreated?: CreateAgentFromMcpInput["onCreated"];
   kind: "session";
+  /**
+   * A brand-new thread the owner starts from the app: its profile picks the account and model
+   * by the owner's order. Only the app's own create requests set it; Factory, MCP, schedules,
+   * lead launches, re-creates and profile switches never do, so they keep their account.
+   */
+  routeProfile?: boolean;
   origin?: AgentRunOptions["origin"];
   onAgentReady?: (agent: ManagedAgent) => Promise<void>;
   agentId?: string;
@@ -471,6 +488,18 @@ async function admitAndCreateAgent(
     input.kind === "session" ? input.agentId : undefined,
     resolved.createOptions,
   );
+  // The owner pressed this account for the new thread in his own app: its later turns may go past
+  // the plan on readable paid usage under every "When a plan runs out" setting
+  // (account-quota-gate.ts). Only the owner app's new thread counts (routeProfile, set by
+  // session.ts isOwnerAppNewThread): any session client can send accountChosenByOwner, and from a
+  // command-line client, an agent (callerAgentId) or a schedule it must unlock nothing.
+  if (
+    input.kind === "session" &&
+    input.routeProfile === true &&
+    (input.config as { accountChosenByOwner?: boolean }).accountChosenByOwner === true &&
+    snapshot.provider === input.config.provider
+  )
+    dependencies.agentManager.markAccountChosenByOwner(snapshot.id, snapshot.provider);
   return { dependencies, resolved, snapshot };
 }
 
@@ -758,14 +787,33 @@ async function resolveSessionCreateAgent(
   const trimmedPrompt = (input.initialGoal?.objective ?? input.initialPrompt)?.trim();
   if (input.initialGoal && !input.initialGoal.objective?.trim())
     throw new Error("A new goal requires an objective");
-  const builtSessionConfig = resolveProfileLaunch(
-    input.config,
-    dependencies.getAgentProfiles?.() ?? [],
-    Date.now(),
-    dependencies.getSharedProviderConfig?.(),
-    undefined,
-    { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
-  );
+  const profileSettings = dependencies.getSharedProviderConfig?.();
+  // The owner's new app thread: an account removed since the draft opened is refused by name
+  // before the profile is resolved (resolving it would blame the profile's workflow instead).
+  if (input.routeProfile === true)
+    assertLaunchAccountConfigured(
+      input.config.profileId,
+      input.config.provider,
+      profileSettings,
+      (id) => dependencies.agentManager.getRegisteredProviderIds().includes(id),
+    );
+  const builtSessionConfig = await routeNewThreadProfile({
+    config: input.config,
+    built: resolveProfileLaunch(
+      input.config,
+      dependencies.getAgentProfiles?.() ?? [],
+      Date.now(),
+      profileSettings,
+      undefined,
+      { installationProfilesAdmitted: dependencies.installationProfilesAdmitted },
+    ),
+    settings: profileSettings,
+    // Having a facts reader is not a reason to route; only the owner's opt-in is.
+    readFacts: input.routeProfile === true ? dependencies.readProfileRouteFacts : undefined,
+    readExclusions: (cwd) =>
+      readProjectExclusions(profileSettings, dependencies.installationSettingsReader, cwd),
+    logger: dependencies.logger,
+  });
   const resolvedCreateConfig = await dependencies.providerSnapshotManager.resolveCreateConfig({
     cwd: builtSessionConfig.cwd,
     provider: builtSessionConfig.provider,

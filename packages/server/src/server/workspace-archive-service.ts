@@ -113,6 +113,7 @@ export interface ArchiveResult {
 export interface ArchiveByScopeRequest {
   scope: ArchiveScope;
   requestId: string;
+  assertEmpty?: () => Promise<void>;
 }
 
 export async function requireActiveWorkspaceForArchive(
@@ -196,11 +197,10 @@ async function archiveByScopeWithPriority(
       await dependencies.emitWorkspaceUpdatesForWorkspaceIds(targetWorkspaceIds);
     }
 
-    const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
-      dependencies,
-      targetWorkspaceIds,
-      request.requestId,
-    );
+    const { archivedAgents, archivedWorkspaceIds } =
+      request.assertEmpty && targetWorkspaceIds.length > 0
+        ? await archiveEmptyWorkspace(dependencies, request)
+        : await archiveTargetRecords(dependencies, targetWorkspaceIds, request.requestId);
 
     if (archivedWorkspaceIds.length > 0) {
       await cleanupArchivedWorkspacePreviews(dependencies, archivedWorkspaceIds, request.requestId);
@@ -692,6 +692,21 @@ async function resolveBackingDirectory(
   };
 }
 
+async function archiveEmptyWorkspace(
+  dependencies: ArchiveDependencies,
+  request: ArchiveByScopeRequest,
+): Promise<{ archivedAgents: Set<string>; archivedWorkspaceIds: string[] }> {
+  if (request.scope.kind !== "workspace" || !request.assertEmpty) {
+    throw new Error("An empty archive requires a single workspace");
+  }
+  await request.assertEmpty();
+  const { workspaceId } = request.scope;
+  // A conditional archive never archives threads or stops terminals, even if one
+  // begins using the workspace after the check.
+  await dependencies.archiveWorkspaceRecord(workspaceId);
+  return { archivedAgents: new Set(), archivedWorkspaceIds: [workspaceId] };
+}
+
 async function archiveTargetRecords(
   dependencies: ArchiveDependencies,
   targetWorkspaceIds: string[],
@@ -929,6 +944,40 @@ async function isDirectoryUnreferenced(
     if (matchesTarget(backingDirectory.path)) return false;
   }
   return true;
+}
+
+export interface WorkspaceContents {
+  agentIds: string[];
+  terminalIds: string[];
+}
+
+/** The threads and terminals a workspace owns now: what archiving it would archive and stop. */
+export async function listWorkspaceContents(
+  dependencies: Pick<ArchiveDependencies, "agentManager" | "agentStorage"> &
+    Pick<KillTerminalsForWorkspaceDependencies, "terminalManager">,
+  workspaceId: string,
+): Promise<WorkspaceContents> {
+  const { terminalManager } = dependencies;
+  const live = dependencies.agentManager
+    .listAgents({ includeInternal: true })
+    .filter((agent) => agent.workspaceId === workspaceId);
+  const stored = (await dependencies.agentStorage.listByWorkspace(workspaceId)).filter(
+    (record) => !record.archivedAt,
+  );
+  const terminals = terminalManager
+    ? await Promise.all(
+        terminalManager
+          .listDirectories()
+          .map((cwd) => terminalManager.getTerminals(cwd, { workspaceId })),
+      )
+    : [];
+  return {
+    agentIds: [...new Set([...live, ...stored].map((thread) => thread.id))],
+    terminalIds: terminals
+      .flat()
+      .filter((terminal) => terminal.workspaceId === workspaceId)
+      .map((terminal) => terminal.id),
+  };
 }
 
 export async function killTerminalsForWorkspace(

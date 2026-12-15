@@ -247,6 +247,39 @@ function normalizeAgentProviders(value: unknown): unknown {
   };
 }
 
+const GATEWAY_ACCOUNT_ID =
+  /^gateway-account-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * COMPAT(providerGateway): added 2026-12-09. A daemon from before gateway accounts parses its
+ * config without the `gateway` mark and writes the stripped entry back on its next save. After an
+ * update the entry would run as an ordinary Claude account and a creation replay would refuse it.
+ * Restore the mark on an entry only the gateway creation writes: its id, a claude base, a gateway
+ * address and its own Claude folder. Plain http approval is not recoverable and stays off.
+ */
+// KNOWN-LIMITATION(gateway-hidden-models-after-downgrade): after an older daemon strips the mark, the restored mark has no hidden models and no plain-http approval; accepted because the stripped config no longer holds them and a replayed creation restores the approval; to close: keep a copy of the mark beside the entry that older daemons leave alone, or re-project hidden models from the coordinator.
+function restoreGatewayMarks(value: unknown): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+  let restored: Record<string, unknown> | undefined;
+  for (const [providerId, entry] of Object.entries(value)) {
+    if (!GATEWAY_ACCOUNT_ID.test(providerId) || !entry || typeof entry !== "object") continue;
+    const provider = entry as Record<string, unknown>;
+    const env = provider.env as Record<string, unknown> | undefined;
+    if (
+      provider.gateway !== undefined ||
+      provider.extends !== "claude" ||
+      typeof env?.ANTHROPIC_BASE_URL !== "string" ||
+      typeof env.CLAUDE_CONFIG_DIR !== "string" ||
+      path.basename(env.CLAUDE_CONFIG_DIR) !== providerId ||
+      path.basename(path.dirname(env.CLAUDE_CONFIG_DIR)) !== "gateway-accounts"
+    )
+      continue;
+    restored ??= { ...(value as Record<string, unknown>) };
+    restored[providerId] = { ...provider, gateway: {} };
+  }
+  return restored ?? value;
+}
+
 export const PersistedConfigSchema = z
   .object({
     $schema: z.string().optional(),
@@ -380,7 +413,12 @@ export const PersistedConfigSchema = z
     worktrees: WorktreesConfigSchema.optional(),
     agents: z
       .object({
-        providers: z.preprocess(normalizeAgentProviders, ProviderOverridesSchema).optional(),
+        providers: z
+          .preprocess(
+            (value) => restoreGatewayMarks(normalizeAgentProviders(value)),
+            ProviderOverridesSchema,
+          )
+          .optional(),
         idleRuntimeCleanup: z.boolean().optional(),
         blockedWorkReview: z.boolean().optional(),
         resumeOnStartup: z.boolean().optional(),

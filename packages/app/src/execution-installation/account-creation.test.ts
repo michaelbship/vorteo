@@ -141,3 +141,48 @@ test("a full sign-in Claude account records its type, and a retry cannot change 
     providerId: `claude-account-${input.creationId}`,
   });
 });
+
+test("generic provider accounts write baseProviderId, options, and providerType", async () => {
+  const f = fixture();
+  const input = {
+    creationId: f.input.creationId,
+    provider: "generic" as const,
+    baseProviderId: "antigravity",
+    name: "Antigravity Work",
+    serverIds: ["host", "container"],
+    options: { profile: "work", isolated: true },
+  };
+  const ports = {
+    read: f.read,
+    async save(update: InstallationSettingsUpdate) {
+      const before = await f.read();
+      const saved = InstallationSettingsSnapshotSchema.parse({
+        ...before,
+        revision: 5,
+        settings: { ...before.settings, ...update.settings },
+      });
+      f.replace(saved);
+      return saved;
+    },
+  };
+  const created = await createSharedAccountDefinition(input, ports);
+  expect(created).toEqual({
+    providerId: `antigravity-account-${input.creationId}`,
+    name: "Antigravity Work",
+  });
+  const definition = (await f.read()).settings?.providerDefinitions?.[0];
+  expect(definition?.providerType).toBe("antigravity");
+  expect(definition?.accountSetup).toEqual({
+    provider: "generic",
+    baseProviderId: "antigravity",
+    creationId: input.creationId,
+    options: { profile: "work", isolated: true },
+  });
+  await expect(createSharedAccountDefinition(input, ports)).resolves.toEqual(created);
+  await expect(
+    createSharedAccountDefinition({ ...input, baseProviderId: "other" }, ports),
+  ).rejects.toThrow("different shared binding");
+  await expect(
+    createSharedAccountDefinition({ ...input, options: { profile: "personal" } }, ports),
+  ).rejects.toThrow("different shared binding");
+});

@@ -7,6 +7,7 @@ import { compactProviderSnapshot } from "@getpaseo/protocol/provider-snapshot-co
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 import type { AutomaticPrimary, ProviderUsage } from "@getpaseo/protocol/messages";
 import {
+  isFoundSignInAwaitingCheck,
   isGlobalProviderSnapshotKey,
   resolveSnapshotCwd,
   sameSnapshotRecords,
@@ -382,7 +383,9 @@ export class ProviderCatalogSession {
       manager.getSnapshot(cwd).records.find(({ entry }) => entry.provider === provider)?.entry;
 
     let entry = findEntry();
-    if (entry && !entry.enabled) {
+    // A found sign-in nobody chose is off while its first check runs; wait for that check rather
+    // than refusing it as switched off.
+    if (entry && !entry.enabled && !isFoundSignInAwaitingCheck(entry)) {
       return entry;
     }
     if (!entry || entry.status === "loading") {
@@ -765,6 +768,55 @@ export class ProviderCatalogSession {
     };
   }
 
+  /**
+   * The usage rows and Automatic preview for a reply, without any provider switched off while
+   * this request awaits. The caller checks the switches once more right before it sends.
+   */
+  private async switchedOnUsageReply(
+    usage: { fetchedAt: string; providers: ProviderUsage[] },
+    forceRefresh: boolean,
+  ): Promise<{
+    providers: ProviderUsage[];
+    automaticPrimary: AutomaticPrimary | null | undefined;
+  }> {
+    const switchedOn = (list: readonly ProviderUsage[]) =>
+      this.providerUsageService.withoutSwitchedOff(list);
+    const pickGone = (pick: AutomaticPrimary | null | undefined) =>
+      pick != null && this.providerUsageService.isSwitchedOff(pick.providerId);
+    let previewed = switchedOn(usage.providers);
+    let automaticPrimary = await this.host.previewAutomaticPrimary?.(previewed);
+    // Claude shares its Host catalogue across targets. With no global snapshot yet, use the
+    // plain usage reading instead of starting discovery to find an access diagnosis.
+    const snapshot = this.providerSnapshotManager.getCachedGlobalSnapshot();
+    const diagnosed = await Promise.all(
+      previewed.map((provider) =>
+        this.applyHostAccessDiagnosis({
+          provider,
+          fetchedAt: usage.fetchedAt,
+          entry: snapshotEntry(snapshot, provider.providerId),
+          forceRefresh,
+        }),
+      ),
+    );
+    let providers = switchedOn(diagnosed);
+    // Preview again from what is sent while a switch changed under an await. Two passes settle
+    // it; a pick still switched off after them is left out rather than sent.
+    for (
+      let pass = 0;
+      pass < 2 && (providers.length !== previewed.length || pickGone(automaticPrimary));
+      pass += 1
+    ) {
+      const sent = new Set(providers.map((provider) => provider.providerId));
+      previewed = previewed.filter((provider) => sent.has(provider.providerId));
+      automaticPrimary = await this.host.previewAutomaticPrimary?.(previewed);
+      providers = switchedOn(providers);
+    }
+    return {
+      providers,
+      automaticPrimary: pickGone(automaticPrimary) ? undefined : automaticPrimary,
+    };
+  }
+
   async handleProviderUsageListRequest(
     msg: Extract<SessionInboundMessage, { type: "provider.usage.list.request" }>,
   ): Promise<void> {
@@ -773,20 +825,14 @@ export class ProviderCatalogSession {
         forceRefresh: msg.forceRefresh,
         userRefresh: msg.forceRefresh === true,
       });
-      const automaticPrimary = await this.host.previewAutomaticPrimary?.(usage.providers);
-      // Claude shares its Host catalogue across targets. With no global snapshot yet, use the
-      // plain usage reading instead of starting discovery to find an access diagnosis.
-      const snapshot = this.providerSnapshotManager.getCachedGlobalSnapshot();
-      const providers = await Promise.all(
-        usage.providers.map((provider) =>
-          this.applyHostAccessDiagnosis({
-            provider,
-            fetchedAt: usage.fetchedAt,
-            entry: snapshotEntry(snapshot, provider.providerId),
-            forceRefresh: msg.forceRefresh === true,
-          }),
-        ),
-      );
+      const reply = await this.switchedOnUsageReply(usage, msg.forceRefresh === true);
+      // The last Off check, after the last await: nothing runs between it and the send.
+      const providers = this.providerUsageService.withoutSwitchedOff(reply.providers);
+      const automaticPrimary =
+        reply.automaticPrimary &&
+        this.providerUsageService.isSwitchedOff(reply.automaticPrimary.providerId)
+          ? undefined
+          : reply.automaticPrimary;
       this.host.emit({
         type: "provider.usage.list.response",
         payload: {

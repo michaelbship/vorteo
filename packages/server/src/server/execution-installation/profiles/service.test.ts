@@ -21,7 +21,7 @@ import {
   type ProfileSharingJournal,
   type ProfileSharingState,
 } from "./service.js";
-import { ProfileSharingConflict, mergeProfileEdits } from "./merge.js";
+import { ProfileSaveRefused, ProfileSharingConflict, mergeProfileEdits } from "./merge.js";
 import { planProviderPreferencesMigration } from "../../agent/provider-preferences/migration.js";
 import { validateProviderPreferences } from "../../agent/provider-preferences/validation.js";
 
@@ -398,7 +398,7 @@ test("retains workflows referenced by legacy launches in an offline environment"
   providers.codex.workflows.pop();
   await expect(
     service.patch({ expectedRevision: snapshot.revision, providers }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(snapshot);
 });
 
@@ -903,7 +903,7 @@ test("deletion rejects a concrete shared launch alias even without a legacy prof
   );
   await expect(
     service.patch({ expectedRevision: snapshot.revision, providers }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(snapshot);
 });
 
@@ -930,7 +930,7 @@ test("deletion rejects a surviving worker reference and allows removing the unre
   );
   await expect(
     service.patch({ expectedRevision: added.revision, providers: deletedWorker }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(added);
   const deletedBoth = await service.patch({
     expectedRevision: added.revision,
@@ -979,7 +979,7 @@ test("deletion rejects a concrete default worker binding until the binding is re
   delete missingWorker.pi;
   await expect(
     service.patch({ expectedRevision: added.revision, providers: missingWorker }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(added);
   delete missingWorker.codex.defaults.workerProfileId;
   const deleted = await service.patch({
@@ -1217,23 +1217,29 @@ test("explicit worker account survives coordinator save, reload and both environ
   }
 });
 
-test("coordinator refuses a new explicit worker account until every environment supports it", async () => {
+test("coordinator refuses a new explicit worker account until the Host supports it, without blocking on legacy Dev", async () => {
   const { service, host, container } = fixture();
-  host.workerAccounts = true;
-  container.workerAccounts = false;
+  host.workerAccounts = false;
+  container.workerAccounts = true;
   await service.synchronize();
   const snapshot = service.snapshot()!;
   const providers = structuredClone(snapshot.providers);
   providers.codex.workflows[0].workerAccount = "installation-account/new-worker";
   await expect(
     service.patch({ expectedRevision: snapshot.revision, providers }),
-  ).rejects.toBeInstanceOf(ProfileSharingConflict);
+  ).rejects.toBeInstanceOf(ProfileSaveRefused);
   expect(service.snapshot()).toEqual(snapshot);
+
+  host.workerAccounts = true;
+  container.workerAccounts = false;
+  const saved = await service.patch({ expectedRevision: snapshot.revision, providers });
+  expect(saved.workerAccounts).toBe(true);
 });
 
-test("team edits require every environment and survive a save from an older editor", async () => {
+test("team edits require the Host, ignore legacy Dev capabilities, and survive a save from an older editor", async () => {
   const { service, host, container, journal } = fixture();
-  host.workerTeams = true;
+  host.workerTeams = false;
+  container.workerTeams = true;
   await service.synchronize();
   const snapshot = service.snapshot()!;
   const providers = structuredClone(snapshot.providers);
@@ -1248,9 +1254,10 @@ test("team edits require every environment and survive a save from an older edit
   const members = [`shared-profile/codex/${worker.id}`, "shared-profile/codex/second-worker"];
   group.workflows.push({ id: "team", name: "Team", provider: "codex", workerProfileIds: members });
   await expect(service.patch({ expectedRevision: snapshot.revision, providers })).rejects.toThrow(
-    "Update every environment",
+    "Update the Host",
   );
-  container.workerTeams = true;
+  host.workerTeams = true;
+  container.workerTeams = false;
   const saved = await service.patch({ expectedRevision: snapshot.revision, providers });
   expect(saved.workerTeams).toBe(true);
   expect(journal.read()?.providers.codex.workflows.at(-1)?.workerProfileId).toBe(members[0]);
@@ -1342,27 +1349,26 @@ test("an explicit worker account cannot fall back to another account when unavai
   ).toThrow("worker account is unavailable");
 });
 
-test("requires every environment to support uncapped profiles before canonical save", async () => {
+test("requires the Host to support uncapped profiles before canonical save without blocking on legacy Dev", async () => {
   const { host, container, service } = fixture();
-  host.uncappedManagedWorkers = true;
+  host.uncappedManagedWorkers = false;
+  container.uncappedManagedWorkers = true;
   await service.synchronize();
   const snapshot = service.snapshot()!;
   const providers = structuredClone(snapshot.providers);
   providers.codex.workflows[0].uncappedWorkers = true;
   await expect(service.patch({ expectedRevision: snapshot.revision, providers })).rejects.toThrow(
-    "uncapped",
+    "Update the Host before selecting uncapped workers.",
   );
   expect(service.snapshot()!.providers).toEqual(snapshot.providers);
-  container.uncappedManagedWorkers = true;
+  host.uncappedManagedWorkers = true;
+  container.uncappedManagedWorkers = false;
   const saved = await service.patch({ expectedRevision: snapshot.revision, providers });
   expect(saved.uncappedManagedWorkers).toBe(true);
   await service.synchronize();
   expect(host.config.sharedProviderPreferences?.providers.codex.workflows[0].uncappedWorkers).toBe(
     true,
   );
-  expect(
-    container.config.sharedProviderPreferences?.providers.codex.workflows[0].uncappedWorkers,
-  ).toBe(true);
 });
 
 test("old editors cannot erase uncapped policy by omitting the new field", async () => {

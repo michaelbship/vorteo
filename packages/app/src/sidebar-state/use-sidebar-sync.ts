@@ -14,6 +14,7 @@ import {
   useHosts,
   useHostRegistryLoaded,
 } from "@/runtime/host-runtime";
+import { pollingInterval } from "@/runtime/polling";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
@@ -267,7 +268,10 @@ export function useSidebarSync(): void {
     enabled: !demo && sync !== null,
     // COMPAT(sidebarStateEvents): added 2026-11-30, remove 5s polling fallback after 2027-05-30
     // once the supported daemon floor advertises sidebarStateEvents.
-    refetchInterval: sidebarStateEventsSupported ? 60_000 : 5_000,
+    refetchInterval: pollingInterval({
+      activeMs: sidebarStateEventsSupported ? 60_000 : 5_000,
+      idleMs: 60_000,
+    }),
     retry: false,
     dataShape: "value",
     staleTimeMs: 0,

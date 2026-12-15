@@ -1,5 +1,6 @@
 import { readPaseoConfig } from "./paseo-config-file.js";
 import { type PaseoMetadataGeneration } from "@getpaseo/protocol/paseo-config-schema";
+import { strictRepositoryIsolation } from "./repository-isolation.js";
 
 export type MetadataConfigKey = "title" | "branchName" | "commitMessage" | "pullRequest";
 
@@ -44,7 +45,9 @@ function renderStyleSection(section: MetadataStyleSection, override: string | un
 async function readProjectMetadataOverrides(
   options: Pick<BuildMetadataPromptOptions, "cwd" | "workspaceGitService">,
 ): Promise<PaseoMetadataGeneration | undefined> {
-  if (!options.workspaceGitService) {
+  // Under strict repository isolation, instructions written in the repository do not reach the
+  // daemon's internal agents; the defaults apply.
+  if (!options.workspaceGitService || strictRepositoryIsolation()) {
     return undefined;
   }
   try {

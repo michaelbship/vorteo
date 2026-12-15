@@ -186,8 +186,13 @@ describe("submitAgentInput", () => {
     expect(clearDraft).not.toHaveBeenCalled();
   });
 
-  it("restores the composer when submit fails", async () => {
-    const submitError = new Error("No host selected");
+  // The host refuses a send the owner's account order holds when it carries images: the queue
+  // cannot take them, so the draft and its attachments must come back with the host's reason.
+  it.each([
+    "No host selected",
+    "Not sent: this thread's account would now bill per use, and no other account in your order has usage left. Your message and its images or attachments are still in the composer. Send it again when an account has usage, or send the text alone to queue it.",
+  ])("restores the composer and its attachments when the host refuses: %s", async (reason) => {
+    const submitError = new Error(reason);
     const queueMessage = vi.fn();
     const submitMessage = vi.fn(async () => {
       throw submitError;
@@ -224,7 +229,7 @@ describe("submitAgentInput", () => {
     expect(setAttachments).toHaveBeenNthCalledWith(1, []);
     expect(setAttachments).toHaveBeenNthCalledWith(2, attachments);
     expect(setSendError).toHaveBeenNthCalledWith(1, null);
-    expect(setSendError).toHaveBeenNthCalledWith(2, "No host selected");
+    expect(setSendError).toHaveBeenNthCalledWith(2, reason);
     expect(setIsProcessing).toHaveBeenNthCalledWith(1, true);
     expect(setIsProcessing).toHaveBeenNthCalledWith(2, false);
     expect(clearDraft).not.toHaveBeenCalled();

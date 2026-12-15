@@ -15,9 +15,12 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
 import type { InstallationConfig } from "../config.js";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
+import { z } from "zod";
+import { ProfileLibrarySchema } from "@getpaseo/protocol/agent-profile";
 import { connectInstallationDaemon, createInstallationRegistrationAdmission } from "../daemon.js";
 import {
   InstallationProfiles,
+  PendingProfileLibrarySchema,
   ProfileSharingStateSchema,
   type ProfileEnvironment,
 } from "./service.js";
@@ -32,6 +35,9 @@ export function createInstallationProfiles(
   const assertReady = createInstallationRegistrationAdmission(config, assertRegistrationReadiness);
   const directory = path.join(config.stateDir, "shared-profiles");
   const file = path.join(directory, "state.json");
+  const libraryFile = path.join(directory, "library.json");
+  // A list save in flight: promoted to library.json only once state.json holds its groups.
+  const pendingLibraryFile = path.join(directory, "library.pending.json");
   const environments: ProfileEnvironment[] = config.public.environments.map((environment) => {
     const target: ProfileEnvironment = {
       serverId: environment.serverId,
@@ -102,6 +108,46 @@ export function createInstallationProfiles(
         writePrivateFileAtomicSync(file, JSON.stringify(state, null, 2));
         syncReceipt(file);
       },
+      readLibrary() {
+        if (!existsSync(libraryFile)) return null;
+        try {
+          return ProfileLibrarySchema.parse(JSON.parse(readFileSync(libraryFile, "utf8")));
+        } catch (error) {
+          throw new Error(`${libraryFile}: ${unreadableCause(error)}`, { cause: error });
+        }
+      },
+      writeLibrary(library) {
+        writePrivateFileAtomicSync(libraryFile, JSON.stringify(library, null, 2));
+        syncReceipt(libraryFile);
+      },
+      readPendingLibrary() {
+        if (!existsSync(pendingLibraryFile)) return null;
+        // A cleared or unreadable pending save never happened; the committed list stays.
+        let raw: unknown = null;
+        try {
+          raw = JSON.parse(readFileSync(pendingLibraryFile, "utf8"));
+        } catch {
+          return null;
+        }
+        const parsed = PendingProfileLibrarySchema.safeParse(raw);
+        return parsed.success ? parsed.data : null;
+      },
+      writePendingLibrary(pending) {
+        writePrivateFileAtomicSync(pendingLibraryFile, JSON.stringify(pending, null, 2));
+        syncReceipt(pendingLibraryFile);
+      },
+      clearPendingLibrary() {
+        // Cleared rather than removed: an empty marker reads as no save in flight.
+        if (existsSync(pendingLibraryFile)) writePrivateFileAtomicSync(pendingLibraryFile, "null");
+      },
+      writeMigrationIssues(record) {
+        const records = path.join(directory, "migration-issues");
+        mkdirSync(records, { recursive: true, mode: 0o700 });
+        const name = `${record.createdAt.replaceAll(":", "-")}-${randomUUID()}.json`;
+        const receipt = path.join(records, name);
+        writeFileSync(receipt, JSON.stringify(record, null, 2), { mode: 0o600, flag: "wx" });
+        syncReceipt(receipt);
+      },
       backup(configs) {
         const backups = path.join(directory, "backups");
         mkdirSync(backups, { recursive: true, mode: 0o700 });
@@ -115,11 +161,25 @@ export function createInstallationProfiles(
   );
 }
 
+/** What made the stored list unreadable, in one line and without its contents. */
+function unreadableCause(error: unknown): string {
+  if (error instanceof SyntaxError) return "it is not complete JSON";
+  if (error instanceof z.ZodError) {
+    const [issue] = error.issues;
+    const where = issue?.path.join(".") || "the file";
+    return `this version cannot read it (${where}: ${issue?.message ?? "unexpected content"})`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
 export function startProfileSynchronization(
   profiles: InstallationProfiles,
   logger: Logger,
 ): () => void {
   let running = false;
+  const announce = () => {
+    for (const notice of profiles.takeNotices()) logger.warn(notice);
+  };
   async function synchronize() {
     if (running) return;
     running = true;
@@ -131,8 +191,10 @@ export function startProfileSynchronization(
       );
     } finally {
       running = false;
+      announce();
     }
   }
+  announce();
   const controller = new AbortController();
   async function poll() {
     try {

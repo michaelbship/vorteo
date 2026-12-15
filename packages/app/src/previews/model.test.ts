@@ -4,6 +4,7 @@ import {
   buildPairUrl,
   groupByLineage,
   matchLivePreview,
+  publishedArtifactVersionId,
   scopeVersions,
   sortLineages,
 } from "./model";
@@ -133,4 +134,29 @@ test.each<[string, string, string | null]>([
   ];
   const match = matchLivePreview(liveUrl, workspaces);
   expect(match && `${match.workspaceId}/${match.script.scriptName}`).toBe(expected);
+});
+
+const PUBLISHED = { versionId: "IzTshOU_TTdNxsO0xgY3rABC", lineage: "settings", number: 1 };
+
+// Each provider reports the publish tool's result in its own shape; the tile must find the
+// version in all of them and never in another tool's output.
+test.each<[string, string, unknown, string | null]>([
+  ["Claude", "mcp__paseo__publish_artifact", { output: PUBLISHED }, PUBLISHED.versionId],
+  [
+    "Codex, structured",
+    "paseo.publish_artifact",
+    { structuredContent: PUBLISHED },
+    PUBLISHED.versionId,
+  ],
+  [
+    "Codex, text only",
+    "paseo.publish_preview",
+    { content: [{ type: "text", text: JSON.stringify(PUBLISHED) }] },
+    PUBLISHED.versionId,
+  ],
+  ["a failed call", "mcp__paseo__publish_artifact", undefined, null],
+  ["another tool", "mcp__paseo__get_artifact_feedback", { output: PUBLISHED }, null],
+  ["a malformed id", "paseo.publish_artifact", { structuredContent: { versionId: "../x" } }, null],
+])("the published version is read from %s", (_label, toolName, output, expected) => {
+  expect(publishedArtifactVersionId(toolName, output)).toBe(expected);
 });

@@ -24,6 +24,8 @@ import { ProfileHandoffModal } from "../handoff-modal";
 import { ProfileSwitchSheet, type ProfileSwitchRequest } from "@/profile-switch/confirm-sheet";
 import { offersStopTurn, switchThreadProfile } from "@/profile-switch/switch-thread";
 import { profileSwitchReason } from "@/profile-switch/reason";
+import { switchCarry } from "@/profile-switch/switch-carry";
+import { useHistoryLookupQuestion } from "@/profile-switch/history-lookup-question";
 import { useHostFeature } from "@/runtime/host-features";
 import { agentProfileApplyAction } from "./apply-action";
 import type {
@@ -81,7 +83,7 @@ export interface AgentProfilePickerRow {
 
 export interface AgentProfilePicker {
   selectEnvironment?: (serverId: string) => void;
-  applyAccountDefaults?: (provider: string) => void;
+  applyAccountDefaults?: (provider: string, options?: { chosenByOwner?: boolean }) => void;
   /** The folder the task runs in, so project exclusions can hide unavailable choices. */
   projectPath: string | null;
   refreshStatus?: () => void;
@@ -91,10 +93,25 @@ export interface AgentProfilePicker {
   isApplying?: boolean;
   rows: AgentProfilePickerRow[];
   applyDestinationProfile?: (serverId: string, profile: AgentProfile) => void;
-  applyProfile: (
-    profileId: string,
-    choices?: Partial<Pick<AgentProfile, "provider" | "model" | "thinkingOptionId">>,
-  ) => void;
+  applyProfile: (profileId: string, choices?: ProfileApplyChoices) => void;
+}
+
+/** Overrides for one apply; `chosenByOwner` marks the owner's own account press. */
+export type ProfileApplyChoices = Partial<
+  Pick<AgentProfile, "provider" | "model" | "thinkingOptionId">
+> & { chosenByOwner?: boolean };
+
+/** Separates the owner's-press mark from the profile overrides it travels with. */
+function splitOwnerChoice(choices: ProfileApplyChoices | undefined) {
+  const { chosenByOwner, ...overrides } = choices ?? {};
+  return { chosenByOwner: chosenByOwner === true, overrides };
+}
+
+function withOwnerChoice(
+  resolved: MaterializedAgentProfile,
+  chosenByOwner: boolean,
+): MaterializedAgentProfile {
+  return chosenByOwner ? { ...resolved, chosenByOwner: true } : resolved;
 }
 
 interface PendingHandoff {
@@ -156,6 +173,8 @@ export function useAgentProfilePicker(
   const { updatePreferences } = useFormPreferences();
   const supportsLaunch = hostSupportsLaunch;
   const supportsSwitch = useHostFeature(serverId, "agentProfileSwitch");
+  const hostCarriesSession = useHostFeature(serverId, "agentProfileSwitchRecordedContext");
+  const hostFullerRecord = useHostFeature(serverId, "agentProfileSwitchFullerRecord");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
   const agentCwd = useSessionStore((state) =>
     target.kind === "agent"
@@ -233,9 +252,15 @@ export function useAgentProfilePicker(
       ? offersStopTurn(state.sessions[serverId ?? ""]?.agents.get(target.agentId))
       : false,
   );
+  const switchSourceProvider = useSessionStore((state) =>
+    target.kind === "agent"
+      ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.provider ?? null)
+      : null,
+  );
+  const historyQuestion = useHistoryLookupQuestion(serverId, target, pendingSwitch, daemonConfig);
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
   const confirmSwitch = useCallback(
-    async ({ stopTurn, onStage }: ProfileSwitchRequest) => {
+    async ({ stopTurn, onStage, historyLookups }: ProfileSwitchRequest) => {
       if (target.kind !== "agent" || !pendingSwitch || !serverId) {
         throw new Error("Select a profile for this thread before switching.");
       }
@@ -254,6 +279,7 @@ export function useAgentProfilePicker(
           model: pendingSwitch.model,
           thinkingOptionId: pendingSwitch.thinkingOptionId,
           reason: profileSwitchReason(items),
+          ...(historyLookups !== undefined ? { historyLookups } : {}),
         };
       };
       await switchThreadProfile(client, agentId, readTarget, { stopTurn, onStage });
@@ -292,6 +318,14 @@ export function useAgentProfilePicker(
       key: `${target.agentId}:${pendingSwitch.id}:${pendingSwitch.provider}`,
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
+      carries: switchCarry(
+        switchSourceProvider,
+        pendingSwitch.provider,
+        daemonConfig ? (daemonConfig.providers ?? {}) : null,
+        hostCarriesSession,
+      ),
+      fullerRecord: hostFullerRecord,
+      historyQuestion,
       onSwitch: confirmSwitch,
       onNewTask: recovery ? undefined : startSuccessorInstead,
       onClose: closeSwitch,
@@ -474,10 +508,7 @@ export function useAgentProfilePicker(
     [applicableProfiles, legacyProfiles],
   );
   const applyProfile = useCallback(
-    (
-      profileId: string,
-      choices?: Partial<Pick<AgentProfile, "provider" | "model" | "thinkingOptionId">>,
-    ) => {
+    (profileId: string, choices?: ProfileApplyChoices) => {
       const saved = findProfile(profileId);
       if (!saved) return;
       const compatibleAccounts = availableProviders.filter(
@@ -489,12 +520,13 @@ export function useAgentProfilePicker(
       const preferred = daemonConfig?.sharedProviderPreferences?.defaultProvider;
       const defaultAccount =
         compatibleAccounts.find((candidate) => candidate === preferred) ?? compatibleAccounts[0];
-      const provider = choices?.provider ?? defaultAccount;
+      const { chosenByOwner, overrides } = splitOwnerChoice(choices);
+      const provider = overrides.provider ?? defaultAccount;
       if (!provider || !compatibleAccounts.includes(provider)) {
         toast.error("The selected account is unavailable. Choose another account.");
         return;
       }
-      const profile = { ...saved, ...choices, provider };
+      const profile = { ...saved, ...overrides, provider };
       const resolved = materializeAgentProfile(profile);
 
       if (target.kind === "draft") {
@@ -507,7 +539,7 @@ export function useAgentProfilePicker(
           }
           delete resolved.profileId;
         }
-        target.controls.applyProfile(resolved);
+        target.controls.applyProfile(withOwnerChoice(resolved, chosenByOwner));
         return;
       }
 
@@ -558,7 +590,7 @@ export function useAgentProfilePicker(
   );
 
   const applyAccountDefaults = useCallback(
-    (provider: string) => {
+    (provider: string, options?: { chosenByOwner?: boolean }) => {
       if (target.kind !== "draft") return;
       if (!availableProviders.includes(provider)) {
         toast.error("The selected account is unavailable. Choose another account.");
@@ -570,6 +602,7 @@ export function useAgentProfilePicker(
         modeId: "",
         thinkingOptionId: "",
         featureValues: {},
+        ...(options?.chosenByOwner ? { chosenByOwner: true } : {}),
       });
     },
     [target, availableProviders, toast],

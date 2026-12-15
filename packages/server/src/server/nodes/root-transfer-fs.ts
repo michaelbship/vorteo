@@ -120,8 +120,8 @@ def walk_parent_fd(root_fd, parent_segments, mode, denied_ids=None):
     try:
         check_not_denied_fd(cur_fd, denied_ids)
         for seg in parent_segments:
-            if seg == ".ssh":
-                raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
+            if seg in (".ssh", ".gemini"):
+                raise OSError(errno.EACCES, f"Host transfer refused: path targets a protected {seg} path")
             try:
                 next_fd = open_step_dir(cur_fd, seg, mode == "create-missing")
             except FileNotFoundError:
@@ -147,8 +147,8 @@ def run_preflight(cfg):
     segs = cfg["segments"]
     parent_segs = segs[:-1]
     final_name = segs[-1]
-    if final_name == ".ssh":
-        raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
+    if final_name in (".ssh", ".gemini"):
+        raise OSError(errno.EACCES, f"Host transfer refused: path targets a protected {final_name} path")
     pre_fd = walk_parent_fd(ROOT_FD, parent_segs, "allow-missing-tail", denied_ids)
     if pre_fd is not None:
         try:
@@ -188,8 +188,8 @@ def run_push(cfg):
         segs = cfg["segments"]
         parent_fd = walk_parent_fd(ROOT_FD, segs[:-1], "require-existing", denied_ids)
         final_name = segs[-1]
-        if final_name == ".ssh":
-            raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
+        if final_name in (".ssh", ".gemini"):
+            raise OSError(errno.EACCES, f"Host transfer refused: path targets a protected {final_name} path")
         try:
             file_fd = os.open(final_name, READ_FLAGS, dir_fd=parent_fd)
         except OSError as e:
@@ -285,8 +285,8 @@ def run_pull(cfg):
     segs = cfg["segments"]
     parent_segs = segs[:-1]
     final_name = segs[-1]
-    if final_name == ".ssh":
-        raise OSError(errno.EACCES, "Host transfer refused: path targets a protected .ssh path")
+    if final_name in (".ssh", ".gemini"):
+        raise OSError(errno.EACCES, f"Host transfer refused: path targets a protected {final_name} path")
     allow_overwrite = bool(cfg["allowOverwrite"])
     sim_link_err = cfg.get("simulateLinkErrorCode")
     sim_cross_dev = bool(cfg.get("simulateCrossDevice"))

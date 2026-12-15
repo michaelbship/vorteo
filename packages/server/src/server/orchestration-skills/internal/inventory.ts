@@ -288,6 +288,7 @@ export async function inventorySkills(
     cwd?: string;
     claudeConfigDir?: string;
     codexHome?: string;
+    provider?: string;
     cache?: SkillInventoryCache;
   } = {},
 ): Promise<SkillInventory> {
@@ -308,6 +309,7 @@ export async function inventorySkills(
   };
   const seen = new Set<string>();
   for (const root of roots) {
+    if (options.provider && !root.providers.includes(options.provider)) continue;
     try {
       await walk(root.path, root.depth, root);
       inventory.roots.push({ path: root.path, status: "scanned", error: null });

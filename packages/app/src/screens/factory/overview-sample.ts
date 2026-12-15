@@ -293,6 +293,7 @@ function sampleWindow(
     remaining: 100 - used,
     resetsAt: new Date(now + resetsInHours * 3_600_000).toISOString(),
     runsOutAt: null,
+    pace: 0,
     separate: false,
     limiting: false,
     tone: null,

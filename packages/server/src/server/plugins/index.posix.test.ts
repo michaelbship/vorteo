@@ -524,6 +524,44 @@ it("does not delegate after builtin failure when persisted Factory configuration
   await service.stopAllPlugins();
 });
 
+it("tells plugin usage sources which providers the daemon's config switches off", async () => {
+  const home = await mkdtemp(path.join(tmpdir(), "usage-switched-off-"));
+  roots.push(home);
+  const scopes: unknown[] = [];
+  const runtime = {
+    ...emptyUsageRuntime,
+    getUsageSourceRegistrations: () => [{ id: "fixture-usage", label: "Fixture" }],
+    discoverUsage: async (_pluginId: string, _sourceId: string, scope: unknown) => {
+      scopes.push(scope);
+      return [];
+    },
+    catalog: () => [],
+    isBuiltinPluginLoaded: () => true,
+    invoke: async () => undefined,
+    getLogs: () => [],
+    clearLogs: () => {},
+    connectProvider: async () => {
+      throw new Error("Not used");
+    },
+    startBuiltinPlugin: async () => {},
+    startPlugin: async () => {},
+    stopPluginById: async () => false,
+    stopAll: async () => {},
+    subscribe: () => () => {},
+    bindPaseoSessionHost: () => {},
+  } satisfies TestPluginRuntime;
+  const store = createStore(home);
+  await store.patch({ providers: { claude: { enabled: false }, codex: { enabled: true } } });
+  const service = new PluginService(pino({ level: "silent" }), store, "0.4.0", {
+    runtime,
+    builtinPlugins: new BuiltinPluginLoader(home, ["fixture"]),
+  });
+  await service.start();
+  await service.listUsageReports();
+  expect(scopes).toEqual([{ kind: "global", switchedOff: ["claude"] }]);
+  await service.stopAllPlugins();
+});
+
 async function createPlugin(id: string, source: string): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-service-"));
   roots.push(directory);

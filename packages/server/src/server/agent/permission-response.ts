@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { isAccountOrderHoldError } from "./account-order/hold-error.js";
 import type { Logger } from "pino";
 
 import type { AgentPermissionResponse, AgentPermissionResult } from "./agent-sdk-types.js";
@@ -33,8 +35,16 @@ export async function respondToAgentPermission(
 
   if (result?.followUpPrompt) {
     logger.debug({ agentId }, "Permission response requires follow-up turn, starting agent stream");
-    await startAgentRun(agentManager, agentId, result.followUpPrompt, logger, {
-      replaceRunning: true,
-    });
+    try {
+      await startAgentRun(agentManager, agentId, result.followUpPrompt, logger, {
+        replaceRunning: true,
+      });
+    } catch (error) {
+      // The thread's account would bill: the follow-up waits in its queue instead.
+      const queue = agentManager.queueOwnerMessage?.bind(agentManager);
+      if (!isAccountOrderHoldError(error) || typeof result.followUpPrompt !== "string" || !queue)
+        throw error;
+      await queue(agentId, randomUUID(), result.followUpPrompt);
+    }
   }
 }

@@ -1,7 +1,15 @@
 import type { ProviderUsage } from "@getpaseo/protocol/messages";
-import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
+import {
+  ClaudeModelFamilySchema,
+  type ClaudeModelFamily,
+  type UsageLimitHold,
+} from "@getpaseo/protocol/usage-limit";
 import type { ProviderUsageListResult } from "../../../services/quota-fetcher/service.js";
-import { antigravityTargetGroup, usageForLaunchModel } from "../account-pool/model-windows.js";
+import {
+  antigravityTargetGroup,
+  claudeModelFamily,
+  usageForLaunchModel,
+} from "../account-pool/model-windows.js";
 
 /** Fallback hold duration when a usage stop reports no reset timestamp. */
 export const USAGE_LIMIT_UNKNOWN_RESET_MS = 60 * 60 * 1000;
@@ -10,7 +18,7 @@ export const USAGE_LIMIT_GRACE_MS = 2 * 60 * 1000;
 /** Minimum cooldown between forced usage polls per provider while a waiter stays at 0%. */
 export const FORCE_REFRESH_COOLDOWN_MS = 5 * 60 * 1000;
 
-export type QuotaBucketKey = "gemini" | "third_party" | "*";
+export type QuotaBucketKey = "gemini" | "third_party" | `claude:${string}` | "*";
 
 export type AccountQuotaCheck =
   | { allowed: true }
@@ -26,6 +34,18 @@ export interface AccountQuotaGateOptions {
   resolveProviderType: (provider: string) => string;
   onQueueWake?: (agentId: string) => void;
   onProviderRecovered?: (provider: string) => void;
+  /**
+   * Paid usage past the plan (Settings › Accounts, "When a plan runs out"): may this account,
+   * whose plan windows are used up, keep going on its credits or extra usage? `ownerPicked` is the
+   * owner's own pick of the account for the thread. Only the plan windows are relaxed: a live
+   * stop or a held thread (the provider itself refused) still blocks. Absent: never.
+   */
+  mayGoPastPlan?: (input: {
+    provider: string;
+    providerType: string;
+    usage: ProviderUsage;
+    ownerPicked: boolean;
+  }) => boolean;
   now?: () => number;
   graceMs?: number;
   forceRefreshCooldownMs?: number;
@@ -42,18 +62,55 @@ interface WaitingAgentEntry {
   provider: string;
   model?: string | null;
   resetsAt?: string;
+  /** Held by the owner's account order rather than by quota; woken only when it admits. */
+  accountOrder?: boolean;
+  ownerPicked?: boolean;
+}
+
+export interface AccountQuotaCheckOptions {
+  forceRefresh?: boolean;
+  /** The owner picked this account for the thread himself (see `mayGoPastPlan`). */
+  ownerPicked?: boolean;
 }
 
 /**
- * Maps a `(providerType, model)` pair to an Antigravity quota bucket, or `"*"` when the
- * provider shares one pool or the model cannot be narrowed safely (for example orchestrator).
+ * The quota bucket a `(providerType, model)` pair draws on: an Antigravity model group, a
+ * Claude model family, or `"*"` when the provider shares one pool or the model cannot be
+ * narrowed safely (for example orchestrator, or a model id the Claude manifest does not know).
  */
 export function quotaBucketKey(
   providerType: string,
   model: string | null | undefined,
 ): QuotaBucketKey {
-  if (providerType !== "antigravity") return "*";
-  return antigravityTargetGroup(model) ?? "*";
+  if (providerType === "antigravity") return antigravityTargetGroup(model) ?? "*";
+  if (providerType !== "claude") return "*";
+  const family = claudeModelFamily(model);
+  return family ? `claude:${family}` : "*";
+}
+
+/**
+ * The bucket a stop or hold covers. A Claude limit covers only the model family it named, and
+ * only when that is the stopped thread's own family; any other Claude limit covers the account.
+ */
+function stopBucketKey(
+  providerType: string,
+  model: string | null | undefined,
+  family: string | undefined,
+): QuotaBucketKey {
+  if (providerType !== "claude") return quotaBucketKey(providerType, model);
+  return family && claudeModelFamily(model) === family ? `claude:${family}` : "*";
+}
+
+function holdBucketKey(
+  providerType: string,
+  model: string | null | undefined,
+  hold: UsageLimitHold,
+): QuotaBucketKey {
+  if (providerType !== "claude") return quotaBucketKey(providerType, model);
+  // A continuation copied to a teammate still represents the original stop's family.
+  const family = ClaudeModelFamilySchema.safeParse(hold.claudeModelFamily);
+  if (!family.success) return "*";
+  return `claude:${family.data}`;
 }
 
 function bucketsOverlap(a: QuotaBucketKey, b: QuotaBucketKey): boolean {
@@ -112,7 +169,7 @@ export class AccountQuotaGate {
 
   recordLiveStop(
     provider: string,
-    stop: { usageLimit?: { resetsAt?: string } },
+    stop: { usageLimit?: { resetsAt?: string; claudeModelFamily?: ClaudeModelFamily } },
     model?: string | null,
   ): void {
     const now = this.now();
@@ -121,9 +178,17 @@ export class AccountQuotaGate {
     if (resetsAt && Number.isFinite(parsedReset) && parsedReset + this.graceMs <= now) {
       return;
     }
-    const bucket = quotaBucketKey(this.options.resolveProviderType(provider), model);
-    this.invalidateCompletionMarkers(provider, bucket);
+    const providerType = this.options.resolveProviderType(provider);
+    const bucket = stopBucketKey(providerType, model, stop.usageLimit?.claudeModelFamily);
     const key = liveStopKey(provider, bucket);
+    if (providerType === "claude") {
+      // Preserve earlier completion evidence in other buckets, including the shared bucket.
+      // A stop in the same clock tick is newer than the completion and must still count.
+      const clearedAt = this.clearedBucketsAt.get(key);
+      if (clearedAt !== undefined && clearedAt >= now) this.clearedBucketsAt.set(key, now - 1);
+    } else {
+      this.invalidateCompletionMarkers(provider, bucket);
+    }
     const hasValidReset = Boolean(resetsAt && Number.isFinite(parsedReset));
     const untilMs = hasValidReset ? parsedReset + this.graceMs : now + USAGE_LIMIT_UNKNOWN_RESET_MS;
     const existing = this.liveStops.get(key);
@@ -142,18 +207,20 @@ export class AccountQuotaGate {
     options?: { recordCompletion?: boolean },
   ): void {
     const now = this.now();
-    const bucket: QuotaBucketKey =
-      model !== undefined && model !== null
-        ? quotaBucketKey(this.options.resolveProviderType(provider), model)
-        : "*";
+    const providerType = this.options.resolveProviderType(provider);
+    const bucket = quotaBucketKey(providerType, model);
+    const clearAll = bucket === "*" && (providerType !== "claude" || !options?.recordCompletion);
     for (const [key, entry] of this.liveStops) {
       if (entry.provider !== provider) continue;
-      if (bucket === "*" || bucketsOverlap(bucket, entry.bucket)) {
+      if (clearAll || entry.bucket === "*" || entry.bucket === bucket) {
         this.liveStops.delete(key);
       }
     }
     if (options?.recordCompletion) {
       this.clearedBucketsAt.set(liveStopKey(provider, bucket), now);
+      if (providerType === "claude" && bucket !== "*") {
+        this.clearedBucketsAt.set(liveStopKey(provider, "*"), now);
+      }
     }
   }
 
@@ -162,12 +229,41 @@ export class AccountQuotaGate {
     provider: string,
     model?: string | null,
     resetsAt?: string,
+    options?: { accountOrder?: boolean; ownerPicked?: boolean },
   ): void {
-    this.waitingAgents.set(agentId, { provider, model, resetsAt });
+    this.waitingAgents.set(agentId, {
+      provider,
+      model,
+      resetsAt,
+      ...(options?.accountOrder ? { accountOrder: true } : {}),
+      ...(options?.ownerPicked ? { ownerPicked: true } : {}),
+    });
   }
 
   clearWaitingAgent(agentId: string): void {
     this.waitingAgents.delete(agentId);
+  }
+
+  private accountOrderMove: ((agentId: string) => Promise<boolean>) | null = null;
+
+  /**
+   * A waiting queue also wakes when the owner's account order would move its thread now, such as
+   * when another account in the order recovered before the thread's own. Delivery then moves the
+   * thread and admits quota on the account it is actually on.
+   */
+  setAccountOrderMoveCheck(check: (agentId: string) => Promise<boolean>): void {
+    this.accountOrderMove = check;
+  }
+
+  private accountOrderAdmission: ((agentId: string) => Promise<boolean>) | null = null;
+
+  /**
+   * A queue held by the account order (its account would bill per use and no other account can
+   * take the turn) wakes only when the same admission would now let the turn go out or move it;
+   * its account's quota alone says nothing about billing.
+   */
+  setAccountOrderAdmissionCheck(check: (agentId: string) => Promise<boolean>): void {
+    this.accountOrderAdmission = check;
   }
 
   /**
@@ -186,13 +282,24 @@ export class AccountQuotaGate {
 
     for (const [agentId, entry] of entries) {
       if (this.waitingAgents.get(agentId) !== entry) continue;
+      if (entry.accountOrder) {
+        if (!(await this.admitsAlongAccountOrder(agentId))) continue;
+        if (this.waitingAgents.get(agentId) !== entry) continue;
+        this.waitingAgents.delete(agentId);
+        this.options.onQueueWake?.(agentId);
+        continue;
+      }
       const forceRefresh = this.shouldForceRefresh(entry, now, refreshedProviders);
-      const verdict = await this.check(entry.provider, entry.model, { forceRefresh });
-      if (!verdict.allowed) continue;
+      const verdict = await this.check(entry.provider, entry.model, {
+        forceRefresh,
+        ownerPicked: entry.ownerPicked === true,
+      });
+      if (!verdict.allowed && !(await this.movesAlongAccountOrder(agentId))) continue;
       if (this.waitingAgents.get(agentId) !== entry) continue;
 
       this.waitingAgents.delete(agentId);
-      recoveredProviders.add(entry.provider);
+      // Only a real recovery of the thread's own account counts as one.
+      if (verdict.allowed) recoveredProviders.add(entry.provider);
       this.options.onQueueWake?.(agentId);
     }
 
@@ -201,10 +308,26 @@ export class AccountQuotaGate {
     }
   }
 
+  private async admitsAlongAccountOrder(agentId: string): Promise<boolean> {
+    try {
+      return (await this.accountOrderAdmission?.(agentId)) !== false;
+    } catch {
+      return false;
+    }
+  }
+
+  private async movesAlongAccountOrder(agentId: string): Promise<boolean> {
+    try {
+      return (await this.accountOrderMove?.(agentId)) === true;
+    } catch {
+      return false;
+    }
+  }
+
   async check(
     provider: string,
     model?: string | null,
-    options?: { forceRefresh?: boolean },
+    options?: AccountQuotaCheckOptions,
   ): Promise<AccountQuotaCheck> {
     const now = this.now();
     const providerType = this.options.resolveProviderType(provider);
@@ -216,7 +339,7 @@ export class AccountQuotaGate {
     const holdBlocked = await this.checkHeldThreads(provider, providerType, targetBucket, now);
     if (holdBlocked) return holdBlocked;
 
-    return this.checkCachedTelemetry(provider, providerType, model, now, options?.forceRefresh);
+    return this.checkCachedTelemetry(provider, providerType, model, now, options);
   }
 
   private invalidateCompletionMarkers(provider: string, bucket: QuotaBucketKey): void {
@@ -247,10 +370,15 @@ export class AccountQuotaGate {
 
   private isSupersededByCompletion(
     provider: string,
+    providerType: string,
     bucket: QuotaBucketKey,
     stoppedAtMs: number,
   ): boolean {
     if (!Number.isFinite(stoppedAtMs)) return false;
+    if (providerType === "claude") {
+      const clearedAt = this.clearedBucketsAt.get(liveStopKey(provider, bucket));
+      return clearedAt !== undefined && stoppedAtMs <= clearedAt;
+    }
     const prefix = `${provider}::`;
     for (const [key, clearedAt] of this.clearedBucketsAt) {
       if (!key.startsWith(prefix)) continue;
@@ -297,9 +425,16 @@ export class AccountQuotaGate {
     let latestHoldEnd: string | undefined;
     for (const entry of heldThreads) {
       if (entry.hold.releasedAt) continue;
-      const holdBucket = quotaBucketKey(providerType, entry.model);
+      const holdBucket = holdBucketKey(providerType, entry.model, entry.hold);
       if (!bucketsOverlap(targetBucket, holdBucket)) continue;
-      if (this.isSupersededByCompletion(provider, holdBucket, Date.parse(entry.hold.stoppedAt))) {
+      if (
+        this.isSupersededByCompletion(
+          provider,
+          providerType,
+          holdBucket,
+          Date.parse(entry.hold.stoppedAt),
+        )
+      ) {
         continue;
       }
       const endMs = resolveHoldEndMs(entry.hold, this.graceMs);
@@ -317,11 +452,11 @@ export class AccountQuotaGate {
     providerType: string,
     model: string | null | undefined,
     now: number,
-    forceRefresh?: boolean,
+    options?: AccountQuotaCheckOptions,
   ): Promise<AccountQuotaCheck> {
     let usageResult: ProviderUsageListResult;
     try {
-      usageResult = await this.options.readCachedUsage({ forceRefresh });
+      usageResult = await this.options.readCachedUsage({ forceRefresh: options?.forceRefresh });
     } catch {
       return { allowed: true };
     }
@@ -333,6 +468,9 @@ export class AccountQuotaGate {
       isWindowExhausted(window, now, this.graceMs),
     );
     if (exhausted.length === 0) return { allowed: true };
+    const ownerPicked = options?.ownerPicked === true;
+    if (this.options.mayGoPastPlan?.({ provider, providerType, usage, ownerPicked }))
+      return { allowed: true };
 
     const resetsAt = latestFutureReset(exhausted, now, this.graceMs);
     return {

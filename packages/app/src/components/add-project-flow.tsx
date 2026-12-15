@@ -20,6 +20,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Import,
   Plus,
   Search,
   Server,
@@ -147,6 +148,8 @@ import { toErrorMessage } from "@/utils/error-messages";
 interface AddProjectFlowProps {
   request: AddProjectFlowRequest;
   onClose: () => void;
+  /** Leaves this flow for the Bring in conversations sheet on the chosen host. */
+  onImportConversations: (serverId: string) => void;
 }
 
 interface FlowRowOption {
@@ -253,6 +256,7 @@ function methodIcon(method: AddProjectMethodId): FlowRowOption["icon"] {
   if (method === "github") return GitHubIcon;
   if (method === "browse" || method === "open-folder") return FolderOpen;
   if (method === "new-directory") return FolderPlus;
+  if (method === "import-conversations") return Import;
   return Search;
 }
 
@@ -601,7 +605,7 @@ function setPageStatus(
 
 // The product flow is intentionally one cohesive page-stack state machine.
 // eslint-disable-next-line complexity
-export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
+export function AddProjectFlow({ request, onClose, onImportConversations }: AddProjectFlowProps) {
   const addHost = useAddHost();
   const hosts = useHosts();
   const hostIds = useMemo(() => hosts.map((host) => host.serverId), [hosts]);
@@ -896,11 +900,22 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
         void browse();
       } else if (method === "github") {
         setState((current) => openGithubSearchPage(current, hostId));
+      } else if (method === "import-conversations") {
+        onClose();
+        onImportConversations(hostId);
       } else {
         setState((current) => openNewDirectoryParentPage(current, hostId));
       }
     },
-    [browse, host?.canBrowseFolders, host?.projectsRoot, hostId, lastProjectsFolderByHost],
+    [
+      browse,
+      host?.canBrowseFolders,
+      host?.projectsRoot,
+      hostId,
+      lastProjectsFolderByHost,
+      onClose,
+      onImportConversations,
+    ],
   );
 
   const directoryPaths = useMemo(

@@ -7,7 +7,7 @@ import type { AgentProfileSeed, AgentProfileValue } from "./internal/profile-for
 import { useAgentProfiles } from "./internal/use-agent-profiles";
 
 export interface AgentProfileEditorControls {
-  /** Open the create form pre-filled with provider, model, and suggested name. */
+  /** Open the create form with the supplied profile fields. */
   openCreateFromModel: (seed: AgentProfileSeed) => void;
   /** Open the edit form for one profile. */
   openEdit: (profileId: string) => void;
@@ -41,6 +41,8 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
           name: seed.name ?? "",
           provider: seed.provider,
           ...(seed.modelId ? { model: seed.modelId } : {}),
+          ...(seed.thinkingOptionId ? { thinkingOptionId: seed.thinkingOptionId } : {}),
+          ...(seed.modeId ? { modeId: seed.modeId } : {}),
         },
       });
     },

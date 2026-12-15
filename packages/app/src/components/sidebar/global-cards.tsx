@@ -2,6 +2,7 @@ import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "rea
 import { View, useWindowDimensions } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
+import { GlobalSystemCard } from "./global-system-card";
 import { GlobalOpenQuestionsCard } from "@/open-questions/global-card";
 import { GlobalLivePreviewsCard } from "@/previews/global-live-previews-card";
 import { usePanelStore } from "@/stores/panel-store";
@@ -48,6 +49,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   const [trailingContentShown, setTrailingContentShown] = useState(false);
   const [draggedHeights, setDraggedHeights] = useState<HeightByKind>({});
   const [contentHeights, setContentHeights] = useState<HeightByKind>({});
+  const [bodyShares, setBodyShares] = useState<HeightByKind>({});
 
   const setShown = useCallback((kind: GlobalCardKind, visible: boolean) => {
     setShownState((current) => {
@@ -77,7 +79,19 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     setContentHeights((current) => updateHeightMap(current, kind, next));
   }, []);
 
+  const reportBodyShare = useCallback((kind: GlobalCardKind, share: number | undefined) => {
+    setBodyShares((current) => updateHeightMap(current, kind, share));
+  }, []);
+
   const baseLayout = useMemo(() => globalCardLayout(sidebarHeight), [sidebarHeight]);
+  const maxBodyHeights = useMemo(() => {
+    const caps: HeightByKind = {};
+    for (const kind of GLOBAL_CARD_KINDS) {
+      const share = bodyShares[kind];
+      if (share) caps[kind] = Math.max(baseLayout.maxBodyHeight, Math.round(sidebarHeight * share));
+    }
+    return caps;
+  }, [baseLayout.maxBodyHeight, bodyShares, sidebarHeight]);
   const expandedFlags = usePanelStore(
     useShallow((state) =>
       GLOBAL_CARD_KINDS.map(
@@ -98,11 +112,19 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       allocateGlobalCardHeights({
         totalBodyBudget,
         defaultMaxBodyHeight: baseLayout.maxBodyHeight,
+        maxBodyHeights,
         expandedKinds,
         draggedHeights,
         contentHeights,
       }),
-    [baseLayout.maxBodyHeight, contentHeights, draggedHeights, expandedKinds, totalBodyBudget],
+    [
+      baseLayout.maxBodyHeight,
+      contentHeights,
+      draggedHeights,
+      expandedKinds,
+      maxBodyHeights,
+      totalBodyBudget,
+    ],
   );
 
   const layout = useMemo(
@@ -113,6 +135,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
       scrolling,
       setScrolling,
       setTrailingContentShown,
+      reportBodyShare,
       allocations,
       reportDraggedHeight,
       reportContentHeight,
@@ -120,6 +143,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
     [
       allocations,
       baseLayout,
+      reportBodyShare,
       reportContentHeight,
       reportDraggedHeight,
       scrolling,
@@ -145,6 +169,7 @@ export function SidebarGlobalCards({ onBeforeNavigate }: { onBeforeNavigate?: ()
   return (
     <GlobalCardLayoutContext.Provider value={layout}>
       <View style={styles.stack} testID="sidebar-global-cards">
+        <GlobalSystemCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalLivePreviewsCard onBeforeNavigate={onBeforeNavigate} />
         <GlobalOpenQuestionsCard onBeforeNavigate={onBeforeNavigate} />
         {endRuleShown ? <SidebarSectionRule testID="sidebar-global-cards-end-rule" /> : null}

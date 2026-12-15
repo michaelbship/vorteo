@@ -17,7 +17,7 @@ import type {
   AgentStreamEventPayload,
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { isQuotaExhaustionMessage } from "@/agent-stream/quota-notice";
+import { isSystemErrorRow } from "@/agent-stream/quota-notice";
 import { extractTaskEntriesFromToolCall } from "../utils/tool-call-parsers";
 
 /**
@@ -1067,6 +1067,7 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+// Older daemons and saved switch history can contain stop rows without message IDs.
 function continuesAssistantMessage(
   item: StreamItem | undefined,
   incoming: Extract<AgentTimelineItem, { type: "assistant_message" }>,
@@ -1074,8 +1075,8 @@ function continuesAssistantMessage(
 ): item is AssistantMessageItem {
   return (
     item?.kind === "assistant_message" &&
-    !isQuotaExhaustionMessage(incoming.text) &&
-    !isQuotaExhaustionMessage(item.text) &&
+    !isSystemErrorRow(incoming) &&
+    !isSystemErrorRow(item) &&
     (incoming.messageId === undefined || item.messageId === incoming.messageId) &&
     canCombineAssistantText(item, incoming, item.turnId, turnId)
   );

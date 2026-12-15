@@ -1,7 +1,14 @@
+import { homedir } from "node:os";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
+import type {
+  ProviderAccountSupport,
+  ProviderConnection,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createHostKeyStore } from "../host-keys/host-key-store.js";
 import type {
   AgentClient,
   AgentFeature,
@@ -26,6 +33,7 @@ const mockState = vi.hoisted(() => {
     runtimeSettings?: unknown;
 
     commandsRpcType?: unknown;
+    gateway?: unknown;
   }
 
   return {
@@ -60,6 +68,7 @@ const mockState = vi.hoisted(() => {
       state: "archive" | "restore" | "copy";
       handle: unknown;
     }>,
+    claudeGoalReads: [] as Array<{ provider: string; sessionId: string }>,
     reset() {
       this.constructorArgs.claude = [];
       this.constructorArgs.codex = [];
@@ -74,6 +83,7 @@ const mockState = vi.hoisted(() => {
       this.runtimeModels.clear();
       this.cursorListFeaturesConfigs = [];
       this.codexNativeArchiveCalls = [];
+      this.claudeGoalReads = [];
     },
   };
 });
@@ -86,6 +96,11 @@ vi.mock("./providers/claude/agent.js", async () => {
   const { resolveConfiguredClaudeModel } = await import("./providers/claude/models.js");
   return {
     ClaudeAgentClient: class ClaudeAgentClient {
+      readonly nativeGoalCommand = "/goal";
+      async readNativeGoal(handle: { provider: string; sessionId: string }) {
+        mockState.claudeGoalReads.push(handle);
+        return "Ship the parser";
+      }
       readonly capabilities = {
         supportsStreaming: true,
         supportsSessionPersistence: true,
@@ -97,10 +112,11 @@ vi.mock("./providers/claude/agent.js", async () => {
       readonly provider = "claude";
       readonly runtimeSettings?: unknown;
 
-      constructor(options: { runtimeSettings?: unknown }) {
+      constructor(options: { runtimeSettings?: unknown; gateway?: unknown }) {
         this.runtimeSettings = options.runtimeSettings;
         mockState.constructorArgs.claude.push({
           runtimeSettings: options.runtimeSettings,
+          gateway: options.gateway,
         });
       }
 
@@ -516,6 +532,7 @@ import {
   buildProviderRegistry,
   createAllClients,
 } from "./provider-registry.js";
+import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import type { HostedSessionRouting } from "../session-host/hosted-agent-client.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 
@@ -672,6 +689,18 @@ test("new provider extending codex archives, unarchives and copies its native se
     { state: "copy", handle: { ...handle, provider: "codex" } },
   ]);
   expect(copy).toEqual({ provider: "my-codex", sessionId: "thread-1-copy" });
+});
+
+test("new provider extending claude reads the goal kept in its native sessions", async () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: { "my-claude": { extends: "claude", label: "My Claude" } },
+  });
+  const client = registry["my-claude"].createClient(logger);
+  const handle = { provider: "my-claude", sessionId: "session-1" };
+
+  expect(client.nativeGoalCommand).toBe("/goal");
+  await expect(client.readNativeGoal?.(handle)).resolves.toBe("Ship the parser");
+  expect(mockState.claudeGoalReads).toEqual([{ ...handle, provider: "claude" }]);
 });
 
 test("built-in OMP override keeps the real OMP adapter enabled and launchable", async () => {
@@ -1061,6 +1090,49 @@ test("derived provider inherits and merges disallowedTools from base", () => {
       ? Reflect.get(zaiArgs!.runtimeSettings, "disallowedTools")
       : [];
   expect(zaiDisallowedTools).toEqual(["WebSearch", "ComputerUse"]);
+});
+
+test("a gateway account takes no settings from the built-in Claude entry and never runs in the session host", () => {
+  const keys = createHostKeyStore("/nonexistent-daemon-home");
+  // The session host wrapper asks its routing logger for a child logger when it is created.
+  const routingLogger = createTestLogger();
+  const hostedWrappers = vi.spyOn(routingLogger, "child");
+  const registry = buildProviderRegistry(logger, {
+    hostKeys: keys,
+    gatewayAccountsRoot: "/daemon-home/gateway-accounts",
+    sessionHost: { connector: {} as never, isEnabled: () => true, logger: routingLogger },
+    providerOverrides: {
+      claude: {
+        env: { ANTHROPIC_API_KEY: "sk-ant-api-synthetic", CLAUDE_CONFIG_DIR: "/shared" },
+        options: { extraArgs: { settings: "/shared/settings-with-a-credential.json" } },
+      },
+      "gateway-acme": {
+        extends: "claude",
+        label: "Acme gateway",
+        gateway: {},
+        env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/own" },
+      },
+    },
+  });
+  const wrappedBefore = hostedWrappers.mock.calls.length;
+  registry["gateway-acme"].createClient(logger);
+  const entry = mockState.constructorArgs.claude.find((args) => args.gateway !== undefined);
+  expect(entry?.gateway).toEqual({
+    accountId: "gateway-acme",
+    keys,
+    plainHttp: false,
+    folder: "/daemon-home/gateway-accounts/gateway-acme",
+  });
+  // Nor the built-in entry's provider options, whose settings file could carry a credential.
+  expect(registry["gateway-acme"].configuration?.providerOptions).toBeUndefined();
+  expect(entry?.runtimeSettings).toMatchObject({
+    env: { ANTHROPIC_BASE_URL: "https://gw.example.test", CLAUDE_CONFIG_DIR: "/own" },
+  });
+  expect(Reflect.get(Object(entry?.runtimeSettings), "env")).not.toHaveProperty(
+    "ANTHROPIC_API_KEY",
+  );
+  // The gateway's client is not wrapped for the session host.
+  expect(hostedWrappers.mock.calls.length).toBe(wrappedBefore);
 });
 
 test("extension inherits base override — override claude command, zai extends claude gets overridden command", () => {
@@ -1841,5 +1913,228 @@ describe("fetchCatalog", () => {
     expect(injectedClient.fetchCatalog).toHaveBeenCalledTimes(1);
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
+  });
+});
+
+describe("plugin-derived providers and account hooks", () => {
+  test("extending a plugin provider delegates to plugin createClient, merges runtimeSettings, and exposes accounts metadata", async () => {
+    let closedConnections = 0;
+    const accountSupport: ProviderAccountSupport = {
+      loginMode: "oauth-code",
+      fields: [{ key: "email", label: "Email", kind: "text", required: true }],
+      signInButtonLabel: "Sign in with Google",
+      codeInputPrompt: "Paste code",
+      startFailureMessage: "Failed to start",
+      buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+    };
+    const seenEnvs: Array<Record<string, string>> = [];
+    const connection: ProviderConnection = {
+      version: 1,
+      capabilities: [],
+      async send(input) {
+        if (input.type === "session.open") {
+          seenEnvs.push({ ...input.config.env });
+        }
+      },
+      onEvent: () => () => {},
+      async close() {
+        closedConnections += 1;
+      },
+    };
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: accountSupport,
+      async connect(request) {
+        if (request.launch?.env) {
+          seenEnvs.push({ ...request.launch.env });
+        }
+        return connection;
+      },
+    };
+
+    const pluginRegistry = new PluginAgentClientRegistry(logger);
+    pluginRegistry.replace([registration]);
+
+    const registry = buildProviderRegistry(logger, {
+      pluginProviders: pluginRegistry.definitions(),
+      runtimeSettings: {
+        antigravity: {
+          env: { BASE_ONLY: "base", SHARED_KEY: "from-base" },
+        },
+      },
+      providerOverrides: {
+        "antigravity-work": {
+          extends: "antigravity",
+          label: "Antigravity Work",
+          description: "Work account",
+          env: { HOME: "/tmp/ag-work", SHARED_KEY: "from-derived" },
+        },
+      },
+    });
+
+    const derived = registry["antigravity-work"];
+    expect(derived).toBeDefined();
+    expect(derived.derivedFromProviderId).toBe("antigravity");
+    expect(derived.label).toBe("Antigravity Work");
+    expect(derived.description).toBe("Work account");
+    expect(derived.configuration?.runtimeSettings?.env).toEqual({
+      BASE_ONLY: "base",
+      HOME: "/tmp/ag-work",
+      SHARED_KEY: "from-derived",
+    });
+    expect(derived.accounts).toEqual({
+      loginMode: "oauth-code",
+      fields: [{ key: "email", label: "Email", kind: "text", required: true }],
+      signInButtonLabel: "Sign in with Google",
+      codeInputPrompt: "Paste code",
+      startFailureMessage: "Failed to start",
+    });
+    expect(Reflect.get(derived.accounts!, "buildEnv")).toBeUndefined();
+    expect(derived.accountSupport).toBe(accountSupport);
+
+    const client = derived.createClient(logger);
+    expect(client.provider).toBe("antigravity-work");
+    // Without openLoginSession defined on accounts, openAccountLoginSession stays undefined.
+    expect(client.openAccountLoginSession).toBeUndefined();
+
+    // Verify PluginAgentClientRegistry tracks the derived client for shutdown.
+    await expect(client.isAvailable()).resolves.toBe(true);
+    await pluginRegistry.shutdown();
+    expect(closedConnections).toBe(1);
+    expect(seenEnvs).toEqual([]);
+  });
+
+  test("PluginAgentClient.openAccountLoginSession() calls prepareDirectory and delegates to registration.accounts.openLoginSession", async () => {
+    const calls: string[] = [];
+    let receivedPrepare: { accountDir: string; realHome: string } | undefined;
+    let receivedOpen: { launch: unknown; accountDir: string } | undefined;
+
+    const registration: ProviderRegistration = {
+      id: "antigravity",
+      label: "Antigravity",
+      accounts: {
+        loginMode: "oauth-code",
+        buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+        async prepareDirectory(context) {
+          calls.push("prepareDirectory");
+          receivedPrepare = context;
+        },
+        async openLoginSession(context) {
+          calls.push("openLoginSession");
+          receivedOpen = context;
+          return {
+            scope: context.accountDir,
+            async start() {
+              calls.push("start");
+              return { verificationUrl: "https://example.test/auth", userCode: "CODE-123" };
+            },
+            async submitCode(code) {
+              calls.push(`submitCode:${code}`);
+            },
+            async cancel() {
+              calls.push("cancel");
+            },
+            async dispose() {
+              calls.push("dispose");
+            },
+          };
+        },
+      },
+      async connect() {
+        throw new Error("not opened");
+      },
+    };
+
+    const pluginRegistry = new PluginAgentClientRegistry(logger);
+    pluginRegistry.replace([registration]);
+
+    try {
+      const registry = buildProviderRegistry(logger, {
+        pluginProviders: pluginRegistry.definitions(),
+        providerOverrides: {
+          "antigravity-work": {
+            extends: "antigravity",
+            label: "Antigravity Work",
+            env: { HOME: "/tmp/ag-account-home", CUSTOM_TOKEN: "val" },
+          },
+        },
+      });
+
+      const client = registry["antigravity-work"].createClient(logger);
+      const session = await client.openAccountLoginSession!();
+      expect(calls).toEqual(["prepareDirectory", "openLoginSession"]);
+      expect(receivedPrepare).toEqual({
+        accountDir: "/tmp/ag-account-home",
+        realHome: homedir(),
+      });
+      expect(receivedOpen).toMatchObject({
+        accountDir: "/tmp/ag-account-home",
+        launch: {
+          command: "antigravity",
+          args: [],
+          env: expect.objectContaining({
+            HOME: "/tmp/ag-account-home",
+            CUSTOM_TOKEN: "val",
+          }),
+        },
+      });
+
+      await expect(session.start(() => {})).resolves.toEqual({
+        verificationUrl: "https://example.test/auth",
+        userCode: "CODE-123",
+      });
+      await expect(session.readAccountLabel()).resolves.toBeNull();
+      await session.submitCode?.("abc");
+      await session.cancel();
+      await session.dispose();
+      expect(calls).toEqual([
+        "prepareDirectory",
+        "openLoginSession",
+        "start",
+        "submitCode:abc",
+        "cancel",
+        "dispose",
+      ]);
+    } finally {
+      await pluginRegistry.shutdown();
+    }
+  });
+
+  test("allowUnresolvedPluginExtends defers plugin-extending entries before registration while rejecting self and built-in errors", () => {
+    const deferred = buildProviderRegistry(logger, {
+      allowUnresolvedPluginExtends: true,
+      providerOverrides: {
+        "antigravity-account-1": {
+          extends: "antigravity",
+          label: "Example Work Account",
+          env: { HOME: "/tmp/ag-2" },
+        },
+      },
+    });
+    expect(deferred["antigravity-account-1"]).toBeUndefined();
+
+    expect(() =>
+      buildProviderRegistry(logger, {
+        providerOverrides: {
+          "antigravity-account-1": {
+            extends: "antigravity",
+            label: "Example Work Account",
+          },
+        },
+      }),
+    ).toThrow("Custom provider 'antigravity-account-1' extends unknown provider 'antigravity'");
+
+    expect(() =>
+      buildProviderRegistry(logger, {
+        allowUnresolvedPluginExtends: true,
+        providerOverrides: {
+          loop: {
+            extends: "loop",
+            label: "Loop",
+          },
+        },
+      }),
+    ).toThrow("Custom provider 'loop' extends unknown provider 'loop'");
   });
 });

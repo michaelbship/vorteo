@@ -1374,4 +1374,64 @@ describe("Execution Node security hardening", () => {
       await srv2.close();
     }
   });
+
+  it("refuses node_transfer access to ~/.gemini and managed antigravity-accounts directories", async () => {
+    const sandbox = await makeTempDir("vorteo-node-gemini-deny-");
+    const paseoHome = path.join(sandbox, "paseo-home");
+    const managedFile = path.join(
+      paseoHome,
+      "antigravity-accounts",
+      "antigravity-account-00000000-0000-4000-8000-000000000001",
+      "state.json",
+    );
+    await mkdir(path.dirname(managedFile), { recursive: true });
+    await writeFile(managedFile, "{}", { mode: 0o600 });
+
+    const rootIdentity = await captureWorkspaceRootIdentity(sandbox);
+    await expect(
+      resolveConfinedLocalPath(managedFile, {
+        workspaceCwd: sandbox,
+        workspaceRootIdentity: rootIdentity,
+        paseoHome,
+      }),
+    ).rejects.toThrow(/protected Host directory/i);
+
+    const managedToken = path.join(
+      paseoHome,
+      "antigravity-accounts",
+      "antigravity-account-00000000-0000-4000-8000-000000000001",
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    await mkdir(path.dirname(managedToken), { recursive: true });
+    await writeFile(managedToken, '{"token":{"access_token":"synthetic-access-fake"}}', {
+      mode: 0o600,
+    });
+    await expect(
+      resolveConfinedLocalPath(managedToken, {
+        workspaceCwd: sandbox,
+        workspaceRootIdentity: rootIdentity,
+        paseoHome,
+      }),
+    ).rejects.toThrow(/protected/i);
+
+    const geminiTarget = path.join(
+      sandbox,
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    await mkdir(path.dirname(geminiTarget), { recursive: true });
+    await writeFile(geminiTarget, '{"token":{"access_token":"synthetic-access-fake"}}', {
+      mode: 0o600,
+    });
+    await expect(
+      resolveConfinedLocalPath(geminiTarget, {
+        workspaceCwd: sandbox,
+        workspaceRootIdentity: rootIdentity,
+        paseoHome,
+      }),
+    ).rejects.toThrow(/protected \.gemini path/i);
+  });
 });

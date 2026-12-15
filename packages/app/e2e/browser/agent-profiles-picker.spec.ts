@@ -68,7 +68,7 @@ test.describe("Agent profiles in the profile picker", () => {
       await openAgentRoute(page, workspace);
       await expectComposerVisible(page);
       const trigger = page.getByRole("button", {
-        name: /Choose profile, current configuration: .*Ten second stream/i,
+        name: /^Current settings:.*Ten second stream/i,
       });
       await expect(trigger).toContainText("Ten second stream");
       await trigger.tap();

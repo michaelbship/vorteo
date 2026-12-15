@@ -3,6 +3,7 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { spawnProcess, type UsageSourceRegistration } from "@getpaseo/plugin/server";
+import { isSwitchedOff } from "@getpaseo/plugin/server/usage";
 import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import {
   hashAccountKey,
@@ -377,6 +378,8 @@ export class AntigravityUsage {
       discover: async (scope) => {
         let accounts: string[];
         if (scope.kind === "global") {
+          // The plugin keeps running, and remembers its launches, after the provider is switched off.
+          if (isSwitchedOff(scope, "antigravity")) return [];
           accounts = [...this.launches.keys()];
         } else {
           if (scope.provider !== "antigravity") return [];

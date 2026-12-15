@@ -5,7 +5,9 @@ import {
   applyAgentProfilePreferences,
   mergeCreateAgentSelectionPreferences,
   mergeProviderPreferences,
+  newThreadProvider,
   parseFormPreferences,
+  type FormPreferences,
 } from "./preferences";
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
 
@@ -330,5 +332,53 @@ describe("create agent preferences", () => {
 
   it("rejects an unknown launch target kind as invalid stored preferences", () => {
     expect(parseFormPreferences({ launchTarget: { kind: "shell" } })).toEqual({});
+  });
+});
+
+describe("new thread provider", () => {
+  const GATEWAY = "gateway-account-71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const use = (preferences: Parameters<typeof newThreadProvider>[0], provider: string) =>
+    mergeProviderPreferences({ preferences: preferences!, provider, updates: {} });
+
+  it("opens on whatever was used last by default, a gateway included", () => {
+    const afterGateway = use(use({}, "codex"), GATEWAY);
+    expect(afterGateway.provider).toBe(GATEWAY);
+    expect(newThreadProvider(afterGateway)).toBe(GATEWAY);
+    expect(newThreadProvider({ ...afterGateway, newThreadProvider: "overall" })).toBe(GATEWAY);
+  });
+
+  it("skips a gateway used since the last subscription account when the owner chooses it", () => {
+    const afterGateway = use({ newThreadProvider: "subscription", provider: "codex" }, GATEWAY);
+    expect(newThreadProvider(afterGateway)).toBe("codex");
+    expect(newThreadProvider(use(afterGateway, "claude"))).toBe("claude");
+  });
+
+  it("reads preferences saved before the setting existed", () => {
+    expect(newThreadProvider(parseFormPreferences({ provider: "claude" }))).toBe("claude");
+    expect(newThreadProvider(parseFormPreferences({ provider: GATEWAY }))).toBe(GATEWAY);
+    const subscription = (preferences: FormPreferences) => ({
+      ...preferences,
+      newThreadProvider: "subscription" as const,
+    });
+    expect(newThreadProvider(subscription(parseFormPreferences({ provider: GATEWAY })))).toBe(
+      undefined,
+    );
+    expect(
+      newThreadProvider(subscription(use(parseFormPreferences({ provider: "claude" }), GATEWAY))),
+    ).toBe("claude");
+    expect(newThreadProvider(null)).toBeUndefined();
+  });
+
+  it("stores the setting and the last subscription account", () => {
+    const stored = parseFormPreferences(use({ newThreadProvider: "overall" }, "claude"));
+    expect(stored).toEqual({
+      newThreadProvider: "overall",
+      provider: "claude",
+      providerPreferences: { claude: {} },
+    });
+    expect(use(stored, GATEWAY).lastSubscriptionProvider).toBe("claude");
+    expect(parseFormPreferences({ newThreadProvider: "sometimes" })).toEqual(
+      DEFAULT_FORM_PREFERENCES,
+    );
   });
 });

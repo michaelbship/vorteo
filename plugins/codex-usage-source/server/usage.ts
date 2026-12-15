@@ -68,7 +68,10 @@ export async function discover(
       env: scope.env,
       home: scope.env.HOME || scope.env.USERPROFILE || homedir(),
     };
-  const candidates = scope.kind === "global" ? globalRoutes(lookup) : sessionRoutes(scope, lookup);
+  const candidates =
+    scope.kind === "global"
+      ? globalRoutes(lookup, new Set(scope.switchedOff))
+      : sessionRoutes(scope, lookup);
   const present: UsageAccount[] = [];
   for (const input of candidates) {
     const auth = await readAuth(input, lookup);
@@ -78,26 +81,27 @@ export async function discover(
   return present;
 }
 
-function globalRoutes(lookup: StoreLookup): CodexUsageInput[] {
+/** Logins of every harness this source covers, except those of providers switched off. */
+function globalRoutes(lookup: StoreLookup, switchedOff: ReadonlySet<string>): CodexUsageInput[] {
   const env = lookup.env ?? process.env;
   const home = lookup.home ?? homedir();
   const paths = [
     ...(env.CODEX_HOME ? [join(env.CODEX_HOME, "auth.json")] : []),
     join(home, ".codex", "auth.json"),
   ];
-  const candidates: CodexUsageInput[] = [...new Set(paths)].map((path) => ({
-    route: { store: "codex", path },
-  }));
-  candidates.push(
-    {
+  const candidates: CodexUsageInput[] = switchedOff.has("codex")
+    ? []
+    : [...new Set(paths)].map((path) => ({ route: { store: "codex", path } }));
+  if (!switchedOff.has("opencode")) {
+    candidates.push({
       route: {
         store: "opencode",
         path: join(env.XDG_DATA_HOME || join(home, ".local", "share"), "opencode", "auth.json"),
       },
-    },
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
-  );
+    });
+  }
+  if (!switchedOff.has("pi")) candidates.push({ route: { store: "pi", path: piAuthPath(lookup) } });
+  if (!switchedOff.has("omp")) candidates.push(...discoverOmp(lookup).map((route) => ({ route })));
   return candidates;
 }
 

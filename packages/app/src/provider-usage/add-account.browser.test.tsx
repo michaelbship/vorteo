@@ -5,12 +5,37 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { page } from "vitest/browser";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import type { ProviderUsage } from "./types";
-import { AddClaudeAccountButton } from "./add-account";
+import { AddClaudeAccountButton, AddProviderAccountButton } from "./add-account";
+
+const HOST_ONLY_ENVIRONMENTS: Array<{
+  kind: "host" | "container";
+  serverId: string;
+  endpoint: string;
+  useTls: boolean;
+}> = [{ kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true }];
+const MULTI_ENVIRONMENTS: Array<{
+  kind: "host" | "container";
+  serverId: string;
+  endpoint: string;
+  useTls: boolean;
+}> = [
+  { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
+  { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
+];
 
 const state = vi.hoisted(() => ({
-  definitions: [] as unknown[],
+  definitions: [] as InstallationProvider[],
   usage: [] as unknown[],
   entries: [] as unknown[],
+  client: null as unknown,
+  feature: true,
+  featureByServer: {} as Record<string, boolean>,
+  environments: [
+    { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
+    { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
+  ] as Array<{ kind: "host" | "container"; serverId: string; endpoint: string; useTls: boolean }>,
+  loginPanelProps: null as Record<string, unknown> | null,
+  savedUpdates: [] as unknown[],
 }));
 
 vi.mock("@/components/adaptive-modal-sheet", async (importOriginal) => ({
@@ -32,7 +57,12 @@ vi.mock("@/components/adaptive-modal-sheet", async (importOriginal) => ({
   ),
 }));
 vi.mock("@/execution-installation/panel", () => ({ PasswordFileHint: () => null }));
-vi.mock("./login-panel", () => ({ ProviderLoginPanel: () => null }));
+vi.mock("./login-panel", () => ({
+  ProviderLoginPanel: (props: Record<string, unknown>) => {
+    state.loginPanelProps = props;
+    return <div data-testid="mock-provider-login-panel" />;
+  },
+}));
 vi.mock("@/execution-installation/owner-access", () => ({
   useOwnerAccess: () => ({
     status: "unlocked",
@@ -44,20 +74,37 @@ vi.mock("@/execution-installation/owner-access", () => ({
 }));
 vi.mock("@/execution-installation/policy", () => ({
   findInstallationEnvironment: (_installation: unknown, serverId: string) =>
-    ["host", "dev"].includes(serverId) ? { serverId } : null,
+    state.environments.find((environment) => environment.serverId === serverId) ?? null,
   readExecutionInstallation: () => ({
     installationId: "installation",
-    environments: [
-      { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
-      { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
-    ],
+    environments: state.environments,
   }),
-  installationHasDev: () => true,
+  installationHasDev: () =>
+    state.environments.some((environment) => environment.kind === "container"),
 }));
 vi.mock("@/execution-installation/settings", () => ({
-  requestInstallationSettings: vi.fn(),
+  requestInstallationSettings: vi.fn(
+    async (update?: { settings?: { providerDefinitions?: InstallationProvider[] } }) => {
+      if (update?.settings?.providerDefinitions) {
+        state.savedUpdates.push(update);
+        state.definitions = update.settings.providerDefinitions;
+      }
+      return {
+        version: 1,
+        revision: 1,
+        sources: {},
+        settings: {
+          providerDefinitions: state.definitions,
+          resourceExclusions: {},
+        },
+      };
+    },
+  ),
   useInstallationSettings: () => ({
-    data: { revision: 1, settings: { providerDefinitions: state.definitions } },
+    data: {
+      revision: 1,
+      settings: { providerDefinitions: state.definitions, resourceExclusions: {} },
+    },
   }),
 }));
 vi.mock("./use-provider-usage", () => ({
@@ -76,11 +123,12 @@ vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: { providers: {} } }),
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => true,
-  useHostFeatureMap: () => new Map(),
+  useHostFeature: () => state.feature,
+  useHostFeatureMap: (serverIds: string[]) =>
+    new Map(serverIds.map((id) => [id, state.featureByServer[id] ?? state.feature])),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: () => null,
+  useHostRuntimeClient: () => state.client,
   useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@/stores/session-store", () => ({
@@ -98,6 +146,12 @@ beforeEach(async () => {
   state.definitions = [];
   state.usage = [];
   state.entries = [];
+  state.client = null;
+  state.feature = true;
+  state.featureByServer = {};
+  state.environments = [...MULTI_ENVIRONMENTS];
+  state.loginPanelProps = null;
+  state.savedUpdates = [];
 });
 afterEach(() => {
   act(() => root?.unmount());
@@ -176,4 +230,182 @@ test("with nothing connected the sheet adds the first account without a notice",
   expect(
     sheet.querySelector<HTMLElement>('[data-testid="claude-account-create"]')!.textContent,
   ).toBe("Create account");
+});
+
+const antigravityAccounts = {
+  loginMode: "oauth-code" as const,
+  signInButtonLabel: "Open Antigravity sign-in",
+  codeInputPrompt: "Paste the authorization code or callback URL from Google",
+  fields: [
+    {
+      key: "endpoint",
+      label: "Custom endpoint",
+      kind: "url" as const,
+      defaultValue: "https://agy.example.test",
+    },
+  ],
+};
+const oauthCodeAccounts = { loginMode: "oauth-code" as const };
+const noLoginAccounts = { loginMode: "none" as const };
+
+test("AddProviderAccountButton creates a generic Antigravity account on a Host-only installation and hands off to login panel", async () => {
+  state.environments = [...HOST_ONLY_ENVIRONMENTS];
+  const createProviderAccount = vi.fn(async (_base: string, _creationId: string, name: string) => ({
+    providerId: "antigravity-account-1111",
+    name,
+  }));
+  state.client = { createProviderAccount };
+  const onCreated = vi.fn();
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="antigravity"
+          providerLabel="Antigravity"
+          accounts={antigravityAccounts}
+          onCreated={onCreated}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
+  });
+
+  await expect
+    .poll(() => document.querySelector('[data-testid="antigravity-account-create"]'))
+    .not.toBeNull();
+  const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')!;
+  expect(sheet.querySelector("h2")!.textContent).toBe("Add Antigravity account");
+  expect(sheet.querySelector('[data-testid="antigravity-per-environment-signin-hint"]')).toBeNull();
+  expect(sheet.querySelector('[data-testid="antigravity-account-field-endpoint"]')).not.toBeNull();
+
+  await act(async () => {
+    sheet.querySelector<HTMLElement>('[data-testid="antigravity-account-create"]')!.click();
+  });
+
+  expect(createProviderAccount).toHaveBeenCalledWith(
+    "antigravity",
+    expect.any(String),
+    "Antigravity 1",
+    { endpoint: "https://agy.example.test" },
+  );
+  expect(state.savedUpdates).toHaveLength(1);
+  expect(onCreated).toHaveBeenCalledWith({
+    providerId: "antigravity-account-1111",
+    name: "Antigravity 1",
+  });
+  expect(state.loginPanelProps).toMatchObject({
+    serverId: "host",
+    providerId: "antigravity-account-1111",
+    provider: "antigravity",
+    providerLabel: "Antigravity",
+    accounts: antigravityAccounts,
+  });
+});
+
+test("AddProviderAccountButton gates on genericAccountCreation capability on the Home Host", async () => {
+  state.environments = [...HOST_ONLY_ENVIRONMENTS];
+  state.feature = false;
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="antigravity"
+          providerLabel="Antigravity"
+          accounts={oauthCodeAccounts}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
+  });
+  const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')!;
+  expect(sheet.querySelector('[data-testid="antigravity-account-create"]')).toBeNull();
+  expect(sheet.textContent).toContain("Update this host to add accounts here.");
+});
+
+test("AddProviderAccountButton binds non-interactive generic accounts to Host only and ignores outdated Dev capabilities", async () => {
+  state.environments = [...MULTI_ENVIRONMENTS];
+  state.featureByServer = { host: true, dev: false };
+  const createProviderAccount = vi.fn(async (_base: string, _creationId: string, name: string) => ({
+    providerId: "custom-account-1",
+    name,
+  }));
+  state.client = { createProviderAccount };
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="custom"
+          providerLabel="Custom"
+          accounts={noLoginAccounts}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-custom-account"]')!.click();
+  });
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="custom-account-create"]')!.click();
+  });
+  expect(document.querySelector('[data-testid="mock-provider-login-panel"]')).toBeNull();
+  expect(
+    document.querySelector<HTMLElement>('[data-testid="custom-account-created"]')!.textContent,
+  ).toBe("Custom 1 added.");
+  const saved = state.savedUpdates[0] as {
+    settings: { providerDefinitions: InstallationProvider[] };
+  };
+  expect(saved.settings.providerDefinitions).toHaveLength(1);
+  expect(Object.keys(saved.settings.providerDefinitions[0]!.bindings)).toEqual(["host"]);
+});
+
+test("AddProviderAccountButton shows migration guidance first for interactive OAuth providers on a legacy multi-environment installation even when Dev lacks genericAccountCreation", async () => {
+  state.environments = [...MULTI_ENVIRONMENTS];
+  state.featureByServer = { host: true, dev: false };
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const queryClient = new QueryClient();
+  act(() =>
+    root!.render(
+      <QueryClientProvider client={queryClient}>
+        <AddProviderAccountButton
+          serverId="host"
+          baseProviderId="antigravity"
+          providerLabel="Antigravity"
+          accounts={oauthCodeAccounts}
+        />
+      </QueryClientProvider>,
+    ),
+  );
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
+  });
+  expect(document.querySelector('[data-testid="sheet"]')?.textContent).toContain(
+    "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.",
+  );
+  expect(document.querySelector('[data-testid="sheet"]')?.textContent).not.toContain(
+    "Update every installation environment",
+  );
+  expect(document.querySelector('[data-testid="antigravity-account-create"]')).toBeNull();
 });

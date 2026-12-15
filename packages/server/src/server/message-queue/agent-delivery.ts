@@ -55,6 +55,20 @@ async function readSavedHistory(
   return events;
 }
 
+/** An ordinary queued turn follows the owner's account order before quota admission holds it. */
+async function admitOrdinaryQueuedTurn(agentManager: AgentManager, agentId: string) {
+  // A turn the order holds stays queued; the gate wakes it when the order admits it.
+  if ((await agentManager.prepareAccountOrderTurn(agentId)) === "hold") {
+    agentManager.holdForAccountOrder(agentId);
+    return false;
+  }
+  await agentManager.prepareQuotaReserveAdmission(agentId);
+  if (!(await agentManager.admitQueuedMessageQuota(agentId))) return false;
+  // A move replaces the live thread, so read its state again.
+  const current = agentManager.getAgent(agentId);
+  return current?.lifecycle === "idle" && current.pendingPermissions.size === 0;
+}
+
 export function createAgentQueueDelivery(
   options: AgentDeliveryOptions,
 ): Omit<QueueDeliveryPort, "changed"> {
@@ -112,12 +126,14 @@ export function createAgentQueueDelivery(
         await agentManager.pauseGoalForQueuedMessages(agentId, canHoldGoal);
       }
       if (agentManager.isRestartDraining()) return false;
-      await agentManager.prepareQuotaReserveAdmission(agentId);
-      if (!item.sendNow && !(await agentManager.admitQueuedMessageQuota(agentId))) return false;
-      return !!item.sendNow || (agent.lifecycle === "idle" && agent.pendingPermissions.size === 0);
+      if (item.sendNow) {
+        await agentManager.prepareQuotaReserveAdmission(agentId);
+        return true;
+      }
+      return admitOrdinaryQueuedTurn(agentManager, agentId);
     },
     load: (item) => options.attachments.prompt(item),
-    start(agentId, item, prompt, canStart, clientMessageId, startOptions) {
+    async start(agentId, item, prompt, canStart, clientMessageId, startOptions) {
       if (item.sendNow)
         return agentManager.startQueuedMessageNow(
           agentId,
@@ -127,6 +143,20 @@ export function createAgentQueueDelivery(
           clientMessageId,
           startOptions,
         );
+      // The owner's account order, after claim and attachment loading: this asynchronous
+      // admission may move the thread or hold the item early, but never authorizes the turn; the
+      // reservation's own synchronous check in streamAgent does. A held item is released back to
+      // the queue, and the gate wakes it once the order admits it.
+      // KNOWN-LIMITATION(account-order-quota-after-final-move): a move made here is not followed
+      // by a second quota check on the new account; accepted because the move rule only picks an
+      // account with room and the normal limit handling stops and moves the turn if it runs out;
+      // to close: admit quota again after a move, before the reservation.
+      if ((await agentManager.prepareAccountOrderTurn(agentId)) === "hold") {
+        agentManager.holdForAccountOrder(agentId);
+        return null;
+      }
+      // A pause or edit during that check withdraws the admission: nothing reaches the provider.
+      if (!canStart()) return null;
       return agentManager.startQueuedMessage(agentId, prompt, item, clientMessageId);
     },
     failed(error, agentId) {

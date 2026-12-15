@@ -17,6 +17,7 @@ import {
   withoutRetiredFactoryMembership,
 } from "../workspace-lifecycle/policy.js";
 import {
+  BUILDS_ROLE,
   SYSTEM_PROJECT_KIND,
   SYSTEM_PROJECT_NAME,
   rolesForEnvironment,
@@ -172,14 +173,17 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
   );
 
   for (const role of roles) {
+    const cwd = roleWorkspaceCwd(role, config, paths);
     const member = members.find((candidate) => candidate.systemMembership?.role === role.role);
     if (member) {
-      await retitleMember(input, member, role, result, now);
+      await reconcileMember(input, member, role, cwd, result, now);
       continue;
     }
     const adoptId = config.adopt?.[role.role];
-    const candidate = adoptId ? workspaces.find((w) => w.workspaceId === adoptId) : undefined;
-    const refusal = adoptId ? adoptionRefusal(candidate) : null;
+    const candidate = adoptId
+      ? workspaces.find((w) => w.workspaceId === adoptId)
+      : findExistingBuildsWorkspace(workspaces, project, role);
+    const refusal = candidate || adoptId ? adoptionRefusal(candidate, role) : null;
     if (adoptId && refusal) {
       input.logger.warn(
         { role: role.role, workspaceId: adoptId, reason: refusal },
@@ -187,19 +191,16 @@ async function ensureUnlocked(input: EnsureSystemProjectInput): Promise<EnsureSy
       );
     }
     if (candidate && !refusal) {
-      await input.workspaceRegistry.writeSystemWorkspace(
-        adopt(candidate, project, role, paths.runner(role.role), now()),
-      );
+      const adoptedWorkspace = adopt(candidate, project, role, cwd, now());
+      await input.workspaceRegistry.writeSystemWorkspace(adoptedWorkspace);
+      const index = workspaces.findIndex((w) => w.workspaceId === adoptedWorkspace.workspaceId);
+      if (index >= 0) workspaces[index] = adoptedWorkspace;
+      else workspaces.push(adoptedWorkspace);
       result.adopted.push(candidate.workspaceId);
     } else {
-      const workspace = createRoleWorkspace(
-        project,
-        role,
-        paths.runner(role.role),
-        now(),
-        workspaces,
-      );
+      const workspace = createRoleWorkspace(project, role, cwd, now(), workspaces);
       await input.workspaceRegistry.writeSystemWorkspace(workspace);
+      workspaces.push(workspace);
       result.created.push(workspace.workspaceId);
     }
   }
@@ -235,6 +236,25 @@ interface SystemProjectRoot {
   kind: "git" | "non_git";
 }
 
+/** Returns the resolved `source.checkout` path when configured and backed by a git checkout. */
+export function configuredSourceCheckout(config: SystemProjectConfig): string | null {
+  const checkout = config.source?.checkout;
+  if (!checkout) return null;
+  const rootPath = path.resolve(checkout);
+  return existsSync(path.join(rootPath, ".git")) ? rootPath : null;
+}
+
+function roleWorkspaceCwd(
+  role: SystemRole,
+  config: SystemProjectConfig,
+  paths: ReturnType<typeof systemPaths>,
+): string {
+  if (role.role === BUILDS_ROLE) {
+    return configuredSourceCheckout(config) ?? paths.runner(role.role);
+  }
+  return paths.runner(role.role);
+}
+
 /**
  * The installation's own checkout when the settings name one, so new workspaces branch
  * from the code this installation was built from. Otherwise the folder under
@@ -247,10 +267,10 @@ function systemProjectRoot(
 ): SystemProjectRoot {
   const checkout = config.source?.checkout;
   if (checkout) {
-    const rootPath = path.resolve(checkout);
-    if (existsSync(path.join(rootPath, ".git"))) return { rootPath, kind: "git" };
+    const rootPath = configuredSourceCheckout(config);
+    if (rootPath) return { rootPath, kind: "git" };
     logger.warn(
-      { checkout: rootPath },
+      { checkout: path.resolve(checkout) },
       "The configured Vorteo source checkout is not a git checkout; using the System folder",
     );
   }
@@ -373,28 +393,60 @@ function changedAnything(result: EnsureSystemProjectResult): boolean {
 
 /**
  * System workspaces cannot be renamed, so the manifest is the only source of a title.
- * Carries a manifest rename onto a workspace created under the old title.
+ * Carries a manifest rename or updated role working folder (such as `source.checkout`
+ * for Vorteo :: Builds) onto an existing workspace.
  */
-async function retitleMember(
+async function reconcileMember(
   input: EnsureSystemProjectInput,
   member: PersistedWorkspaceRecord,
   role: SystemRole,
+  cwd: string,
   result: EnsureSystemProjectResult,
   now: () => string,
 ): Promise<void> {
-  if (member.title === role.title) return;
+  const titleChanged = member.title !== role.title;
+  const cwdChanged = member.cwd !== cwd;
+  if (!titleChanged && !cwdChanged) return;
   await input.workspaceRegistry.writeSystemWorkspace({
     ...member,
     title: role.title,
+    cwd,
     updatedAt: now(),
   });
-  result.retitled.push(member.workspaceId);
+  if (titleChanged) result.retitled.push(member.workspaceId);
 }
 
-function adoptionRefusal(candidate: PersistedWorkspaceRecord | undefined): string | null {
+function findExistingBuildsWorkspace(
+  workspaces: readonly PersistedWorkspaceRecord[],
+  project: PersistedProjectRecord,
+  role: SystemRole,
+): PersistedWorkspaceRecord | undefined {
+  if (role.role !== BUILDS_ROLE) return undefined;
+  const eligible = workspaces.filter(
+    (workspace) =>
+      workspace.projectId === project.projectId &&
+      !workspace.archivedAt &&
+      !workspace.systemMembership &&
+      (!activeFactoryMembership(workspace) || workspace.factoryMembership?.role === "builds"),
+  );
+  const byFactory = eligible.filter((workspace) => workspace.factoryMembership?.role === "builds");
+  if (byFactory.length === 1) return byFactory[0];
+  const byTitle = eligible.filter((workspace) => workspace.title === role.title);
+  return byTitle.length === 1 ? byTitle[0] : undefined;
+}
+
+function adoptionRefusal(
+  candidate: PersistedWorkspaceRecord | undefined,
+  role: SystemRole,
+): string | null {
   if (!candidate) return "workspace not found";
   if (candidate.archivedAt) return "workspace is archived";
-  if (activeFactoryMembership(candidate)) return "workspace belongs to Factory";
+  if (
+    activeFactoryMembership(candidate) &&
+    !(role.role === BUILDS_ROLE && candidate.factoryMembership?.role === "builds")
+  ) {
+    return "workspace belongs to Factory";
+  }
   if (candidate.systemMembership) return "workspace already has a system role";
   return null;
 }

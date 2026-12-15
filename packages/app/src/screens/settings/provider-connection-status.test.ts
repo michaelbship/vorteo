@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { classifyEnvironment, describeConnectionStatus } from "./provider-connection-status";
+import {
+  classifyEnvironment,
+  describeConnectionStatus,
+  needsAttention,
+} from "./provider-connection-status";
 
 const host = { kind: "host", serverId: "host" } as const;
 const dev = { kind: "container", serverId: "dev" } as const;
@@ -39,6 +43,7 @@ describe("describeConnectionStatus", () => {
 describe("first-load classification", () => {
   it("checks missing entries only until the first load settles", () => {
     const input = {
+      on: true,
       bound: true,
       excluded: false,
       connected: true,
@@ -64,6 +69,7 @@ it("retires the Host access notice after sign-out or grant expiry", ({ onTestFin
     hostGrantExpiresAt: 200,
   } as const;
   const input = {
+    on: true,
     bound: true,
     excluded: false,
     connected: true,
@@ -76,4 +82,67 @@ it("retires the Host access notice after sign-out or grant expiry", ({ onTestFin
   expect(classifyEnvironment({ ...input, credentialsMissing: true }).error).toBeNull();
   vi.setSystemTime(200);
   expect(classifyEnvironment(input).error).toBeNull();
+});
+
+/** One classified environment, shaped like the states describeConnectionStatus reads. */
+function placed(
+  environment: typeof host | typeof dev,
+  classified: ReturnType<typeof classifyEnvironment>,
+) {
+  return { ...classified, environment } as ReturnType<typeof classifyEnvironment> &
+    Parameters<typeof describeConnectionStatus>[0][number];
+}
+
+describe("a connection switched off", () => {
+  const signedOut = {
+    status: "error",
+    enabled: true,
+    error: "Claude is not connected. Connect your subscription in Providers settings.",
+  } as const;
+  const input = {
+    on: true,
+    bound: true,
+    excluded: false,
+    connected: true,
+    needsSignIn: false,
+    entry: signedOut,
+    settled: true,
+  };
+
+  it("reads Off with no error, while the same failure on a connection that is on stays red", () => {
+    const off = placed(host, classifyEnvironment({ ...input, on: false }));
+    // An environment without the connection still says so.
+    expect(classifyEnvironment({ ...input, on: false, bound: false }).label).toBe("Not set up");
+    expect(off).toMatchObject({ kind: "off", label: "Off", error: null });
+    expect(needsAttention([off])).toBe(false);
+    expect(describeConnectionStatus([off, placed(dev, off)], false)).toBe("Off");
+    // Also when the connection has no binding in any environment yet.
+    expect(describeConnectionStatus([state(host, "none"), state(dev, "none")], false)).toBe("Off");
+
+    const on = classifyEnvironment(input);
+    expect(on).toMatchObject({ kind: "attention", label: "Error", error: signedOut.error });
+    expect(needsAttention([on])).toBe(true);
+  });
+
+  it("reads Checking, not Disabled or a cached sign-in problem, while the daemon catches up with a switch turned on", () => {
+    const catchingUp = { status: "unavailable", enabled: false } as const;
+    expect(classifyEnvironment({ ...input, entry: catchingUp })).toMatchObject({
+      kind: "loading",
+      label: "Checking",
+      error: null,
+      // Its sign-in action waits for the daemon too.
+      catchingUp: true,
+    });
+    expect(classifyEnvironment(input).catchingUp).toBeUndefined();
+    expect(classifyEnvironment({ ...input, needsSignIn: true, entry: catchingUp })).toMatchObject({
+      kind: "loading",
+      label: "Checking",
+    });
+    // A saved Dev exclusion stays visible beside it.
+    const hostChecking = placed(host, classifyEnvironment({ ...input, entry: catchingUp }));
+    const devExcluded = placed(dev, classifyEnvironment({ ...input, excluded: true }));
+    expect(describeConnectionStatus([hostChecking, devExcluded])).toBe(
+      "Checking · Off in Dev container",
+    );
+  });
 });

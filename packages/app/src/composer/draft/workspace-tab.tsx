@@ -1,3 +1,8 @@
+import { queryClient } from "@/data/query-client";
+import {
+  launchedProfile,
+  rememberLaunchedProfile,
+} from "@/create-agent-preferences/last-used-profile";
 import {
   clearAttachedNodes,
   getAttachedNodesSelection,
@@ -141,6 +146,14 @@ function resolveLaunchProfile(
   return autoSubmitConfig ? autoSubmitConfig.profileId : selectedProfileId;
 }
 
+/** An auto-submitted launch brings its own account, so the owner's press does not apply. */
+function resolveAccountChosenByOwner(
+  autoSubmitConfig: AutoSubmitConfig | null,
+  accountChosenByOwner?: boolean,
+) {
+  return !autoSubmitConfig && accountChosenByOwner === true;
+}
+
 function buildAttachedNodeOptions(serverId: string) {
   const attached = getAttachedNodesSelection(serverId);
   return {
@@ -149,7 +162,8 @@ function buildAttachedNodeOptions(serverId: string) {
   };
 }
 
-async function submitDraftCreateRequest(input: {
+/** Exported for the mounted test of the owner's account pick (owner-account-pick.browser.test.tsx). */
+export async function submitDraftCreateRequest(input: {
   attempt: Pick<DraftCreateAttempt, "clientMessageId" | "goal">;
   draftId: string;
   serverId: string;
@@ -164,6 +178,7 @@ async function submitDraftCreateRequest(input: {
   composerState: {
     selectedProvider: string | null;
     selectedProfileId?: string;
+    accountChosenByOwner?: boolean;
     selectedMode: string;
     modeOptions: readonly { id: string }[];
     effectiveModeId: string;
@@ -210,6 +225,10 @@ async function submitDraftCreateRequest(input: {
     thinkingOptionId:
       autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
     featureValues: autoSubmitConfig?.featureValues ?? composerState.featureValues,
+    accountChosenByOwner: resolveAccountChosenByOwner(
+      autoSubmitConfig,
+      composerState.accountChosenByOwner,
+    ),
   });
 
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
@@ -227,6 +246,8 @@ async function submitDraftCreateRequest(input: {
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);
+  // What the daemon created, which routing may have put on another account or profile.
+  void rememberLaunchedProfile(queryClient, ...launchedProfile(result, config.profileId, provider));
   clearAttachedNodes(input.serverId);
 
   return {

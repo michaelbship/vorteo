@@ -7,9 +7,13 @@ import { checkoutDiffQueryKey } from "@/git/query-keys";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
-import type { ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
+import {
+  createProviderSnapshotCache,
+  type ProviderSnapshotCache,
+} from "@/data/provider-snapshot-cache";
 import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import {
+  applyProvidersSnapshotUpdate,
   checkoutDiffPushRoute,
   invalidateServerDataQueriesAfterReconnect,
   mountServerDataPushRouter,
@@ -352,15 +356,29 @@ describe("server data push router", () => {
     const pairingOfferKey = daemonPairingOfferQueryKey(serverId);
     const resetKey = ["providerReset", serverId, "primary"];
     const otherResetKey = ["providerReset", "other-host", "primary"];
+    const accountOrderKey = ["accountOrderStatus", serverId];
+    queryClient.setQueryData(accountOrderKey, { enabled: false });
     queryClient.setQueryData(resetKey, { previousAccount: true });
     queryClient.setQueryData(otherResetKey, { otherAccount: true });
     queryClient.setQueryData(pairingOfferKey, { relayEnabled: true, url: "https://pairing" });
+    // Codex was on; the new config switches it off, so usage is read again at once.
+    queryClient.setQueryData(daemonConfigQueryKey(serverId), {
+      ...daemonConfig,
+      providers: { codex: { enabled: true } },
+    });
+    const quotaKey = ["providerUsage", serverId];
+    const reportsKey = ["usage", serverId, "reports"];
+    queryClient.setQueryData(quotaKey, { providers: [] });
+    queryClient.setQueryData(reportsKey, { reports: [] });
     const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
 
     fake.emit(providerUpdate("2026-01-01T00:00:00.000Z"));
     fake.emit({
       type: "status",
-      payload: { status: "daemon_config_changed", config: daemonConfig },
+      payload: {
+        status: "daemon_config_changed",
+        config: { ...daemonConfig, providers: { codex: { enabled: false } } },
+      },
     });
 
     await expect
@@ -370,10 +388,17 @@ describe("server data push router", () => {
         generatedAt: "2026-01-01T00:00:00.000Z",
         requestId: "providers_snapshot_update",
       });
-    expect(queryClient.getQueryData(daemonConfigQueryKey(serverId))).toEqual(daemonConfig);
+    expect(queryClient.getQueryData(daemonConfigQueryKey(serverId))).toEqual({
+      ...daemonConfig,
+      providers: { codex: { enabled: false } },
+    });
     expect(queryClient.getQueryData(resetKey)).toBeUndefined();
     expect(queryClient.getQueryData(otherResetKey)).toEqual({ otherAccount: true });
     expect(queryClient.getQueryState(pairingOfferKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(reportsKey)?.isInvalidated).toBe(true);
+    // A status read that said "off" is read again once the daemon applies new settings.
+    expect(queryClient.getQueryState(accountOrderKey)?.isInvalidated).toBe(true);
 
     unmount();
     fake.emit(providerUpdate("2026-01-01T00:00:01.000Z"));
@@ -385,6 +410,154 @@ describe("server data push router", () => {
         generatedAt: "2026-01-01T00:00:00.000Z",
         requestId: "providers_snapshot_update",
       });
+  });
+
+  it("refetches usage on the first config and when a switch goes from unset to on", () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const quotaKey = ["providerUsage", serverId];
+    const config = (claude: { enabled?: boolean }) => ({
+      type: "status" as const,
+      payload: {
+        status: "daemon_config_changed" as const,
+        config: { ...daemonConfig, providers: { claude } },
+      },
+    });
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    try {
+      // The first config may follow usage this client already holds.
+      queryClient.setQueryData(quotaKey, { providers: [] });
+      fake.emit(config({}));
+      expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+      // Switched on from no choice.
+      queryClient.setQueryData(quotaKey, { providers: [] });
+      fake.emit(config({ enabled: true }));
+      expect(queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("refetches usage when a found sign-in stops or starts being usable", async () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const quotaKey = ["providerUsage", serverId];
+    const reportsKey = ["usage", serverId, "reports"];
+    const unmount = mountServerDataPushRouter({ client: fake.client, queryClient, serverId });
+    const update = (status: "ready" | "unavailable", generatedAt: string) =>
+      ({
+        type: "providers_snapshot_update",
+        payload: {
+          entries: [{ provider: "claude", status, enabled: status === "ready", models: [] }],
+          generatedAt,
+        },
+      }) as ProvidersSnapshotUpdateMessage;
+    try {
+      fake.emit(update("ready", "2026-01-01T00:00:00.000Z"));
+      await expect
+        .poll(() => queryClient.getQueryData(providersSnapshotQueryKey(serverId)))
+        .toBeDefined();
+      queryClient.setQueryData(quotaKey, { providers: [] });
+      queryClient.setQueryData(reportsKey, { reports: [] });
+      // Signed out on the Host: the daemon publishes it as off and unavailable.
+      fake.emit(update("unavailable", "2026-01-01T00:00:01.000Z"));
+      await expect.poll(() => queryClient.getQueryState(quotaKey)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(reportsKey)?.isInvalidated).toBe(true);
+    } finally {
+      unmount();
+      queryClient.clear();
+    }
+  });
+
+  it("keeps the published provider snapshot for a same-hash push until its freshness lags", async () => {
+    const values = new Map<string, string>();
+    const cache = createProviderSnapshotCache({
+      getItem: async (key) => values.get(key) ?? null,
+      setItem: async (key, value) => void values.set(key, value),
+      removeItem: async (key) => void values.delete(key),
+      getAllKeys: async () => [...values.keys()],
+      multiGet: async (keys) => keys.map((key) => [key, values.get(key) ?? null] as const),
+      multiRemove: async (keys) => keys.forEach((key) => values.delete(key)),
+    });
+    const queryClient = new QueryClient();
+    const serverId = "server-1";
+    const queryKey = providersSnapshotQueryKey(serverId);
+    const entry = { provider: "codex", status: "ready" as const, enabled: true, models: [] };
+    const renamed = { ...entry, label: "Renamed" };
+    let pulls = 0;
+    let pullGate = Promise.resolve();
+    const client = {
+      async getProvidersSnapshot() {
+        pulls += 1;
+        const snapshotHash = `hash-${pulls + 1}`;
+        await pullGate;
+        return {
+          entries: [],
+          snapshotHash,
+          compactSnapshot: compactProviderSnapshot([renamed]),
+          generatedAt: "2026-01-01T00:10:00.000Z",
+          requestId: "pull",
+        };
+      },
+    };
+    const push = (payload: Partial<ProvidersSnapshotUpdateMessage["payload"]>) =>
+      applyProvidersSnapshotUpdate({
+        serverId,
+        queryClient,
+        cache,
+        client,
+        message: {
+          type: "providers_snapshot_update",
+          payload: { entries: [], generatedAt: "2026-01-01T00:00:00.000Z", ...payload },
+        },
+      });
+    const published = () =>
+      queryClient.getQueryData<{ entries: Array<{ label?: string; fetchedAt?: string }> }>(
+        queryKey,
+      )!;
+
+    try {
+      await push({
+        snapshotHash: "hash-1",
+        compactSnapshot: compactProviderSnapshot([entry]),
+        fetchedAt: { codex: "2026-01-01T00:00:00.000Z" },
+      });
+      const first = published();
+
+      await push({ snapshotHash: "hash-1", fetchedAt: { codex: "2026-01-01T00:00:05.000Z" } });
+      expect(published()).toBe(first);
+
+      await push({ snapshotHash: "hash-1", fetchedAt: { codex: "2026-01-01T00:02:00.000Z" } });
+      expect(published().entries[0]!.fetchedAt).toBe("2026-01-01T00:02:00.000Z");
+      expect(pulls).toBe(0);
+
+      await push({ snapshotHash: "hash-2", fetchedAt: { codex: "2026-01-01T00:10:00.000Z" } });
+      expect(published().entries[0]!.label).toBe("Renamed");
+      expect(pulls).toBe(1);
+
+      // The host moves to a third catalog and straight back while that download is in flight:
+      // the push for the published hash must still supersede the download.
+      let finishPull = () => {};
+      pullGate = new Promise<void>((resolve) => {
+        finishPull = resolve;
+      });
+      const superseded = push({
+        snapshotHash: "hash-3",
+        fetchedAt: { codex: "2026-01-01T00:10:01.000Z" },
+      }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await push({ snapshotHash: "hash-2", fetchedAt: { codex: "2026-01-01T00:10:02.000Z" } });
+      finishPull();
+      await superseded;
+      expect(queryClient.getQueryData<{ snapshotHash?: string }>(queryKey)!.snapshotHash).toBe(
+        "hash-2",
+      );
+    } finally {
+      queryClient.clear();
+    }
   });
 
   it.each(["base", "all"] as const)("routes %s diff snapshots and updates", (mode) => {

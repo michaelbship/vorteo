@@ -807,4 +807,61 @@ describe("Legacy Dev container migration", () => {
     expect(removed.state).toBe("removed");
     expect(removed.recoveryImageId).toBe(f.recoveryDigest);
   });
+
+  it("never migrates Dev antigravity-accounts or .gemini OAuth token files to the Host", async () => {
+    const root = await makeTempDir("vorteo-dev-migration-agy-");
+    const devHome = path.join(root, "dev-home");
+    const devPaseo = path.join(devHome, ".paseo");
+    const hostPaseo = path.join(root, "host-paseo");
+    const hostOsHome = path.join(root, "host-os-home");
+    const stateDir = path.join(root, "state");
+
+    await mkdir(path.join(devPaseo, "agents"), { recursive: true });
+    await writeFile(
+      path.join(devPaseo, "agents", "conv-agy.json"),
+      JSON.stringify(makeStoredAgent("conv-agy", "/workspace/app", "App Thread")),
+    );
+    const devManagedToken = path.join(
+      devPaseo,
+      "antigravity-accounts",
+      "antigravity-account-00000000-0000-4000-8000-000000000001",
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    const devRootGeminiToken = path.join(
+      devHome,
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    await mkdir(path.dirname(devManagedToken), { recursive: true });
+    await mkdir(path.dirname(devRootGeminiToken), { recursive: true });
+    await writeFile(devManagedToken, '{"token":{"access_token":"synthetic-access-dev-only"}}', {
+      mode: 0o600,
+    });
+    await writeFile(devRootGeminiToken, '{"token":{"access_token":"synthetic-access-dev-root"}}', {
+      mode: 0o600,
+    });
+    await mkdir(hostPaseo, { recursive: true });
+    await mkdir(hostOsHome, { recursive: true });
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    const backupBase = path.join(root, "backups");
+    const hostProjects = path.join(root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+
+    const source = { kind: "bind-mount" as const, devHome, devPaseoHome: devPaseo };
+    const migrated = await migrateLegacyDevData({
+      source,
+      hostPaseoHome: hostPaseo,
+      hostOsHome,
+      stateDir,
+      backupBaseDir: backupBase,
+      hostProjectsRoot: hostProjects,
+    });
+    expect(migrated.result.conversationsMigrated).toBe(1);
+    expect(migrated.result.providerFilesMigrated).toBe(0);
+    await expect(stat(path.join(hostPaseo, "antigravity-accounts"))).rejects.toThrow();
+    await expect(stat(path.join(hostOsHome, ".gemini"))).rejects.toThrow();
+  });
 });

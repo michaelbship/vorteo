@@ -1,3 +1,4 @@
+import { isAccountOrderHoldError } from "../../agent/account-order/hold-error.js";
 import { localRunnerBinding } from "./runner-provenance.js";
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
@@ -34,6 +35,7 @@ import {
   runnerTitle,
   type BuilderWorkspacePublication,
 } from "./runner-workspaces.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 const shaPattern = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
@@ -677,6 +679,8 @@ export function createLocalRunnerRuntime(deps: LocalRunnerDependencies) {
         return "sent";
       } catch (error) {
         if (error instanceof AgentNotFoundError) return "gone";
+        // Held by the account order: busy for now; the runner tries again.
+        if (isAccountOrderHoldError(error)) return "busy";
         throw error;
       }
     },
@@ -786,7 +790,12 @@ function isLaunchQuota(error: unknown): boolean {
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
-  const result = await execute("git", args, { cwd, timeout: 5_000, maxBuffer: 1024 * 1024 });
+  const result = await execute("git", args, {
+    cwd,
+    env: await gitProcessEnv({ cwd }),
+    timeout: 5_000,
+    maxBuffer: 1024 * 1024,
+  });
   return result.stdout.trim();
 }
 

@@ -25,8 +25,17 @@ import {
 } from "./state.js";
 import { liveDevRequirements, type LiveDevFacts } from "./readiness.js";
 import { liveDevPaths, LiveDevSupervisor, type LiveDevPaths } from "./supervisor.js";
+import { gitProcessEnv } from "../../../utils/git-process-env.js";
 
 const run = promisify(execFile);
+
+/** git in a checkout, with the daemon's git environment. */
+async function runGit(checkout: string, args: string[], options: { timeout: number }) {
+  return run("git", ["-C", checkout, ...args], {
+    ...options,
+    env: await gitProcessEnv({ locationArgs: ["-C", checkout] }),
+  });
+}
 const RESTART_REQUEST_POLL_MS = 2_000;
 /** A first dependency install and app dependency build can take several minutes. */
 const PREPARE_TIMEOUT_MS = 20 * 60_000;
@@ -78,9 +87,7 @@ async function exists(file: string): Promise<boolean> {
 
 async function gitOutput(checkout: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout } = await run("git", ["-C", checkout, ...args], {
-      timeout: 5_000,
-    });
+    const { stdout } = await runGit(checkout, args, { timeout: 5_000 });
     return stdout.trim();
   } catch {
     return null;
@@ -130,8 +137,7 @@ export function createLiveDev(options: LiveDevServiceOptions) {
     const checkoutExists = await exists(checkout);
     if (checkoutExists && (await exists(path.join(root, "prepared-key")))) return;
     await mkdir(root, { recursive: true, mode: 0o700 });
-    const git = (args: string[]) =>
-      run("git", ["-C", live.sourceDirectory, ...args], { timeout: 120_000 });
+    const git = (args: string[]) => runGit(live.sourceDirectory, args, { timeout: 120_000 });
     if (!checkoutExists) {
       const branch = await gitOutput(live.sourceDirectory, [
         "rev-parse",

@@ -40,6 +40,13 @@ The app checks for the capability and either runs the feature or tells the user 
 
 Existing functionality keeps working across versions. Never gate an established request on a new enhancement: negotiate the optional enhancement at the client boundary and preserve the existing request for older hosts. Whole-turn pagination can require a capability; reading conversation history cannot.
 
+### Managed plugin account creation
+
+The optional `genericAccountCreation` capability gates `provider.account.create.request`.
+Clients and installation settings check the capability before requesting the binding.
+Provider catalog entries can carry optional account metadata. An absent entry leaves
+the existing connection controls in place.
+
 ### Lean Factory discovery and owner actions
 
 The optional `server_info.features.factoryLean` flag means the daemon has native Lean read handlers
@@ -298,6 +305,21 @@ Clients require `server_info.features.installationProviderRemoval === true` from
 
 Owner settings requests opt into this marker with `X-Vorteo-Provider-Removal: 1`. Responses to older clients omit it because their provider schema rejects unknown fields. While a removed provider exists, older clients cannot replace the provider catalog; they receive a revision conflict and must refresh to the current client. Other shared settings remain editable. Upgraded clients restore a definition explicitly with `removed: false`.
 
+## Account chosen by the owner
+
+`COMPAT(accountChosenByOwner)`: the optional `accountChosenByOwner: true` on a new thread's create config says the owner pressed that account in the new-thread Account step. A profile launch then tries the profile's models, in order, on that account only, and holds with a readable reason when none can run; without it, the owner's account order decides. The flag describes one launch: the daemon removes it from the config before creating the agent, so it is never stored and never replayed by a restart, reload, switch or schedule. An older daemon strips the unknown key and launches as before; an older app never sends it, so its launches follow the order. No capability gate is needed because the older behaviour is the safe default. Only owner app create requests without a calling agent are routed; CLI and agent requests keep the account they name.
+
+## Installation profile list
+
+`COMPAT(profileLibrary)`, added 2026-12-09: the coordinator keeps one installation-wide profile list (version 2: ordered models per profile, an overall default, earlier ids) beside the per-provider groups that older builds read and write. Each piece is opt-in, so an older build on either side sees exactly what it saw before:
+
+- **Owner header `X-Vorteo-Profile-Library: 1`.** An owner client that sends it on the profile read and PATCH routes gets `profileLibrary` in the snapshot, and the response repeats the header. An older app never sends it, gets the snapshot it always got, and keeps editing the per-provider groups. A newer app talking to an older coordinator gets no list and no header back, and shows the per-provider settings as before.
+- **Daemon admission `?profileLibrary=1`.** A newer daemon asks for the list on `/api/installation/profiles/admission` and holds it in memory only; its `config.json` never stores it, because an older daemon parses that file strictly. An older daemon does not ask and gets no list, since it parses admission strictly too. An older coordinator ignores the query, and the newer daemon then resolves profiles by the per-provider groups. Without a list, an id only the list knows (an earlier id recorded in it) is refused with "Selected profile not found."; a multi-model profile launches on the model older readers see for it.
+- **`PUT /api/installation/owner/profiles/library`.** Only a client that read the list saves it. The save rewrites the per-provider groups in the same revision, so an older app's save in between makes it conflict (409). A list the groups cannot represent is refused with 400 `{ error, profileId }`. A refusal that saving again cannot fix answers 400 `{ error, code }`; 409 means only that the profiles changed since the caller read them. An older coordinator has no such route; a newer app never calls it without a list.
+- **`shared-profiles/library.json`.** The list lives in its own file, so an older coordinator never reads, rewrites or drops it. Edits an older build makes to the groups meanwhile, including a group's default, are adopted into the list at the next start. The first creation of the list writes a record of what it could not carry over to `shared-profiles/migration-issues/` and logs it once. A `library.json` this build cannot read (a later version or a damaged file) is left exactly as it is: the coordinator starts without the list, serves no list to owner or daemons, refuses a list save with 400 `code: "profile_list_unavailable"`, and keeps per-provider saves working. Restoring the file and restarting brings the list back with those edits adopted. A list save writes a pending record, `shared-profiles/library.pending.json`, holding the save and the last confirmed groups and list; then the groups; then `library.json`. It answers success only once `library.json` holds it. After any failed write it tries to put both files back and reads both back: both holding the previous state answers 503 `{ error, code: "profile_list_not_saved" }` (nothing changed); anything other than the save or the previous state answers 503 with `code: "profile_save_unfinished"`, keeps the record, and later saves answer `profile_list_not_saved` until the record is settled. A start, a later save or a synchronization pass settles it from the groups on disk: the save's groups take the save's list, the previous groups the previous list, other groups `library.json` as it stands. Every reader takes the list as the reconcile of `library.json` with `state.json`, so an older coordinator's edits after a rollback arrive like an older app's. Older coordinators never read the pending file.
+
+The daemon also reports `server_info.features.profileLibrary: true`. Nothing reads it yet; the coordinator and the app rely on the opt-ins above instead.
+
 ## Automatic goal holds
 
 Queue and restart continuation holds use the existing native goal status `blocked`.
@@ -347,6 +369,10 @@ live daemon state, outside wire fields and editable metadata. Unavailable target
 armed but regain eligibility under the existing opt-in review ladder, without resetting it.
 The first concrete unavailable reason is recorded once per generation separately from claims.
 Enable readiness and the capability only when all accepted condition kinds have evaluators.
+
+## Moving a thread
+
+Daemons advertise optional `features.agentMove` when they accept `agent.move.request`, which moves a thread to another workspace on the same daemon, and answer with `agent.move.response`. Both are new namespaced messages; a client sends the request only after it saw the capability, so older daemons never receive it. The request may carry an optional `callerAgentId` naming the thread on whose behalf a client asks, which applies that thread's project limit; a client that omits it asks as the owner. The response reuses the common action payload and adds an optional `refusal` string, kept open so newer daemons can add reasons; clients show `error` and treat an unknown `refusal` as a plain failure. No snapshot field changes: a moved thread's existing `workspaceId` and labels carry the result, and older clients regroup it from the ordinary thread and workspace updates.
 
 ## Thread journals
 
@@ -529,6 +555,36 @@ Coordinators keep every record in `codex-signin/adoption.json` in exactly the sh
 
 Coordinators with adoption add the owner routes `adoptions`, `adopt` and `unadopt` under `/api/installation/owner/codex/signin`; see [adopting a legacy Codex account](providers.md#adopting-a-legacy-codex-account). Interfaces detect support in one place, by the `adoptions` route answering. An older coordinator, or one without Host-owned Codex sign-in, has no such route, answers 404 or its page fallback, and the control stays hidden. Interfaces read the replies leniently, so a coordinator can add fields or states; an unknown state reads as in progress. The sign-in `read` route now also answers for a legacy definition that has an adoption record, in any state; older interfaces never ask for one. No daemon route or WebSocket message changes.
 
+## Model gateway account binding
+
+Managed gateway definitions use `accountSetup.provider: "gateway"` with a canonical address and
+optional plain HTTP consent. Keys use installation secret delivery. Owner settings readers opt in
+with `X-Vorteo-Gateway-Accounts: 1` and receive the same header in the response. Daemon admission
+readers opt in with `gatewayAccounts=1`. Older readers see their ordinary accounts. When an older owner
+client saves the provider catalog, the coordinator puts each hidden gateway definition back after the
+nearest earlier entry the client kept, so ordinary edits save; a catalog from such a client that
+names a gateway itself is refused with reason `provider`. Marked `COMPAT(gatewayAccounts)`.
+
+While a coordinator's saved gateways are paused, because their definitions file could not be read
+when it started, it answers an aware owner settings read or save with
+`X-Vorteo-Gateway-Definitions-Unavailable: 1` as well. It is a response header, never a body field,
+so strict older readers are unaffected; an older app ignores it, and an older coordinator never
+sends it. Nothing is stored. Marked `COMPAT(gatewayDefinitionsPaused)`.
+
+`server_info.features.installationGatewayAccounts` opts the Home Host daemon into receiving this strict definition
+in projection. Marked `COMPAT(installationGatewayAccounts)`. The coordinator admits, projects, and delivers gateway
+definitions and keys strictly to the Home Host (never to legacy Dev containers); keyless withdrawal remains permitted
+to scrub any stale container copy. Only a compatible Host daemon prepares the managed gateway binding against its current definition.
+
+Optional `server_info.features.gatewayAccountCreation` advertises
+`provider.gateway.create_account.request` and its correlated response. Only a client with
+`daemon.manage` can send the request. It contains `creationId`, `name`, `address`, and optional
+`plainHttp`. Its response identifies the binding by `providerId` and `name`. Neither message
+carries a key. The client requires the capability before sending, so older daemons never receive
+the request. Older clients ignore the optional feature and never receive an unsolicited response.
+`COMPAT(providerGateway)` marks the capability. It does not advertise support for gateway
+definitions in shared settings or for key delivery.
+
 ### Live dev mode routes
 
 Coordinators with live dev mode add the owner routes `POST /api/installation/owner/live-dev/query` and `/change`, with schemas in `packages/protocol/src/live-dev.ts`. Interfaces detect support by the query route answering; on an older coordinator the route is unavailable and the Live development card stays hidden. Since live dev joined the installation type, `/change` sets the type (Live dev to Lab, Reliable to Stable) and `revision` is the type record's, so an older interface that still switches delivery mode keeps working. The status schema is non-strict so later fields can be added. The change schema is strict and compare-and-set on `revision`. No WebSocket message changes. The coordinator's new `/hot` upgrade handling applies only in live mode and only to the owner on the public origin; every other upgrade is refused as before.
@@ -537,11 +593,31 @@ Coordinators with live dev mode add the owner routes `POST /api/installation/own
 
 On the canonical origin, coordinators with a `recoveryOrigin` write it to the served page as `window.__VORTEO_RECOVERY_ORIGIN__`, next to the installation descriptor. It is a separate global because interfaces validate the descriptor strictly, so a new descriptor field would fail older interfaces at startup. The boot page shows Open recovery only when the global is an HTTPS origin other than the current one. Older coordinators omit it and the link stays hidden; older interfaces ignore it. `COMPAT(recoveryOriginGlobal)` marks the injection.
 
+## Quota pace forecast
+
+Daemons advertise optional `features.providerUsageForecast` and then add two optional fields to usage windows in `provider.usage.list.response`: `lengthMs`, the window's length when the provider states it, and `forecast`, `{ pctPerHour, runsOutAt }`, the daemon's pace from its recorded usage history. The same daemon sets the existing `runsOutAt` and `shortfallPct` from that forecast, so an older app or the CLI, which ignore the new fields, show the same run-out a newer app draws. The app reads the capability in one place, where it builds the usage view: with it, the forecast is a window's only pace and a window without one stays level; without it, the app keeps the earlier rule of the daemon's run-out or the window's average since it opened. `COMPAT(providerUsageForecast)` marks the advertisement, the schema flag and the app's earlier rule; remove them after 2027-06-06.
+
 ## Account quota policy
 
 The optional `accountQuotaPolicy` key on the mutable daemon config and its patch, and the optional `accountQuotaPolicy` feature, mean the daemon stores the policy. They do not mean it enforces floors or pool membership. The wire and persisted shape checks only that the policy is an object with a numeric `version`, so a later version or a non-number entry still loads and stays readable to clients. A missing or non-number `version`, or an array or null as the policy, stops a daemon from starting, as any other invalid config entry does. A daemon reads a later version, or a version 1 policy that fails the strict version 1 shape, as unusable, and refuses a patch in any shape other than the strict, bounded version 1. Older clients ignore the key and the feature. `COMPAT(accountQuotaPolicy)` marks both.
 
 The persisted `daemon` config schema is strict, so a daemon older than this change refuses to start while the key is stored: clear it, by patching `accountQuotaPolicy: null` or removing it from `config.json`, before rolling back to an earlier daemon. A daemon with no stored policy needs no preparation.
+
+## Claude model-family limits
+
+`server_info.features.claudeModelFamilyLimits` means the daemon scopes a Claude usage limit to a model family when the report names the family of the stopped thread. The optional `UsageLimitHold.claudeModelFamily` carries the family as a string so future family names stay readable. The gate treats an absent or unrecognized family as account-wide. A continuation hold copied to a teammate retains the originating stop’s scope. Older clients ignore the field, and older daemons drop it when rewriting a hold and apply their account-wide behavior. An app that displays family-specific scope should check the feature and recognize the family before showing it. `COMPAT(claudeModelFamilyLimits)` marks this contract.
+
+## Account order
+
+The owner keeps one account order, edited in Settings > Accounts: provider families by rank, then each account's place within its family. Each account carries its family rank plus its place over 100 as its `order`, so the value stays within the rank. Move up and Move down store it. The coordinator also stores every family's places itself, in the order Settings shows (stored order, unranked last, ties in array order), whenever a family of two or more accounts lacks distinct places: on every commit, and once at start for state saved before this release, as one revision with a backup (`account-order-places`). The stored copy, the copy daemons are admitted against, the projection and the settled check are therefore one value, and a daemon whose config.json lists accounts in another order still follows Settings. The daemon sorts its own accounts by that `order`. No wire shape changes for the order itself.
+
+`accountOrderMoves { enabled, afterLast }` in shared settings is the "Move threads in this order" switch. Like `timeZone`, coordinators send it only to readers that ask with `accountOrderMoves=1` or the `X-Vorteo-Account-Order-Moves` header, and project it only to daemons that report the key; such daemons always report it, off until set. Neither side stores it where an older release reads strictly. The daemon keeps its copy in `account-order-moves.json` beside config.json, never inside it. The coordinator splits it out of `shared-settings/state.json` and its backups into `shared-settings/account-order-moves.json` on every write and merges it back on read. That file is written first with a digest of the exact `state.json` text it belongs to, then `state.json` and its flush to disk, then the file again marked committed. The mark is written only after `state.json` is on disk. A failure before the rename fails the save and changes nothing. A failed write step after the rename does not, but the flush is retried once and, if it fails again, the save fails and the setting stays unmarked. A failed mark only warns and is repaired on the next read or write, again only after `state.json` is flushed. A save whose flushes both failed has already renamed `state.json`, so a restart before the next save reads it, its switch and order together. The next save first flushes that file and marks it; while it still cannot be flushed, the save fails before writing anything, so the record of the earlier save is never replaced and every reopen reads one whole save. An owner send the order holds is answered with the existing optional `deliveryStatus: "queued"`. Unmarked values hold only when `state.json` is that text; otherwise the values they replaced hold, so a save that stopped before `state.json` reopens with the earlier value even if an older coordinator later saves under the same revision, while marked values survive an older coordinator's later edits. The daemon writes its own file inside the same rollback as config.json. A daemon under a coordinator starts with moves off until the coordinator projects the setting again in that run, and accepts a change to the switch only when it equals the coordinator's admission copy, like the time zone. `afterLast` keeps both values, `wait` and `ask`, so a value an earlier build stored still parses; this release waits in either case and never rewrites a stored value. `COMPAT(accountOrderMoves)` marks the gates.
+
+`paidUsage { mode, accounts }` in shared settings is "When a plan runs out" (Settings › Accounts): `mode` is `keep-going`, `wait` or `per-account`, and `accounts` maps an account definition id to `use` or `pick` for Per account. Unset means `wait` (no account spends credits or extra usage past its plan unless the owner opts in), and in Per account mode unconfigured accounts default to `pick` for every provider. Like `accountOrderMoves`, coordinators send it only to readers that ask with `paidUsage=1` or the `X-Vorteo-Paid-Usage` header, and project it only to daemons that report the key, keyed by each daemon's own local account id; such daemons always report it. The daemon keeps its copy in `paid-usage.json` beside config.json, never inside it, writes it inside the same rollback as config.json, starts on `wait` when managed by a coordinator until the coordinator projects the setting again in that run (so an older coordinator that predates the setting never lets accounts spend credits automatically without owner controls), and accepts a change only when it equals the coordinator's admitted projection for this server. The coordinator splits it out of `shared-settings/state.json` and its backups into `shared-settings/paid-usage.json` on every write and merges it back on read, pairing each write with a digest of the exact `state.json` text and marking it committed only after `state.json` is flushed to disk. An unreadable `paid-usage.json` fails closed to `wait` on both sides. No account definition carries it, so the strict definition policy is unchanged. A rolled-back daemon and coordinator never read either file and behave as their own code does (a used-up plan blocks, credits or not); after the next upgrade the coordinator projects the owner's last choice again. `COMPAT(paidUsage)` marks the gates.
+
+`server_info.features.accountOrderStatus` means the daemon answers `usage.account_order.status`: for each account in the order, whether the move rule acts on it, whether a thread could move there now for the judged model, the rule's reason (for `route`, the optional `routeCause`, `plan` or `extra-usage`, taken from the same reading; clients name no cause without it), the limiting window's remaining percent and reset, and counts of loaded ordinary threads. Clients show an unknown later reason as not eligible. An older daemon does not advertise the feature and clients do not send the request. `COMPAT(accountOrderStatus)` marks the gate.
+
+When every account in the order is out, a thread stopped at its limit waits and records one journal line saying until when. Nothing asks the owner. At start, the daemon withdraws an end-of-order question that an earlier build left open, recognised by its exact text and its `wait` and `use:` options, using the existing question shapes.
 
 ## Provider memory pools
 
@@ -575,7 +651,11 @@ The same coordinators accept the existing `acknowledge` upgrade decision for any
 
 ## Question option media and Artifacts v2
 
-Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.
+Daemons advertise `features.agentQuestionMedia`, `features.agentQuestionDismiss`, and `features.artifactsV2`. `QuestionOption` gains an optional `media` array (`id`, `caption`, `mimeType`) served from `/api/previews/question-media/:mediaId`; older clients ignore the optional array, and newer clients accept options without it. `QuestionOption` also gains an optional `needsNote` boolean, allowed on choice options only. Older clients ignore it and send such an answer without a note; the daemon accepts it and tells the agent no words came (`COMPAT(agentQuestionNeedsNote)`). Clients send `agent.questions.withdraw.request` (and receive `agent.questions.withdraw.response`) to let the owner delete an open question without delivering an answer only when `features.agentQuestionDismiss === true`, so older daemons never receive the unknown message type. `PreviewVersion` gains an optional `description` field; older clients ignore it. Clients send `previews.list.request` with `scope: "globalLiveUrls"` and `previews.action.request` with `kind: "removeLineage"` or `kind: "clear"` only when `features.artifactsV2 === true`, so older daemons never receive unknown request fields or action variants. Existing `previews.*` routes and `publish_preview` / `get_preview_feedback` tools remain wire-compatible.
+
+## Provider error codes
+
+Provider snapshot entries may carry an optional `errorCode` beside `error`, a stable string such as `gateway_key_rejected`. `error` stays filled, so older clients keep showing it; newer clients may show their own text for a code they know and fall back to `error` for one they do not. The field is an open string, so a code added later cannot fail an older client's validation. Marked `COMPAT(providerGateway)`.
 
 ## Preview retirement and global owner artifact deletion
 

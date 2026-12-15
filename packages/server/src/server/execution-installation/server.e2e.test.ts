@@ -71,9 +71,14 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { createServer, request as httpRequest, type Server, type IncomingMessage } from "node:http";
 import pino from "pino";
+import { profileModels, withProfileModels } from "@getpaseo/protocol/agent-profile";
 import { hashDaemonPassword } from "../auth.js";
 import { createInstallationServer, type InstallationStartupFence } from "./server.js";
-import { InstallationProfiles, type ProfileSharingState } from "./profiles/service.js";
+import {
+  InstallationProfiles,
+  type ProfileSharingJournal,
+  type ProfileSharingState,
+} from "./profiles/service.js";
 import { createInstallationProfileReader } from "./profiles/admission.js";
 import { InstallationSettingsService } from "./settings/service.js";
 import { SettingsEnvironmentFake, SettingsJournalFake } from "./settings/fakes.js";
@@ -870,12 +875,15 @@ test("shared settings require owner access and persist revisioned writes before 
     await createInstallationSettingsReader(clientFile).read({ ...hostAdmission, revision: 1 }),
   ).toEqual({
     ...hostAdmission,
-    // The reader negotiates primary connection, Automatic and time zone fields.
+    // The reader negotiates primary connection, Automatic, time zone and account order fields.
     primaryConnectionAutomatic: true,
     settings: {
       ...hostAdmission.settings,
       primaryConnection: null,
       timeZone: { override: null, reported: null },
+      accountOrderMoves: { enabled: false, afterLast: "wait" },
+      // COMPAT(paidUsage): the reader asks for it; nothing stored yet reads as Wait (the default).
+      paidUsage: { mode: "wait", accounts: {} },
     },
   });
   guest.offline = true;
@@ -953,6 +961,48 @@ test("project policies reach only owner clients and daemons that ask for them", 
   expect(
     (await readAdmission("/api/installation/settings/admission?projectPolicies=1")).projectPolicies,
   ).toEqual(policies);
+});
+
+test("the paid-usage setting reaches only owner clients and daemons that ask for it", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const paidUsage = { mode: "keep-going" as const, accounts: {} };
+  await settings.update({ expectedRevision: initial.revision, settings: { paidUsage } });
+  const { request, url } = await fixture(undefined, settings);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("Missing owner cookie");
+  async function readOwnerSettings(headers: Record<string, string>) {
+    const response = await requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Cookie: cookie!,
+        "Content-Type": "application/json",
+        ...headers,
+      },
+      body: "{}",
+    });
+    return (await response.json()).settings;
+  }
+  // An older app never sends the header and never sees the field.
+  expect(await readOwnerSettings({})).not.toHaveProperty("paidUsage");
+  expect((await readOwnerSettings({ "X-Vorteo-Paid-Usage": "1" })).paidUsage).toEqual(paidUsage);
+  async function readAdmission(route: string) {
+    const response = await fetch(`${url}${route}`, {
+      headers: { Authorization: "Bearer host-agent-test-token" },
+    });
+    return (await response.json()).settings;
+  }
+  // An older daemon's admission has no paidUsage=1 and gets no field.
+  expect(await readAdmission("/api/installation/settings/admission")).not.toHaveProperty(
+    "paidUsage",
+  );
+  expect(
+    (await readAdmission("/api/installation/settings/admission?paidUsage=1")).paidUsage,
+  ).toEqual(paidUsage);
 });
 
 test("delegated creation resolves a paginated workspace to its working directory", async () => {
@@ -1144,6 +1194,9 @@ function requestWithHost(
   });
 }
 
+/** The coordinator's logger in `fixture`; a test may capture it, then must restore it. */
+let fixtureLogger = pino({ level: "silent" });
+
 async function fixture(
   profiles?: InstallationProfiles,
   settings?: InstallationSettingsService,
@@ -1282,7 +1335,7 @@ async function fixture(
         return "verified ready";
       },
     },
-    pino({ level: "silent" }),
+    fixtureLogger,
     profiles,
     settings,
     resolvePluginSource,
@@ -1338,7 +1391,9 @@ async function fixture(
   };
 }
 
-async function canonicalProfiles() {
+async function canonicalProfiles(
+  list: Pick<ProfileSharingJournal, "readLibrary" | "writeLibrary"> = {},
+) {
   let state: ProfileSharingState | null = null;
   const kinds: ExecutionEnvironmentKind[] = ["host", "container"];
   const environments = kinds.map((kind) => {
@@ -1389,6 +1444,7 @@ async function canonicalProfiles() {
         state = structuredClone(next);
       },
       backup: () => {},
+      ...list,
     },
     environments,
     "00000000-0000-4000-8000-000000000001",
@@ -1396,6 +1452,173 @@ async function canonicalProfiles() {
   await profiles.synchronize();
   return profiles;
 }
+
+async function ownerProfileRequests(profiles: InstallationProfiles) {
+  const { request, url } = await fixture(profiles);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("missing owner cookie");
+  const send = (route: string, method: string, body?: unknown) =>
+    requestWithHost(`${url}/api/installation/owner/${route}`, {
+      method,
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Cookie: cookie,
+        "Content-Type": "application/json",
+        "X-Vorteo-Profile-Library": "1",
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  return { request, send };
+}
+
+test("S6: a profile refusal answers 400 with its sentence and code; only a stale revision answers 409", async () => {
+  const profiles = await canonicalProfiles();
+  const { send } = await ownerProfileRequests(profiles);
+  const snapshot = InstallationProfilesSnapshotSchema.parse(
+    await (await send("profiles/read", "POST", {})).json(),
+  );
+  const providers = structuredClone(snapshot.providers);
+  providers.codex.workflows[0].workerProfileIds = ["shared-profile/codex/review"];
+  const refused = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers,
+  });
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({
+    error: "Update the Host before changing a worker team.",
+    code: "profile_sharing_refused",
+  });
+  // Another save moves the revision on; a save from the earlier read is the one conflict.
+  const renamed = structuredClone(snapshot.providers);
+  renamed.codex.workflows[0].name = "Review renamed";
+  const saved = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers: renamed,
+  });
+  expect(saved.status).toBe(200);
+  const stale = await send("profiles", "PATCH", {
+    expectedRevision: snapshot.revision,
+    providers: snapshot.providers,
+  });
+  expect(stale.status).toBe(409);
+});
+
+test("N9: with an unreadable list neither owner nor daemon gets one, and a list save is refused without a write", async () => {
+  let writes = 0;
+  const profiles = await canonicalProfiles({
+    readLibrary: () => {
+      throw new Error("library.json: version 3 is not supported");
+    },
+    writeLibrary: () => {
+      writes += 1;
+    },
+  });
+  const { request, send } = await ownerProfileRequests(profiles);
+  const read = await send("profiles/read", "POST", {});
+  expect(read.status).toBe(200);
+  const snapshot = (await read.json()) as Record<string, unknown> & {
+    revision: number;
+  };
+  expect(snapshot).not.toHaveProperty("profileLibrary");
+  const admission = await request(
+    "/api/installation/profiles/admission?profileLibrary=1",
+    "host-agent-test-token",
+  );
+  expect(admission.status).toBe(200);
+  expect(await admission.json()).not.toHaveProperty("profileLibrary");
+  const saved = await send("profiles/library", "PUT", {
+    expectedRevision: snapshot.revision,
+    library: { version: 2, defaultProfileId: null, aliases: {}, profiles: [] },
+  });
+  expect(saved.status).toBe(400);
+  expect(await saved.json()).toMatchObject({
+    code: "profile_list_unavailable",
+  });
+  expect(writes).toBe(0);
+});
+
+test("owner list round trip: read the list, save it, and get the list and the older groups back", async () => {
+  const profiles = await canonicalProfiles();
+  const { request, url } = await fixture(profiles);
+  const route = "/api/installation/owner/profiles/library";
+  const put = (headers: Record<string, string>, body: unknown) =>
+    requestWithHost(`${url}${route}`, {
+      method: "PUT",
+      headers: { Host: "owner.example.test", "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+    });
+  // Agents have no front door to the list save; another origin is refused.
+  const empty = {
+    expectedRevision: 1,
+    library: { version: 2, profiles: [], defaultProfileId: null, aliases: {} },
+  };
+  expect(
+    (
+      await put(
+        { Origin: "https://owner.example.test", Authorization: "Bearer guest-agent-test-token" },
+        empty,
+      )
+    ).status,
+  ).toBe(401);
+  const unlock = await request("/api/installation/owner/unlock", "owner-test-password", {});
+  const cookie = unlock.headers.get("set-cookie")?.split(";")[0];
+  if (!cookie) throw new Error("missing owner cookie");
+  expect(
+    (await put({ Origin: "https://foreign.example.test", Cookie: cookie }, empty)).status,
+  ).toBe(403);
+  const owner = {
+    Origin: "https://owner.example.test",
+    Cookie: cookie,
+    "X-Vorteo-Profile-Library": "1",
+  };
+  const read = await requestWithHost(`${url}/api/installation/owner/profiles/read`, {
+    method: "POST",
+    headers: { Host: "owner.example.test", "Content-Type": "application/json", ...owner },
+    body: "{}",
+  });
+  expect(read.status).toBe(200);
+  expect(read.headers.get("x-vorteo-profile-library")).toBe("1");
+  const snapshot = InstallationProfilesSnapshotSchema.parse(await read.json());
+  const library = structuredClone(snapshot.profileLibrary);
+  if (!library) throw new Error("missing profile list");
+  // The import gives the Codex profile a shared id under its provider type.
+  const review = library.profiles.findIndex((profile) =>
+    profile.id.startsWith("shared-profile/codex/"),
+  );
+  const reviewId = library.profiles[review]?.id ?? "";
+  const workflowId = decodeURIComponent(reviewId.split("/")[2] ?? "");
+  expect(review).toBeGreaterThanOrEqual(0);
+  // The Codex profile gains a Claude model after its own.
+  library.profiles[review] = withProfileModels(library.profiles[review], [
+    ...profileModels(library.profiles[review]),
+    { provider: "claude", model: "claude-sonnet-5-5" },
+  ]);
+  const saved = await put(owner, { expectedRevision: snapshot.revision, library });
+  expect(saved.status).toBe(200);
+  expect(saved.headers.get("x-vorteo-profile-library")).toBe("1");
+  const answer = InstallationProfilesSnapshotSchema.parse(await saved.json());
+  expect(answer.revision).toBe(snapshot.revision + 1);
+  const stored = answer.profileLibrary?.profiles.find((profile) => profile.id === reviewId);
+  expect(stored && profileModels(stored).map((entry) => entry.model)).toEqual([
+    "astra",
+    "claude-sonnet-5-5",
+  ]);
+  // Older readers see the same profile as one Codex workflow on its Codex model.
+  const workflow = answer.providers.codex.workflows.find((item) => item.id === workflowId);
+  expect(workflow?.model).toBe("astra");
+  expect(JSON.stringify(answer.providers)).not.toMatch(/"models"|profileVersion/);
+  // A client that does not ask for the list never gets it.
+  const plain = await request(
+    "/api/installation/owner/profiles/read",
+    undefined,
+    {},
+    undefined,
+    cookie,
+  );
+  expect(await plain.json()).not.toHaveProperty("profileLibrary");
+});
 
 test("owner canonical profile GET/PATCH use independent revisions and reject stale or guest writes", async () => {
   const profiles = await canonicalProfiles();
@@ -1885,6 +2108,261 @@ test("the Automatic switch round-trips for new readers and is hidden and protect
   const current = await admission("?primaryConnection=1&automaticPrimary=1");
   expect(current.primaryConnectionAutomatic).toBe(true);
   expect(current.settings.providerDefinitions[0].policy.automaticPrimary).toBe(false);
+});
+
+test("only a gateway-aware settings reader learns that saved gateways are paused", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  const journal = new SettingsJournalFake();
+  let paused = true;
+  const settings = new InstallationSettingsService(
+    Object.assign(journal, { gatewaysUnavailable: () => paused }),
+    [host],
+  );
+  await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+  };
+  const read = (requestHeaders: Record<string, string>) =>
+    requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers: requestHeaders,
+      body: "{}",
+    });
+  const aware = await read({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(aware.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBe("1");
+  // An older client gets neither header, and the same body.
+  const legacy = await read(headers);
+  expect(legacy.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+  expect(await legacy.json()).toEqual(await aware.json());
+  // A save's answer carries it too, so the notice stays up after any save.
+  const save = (requestHeaders: Record<string, string>) =>
+    requestWithHost(`${url}/api/installation/owner/settings`, {
+      method: "PATCH",
+      headers: requestHeaders,
+      body: JSON.stringify({
+        expectedRevision: settings.snapshot().revision,
+        settings: { appendSystemPrompt: `Saved while paused ${settings.snapshot().revision}` },
+      }),
+    });
+  const awareSave = await save({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(awareSave.status).toBe(200);
+  expect(awareSave.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBe("1");
+  const legacySave = await save(headers);
+  expect(legacySave.status).toBe(200);
+  expect(legacySave.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+  paused = false;
+  const resumed = await read({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(resumed.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+  const resumedSave = await save({ ...headers, "X-Vorteo-Gateway-Accounts": "1" });
+  expect(resumedSave.headers.get("X-Vorteo-Gateway-Definitions-Unavailable")).toBeNull();
+});
+
+test("a malformed gateway Test body is refused without logging the key it carries", async () => {
+  const lines: string[] = [];
+  fixtureLogger = pino({ level: "info" }, { write: (line: string) => void lines.push(line) });
+  try {
+    const { url } = await fixture();
+    const key = "sk-synthetic-malformed-test-key-4f2a";
+    const response = await requestWithHost(`${url}/api/installation/owner/gateway/test`, {
+      method: "POST",
+      headers: {
+        Host: "owner.example.test",
+        Origin: "https://owner.example.test",
+        Authorization: "Bearer owner-test-password",
+        "Content-Type": "application/json",
+      },
+      // A trailing comma: not valid JSON, and the parser keeps the raw text.
+      body: `{"address":"https://gw.example.test","key":"${key}",}`,
+    });
+    expect(response.status).toBe(400);
+    expect(await response.text()).not.toContain(key);
+    expect(lines.filter((line) => line.includes(key))).toEqual([]);
+  } finally {
+    fixtureLogger = pino({ level: "silent" });
+  }
+});
+
+test("only gateway-aware settings readers receive the gateway definition", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  host.config.providers = { mock: { enabled: true } };
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+    "X-Vorteo-Provider-Removal": "1",
+    "X-Vorteo-Automatic-Primary": "1",
+  };
+  const aware = { ...headers, "X-Vorteo-Gateway-Accounts": "1" };
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: { provider: "gateway", creationId, address: "https://gateway.example.test" },
+    bindings: { "host-id": `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  };
+  const replaceCatalog = (
+    requestHeaders: Record<string, string>,
+    expectedRevision: number,
+    providerDefinitions: unknown[],
+  ) =>
+    requestWithHost(`${url}/api/installation/owner/settings`, {
+      method: "PATCH",
+      headers: requestHeaders,
+      body: JSON.stringify({ expectedRevision, settings: { providerDefinitions } }),
+    });
+
+  // The gateway sits first so the old client's save has to keep its position.
+  const created = await replaceCatalog(aware, initial.revision, [
+    gateway,
+    ...initial.settings!.providerDefinitions!,
+  ]);
+  expect(created.status).toBe(200);
+  expect((await created.json()).settings.providerDefinitions).toContainEqual(gateway);
+
+  const legacy = await (
+    await requestWithHost(`${url}/api/installation/owner/settings/read`, {
+      method: "POST",
+      headers,
+      body: "{}",
+    })
+  ).json();
+  expect(legacy.settings.providerDefinitions).toEqual(initial.settings!.providerDefinitions);
+  // An old client's edit to an ordinary account saves and keeps the account it cannot see.
+  const renamed = legacy.settings.providerDefinitions.map(
+    (provider: { policy: Record<string, unknown> }) => ({
+      ...provider,
+      policy: { ...provider.policy, label: "Renamed on an old phone" },
+    }),
+  );
+  const saved = await replaceCatalog(headers, legacy.revision, renamed);
+  expect(saved.status).toBe(200);
+  const savedBody = await saved.json();
+  expect(savedBody.settings.providerDefinitions).toEqual(renamed);
+  expect(settings.snapshot().settings!.providerDefinitions).toEqual([gateway, ...renamed]);
+  // It can only name a gateway by crafting one, which is refused.
+  const crafted = await replaceCatalog(headers, savedBody.revision, [
+    ...renamed,
+    { ...gateway, policy: { label: "Crafted" } },
+  ]);
+  expect(crafted.status).toBe(400);
+  expect(settings.snapshot().settings!.providerDefinitions).toEqual([gateway, ...renamed]);
+
+  const admission = async (query: string) =>
+    (
+      await fetch(`${url}/api/installation/settings/admission${query}`, {
+        headers: { Authorization: "Bearer host-agent-test-token" },
+      })
+    ).json();
+  expect((await admission("")).settings.providerDefinitions).not.toContainEqual(gateway);
+  expect((await admission("?gatewayAccounts=1")).settings.providerDefinitions).toContainEqual(
+    gateway,
+  );
+});
+
+test("a saved gateway's address cannot be edited; the owner removes it and adds it again", async () => {
+  const host = new SettingsEnvironmentFake("host-id");
+  host.config.providers = { mock: { enabled: true } };
+  const settings = new InstallationSettingsService(new SettingsJournalFake(), [host]);
+  const initial = await settings.reconcile();
+  const { url } = await fixture(undefined, settings);
+  const headers = {
+    Host: "owner.example.test",
+    Origin: "https://owner.example.test",
+    Authorization: "Bearer owner-test-password",
+    "Content-Type": "application/json",
+    "X-Vorteo-Provider-Removal": "1",
+    "X-Vorteo-Automatic-Primary": "1",
+    "X-Vorteo-Gateway-Accounts": "1",
+  };
+  const managed = (creationId: string, address: string) => ({
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: { provider: "gateway", creationId, address },
+    bindings: { "host-id": `gateway-account-${creationId}` },
+    policy: { label: "Model gateway" },
+  });
+  const save = async (providerDefinitions: unknown[]) => {
+    const response = await requestWithHost(`${url}/api/installation/owner/settings`, {
+      method: "PATCH",
+      headers,
+      body: JSON.stringify({
+        expectedRevision: settings.snapshot().revision,
+        settings: { providerDefinitions },
+      }),
+    });
+    return { status: response.status, body: await response.json() };
+  };
+  const ordinary = initial.settings!.providerDefinitions!;
+  const first = managed("71fca551-79a4-4af9-b9e6-9ec7222f9e1d", "https://old.example.test");
+  expect((await save([...ordinary, first])).status).toBe(200);
+  const saved = settings.snapshot();
+
+  for (const accountSetup of [
+    { ...first.accountSetup, address: "https://new.example.test" },
+    { ...first.accountSetup, plainHttp: true },
+  ]) {
+    const moved = await save([...ordinary, { ...first, accountSetup }]);
+    expect(moved).toEqual({
+      status: 400,
+      body: {
+        reason: "gateway-address",
+        error:
+          "A saved model gateway's address can't be changed. Remove the gateway and add it again with the new address.",
+      },
+    });
+  }
+  expect(settings.snapshot()).toEqual(saved);
+
+  // A rename is still an ordinary edit.
+  const renamed = { ...first, policy: { label: "Example Gateway" } };
+  expect((await save([...ordinary, renamed])).status).toBe(200);
+  // Remove, then add a new gateway at the new address under a new creation.
+  const removed = { ...renamed, removed: true };
+  expect((await save([...ordinary, removed])).status).toBe(200);
+  const second = managed("0b8f8a0e-3c1e-4f55-9a52-1f1f6b0f4e7a", "https://new.example.test");
+  const readded = await save([...ordinary, removed, second]);
+  expect(readded.status).toBe(200);
+  expect(readded.body.settings.providerDefinitions).toEqual(
+    expect.arrayContaining([removed, second]),
+  );
+
+  // An older owner, from before provider removal and gateways, renames an ordinary provider while
+  // the removed gateway is in the catalog it cannot see: the save goes through, and the hidden
+  // gateway entries come back as they were, the removed marker included.
+  const older = { ...headers };
+  delete (older as Record<string, string>)["X-Vorteo-Provider-Removal"];
+  delete (older as Record<string, string>)["X-Vorteo-Gateway-Accounts"];
+  const olderRead = await requestWithHost(`${url}/api/installation/owner/settings/read`, {
+    method: "POST",
+    headers: older,
+    body: "{}",
+  });
+  const seen = (await olderRead.json()).settings.providerDefinitions as { id: string }[];
+  expect(seen.map((entry) => entry.id)).toEqual(ordinary.map((entry) => entry.id));
+  const renamedOrdinary = structuredClone(seen) as { id: string; policy: { label?: string } }[];
+  renamedOrdinary[0]!.policy.label = "Renamed";
+  const olderSave = await requestWithHost(`${url}/api/installation/owner/settings`, {
+    method: "PATCH",
+    headers: older,
+    body: JSON.stringify({
+      expectedRevision: settings.snapshot().revision,
+      settings: { providerDefinitions: renamedOrdinary },
+    }),
+  });
+  expect(olderSave.status).toBe(200);
+  const stored = settings.snapshot().settings!.providerDefinitions!;
+  expect(stored.find((entry) => entry.id === removed.id)).toEqual(removed);
+  expect(stored.find((entry) => entry.id === second.id)).toEqual(second);
+  expect(stored.find((entry) => entry.id === ordinary[0]!.id)?.policy.label).toBe("Renamed");
 });
 
 test("uploaded source stays inert until the owner approves its exact digest; legacy approval cannot install", async () => {

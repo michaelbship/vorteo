@@ -103,6 +103,48 @@ describe("canonical turn membership", () => {
     expect(completedFooterIds(layout)).toEqual(["answer"]);
   });
 
+  it("keeps daemon system-error-* and replayed quota_exhausted rows out of the previous reply footer and copy", () => {
+    const items: StreamItem[] = [
+      user("prompt", 0, "first"),
+      { ...assistant("answer", 2, "first"), model: "opus" },
+      runningTool("last-tool", 4, "first"),
+      {
+        kind: "assistant_message",
+        id: "daemon-system-error",
+        messageId: "system-error-1234",
+        timestamp: new Date("2026-01-02T00:00:01Z"),
+        text: "[System Error] Provider disconnected",
+      },
+      {
+        kind: "assistant_message",
+        id: "replayed-quota-stop",
+        messageId: "provider-uuid-5678",
+        timestamp: new Date("2026-01-02T00:00:02Z"),
+        text: "[System Error] Usage limit reached (code: quota_exhausted)",
+      },
+    ];
+    const { model, layout } = layoutFor(items, false);
+
+    expect(model.turnTiming.byItemId.get("answer")).toEqual({
+      completedAt: at(4),
+      durationMs: 4000,
+      model: "opus",
+    });
+    expect(model.turnTiming.byItemId.has("daemon-system-error")).toBe(false);
+    expect(model.turnTiming.byItemId.has("replayed-quota-stop")).toBe(false);
+    expect(completedFooterIds(layout)).toEqual(["answer"]);
+
+    const strategy = resolveStreamRenderStrategy({ platform: "web", isMobileBreakpoint: false });
+    const answerRow = layout.history.find((row) => row.completedFooter?.itemId === "answer");
+    expect(answerRow?.completedFooter).toBeDefined();
+    expect(
+      strategy.collectAssistantResponseContent(
+        answerRow!.completedFooter!.items,
+        answerRow!.completedFooter!.startIndex,
+      ),
+    ).toBe("answer");
+  });
+
   it("keeps a forkable footer on a failed turn whose only output is a system error", () => {
     const failedError: StreamItem = {
       kind: "assistant_message",

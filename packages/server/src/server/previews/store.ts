@@ -61,6 +61,12 @@ export class PreviewError extends Error {
   }
 }
 
+/** How many of a moved thread's artifact versions went with it, and how many stayed. */
+export interface PreviewsMoved {
+  moved: number;
+  stayed: number;
+}
+
 export interface PreviewAuthor {
   agentId: string;
   agentTitle?: string;
@@ -333,7 +339,13 @@ export class PreviewStore {
       const index = await this.load();
       const result = await change(index);
       index.revision += 1;
-      await this.save(index);
+      try {
+        await this.save(index);
+      } catch (error) {
+        // Discard the uncommitted view so the next mutation reloads the durable index.
+        this.index = null;
+        throw error;
+      }
       return result;
     });
     this.tail = run.catch(() => undefined);
@@ -558,6 +570,35 @@ export class PreviewStore {
       }
       index.variantSets = index.variantSets.filter((set) => set.versionIds.length > 0);
       await fs.rm(this.versionDir(versionId), { recursive: true, force: true });
+    });
+  }
+
+  /**
+   * Re-homes what one thread published when the thread moves to another workspace.
+   * Separate histories with the same name keep their workspace and version numbers.
+   */
+  moveAuthor(agentId: string, workspaceId: string): Promise<PreviewsMoved> {
+    return this.mutate(async (index) => {
+      const destination = previewScope({ agentId, workspaceId });
+      const lineageOrigins = new Map(
+        index.versions
+          .filter((version) => previewScope(version) === destination)
+          .map((version) => [version.lineage, destination]),
+      );
+      const outcome = { moved: 0, stayed: 0 };
+      for (const version of index.versions) {
+        const origin = previewScope(version);
+        if (version.agentId !== agentId || origin === destination) continue;
+        const occupiedBy = lineageOrigins.get(version.lineage);
+        if (occupiedBy !== undefined && occupiedBy !== origin) {
+          outcome.stayed += 1;
+          continue;
+        }
+        lineageOrigins.set(version.lineage, origin);
+        version.workspaceId = workspaceId;
+        outcome.moved += 1;
+      }
+      return outcome;
     });
   }
 

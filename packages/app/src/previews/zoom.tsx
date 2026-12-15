@@ -1,6 +1,6 @@
 import type { PreviewAnnotation, PreviewVersion } from "@getpaseo/protocol/previews";
 import { Columns2, ExternalLink, Maximize2, Trash2 } from "lucide-react-native";
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, FULL_SHEET_SNAP_POINTS } from "@/components/adaptive-modal-sheet";
@@ -20,19 +20,25 @@ import type { PreviewsActions } from "./use-previews";
 export function PreviewZoom({
   serverId,
   lineage,
+  initialVersionId,
   httpBase,
   actions,
+  onViewVersion,
   onClose,
 }: {
   serverId: string;
   lineage: PreviewLineage;
+  /** The version to show first; the newest when absent. */
+  initialVersionId?: string;
   httpBase: string | null;
   actions: PreviewsActions;
+  /** Called when the owner views a version (initial open or switching versions). */
+  onViewVersion?: (version: PreviewVersion) => void;
   onClose: () => void;
 }) {
   const compact = useIsCompactFormFactor();
   const reportError = useReportActionError();
-  const [selectedId, setSelectedId] = useState(lineage.newest.id);
+  const [selectedId, setSelectedId] = useState(initialVersionId ?? lineage.newest.id);
   const [compareId, setCompareId] = useState<string | null>(null);
   const [comparing, setComparing] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -40,6 +46,9 @@ export function PreviewZoom({
 
   // Removed versions fall back to the newest one that is left.
   const selected = lineage.versions.find((v) => v.id === selectedId) ?? lineage.newest;
+  useEffect(() => {
+    onViewVersion?.(selected);
+  }, [onViewVersion, selected]);
   const compare = comparing
     ? lineage.versions.find((v) => v.id === compareId && v.id !== selected.id)
     : undefined;
