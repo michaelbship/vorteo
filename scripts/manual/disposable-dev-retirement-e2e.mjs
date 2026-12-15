@@ -345,6 +345,9 @@ async function runRealDevImageMode(image, nodeBinary) {
       .update(await readFile(file))
       .digest("hex");
 
+  const stopDelayIndex = process.argv.indexOf("--stop-delay-ms");
+  const stopDelayMs = stopDelayIndex === -1 ? 0 : Number(process.argv[stopDelayIndex + 1]);
+
   async function scenario(kind) {
     const runId = randomBytes(4).toString("hex");
     const projectName = `vorteo-disposable-e2e-${runId}`;
@@ -605,6 +608,15 @@ async function runRealDevImageMode(image, nodeBinary) {
 
         log(`digest before start:      ${(await digest())?.slice(0, 16)}`);
         const beforeStart = await fileHashes();
+        if (stopDelayMs > 0) {
+          // Let the legacy daemon win the race on purpose: it gets this long before the Host's
+          // first call in the started container.
+          hooks.afterContainerStart = async () => {
+            hooks.afterContainerStart = null;
+            await new Promise((resolve) => setTimeout(resolve, stopDelayMs));
+          };
+          log(`delaying the Host's first call after start by ${stopDelayMs} ms`);
+        }
         hooks.afterLegacyStopped = async () => {
           hooks.afterLegacyStopped = null;
           log(`digest after early stop:  ${(await digest())?.slice(0, 16)}`);
@@ -638,12 +650,16 @@ async function runRealDevImageMode(image, nodeBinary) {
         if (bootedDigest !== movedDigest) {
           await assert.rejects(remove(), /changed after migration/i);
           assert.equal(lifecycle.status().state, "active");
-          log("remove of a Dev that ran again PASS: refused, nothing removed");
-          // The precheck refuses before any stop, so the guided flow moves again with a stop.
-          await transition({ action: "migrate-data", confirmStopContainer: true });
-          assert.equal(await isRunning(), false);
-          await applyPendingDevRegistryImport(hostHome);
+          log("remove of a Dev whose data changed PASS: refused, nothing removed");
         }
+        // Re-move after the Host imported the first move, as the wizard does before a cutover.
+        const again = await transition({ action: "migrate-data", confirmStopContainer: true });
+        assert.equal(await isRunning(), false);
+        assert.equal(again.migration?.result?.conflictsCount ?? 0, 0);
+        await applyPendingDevRegistryImport(hostHome);
+        log(
+          `re-move after import PASS: ${again.migration?.result?.filesCopied} copied, ${again.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host, ${again.migration?.result?.systemEntriesSkipped ?? 0} system entries skipped`,
+        );
         const removed = await remove();
         assert.equal(removed.state, "removed");
         recoveryImageId = removed.recoveryImageId ?? "";
