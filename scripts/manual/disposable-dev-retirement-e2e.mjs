@@ -684,8 +684,11 @@ async function runRealDevImageMode(image, nodeBinary) {
     }
   }
 
-  await scenario("convert");
-  await scenario("remove");
+  // `--scenarios convert,convert,remove` repeats or narrows the run; the default is one of each.
+  const scenariosIndex = process.argv.indexOf("--scenarios");
+  const scenarios =
+    scenariosIndex === -1 ? ["convert", "remove"] : process.argv[scenariosIndex + 1].split(",");
+  for (const kind of scenarios) await scenario(kind);
   assert.deepEqual(
     await snapshotRealDevContainers(),
     realDevBefore,
