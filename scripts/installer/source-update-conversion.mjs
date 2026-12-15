@@ -179,22 +179,20 @@ async function serviceRefusal(context, facts) {
   return null;
 }
 
-/** Sealed releases are checked against seals the installer's builds do not carry. */
-function sealRefusal({ paths, config, files, host, coordinator }) {
-  const sealed = [
-    [RELEASE_SEALS in (host.EnvironmentVariables ?? {}), `${RELEASE_SEALS} in ${files.host}`],
-    [
-      RELEASE_SEALS in (coordinator.EnvironmentVariables ?? {}),
-      `${RELEASE_SEALS} in ${files.coordinator}`,
-    ],
-    [Boolean(config.releaseSeals), `releaseSeals in ${paths.coordinatorConfig}`],
-  ].find(([on]) => on);
-  return sealed
-    ? [
-        `release seals are on (${sealed[1]}).`,
-        "Turn release seals off in Installation controls, then rerun the installer.",
-      ]
-    : null;
+/**
+ * Where release seals are on. The variable only makes the coordinator seal the releases its
+ * Host source updates prepare and check a sealed tree by its metadata first
+ * (coordinator-bootstrap-release-seal.ts releaseSealsEnabled); nothing refuses to start a
+ * release without a seal, and the configuration's `releaseSeals` is a record of the launcher,
+ * not read at startup. The installer's releases carry no seals, so the conversion turns them
+ * off in all three places. Sealed releases stay immutable on disk and are not touched.
+ */
+function sealsOn({ config, host, coordinator }) {
+  return {
+    host: RELEASE_SEALS in (host.EnvironmentVariables ?? {}),
+    coordinator: RELEASE_SEALS in (coordinator.EnvironmentVariables ?? {}),
+    configuration: Boolean(config.releaseSeals),
+  };
 }
 
 /** The managed release selection goes only when both variables name the configured paths. */
@@ -229,14 +227,23 @@ function clientConfigRefusal(facts) {
   return null;
 }
 
-/** Only a coordinator with Host source updates owns the session host's job (main.ts). */
-async function sessionHostRefusal({ config, manager }) {
+/**
+ * The session host job, which only a coordinator with Host source updates manages (main.ts).
+ * The conversion removes it while the Host is stopped, with the durable sessions setting that
+ * would make Host workers wait for it. Refused only when the job is loaded without its file,
+ * which leaves nothing to keep for a rollback.
+ */
+async function sessionHostRefusal(facts) {
+  const { config, manager, host, paths } = facts;
   const label = `local.vorteo.${config.public?.installationId}.session-host`;
-  if (!(await manager.isRegistered(label)) && !existsSync(manager.file(label))) return null;
-  return [
-    `the session host job ${label} (${manager.file(label)}) keeps provider sessions running, and the converted coordinator would no longer manage it.`,
-    "Remove the session host job in Installation controls, then rerun the installer.",
-  ];
+  const file = manager.file(label);
+  const home = (host.EnvironmentVariables ?? {}).PASEO_HOME ?? paths.hostHome;
+  const setting = path.join(home, "durable-sessions.json");
+  if (existsSync(setting)) facts.durableSetting = setting;
+  if (existsSync(file)) facts.sessionHost = { label, file };
+  else if (await manager.isRegistered(label))
+    return [`the session host job ${label} is loaded, but its file ${file} is missing.`];
+  return null;
 }
 
 /**
@@ -250,8 +257,7 @@ function previewBrokerRefusal({ paths, config, oldLink }) {
   );
   return key
     ? [
-        `${key} in ${paths.coordinatorConfig} names the old Host release link ${oldLink}.`,
-        "Redeploy the preview broker through Installation controls so it no longer names that link, or report this message.",
+        `${key} in ${paths.coordinatorConfig} names the old Host release link ${oldLink}, and the installer does not rewrite the preview broker's reviewed pins.`,
       ]
     : null;
 }
@@ -271,7 +277,7 @@ function pendingUpdateRefusal({ paths }) {
   return update
     ? [
         `a Host source update (request ${update.id}) is ${update.status}.`,
-        "Let it finish, or reject or cancel it in Installation controls, then rerun the installer.",
+        "Let it finish, or end it with `vorteo cancel-upgrade` or in Installation controls, then rerun the installer.",
       ]
     : null;
 }
@@ -303,7 +309,6 @@ function enrollmentRefusal({ paths }) {
   return open
     ? [
         `the maintenance enrollment in ${file} has a Host replacement (step ${open.id}) that is not settled.`,
-        "Finish or revoke that enrollment in Installation controls, then rerun the installer.",
       ]
     : null;
 }
@@ -316,59 +321,65 @@ function enrollmentRefusal({ paths }) {
  *   the installation, its service manager and the context that runs commands
  */
 export async function inspectSourceUpdateConversion({ plan, manager, context }) {
-  const { paths, services } = plan;
+  const { paths } = plan;
   const config = readJson(paths.coordinatorConfig);
   const updates = config?.sourceUpdates;
   if (!updates) return null;
   const oldLink = updates.currentReleaseLink;
   const newLink = path.join(path.dirname(paths.coordinatorReleaseLink), "host-current");
   const facts = { plan, paths, config, updates, oldLink, newLink, manager };
-  let refusal = linkRefusal(facts);
+  // Every check that can run does, so one inspection names everything in the way.
+  const found = [linkRefusal(facts)];
   // A systemd unit quotes and continues its command line in ways this does not parse.
-  if (!refusal && manager.kind !== "launchd")
-    refusal = [
+  if (manager.kind !== "launchd")
+    found.push([
       "its services are not launchd agents, the only definitions the installer converts.",
       "Upgrade it from Settings, Installation, in the Vorteo interface.",
-    ];
-  if (!refusal) {
-    facts.files = {
-      host: manager.file(services.host),
-      coordinator: manager.file(services.coordinator),
-    };
-    refusal =
-      (await serviceRefusal(context, facts)) ??
-      sealRefusal(facts) ??
-      managedLauncherRefusal(facts) ??
-      clientConfigRefusal(facts);
-  }
-  for (const role of refusal ? [] : ["host", "coordinator"])
-    refusal ??= await loadedJobRefusal(context, {
-      service: manager.service(services[role]),
-      file: facts.files[role],
-      definition: facts[role],
-    });
-  refusal ??=
-    (await sessionHostRefusal(facts)) ??
-    previewBrokerRefusal(facts) ??
-    pendingUpdateRefusal(facts) ??
-    enrollmentRefusal(facts);
-  if (refusal)
-    return {
-      refusal: {
-        reason: `This installation uses Host source updates and cannot be converted to the standard layout: ${refusal[0]}`,
-        fix: refusal[1] ?? REPORT,
-      },
-    };
+    ]);
+  else found.push(...(await launchdRefusals(context, facts)));
+  found.push(previewBrokerRefusal(facts), pendingUpdateRefusal(facts), enrollmentRefusal(facts));
+  const refusals = found.filter(Boolean).map(([reason, fix]) => ({
+    reason: `This installation uses Host source updates and cannot be converted to the standard layout: ${reason}`,
+    fix: fix ?? REPORT,
+  }));
+  if (refusals.length) return { refusal: refusals[0], refusals };
+  const seals = sealsOn(facts);
   return {
     oldLink,
     newLink,
     webDirectory: updates.webDirectory,
     releaseRoot: updates.releaseRoot,
     hostServiceFile: facts.files.host,
+    coordinatorServiceFile: facts.files.coordinator,
     managedLauncher: MANAGED_LINK in (facts.host.EnvironmentVariables ?? {}),
+    ...(seals.host || seals.coordinator || seals.configuration ? { seals } : {}),
+    ...(facts.sessionHost ? { sessionHost: facts.sessionHost } : {}),
+    ...(facts.durableSetting ? { durableSetting: facts.durableSetting } : {}),
     ...(facts.clientConfig ? { clientConfig: facts.clientConfig } : {}),
     backups: path.join(paths.state, "conversion"),
   };
+}
+
+/** The checks that read the launchd definitions; those that need them stop at an unreadable one. */
+async function launchdRefusals(context, facts) {
+  const { manager, plan } = facts;
+  facts.files = {
+    host: manager.file(plan.services.host),
+    coordinator: manager.file(plan.services.coordinator),
+  };
+  const unreadable = await serviceRefusal(context, facts);
+  if (!facts.host || !facts.coordinator) return [unreadable];
+  const found = [unreadable, managedLauncherRefusal(facts), clientConfigRefusal(facts)];
+  for (const role of ["host", "coordinator"])
+    found.push(
+      await loadedJobRefusal(context, {
+        service: manager.service(plan.services[role]),
+        file: facts.files[role],
+        definition: facts[role],
+      }),
+    );
+  found.push(await sessionHostRefusal(facts));
+  return found;
 }
 
 /**
@@ -521,8 +532,7 @@ export async function writeConvertedHostService(context, facts, { source, target
   const before = await plistJson(context, source);
   if (!before) throw new Error(`${source} can no longer be read as a launchd agent`);
   const environment = { ...before.EnvironmentVariables };
-  const removed = [MANAGED_LINK, MANAGED_ROOT].filter((name) => name in environment);
-  for (const name of removed) delete environment[name];
+  for (const name of [MANAGED_LINK, MANAGED_ROOT, RELEASE_SEALS]) delete environment[name];
   if (facts.clientConfig) environment[CLIENT_CONFIG] = facts.clientConfig;
   const expected = {
     ...before,
@@ -535,6 +545,23 @@ export async function writeConvertedHostService(context, facts, { source, target
       ? { EnvironmentVariables: environment }
       : {}),
   };
+  return writeDefinition(context, { source, target, expected });
+}
+
+/** The coordinator launcher without the release seals variable, written like the Host's. */
+export async function writeUnsealedService(context, { source, target }) {
+  const before = await plistJson(context, source);
+  if (!before) throw new Error(`${source} can no longer be read as a launchd agent`);
+  const { [RELEASE_SEALS]: _seals, ...environment } = before.EnvironmentVariables ?? {};
+  return writeDefinition(context, {
+    source,
+    target,
+    expected: { ...before, EnvironmentVariables: environment },
+  });
+}
+
+/** Copies `source` to `target`, has plutil set what differs, and reads the result back. */
+async function writeDefinition(context, { source, target, expected }) {
   copyFileSync(source, target);
   // The whole array: with an index, plutil -replace inserts beside the element instead.
   await context.run(PLUTIL, [
@@ -554,7 +581,7 @@ export async function writeConvertedHostService(context, facts, { source, target
     ]);
   const after = await plistJson(context, target);
   if (!isDeepStrictEqual(after, expected))
-    throw new Error(`plutil did not write the expected Host launcher to ${target}`);
+    throw new Error(`plutil did not write the expected launcher to ${target}`);
   return readFileSync(target);
 }
 
@@ -571,7 +598,7 @@ export async function writeConvertedHostService(context, facts, { source, target
  *   only with Host source updates (daemon.ts hostLauncherTarget).
  */
 export function convertedCoordinatorConfig(config, { newLink, coordinatorReleaseLink }) {
-  const { sourceUpdates: _sourceUpdates, ...rest } = config;
+  const { sourceUpdates: _sourceUpdates, releaseSeals: _releaseSeals, ...rest } = config;
   const { launcherUpdate: _launcherUpdate, ...host } = config.host ?? {};
   return {
     ...rest,
@@ -600,6 +627,7 @@ export function revertedCoordinatorConfig(current, original) {
   return {
     ...current,
     sourceUpdates: original.sourceUpdates,
+    ...(original.releaseSeals ? { releaseSeals: original.releaseSeals } : {}),
     host: {
       ...host,
       ...(original.host?.startupValidation

@@ -230,7 +230,8 @@ function launchdRules(state, paths) {
     },
   ];
   const coordinatorStarted = (label) => {
-    const onPrevious = realpathSync(paths().coordinatorReleaseLink).endsWith(OLD);
+    // Only the new release can be broken: any previous one always starts again.
+    const onPrevious = !realpathSync(paths().coordinatorReleaseLink).endsWith(NEW);
     if (label.endsWith(".installation") && (state.coordinatorStarts || onPrevious)) state.pid += 1;
     state.coordinatorStarted?.(label);
   };
@@ -2308,6 +2309,222 @@ describe("upgrade", () => {
     const { plan } = await upgradePlan(context);
     expect((await apply(context, plan)).ok).toBe(true);
   });
+
+  /**
+   * The installation `--plan-only` reported on the machine this conversion was written for: a
+   * Host adopted in place, so its root is its own host folder. The Host and the coordinator both
+   * run one reviewed source update build, the Host through `<root>/current` and the coordinator
+   * through `releases/coordinator-current`; the interface is served from another, commit-named
+   * release folder; release seals are on in both launchers and the configuration; the Host
+   * launcher selects managed releases and already names its installation client; node comes
+   * from a version manager; and the session host job is installed with durable sessions on.
+   */
+  function reportedMachine(options = {}) {
+    const box = machine({ launchd: true, adoptHost: true, ...options });
+    const { context, paths, state } = box;
+    const root = context.root;
+    const node = path.join(context.home, ".nvm/versions/node/v24.14.1/bin/node");
+    const releaseRoot = path.join(root, "releases", "reviewed-updates");
+    const build = release(path.join(releaseRoot, "5d0c7a1e", "build-PO6Fsy"), {
+      revision: OLD,
+      version: "26.11.103",
+      marker: "receipt",
+    });
+    const oldLink = path.join(root, "current");
+    const newLink = paths.hostReleaseLink;
+    const web = path.join(root, "releases", OLD, WEB_DIST);
+    mkdirSync(web, { recursive: true });
+    writeFileSync(path.join(web, "index.html"), "");
+    rmSync(newLink);
+    symlinkSync(build, oldLink);
+    pointLink(paths.coordinatorReleaseLink, build);
+    const journal = JSON.parse(readFileSync(paths.journal, "utf8"));
+    journal.plan.paths.hostReleaseLink = oldLink;
+    writeJson(paths.journal, journal);
+    const base = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+    writeJson(paths.coordinatorConfig, {
+      ...base,
+      deployment: { ...base.deployment, hostReleaseLink: oldLink },
+      sourceUpdates: {
+        currentReleaseLink: oldLink,
+        releaseRoot,
+        webDirectory: web,
+        toolingDirectory: path.join(releaseRoot, "tooling", "scripts"),
+      },
+      host: {
+        startupValidation: { node, entrypoint: path.join(oldLink, SUPERVISOR_ENTRYPOINT) },
+        launcherUpdate: { candidate: path.join(root, "host-launcher.plist") },
+      },
+      releaseSeals: "enabled",
+      webDistDir: web,
+      hostAgentTokenHash: createHash("sha256").update("host-token").digest("hex"),
+    });
+    const common = { HOME: context.home, PATH: "/usr/bin:/bin" };
+    const services = {
+      host: {
+        label: `local.vorteo.${ID}.host`,
+        argv: [node, path.join(oldLink, SUPERVISOR_ENTRYPOINT)],
+        env: {
+          VORTEO_INSTALLATION_CLIENT_CONFIG: path.join(root, "host-agent.json"),
+          HOME: common.HOME,
+          VORTEO_RELEASE_SEALS: "enabled",
+          PASEO_MANAGED_RELEASE_ROOT: releaseRoot,
+          PASEO_HOME: paths.hostHome,
+          PASEO_MANAGED_RELEASE_LINK: oldLink,
+          PATH: common.PATH,
+        },
+      },
+      coordinator: {
+        label: `local.vorteo.${ID}.installation`,
+        argv: [
+          node,
+          path.join(paths.coordinatorReleaseLink, COORDINATOR_ENTRYPOINT),
+          paths.coordinatorConfig,
+        ],
+        env: { PASEO_HOME: paths.hostHome, ...common, VORTEO_RELEASE_SEALS: "enabled" },
+      },
+      sessionHost: {
+        label: `local.vorteo.${ID}.session-host`,
+        argv: [node, path.join(oldLink, "packages/server/dist/scripts/session-host.js")],
+        env: { PASEO_HOME: paths.hostHome },
+      },
+    };
+    const agents = path.join(context.home, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    const files = { setting: path.join(paths.hostHome, "durable-sessions.json") };
+    writeJson(files.setting, { enabled: true });
+    for (const [role, { label, argv, env }] of Object.entries(services)) {
+      files[role] = path.join(agents, `${label}.plist`);
+      writeFileSync(files[role], renderLaunchAgent(label, argv, env, "/tmp/log"));
+      state.loaded.set(label, {
+        file: files[role],
+        definition: parsePlist(readFileSync(files[role], "utf8")),
+      });
+    }
+    files.config = paths.coordinatorConfig;
+    context.configReader = (file) => JSON.parse(readFileSync(file, "utf8"));
+    const original = Object.fromEntries(
+      Object.entries(files).map(([name, file]) => [name, readFileSync(file, "utf8")]),
+    );
+    const loadedArgs = (role) =>
+      state.loaded.get(services[role].label)?.definition.ProgramArguments;
+    /** Both plists, the configuration, the session host job and its setting, byte for byte. */
+    const asBefore = () =>
+      Object.entries(files).every(
+        ([name, file]) => existsSync(file) && readFileSync(file, "utf8") === original[name],
+      ) &&
+      !existsSync(newLink) &&
+      realpathSync(oldLink) === realpathSync(build) &&
+      realpathSync(paths.coordinatorReleaseLink) === realpathSync(build) &&
+      ["host", "coordinator", "sessionHost"].every(
+        (role) => JSON.stringify(loadedArgs(role)) === JSON.stringify(services[role].argv),
+      );
+    const converted = () => {
+      if (!existsSync(newLink)) return false;
+      const next = realpathSync(path.join(root, "releases", NEW));
+      const written = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+      const job = (role) => state.loaded.get(services[role].label)?.definition;
+      return (
+        realpathSync(newLink) === next &&
+        realpathSync(paths.coordinatorReleaseLink) === next &&
+        !("sourceUpdates" in written || "releaseSeals" in written) &&
+        !("launcherUpdate" in written.host) &&
+        written.deployment.hostReleaseLink === newLink &&
+        written.webDistDir === path.join(paths.coordinatorReleaseLink, WEB_DIST) &&
+        JSON.stringify(job("host")?.ProgramArguments) ===
+          JSON.stringify([node, path.join(newLink, SUPERVISOR_ENTRYPOINT)]) &&
+        JSON.stringify(Object.keys(job("host").EnvironmentVariables).sort()) ===
+          JSON.stringify(["HOME", "PASEO_HOME", "PATH", "VORTEO_INSTALLATION_CLIENT_CONFIG"]) &&
+        JSON.stringify(Object.keys(job("coordinator")?.EnvironmentVariables ?? {}).sort()) ===
+          JSON.stringify(["HOME", "PASEO_HOME", "PATH"]) &&
+        !state.loaded.has(services.sessionHost.label) &&
+        !existsSync(files.sessionHost) &&
+        !existsSync(files.setting) &&
+        realpathSync(oldLink) === realpathSync(build)
+      );
+    };
+    const killAt = (verb, role) => {
+      let reached;
+      const stopped = new Promise((resolve) => (reached = resolve));
+      state.intercept = (command, label) => {
+        if (command !== verb || label !== services[role].label) return null;
+        state.intercept = undefined;
+        reached();
+        return new Promise(() => {});
+      };
+      return async (plan) => {
+        void applyUpgrade(plan, context, () => {});
+        await stopped;
+        rmSync(path.join(context.root, "state", "upgrade.lock"));
+      };
+    };
+    return { ...box, newLink, services, asBefore, converted, killAt };
+  }
+
+  test("the reported installation converts, and each failed switch restores it exactly", async () => {
+    const box = reportedMachine();
+    const { context, state, newLink } = box;
+    const report = (
+      await describeUpgradeInspection(context, {
+        source: path.join(context.root, "source"),
+        revision: NEW,
+        release: "release-26.11.302",
+      })
+    ).join("\n");
+    expect(report).not.toContain("would refuse");
+    for (const step of [
+      "Move the Host to the standard link",
+      "Remove the managed launcher settings",
+      "Turn release seals off",
+      "Remove the session host job (running agent sessions end)",
+    ])
+      expect(report).toContain(step);
+
+    let hostStarts = false;
+    const connect = context.upgradeModules.connectInstallationDaemon;
+    context.upgradeModules.connectInstallationDaemon = async (settings, target) => {
+      if (target === "host" && !hostStarts && existsSync(newLink))
+        throw new Error("The Host did not become ready");
+      return connect(settings, target);
+    };
+    const { plan } = await upgradePlan(context);
+    expect((await apply(context, plan)).failure.step).toBe("upgrade-convert");
+    expect(box.asBefore()).toBe(true);
+
+    hostStarts = true;
+    state.coordinatorStarts = false;
+    expect((await apply(context, plan)).failure.step).toBe("upgrade-convert");
+    expect(box.asBefore()).toBe(true);
+
+    state.coordinatorStarts = true;
+    const { ok, failure } = await apply(context, plan);
+    expect(failure).toBeUndefined();
+    expect(ok).toBe(true);
+    expect(box.converted()).toBe(true);
+  });
+
+  test.each([
+    ["the session host job is removed", "bootout", "sessionHost"],
+    ["the coordinator service file is written", "bootstrap", "coordinator"],
+  ])(
+    "the reported installation, killed as %s, recovers in one rerun",
+    async (_when, verb, role) => {
+      const box = reportedMachine();
+      const { context } = box;
+      await box.killAt(verb, role)((await upgradePlan(context)).plan);
+      expect(box.asBefore()).toBe(false);
+      let restored;
+      const events = [];
+      const ok = await applyUpgrade((await upgradePlan(context)).plan, context, (event) => {
+        events.push(event);
+        if (event.step) restored ??= box.asBefore();
+      });
+      expect(events.find((event) => event.status === "fail")).toBeUndefined();
+      expect(ok).toBe(true);
+      expect(restored).toBe(true);
+      expect(box.converted()).toBe(true);
+    },
+  );
 
   test("a release without update offers upgrades and says so", async () => {
     const { context } = machine({ devContainer: true, targetHasPolicy: false });
