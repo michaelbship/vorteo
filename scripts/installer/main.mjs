@@ -45,6 +45,7 @@ import {
   applyUpgrade,
   cancelUpgrade,
   createUpgradePlan,
+  describeUpgradeInspection,
   deferHangup,
   followHostRelease,
 } from "./upgrade.mjs";
