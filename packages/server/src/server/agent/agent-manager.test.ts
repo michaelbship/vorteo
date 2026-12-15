@@ -19214,6 +19214,50 @@ test("a turn prepared before the hold carried a stop time is told that time and 
   }
 });
 
+test("a turn the provider starts to deliver the hold's notice is not told again", async () => {
+  const now = Date.parse("2026-12-14T10:00:00.000Z");
+  const fixture = await createControlledInterruptFixture({
+    name: "install-wind-down-notice-turn",
+    agentId: randomUUID(),
+    turnId: "turn-working",
+    now: () => now,
+    interrupt: async () => {},
+  });
+  let steers = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steers += 1;
+      return { status: "accepted" as const };
+    },
+  });
+  const settled = () => expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+  const turn = (type: "turn_started" | "turn_completed", turnId: string) =>
+    fixture.session.pushEvent({ type, provider: fixture.session.provider, turnId });
+  const lifecycle = () => fixture.manager.getAgent(fixture.agentId)?.lifecycle;
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    fixture.manager.beginRestartDrain(id, now + 10 * 60_000);
+    await settled();
+    expect(steers).toBe(1);
+    // The working turn ends and the provider opens a turn of its own to deliver the notice.
+    // Telling that turn would open another, and the hold would wait on its own notices.
+    turn("turn_completed", "turn-working");
+    await expect.poll(lifecycle).toBe("idle");
+    turn("turn_started", "turn-notice-delivery");
+    await expect.poll(lifecycle).toBe("running");
+    await settled();
+    expect(steers).toBe(1);
+    turn("turn_completed", "turn-notice-delivery");
+    await expect.poll(lifecycle).toBe("idle");
+    // A turn the provider begins later, for its own reasons, is told as before.
+    turn("turn_started", "turn-background");
+    await expect.poll(() => steers).toBe(2);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("a turn that never settles after its stop is cancelled by force and does not keep other turns running", async () => {
   let now = Date.parse("2026-12-14T10:00:00.000Z");
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-install-stop-stuck-"));
