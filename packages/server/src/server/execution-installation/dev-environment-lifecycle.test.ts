@@ -80,7 +80,7 @@ function fixture() {
           Config: { Labels: {} },
         });
       case "stop":
-        expect(args).toEqual(["container", "stop", "--timeout", "90", id]);
+        expect(args).toEqual(["container", "stop", "-t", "90", id]);
         state.running = false;
         return id;
       case "commit":

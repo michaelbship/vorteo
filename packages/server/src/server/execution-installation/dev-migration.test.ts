@@ -2434,7 +2434,7 @@ describe("Legacy Dev container migration", () => {
         acknowledgedAgentsUnknown: true,
       }),
     ).rejects.toThrow(/timed out/i);
-    expect(stopCalls).toEqual([["container", "stop", "--timeout", "90", f.containerId]]);
+    expect(stopCalls).toEqual([["container", "stop", "-t", "90", f.containerId]]);
     expect(containerRunning).toBe(false);
     await expect(stat(path.join(f.root, "state", "upgrade.lock"))).rejects.toThrow();
 
