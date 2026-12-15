@@ -4,10 +4,11 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." 2>/dev/null && pwd || true)"
 OUT_DIR="${HOME}/Applications"
 VERSION="${VORTEO_WORKER_VERSION:-26.12.14}"
 LAUNCH=0
+REGISTER_LOGIN=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -16,8 +17,9 @@ while [ "$#" -gt 0 ]; do
     --version) VERSION="$2"; shift 2 ;;
     --version=*) VERSION="${1#*=}"; shift ;;
     --launch) LAUNCH=1; shift ;;
+    --register-login) REGISTER_LOGIN=1; shift ;;
     -h|--help)
-      echo "Usage: build.sh [--output <dir>] [--version <ver>] [--launch]"
+      echo "Usage: build.sh [--output <dir>] [--version <ver>] [--launch] [--register-login]"
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
@@ -30,6 +32,15 @@ RES_DIR="${CONTENTS}/Resources"
 BIN_PATH="${MACOS_DIR}/VorteoWorkerMenuBar"
 
 mkdir -p "${MACOS_DIR}" "${RES_DIR}"
+
+# Embed Vorteo brand logos (from bundled Assets/ in release tarball or repo packages/app/assets/brand).
+for img in vorteo-color.png vorteo-dark.png; do
+  if [ -f "${SCRIPT_DIR}/Assets/${img}" ]; then
+    cp "${SCRIPT_DIR}/Assets/${img}" "${RES_DIR}/${img}"
+  elif [ -n "${REPO_ROOT}" ] && [ -f "${REPO_ROOT}/packages/app/assets/brand/${img}" ]; then
+    cp "${REPO_ROOT}/packages/app/assets/brand/${img}" "${RES_DIR}/${img}"
+  fi
+done
 
 swiftc \
   -O \
@@ -69,6 +80,30 @@ EOF
 codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
 echo "Built ${APP_BUNDLE}"
+
+if [ "$REGISTER_LOGIN" = "1" ]; then
+  LA_DIR="${HOME}/Library/LaunchAgents"
+  PLIST="${LA_DIR}/com.terranlabs.vorteo.worker-menubar.plist"
+  mkdir -p "${LA_DIR}"
+  cat > "${PLIST}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.terranlabs.vorteo.worker-menubar</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${BIN_PATH}</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><false/>
+  <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+EOF
+  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.worker-menubar" 2>/dev/null || true
+  launchctl bootstrap "gui/$(id -u)" "${PLIST}" 2>/dev/null || true
+fi
 
 if [ "$LAUNCH" = "1" ]; then
   pkill -x VorteoWorkerMenuBar 2>/dev/null || true

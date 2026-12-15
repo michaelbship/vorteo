@@ -396,17 +396,14 @@ func cmdInstall(args []string) error {
 	// Summary & next step
 	fmt.Println()
 	fmt.Printf("%s %s\n", banner.Bright("Vorteo Worker ready.", color), banner.Dim(fmt.Sprintf("v%s (%s/%s)", daemon.BuildVersion, runtime.GOOS, runtime.GOARCH), color))
-	endpoint := store.Config().ListenAddr
-	if tsIP != "" && strings.HasPrefix(endpoint, "0.0.0.0:") {
-		endpoint = tsIP + strings.TrimPrefix(endpoint, "0.0.0.0")
-	}
+	endpoint := sys.ResolveReachableEndpoint(store.Config().ListenAddr)
 	fmt.Printf("  State:       %s\n", store.Root)
 	fmt.Printf("  Fingerprint: %s\n", store.FP)
 	fmt.Printf("  Endpoint:    %s\n", endpoint)
 	if len(store.ActivePeers()) == 0 {
 		fmt.Println()
-		fmt.Printf("%s\n", banner.Green("Next step — link to your Vorteo Host:", color))
-		fmt.Println("  1. Open Settings -> System -> Workers on your Vorteo Host and click \"Link Worker\".")
+		fmt.Printf("%s\n", banner.Green("Next step: connect to your Vorteo Host:", color))
+		fmt.Println("  1. Open Settings -> System -> Workers on your Vorteo Host and click \"Add worker\".")
 		fmt.Println("  2. Paste the command here:")
 		fmt.Println("     vorteo-worker link <pairing-token>")
 	}

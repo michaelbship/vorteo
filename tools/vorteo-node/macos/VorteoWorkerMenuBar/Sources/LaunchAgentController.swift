@@ -53,9 +53,27 @@ struct LaunchAgentController {
         reloadWorkerLaunchAgent(startNow: true)
     }
 
+    /// Stops the background Vorteo Worker LaunchAgent cleanly without KeepAlive respawning it.
+    func stopWorkerDaemon() {
+        let uid = getuid()
+        _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.workerLabel)"])
+    }
+
     func menuBarAutoStartEnabled() -> Bool {
         guard let dict = readPlist(at: menuBarPlistPath) else { return false }
         return (dict["RunAtLoad"] as? Bool) ?? false
+    }
+
+    /// Ensures menu bar login auto-start defaults to ON on first launch unless the user
+    /// explicitly opted out previously.
+    func ensureMenuBarDefaultAutoStart() {
+        let defaults = UserDefaults.standard
+        let prefKey = "vorteo.menubar.autoStartInitialized"
+        guard !defaults.bool(forKey: prefKey) else { return }
+        defaults.set(true, forKey: prefKey)
+        if !FileManager.default.fileExists(atPath: menuBarPlistPath) {
+            try? setMenuBarAutoStart(true)
+        }
     }
 
     func setMenuBarAutoStart(_ enabled: Bool) throws {
@@ -79,15 +97,26 @@ struct LaunchAgentController {
         }
     }
 
-    func tailscaleIPv4() -> String? {
+    /// Prefers Tailscale MagicDNS hostname (e.g. `studio.tailnet.ts.net`), falling back to IPv4.
+    func tailscaleHost() -> String? {
         for candidate in ["/usr/local/bin/tailscale", "/opt/homebrew/bin/tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"] {
-            if FileManager.default.isExecutableFile(atPath: candidate) {
-                let (code, out) = run(candidate, ["ip", "-4"])
-                if code == 0 {
-                    if let first = out.split(separator: "\n").first.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }), !first.isEmpty {
-                        return first
-                    }
+            guard FileManager.default.isExecutableFile(atPath: candidate) else { continue }
+            let (statusCode, statusOut) = run(candidate, ["status", "--json"])
+            if statusCode == 0,
+               let data = statusOut.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let selfObj = obj["Self"] as? [String: Any],
+               let dnsName = selfObj["DNSName"] as? String {
+                let cleaned = dnsName.trimmingCharacters(in: CharacterSet(charactersIn: ". \n\r\t"))
+                if !cleaned.isEmpty {
+                    return cleaned
                 }
+            }
+            let (ipCode, ipOut) = run(candidate, ["ip", "-4"])
+            if ipCode == 0,
+               let first = ipOut.split(separator: "\n").first.map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) }),
+               !first.isEmpty {
+                return first
             }
         }
         return nil

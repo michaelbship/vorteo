@@ -11,7 +11,7 @@ final class WorkerViewModel: ObservableObject {
     @Published var copiedToast: String?
     @Published var workerAutoStart: Bool = false
     @Published var menuBarAutoStart: Bool = false
-    @Published var tailscaleIP: String?
+    @Published var tailscaleHost: String?
 
     private let launchAgent = LaunchAgentController()
     private let client: UnixHTTPClient
@@ -19,9 +19,10 @@ final class WorkerViewModel: ObservableObject {
 
     init() {
         self.client = UnixHTTPClient(socketPath: launchAgent.controlSocketPath)
+        launchAgent.ensureMenuBarDefaultAutoStart()
         self.workerAutoStart = launchAgent.workerAutoStartEnabled()
         self.menuBarAutoStart = launchAgent.menuBarAutoStartEnabled()
-        self.tailscaleIP = launchAgent.tailscaleIPv4()
+        self.tailscaleHost = launchAgent.tailscaleHost()
         startPolling()
     }
 
@@ -71,12 +72,34 @@ final class WorkerViewModel: ObservableObject {
 
     func toggleManualPause() {
         guard let current = status else { return }
-        let nextPaused = !current.draining
+        let nextPaused = !current.isLocallyPaused
         performControlPost(path: "/local/pause", payload: ["paused": nextPaused])
     }
 
     func setPauseOnBattery(_ enabled: Bool) {
         performControlPost(path: "/local/preferences", payload: ["pauseOnBattery": enabled])
+    }
+
+    func setKeepAwakeOnAC(_ enabled: Bool) {
+        performControlPost(path: "/local/preferences", payload: ["keepAwakeOnAC": enabled])
+    }
+
+    func confirmAndQuitAll() {
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Quit Vorteo Worker?"
+        alert.informativeText = "This will shut down both the menu bar monitor and the background Vorteo Worker daemon. Connected Hosts will not be able to run jobs on this machine until you start Vorteo Worker again."
+        alert.addButton(withTitle: "Quit Worker & Monitor")
+        alert.addButton(withTitle: "Cancel")
+        if let first = alert.buttons.first {
+            first.hasDestructiveAction = true
+        }
+        let response = alert.runModal()
+        if response == .alertFirstButtonReturn {
+            launchAgent.stopWorkerDaemon()
+            NSApplication.shared.terminate(nil)
+        }
     }
 
     func setWorkerAutoStart(_ enabled: Bool) {
@@ -153,13 +176,19 @@ final class WorkerViewModel: ObservableObject {
     }
 
     var displayEndpoint: String {
+        if let ep = status?.endpoint,
+           !ep.isEmpty,
+           !ep.hasPrefix("0.0.0.0:"),
+           !ep.hasPrefix("[::]:") {
+            return ep
+        }
         guard let st = status else {
-            return tailscaleIP.map { "\($0):9443" } ?? "localhost:9443"
+            return tailscaleHost.map { "\($0):9443" } ?? "localhost:9443"
         }
         if st.listenAddr.hasPrefix("0.0.0.0:") || st.listenAddr.hasPrefix("[::]:") {
             let port = st.listenAddr.split(separator: ":").last.map(String.init) ?? "9443"
-            if let ip = tailscaleIP {
-                return "\(ip):\(port)"
+            if let host = tailscaleHost {
+                return "\(host):\(port)"
             }
         }
         return st.listenAddr
@@ -169,7 +198,7 @@ final class WorkerViewModel: ObservableObject {
         guard isReachable, let st = status else {
             return "bolt.slash"
         }
-        if st.draining {
+        if st.isLocallyPaused || st.draining {
             return "pause.circle.fill"
         }
         if st.batteryPaused {

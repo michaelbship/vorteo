@@ -28,13 +28,21 @@ struct LocalStatusResponse: Codable, Equatable {
     let profile: String
     let fingerprint: String
     let listenAddr: String
+    let endpoint: String?
     let stateDir: String
     let pid: Int
     let activePeers: Int
     let draining: Bool
+    let localPaused: Bool?
     let batteryPaused: Bool
     let pauseOnBattery: Bool
+    let keepAwakeOnAC: Bool?
+    let awakeAssertionActive: Bool?
     let power: PowerStatus
+
+    var isLocallyPaused: Bool { localPaused ?? false }
+    var isKeepAwakeOnAC: Bool { keepAwakeOnAC ?? false }
+    var isAwakeAssertionActive: Bool { awakeAssertionActive ?? false }
     let activeJobs: Int
     let queuedJobs: Int
     let pausedJobs: Int

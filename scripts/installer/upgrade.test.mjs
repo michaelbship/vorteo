@@ -1672,6 +1672,15 @@ describe("upgrade", () => {
       { name: "host", status: "running" },
     ],
   };
+  // The restart job the upgrade created for its Host step, holding new messages while it runs.
+  const OWN_JOB = {
+    id: "0b0e7a52-6c1f-4d0a-9a43-1f2e3d4c5b6a",
+    revision: "j1",
+    target: "host",
+    status: "running",
+    finishCurrentTurns: true,
+  };
+  const OWNING = { ...HUNG, private: { hostJobId: OWN_JOB.id } };
   const labUpdate = (status, ...steps) => ({
     updates: [
       {
@@ -1688,7 +1697,14 @@ describe("upgrade", () => {
 
   // `ends` is whether the request is cancelled; a refusal leaves everything as it is.
   test.each([
-    ["refuses an upgrade whose record just changed", "upgrades", { upgrades: [HUNG] }, {}, false],
+    // Its own Host job does not lift the 10-minute rule.
+    [
+      "refuses an upgrade whose record just changed",
+      "upgrades",
+      { upgrades: [OWNING] },
+      { restartJob: OWN_JOB, refusal: /changed in the last 10 minutes/ },
+      false,
+    ],
     [
       "refuses an upgrade whose Host build still runs",
       "upgrades",
@@ -1697,10 +1713,14 @@ describe("upgrade", () => {
       false,
     ],
     [
-      "refuses while a Host restart waits for idle agents",
+      "refuses while a Host restart that is not the upgrade's own waits for idle agents",
       "upgrades",
-      { upgrades: [HUNG] },
-      { stale: true, restartJob: { id: "r", target: "host", status: "approved", whenIdle: true } },
+      { upgrades: [OWNING] },
+      {
+        stale: true,
+        restartJob: { id: "r", target: "host", status: "approved", whenIdle: true },
+        refusal: /would interrupt other work\. A host job is approved to run once agents are idle/,
+      },
       false,
     ],
     [
@@ -1725,14 +1745,16 @@ describe("upgrade", () => {
       true,
     ],
     ["ends a pending Lab update", "lab-updates", labUpdate("pending"), {}, true],
-  ])("a cancel %s", async (_name, folder, journal, { stale, pgrep, restartJob }, ends) => {
+  ])("a cancel %s", async (_name, folder, journal, { stale, pgrep, restartJob, refusal }, ends) => {
     const { context, state, paths } = machine(pgrep ? { pgrep } : {});
     const file = path.join(paths.coordinatorState, folder, "journal.json");
     writeJson(file, { version: 1, ...journal });
     if (stale) utimesSync(file, STALE, STALE);
     if (restartJob) writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [restartJob]);
     const prepared = readFileSync(file, "utf8");
-    expect((await cancel(context, { by: "an agent" })).ok).toBe(ends);
+    const outcome = await cancel(context, { by: "an agent" });
+    expect(outcome.ok).toBe(ends);
+    if (refusal) expect(outcome.error.message).toMatch(refusal);
     if (!ends) {
       expect(readFileSync(file, "utf8")).toBe(prepared);
       expect(coordinatorStarts(context)).toBe(0);
@@ -1745,6 +1767,28 @@ describe("upgrade", () => {
     // The Lab update journal's schema wants an end time on a finished update.
     expect(Boolean(record.finishedAt)).toBe(folder === "lab-updates");
     expect(state.pid).toBe(101);
+  });
+
+  test("a cancel ends a stuck upgrade together with its own Host job", async () => {
+    const { context, paths } = machine();
+    writeJson(upgradesJournal(paths), { version: 1, upgrades: [OWNING] });
+    utimesSync(upgradesJournal(paths), STALE, STALE);
+    const jobsFile = path.join(paths.coordinatorState, "restart-jobs.json");
+    const other = { id: "done", target: "host", status: "succeeded" };
+    writeJson(jobsFile, [other, OWN_JOB]);
+
+    const checked = await cancel(context, { checkOnly: true });
+    expect(checked.result.requests).toMatchObject([{ cancellable: true, hostJob: OWN_JOB.id }]);
+    expect(checked.result.conflict).toBeUndefined();
+
+    expect((await cancel(context, { by: "the owner" })).ok).toBe(true);
+    expect(upgradeRecords(paths)[0].status).toBe("cancelled");
+    const [kept, ended] = JSON.parse(readFileSync(jobsFile, "utf8"));
+    expect(kept).toEqual(other);
+    // Failed like an interrupted restart, with the hold fields the coordinator releases by.
+    expect(ended).toMatchObject({ id: OWN_JOB.id, status: "failed", finishCurrentTurns: true });
+    expect(ended.detail).toContain("the owner");
+    expect(coordinatorStarts(context)).toBe(1);
   });
 
   const STABLE = { version: 1, policy: { mode: "automatic", channel: "stable" } };

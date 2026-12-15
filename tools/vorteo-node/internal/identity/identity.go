@@ -70,6 +70,7 @@ type Config struct {
 	AllowedRoots        []string                  `json:"allowedRoots,omitempty"`        // default roots for scoped-user
 	DefaultRoot         string                    `json:"defaultRoot,omitempty"`
 	PauseOnBattery      bool                      `json:"pauseOnBattery,omitempty"` // pause admitting queued jobs while on battery power
+	KeepAwakeOnAC       bool                      `json:"keepAwakeOnAC,omitempty"`  // prevent system sleep while on AC power
 }
 
 type fileMeta struct {

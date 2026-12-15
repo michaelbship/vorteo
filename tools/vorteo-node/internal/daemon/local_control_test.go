@@ -100,28 +100,41 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	}
 
 	st := getStatus()
-	if !st.OK || st.Draining || st.BatteryPaused || st.PauseOnBattery || st.Power.BatteryPercent != 64 {
+	if !st.OK || st.Draining || st.LocalPaused || st.BatteryPaused || st.PauseOnBattery || st.Power.BatteryPercent != 64 {
 		t.Fatalf("unexpected initial status: %+v", st)
 	}
 
-	// Toggle manual pause ON via POST /local/pause
+	// Toggle manual local pause ON via POST /local/pause
 	resp, err := client.Post("http://unix/local/pause", "application/json", bytes.NewBufferString(`{"paused":true}`))
 	if err != nil {
 		t.Fatalf("POST /local/pause: %v", err)
 	}
 	resp.Body.Close()
-	if st = getStatus(); !st.Draining {
-		t.Fatalf("expected draining=true after pause, got %+v", st)
+	if st = getStatus(); !st.LocalPaused || st.Draining {
+		t.Fatalf("expected localPaused=true draining=false after local pause, got %+v", st)
 	}
 
-	// Resume manual pause
+	// Remote Host calling SetDraining(false) MUST NOT clear a local owner pause.
+	d.Scheduler.SetDraining(false)
+	if st = getStatus(); !st.LocalPaused {
+		t.Fatalf("remote SetDraining(false) cleared localPaused: %+v", st)
+	}
+
+	// Remote Host calling SetDraining(true) tracks separately from localPaused.
+	d.Scheduler.SetDraining(true)
+	if st = getStatus(); !st.LocalPaused || !st.Draining {
+		t.Fatalf("expected both localPaused and draining true, got %+v", st)
+	}
+	d.Scheduler.SetDraining(false)
+
+	// Resume local pause via control socket
 	resp, err = client.Post("http://unix/local/pause", "application/json", bytes.NewBufferString(`{"paused":false}`))
 	if err != nil {
 		t.Fatalf("POST /local/pause resume: %v", err)
 	}
 	resp.Body.Close()
-	if st = getStatus(); st.Draining {
-		t.Fatalf("expected draining=false after resume")
+	if st = getStatus(); st.LocalPaused || st.Draining {
+		t.Fatalf("expected localPaused=false draining=false after local resume, got %+v", st)
 	}
 
 	// Enable pauseOnBattery and simulate switching to battery power
@@ -183,5 +196,26 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	}
 	if waitResp.Job.State != protocol.JobSucceeded {
 		t.Fatalf("expected queued job to succeed after AC restored, got %s (%s)", waitResp.Job.State, waitResp.Job.Error)
+	}
+
+	// Verify keepAwakeOnAC defaults false, persists true, and turns back off cleanly.
+	if st.KeepAwakeOnAC {
+		t.Fatalf("expected keepAwakeOnAC default false")
+	}
+	resp, err = client.Post("http://unix/local/preferences", "application/json", bytes.NewBufferString(`{"keepAwakeOnAC":true}`))
+	if err != nil {
+		t.Fatalf("POST /local/preferences keepAwakeOnAC=true: %v", err)
+	}
+	resp.Body.Close()
+	if st = getStatus(); !st.KeepAwakeOnAC {
+		t.Fatalf("expected keepAwakeOnAC=true, got %+v", st)
+	}
+	resp, err = client.Post("http://unix/local/preferences", "application/json", bytes.NewBufferString(`{"keepAwakeOnAC":false}`))
+	if err != nil {
+		t.Fatalf("POST /local/preferences keepAwakeOnAC=false: %v", err)
+	}
+	resp.Body.Close()
+	if st = getStatus(); st.KeepAwakeOnAC || st.AwakeAssertionActive {
+		t.Fatalf("expected keepAwakeOnAC=false and assertion released, got %+v", st)
 	}
 }
