@@ -555,6 +555,8 @@ describe("Legacy Dev container migration", () => {
           if (dockerState.failRecoveryImage) throw new Error("disk full");
           return f.recoveryDigest;
         }
+        if (args[1] === "start") dockerState.running = true;
+        if (args[1] === "stop") dockerState.running = false;
       }
       if (args[0] !== "exec") return "";
       if (args[2] === "uname") return "Linux aarch64";
@@ -576,6 +578,7 @@ describe("Legacy Dev container migration", () => {
       workerPayloadDir: payloadDir,
       liveRetryCount: 1,
       liveRetryDelayMs: 0,
+      supervisorWaitMs: 0,
       assertIdle: vi.fn().mockResolvedValue(undefined),
       activateConfig,
       dockerCommand,
@@ -639,6 +642,23 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/No registered Dev container was found/i);
     expect(lifecycle.status().state).toBe("active");
     dockerState.present = true;
+
+    // 4b. A stopped container is started by the Host. When its legacy service cannot be confirmed
+    // stopped, conversion is refused and the container is stopped again, never left running.
+    dockerState.running = false;
+    dockerCalls.length = 0;
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/could not be confirmed stopped/i);
+    expect(dockerCalls.some((c) => c[0] === "container" && c[1] === "start")).toBe(true);
+    expect(dockerState.running).toBe(false);
+    expect(lifecycle.status().state).toBe("active");
+    dockerState.running = true;
 
     // 5. Refuses conversion when pinned payload is missing — NEVER stops legacy paseo!
     dockerCalls.length = 0;
@@ -942,6 +962,50 @@ describe("Legacy Dev container migration", () => {
       confirmQuitDocker: true,
     });
     expect(quitDocker).toHaveBeenCalledTimes(1);
+  });
+
+  it("verifies the migration after a confirmed stop, so writes made while Dev shut down are not removed unmigrated", async () => {
+    const f = await setupLifecycleFixture();
+    let containerRunning = false;
+    const removed: string[][] = [];
+    const devAgentPath = path.join(f.devPaseo, "agents", "conv-1.json");
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return f.containerId;
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: containerRunning } });
+      }
+      if (args[0] === "container" && args[1] === "stop") {
+        // Dev writes one last change while it shuts down.
+        const bytes = await readFile(devAgentPath, "utf8");
+        await writeFile(devAgentPath, bytes.replace("App Thread", "Late Thread"));
+        containerRunning = false;
+      }
+      if (args[0] === "container" && args[1] === "rm") removed.push(args);
+      return "";
+    };
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+    await lifecycle.transition({ action: "migrate-data", revision: lifecycle.status().revision });
+
+    // The container is started again after the move, then removal is confirmed.
+    containerRunning = true;
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+        confirmStopContainer: true,
+      }),
+    ).rejects.toThrow(/changed after migration/i);
+    expect(containerRunning).toBe(false);
+    expect(removed).toEqual([]);
+    expect(lifecycle.status().state).toBe("active");
   });
 
   it("discovers adopted Dev mounts via Docker inspect, reads projects-folder root, stages validated registry imports for Host startup, and tolerates stale pre-adoption admission paths when coordinator pins match", async () => {
@@ -2167,6 +2231,16 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/Release Cut, Schema Audit.*Confirm stopping the Dev container/i);
     // Without the owner's confirmation the Host never stops the container.
     expect(stopCalls).toEqual([]);
+    // A confirmation that did not name the agents running now is refused, also without a stop.
+    await expect(
+      runningLc.transition({
+        action: "migrate-data",
+        revision: runningLc.status().revision,
+        confirmStopContainer: true,
+        acknowledgedRunningAgents: ["Release Cut"],
+      }),
+    ).rejects.toThrow(/not in your confirmation: Schema Audit/i);
+    expect(stopCalls).toEqual([]);
 
     // 3. Stale upgrade.lock left by a dead PID is recovered cleanly
     await mkdir(path.join(f.root, "state"), { recursive: true, mode: 0o700 });
@@ -2190,13 +2264,16 @@ describe("Legacy Dev container migration", () => {
       },
     });
 
+    const revisionBeforeFailedMove = stallingLifecycle.status().revision;
     await expect(
       stallingLifecycle.transition({
         action: "migrate-data",
-        revision: stallingLifecycle.status().revision,
+        revision: revisionBeforeFailedMove,
         confirmStopContainer: true,
       }),
     ).rejects.toThrow(/timed out/i);
+    // A move that fails after the confirmed stop leaves the revision the wizard holds valid.
+    expect(stallingLifecycle.status().revision).toBe(revisionBeforeFailedMove);
     expect(stopCalls).toEqual([["container", "stop", "--timeout", "90", f.containerId]]);
     expect(containerRunning).toBe(false);
     await expect(stat(path.join(f.root, "state", "upgrade.lock"))).rejects.toThrow();

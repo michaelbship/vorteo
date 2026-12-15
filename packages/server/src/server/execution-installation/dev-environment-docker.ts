@@ -536,10 +536,23 @@ export async function countRunningContainers(
   return ids.split("\n").filter((line) => line.trim().length > 0).length;
 }
 
-/** Asks Docker Desktop on macOS to quit, the same as choosing Quit from its menu. */
-export async function quitDockerDesktop(): Promise<void> {
+/**
+ * Asks Docker Desktop on macOS to quit. Docker's own `docker desktop stop` goes first because it
+ * needs no macOS Automation permission, which a background service may not be granted; the
+ * AppleScript quit request is the fallback for Docker Desktop versions without that command.
+ */
+export async function quitDockerDesktop(engine: Engine): Promise<void> {
   if (process.platform !== "darwin")
     throw new DevEnvironmentConflict("Vorteo can only quit Docker Desktop on macOS.");
+  try {
+    await promisify(execFile)(engine.docker, ["desktop", "stop"], {
+      timeout: 60_000,
+      env: { PATH: "/usr/bin:/bin", HOME: os.homedir() },
+    });
+    return;
+  } catch {
+    // Fall through to the quit request.
+  }
   try {
     await promisify(execFile)(
       "/usr/bin/osascript",

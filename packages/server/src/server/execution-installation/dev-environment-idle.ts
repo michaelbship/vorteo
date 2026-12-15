@@ -114,7 +114,7 @@ export async function withIdleDevContainer(
       held.agents.length > 0
     ) {
       throw new DevEnvironmentConflict(
-        "Stop the Dev container in Docker when its work is finished, then retry removal.",
+        "Dev started work before its idle hold took effect. Retry removal when that work finishes.",
       );
     }
     await action();

@@ -103,10 +103,16 @@ export const DevEnvironmentStatusSchema = z.object({
   activationPending: z.boolean().optional(),
   capabilities: z
     .object({
+      // COMPAT(devMigrationExcludeAllConflicts): added 2026-12-14; the app sends
+      // excludeAllConflicts only when advertised. Remove the gate after 2027-06-14.
       excludeAllConflicts: z.boolean().optional(),
-      /** The Host stops and starts the Dev container itself when the owner confirms. */
+      // COMPAT(devMigrationStopContainer): added 2026-12-15. The Host stops and starts the Dev
+      // container itself when the owner confirms; the app sends confirmStopContainer and
+      // acknowledgedRunningAgents only when advertised. Remove the gate after 2027-06-15.
       stopContainer: z.boolean().optional(),
-      /** The Host can quit Docker Desktop after the Dev container is removed. */
+      // COMPAT(devMigrationQuitDocker): added 2026-12-15. The Host can quit Docker Desktop after
+      // the Dev container is removed; the app sends the quit-docker action only when advertised.
+      // Remove the gate after 2027-06-15.
       quitDocker: z.boolean().optional(),
     })
     .optional(),
@@ -142,6 +148,11 @@ export const DevEnvironmentChangeSchema = z
      * agents) and confirmed. Send only when status.capabilities.stopContainer is advertised.
      */
     confirmStopContainer: z.literal(true).optional(),
+    /**
+     * The running Dev agents named in the confirmation the owner accepted. The Host refuses the
+     * stop when an agent is running that is not listed, so new work is never interrupted unseen.
+     */
+    acknowledgedRunningAgents: z.array(z.string().min(1)).max(200).optional(),
     /** The owner confirmed quitting Docker Desktop on the Host. */
     confirmQuitDocker: z.literal(true).optional(),
   })
@@ -165,6 +176,10 @@ export const DevEnvironmentChangeSchema = z
       input.action === "remove" ||
       input.action === "retry",
     { message: "Stopping the Dev container is only valid when migrating or removing it." },
+  )
+  .refine(
+    (input) => input.acknowledgedRunningAgents === undefined || input.confirmStopContainer === true,
+    { message: "Acknowledged agents are only valid with a confirmed container stop." },
   )
   .refine((input) => (input.action === "quit-docker") === (input.confirmQuitDocker === true), {
     message: "Confirm quitting Docker only with the quit-docker action.",

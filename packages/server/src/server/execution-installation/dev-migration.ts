@@ -2050,6 +2050,41 @@ async function restoreLegacyPaseoService(input: {
   return { restored: false, detail: reasons.join("; ") || "unknown recovery error" };
 }
 
+/**
+ * Stops the legacy Dev service in a container the Host just started, waiting for supervisord to
+ * answer first. Fails closed unless supervisord reports the service is no longer running, so a
+ * Host-started container never keeps a legacy daemon that can take work.
+ */
+async function stopLegacyServiceAfterHostStart(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  supervisorConf: string;
+  waitMs: number;
+}): Promise<void> {
+  const ctl = (...args: string[]) =>
+    input.run(input.target, [
+      "exec",
+      input.target.containerId,
+      "supervisorctl",
+      "-c",
+      input.supervisorConf,
+      ...args,
+    ]);
+  const deadline = Date.now() + input.waitMs;
+  for (;;) {
+    // `stop` fails while supervisord is still starting and when the service is already stopped;
+    // `status` afterwards tells the two apart.
+    await ctl("stop", "paseo").catch(() => "");
+    const status = await ctl("status", "paseo").catch(() => undefined);
+    if (status !== undefined && /^paseo\s+(STOPPED|EXITED|FATAL)\b/m.test(status)) return;
+    if (Date.now() >= deadline)
+      throw new DevEnvironmentConflict(
+        "The legacy Dev service could not be confirmed stopped after starting the container. Conversion was not attempted; retry.",
+      );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
+}
+
 export async function convertLegacyDevToNode(input: {
   config?: InstallationConfig;
   stateDir: string;
@@ -2060,6 +2095,14 @@ export async function convertLegacyDevToNode(input: {
   onRecoveryImage?: (digest: string) => Promise<void>;
   liveRetryCount?: number;
   liveRetryDelayMs?: number;
+  /**
+   * Set when the Host itself just started a stopped container. The legacy service is then
+   * stopped before anything else, and `afterLegacyServiceStopped` runs once it is confirmed
+   * stopped, so the caller can re-verify that nothing changed since the data was migrated.
+   */
+  stopLegacyServiceFirst?: boolean;
+  afterLegacyServiceStopped?: () => Promise<void>;
+  supervisorWaitMs?: number;
 }): Promise<{
   recoveryImageId: string;
   nodeInstalledInContainer: boolean;
@@ -2087,6 +2130,18 @@ export async function convertLegacyDevToNode(input: {
   ]);
   const { targetOs, targetArch } = parseContainerPlatform(unameOut);
   const supervision = await detectContainerSupervision(input.target, input.run);
+
+  let legacyServiceStopped = false;
+  if (input.stopLegacyServiceFirst) {
+    await stopLegacyServiceAfterHostStart({
+      target: input.target,
+      run: input.run,
+      supervisorConf: supervision.supervisorConf,
+      waitMs: input.supervisorWaitMs ?? 20_000,
+    });
+    legacyServiceStopped = true;
+    await input.afterLegacyServiceStopped?.();
+  }
 
   // 3. Stage & install the version-pinned, SHA-256-verified worker payload inside the container.
   const payload = await resolvePinnedWorkerPayload({
@@ -2118,15 +2173,17 @@ export async function convertLegacyDevToNode(input: {
     supervision,
     workerBin,
   });
-  await input.run(input.target, [
-    "exec",
-    input.target.containerId,
-    "supervisorctl",
-    "-c",
-    supervision.supervisorConf,
-    "stop",
-    "paseo",
-  ]);
+  if (!legacyServiceStopped) {
+    await input.run(input.target, [
+      "exec",
+      input.target.containerId,
+      "supervisorctl",
+      "-c",
+      supervision.supervisorConf,
+      "stop",
+      "paseo",
+    ]);
+  }
 
   let doctorReport: LiveWorkerDoctorReport;
   try {
