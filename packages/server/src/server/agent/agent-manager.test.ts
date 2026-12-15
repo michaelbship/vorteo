@@ -18093,6 +18093,71 @@ test("maintenance interruption preserves restart goal continuation and waits for
   }
 });
 
+test("an installation's hold tells each running agent its stop time once, then stops turns only from that time", async () => {
+  const fixtures = await Promise.all(
+    ["idle", "running"].map((name) =>
+      createControlledInterruptFixture({
+        name: `install-wind-down-${name}`,
+        agentId: randomUUID(),
+        turnId: `turn-${name}`,
+        interrupt: async (session) => {
+          session.pushEvent({
+            type: "turn_completed",
+            provider: session.provider,
+            turnId: `turn-${name}`,
+          });
+        },
+      }),
+    ),
+  );
+  const [idle, running] = fixtures;
+  const steers = fixtures.map((fixture) => {
+    const count = { steers: 0 };
+    Object.defineProperty(fixture.session, "steerActiveTurn", {
+      value: async () => {
+        count.steers += 1;
+        return { status: "accepted" as const };
+      },
+    });
+    return count;
+  });
+  const notices = (fixture: (typeof fixtures)[number]) =>
+    fixture.manager
+      .getTimeline(fixture.agentId)
+      .flatMap((item) => (item.type === "notification" ? [item.message] : []));
+  try {
+    await running.startForegroundRun();
+    const id = randomUUID();
+    const stopAt = Date.now() + 150;
+    for (const fixture of fixtures) {
+      // The coordinator repeats the hold on every poll; the notice still goes out once.
+      fixture.manager.beginRestartDrain(id, stopAt);
+      fixture.manager.beginRestartDrain(id, stopAt + 60_000);
+      await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    }
+    expect(steers.map((count) => count.steers)).toEqual([0, 1]);
+    expect(notices(idle)).toEqual([]);
+    expect(notices(running)).toEqual([
+      expect.stringContaining(`still running at ${new Date(stopAt).toISOString()}`),
+    ]);
+
+    // Before the announced time, and for any hold this daemon does not keep, nothing is stopped.
+    expect(await running.manager.stopRestartDrainTurns(id)).toBe(false);
+    expect(await running.manager.stopRestartDrainTurns(randomUUID())).toBe(false);
+    expect(running.session.interruptCalled).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    expect(await running.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(running.session.interruptCalled).toBe(true);
+    expect(running.manager.getAgent(running.agentId)?.lifecycle).toBe("idle");
+    // The hold itself stays until the coordinator releases it after the restart.
+    expect(running.manager.getRestartImpact().restartDrainId).toBe(id);
+    expect(notices(running).at(-1)).toContain("stopped for an installation");
+  } finally {
+    await Promise.all(fixtures.map((fixture) => fixture.cleanup()));
+  }
+});
+
 test("beginRestartDrain records a timeline warning when steerActiveTurn returns unavailable", async () => {
   const fixture = await createControlledInterruptFixture({
     name: "restart-drain-unavailable-steer",

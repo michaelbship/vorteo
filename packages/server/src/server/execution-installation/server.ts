@@ -383,6 +383,12 @@ function withHoldDeadline(reply: RestartJob, exceeded: boolean, requested: boole
   return requested && exceeded ? { ...reply, holdDeadlineExceeded: true } : reply;
 }
 
+// COMPAT(holdStopsAt): added 2026-12-14; only clients that send holdStopsAt=1 receive the time
+// an installation's hold stops running turns, kept in coordinator-private state.
+function withHoldStop(reply: RestartJob, stopsAt: string | undefined, requested: boolean) {
+  return requested && stopsAt ? { ...reply, holdStopsAt: stopsAt } : reply;
+}
+
 function requestedDelegation(stateDir: string, requested: boolean): OwnerDelegation | null {
   return requested ? readOwnerDelegation(stateDir) : null;
 }
@@ -3504,10 +3510,14 @@ export function createInstallationServer(
         }))
         .map(({ job, reply }) =>
           withOperationProgress(
-            withHoldDeadline(
-              reply,
-              restarts.holdDeadlineExceeded(reply.id),
-              req.query.restartHoldDeadline === "1",
+            withHoldStop(
+              withHoldDeadline(
+                reply,
+                restarts.holdDeadlineExceeded(reply.id),
+                req.query.restartHoldDeadline === "1",
+              ),
+              restarts.holdStopsAt(job),
+              req.query.holdStopsAt === "1",
             ),
             job,
             restarts,

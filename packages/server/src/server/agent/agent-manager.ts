@@ -2282,6 +2282,7 @@ export class AgentManager {
             | "restartContinuationHeld"
             | "restartContinuationReleased"
             | "abandonRestartContinuation"
+            | "markRestartContinuationStopped"
             | "queueHostedSessionContinuation"
             | "queueUsageLimitContinuation"
             | "read"
@@ -2308,6 +2309,8 @@ export class AgentManager {
   private readonly capturedRestartContinuations = new Set<string>();
   private readonly restartContinuationReleases = new Map<string, Promise<boolean>>();
   private restartDrainId: string | null = null;
+  /** When turns under a hold will be stopped, as the coordinator announced with that hold. */
+  private restartDrainStop: { requestId: string; at: number } | null = null;
   private readonly restartWorkerInstanceId = randomUUID();
   private committedRestartDrainId: string | null = null;
   private restartInterruption: { held: HeldRestart; result: Promise<void> } | null = null;
@@ -3232,13 +3235,16 @@ export class AgentManager {
       await this.messageQueueControl?.queueRestartContinuation(agentId, requestId);
   }
 
-  beginRestartDrain(requestId: string): boolean {
+  beginRestartDrain(requestId: string, stopAt?: number): boolean {
     if (
       this.cancelledRestartDrains.has(requestId) ||
       this.releasedRestartContinuations.has(requestId)
     )
       return false;
     if (this.restartDrainId && this.restartDrainId !== requestId) return false;
+    // The first time announced for a hold stands: agents were told that time.
+    if (stopAt !== undefined && this.restartDrainStop?.requestId !== requestId)
+      this.restartDrainStop = { requestId, at: stopAt };
     if (this.supportsRestartContinuation() && !this.capturedRestartContinuations.has(requestId)) {
       if (!this.restartContinuationCaptures.has(requestId)) {
         // Capture fences admission synchronously. Legacy callers must wait for
@@ -3288,13 +3294,20 @@ export class AgentManager {
     return !this.isDurablyHosted(agent);
   }
 
+  /** What a running agent is told when a restart hold begins, with the stop time when one applies. */
+  private restartWarning(requestId: string): string {
+    const stop = this.restartDrainStop?.requestId === requestId ? this.restartDrainStop.at : null;
+    return stop === null
+      ? "The owner approved a restart after current turns finish. Finish your current small step, stop any long-running background commands that would keep this turn open, save your work and a brief continuation note, then end this turn. Do not start new work."
+      : `An installation is waiting for current turns to finish. Finish as soon as possible: stop any long-running background commands that would keep this turn open, leave your work in a resumable state with a brief continuation note, then end this turn. Do not start new work. If this turn is still running at ${new Date(stop).toISOString()}, about ${Math.max(1, Math.round((stop - Date.now()) / 60_000))} minutes from now, it will be stopped and you will be resumed after the restart.`;
+  }
+
   private async prepareAgentForRestart(agentId: string, requestId: string): Promise<void> {
     const agent = this.requireSessionAgent(agentId);
     const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     const turnKey = `${agentId}:${turnId}`;
     const notify = this.hasInFlightRun(agentId) && !this.restartDrainWarnings.has(turnKey);
-    const warning =
-      "The owner approved a restart after current turns finish. Finish your current small step, stop any long-running background commands that would keep this turn open, save your work and a brief continuation note, then end this turn. Do not start new work.";
+    const warning = this.restartWarning(requestId);
     await this.retainRestartContinuation(agentId, requestId, this.hasInFlightRun(agentId));
     if (notify) {
       this.restartDrainWarnings.add(turnKey);
@@ -3492,6 +3505,60 @@ export class AgentManager {
     this.restartDrainErrors.clear();
     for (const agent of this.agents.values()) this.messageQueueControl?.wake(agent.id);
     return true;
+  }
+
+  /**
+   * Stops every turn still running under a restart hold whose stop time has passed, then waits
+   * for those turns to settle. Accepted only for the hold this daemon keeps, and only when that
+   * hold was announced with a stop time, so each agent was warned first: this is the end of a
+   * wind-down, never a general interrupt. The hold stays in place, and each stopped agent's
+   * queued continuation is reworded to say why its turn ended. True once no turn is running.
+   */
+  async stopRestartDrainTurns(requestId: string, settleMs = 60_000): Promise<boolean> {
+    const stop = this.restartDrainStop;
+    if (
+      this.restartDrainId !== requestId ||
+      stop?.requestId !== requestId ||
+      Date.now() < stop.at ||
+      this.cancelledRestartDrains.has(requestId) ||
+      this.committedRestartDrainId !== null
+    )
+      return false;
+    const held = () => this.restartDrainId === requestId;
+    const stopAll = async () => {
+      await Promise.all(this.restartDrainTasks.values());
+      for (const agent of this.agents.values()) {
+        if (!held()) return;
+        if (!agent.session || !this.hasInFlightRun(agent.id) || this.isDurablyHosted(agent))
+          continue;
+        const session = agent.session;
+        await this.runForegroundMutation(agent.id, async () => {
+          if (!held() || !this.hasInFlightRun(agent.id)) return;
+          const run = this.runs.getRun(agent.id) ?? this.runs.trackAutonomousRun(agent.id, null);
+          await this.messageQueueControl?.markRestartContinuationStopped?.(agent.id, requestId);
+          await this.appendTimelineItem(agent.id, {
+            type: "notification",
+            level: "warning",
+            message:
+              "This turn was stopped for an installation after its wind-down time ended. Work continues after the restart.",
+          });
+          await this.interruptSession(session, agent.id);
+          // An interrupt acknowledgement does not settle a turn; wait for the turn itself.
+          await run.settledPromise;
+        });
+      }
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<void>((settle) => {
+      timer = setTimeout(settle, settleMs);
+      timer.unref?.();
+    });
+    try {
+      await Promise.race([stopAll(), expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+    return held() && this.getRestartImpact().agents.length === 0;
   }
 
   getRestartImpact() {
@@ -10232,6 +10299,7 @@ export class AgentManager {
 
   private clearRestartDrain(): void {
     this.restartDrainId = null;
+    this.restartDrainStop = null;
     this.restartDrainPendingSteer.clear();
     this.stopRestartSteerRetryTimer();
     // Each waiter removes itself; deleting the current entry during iteration is safe for a Set.

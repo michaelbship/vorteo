@@ -40,7 +40,11 @@ import {
 } from "./lab-self-update.js";
 import { liveDevPaths } from "./live-dev/supervisor.js";
 import { releaseOfEntrypoint } from "./release-upgrade-runtime.js";
-import { RestartRequestError, type InstallationRestarts } from "./restarts.js";
+import {
+  LAB_UPDATE_REQUESTER,
+  RestartRequestError,
+  type InstallationRestarts,
+} from "./restarts.js";
 import { createServiceControl, managedServices } from "./service-control.js";
 
 const COORDINATOR_READY_TIMEOUT_MS = 120_000;
@@ -743,7 +747,7 @@ export function createLabSelfUpdateRuntime(input: {
     pointHostLink: async (release) => pointLink(hostLink!, release),
     requestHostRestart(update, reason) {
       const job = restarts.request(
-        { target: "host", reason, requester: "Lab self-update" },
+        { target: "host", reason, requester: LAB_UPDATE_REQUESTER },
         "owner",
       );
       if (job.status !== "pending") return job.id;

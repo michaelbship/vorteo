@@ -49,6 +49,7 @@ import {
 } from "@getpaseo/protocol/execution-installation";
 import {
   InstallationRestarts,
+  LAB_UPDATE_REQUESTER,
   RestartRequestError,
   type RestartJournal,
   type RestartExecutor,
@@ -1083,6 +1084,63 @@ test("a finish-current-turns hold asks the owner after its deadline and logs hol
   expect(saved).toEqual({});
   expect(restart).not.toHaveBeenCalled();
   expect(restartWhenIdle).toHaveBeenCalledTimes(1);
+});
+
+test("an installation's hold stops running turns ten minutes after it began, then restarts", async () => {
+  const journal = new MemoryJournal();
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  let busy = true;
+  const holdState = memoryState({});
+  const held: Array<number | undefined> = [];
+  const stopHeldTurns = vi.fn(async () => {
+    busy = false;
+    return true;
+  });
+  const restartWhenIdle = vi.fn(async () => "replacement verified");
+  const executor: RestartExecutor = {
+    restartContinuationAvailable: async () => false,
+    inspect: async () => idleImpact("host", busy),
+    // The target announces the stop time to its running agents and says so.
+    holdCurrentTurns: async (_target, _id, stopAt) => {
+      held.push(stopAt);
+      return true;
+    },
+    stopHeldTurns,
+    releaseCurrentTurns: async () => {},
+    restart: async () => "unexpected force restart",
+    restartWhenIdle,
+  };
+  // The owner's "ask" policy and a 60-minute setting do not apply to an installation's hold.
+  const startup = (): RestartStartupOptions => ({
+    fenced: false,
+    finishTurnsDeadlineMs: 60 * 60_000,
+    afterHoldDeadline: "ask",
+    holdState,
+  });
+  const queue = new InstallationRestarts(journal, executor, () => now, {}, startup());
+  const request = queue.request(
+    { target: "host", reason: "Lab update", requester: LAB_UPDATE_REQUESTER },
+    "owner",
+  );
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  await queue.drain();
+  const stopAt = now + 10 * 60_000;
+  expect(queue.holdStopsAt(onlyJob(queue))).toBe(new Date(stopAt).toISOString());
+  now += 9 * 60_000;
+  // The hold start is coordinator-private, never journaled, and survives a coordinator restart.
+  expect(JSON.stringify(journal.jobs)).not.toContain("stops");
+  const recovered = new InstallationRestarts(journal, executor, () => now, {}, startup());
+  await recovered.drain();
+  expect(stopHeldTurns).not.toHaveBeenCalled();
+  now += 60_000;
+  await recovered.drain();
+  expect(stopHeldTurns).toHaveBeenCalledExactlyOnceWith("host", request.id);
+  expect(recovered.holdDeadlineExceeded(request.id)).toBe(false);
+  expect(restartWhenIdle).not.toHaveBeenCalled();
+  await recovered.drain();
+  expect(restartWhenIdle).toHaveBeenCalledOnce();
+  // Every poll named the same stop time, counted from the first hold.
+  expect(new Set(held)).toEqual(new Set([stopAt]));
 });
 
 function memoryState(initial?: unknown) {

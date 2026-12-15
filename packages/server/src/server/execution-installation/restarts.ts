@@ -186,6 +186,8 @@ const HoldRecordSchema = z.strictObject({
   startedAt: z.number().int().nonnegative(),
   exceeded: z.boolean(),
   revision: z.string().optional(),
+  /** The target told its agents that turns still running at the install deadline are stopped. */
+  stops: z.literal(true).optional(),
 });
 type HoldRecord = z.infer<typeof HoldRecordSchema>;
 
@@ -198,6 +200,29 @@ const REQUESTER_ENVIRONMENT = {
 
 /** Default deadline before a finish-current-turns hold applies its configured policy. */
 export const FINISH_TURNS_DEADLINE_MS = 15 * 60_000;
+
+/**
+ * How long an installation waits for current turns once it holds new messages. Agents with a
+ * running turn are told the time when the hold begins, and turns still running then are stopped
+ * and resumed after the restart. For these holds it replaces the configured finish-turns
+ * deadline and its "ask" or "auto" policy, which still govern plain restarts and targets whose
+ * daemon cannot stop turns.
+ */
+export const INSTALL_WIND_DOWN_MS = 10 * 60_000;
+
+/** The requester label of the Host restart a Lab self-update asks for. */
+export const LAB_UPDATE_REQUESTER = "Lab self-update";
+
+/**
+ * A hold taken for an installation: a source update, which release and source upgrades use, or
+ * a Lab update's Host restart. Enrolled standing jobs keep their own native interruption path.
+ */
+function installHold(job: RestartJob): boolean {
+  if (!job.finishCurrentTurns || job.standingDecision) return false;
+  return (
+    Boolean(job.update) || (job.requestedBy === "owner" && job.requester === LAB_UPDATE_REQUESTER)
+  );
+}
 
 type NativeMaintenanceJob = NativeHelperJob | PreviewMonitorJob | SessionHostJob;
 /** Native maintenance is delegable by default; only OWNER_ONLY_OPERATIONS excludes one. */
@@ -360,7 +385,18 @@ export interface RestartExecutor {
   ): Promise<string>;
   inspect?(target: RestartJob["target"]): Promise<RestartImpact>;
   restartWhenIdle?(target: RestartJob["target"]): Promise<string | null>;
-  holdCurrentTurns?(target: RestartJob["target"], requestId: string): Promise<void>;
+  /**
+   * Holds new messages on the target. With `stopAt`, an installation's deadline in epoch
+   * milliseconds, a target that can stop turns tells its running agents that time and answers
+   * true; any other answer means it only holds, as before.
+   */
+  holdCurrentTurns?(
+    target: RestartJob["target"],
+    requestId: string,
+    stopAt?: number,
+  ): Promise<boolean | void>;
+  /** Stops the turns still running under a hold whose announced stop time has passed. */
+  stopHeldTurns?(target: RestartJob["target"], requestId: string): Promise<boolean>;
   /** Independently inspected process birth and boot identity, only for initial migration. */
   initialActivationInstance?(job: RestartJob): Promise<string>;
   releaseCurrentTurns?(target: RestartJob["target"], requestId: string): Promise<void>;
@@ -2922,10 +2958,61 @@ export class InstallationRestarts {
     if (job.finishCurrentTurns) {
       if (!this.executor.holdCurrentTurns) throw new Error("Graceful restart unavailable");
       job = await this.captureRestartContinuation(job);
-      await this.executor.holdCurrentTurns(job.target, job.id);
+      const held = this.installHoldRecord(job);
+      const stops = await this.executor.holdCurrentTurns(
+        job.target,
+        job.id,
+        held ? held.startedAt + INSTALL_WIND_DOWN_MS : undefined,
+      );
+      if (held && stops === true && !held.stops) {
+        this.holds.set(job.id, { ...held, stops: true });
+        this.persistHolds();
+      }
       this.markHoldStart(job);
     }
     return this.inspectHeldTarget(job);
+  }
+
+  /**
+   * The private hold record of an installation's hold, started now when it has none: the
+   * deadline is counted from the moment the hold is requested, and the record survives a
+   * coordinator restart. Undefined for any other hold.
+   */
+  private installHoldRecord(job: RestartJob): HoldRecord | undefined {
+    if (!installHold(job) || !this.executor.stopHeldTurns) return undefined;
+    const saved = this.holds.get(job.id);
+    if (saved && (!saved.revision || saved.revision === job.revision)) return saved;
+    const started = { startedAt: this.now(), exceeded: false, revision: job.revision };
+    this.holds.set(job.id, started);
+    this.persistHolds();
+    return started;
+  }
+
+  /** When this job's still-running turns are stopped, once its target has told its agents. */
+  holdStopsAt(job: RestartJob): string | undefined {
+    const held = this.holds.get(job.id);
+    if (!held?.stops || (held.revision && held.revision !== job.revision)) return undefined;
+    if (job.status !== "approved" || !job.whenIdle || job.holdReleased) return undefined;
+    return new Date(held.startedAt + INSTALL_WIND_DOWN_MS).toISOString();
+  }
+
+  /**
+   * The installation's wind-down time ended: stop the turns still running under its hold. The
+   * target saved their continuation when the hold began, so they resume after the restart. The
+   * next inspection finds the target idle and the restart proceeds. A target that refuses or
+   * does not answer is asked again on the next tick; the hold is never released here.
+   */
+  private async stopHeldTurns(job: RestartJob): Promise<void> {
+    let detail = "The wind-down time ended. Stopping the turns that are still running.";
+    try {
+      const idle = await this.executor.stopHeldTurns!(job.target, job.id);
+      if (!idle) detail = "The wind-down time ended. Waiting for stopped turns to settle.";
+    } catch (error) {
+      detail = `The wind-down time ended, but running turns could not be stopped yet: ${restartFailureDetail(job, error)}`;
+    }
+    const current = this.jobs.find((item) => item.id === job.id);
+    if (current?.status === "approved" && current.revision === job.revision)
+      if (current.detail !== detail) this.replace({ ...current, detail });
   }
 
   private async inspectHeldTarget(job: RestartJob): Promise<RestartImpact> {
@@ -3715,11 +3802,21 @@ export class InstallationRestarts {
           : `Waiting for ${impact.agents.length} active agents and ${impact.pendingStarts} starting operations`);
       const next = this.holdDeadline(current, detail);
       if (next !== current) this.replace(next);
-      if (this.afterHoldDeadline === "auto" && this.holds.get(current.id)?.exceeded)
-        return this.advanceCooperativePreparation(next, impact);
-      return false;
+      return this.afterHoldWait(next, impact);
     }
     return true;
+  }
+
+  /** What a waiting hold does once its deadline has passed; false keeps waiting. */
+  private async afterHoldWait(job: RestartJob, impact: RestartImpact): Promise<boolean> {
+    const held = this.holds.get(job.id);
+    if (held?.stops) {
+      if (held.exceeded) await this.stopHeldTurns(job);
+      return false;
+    }
+    if (this.afterHoldDeadline === "auto" && held?.exceeded)
+      return this.advanceCooperativePreparation(job, impact);
+    return false;
   }
 
   private automaticDeadline(job: RestartJob): boolean {
@@ -3815,22 +3912,13 @@ export class InstallationRestarts {
       saved && (!saved.revision || saved.revision === job.revision)
         ? saved
         : { startedAt: this.now(), exceeded: false, revision: job.revision };
-    const exceeded = this.now() - held.startedAt >= this.finishTurnsDeadlineMs;
-    const minutes = Math.round(this.finishTurnsDeadlineMs / 60_000);
-    if (exceeded && !held.exceeded) this.markRequesterNotTold(job);
-    if (exceeded && !held.exceeded)
-      this.progress(
-        this.afterHoldDeadline === "ask"
-          ? "Restart hold passed its deadline; owner decision needed"
-          : "Restart hold passed its deadline; checking automatic restart admission",
-        {
-          job: job.id,
-          target: job.target,
-          minutes,
-          afterDeadline: this.afterHoldDeadline,
-        },
-      );
-    const deadlineAt = new Date(held.startedAt + this.finishTurnsDeadlineMs).toISOString();
+    // An installation whose target stops turns has its own fixed deadline and never asks.
+    const stops = held.stops === true;
+    const limit = stops ? INSTALL_WIND_DOWN_MS : this.finishTurnsDeadlineMs;
+    const exceeded = this.now() - held.startedAt >= limit;
+    const minutes = Math.round(limit / 60_000);
+    if (exceeded && !held.exceeded) this.logHoldDeadline(job, minutes, stops);
+    const deadlineAt = new Date(held.startedAt + limit).toISOString();
     this.updateProgress(job.id, (record) =>
       recordHoldDeadline(record, job, deadlineAt, this.isoNow()),
     );
@@ -3838,11 +3926,27 @@ export class InstallationRestarts {
       this.holds.set(job.id, { ...held, exceeded, revision: job.revision });
       this.persistHolds();
     }
-    const detail =
-      exceeded && this.afterHoldDeadline === "ask"
-        ? `Current turns have not finished after ${minutes} minutes. ${waitingDetail}. Keep waiting, choose Force restart now to review interrupting current turns, or cancel.`
-        : waitingDetail;
+    let detail = waitingDetail;
+    if (stops) detail = `${waitingDetail}. Turns still running at ${deadlineAt} are stopped.`;
+    else if (exceeded && this.afterHoldDeadline === "ask")
+      detail = `Current turns have not finished after ${minutes} minutes. ${waitingDetail}. Keep waiting, choose Force restart now to review interrupting current turns, or cancel.`;
     return job.detail === detail ? job : { ...job, detail };
+  }
+
+  private logHoldDeadline(job: RestartJob, minutes: number, stops: boolean): void {
+    let message = "Restart hold passed its deadline; checking automatic restart admission";
+    if (stops) message = "Installation wind-down ended; stopping turns that are still running";
+    else {
+      this.markRequesterNotTold(job);
+      if (this.afterHoldDeadline === "ask")
+        message = "Restart hold passed its deadline; owner decision needed";
+    }
+    this.progress(message, {
+      job: job.id,
+      target: job.target,
+      minutes,
+      afterDeadline: stops ? "stop" : this.afterHoldDeadline,
+    });
   }
 
   private isoNow(): string {
@@ -3936,7 +4040,9 @@ export class InstallationRestarts {
 
   /** Whether a waiting hold passed its deadline. Reply-only; see `holdDeadlineExceeded`. */
   holdDeadlineExceeded(jobId: string): boolean {
-    return this.afterHoldDeadline === "ask" && this.holds.get(jobId)?.exceeded === true;
+    const held = this.holds.get(jobId);
+    // An installation that stops turns at its deadline needs no decision from the owner.
+    return this.afterHoldDeadline === "ask" && held?.exceeded === true && !held.stops;
   }
 
   /** Forgets holds and holder logs of jobs that are no longer approved and waiting. */

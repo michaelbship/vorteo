@@ -871,7 +871,7 @@ export function createInstallationRestartExecutor(
         await client.close();
       }
     },
-    async holdCurrentTurns(target, requestId) {
+    async holdCurrentTurns(target, requestId, stopAt) {
       assertReady(target);
       const client = await connectInstallationDaemon(
         config,
@@ -879,13 +879,37 @@ export function createInstallationRestartExecutor(
       );
       try {
         assertReady(target);
+        // COMPAT(restartDrainStop): a daemon without the feature holds exactly as before, and
+        // the coordinator then keeps its configured finish-turns deadline for this hold.
+        const stops =
+          stopAt !== undefined &&
+          client.getLastServerInfoMessage()?.features?.restartDrainStop === true;
         const result = await client.restartServer(undefined, undefined, {
           timeout: 5000,
           idleMode: "drain",
           restartDrainId: requestId,
+          ...(stops ? { restartDrainStopAt: stopAt } : {}),
         });
         if (result.accepted !== true)
           throw new Error("Environment could not establish the restart hold");
+        return stops;
+      } finally {
+        await client.close();
+      }
+    },
+    async stopHeldTurns(target, requestId) {
+      const client = await connectInstallationDaemon(
+        config,
+        target === "host" ? "host" : "container",
+      );
+      try {
+        // The daemon stops only the hold it keeps under this id, announced with a stop time.
+        const result = await client.restartServer(undefined, undefined, {
+          timeout: 90_000,
+          idleMode: "stop-drain",
+          restartDrainId: requestId,
+        });
+        return result.accepted === true;
       } finally {
         await client.close();
       }

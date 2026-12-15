@@ -870,11 +870,14 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
       labUpdates: () => updates,
       sourceUpgrades: () => ({
         list: () => [sourceJob],
-        decide: async (id, revision, decision) => {
-          expect({ id, revision, decision }).toEqual({
+        decide: async () => {
+          throw new Error("unused");
+        },
+        // Running and not paused at a safe wait: it ends the way the owner's Cancel install does.
+        cancelRunning: async (id, by) => {
+          expect({ id, by }).toEqual({
             id: sourceJob.id,
-            revision: sourceJob.revision,
-            decision: "cancel-remaining",
+            by: "a Host agent under maintenance delegation",
           });
           sourceJob = { ...sourceJob, revision: randomUUID(), status: "cancelled" };
           return sourceJob;
@@ -890,6 +893,9 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
           });
           releaseJob = { ...releaseJob, revision: randomUUID(), status: "cancelled" };
           return releaseJob;
+        },
+        cancelRunning: async () => {
+          throw new Error("unused");
         },
       }),
     },

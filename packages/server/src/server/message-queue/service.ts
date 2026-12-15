@@ -225,6 +225,25 @@ export class MessageQueueService {
   }
 
   /**
+   * Rewords the queued restart continuation of an agent whose turn an installation stopped at
+   * its deadline, so the agent learns why the turn ended when it resumes. Nothing changes when
+   * no continuation was queued: other queued work already continues the agent.
+   */
+  async markRestartContinuationStopped(agentId: string, requestId: string): Promise<void> {
+    const id = `restart-${requestId}-${agentId}`;
+    const item = (await this.read(agentId)).items.find((queued) => queued.id === id);
+    if (!item) return;
+    await this.mutate(agentId, {
+      kind: "edit",
+      operationId: `${id}-stopped`,
+      messageId: id,
+      expectedRevision: item.revision,
+      attachments: [],
+      text: "Your previous turn was stopped for an installation after its wind-down time ended, and the Host has restarted. Check what that turn left unfinished, then continue the work from your saved notes, following the owner's latest instructions.",
+    });
+  }
+
+  /**
    * Continues an agent whose hosted session ended with the session host, the way a restart
    * continuation would: after an interrupted turn, or after background work the agent was
    * waiting on stopped with the host. Existing queued work already supplies continuation.

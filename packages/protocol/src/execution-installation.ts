@@ -609,6 +609,14 @@ export type SupervisorEffectObservation = z.infer<typeof SupervisorEffectObserva
 export const OPERATION_PROGRESS_REPLY = 1;
 
 /**
+ * COMPAT(holdStopsAt): added 2026-12-14. Present only when this protocol build's
+ * `RestartJobSchema` defines the reply-only `holdStopsAt`. A client sends `holdStopsAt=1` only
+ * when this export exists, so it never asks for a field its own strict schema would reject.
+ * Remove it together with the request gate, after 2027-06-14.
+ */
+export const HOLD_STOPS_AT_REPLY = 1;
+
+/**
  * COMPAT(serviceRecoveryLink): present only when this protocol build's `MaintenanceServiceViewSchema`
  * defines the optional `resolvedBy` reply field. A client sends `recoveryLink=1` only when this
  * export exists, so it never asks for a field its own strict schema would reject. Remove it
@@ -715,6 +723,10 @@ export const RestartJobSchema = RestartRequestSchema.extend({
   /** When the hold's deadline falls, as the coordinator actually applies it. */
   holdDeadlineAt: z.string().datetime().optional(),
   holdReleasedAt: z.string().datetime().optional(),
+  // COMPAT(holdStopsAt): added 2026-12-14; reply-only, sent only to clients that request
+  // holdStopsAt=1 and never journaled: the coordinator keeps it in its private hold record.
+  /** An installation's hold: agents were told that turns still running at this time are stopped. */
+  holdStopsAt: z.string().datetime().optional(),
   finishedAt: z.string().datetime().optional(),
   /**
    * The hold passed its deadline and the agent that requested it was not told by the system;
