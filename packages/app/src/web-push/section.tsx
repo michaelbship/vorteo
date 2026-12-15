@@ -59,6 +59,8 @@ function describeFailure(error: unknown): string {
   if (code === "dismissed") return "The permission prompt was dismissed. Nothing was changed.";
   if (code === "owner_app_only")
     return "The Host accepts this only from the owner's app signed in with the Host password.";
+  if (code === "worker_unavailable")
+    return "This installation's interface could not load its notification worker. Update the installation, reload and try again.";
   if (code === "endpoint_not_allowed")
     return "The Host does not recognize this browser's push service.";
   return "Could not change browser notifications. Check the connection and try again.";

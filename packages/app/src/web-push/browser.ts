@@ -14,7 +14,7 @@ export type WebPushStatus = "unsupported" | "needs_install" | "blocked" | "off" 
 
 export class WebPushError extends Error {
   constructor(
-    /** `blocked`, `dismissed`, or the Host's refusal code. */
+    /** `blocked`, `dismissed`, `worker_unavailable`, or the Host's refusal code. */
     readonly code: string,
   ) {
     super(`Browser notifications could not be turned on: ${code}`);
@@ -96,7 +96,10 @@ export async function enableWebPush(
   const hostPublicKey = client.webPushPublicKey();
   if (!hostPublicKey) throw new WebPushError("owner_app_only");
 
-  await navigator.serviceWorker.register(WEB_PUSH_WORKER_URL, { scope: "/" });
+  // Fails when the served interface predates the worker file: the page then gets HTML back.
+  await navigator.serviceWorker.register(WEB_PUSH_WORKER_URL, { scope: "/" }).catch(() => {
+    throw new WebPushError("worker_unavailable");
+  });
   const registration = await navigator.serviceWorker.ready;
   let subscription = await registration.pushManager.getSubscription();
   // A browser holds one subscription per site; one made for another Host's key is replaced.
