@@ -19,6 +19,7 @@ import {
   preserveDevLayer,
   quitDockerDesktop,
   type DevDockerCommand,
+  type DockerQuitResult,
 } from "./dev-environment-docker.js";
 import {
   DevEnvironmentConflict,
@@ -67,7 +68,7 @@ interface LifecycleOptions {
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
   /** Test hook replacing the macOS request that quits Docker Desktop. */
-  quitDocker?: () => Promise<void>;
+  quitDocker?: () => Promise<DockerQuitResult | void>;
   /** Optional override for host OS home in migration tests. */
   hostOsHome?: string;
   /** Optional test hook for dir_fd helper timeout / stalling simulation. */
@@ -796,7 +797,14 @@ class Transition {
       throw new DevEnvironmentConflict(
         `Docker is still running ${running} other container(s), so Vorteo left it running.`,
       );
-    await (this.options.quitDocker ?? (() => quitDockerDesktop(engine)))();
+    const result = await (this.options.quitDocker ?? (() => quitDockerDesktop(engine)))();
+    // Not settled is neither success nor failure: say so and let the owner look.
+    await this.save({
+      detail:
+        result === "shutting-down"
+          ? "Docker Desktop is still shutting down. Check its menu bar icon in a moment."
+          : undefined,
+    });
   }
   async apply(request: DevEnvironmentChange) {
     switch (request.action) {

@@ -1874,6 +1874,37 @@ async function configureSupervisedWorker(input: {
   ]);
 }
 
+/**
+ * Removes the supervised worker's block and unloads it, so a container that is restarted after
+ * a failed conversion never boots a Node daemon beside the legacy Dev service. Best effort: the
+ * caller is already reporting a failure.
+ */
+async function removeSupervisedWorker(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  supervisorConf: string;
+}): Promise<void> {
+  const script = [
+    "import os, re, sys",
+    "conf_path = sys.argv[1]",
+    "with open(conf_path, 'r', encoding='utf-8') as f:",
+    "    text = f.read()",
+    "pattern = re.compile(r'\\n?# BEGIN VORTEO-WORKER[\\s\\S]*?# END VORTEO-WORKER\\n?', re.M)",
+    "stripped = pattern.sub('\\n', text).rstrip() + '\\n'",
+    "if stripped != text:",
+    "    tmp = conf_path + '.vorteo-worker.tmp'",
+    "    with open(tmp, 'w', encoding='utf-8') as f:",
+    "        f.write(stripped)",
+    "    os.replace(tmp, conf_path)",
+  ].join("\n");
+  const exec = (...args: string[]) =>
+    input.run(input.target, ["exec", input.target.containerId, ...args]).catch(() => "");
+  await exec("supervisorctl", "-c", input.supervisorConf, "stop", "vorteo-worker");
+  await exec("python3", "-I", "-B", "-c", script, input.supervisorConf);
+  await exec("supervisorctl", "-c", input.supervisorConf, "reread");
+  await exec("supervisorctl", "-c", input.supervisorConf, "update");
+}
+
 export function parseLiveWorkerDoctorOutput(
   rawOut: string,
   expectedProfile: string,
@@ -1994,17 +2025,9 @@ async function restoreLegacyPaseoService(input: {
   run: DevDockerCommand;
   supervisorConf: string;
 }): Promise<{ restored: boolean; detail: string }> {
-  await input
-    .run(input.target, [
-      "exec",
-      input.target.containerId,
-      "supervisorctl",
-      "-c",
-      input.supervisorConf,
-      "stop",
-      "vorteo-worker",
-    ])
-    .catch(() => "");
+  // The worker and its autostart block go first: a later restart of this container must bring
+  // back only the legacy service.
+  await removeSupervisedWorker(input);
 
   let startError: string | undefined;
   try {
@@ -2070,6 +2093,8 @@ async function stopLegacyServiceAfterHostStart(input: {
       input.supervisorConf,
       ...args,
     ]);
+  // A block left by an earlier attempt would have started the worker with the container.
+  await removeSupervisedWorker(input);
   const deadline = Date.now() + input.waitMs;
   for (;;) {
     // `stop` fails while supervisord is still starting and when the service is already stopped;
@@ -2182,13 +2207,9 @@ export async function convertLegacyDevToNode(input: {
     await input.onRecoveryImage(recoveryImageId);
   }
 
-  // 5. Register supervised [program:vorteo-worker], stop legacy paseo, start & verify live serving.
-  await configureSupervisedWorker({
-    target: input.target,
-    run: input.run,
-    supervision,
-    workerBin,
-  });
+  // 5. Stop legacy paseo and verify the migration against it. Only then register the supervised
+  // [program:vorteo-worker] (its autostart starts it on `update`), start it and verify it serves:
+  // the worker never runs before the post-stop check has passed.
   if (!legacyServiceStopped) {
     await input.run(input.target, [
       "exec",
@@ -2219,6 +2240,12 @@ export async function convertLegacyDevToNode(input: {
 
   let doctorReport: LiveWorkerDoctorReport;
   try {
+    await configureSupervisedWorker({
+      target: input.target,
+      run: input.run,
+      supervision,
+      workerBin,
+    });
     await input
       .run(input.target, [
         "exec",

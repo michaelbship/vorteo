@@ -111,8 +111,10 @@ export const DevEnvironmentStatusSchema = z.object({
       // excludeAllConflicts only when advertised. Remove the gate after 2027-06-14.
       excludeAllConflicts: z.boolean().optional(),
       // COMPAT(devMigrationStopContainer): added 2026-12-15. The Host stops and starts the Dev
-      // container itself when the owner confirms; the app sends confirmStopContainer and
-      // acknowledgedRunningAgents only when advertised. Remove the gate after 2027-06-15.
+      // container itself when the owner confirms; the app sends confirmStopContainer,
+      // acknowledgedRunningAgents and acknowledgedAgentsUnknown only when advertised, and a
+      // Host that advertises it also reports runningAgentIds and runningAgentsUnknown in the
+      // inventory. Remove the gate after 2027-06-15.
       stopContainer: z.boolean().optional(),
       // COMPAT(devMigrationQuitDocker): added 2026-12-15. The Host can quit Docker Desktop after
       // the Dev container is removed; the app sends the quit-docker action only when advertised.

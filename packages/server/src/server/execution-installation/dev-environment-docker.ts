@@ -536,51 +536,71 @@ export async function countRunningContainers(
   return ids.split("\n").filter((line) => line.trim().length > 0).length;
 }
 
+/** How a quit request ended: the engine is gone, or it had not settled when Vorteo stopped waiting. */
+export type DockerQuitResult = "quit" | "shutting-down";
+
+interface ExecFailure {
+  stderr?: unknown;
+  killed?: boolean;
+}
+
 /**
  * Asks Docker Desktop on macOS to quit. Docker's own `docker desktop stop` goes first because it
- * needs no macOS Automation permission, which a background service may not be granted. The
- * AppleScript quit request is used only when that subcommand does not exist. A command that
- * fails or times out while Docker is in fact going away is not reported as a failure: the engine
- * is asked again, and an engine that no longer answers counts as quit.
+ * needs no macOS Automation permission, which a background service may not be granted; the
+ * AppleScript quit request is used only when that subcommand does not exist.
+ *
+ * The result comes from the engine, not from the command: the engine is polled for a bounded
+ * time. An engine that refuses connections is quit. One that still answers, or hangs, when the
+ * wait ends is reported as still shutting down if the quit was requested, and as a failure only
+ * when the request itself was refused.
  */
-export async function quitDockerDesktop(engine: Engine): Promise<void> {
+export async function quitDockerDesktop(
+  engine: Engine,
+  options: { settleMs?: number; pollMs?: number } = {},
+): Promise<DockerQuitResult> {
   if (process.platform !== "darwin")
     throw new DevEnvironmentConflict("Vorteo can only quit Docker Desktop on macOS.");
   const env = { PATH: "/usr/bin:/bin", HOME: os.homedir() };
-  const engineGone = async () => {
+  const engineState = async (): Promise<"answering" | "gone" | "hung"> => {
     try {
       await promisify(execFile)(engine.docker, ["--host", "unix://" + engine.socket, "version"], {
-        timeout: 15_000,
+        timeout: 5_000,
         env,
       });
-      return false;
-    } catch {
-      return true;
+      return "answering";
+    } catch (error) {
+      return (error as ExecFailure).killed ? "hung" : "gone";
     }
   };
-  const notQuit = new DevEnvironmentConflict(
-    "Docker Desktop did not quit. Quit it from its menu bar icon instead.",
-  );
-  let subcommandMissing = false;
+  let requested = true;
   try {
     await promisify(execFile)(engine.docker, ["desktop", "stop"], { timeout: 60_000, env });
-    return;
   } catch (error) {
-    const stderr = String((error as { stderr?: unknown }).stderr ?? "");
-    subcommandMissing = /is not a docker command|unknown command|unknown shorthand/i.test(stderr);
-    if (!subcommandMissing) {
-      if (await engineGone()) return;
-      throw notQuit;
+    const failure = error as ExecFailure;
+    const stderr = String(failure.stderr ?? "");
+    if (/is not a docker command|unknown command|unknown shorthand/i.test(stderr)) {
+      try {
+        await promisify(execFile)(
+          "/usr/bin/osascript",
+          ["-e", 'tell application id "com.docker.docker" to quit'],
+          { timeout: 30_000 },
+        );
+      } catch {
+        requested = false;
+      }
+    } else if (!failure.killed) {
+      // The command answered with an error; a timeout means the stop is still under way.
+      requested = false;
     }
   }
-  try {
-    await promisify(execFile)(
-      "/usr/bin/osascript",
-      ["-e", 'tell application id "com.docker.docker" to quit'],
-      { timeout: 30_000 },
-    );
-  } catch {
-    if (await engineGone()) return;
-    throw notQuit;
+  const deadline = Date.now() + (options.settleMs ?? 45_000);
+  for (;;) {
+    if ((await engineState()) === "gone") return "quit";
+    if (Date.now() >= deadline) break;
+    await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? 2_000));
   }
+  if (requested) return "shutting-down";
+  throw new DevEnvironmentConflict(
+    "Docker Desktop did not quit. Quit it from its menu bar icon instead.",
+  );
 }

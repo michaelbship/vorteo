@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import {
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   MIGRATED_FROM_DEV_LABEL,
@@ -494,11 +495,16 @@ describe("Legacy Dev container migration", () => {
       // Whether `supervisorctl stop paseo` takes effect, and whether it has been asked.
       legacyStopsOnRequest: false,
       legacyStopRequested: false,
+      // Runs when the legacy service is asked to stop, to model a last write on its way down.
+      onLegacyStop: undefined as (() => void) | undefined,
     };
     const mockSupervisorctl = (args: string[]): string => {
       const action = args[args.length - 2];
       const targetProg = args[args.length - 1];
-      if (action === "stop" && targetProg === "paseo") dockerState.legacyStopRequested = true;
+      if (action === "stop" && targetProg === "paseo") {
+        dockerState.legacyStopRequested = true;
+        dockerState.onLegacyStop?.();
+      }
       if (action === "start" && targetProg === "paseo") dockerState.legacyStopRequested = false;
       // Supervisor exits 3 from `status` for a program that is not running, and a failed
       // command yields no output, as with the real Docker runner.
@@ -556,7 +562,14 @@ describe("Legacy Dev container migration", () => {
 
     const mockShell = (args: string[]): string => {
       // The shell-wrapped status read always exits 0, whatever the program's state.
-      if (args.some((a) => a.includes("status paseo"))) {
+      // Exactly the call the Host makes: sh -c '<script>' sh <supervisord.conf>.
+      if (
+        args.length === 7 &&
+        args[3] === "-c" &&
+        args[4] === 'supervisorctl -c "$1" status paseo || true' &&
+        args[5] === "sh" &&
+        args[6] === "/etc/personal-tailscale/supervisord.conf"
+      ) {
         return dockerState.legacyStopsOnRequest && dockerState.legacyStopRequested
           ? "paseo   STOPPED   Dec 15 09:00 AM"
           : "paseo   RUNNING   pid 99, uptime 0:00:02";
@@ -803,10 +816,39 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/service not RUNNING.*FATAL/i);
     expect(lifecycle.status().state).toBe("active");
 
-    // 9. Retry once supervised worker is RUNNING and live doctor passes -> cleanly converted!
+    // 8b. On a container that was already running, Dev writes once more as its service stops.
+    // The post-stop check refuses, the legacy service is put back, and the worker was never
+    // registered or started. Removing the late write lets the retry in step 9 go through.
     dockerState.workerRunning = true;
     dockerState.doctorMode = "ok";
     dockerState.paseoRestoreMode = "ok";
+    const lateWrite = path.join(f.devPaseo, "agents", "conv-on-the-way-down.json");
+    dockerState.onLegacyStop = () =>
+      writeFileSync(
+        lateWrite,
+        JSON.stringify(makeStoredAgent("conv-on-the-way-down", "/workspace/late", "Late")),
+      );
+    dockerCalls.length = 0;
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/changed after migration/i);
+    expect(lifecycle.status().state).toBe("active");
+    const supervisorCalls = dockerCalls.filter((c) => c.includes("supervisorctl"));
+    expect(supervisorCalls.some((c) => c.includes("start") && c.includes("paseo"))).toBe(true);
+    expect(supervisorCalls.some((c) => c.includes("start") && c.includes("vorteo-worker"))).toBe(
+      false,
+    );
+    // The only supervisor config edit is the one that strips the worker block.
+    expect(dockerCalls.flat().some((a) => a.includes("base64.b64decode"))).toBe(false);
+    dockerState.onLegacyStop = undefined;
+    await rm(lateWrite);
+
+    // 9. Retry once supervised worker is RUNNING and live doctor passes -> cleanly converted!
     const converted = await lifecycle.transition({
       action: "convert-to-node",
       revision: lifecycle.status().revision,
@@ -2337,6 +2379,28 @@ describe("Legacy Dev container migration", () => {
       }),
     ).rejects.toThrow(/could not ask Dev which agents are running/i);
     expect(stopCalls).toEqual([]);
+    // Agents are matched on full ID: acknowledging a title another agent shares is not enough.
+    const sameTitleLc = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      probeRunningAgents: async () => ({
+        reachable: true,
+        agents: [{ id: "agent-new-0002", label: "Release Cut" }],
+      }),
+      dockerCommand,
+    });
+    await expect(
+      sameTitleLc.transition({
+        action: "migrate-data",
+        revision: sameTitleLc.status().revision,
+        confirmStopContainer: true,
+        acknowledgedRunningAgents: ["agent-old-0001", "Release Cut"],
+      }),
+    ).rejects.toThrow(/not in your confirmation: Release Cut/i);
+    expect(stopCalls).toEqual([]);
 
     // 3. Stale upgrade.lock left by a dead PID is recovered cleanly
     await mkdir(path.join(f.root, "state"), { recursive: true, mode: 0o700 });
@@ -2353,6 +2417,7 @@ describe("Legacy Dev container migration", () => {
       hostOsHome: f.hostOsHome,
       assertIdle: vi.fn().mockResolvedValue(undefined),
       activateConfig: vi.fn().mockResolvedValue(undefined),
+      probeRunningAgents: async () => ({ reachable: false, agents: [] }),
       dockerCommand,
       dirFdOptions: {
         timeoutMs: 250,
@@ -2365,6 +2430,8 @@ describe("Legacy Dev container migration", () => {
         action: "migrate-data",
         revision: stallingLifecycle.status().revision,
         confirmStopContainer: true,
+        // The owner confirmed knowing Dev could not be asked, so the stop goes ahead.
+        acknowledgedAgentsUnknown: true,
       }),
     ).rejects.toThrow(/timed out/i);
     expect(stopCalls).toEqual([["container", "stop", "--timeout", "90", f.containerId]]);

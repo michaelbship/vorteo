@@ -502,6 +502,11 @@ function DisposeStep({
   );
 }
 
+/** After a quit request: the Host's note when Docker had not settled, else that it quit. */
+function dockerQuitNotice(status: DevEnvironmentStatus | null): string {
+  return status?.state === "removed" && status.detail ? status.detail : "Docker Desktop has quit.";
+}
+
 function DoneStep({
   status,
   busy,
@@ -550,7 +555,7 @@ function DoneStep({
           {`Docker recovery image: ${status.recoveryImageId}`}
         </Text>
       ) : null}
-      {dockerQuit ? <Text style={styles.hint}>Docker Desktop was asked to quit.</Text> : null}
+      {dockerQuit ? <Text style={styles.hint}>{dockerQuitNotice(status)}</Text> : null}
       <View style={styles.actions}>
         {/* COMPAT(devMigrationQuitDocker): only a Host that advertises it can quit Docker. */}
         {status?.capabilities?.quitDocker === true && !dockerQuit ? (
