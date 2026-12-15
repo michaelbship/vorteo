@@ -1,13 +1,11 @@
 import type { Express } from "express";
 import type { Logger } from "pino";
-import type { ProviderAccountSupport } from "@getpaseo/plugin/server/provider";
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import type { HostKeyStore } from "../../host-keys/host-key-store.js";
-import { mountAntigravitySignInConsumer } from "./antigravity-signin-consumer.js";
 import { mountClaudeOAuthConsumer } from "./claude-oauth-consumer.js";
 import { mountClaudeSetupConsumer } from "./claude-setup-consumer.js";
 import { mountCodexSignInConsumer } from "./codex-signin-consumer.js";
-import { ProviderRefreshLeases } from "./codex-signin-lease.js";
+import { CodexRefreshLeases } from "./codex-signin-lease.js";
 import { mountProviderSecretsConsumer } from "./provider-secrets-consumer.js";
 
 export interface InstallationAccountConsumerOptions {
@@ -18,13 +16,6 @@ export interface InstallationAccountConsumerOptions {
   onApplied(providerId: string): void;
   /** Called after a gateway key was delivered to this daemon, even an unchanged one. */
   onGatewayKeyDelivered?(providerId: string): void;
-  /**
-   * Releases idle agent sessions on this provider after a token rotation so runtimes that load
-   * credentials only at startup (such as `agy acp`) pick up the rotated access token cleanly.
-   */
-  releaseIdleProviderSessions?(providerId: string): Promise<unknown> | unknown;
-  /** Resolves plugin-provided account support for a base provider ID (e.g. `antigravity`). */
-  getProviderAccountSupport?(baseProviderId: string): ProviderAccountSupport | undefined;
   /**
    * `busy` while a session on this provider starts or runs a turn, `loaded` while one is idle.
    * Called only for requests after startup.
@@ -51,16 +42,14 @@ export function mountInstallationAccountConsumers(
   app: Express,
   options: InstallationAccountConsumerOptions,
 ): InstallationAccountSessionHooks {
-  const refreshLeases = new ProviderRefreshLeases({
+  const codexRefreshLeases = new CodexRefreshLeases({
     activity: (providerId) => options.providerSessionActivity(providerId),
   });
   mountClaudeSetupConsumer(app, options);
   // Inert until the installation coordinator delivers a Host-refreshed Claude sign-in.
   mountClaudeOAuthConsumer(app, options);
   // Inert until the coordinator delivers a Host-owned Codex sign-in.
-  mountCodexSignInConsumer(app, { ...options, codexRefreshLeases: refreshLeases });
-  // Inert until the coordinator delivers a Host-owned Antigravity sign-in.
-  mountAntigravitySignInConsumer(app, { ...options, refreshLeases });
+  mountCodexSignInConsumer(app, { ...options, codexRefreshLeases });
   mountProviderSecretsConsumer(app, options);
-  return { holdProviderStart: (providerId) => refreshLeases.hold(providerId) };
+  return { holdProviderStart: (providerId) => codexRefreshLeases.hold(providerId) };
 }

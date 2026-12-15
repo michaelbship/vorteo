@@ -55,10 +55,6 @@ const DESCRIPTIONS: Descriptions = {
     config === null
       ? "Turn off one-time Codex sign-in for the installation. Dev loses shared Codex accounts when their current access expires, and each environment needs its own sign-in again. Host use is unaffected."
       : "Turn on one-time Codex sign-in for the installation. Shared Codex accounts sign in once on the Host, which keeps them fresh and sends Dev access without a second sign-in. It becomes available once every environment supports it.",
-  antigravityHostRefresh: (config) =>
-    config === false
-      ? "Turn off Host-owned Antigravity sign-in synchronization for the installation. Dev loses shared Antigravity accounts when their current access expires (~1 hour), while Host use is unaffected."
-      : "Turn on Host-owned Antigravity sign-in synchronization for the installation (default). Shared Antigravity accounts sign in once on the Host, which keeps them fresh and projects access-only tokens to Dev.",
   engineRestart: (config) =>
     config === null
       ? "Remove the tracked Docker restart plan."

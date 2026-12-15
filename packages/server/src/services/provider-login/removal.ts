@@ -20,7 +20,6 @@ import {
 import { claudeSignInMode } from "../../server/agent/providers/claude/sign-in-mode.js";
 import { execCommand } from "../../utils/spawn.js";
 import { claudeKeychainServiceForConfigDir } from "../quota-fetcher/providers/claude.js";
-import { isProjectedAntigravityHome } from "../../server/execution-installation/accounts/antigravity-signin-token-file.js";
 
 export class ProviderRemovalError extends Error {}
 
@@ -89,14 +88,10 @@ export async function signOutGenericAccount(input: {
   if (!signOut) return undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const signOutPromise = (async () => {
-      // Never run `agy logout` against a projected Dev home so Dev removal cannot revoke Host's grant.
-      if (await isProjectedAntigravityHome(input.accountDir)) return undefined;
-      return signOut({
-        launch: input.launch as ProviderLaunch,
-        accountDir: input.accountDir,
-      });
-    })();
+    const signOutPromise = signOut({
+      launch: input.launch as ProviderLaunch,
+      accountDir: input.accountDir,
+    });
     // Avoid unhandled rejection if the 15s timeout wins the race.
     void signOutPromise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {

@@ -99,11 +99,6 @@ export const REVIEWED_CONFIGURATION_SETTINGS = {
     value: z.literal(true),
     renewal: true,
   },
-  antigravityHostRefresh: {
-    path: ["antigravityHostRefresh"],
-    value: z.boolean(),
-    renewal: true,
-  },
   engineRestart: {
     path: ["container", "engineRestart"],
     value: EngineRestartConfigurationSchema,

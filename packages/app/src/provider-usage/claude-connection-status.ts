@@ -8,7 +8,7 @@ export interface ConnectionStatus {
   text: string;
 }
 
-/** Status of one installation-wide connection (Claude, Codex, Antigravity, etc.). */
+/** Status of one installation-wide connection (Claude or Codex). */
 export function installationConnectionStatus(
   connection: z.infer<typeof ClaudeSetupConnectionSchema> | undefined,
   provider: string,

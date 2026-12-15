@@ -116,32 +116,20 @@ function resolveInstallationGenericGate(input: {
   inInstallation: boolean;
   multiEnvironment: boolean;
   shared: boolean;
-  sharedPending: boolean;
 }): { testID: string; message: string } | null {
   if (!input.interactiveGeneric || !input.inInstallation || input.shared) return null;
-  if (input.provider === "antigravity") {
-    if (input.providerId === "antigravity") {
-      return {
-        testID: "antigravity-default-cli-note",
-        message:
-          "This connection uses the Antigravity CLI login on this machine. To connect Antigravity for the whole installation, use Add connection in Accounts & profiles.",
-      };
-    }
-    if (input.sharedPending) {
-      return {
-        testID: "provider-login-checking",
-        message: "Checking sign-in...",
-      };
-    }
+  if (input.provider === "antigravity" && input.providerId === "antigravity") {
     return {
-      testID: "provider-login-installation-unsupported",
-      message: "Update every installation environment to sign in to Antigravity here.",
+      testID: "antigravity-default-cli-note",
+      message:
+        "This connection uses the Antigravity CLI login on this machine. To add another Antigravity account, use Add connection in Accounts & profiles.",
     };
   }
   if (input.multiEnvironment) {
     return {
       testID: "provider-login-installation-unsupported",
-      message: "Installation-wide sign-in is not yet supported for this provider.",
+      message:
+        "Sign-in for additional accounts is only available after migrating off the legacy Dev container in Settings > System > Workers.",
     };
   }
   return null;
@@ -165,8 +153,7 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
   const interactiveGeneric =
     isGeneric && (accounts?.loginMode === "oauth-code" || accounts?.loginMode === "device-code");
   if (accounts?.loginMode === "none") return null;
-  // Fail closed: never fall back to per-environment interactive OAuth/device-code sign-in
-  // inside a multi-environment installation (or any Antigravity installation) without coordinator sync.
+  // Fail closed on legacy multi-environment installations; Home-only installations sign in directly on the Host.
   const installationGate = resolveInstallationGenericGate({
     provider,
     providerId,
@@ -174,7 +161,6 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
     inInstallation,
     multiEnvironment,
     shared,
-    sharedPending: sharedStatus.pending,
   });
   if (installationGate) {
     return (

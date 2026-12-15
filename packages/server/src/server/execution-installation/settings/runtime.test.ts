@@ -1124,13 +1124,11 @@ test("prepareProviderAccounts requires genericAccountCreation and dispatches gen
     policy: {},
   };
   let genericSupported = true;
-  let antigravitySyncSupported = true;
   const client = {
     getLastServerInfoMessage: () => ({
       features: {
         installationSettingsAuthority: true,
         ...(genericSupported ? { genericAccountCreation: true } : {}),
-        ...(antigravitySyncSupported ? { antigravityInstallationSignIn: true } : {}),
       },
     }),
     createProviderAccount: vi.fn(async () => ({ providerId, name: "Antigravity Work" })),
@@ -1169,13 +1167,6 @@ test("prepareProviderAccounts requires genericAccountCreation and dispatches gen
     );
 
     client.createProviderAccount.mockClear();
-    antigravitySyncSupported = false;
-    await expect(environment.prepareProviderAccounts([withOptions])).rejects.toThrow(
-      "Update the daemon before creating shared account bindings.",
-    );
-    expect(client.createProviderAccount).not.toHaveBeenCalled();
-
-    antigravitySyncSupported = true;
     genericSupported = false;
     await expect(environment.prepareProviderAccounts([withOptions])).rejects.toThrow(
       "Update the daemon before creating shared account bindings.",

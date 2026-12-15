@@ -15,11 +15,6 @@ import {
   codexInstallationRequest,
   codexInstallationSignInAvailable,
 } from "./codex-installation-login";
-import {
-  antigravityAccountUsesInstallationSignIn,
-  antigravityInstallationRequest,
-  antigravityInstallationSignInAvailable,
-} from "./antigravity-installation-login";
 import { useCallback, useEffect, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type {
@@ -40,39 +35,28 @@ export function useOwnerAllowed(serverId?: string | null) {
 
 /**
  * Whether this account signs in once for the installation through the coordinator. Claude always
- * does inside an installation. Codex and managed Antigravity accounts do when the coordinator
- * runs Host-owned sign-in and, given a `providerId`, the installation created that account;
- * unlinked default accounts keep their machine-local CLI sign-in.
+ * does inside an installation. Codex does when the coordinator runs Host-owned sign-in and,
+ * given a `providerId`, the installation created that account; other providers (including
+ * Antigravity) sign in directly on the Home Host.
  */
 function resolveSharedInstallationProvider(provider: string): SharedInstallationProvider {
-  if (provider === "claude") return "claude";
-  if (provider === "antigravity") return "antigravity";
-  return "codex";
+  return provider === "claude" ? "claude" : "codex";
 }
 
 function installationConnectionQueryPrefix(provider: string): string {
-  if (provider === "claude") return "claude-setup-connection";
-  if (provider === "antigravity") return "antigravity-installation-connection";
-  return "codex-installation-connection";
+  return provider === "claude" ? "claude-setup-connection" : "codex-installation-connection";
 }
 
 function resolveSharedSignInDecision(input: {
   inInstallation: boolean;
   provider: string;
-  providerId?: string;
   codexAvailable: boolean | undefined;
   codexAccountShared: boolean | undefined;
-  antigravityAvailable: boolean | undefined;
-  antigravityAccountShared: boolean | undefined;
 }): boolean {
   if (!input.inInstallation) return false;
   if (input.provider === "claude") return true;
   if (input.provider === "codex") {
     return input.codexAvailable === true && input.codexAccountShared !== false;
-  }
-  if (input.provider === "antigravity") {
-    if (input.providerId === "antigravity") return false;
-    return input.antigravityAvailable === true && input.antigravityAccountShared !== false;
   }
   return false;
 }
@@ -105,40 +89,13 @@ export function useSharedInstallationSignInStatus(
     dataShape: "value",
     retry: false,
   });
-  const antigravityProbeEnabled =
-    ownerAllowed && inInstallation && provider === "antigravity" && providerId !== "antigravity";
-  const antigravity = useFetchQuery({
-    queryKey: ["antigravity-installation-sign-in", installation?.installationId],
-    queryFn: antigravityInstallationSignInAvailable,
-    enabled: antigravityProbeEnabled,
-    staleTimeMs: 60_000,
-    dataShape: "value",
-    retry: false,
-  });
-  const antigravityAccount = useFetchQuery({
-    queryKey: [
-      "antigravity-installation-account",
-      installation?.installationId,
-      serverId,
-      providerId,
-    ],
-    queryFn: () => antigravityAccountUsesInstallationSignIn(serverId!, providerId!),
-    enabled: antigravityProbeEnabled && antigravity.data === true && hasAccountId,
-    staleTimeMs: 60_000,
-    dataShape: "value",
-    retry: false,
-  });
   const shared = resolveSharedSignInDecision({
     inInstallation,
     provider,
-    providerId,
     codexAvailable: codex.data,
     codexAccountShared: codexAccount.data,
-    antigravityAvailable: antigravity.data,
-    antigravityAccountShared: antigravityAccount.data,
   });
-  const pending = antigravityProbeEnabled && antigravity.data === undefined && !antigravity.isError;
-  return { shared, pending };
+  return { shared, pending: false };
 }
 
 export function useSharedInstallationSignIn(
@@ -152,13 +109,12 @@ export function useSharedInstallationSignIn(
 
 /**
  * Whether connect-once is on for each provider: the coordinator runs Host-owned Claude refresh
- * (`claudeHostRefresh`), Host-owned Codex sign-in (`codexHostRefresh`), or Host-owned Antigravity
- * sign-in (`antigravityHostRefresh !== false`). Undefined while the coordinator has not answered.
+ * (`claudeHostRefresh`) or Host-owned Codex sign-in (`codexHostRefresh`). Undefined while the
+ * coordinator has not answered.
  */
 export function useInstallationConnectOnce(enabled: boolean): {
   claude: boolean | undefined;
   codex: boolean | undefined;
-  antigravity: boolean | undefined;
 } {
   const ownerAllowed = useOwnerAllowed();
   const installation = readExecutionInstallation();
@@ -179,18 +135,9 @@ export function useInstallationConnectOnce(enabled: boolean): {
     dataShape: "value",
     retry: false,
   });
-  const antigravity = useFetchQuery({
-    queryKey: ["antigravity-installation-sign-in", installation?.installationId],
-    queryFn: antigravityInstallationSignInAvailable,
-    enabled: active,
-    staleTimeMs: 60_000,
-    dataShape: "value",
-    retry: false,
-  });
   return {
     claude: claude.isError ? false : claude.data,
     codex: codex.isError ? false : codex.data,
-    antigravity: antigravity.isError ? false : antigravity.data,
   };
 }
 
@@ -223,7 +170,7 @@ function claudeUpgradeAvailabilityKey(
 
 /** "upgrade" runs a setup-token Claude account's in-place upgrade to full sign-in. */
 export type ProviderLoginFlow = "connect" | "upgrade";
-type SharedInstallationProvider = "claude" | "codex" | "antigravity";
+type SharedInstallationProvider = "claude" | "codex";
 
 async function installationLogin(
   provider: SharedInstallationProvider,
@@ -248,38 +195,7 @@ function installationRequest(
   attempt?: { attemptId: string },
 ) {
   if (provider === "claude") return claudeSetupRequest(serverId, providerId, operation, attempt);
-  if (provider === "antigravity")
-    return antigravityInstallationRequest(serverId, providerId, operation, attempt);
   return codexInstallationRequest(serverId, providerId, operation, attempt);
-}
-
-/**
- * Whether the coordinator reports that this named Antigravity account needs a new Host sign-in.
- */
-export function useAntigravityAccountNeedsSignIn(
-  serverId: string | null,
-  providerId: string,
-): boolean {
-  const ownerAllowed = useOwnerAllowed(serverId);
-  const installation = readExecutionInstallation();
-  const shared = useSharedInstallationSignIn(serverId, "antigravity", providerId);
-  const enabled = Boolean(serverId && ownerAllowed && shared && providerId !== "antigravity");
-  const connection = useFetchQuery({
-    queryKey: [
-      "antigravity-installation-connection",
-      installation?.installationId,
-      serverId,
-      providerId,
-    ],
-    queryFn: async () =>
-      (await antigravityInstallationRequest(serverId!, providerId, "read")).connection,
-    enabled,
-    refetchInterval: enabled ? 60_000 : false,
-    staleTimeMs: 30_000,
-    dataShape: "value",
-    retry: false,
-  });
-  return enabled && connection.data?.needsSignIn === true;
 }
 
 /**
@@ -377,7 +293,6 @@ export function useProviderLogin(
   const shared = useSharedInstallationSignIn(serverId, provider, providerId, accounts);
   const sharedProvider = resolveSharedInstallationProvider(provider);
   const sharedClaude = shared && provider === "claude";
-  const sharedAntigravity = shared && provider === "antigravity";
   const connected = ownerAllowed && (shared || hostConnected);
   const cache = useQueryClient();
   const key = useMemo(
@@ -411,11 +326,6 @@ export function useProviderLogin(
           return claudeUpgradeRequest(serverId!, providerId, "submit", submission);
         return (await claudeSetupRequest(serverId!, providerId, "submit", submission)).login;
       }
-      if (sharedAntigravity && typeof operation === "object") {
-        const submission = { attemptId: state.attemptId, code: operation.code };
-        return (await antigravityInstallationRequest(serverId!, providerId, "submit", submission))
-          .login;
-      }
       if (shared && typeof operation === "object")
         throw new Error("Codex sign-in uses a device code and takes no pasted code.");
       if (shared)
@@ -429,7 +339,7 @@ export function useProviderLogin(
     },
     onSuccess: async (state, operation) => {
       cache.setQueryData(key, state);
-      if ((sharedClaude || sharedAntigravity) && operation === "sign-out") await refreshUsage();
+      if (sharedClaude && operation === "sign-out") await refreshUsage();
     },
   });
   const enabled = Boolean((client || shared) && connected && !action.isPending);

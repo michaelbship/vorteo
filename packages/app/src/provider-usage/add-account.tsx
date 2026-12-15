@@ -48,7 +48,6 @@ import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { ProviderLoginPanel, type ConnectionOutcome } from "./login-panel";
 import { LiveAnnouncement } from "@/components/ui/visually-hidden";
 import { claudeFullSignInAvailable } from "./claude-setup-login";
-import { antigravityInstallationSignInAvailable } from "./antigravity-installation-login";
 import { openAccountForm, suggestedAccountName, type CreatedCodexAccount } from "./account-form";
 import { useProviderUsage } from "./use-provider-usage";
 import {
@@ -580,53 +579,19 @@ function resolveGenericSheetGate(input: {
   canManage: boolean;
   inInstallation: boolean;
   interactiveGeneric: boolean;
-  isAntigravity: boolean;
-  antigravityDaemonSupported: boolean;
-  antigravityCoordinatorData: boolean | undefined;
-  antigravityCoordinatorError: boolean;
-}): { message: string | null; waitingCoordinator: boolean } {
+}): string | null {
   if (!input.supported) {
-    return {
-      message:
-        input.serverCount > 1
-          ? "Update every installation environment to add accounts here."
-          : "Update this host to add accounts here.",
-      waitingCoordinator: false,
-    };
+    return input.serverCount > 1
+      ? "Update every installation environment to add accounts here."
+      : "Update this host to add accounts here.";
   }
   if (!input.canManage) {
-    return {
-      message: "This connection needs permission to manage the host before it can add an account.",
-      waitingCoordinator: false,
-    };
+    return "This connection needs permission to manage the host before it can add an account.";
   }
-  if (!input.inInstallation || !input.interactiveGeneric) {
-    return { message: null, waitingCoordinator: false };
+  if (input.inInstallation && input.interactiveGeneric && input.serverCount > 1) {
+    return "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.";
   }
-  if (!input.isAntigravity) {
-    return {
-      message:
-        input.serverCount > 1
-          ? "Adding this provider's accounts in a multi-environment installation is not supported yet."
-          : null,
-      waitingCoordinator: false,
-    };
-  }
-  if (
-    !input.antigravityDaemonSupported ||
-    input.antigravityCoordinatorData === false ||
-    input.antigravityCoordinatorError
-  ) {
-    return {
-      message:
-        "Update every installation environment to add Antigravity accounts with shared sign-in.",
-      waitingCoordinator: false,
-    };
-  }
-  return {
-    message: null,
-    waitingCoordinator: input.antigravityCoordinatorData !== true,
-  };
+  return null;
 }
 
 function GenericAccountSheet({
@@ -655,23 +620,6 @@ function GenericAccountSheet({
   const supported = serverIds.every((serverId) => support.get(serverId) === true);
   const interactiveGeneric =
     props.accounts.loginMode === "oauth-code" || props.accounts.loginMode === "device-code";
-  const isAntigravity = props.baseProviderId === "antigravity";
-  const antigravitySupport = useHostFeatureMap(
-    inInstallation && isAntigravity ? serverIds : [],
-    "antigravityInstallationSignIn",
-  );
-  const antigravityDaemonSupported =
-    !inInstallation ||
-    !isAntigravity ||
-    serverIds.every((serverId) => antigravitySupport.get(serverId) === true);
-  const antigravityCoordinator = useFetchQuery({
-    queryKey: ["antigravity-installation-sign-in", installation?.installationId],
-    queryFn: antigravityInstallationSignInAvailable,
-    enabled: inInstallation && isAntigravity && supported && antigravityDaemonSupported,
-    staleTimeMs: 60_000,
-    dataShape: "value",
-    retry: false,
-  });
   const permissions = useSessionStore(
     (state) => state.sessions[props.serverId]?.serverInfo?.permissions,
   );
@@ -696,18 +644,14 @@ function GenericAccountSheet({
     ),
     [header, onClose, props.baseProviderId],
   );
-  const { message, waitingCoordinator } = resolveGenericSheetGate({
+  const message = resolveGenericSheetGate({
     supported,
     serverCount: serverIds.length,
     canManage,
     inInstallation,
     interactiveGeneric,
-    isAntigravity,
-    antigravityDaemonSupported,
-    antigravityCoordinatorData: antigravityCoordinator.data,
-    antigravityCoordinatorError: antigravityCoordinator.isError,
   });
-  if (!message && !waitingCoordinator && config) {
+  if (!message && config) {
     return (
       <GenericAccountForm
         {...props}

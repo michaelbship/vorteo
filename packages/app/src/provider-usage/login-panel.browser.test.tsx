@@ -274,18 +274,16 @@ test("preserves claude-browser-login and claude-login-code test IDs", async () =
     .toHaveAttribute("placeholder", "Paste the code");
 });
 
-test("fails closed inside a multi-environment installation when shared coordinator sign-in is unavailable", () => {
-  sessionState.installation = {
-    installationId: "inst-1",
-    environments: [
-      { kind: "host", serverId: "host" },
-      { kind: "container", serverId: "dev" },
-    ],
-  };
+test("allows direct Home Host Antigravity sign-in on a Host-only installation and fails closed on a legacy multi-environment installation", () => {
   vi.mocked(useSharedInstallationSignIn).mockReturnValue(false);
   vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: false });
   vi.mocked(useProviderLogin).mockReturnValue(makeLogin({ status: "idle" }));
 
+  // Host-only installation: managed Antigravity account signs in directly on Home Host.
+  sessionState.installation = {
+    installationId: "inst-host-only",
+    environments: [{ kind: "host", serverId: "host" }],
+  };
   renderPanel({
     serverId: "host",
     providerId: "antigravity-account-1",
@@ -294,14 +292,12 @@ test("fails closed inside a multi-environment installation when shared coordinat
     providerLabel: "Antigravity",
     accounts: ANTIGRAVITY_ACCOUNTS,
   });
-
   expect(
     container.querySelector('[data-testid="provider-login-installation-unsupported"]'),
-  ).not.toBeNull();
-  expect(container.querySelector('[data-testid="provider-login-panel"]')).toBeNull();
-});
+  ).toBeNull();
+  expect(container.textContent).toContain("Open Antigravity sign-in");
 
-test("shows neutral checking state while Antigravity coordinator probe is pending, and renders shared panel once ready", () => {
+  // Legacy multi-environment installation: fails closed and points to Workers migration.
   sessionState.installation = {
     installationId: "inst-1",
     environments: [
@@ -309,26 +305,6 @@ test("shows neutral checking state while Antigravity coordinator probe is pendin
       { kind: "container", serverId: "dev" },
     ],
   };
-  vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: true });
-  vi.mocked(useProviderLogin).mockReturnValue(makeLogin({ status: "idle" }));
-
-  renderPanel({
-    serverId: "host",
-    providerId: "antigravity-account-1",
-    name: "Antigravity 1",
-    provider: "antigravity",
-    providerLabel: "Antigravity",
-    accounts: ANTIGRAVITY_ACCOUNTS,
-  });
-
-  expect(container.querySelector('[data-testid="provider-login-checking"]')).not.toBeNull();
-  expect(
-    container.querySelector('[data-testid="provider-login-installation-unsupported"]'),
-  ).toBeNull();
-
-  vi.mocked(useSharedInstallationSignIn).mockReturnValue(true);
-  vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: true, pending: false });
-  vi.mocked(useProviderLogin).mockReturnValue(makeLogin({ status: "idle" }, { shared: true }));
   act(() =>
     root.render(
       <ProviderLoginPanel
@@ -341,20 +317,16 @@ test("shows neutral checking state while Antigravity coordinator probe is pendin
       />,
     ),
   );
-  expect(container.querySelector('[data-testid="provider-login-checking"]')).toBeNull();
-  expect(container.textContent).toContain(
-    "Sign in once. Every environment in this installation uses this connection.",
-  );
-  expect(container.textContent).toContain("Connect Antigravity");
+  const gate = container.querySelector('[data-testid="provider-login-installation-unsupported"]');
+  expect(gate).not.toBeNull();
+  expect(gate?.textContent).toContain("migrating off the legacy Dev container");
+  expect(container.querySelector('[data-testid="provider-login-panel"]')).toBeNull();
 });
 
 test("shows CLI note for unlinked default antigravity entry inside an installation instead of an update error", () => {
   sessionState.installation = {
     installationId: "inst-1",
-    environments: [
-      { kind: "host", serverId: "host" },
-      { kind: "container", serverId: "dev" },
-    ],
+    environments: [{ kind: "host", serverId: "host" }],
   };
   vi.mocked(useSharedInstallationSignIn).mockReturnValue(false);
   vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: false });

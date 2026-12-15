@@ -7,14 +7,32 @@ import type { InstallationProvider } from "@getpaseo/protocol/installation-provi
 import type { ProviderUsage } from "./types";
 import { AddClaudeAccountButton, AddProviderAccountButton } from "./add-account";
 
+const HOST_ONLY_ENVIRONMENTS: Array<{
+  kind: "host" | "container";
+  serverId: string;
+  endpoint: string;
+  useTls: boolean;
+}> = [{ kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true }];
+const MULTI_ENVIRONMENTS: Array<{
+  kind: "host" | "container";
+  serverId: string;
+  endpoint: string;
+  useTls: boolean;
+}> = [
+  { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
+  { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
+];
+
 const state = vi.hoisted(() => ({
   definitions: [] as InstallationProvider[],
   usage: [] as unknown[],
   entries: [] as unknown[],
   client: null as unknown,
   feature: true,
-  antigravityFeature: true,
-  antigravityCoordinatorAvailable: true,
+  environments: [
+    { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
+    { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
+  ] as Array<{ kind: "host" | "container"; serverId: string; endpoint: string; useTls: boolean }>,
   loginPanelProps: null as Record<string, unknown> | null,
   savedUpdates: [] as unknown[],
 }));
@@ -55,15 +73,13 @@ vi.mock("@/execution-installation/owner-access", () => ({
 }));
 vi.mock("@/execution-installation/policy", () => ({
   findInstallationEnvironment: (_installation: unknown, serverId: string) =>
-    ["host", "dev"].includes(serverId) ? { serverId } : null,
+    state.environments.find((environment) => environment.serverId === serverId) ?? null,
   readExecutionInstallation: () => ({
     installationId: "installation",
-    environments: [
-      { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
-      { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
-    ],
+    environments: state.environments,
   }),
-  installationHasDev: () => true,
+  installationHasDev: () =>
+    state.environments.some((environment) => environment.kind === "container"),
 }));
 vi.mock("@/execution-installation/settings", () => ({
   requestInstallationSettings: vi.fn(
@@ -107,16 +123,7 @@ vi.mock("@/hooks/use-daemon-config", () => ({
 }));
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: () => state.feature,
-  useHostFeatureMap: (serverIds: string[], feature?: string) =>
-    new Map(
-      serverIds.map((id) => [
-        id,
-        feature === "antigravityInstallationSignIn" ? state.antigravityFeature : state.feature,
-      ]),
-    ),
-}));
-vi.mock("./antigravity-installation-login", () => ({
-  antigravityInstallationSignInAvailable: vi.fn(async () => state.antigravityCoordinatorAvailable),
+  useHostFeatureMap: (serverIds: string[]) => new Map(serverIds.map((id) => [id, state.feature])),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => state.client,
@@ -139,8 +146,7 @@ beforeEach(async () => {
   state.entries = [];
   state.client = null;
   state.feature = true;
-  state.antigravityFeature = true;
-  state.antigravityCoordinatorAvailable = true;
+  state.environments = [...MULTI_ENVIRONMENTS];
   state.loginPanelProps = null;
   state.savedUpdates = [];
 });
@@ -239,7 +245,8 @@ const antigravityAccounts = {
 const oauthCodeAccounts = { loginMode: "oauth-code" as const };
 const noLoginAccounts = { loginMode: "none" as const };
 
-test("AddProviderAccountButton creates a generic account with options and hands off to login panel", async () => {
+test("AddProviderAccountButton creates a generic Antigravity account on a Host-only installation and hands off to login panel", async () => {
+  state.environments = [...HOST_ONLY_ENVIRONMENTS];
   const createProviderAccount = vi.fn(async (_base: string, _creationId: string, name: string) => ({
     providerId: "antigravity-account-1111",
     name,
@@ -360,8 +367,8 @@ test("AddProviderAccountButton skips ProviderLoginPanel when loginMode is none",
   ).toBe("Custom 1 added.");
 });
 
-test("AddProviderAccountButton fails closed when antigravityInstallationSignIn is missing or generic OAuth provider has no installation sync", async () => {
-  state.antigravityFeature = false;
+test("AddProviderAccountButton fails closed for interactive OAuth providers on a legacy multi-environment installation", async () => {
+  state.environments = [...MULTI_ENVIRONMENTS];
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -382,7 +389,7 @@ test("AddProviderAccountButton fails closed when antigravityInstallationSignIn i
     document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
   });
   expect(document.querySelector('[data-testid="sheet"]')?.textContent).toContain(
-    "Update every installation environment to add Antigravity accounts with shared sign-in.",
+    "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.",
   );
   expect(document.querySelector('[data-testid="antigravity-account-create"]')).toBeNull();
 });

@@ -469,12 +469,6 @@ function hasAccountCreationCapabilities(
   if (features?.installationSettingsAuthority !== true) return false;
   if (features[ACCOUNT_CREATION_CAPABILITY[setup.provider]] !== true) return false;
   if (setup.signIn === "full" && features.claudeFullSignIn !== true) return false;
-  if (
-    setup.provider === "generic" &&
-    setup.baseProviderId === "antigravity" &&
-    features.antigravityInstallationSignIn !== true
-  )
-    return false;
   return true;
 }
 

@@ -2907,8 +2907,6 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: true,
         codexInstallationSignIn: true,
-        // COMPAT(antigravityInstallationSignIn): added after v26.12.1302. Host binding/lease and Dev projection routes for Host-owned Antigravity sign-in.
-        antigravityInstallationSignIn: true,
         // COMPAT(codexAccountAdoption): added after v26.11.2100, remove gate after 2027-05-24.
         codexAccountAdoption: true,
         // COMPAT(codexLegacyPinByPath): added after v26.11.2100, remove gate after 2027-05-25.

@@ -5100,8 +5100,6 @@ export const ServerInfoStatusPayloadSchema = z
         claudeSignInUpgrade: z.boolean().optional(),
         // COMPAT(codexInstallationSignIn): receives Host-owned Codex sign-in projections.
         codexInstallationSignIn: z.boolean().optional(),
-        // COMPAT(antigravityInstallationSignIn): added after v26.12.1302. Host binding/lease and Dev projection routes for Host-owned Antigravity sign-in.
-        antigravityInstallationSignIn: z.boolean().optional(),
         // COMPAT(codexAccountAdoption): added after v26.11.2100. Host refresh lease and adoption of legacy Codex accounts.
         codexAccountAdoption: z.boolean().optional(),
         // COMPAT(codexLegacyPinByPath): added after v26.11.2100. Dev identifies an adopted legacy Codex home by real path and serves its inspect operation.

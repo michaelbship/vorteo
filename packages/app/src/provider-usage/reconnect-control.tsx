@@ -2,11 +2,7 @@ import { AddClaudeAccountButton } from "./add-account";
 import { claudeProviderConnectsToInstallation } from "./claude-setup-login";
 import { ProviderLoginPanel, StatusLine, type ConnectionOutcome } from "./login-panel";
 import type { ConnectionStatus } from "./claude-connection-status";
-import {
-  useAntigravityAccountNeedsSignIn,
-  useClaudeAccountNeedsSignIn,
-  useSharedInstallationSignIn,
-} from "./use-provider-login";
+import { useClaudeAccountNeedsSignIn, useSharedInstallationSignIn } from "./use-provider-login";
 import { useCodexAdoptionOffered } from "./codex-adoption";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
@@ -532,27 +528,19 @@ function useConnectionAction(
     providers: config?.providers,
     entries,
   });
-  const isAntigravityAccount = baseProviderId === "antigravity" && isGenericAccountBinding;
-  let sharedSignInProvider: "claude" | "codex" | "antigravity" = "codex";
-  if (claude) sharedSignInProvider = "claude";
-  else if (isAntigravityAccount) sharedSignInProvider = "antigravity";
+  const sharedSignInProvider: "claude" | "codex" = claude ? "claude" : "codex";
   // Installation accounts always offer their connection panel, which shows Dev synchronization.
   const installationSignIn = useSharedInstallationSignIn(
-    accountKind || isAntigravityAccount ? serverId : null,
+    accountKind ? serverId : null,
     sharedSignInProvider,
-    accountKind || isAntigravityAccount ? providerId : undefined,
+    accountKind ? providerId : undefined,
   );
   // A legacy Codex account the coordinator could adopt offers the panel that adopts it.
   const adoptable = useCodexAdoptionOffered(codex ? serverId : null, providerId);
   const shared = installationSignIn || adoptable;
-  // The coordinator knows when a named Claude or Antigravity account's Host grant is gone, even
+  // The coordinator knows when a named Claude account's Host grant is gone, even
   // while its last usage reading still looks fine.
-  const claudeNeedsSignIn = useClaudeAccountNeedsSignIn(claude ? serverId : null, providerId);
-  const antigravityNeedsSignIn = useAntigravityAccountNeedsSignIn(
-    isAntigravityAccount ? serverId : null,
-    providerId,
-  );
-  const coordinatorNeedsSignIn = claudeNeedsSignIn || antigravityNeedsSignIn;
+  const coordinatorNeedsSignIn = useClaudeAccountNeedsSignIn(claude ? serverId : null, providerId);
   const action = resolveConnectionActionLabel({
     coordinatorNeedsSignIn,
     providerId,

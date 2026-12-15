@@ -99,8 +99,6 @@ import { mountProviderSecretsRoutes } from "./accounts/provider-secrets-routes.j
 import type { ProviderSecretsRuntime } from "./accounts/provider-secrets-runtime.js";
 import { mountCodexSignInRoutes } from "./accounts/codex-signin-routes.js";
 import type { CodexSignInRuntime } from "./accounts/codex-signin-runtime.js";
-import { mountAntigravitySignInRoutes } from "./accounts/antigravity-signin-routes.js";
-import type { AntigravitySignInRuntime } from "./accounts/antigravity-signin-runtime.js";
 import {
   SkillSourceSchema,
   InstallationSkillSchema,
@@ -809,13 +807,11 @@ function mountAccountSignInRoutes(
     claudeSetup?: ClaudeSetupRuntime;
     claudeOAuth?: ClaudeOAuthRuntime;
     codexSignIn?: CodexSignInRuntime;
-    antigravitySignIn?: AntigravitySignInRuntime;
   },
 ): void {
   if (runtimes.claudeSetup) mountClaudeSetupRoutes(app, runtimes.claudeSetup);
   if (runtimes.claudeOAuth) mountClaudeOAuthRoutes(app, runtimes.claudeOAuth);
   if (runtimes.codexSignIn) mountCodexSignInRoutes(app, runtimes.codexSignIn);
-  if (runtimes.antigravitySignIn) mountAntigravitySignInRoutes(app, runtimes.antigravitySignIn);
 }
 
 export function createInstallationServer(
@@ -841,7 +837,6 @@ export function createInstallationServer(
   restartHolds?: unknown,
   /** The private restart progress history, read by main.ts at startup. Omitted in tests. */
   restartProgress?: unknown,
-  antigravitySignIn?: AntigravitySignInRuntime,
 ) {
   mkdirSync(config.stateDir, { recursive: true, mode: 0o700 });
   const instructionRequests = new InstructionRequests(
@@ -3070,7 +3065,7 @@ export function createInstallationServer(
     sessionHostStatusCache = null;
     void restarts.drain().catch(() => logger.error("Session host lifecycle journal failed"));
   });
-  mountAccountSignInRoutes(app, { claudeSetup, claudeOAuth, codexSignIn, antigravitySignIn });
+  mountAccountSignInRoutes(app, { claudeSetup, claudeOAuth, codexSignIn });
   if (providerSecrets)
     mountProviderSecretsRoutes(app, providerSecrets, (req) => {
       const kind = instructionRequester(req);
