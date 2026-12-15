@@ -48,6 +48,7 @@ import type {
   NodePairingOffer,
   NodeRegisterInput,
   NodeSummary,
+  NodeUpdateResult,
 } from "@getpaseo/protocol/nodes";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
@@ -2183,6 +2184,20 @@ export class DaemonClient {
       });
   }
 
+  supportsExecutionNodeUpdate(): boolean {
+    // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    return this.lastServerInfoMessage?.features?.executionNodeUpdate === true;
+  }
+
+  requireExecutionNodeUpdate(): void {
+    this.requireExecutionNodes();
+    if (!this.supportsExecutionNodeUpdate())
+      throw Object.assign(
+        new Error("Update the managing daemon to trigger remote Worker updates"),
+        { code: "unsupported_capability" },
+      );
+  }
+
   async listNodes(): Promise<NodeSummary[]> {
     this.requireExecutionNodes();
     return (
@@ -2281,6 +2296,24 @@ export class DaemonClient {
         responseType: "nodes.drain.response",
       })
     ).node;
+  }
+
+  async updateNode(
+    nodeId: string,
+    options?: { tag?: string; channel?: "beta" | "stable"; dryRun?: boolean },
+  ): Promise<{ result: NodeUpdateResult; node: NodeSummary }> {
+    this.requireExecutionNodeUpdate();
+    const res = await this.sendCorrelatedSessionRequest({
+      message: {
+        type: "nodes.update.request",
+        nodeId,
+        ...(options?.tag ? { tag: options.tag } : {}),
+        ...(options?.channel ? { channel: options.channel } : {}),
+        ...(options?.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+      },
+      responseType: "nodes.update.response",
+    });
+    return { result: res.result, node: res.node };
   }
   async openHostRoute(serverId: string, scopeId: string): Promise<string> {
     this.requireConnectedHosts();

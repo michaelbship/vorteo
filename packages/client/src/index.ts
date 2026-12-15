@@ -17,6 +17,7 @@ export type {
   NodeStatus,
   NodeSummary,
   NodeTelemetry,
+  NodeUpdateResult,
 } from "@getpaseo/protocol/nodes";
 import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";

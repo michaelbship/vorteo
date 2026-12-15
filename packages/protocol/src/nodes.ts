@@ -88,6 +88,9 @@ export const NodeSummarySchema = z.object({
   auditHeadSeq: z.number(),
   auditHeadId: z.string().optional(),
   draining: z.boolean(),
+  // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+  updateState: z.string().optional(),
+  updateError: z.string().optional(),
   tailscaleWarning: z.string().optional(),
   lastSeenAt: z.string().nullable(),
   error: z.string().nullable(),
@@ -194,6 +197,25 @@ export const NodesDrainRequestSchema = z.object({
   draining: z.boolean(),
 });
 
+export const NodeUpdateResultSchema = z.object({
+  accepted: z.boolean(),
+  status: z.string(),
+  currentVersion: z.string(),
+  targetVersion: z.string().optional(),
+  channel: z.string().optional(),
+  message: z.string().optional(),
+});
+export type NodeUpdateResult = z.infer<typeof NodeUpdateResultSchema>;
+
+export const NodesUpdateRequestSchema = z.object({
+  type: z.literal("nodes.update.request"),
+  requestId: z.string(),
+  nodeId: z.string().min(1).max(128),
+  tag: z.string().max(128).optional(),
+  channel: z.enum(["beta", "stable"]).optional(),
+  dryRun: z.boolean().optional(),
+});
+
 // Dotted RPC responses
 export const NodesListResponseSchema = z.object({
   type: z.literal("nodes.list.response"),
@@ -252,6 +274,15 @@ export const NodesDrainResponseSchema = z.object({
   type: z.literal("nodes.drain.response"),
   payload: z.object({
     requestId: z.string(),
+    node: NodeSummarySchema,
+  }),
+});
+
+export const NodesUpdateResponseSchema = z.object({
+  type: z.literal("nodes.update.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: NodeUpdateResultSchema,
     node: NodeSummarySchema,
   }),
 });

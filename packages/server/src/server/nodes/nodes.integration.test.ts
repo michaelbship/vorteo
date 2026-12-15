@@ -273,5 +273,10 @@ describe("ExecutionNodeRegistry <-> live Go vorteo-node integration", () => {
     expect(
       scopedAudit.entries.some((e) => e.action === "exec.submit" && e.decision === "denied"),
     ).toBe(true);
+
+    // 6. Host-initiated update policy enforcement (scoped-user refuses by default)
+    await expect(registry.updateNode(scopedNodeId, { dryRun: true })).rejects.toThrow(
+      /host-initiated updates are disabled/i,
+    );
   }, 60_000);
 });
