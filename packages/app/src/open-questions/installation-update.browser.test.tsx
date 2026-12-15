@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   push: vi.fn(),
   confirm: vi.fn(async () => false),
   decide: vi.fn(),
+  cancelsRunning: undefined as true | undefined,
   upgrade: {
     id: "sample",
     release: "release-26.12.200-beta",
@@ -40,7 +41,18 @@ vi.mock("@/hooks/use-archive-agent", () => ({
 }));
 vi.mock("@/execution-installation/panel", () => ({
   useInstallationOwnerClient: () => ({}),
+  useInstallationOwnerAccess: () => ({ unlocked: true }),
+  useInstallationSystemModel: () => null,
   InstallationRestartBanner: () => null,
+  // The System section (components/sidebar/global-system-card.tsx) now holds the update card.
+  SYSTEM_ATTENTION_ICON: null,
+  useSystemAttention: () => ({
+    items: [],
+    count: 0,
+    label: "System needs attention (0)",
+    locked: false,
+  }),
+  useOpenSystemHealth: () => () => {},
 }));
 vi.mock("@/execution-installation/maintenance-status", () => ({
   MaintenanceSidebarRow: () => null,
@@ -55,6 +67,7 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => ({
       available: true,
       policy: { mode: "automatic", channel: "beta" },
       upgrades: [mocks.upgrade],
+      cancelsRunning: mocks.cancelsRunning,
     },
   }),
   useInstallationUpgradeActions: () => ({ decide: { mutate: mocks.decide } }),
@@ -64,6 +77,7 @@ beforeEach(() => {
   mocks.push.mockClear();
   mocks.confirm.mockClear();
   mocks.decide.mockClear();
+  mocks.cancelsRunning = undefined;
   mocks.upgrade = {
     id: "sample",
     release: "release-26.12.200-beta",
@@ -232,6 +246,32 @@ it("confirms cancellation and deferral separately on a narrow sidebar without fo
     expect(mocks.decide).toHaveBeenLastCalledWith({
       upgrade: mocks.upgrade,
       decision: "defer-dev",
+    });
+  } finally {
+    act(() => root.unmount());
+    node.remove();
+  }
+});
+
+it("offers Cancel install on a running install only when the coordinator supports it", async () => {
+  const node = document.createElement("div");
+  document.body.append(node);
+  const root = createRoot(node);
+  const cancel = page.getByRole("button", { name: "Cancel install" });
+  try {
+    act(() => root.render(<SidebarStatusRows />));
+    await expect.element(page.getByRole("button", { name: "View status" })).toBeVisible();
+    await expect.element(cancel).not.toBeInTheDocument();
+
+    mocks.cancelsRunning = true;
+    act(() => root.render(<SidebarStatusRows surface="phone-settings" />));
+    await cancel.click();
+    expect(mocks.decide).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(true);
+    await cancel.click();
+    expect(mocks.decide).toHaveBeenCalledWith({
+      upgrade: mocks.upgrade,
+      decision: "cancel-running",
     });
   } finally {
     act(() => root.unmount());

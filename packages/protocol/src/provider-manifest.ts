@@ -292,6 +292,24 @@ export function getAgentProviderDefinition(
 export const BUILTIN_PROVIDER_IDS = AGENT_PROVIDER_DEFINITIONS.map((d) => d.id);
 export const AGENT_PROVIDER_IDS = BUILTIN_PROVIDER_IDS;
 
+/**
+ * Providers with a built-in usage reader behind the Quota card, agent providers or not. The
+ * daemon reads each one's account in the background unless its config entry says
+ * `enabled: false`; the server's reader list is typed against this one.
+ */
+export const PROVIDER_USAGE_READER_IDS = [
+  "claude",
+  "codex",
+  "copilot",
+  "cursor",
+  "zai",
+  "grok",
+  "kimi",
+  "minimax",
+  "antigravity",
+] as const;
+export type ProviderUsageReaderId = (typeof PROVIDER_USAGE_READER_IDS)[number];
+
 export const AgentProviderSchema = z.string();
 
 export function isValidAgentProvider(

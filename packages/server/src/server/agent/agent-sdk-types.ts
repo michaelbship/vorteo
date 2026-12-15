@@ -1,3 +1,5 @@
+import type { ProviderDetection } from "@getpaseo/protocol/agent-types";
+import type { ClaudeModelFamily } from "@getpaseo/protocol/usage-limit";
 import type { CompactionInspection } from "@getpaseo/protocol/messages";
 import type { SkillSnapshot } from "@getpaseo/protocol/skill-library";
 import type { AgentContextBreakdown } from "@getpaseo/protocol/agent-context";
@@ -29,6 +31,7 @@ import type {
   ProviderResetOutcome,
   ProviderResetSnapshot,
 } from "@getpaseo/protocol/provider-reset";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentBackgroundWorkItem } from "@getpaseo/protocol/agent-background-work";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -167,6 +170,11 @@ export interface ProviderSnapshotEntry {
   description?: string;
   iconSvg?: string;
   defaultModeId?: string | null;
+  /** Why a provider's own sign-in cannot be used; see the protocol's ProviderSnapshotEntry. */
+  detected?: ProviderDetection;
+  /** A stable code for `error`, such as gateway_key_rejected. */
+  errorCode?: string;
+  accounts?: ProviderAccountMetadata;
 }
 
 export interface AgentCreateConfigParent {
@@ -248,6 +256,8 @@ export type AgentPromptInput = string | AgentPromptContentBlock[];
 export interface UsageLimitReport {
   resetsAt?: string;
   window?: string;
+  /** The Claude model family the limit named, such as Fable, when it named one. */
+  claudeModelFamily?: ClaudeModelFamily;
   /** True when the turn failed before running tools or producing substantive work. */
   unproductive?: boolean;
 }
@@ -267,6 +277,8 @@ export interface AgentRunOptions {
   resumeFrom?: AgentPersistenceHandle;
   maxThinkingTokens?: number;
   clientMessageId?: string;
+  /** Trusted runtime-only: the owner's own "send now" overrides the account order's hold. */
+  accountOrderOverride?: boolean;
 }
 
 export interface AgentSteerOptions extends AgentRunOptions {
@@ -1156,6 +1168,14 @@ export interface AgentClient {
     input: ImportProviderSessionInput,
     launchEnv?: Record<string, string>,
   ): Promise<ConversationSettingsReading | null>;
+  /**
+   * Names the service this account talks to, in the form `NativeSessionLocation.backend` uses.
+   * Two accounts of one family with equal names reach the same vendor. `unsure` when the
+   * account's own settings could not be read with certainty. Never a credential.
+   */
+  describeServiceBackend?(
+    launchEnv?: Record<string, string>,
+  ): Promise<{ backend: string; unsure?: boolean }>;
   assertPublicHistory?(
     input: Partial<Pick<ImportProviderSessionInput, "cwd">> &
       Pick<ImportProviderSessionInput, "providerHandleId">,
@@ -1166,6 +1186,12 @@ export interface AgentClient {
    * Returns true if available, false otherwise.
    */
   isAvailable(signal?: AbortSignal, options?: FetchCatalogOptions): Promise<boolean>;
+  /**
+   * Why an unavailable client is unavailable, as the error its snapshot entry should carry
+   * (with its `errorCode`), or null for a plain "unavailable". Read only after `isAvailable`
+   * answered false; it must start no process and make no network call.
+   */
+  unavailableReason?(): Promise<Error | null>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
   /** Account management only. Never attach this operation to the agent tool catalog. */
   openResetCreditSession?(): Promise<ProviderResetCreditSession>;
@@ -1174,6 +1200,19 @@ export interface AgentClient {
   /** Construct protection before native connection. Unsupported providers must not fall back. */
   openQuotaGovernedSession?(input: QuotaGovernedSessionInput): Promise<AgentSession>;
   openAccountLoginSession?(): Promise<ProviderLoginSession>;
+  /**
+   * The command an owner types to set a goal the provider keeps for itself and does not offer
+   * as `AgentSession.goals`, such as Claude Code's `/goal`.
+   */
+  readonly nativeGoalCommand?: string;
+  /**
+   * The objective of an active goal kept inside a native session, for a provider that names a
+   * `nativeGoalCommand`. Reads only. Null when none is active or known.
+   */
+  readNativeGoal?(
+    handle: AgentPersistenceHandle,
+    launchEnv?: Record<string, string>,
+  ): Promise<string | null>;
   /**
    * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
    * Called when Paseo archives an agent so the provider's own UI reflects the same state.

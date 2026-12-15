@@ -45,9 +45,11 @@ function readSetup(root) {
   if (record.phase !== "started")
     throw new Error("Finish installing this installation before turning on durable sessions.");
   const config = readJson(record.configFile);
-  if (!config.sourceUpdates?.currentReleaseLink || !config.host?.startupValidation)
+  const currentReleaseLink =
+    config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
+  if (!currentReleaseLink || !config.host?.startupValidation)
     throw new Error(
-      "Durable sessions need Host source updates through the current release link. Complete the one-time Host setup in docs/execution-installation.md first; nothing was changed.",
+      "Durable sessions need a Host release link and startup validation. Complete the one-time Host setup in docs/execution-installation.md first; nothing was changed.",
     );
   return { record, client: readJson(path.join(root, "host-agent.json")) };
 }

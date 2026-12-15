@@ -309,6 +309,20 @@ export function upgradeDurationText(
 }
 
 /**
+ * The facts of `upgradeDurationText` and the release card on one short line, for the compact
+ * sidebar card: what restarts, how long, and that a safety snapshot comes first.
+ */
+export function upgradeFactsLine(
+  estimate: UpgradeDurationEstimate | null,
+  hasDev: boolean,
+): string {
+  const restart = hasDev ? "Restarts the Host and Dev" : "Restarts the Host";
+  let time = hasDev ? "about 20 to 30 min" : "about 5 to 15 min";
+  if (estimate) time = `last time about ${minutes(estimate.totalMs)} min`;
+  return `${restart} · ${time} · safety snapshot first`;
+}
+
+/**
  * What approval does and how long it should take. `whenIdle` describes the path that waits for
  * agents to finish; `upgrades` is the installation's history, for the duration estimate.
  */
@@ -356,21 +370,39 @@ export function canRetryUpgradeWait(
 }
 
 /**
+ * The coordinator accepts Cancel install for this upgrade: it is approved or running, at any
+ * step, and the coordinator reports `cancelsRunning`.
+ */
+export function canCancelInstall(
+  status: Pick<UpgradeStatus, "cancelsRunning"> | null | undefined,
+  upgrade: Pick<InstallationUpgrade, "status">,
+): boolean {
+  // COMPAT(cancelsRunning): added 2026-12-14. Older coordinators refuse `cancel-running` and
+  // end a running upgrade only at a safe wait. Remove the gate after 2027-06-14, once every
+  // coordinator in use reports the flag.
+  return status?.cancelsRunning === true && ACTIVE_RUNNING.has(upgrade.status);
+}
+const ACTIVE_RUNNING: ReadonlySet<string> = new Set(["approved", "running"]);
+
+/**
  * What the owner can decide on an upgrade. Pending ones offer the install choices; one waiting
  * for current work offers Install now, which ends the wait on coordinators with update policies.
+ * An install under way ends with Cancel install, which also replaces Cancel remaining steps at
+ * a safe wait, so one button stops it at every step.
  */
 export function upgradeDecisions(
   status: UpgradeStatus | null | undefined,
   upgrade: InstallationUpgrade,
 ): UpgradeDecision["decision"][] {
   if (upgrade.status === "pending") return pendingUpgradeDecisions(status);
+  const cancel = canCancelInstall(status, upgrade);
   if (upgrade.safeWait) {
     if (upgrade.status === "failed")
       return canRetryUpgradeWait(status, upgrade) ? ["retry-wait"] : [];
     if (upgrade.status === "running") {
       const actions: UpgradeDecision["decision"][] = [];
       if (upgrade.safeWait.step === "dev") actions.push("defer-dev");
-      actions.push("cancel-remaining");
+      actions.push(cancel ? "cancel-running" : "cancel-remaining");
       if (upgrade.safeWait.reason === "work" && upgrade.restart === "after-work")
         actions.push("approve");
       return actions;
@@ -379,7 +411,10 @@ export function upgradeDecisions(
   const waiting =
     (upgrade.status === "approved" || upgrade.status === "running") &&
     upgrade.restart === "after-work";
-  return waiting && supportsUpdatePolicy(status) ? ["approve"] : [];
+  const actions: UpgradeDecision["decision"][] =
+    waiting && supportsUpdatePolicy(status) ? ["approve"] : [];
+  if (cancel) actions.push("cancel-running");
+  return actions;
 }
 
 /** "release-26.10.3001-beta" reads as "26.10.3001 beta". */

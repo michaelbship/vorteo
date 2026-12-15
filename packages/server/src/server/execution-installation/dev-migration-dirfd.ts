@@ -460,7 +460,7 @@ export async function openDirFdSession(
   options?: DirFdSessionOptions,
 ): Promise<DirFdSession> {
   if (options?.createRoot) {
-    await mkdir(rootDir, { recursive: true });
+    await mkdir(rootDir, { recursive: true, mode: 0o700 });
   }
   const rootHandle = await open(
     rootDir,

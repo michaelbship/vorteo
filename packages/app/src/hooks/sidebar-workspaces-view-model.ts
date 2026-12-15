@@ -359,7 +359,12 @@ export interface ManagedWorkspacePlacement {
 }
 
 function retainsNativeProject(workspace: WorkspaceDescriptor): boolean {
-  return Boolean(workspace.protected || workspace.standing || workspace.factoryMembership);
+  return Boolean(
+    workspace.protected ||
+    workspace.standing ||
+    workspace.systemMembership ||
+    workspace.factoryMembership,
+  );
 }
 
 export function collectManagedWorkspacePlacements(input: {

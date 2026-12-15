@@ -626,6 +626,13 @@ describe("install.sh", () => {
     assert.equal(head(), releaseSha);
     const plan = box.calls().findLast((call) => call.tool === "engine" && call.argv[0] === "plan");
     assert.ok(plan.argv.includes("--revision") && plan.argv.includes(releaseSha));
+    // The release comes from its repository by address: an adopted checkout's origin can be
+    // a remote without release tags, which stopped an upgrade on 2026-12-14.
+    const fetch = box
+      .calls()
+      .findLast((call) => call.tool === "git" && call.argv.includes("fetch"));
+    assert.ok(fetch.argv.includes("https://github.com/terran-labs/vorteo.git"));
+    assert.equal(fetch.argv.includes("origin"), false);
   });
 
   test("settings change while upgrading, defaulting to their values now", () => {

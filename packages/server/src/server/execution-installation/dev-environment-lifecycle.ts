@@ -68,60 +68,71 @@ interface LifecycleOptions {
   liveRetryDelayMs?: number;
 }
 
+function withUpdatedMigrationResult(
+  status: DevEnvironmentStatus,
+  patch: Partial<NonNullable<NonNullable<DevEnvironmentStatus["migration"]>["result"]>>,
+): DevEnvironmentStatus {
+  const migration = status.migration;
+  if (!migration?.result) return status;
+  return {
+    ...status,
+    migration: {
+      ...migration,
+      result: { ...migration.result, ...patch },
+    },
+  };
+}
+
+function receiptMatchesCurrentStage(
+  status: DevEnvironmentStatus,
+  receipt: Awaited<ReturnType<typeof readDevRegistryImportStatus>>["receipt"],
+): receipt is Extract<
+  NonNullable<Awaited<ReturnType<typeof readDevRegistryImportStatus>>["receipt"]>,
+  { status: "applied" }
+> {
+  const migration = status.migration;
+  if (receipt?.status !== "applied" || !migration?.result) return false;
+  if (receipt.sourceDigest !== migration.sourceDigest) return false;
+  const expectedImportId = migration.result.stagedImportId;
+  return !expectedImportId || receipt.importId === expectedImportId;
+}
+
 async function applyLiveMigrationStatus(
   config: InstallationConfig,
   status: DevEnvironmentStatus,
 ): Promise<DevEnvironmentStatus> {
-  const migration = status.migration;
-  if (!migration?.result?.registryImportPending) return status;
+  if (!status.migration?.result?.registryImportPending) return status;
   const hostPaseoHome = config.deployment?.hostHome ?? config.host.startupValidation?.home;
   if (!hostPaseoHome) return status;
   const importStatus = await readDevRegistryImportStatus(hostPaseoHome);
   if (importStatus.pendingFileExists) {
-    if (importStatus.receipt?.status === "failed") {
-      return {
-        ...status,
-        migration: {
-          ...migration,
-          result: {
-            ...migration.result,
-            registryImportError: importStatus.receipt.error,
-          },
-        },
-      };
-    }
-    return status;
+    return importStatus.receipt?.status === "failed"
+      ? withUpdatedMigrationResult(status, { registryImportError: importStatus.receipt.error })
+      : status;
   }
-  const expectedImportId = migration.result.stagedImportId;
-  if (
-    importStatus.receipt?.status === "applied" &&
-    importStatus.receipt.sourceDigest === migration.sourceDigest &&
-    (!expectedImportId || importStatus.receipt.importId === expectedImportId)
-  ) {
-    return {
-      ...status,
-      migration: {
-        ...migration,
-        result: {
-          ...migration.result,
-          registryImportPending: false,
-          registryImportError: undefined,
-        },
-      },
-    };
+  if (receiptMatchesCurrentStage(status, importStatus.receipt)) {
+    const skippedItems =
+      importStatus.receipt.skippedItems ?? importStatus.receipt.skippedConversations ?? [];
+    if (skippedItems.length > 0) {
+      return withUpdatedMigrationResult(status, {
+        registryImportPending: false,
+        registryImportSkippedCount: skippedItems.length,
+        registryImportSkippedItems: skippedItems,
+        registryImportError: `Host startup skipped ${skippedItems.length} staged Dev item(s). Reconcile or leave them out and re-run migration before removing the Dev container.`,
+      });
+    }
+    return withUpdatedMigrationResult(status, {
+      registryImportPending: false,
+      registryImportError: undefined,
+      registryImportSkippedCount: 0,
+      registryImportSkippedItems: [],
+    });
   }
   if (importStatus.receipt?.status === "failed") {
-    return {
-      ...status,
-      migration: {
-        ...migration,
-        result: {
-          ...migration.result,
-          registryImportPending: false,
-          registryImportError: importStatus.receipt.error,
-        },
-      },
-    };
+    return withUpdatedMigrationResult(status, {
+      registryImportPending: false,
+      registryImportError: importStatus.receipt.error,
+    });
   }
   return status;
 }
@@ -151,6 +162,7 @@ function snapshot(options: LifecycleOptions) {
     containerName: record?.target?.containerId.slice(0, 12),
     detail: record?.detail,
     recoveryImageId: record?.recoveryImageId,
+    capabilities: { excludeAllConflicts: true },
     ...(record?.migration ? { migration: record.migration } : {}),
   };
   return { config, record, status };
@@ -173,7 +185,9 @@ async function tryClearStaleTransitionLock(file: string): Promise<boolean> {
     before = await lstat(file);
     if (!before.isFile() || before.isSymbolicLink()) return false;
     const raw = await readFile(file, "utf8");
-    const parsed = JSON.parse(raw) as { pid?: unknown };
+    const parsed = JSON.parse(raw) as { pid?: unknown; kind?: unknown };
+    // Required #5: Never clear an installer lock ({ pid } without kind === "dev-environment").
+    if (parsed.kind !== "dev-environment") return false;
     if (typeof parsed.pid !== "number" || !isPidDead(parsed.pid)) return false;
     const after = await lstat(file);
     if (after.ino !== before.ino || after.dev !== before.dev) return false;
@@ -389,8 +403,8 @@ class Transition {
     });
   }
   async migrateData(request: DevEnvironmentChange) {
-    // Design Change A: Step 2 migrates ONLY from a stopped Dev container so the source cannot drift.
-    const target = await this.identify({ allowComposeReplacement: true }).catch(() => null);
+    // Design Change A + Required #4: Fail closed on identification errors; refuse if container is running.
+    const target = await this.identify({ allowComposeReplacement: true });
     if (target && (await devContainerRunning(target, this.run))) {
       const runningAgents = this.options.inspectRunningAgents
         ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
@@ -416,6 +430,8 @@ class Transition {
       hostServerId,
       excludeConflictPaths: request.excludeConflictPaths,
       excludeAllConflicts: request.excludeAllConflicts === true,
+      clearExcludedPaths: request.clearExcludedPaths,
+      resetExclusions: request.resetExclusions === true,
       dirFdOptions: this.options.dirFdOptions,
       python3Check: this.options.python3Check,
     });
@@ -639,11 +655,8 @@ class Transition {
       case "remove":
         if (request.confirmRemoval !== true)
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
-        if (
-          this.record.state !== "active" &&
-          this.record.state !== "ignored" &&
-          this.record.state !== "converted"
-        )
+        // Required #8: Removal is only defined from active or ignored states.
+        if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
         await this.assertMigrationReconciledForCutover("remove", {
           confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,

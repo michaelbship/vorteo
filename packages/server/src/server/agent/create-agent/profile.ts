@@ -14,6 +14,8 @@ import {
 } from "@getpaseo/protocol/provider-preferences";
 import type { AgentSessionConfig } from "../agent-sdk-types.js";
 import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
+import { resolveProfileReference } from "@getpaseo/protocol/profile-library-migration";
+import type { AdmittedProfileConfig } from "../../execution-installation/profiles/admission.js";
 import {
   DEFAULT_QUOTA_RESERVE_POLICY,
   parseQuotaReservePolicy,
@@ -129,11 +131,46 @@ function resolveProfileSelection(
     }
   }
   const found = candidates.find((entry) => entry.id === resolvedProfileId);
-  if (!found) throw new ProfileLaunchError(profileId, "Selected profile not found.");
+  if (!found) throw new ProfileLaunchError(profileId, "Selected profile not found.", "not-found");
   const profile = structuredClone(found);
   if (shared) applySharedSelection(profile, config, preferences);
 
   return { profile, candidates, provenance, shared };
+}
+
+/**
+ * COMPAT(profileLibrary): added 2026-12-09. An id the per-provider lookup no longer knows (an
+ * earlier id recorded by an old thread or caller) resolves through the admitted profile list.
+ */
+function resolveProfileSelectionWithLibrary(
+  config: ProfileSelectionConfig,
+  profiles: readonly AgentProfile[],
+  settings?: AdmittedProfileConfig,
+) {
+  // KNOWN-LIMITATION(library-after-legacy): the list is consulted only when the per-provider
+  // lookup reports "not found", so a launch takes its settings from the per-provider data first,
+  // and that data holds only one model: for a profile with several models, only the profile
+  // route (routeNewThreadProfile, for a new thread the owner starts from the app) reads the
+  // list's later models and sets the account, model, mode, thinking and features from the entry
+  // it chooses; Factory, MCP, schedules and re-creates run the per-provider model; the Lean
+  // Factory account policy and system-thread launch selection call profileLaunchModel with the
+  // daemon's stored settings, which never hold the list, so an id only the list knows counts as
+  // unresolved there (no quota exemption) while the launch itself resolves it; accepted because
+  // those launches name their account and keep today's behaviour, and the gap only withholds an
+  // exemption; to close: resolve every launch through the list first, keep the per-provider data
+  // for older readers only, and pass the admitted settings to those callers.
+  try {
+    return resolveProfileSelection(config, profiles, settings);
+  } catch (error) {
+    const library = settings?.profileLibrary;
+    if (!(error instanceof ProfileLaunchError) || error.code !== "not-found" || !library)
+      throw error;
+    const target = config.profileId
+      ? resolveProfileReference(library, config.profileId, settings.providers)
+      : undefined;
+    if (!target || target.id === config.profileId) throw error;
+    return resolveProfileSelection({ ...config, profileId: target.id }, profiles, settings);
+  }
 }
 
 /** Resolves the same model as profile launch; an unresolved preset gives no quota exemption. */
@@ -144,7 +181,7 @@ export function profileLaunchModel(
 ): string | undefined {
   if (!profileId) return undefined;
   try {
-    const { profile } = resolveProfileSelection(
+    const { profile } = resolveProfileSelectionWithLibrary(
       { provider, profileId },
       settings.agentProfiles ?? [],
       settings,
@@ -183,7 +220,7 @@ function resolveSharedReference(
       workflowId: decodeURIComponent(parts[2]),
       accountBound: !canonical,
     });
-  if (!profile) throw new ProfileLaunchError(reference, "Selected profile not found.");
+  if (!profile) throw new ProfileLaunchError(reference, "Selected profile not found.", "not-found");
   if (!canonical) {
     const workflowId = decodeURIComponent(profile.id.split("/")[2]);
     profile.id = sharedWorkflowProfileId(referenceProvider, workflowId);
@@ -314,7 +351,7 @@ function resolveProfileConfiguration(
   options?: ProfileLaunchOptions,
 ): AgentSessionConfig {
   if (!config.profileId) return config;
-  const selection = resolveProfileSelection(config, profiles, sharedConfig);
+  const selection = resolveProfileSelectionWithLibrary(config, profiles, sharedConfig);
   const { profile, candidates, provenance, shared } = selection;
   assertProfileEnvironment(profile, environment);
   const installationProfile = shared && options?.installationProfilesAdmitted === true;

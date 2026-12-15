@@ -1,11 +1,21 @@
-import { validateProviderAccountSetup } from "./providers.js";
+import {
+  settingsWithAccountOrderPlaces,
+  snapshotWithAccountOrderPlaces,
+} from "./account-order-places.js";
+import { applyLatchedPaidUsage } from "./paid-usage-file.js";
 import { assertTimeZoneUpdate, pickTimeZone } from "./time-zone.js";
 import {
+  changesSavedGatewayAddress,
   enrollInstallationPluginProviders,
-  readInstallationProviders,
-  mergeInstallationProviders,
-  installationProvidersSettled,
+  gatewayBindingsMissing,
   installationAccountBindingsComplete,
+  installationProvidersSettled,
+  isHostOnlyProviderDefinition,
+  mergeInstallationProviders,
+  readInstallationProviders,
+  validateProviderAccountSetup,
+  withGatewayBindings,
+  withHiddenGatewayDefinitions,
 } from "./providers.js";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
 import { mergeInstallationSkills } from "./skill-catalog.js";
@@ -52,6 +62,11 @@ export interface SettingsEnvironment {
   read(): Promise<MutableDaemonConfig>;
   prepareProviderAccounts(definitions: readonly InstallationProvider[]): Promise<void>;
   readPlugins(): Promise<PluginListItem[]>;
+  /**
+   * Whether the daemon can hold a gateway account and receive its key. Optional: an environment
+   * without it is never bound to a gateway by the coordinator.
+   */
+  supportsGatewayAccounts?(): Promise<boolean>;
   readSkillCatalog(): Promise<InstallationSkill[]>;
   skillCatalogSettled(definitions: readonly InstallationSkill[]): Promise<boolean>;
   projectSkillCatalog(definitions: readonly InstallationSkill[]): Promise<void>;
@@ -98,6 +113,8 @@ export const SettingsBackupSchema = z.strictObject({
     "skill-catalog-migration",
     "provider-catalog-migration",
     "plugin-provider-enrollment",
+    "account-order-places",
+    "gateway-account-binding",
     "primary-connection-adoption",
     "owner-update",
     "environment-projection",
@@ -110,6 +127,10 @@ export type SettingsBackup = z.infer<typeof SettingsBackupSchema>;
 export interface SettingsJournal {
   validateSkillCatalog(definitions: readonly InstallationSkill[]): void;
   read(): InstallationSettingsSnapshot | null;
+  /** True when this journal loaded without readable gateway definitions; see gateway-definitions-file.ts. */
+  gatewaysUnavailable?(): boolean;
+  /** True while an unreadable paid-usage.json latches Wait; see paid-usage-file.ts. */
+  paidUsageLatched?(): boolean;
   write(snapshot: InstallationSettingsSnapshot): void;
   backup(backup: SettingsBackup): void;
 }
@@ -129,6 +150,8 @@ const INVALID_UPDATE_MESSAGES: Partial<Record<string, string>> = {
     "A project must stay available in at least one environment, keyed by its absolute root path.",
   "primary-connection-unavailable": "That connection is no longer available.",
   "time-zone": "Choose a time zone from the list.",
+  "gateway-address":
+    "A saved model gateway's address can't be changed. Remove the gateway and add it again with the new address.",
 };
 
 export class InstallationSettingsInvalidUpdate extends Error {
@@ -145,6 +168,7 @@ export class InstallationSettingsInvalidUpdate extends Error {
       | "project-policy"
       | "primary-connection"
       | "primary-connection-unavailable"
+      | "gateway-address"
       | "time-zone",
   ) {
     super(
@@ -218,6 +242,15 @@ export class InstallationSettingsService {
     return structuredClone(this.state);
   }
 
+  /**
+   * True when this coordinator started without readable gateway definitions, until it
+   * restarts. Their absence from the snapshot then means "unknown", not "removed", so gateway
+   * key checks and withdrawals wait.
+   */
+  gatewayDefinitionsUnavailable(): boolean {
+    return this.journal.gatewaysUnavailable?.() ?? false;
+  }
+
   previewSkills(
     selection: AgentSkillSelection,
   ): Promise<Record<string, AgentSkillsSaveResult | null>> {
@@ -234,7 +267,14 @@ export class InstallationSettingsService {
     });
   }
 
-  async update(input: InstallationSettingsUpdate): Promise<InstallationSettingsSnapshot> {
+  /**
+   * `gatewayAccountsHidden` marks an owner client that never saw gateway definitions; its catalog
+   * keeps them rather than deleting them.
+   */
+  async update(
+    input: InstallationSettingsUpdate,
+    options?: SettingsUpdateOptions,
+  ): Promise<InstallationSettingsSnapshot> {
     const request = InstallationSettingsUpdateSchema.parse(input);
     if (request.confirmedSkillRemovals) {
       if (
@@ -265,14 +305,19 @@ export class InstallationSettingsService {
     } else {
       base = previous.settings;
     }
-    const settings = InstallationSettingsSchema.parse({ ...base, ...request.settings });
-    pruneUnspecified(settings, request.settings);
+    const patch = ownerPatch(base, request.settings, options);
+    const requested = InstallationSettingsSchema.parse({ ...base, ...patch });
+    pruneUnspecified(requested, patch);
+    // An older client's unstamped copy of the stored order is the same order.
+    const settings = settingsWithAccountOrderPlaces(requested);
     if (request.settings.primaryConnection) assertPrimaryConnectionChoice(settings);
     assertTimeZoneUpdate(
       request.settings.timeZone,
       () => new InstallationSettingsInvalidUpdate("time-zone"),
     );
     this.validateResources(settings);
+    if (changesSavedGatewayAddress(base.providerDefinitions, settings.providerDefinitions))
+      throw new InstallationSettingsInvalidUpdate("gateway-address");
     if (previous.settings !== null && isDeepStrictEqual(settings, previous.settings)) {
       this.skillRemovalConfirmations = request.confirmedSkillRemovals ?? {};
       return this.snapshot();
@@ -315,13 +360,29 @@ export class InstallationSettingsService {
       if (this.state.settings?.primaryConnection === undefined && this.state.settings !== null)
         await this.adoptPrimaryConnection();
       if (this.state.settings !== null) {
+        this.storeAccountOrderPlaces();
         const unavailable = await this.enrollPluginProviders();
+        await this.bindGatewayAccounts(unavailable);
         for (const environment of this.environments)
           if (!unavailable.has(environment.serverId))
             await this.project(environment, options.background === true);
       }
       return this.snapshot();
     });
+  }
+
+  /**
+   * Stores each account's place once for state saved before this release or by an older client,
+   * as one revision with a backup. Afterwards every commit keeps them, so this changes nothing.
+   */
+  private storeAccountOrderPlaces(): void {
+    const previous = this.snapshot();
+    // A snapshot in conflict gets its places with the owner's resolving update.
+    if (!previous.settings || snapshotWithAccountOrderPlaces(previous) === previous) return;
+    const next = { ...previous, revision: previous.revision + 1, settings: previous.settings };
+    for (const source of Object.values(next.sources)) source.pendingRevision = next.revision;
+    this.journal.backup({ reason: "account-order-places", previous, observations: {} });
+    this.commit(next);
   }
 
   private async enrollPluginProviders(): Promise<Set<string>> {
@@ -355,6 +416,56 @@ export class InstallationSettingsService {
     }
     for (const serverId of unavailable) this.recordStatus(serverId, "read_failed");
     return unavailable;
+  }
+
+  /**
+   * A gateway saved while the Host was offline or not yet updated has no binding there.
+   * Once the Host daemon reports gateway support, add the binding the app would have
+   * saved, so the owner does not have to save the gateway again. Gateways stay strictly
+   * on the Home Host and are never bound to legacy Dev containers.
+   */
+  private async bindGatewayAccounts(unavailable: ReadonlySet<string>): Promise<void> {
+    const previous = this.snapshot();
+    if (!previous.settings?.providerDefinitions) return;
+    const definitions = previous.settings.providerDefinitions;
+    const ready: string[] = [];
+    for (const environment of this.environments) {
+      if (
+        environment.kind !== "host" ||
+        unavailable.has(environment.serverId) ||
+        !environment.supportsGatewayAccounts
+      )
+        continue;
+      if (!gatewayBindingsMissing(definitions, environment.serverId)) continue;
+      if (await environment.supportsGatewayAccounts().catch(() => false))
+        ready.push(environment.serverId);
+    }
+    if (!ready.length || previous.revision !== this.state.revision) return;
+    const settings = structuredClone(previous.settings);
+    let bound = false;
+    for (const serverId of ready) {
+      // One environment whose binding is refused (another definition already binds the same
+      // local account, say) stays unbound and reports it; the others bind and every
+      // environment still receives its settings this pass.
+      const candidate = {
+        ...settings,
+        providerDefinitions: withGatewayBindings(settings.providerDefinitions ?? [], [serverId]),
+      };
+      try {
+        this.validateResources(candidate);
+      } catch {
+        // KNOWN-LIMITATION(gateway-binding-refusal-visibility): this status is cleared from view by the same pass's projection and written again every pass, and the reason is not shown; accepted because the environment stays unbound and safe and its sync status still says the account binding is unavailable; to close: keep a per-environment binding refusal with its reason until the definitions change, and show it in Settings.
+        this.recordStatus(serverId, "account_binding_unavailable");
+        continue;
+      }
+      settings.providerDefinitions = candidate.providerDefinitions;
+      bound = true;
+    }
+    if (!bound) return;
+    const next = { ...previous, revision: previous.revision + 1, settings };
+    for (const source of Object.values(next.sources)) source.pendingRevision = next.revision;
+    this.journal.backup({ reason: "gateway-account-binding", previous, observations: {} });
+    this.commit(next);
   }
 
   /**
@@ -441,10 +552,13 @@ export class InstallationSettingsService {
     return { version: 1, revision: 0, settings: null, sources };
   }
 
-  private commit(next: InstallationSettingsSnapshot): void {
+  private commit(proposed: InstallationSettingsSnapshot): void {
+    // Every commit stores each account's place, whichever path or client produced it.
+    let next = snapshotWithAccountOrderPlaces(proposed);
+    if (this.journal.paidUsageLatched?.()) next = applyLatchedPaidUsage(next);
     if (isDeepStrictEqual(next, this.state)) return;
     this.journal.write(structuredClone(next));
-    this.state = next;
+    this.state = this.journal.paidUsageLatched?.() ? applyLatchedPaidUsage(next) : next;
   }
 
   private validateSkillCatalog(settings: InstallationSettings): string[] {
@@ -916,6 +1030,7 @@ export class InstallationSettingsService {
         (definition) =>
           !definition.removed &&
           definition.accountSetup &&
+          !(environment.kind === "container" && isHostOnlyProviderDefinition(definition)) &&
           Object.hasOwn(definition.bindings, environment.serverId) &&
           !excluded.includes(definition.id),
       ) ?? [];
@@ -977,6 +1092,7 @@ export class InstallationSettingsService {
         environment.serverId,
         localConfig,
         environment.installationInstructions,
+        environment.kind,
       );
     } catch (error) {
       if (!(error instanceof InstallationAccountBindingUnavailable)) throw error;
@@ -1004,7 +1120,11 @@ export class InstallationSettingsService {
       pluginsSettled &&
       (!state.settings.providerDefinitions ||
         installationProvidersSettled(
-          state.settings.providerDefinitions,
+          environment.kind === "container"
+            ? state.settings.providerDefinitions.filter(
+                (definition) => !isHostOnlyProviderDefinition(definition),
+              )
+            : state.settings.providerDefinitions,
           environment.serverId,
           localConfig.providers,
           state.settings.resourceExclusions[environment.serverId]?.providerIds,
@@ -1130,7 +1250,9 @@ export class InstallationSettingsService {
             verifiedConfig.installationPrimaryConnectionSupported ===
               patch.installationPrimaryConnectionSupported &&
             automaticMarkerSettled(verifiedConfig, patch))) &&
-        timeZoneSettled(verifiedConfig, patch)
+        timeZoneSettled(verifiedConfig, patch) &&
+        accountOrderMovesSettled(verifiedConfig, patch) &&
+        paidUsageSettled(verifiedConfig, patch)
         ? null
         : "verification_failed",
     );
@@ -1144,10 +1266,12 @@ export class InstallationSettingsService {
     const next = this.snapshot();
     // Keep applying unrelated settings, but never report a missing account as synchronized.
     if (error === null && next.settings?.providerDefinitions) {
+      const environmentKind = this.environments.find((item) => item.serverId === serverId)?.kind;
       const complete = installationAccountBindingsComplete(
         next.settings.providerDefinitions,
         serverId,
         next.settings.resourceExclusions[serverId]?.providerIds,
+        environmentKind,
       );
       if (!complete) error = "account_binding_unavailable";
     }
@@ -1198,7 +1322,40 @@ function environmentCopiesSettled(
         local.installationPrimaryConnectionSupported ===
           patch.installationPrimaryConnectionSupported &&
         automaticMarkerSettled(local, patch))) &&
-    timeZoneSettled(local, patch)
+    timeZoneSettled(local, patch) &&
+    accountOrderMovesSettled(local, patch) &&
+    paidUsageSettled(local, patch)
+  );
+}
+
+/** The daemon's "When a plan runs out" matches, or this daemon predates the setting. */
+function paidUsageSettled(
+  local: MutableDaemonConfig,
+  patch: ReturnType<typeof projectInstallationSettings>,
+): boolean {
+  return (
+    patch.paidUsage === undefined ||
+    isDeepStrictEqual(
+      local.paidUsage && { mode: local.paidUsage.mode, accounts: local.paidUsage.accounts },
+      patch.paidUsage,
+    )
+  );
+}
+
+/** The daemon's account order setting matches, or this daemon predates the setting. */
+function accountOrderMovesSettled(
+  local: MutableDaemonConfig,
+  patch: ReturnType<typeof projectInstallationSettings>,
+): boolean {
+  return (
+    patch.accountOrderMoves === undefined ||
+    isDeepStrictEqual(
+      local.accountOrderMoves && {
+        enabled: local.accountOrderMoves.enabled,
+        afterLast: local.accountOrderMoves.afterLast,
+      },
+      patch.accountOrderMoves,
+    )
   );
 }
 
@@ -1223,6 +1380,25 @@ function timeZoneSettled(
     (local.timeZone !== undefined &&
       isDeepStrictEqual(pickTimeZone(local.timeZone), patch.timeZone))
   );
+}
+
+interface SettingsUpdateOptions {
+  gatewayAccountsHidden?: boolean;
+}
+
+/** A client that never saw gateway definitions keeps them in the catalog it sends. */
+function ownerPatch(
+  base: InstallationSettings,
+  sent: InstallationSettingsUpdate["settings"],
+  options: SettingsUpdateOptions | undefined,
+): InstallationSettingsUpdate["settings"] {
+  if (!options?.gatewayAccountsHidden || !sent.providerDefinitions) return sent;
+  const providerDefinitions = withHiddenGatewayDefinitions(
+    base.providerDefinitions,
+    sent.providerDefinitions,
+  );
+  if (!providerDefinitions) throw new InstallationSettingsInvalidUpdate("provider");
+  return { ...sent, providerDefinitions };
 }
 
 /** Drops references the owner's update left dangling in fields it did not send. */

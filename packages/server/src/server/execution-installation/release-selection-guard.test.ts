@@ -116,3 +116,13 @@ test("a coordinator that selects Host releases registers the guard itself, keepi
     "release registered",
   );
 });
+
+test("installer-layout coordinator registers the guard from deployment.hostReleaseLink", () => {
+  const f = fixture();
+  const installerConfig = {
+    public: { installationId: "00000000-0000-4000-8000-000000000001" },
+    deployment: { hostReleaseLink: f.link },
+  } as InstallationConfig;
+  ensureSessionHostReleaseGuard(installerConfig);
+  expect(releaseSelectionGuardRegistered()).toBe(true);
+});

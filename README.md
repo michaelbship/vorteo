@@ -4,7 +4,7 @@ Vorteo is an open-source, multi-account agent operating system built for direct 
 
 ## Intelligent Frontier Account Pooling
 
-Connect multiple Codex, Claude, and other provider accounts and distribute work smoothly across them. See live usage and reset windows beside reusable profiles that keep your model, reasoning, permissions, and instructions together. When an account hits its limit, switch the thread to another account, or even another provider, while staying in the same conversation; a marker shows where the model changed. See [launch presets](docs/agent-presets.md#quota-stops-and-explicit-successors).
+Connect multiple Codex, Claude, Antigravity, and other provider accounts and distribute work smoothly across them. See live usage and reset windows beside reusable profiles that keep your model, reasoning, permissions, and instructions together. When an account hits its limit, switch the thread to another account, or even another provider, while staying in the same conversation; a marker shows where the model changed. See [launch presets](docs/agent-presets.md#quota-stops-and-explicit-successors).
 
 <img width="800" alt="Vorteo environment and profile switcher" src="https://github.com/user-attachments/assets/b2489333-cb9a-4f2f-9d0b-8ee1c319923c" />
 
@@ -48,7 +48,7 @@ See the [Workers architecture and Wire v1 API specification](docs/workers.md).
 
 - **Track builds across threads.** Each thread maintains a persistent checklist beside or below the conversation, and the workspace flower combines progress across active threads. Blocked tasks explain their prerequisite and wake automatically when monitored conditions clear, alongside a live **Build queue** card. See [checklists and workspace progress](docs/vorteo-customizations.md#goals-queues-and-supervised-workers).
 
-- **Review what agents build.** Agents publish pages, slide decks, images, and PDFs to a **Previews** card as versioned snapshots. Rate them, compare options, or open one in your browser to click an element and send feedback straight back to the agent. See [previews gallery](docs/preview-gallery.md).
+- **Review what agents build.** Agents publish pages, slide decks, images, and PDFs as versioned snapshots, shown as a tile in the conversation and linked from their replies so one click opens the page. Rate them, compare options, or open one in your browser to click an element and send feedback straight back to the agent. See [previews gallery](docs/preview-gallery.md).
 
 - **Answer agents from anywhere.** When an agent needs a decision, it opens a question card with a recommended answer and optional inline audio, video, or image comparisons. The sidebar collects waiting questions across all projects beside a live **Quota** card showing every account's remaining headroom.
 

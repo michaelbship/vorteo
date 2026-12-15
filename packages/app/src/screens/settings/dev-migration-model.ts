@@ -106,7 +106,14 @@ function buildMigrationReceiptErrors(result: DevMigrationResult): ReceiptNotice[
     notices.push({
       id: "registry-import-error",
       tone: "error",
-      text: `Host startup could not import staged Dev data (${result.registryImportError}). Re-run data migration before removing or converting the Dev container.`,
+      text: `Host startup could not import all staged Dev data (${result.registryImportError}). Reconcile or re-run data migration before removing or converting the Dev container.`,
+    });
+  }
+  if ((result.registryImportSkippedCount ?? 0) > 0) {
+    notices.push({
+      id: "registry-import-skipped",
+      tone: "error",
+      text: `Host startup skipped ${result.registryImportSkippedCount} staged item(s) (${summarizeList(result.registryImportSkippedItems)}). Reconcile or leave them out and re-run migration before removing the Dev container.`,
     });
   }
   if (result.registryImportPending) {

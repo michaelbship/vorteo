@@ -20,6 +20,7 @@ const state = vi.hoisted(() => ({
   openQuestions: 0,
   queuedMessages: 0,
   activeSubagents: 0,
+  threadCount: 0,
   checklistProgress: null as {
     completed: number;
     active: number;
@@ -98,6 +99,10 @@ vi.mock("@/message-queue/workspace-queue-count", () => ({
 vi.mock("@/subagents/workspace-count", () => ({
   useWorkspaceSubagentCount: () => state.activeSubagents,
 }));
+vi.mock("@/components/sidebar/workspace-thread-rows", () => ({
+  MIN_FOLDABLE_THREADS: 2,
+  useWorkspaceThreadCount: () => state.threadCount,
+}));
 vi.mock("@/task-checklist/workspace-progress", () => ({
   useWorkspaceChecklistProgress: () => state.checklistProgress,
 }));
@@ -119,6 +124,7 @@ vi.mock("react-i18next", () => ({
         "message.todo.tasksProgress": `${String(params?.completed ?? 0)}/${String(params?.total ?? 0)} tasks`,
         "message.todo.activeCount": `${String(params?.count ?? 0)} active`,
         "message.todo.blockedCount": `${String(params?.count ?? 0)} blocked`,
+        "sidebar.threads.foldHint": `${String(params?.count ?? 0)} threads. Press the count to fold them out under this workspace.`,
       };
       return map[key] ?? key;
     },
@@ -162,6 +168,7 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     state.openQuestions = 0;
     state.queuedMessages = 0;
     state.activeSubagents = 0;
+    state.threadCount = 0;
     state.checklistProgress = null;
     state.reviewTasks = [];
   });
@@ -201,11 +208,27 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
     }
   });
 
+  // Grouped rows share this card but have no thread count to press.
+  it("does not explain the thread count on a row without one", () => {
+    state.threadCount = 3;
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => root.render(<WorkspaceHoverIconRows workspace={makeWorkspace()} />));
+      expect(container.querySelector('[data-testid="hover-card-icon-threads"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("explains configured marks even when the sidebar is too narrow to display them", () => {
     state.scheduled = "paused";
     state.openQuestions = 1;
     state.queuedMessages = 2;
     state.activeSubagents = 8;
+    state.threadCount = 3;
     state.checklistProgress = { completed: 3, active: 1, blocked: 0, credit: 3, total: 5 };
 
     const container = document.createElement("div");
@@ -236,6 +259,7 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
                 ],
               })}
               showPinMarker
+              showThreadFold
             />
           </SidebarWidthContext.Provider>,
         ),
@@ -256,6 +280,10 @@ describe("WorkspaceHoverCardContent sidebar icon parity", () => {
       expect(
         container.querySelector('[data-testid="hover-card-icon-open-questions"]')?.textContent,
       ).toBe("1 open question");
+      // The row's thread count ("3 ⌄") is explained with the same count and caret.
+      expect(
+        container.querySelector('[data-testid="hover-card-icon-threads"]')?.textContent,
+      ).toContain("3 threads. Press the count to fold them out under this workspace.");
       expect(
         container.querySelector('[data-testid="hover-card-icon-queue"]')?.textContent,
       ).toContain("2 queued messages");

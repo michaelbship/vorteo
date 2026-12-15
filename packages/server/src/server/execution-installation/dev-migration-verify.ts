@@ -28,6 +28,8 @@ export interface StoredDevMigrationReceipt {
   hostProjectsRoot: string | null;
   stagedImportId?: string;
   migratedAgentIds?: string[];
+  validAgentWorkspaceIds?: string[];
+  workspaceIdRemap?: Record<string, string>;
   excludedPaths?: string[];
   manifest: DevMigrationManifestEntry[];
   result: DevMigrationResult;
@@ -189,6 +191,19 @@ async function assertStagedImportApplied(input: {
   ) {
     throw new DevEnvironmentConflict(
       "Staged Dev migration import has not been applied by the Host daemon for this migration. Restart the Host daemon or re-run data migration before destructive cutover.",
+    );
+  }
+  // Required #3: Apply-time skips MUST block destructive removal until reconciled and re-run.
+  const skippedCount = Math.max(
+    applied.skippedItems?.length ?? 0,
+    applied.skippedConversations?.length ?? 0,
+  );
+  if (skippedCount > 0) {
+    const sample = (applied.skippedItems ?? applied.skippedConversations ?? [])
+      .slice(0, 3)
+      .join("; ");
+    throw new DevEnvironmentConflict(
+      `Host startup skipped ${skippedCount} staged Dev item(s) (${sample}). Reconcile or leave them out and re-run migration before removing the Dev container.`,
     );
   }
 }

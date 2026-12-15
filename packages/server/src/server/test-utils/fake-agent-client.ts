@@ -765,6 +765,19 @@ class FakeAgentSession implements AgentSession {
         this.notifySubscribers(child);
       }
 
+      if (textPrompt.toLowerCase().includes("emit a usage limit stop")) {
+        const stopped: AgentStreamEvent = {
+          type: "turn_failed",
+          provider: this.providerName,
+          error: "Fake provider usage limit reached",
+          code: "quota_exhausted",
+          usageLimit: { resetsAt: new Date(Date.now() + 90 * 60_000).toISOString() },
+        };
+        await this.appendHistoryEvent(stopped);
+        this.notifySubscribers(stopped);
+        return;
+      }
+
       if (textPrompt.toLowerCase().includes("emit a turn failure")) {
         const failed: AgentStreamEvent = {
           type: "turn_failed",

@@ -42,6 +42,9 @@ import { tmpdir } from "node:os";
 
 import { z } from "zod";
 
+import { PreviewsService } from "../previews/service.js";
+import { PreviewStore } from "../previews/store.js";
+
 import { createTestLogger } from "../../test-utils/test-logger.js";
 
 import {
@@ -9428,6 +9431,7 @@ import {
   createPaseoAgentToolManifest,
 } from "./tools/paseo-tools.js";
 import { createJournalTools } from "./journal/tools.js";
+import { createThreadHistoryTools } from "./history/tools.js";
 import { createChecklistTools } from "./task-checklist/tools.js";
 import { createQuestionTools } from "./questions/tools.js";
 import { createThreadGoalTools } from "./tools/thread-goal.js";
@@ -9695,6 +9699,14 @@ describe("thread checklist MCP tools", () => {
       registry: storage,
       logger,
     });
+    agentManager.previews = new PreviewsService({
+      store: new PreviewStore(join(workdir, "previews")),
+      deliver: async () => undefined,
+      describeAgent: () => null,
+      onChanged: () => undefined,
+      loopbackBaseUrl: () => null,
+      warn: () => undefined,
+    });
     const agent = await agentManager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
@@ -9741,23 +9753,45 @@ describe("thread checklist MCP tools", () => {
         }
       };
 
+      // Go encoding/json escapes HTML characters and Unicode line separators.
+      function goJson(value: unknown): string {
+        return JSON.stringify(value).replace(/[<>&\u2028\u2029]/g, (character) => {
+          return "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0");
+        });
+      }
+
       const { tools } = await client.listTools();
       expect(tools.length).toBeGreaterThanOrEqual(70);
+      expect(tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining([
+          "browser_list_tabs",
+          "publish_artifact",
+          "publish_preview",
+          "get_preview_feedback",
+          "update_questions",
+        ]),
+      );
+      let catalogTokens = 0;
       for (const tool of tools) {
         expect(tool.inputSchema.type, `${tool.name} root schema must be object`).toBe("object");
         const serializedSchema = JSON.stringify(tool.inputSchema);
         expect(serializedSchema, `${tool.name} must not emit oneOf`).not.toContain('"oneOf"');
         assertOnlyNullableAnyOf(tool.inputSchema);
-        const totalBytes = Buffer.byteLength(
-          JSON.stringify({
-            name: tool.name,
-            description: tool.description,
-            parameters: tool.inputSchema,
-          }),
-          "utf8",
-        );
-        expect(totalBytes, `${tool.name} exceeds 4096 bytes (${totalBytes})`).toBeLessThan(4096);
+        const declaration = {
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.inputSchema,
+        };
+        const totalBytes = Buffer.byteLength(JSON.stringify(declaration), "utf8");
+        expect(totalBytes, `${tool.name} exceeds the JSON byte limit`).toBeLessThan(4096);
+        const goBytes = Buffer.byteLength(goJson(declaration), "utf8");
+        expect(goBytes, `${tool.name} exceeds the Go JSON byte limit`).toBeLessThan(4096);
+        const tokenInput = `${tool.name}\n${tool.description ?? ""}\n${goJson(tool.inputSchema)}`;
+        catalogTokens += Math.ceil(Buffer.byteLength(tokenInput, "utf8") / 3);
       }
+      // Antigravity 1.5.18 eagerly loads ACP MCP tools into a 20,000-token shared budget.
+      // Reserve at least 5,500 tokens for skills, workflows, and other tools.
+      expect(catalogTokens, "Antigravity MCP catalog token count").toBeLessThanOrEqual(14_500);
 
       const checklistSchema = tools.find((tool) => tool.name === "update_checklist")?.inputSchema
         .properties as Record<string, { type?: unknown; anyOf?: unknown }> | undefined;
@@ -9853,6 +9887,7 @@ async function waitForUnexpectedWorkspaceNamingSideEffects(): Promise<void> {
 describe("thread tool declaration authority", () => {
   const cases = [
     { name: "get_journal", method: "readJournal", input: {} },
+    { name: "get_thread_history", method: "readThreadHistory", input: { query: "cat" } },
     {
       name: "append_journal",
       method: "appendJournal",
@@ -9870,7 +9905,7 @@ describe("thread tool declaration authority", () => {
       method: "mutateQuestions",
       input: { mutation: { operation: "withdraw", id: "e39c780e-99e8-4a0b-8c56-baf92be34efb" } },
     },
-    { name: "get_thread_goal", method: "readAgentGoal", input: {} },
+    { name: "get_thread_goal", method: "readThreadGoal", input: {} },
     {
       name: "update_thread_goal",
       method: "editOwnGoal",
@@ -9897,16 +9932,19 @@ describe("thread tool declaration authority", () => {
     const manager = {
       readJournal: vi.fn(refuse),
       appendJournal: vi.fn(refuse),
+      readThreadHistory: vi.fn(refuse),
       readChecklist: vi.fn(refuse),
       mutateChecklist: vi.fn(refuse),
       readQuestions: vi.fn(refuse),
       mutateQuestions: vi.fn(refuse),
       readAgentGoal: vi.fn(refuse),
+      readThreadGoal: vi.fn(refuse),
       editOwnGoal: vi.fn(refuse),
       setAgentGoal: vi.fn(refuse),
     };
     const tools = [
       ...createJournalTools(manager, callerAgentId),
+      ...createThreadHistoryTools(manager, callerAgentId),
       ...createChecklistTools(manager, callerAgentId),
       ...createQuestionTools(manager, callerAgentId),
       ...createThreadGoalTools(manager, callerAgentId),

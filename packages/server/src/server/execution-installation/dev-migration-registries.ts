@@ -38,6 +38,8 @@ export interface StagedRegistryImportState {
   projectIdRemap: Map<string, string>;
   projectKeyRemap: Map<string, string>;
   workspaceIdRemap: Map<string, string>;
+  /** Final Host workspaceIds imported, folded, or matched by id in this run (for B1 agent validation). */
+  validAgentWorkspaceIds: Set<string>;
 }
 
 export function createStagedRegistryImportState(): StagedRegistryImportState {
@@ -49,6 +51,7 @@ export function createStagedRegistryImportState(): StagedRegistryImportState {
     projectIdRemap: new Map(),
     projectKeyRemap: new Map(),
     workspaceIdRemap: new Map(),
+    validAgentWorkspaceIds: new Set(),
   };
 }
 
@@ -383,6 +386,7 @@ async function planWorkspacesRegistry(input: {
     }
     const record = parsed.data;
     if (hostIds.has(record.workspaceId)) {
+      input.staged.validAgentWorkspaceIds.add(record.workspaceId);
       input.result.workspacesSkippedExisting = (input.result.workspacesSkippedExisting ?? 0) + 1;
       continue;
     }
@@ -392,11 +396,13 @@ async function planWorkspacesRegistry(input: {
     if (matchedHostWs) {
       // Fold same-cwd Dev workspace into the existing Host workspace rather than duplicating.
       input.staged.workspaceIdRemap.set(record.workspaceId, matchedHostWs.workspaceId);
+      input.staged.validAgentWorkspaceIds.add(matchedHostWs.workspaceId);
       input.result.workspacesMatchedExisting = (input.result.workspacesMatchedExisting ?? 0) + 1;
       continue;
     }
     if (prepared.didRemap) input.result.cwdRemapped += 1;
     input.staged.workspaces.push(record);
+    input.staged.validAgentWorkspaceIds.add(record.workspaceId);
     hostIds.add(record.workspaceId);
     hostByResolvedCwd.set(resolvedCwd, record);
     added += 1;

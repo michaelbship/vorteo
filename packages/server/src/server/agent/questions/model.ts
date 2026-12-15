@@ -26,7 +26,7 @@ export class QuestionError extends Error {
 }
 
 export const QUESTION_GUIDANCE =
-  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Keep the question short, explain why it matters in why, list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
+  "Resolve questions from the request, code, or sensible defaults whenever possible. Use update_questions for every question you ask the user or owner, including confirmations, clarifications, preferences and choices. Ask in conversation only when question tools are unavailable. Keep the question to one plain line, explain why it matters in why with Markdown (paragraphs, nested bullets, numbered steps, bold and inline code), list any checklist task IDs it blocks, and always give recommendedDefault. Use confirm for yes or no, choice for one named alternative, multi for multiple selections and text for open-ended answers. Include recommendedOptionIds for each non-text input. Mark a choice needsNote when it requires the owner's words, such as Change. Keep option descriptions and recommendedDefault short and plain. When the owner compares images, audio tracks or video cuts, attach the matching files directly to each choice or multi option with media: [{ path, caption? }]. Use absolute paths on the question’s host. Images open in the gallery and audio or video clips play in the card. In conversation, use ordinary Markdown file links for inline clip playback. Continue independent work while waiting. The owner's answer arrives as a message in this thread. If defaultAppliesAfter passes without an answer, you may proceed with the recommended default; record that in the journal and leave the question open so the owner can still override it. Withdraw a question as soon as it no longer needs the owner. Never answer your own question.";
 
 interface AskContext {
   askedBy: string;
@@ -133,6 +133,11 @@ function requireInput(
   const options = questionOptions(input);
   if (new Set(options.map((option) => option.id)).size !== options.length)
     throw new QuestionError("invalid", "Option IDs must be unique.");
+  if (input.kind === "multi" && input.options.some((option) => option.needsNote))
+    throw new QuestionError(
+      "invalid",
+      "needsNote is only allowed on choice options, not multi: a multi selection shares one note.",
+    );
   if (!recommendedOptionIds?.length)
     throw new QuestionError(
       "invalid",
@@ -399,12 +404,28 @@ const SOURCE_TEXT: Record<QuestionAnswerSource, string> = {
   other: "The owner rejected your options and wrote their own answer.",
 };
 
+/**
+ * An answer the agent marked as needing words that arrived without them, as older apps send it.
+ * COMPAT(agentQuestionNeedsNote): added December 2026 (26.12.7xx); remove once the oldest
+ * supported app renders needsNote and so never sends such an answer bare.
+ */
+function answerMissingNote(question: AgentQuestion): string | null {
+  if (question.answerNote || question.answerSource === "other") return null;
+  const [id, ...rest] = question.answerOptionIds ?? [];
+  if (id === undefined || rest.length) return null;
+  const option = questionOptions(question.input).find((item) => item.id === id);
+  return option?.needsNote ? option.label : null;
+}
+
 export function answerMessage(question: AgentQuestion): string {
   const lines = [`Question: ${question.question}`, `Answer: ${question.answer}`];
   if (question.answerOptionIds?.length)
     lines.push(`Selected option IDs: ${question.answerOptionIds.join(", ")}`);
   if (question.answerNote && !question.answer?.includes(question.answerNote))
     lines.push(`Note: ${question.answerNote}`);
+  const missing = answerMissingNote(question);
+  if (missing)
+    lines.push(`No words came with ${missing}; ask the owner what they meant before acting on it.`);
   if (question.answerSource) lines.push(SOURCE_TEXT[question.answerSource]);
   return `The owner answered your open question.\n\n${lines.join(
     "\n",

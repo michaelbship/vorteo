@@ -2,10 +2,12 @@ import { AgentJournalEntrySchema } from "@getpaseo/protocol/agent-journal";
 import { z } from "zod";
 import { SwitchHistoryEventSchema } from "../agent/profile-switch/history.js";
 import { SwitchHistorySegmentHeaderSchema } from "../agent/profile-switch/history-store.js";
-import { AgentRequestReceiptSchema } from "../message-receipts/index.js";
-import { queueRecordFileName, QueueRecordSchema } from "../message-queue/store.js";
 
-export type StagedSidecarKind = "journal" | "message-queue" | "agent-request" | "switch-history";
+/**
+ * Only passive history sidecars may be imported with a migrated conversation (B1).
+ * Message queues and agent-requests stay backup-only so nothing executes on Host boot.
+ */
+export type StagedSidecarKind = "journal" | "switch-history";
 
 export interface SidecarValidationResult {
   ok: true;
@@ -31,51 +33,6 @@ export function validateJournalSidecar(
     return parsed.success ? { ok: true } : { ok: false, reason: "invalid agent journal schema" };
   } catch {
     return { ok: false, reason: "invalid JSON in agent journal" };
-  }
-}
-
-export function validateMessageQueueSidecar(
-  relPath: string,
-  agentId: string,
-  rawBytes: Buffer,
-): SidecarValidationResult | SidecarValidationFailure {
-  const expectedRel = `message-queues/${queueRecordFileName(agentId)}`;
-  if (relPath !== expectedRel) {
-    return { ok: false, reason: `message queue filename does not match agent ${agentId}` };
-  }
-  try {
-    const parsed = QueueRecordSchema.safeParse(JSON.parse(rawBytes.toString("utf8")));
-    if (!parsed.success) {
-      return { ok: false, reason: "invalid message queue schema" };
-    }
-    if (parsed.data.snapshot.agentId !== agentId) {
-      return { ok: false, reason: "message queue agentId mismatch" };
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, reason: "invalid JSON in message queue" };
-  }
-}
-
-export function validateAgentRequestSidecar(
-  relPath: string,
-  agentId: string,
-  rawBytes: Buffer,
-): SidecarValidationResult | SidecarValidationFailure {
-  if (!/^agent-requests\/[^/]+\.json$/.test(relPath)) {
-    return { ok: false, reason: "invalid agent request filename" };
-  }
-  try {
-    const parsed = AgentRequestReceiptSchema.safeParse(JSON.parse(rawBytes.toString("utf8")));
-    if (!parsed.success) {
-      return { ok: false, reason: "invalid agent request receipt schema" };
-    }
-    if (parsed.data.agentId !== agentId) {
-      return { ok: false, reason: "agent request receipt belongs to a different agent" };
-    }
-    return { ok: true };
-  } catch {
-    return { ok: false, reason: "invalid JSON in agent request receipt" };
   }
 }
 
@@ -140,10 +97,6 @@ export function validateAgentSidecar(
   switch (kind) {
     case "journal":
       return validateJournalSidecar(relPath, agentId, rawBytes);
-    case "message-queue":
-      return validateMessageQueueSidecar(relPath, agentId, rawBytes);
-    case "agent-request":
-      return validateAgentRequestSidecar(relPath, agentId, rawBytes);
     case "switch-history":
       return validateSwitchHistorySidecar(relPath, agentId, rawBytes);
   }

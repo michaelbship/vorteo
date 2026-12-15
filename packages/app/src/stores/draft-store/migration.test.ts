@@ -140,6 +140,37 @@ describe("draft-store migration", () => {
     expect(backing.values.has("paseo-drafts")).toBe(true);
   });
 
+  it("loads drafts saved beside Edit first's reply marks under the strict draft schema", async () => {
+    const backing = createMemoryStorage();
+    const draft: DraftRecord = {
+      input: { text: "! git status --short -b", attachments: [] },
+      lifecycle: "active",
+      updatedAt: 1,
+      version: 2,
+    };
+    const state = {
+      drafts: { "draft:reply": draft, "draft:other": draft },
+      createModalDraft: null,
+    };
+    backing.values.set("paseo-drafts", JSON.stringify({ state, version: 5 }));
+    // The reply mark is saved under its own key and never inside a draft record.
+    backing.values.set(
+      "reply-command-marks",
+      JSON.stringify({ state: { marks: { "thread-1": "! git status --short -b" } }, version: 1 }),
+    );
+    const storage = createValidatedPersistStorage(backing, PersistedDraftStoreSchema);
+
+    const stored = await storage.getItem("paseo-drafts");
+    const restored = await migratePersistedState(stored?.state, {
+      migrateLegacyImages: passThroughMigrateLegacyImages,
+      nowMs: 1,
+    });
+
+    expect(restored.drafts["draft:reply"]?.input.text).toBe("! git status --short -b");
+    expect(restored.drafts["draft:other"]?.input.text).toBe("! git status --short -b");
+    expect(backing.values.has("paseo-drafts")).toBe(true);
+  });
+
   it("promotes the newest legacy New Workspace draft into the singleton surface", async () => {
     const forkDraft = activeDraft("fork context", 1700000000003);
     const agentDraft = activeDraft("agent prompt", 1700000000004);

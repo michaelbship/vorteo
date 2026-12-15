@@ -25,6 +25,7 @@ import {
   resolveClaudeCodeVersion,
   toClaudeSdkMcpConfig,
 } from "./agent.js";
+import { readPackage } from "../../../orchestration-skills/internal/inventory.js";
 import type { AutoAnswerSetting } from "./auto-answer.js";
 import { createImportDescriptorScheduler } from "./import-descriptor-scheduler.js";
 import { claudeMemoryPoolDirectory } from "./memory-pool.js";
@@ -42,6 +43,7 @@ import type {
   ImportableProviderSession,
   AgentPromptInput,
   AgentSession,
+  AgentSessionConfig,
   AgentTimelineItem,
   AgentStreamEvent,
 } from "../../agent-sdk-types.js";
@@ -1661,6 +1663,88 @@ describe("ClaudeAgentSession features", () => {
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+  test.each(["account copy", "conflicting account selector"])(
+    "checks moved thread skills against the Claude SDK account: %s",
+    async (scenario) => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), "claude-moved-skills-"));
+      vi.stubEnv("HOME", root);
+      try {
+        const cwd = path.join(root, "project");
+        const configDir = path.join(root, "account");
+        const conflict = scenario === "conflicting account selector";
+        const accountSkill = path.join(configDir, "skills", "moved-example");
+        const skill = conflict
+          ? path.join(cwd, ".claude", "skills", "moved-example")
+          : accountSkill;
+        await fs.mkdir(path.join(cwd, ".git"), { recursive: true });
+        await fs.mkdir(skill, { recursive: true });
+        await fs.writeFile(
+          path.join(skill, "SKILL.md"),
+          "---\nname: moved-example\ndescription: test\n---\nTest",
+        );
+        const { hash } = await readPackage(skill);
+        if (conflict) {
+          await fs.mkdir(accountSkill, { recursive: true });
+          await fs.writeFile(
+            path.join(accountSkill, "SKILL.md"),
+            "---\nname: other-name\ndescription: test\n---\nDifferent content",
+          );
+        }
+        const { launches, queryFactory } = createQueryMock();
+        const client = new ClaudeAgentClient({
+          logger,
+          queryFactory,
+          resolveBinary: async () => path.join(root, "mock-claude"),
+        });
+        const config: AgentSessionConfig = {
+          provider: "claude",
+          cwd,
+          skillSnapshot: {
+            capturedAt: "now",
+            provider: "claude",
+            skills: [
+              {
+                identity: "moved-example",
+                name: "moved-example",
+                path: path.join(root, "previous-host", "moved-example"),
+                sha256: hash,
+              },
+            ],
+          },
+        };
+        if (conflict) {
+          config.profileLaunch = {
+            profile: {
+              id: "selected",
+              name: "Selected",
+              provider: "claude",
+              skillPolicy: { mode: "selected", skills: ["moved-example"] },
+            },
+          };
+        }
+        const session = await client.createSession(config, {
+          env: { CLAUDE_CONFIG_DIR: configDir },
+        });
+        try {
+          if (conflict) {
+            await expect(session.startTurn("Use the saved skill selection")).rejects.toMatchObject({
+              code: "ambiguous_skill",
+            });
+            expect(launches).toHaveLength(0);
+          } else {
+            await session.startTurn("Use the saved skill selection");
+            expect(launches[0]?.options.skills).toEqual(["moved-example"]);
+          }
+        } finally {
+          await session.close();
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("turns Claude thinking off without retaining an effort level", async () => {
     const { queryFactory, launches } = createQueryMock();
@@ -4860,6 +4944,40 @@ describe("ClaudeAgentSession context window usage", () => {
         },
       }),
     );
+  });
+
+  test.each([
+    { window: "seven_day_overage_included", family: "fable" },
+    { window: "seven_day_opus", family: undefined },
+    { window: "five_hour", family: undefined },
+  ])(
+    "a Fable limit translates model-family scope with window $window",
+    async ({ window, family }) => {
+      const session = await createSessionForTest();
+      const text = "You've hit your Fable limit · resets Dec 10 at 6am (America/Los_Angeles)";
+      await session.translateMessageToEvents({
+        type: "rate_limit_event",
+        rate_limit_info: {
+          status: "rejected",
+          resetsAt: 1_792_000_000,
+          rateLimitType: window,
+        },
+        uuid: "rate-limit-fable",
+        session_id: "session-1",
+      } as unknown as SDKMessage);
+      const events = await session.translateMessageToEvents(limitResult({ result: text }));
+
+      const failed = events.find((event) => event.type === "turn_failed");
+      expect(failed).toMatchObject({ code: "quota_exhausted", usageLimit: { window } });
+      expect(failed?.usageLimit?.claudeModelFamily).toBe(family);
+    },
+  );
+
+  test("a Claude session offers no goals object, because its /goal cannot be paused", async () => {
+    // Queued delivery, restart capture, the stop button and idle release all pause a goal
+    // before they act. Exposing Claude Code's goal here would stall or fail each of them.
+    const session = await createSessionForTest();
+    expect((session as unknown as AgentSession).goals).toBeUndefined();
   });
 
   test("an assistant rate-limit error alone stops the turn even when the result reports success", async () => {

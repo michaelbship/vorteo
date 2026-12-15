@@ -18,6 +18,18 @@ export class ProfileSharingConflict extends Error {
   }
 }
 
+/**
+ * A profile save that will not succeed by saving again: the owner must change the edit or
+ * update an environment first. Answered 400 with `code`, never as a revision conflict.
+ */
+export class ProfileSaveRefused extends Error {
+  readonly code = "profile_sharing_refused";
+  constructor(message: string) {
+    super(message);
+    this.name = "ProfileSaveRefused";
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

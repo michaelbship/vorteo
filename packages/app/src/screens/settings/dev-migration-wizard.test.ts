@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildMigrationReceiptNotices,
   canRetireWithoutDataMigration,
   canSkipDataMigration,
   collectMigrationExcludableItems,
@@ -133,5 +134,28 @@ describe("DevMigrationWizard model", () => {
         migration: { stage: "converted" },
       }),
     ).toBe("done");
+  });
+
+  it("surfaces apply-time import skips as an error receipt notice", () => {
+    const notices = buildMigrationReceiptNotices({
+      conversationsMigrated: 1,
+      conversationsSkipped: 0,
+      journalsMigrated: 0,
+      uploadsMigrated: 0,
+      creationsMigrated: 0,
+      projectsMigrated: 0,
+      schedulesMigrated: 0,
+      providerFilesMigrated: 0,
+      filesCopied: 1,
+      filesSkipped: 0,
+      symlinksRejected: 0,
+      bytesCopied: 100,
+      cwdRemapped: 0,
+      registryImportSkippedCount: 2,
+      registryImportSkippedItems: ["conversation a: escapes root"],
+    });
+    const skippedNotice = notices.find((n) => n.id === "registry-import-skipped");
+    expect(skippedNotice?.tone).toBe("error");
+    expect(skippedNotice?.text).toMatch(/skipped 2 staged/i);
   });
 });

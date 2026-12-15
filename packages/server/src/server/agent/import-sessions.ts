@@ -152,9 +152,7 @@ export async function listImportableProviderSessions(
     if (isMetadataGenerationSession(session)) {
       continue;
     }
-    if (
-      importedHandles.has(toProviderSessionHandleKey(session.provider, session.providerHandleId))
-    ) {
+    if (importedHandles.has(session.providerHandleId)) {
       filteredAlreadyImportedCount += 1;
       continue;
     }
@@ -210,13 +208,22 @@ async function importProviderSessionNow(
     provider,
     providerHandleId,
   );
+  // A conversation carried between accounts keeps its session id in both folders, so a
+  // thread on any account already holds it (and private acceptance refusals apply across accounts).
+  const allMatchingRecords = (await input.agentStorage.list()).filter((record) =>
+    holdsProviderSession(record.persistence, providerHandleId),
+  );
   if (
-    matchingRecords.some(
+    [...matchingRecords, ...allMatchingRecords].some(
       (record) => record.factoryPrivateAcceptance || isPrivateAcceptanceWorkspace(record.cwd),
-    )
-  )
+    ) ||
+    isPrivateAcceptanceWorkspace(cwd)
+  ) {
     throw new Error("Private Factory Acceptance sessions cannot be imported.");
-  const activeRecord = matchingRecords.find((record) => !record.archivedAt);
+  }
+  const activeRecord =
+    matchingRecords.find((record) => !record.archivedAt) ??
+    allMatchingRecords.find((record) => !record.archivedAt);
   if (activeRecord) {
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
@@ -295,18 +302,19 @@ async function serializeProviderSessionImport<T>(
 async function resolveProviderSessionImportMutationKey(
   input: ImportProviderSessionInput,
 ): Promise<string> {
-  const matchingRecord = (
-    await input.agentStorage.listByProviderSession(
-      input.request.provider,
-      input.request.providerHandleId,
-    )
-  ).at(0);
-  return matchingRecord
-    ? `agent\0${matchingRecord.id}`
-    : `handle\0${toProviderSessionHandleKey(
-        input.request.provider,
-        input.request.providerHandleId,
-      )}`;
+  const providerMatches = await input.agentStorage.listByProviderSession(
+    input.request.provider,
+    input.request.providerHandleId,
+  );
+  const crossAccountMatches = (await input.agentStorage.list()).filter((record) =>
+    holdsProviderSession(record.persistence, input.request.providerHandleId),
+  );
+  const matchingIds = new Set([
+    ...providerMatches.map((record) => record.id),
+    ...crossAccountMatches.map((record) => record.id),
+  ]);
+  const matchingId = [...matchingIds].sort()[0];
+  return matchingId ? `agent\0${matchingId}` : `handle\0${input.request.providerHandleId}`;
 }
 
 async function rollbackArchivedImport(
@@ -361,12 +369,14 @@ async function collectImportedProviderSessions(
     provider: AgentProvider | StoredAgentRecord["provider"] | string,
     persistence: AgentPersistenceHandle | null | undefined,
   ) => {
-    if (!persistence || (providerFilter && !providerFilter.has(provider))) return;
+    if (!persistence) return;
+    // Hidden from every account: a carried conversation keeps its id in each folder.
+    collectProviderSessionHandleKeys(handles, persistence);
+    if (providerFilter && !providerFilter.has(provider)) return;
     sessions.add(toProviderSessionHandleKey(provider, persistence.sessionId));
-    collectProviderSessionHandleKeys(handles, provider, persistence);
   };
 
-  for (const agent of agentManager.listAgents()) {
+  for (const agent of agentManager.listAgents({ includeInternal: true })) {
     if (storedRecordsById.get(agent.id)?.archivedAt) {
       continue;
     }
@@ -399,16 +409,25 @@ export function isMetadataGenerationSession(input: { firstPromptPreview: string 
 
 function collectProviderSessionHandleKeys(
   target: Set<string>,
-  provider: AgentProvider | StoredAgentRecord["provider"] | string,
   persistence: AgentPersistenceHandle | null | undefined,
 ): void {
   if (!persistence) {
     return;
   }
 
-  target.add(toProviderSessionHandleKey(provider, persistence.sessionId));
+  target.add(persistence.sessionId);
   if (persistence.nativeHandle) {
-    target.add(toProviderSessionHandleKey(provider, persistence.nativeHandle));
+    target.add(persistence.nativeHandle);
   }
+}
+
+/** Whether a thread's saved session is the given provider session, by either of its ids. */
+export function holdsProviderSession(
+  persistence: AgentPersistenceHandle | null | undefined,
+  providerHandleId: string,
+): boolean {
+  return (
+    persistence?.sessionId === providerHandleId || persistence?.nativeHandle === providerHandleId
+  );
 }
 import { isPrivateAcceptanceWorkspace } from "./private-acceptance-workspace.js";

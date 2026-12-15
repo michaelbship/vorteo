@@ -30,6 +30,7 @@ import {
   withPersistedConfigWriter,
 } from "./persisted-config.js";
 
+import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { ConfigWriterError } from "./config-writer.js";
 
 import { PRIVATE_DIRECTORY_MODE, PRIVATE_FILE_MODE } from "./private-files.js";
@@ -490,15 +491,12 @@ describe("provider overrides (new format)", () => {
     expect(parsed.agents?.providers?.["plugin-agent"]).toEqual(override);
   });
 
-  test.each(["plugin.agent", "plugin_agent"])(
-    "keeps %s outside the config provider ID alphabet",
-    (id) => {
-      expect(
-        PersistedConfigSchema.safeParse({ agents: { providers: { [id]: { enabled: false } } } })
-          .success,
-      ).toBe(false);
-    },
-  );
+  test.each(["plugin.agent", "plugin_agent"])("accepts %s as a valid plugin provider ID", (id) => {
+    expect(
+      PersistedConfigSchema.safeParse({ agents: { providers: { [id]: { enabled: false } } } })
+        .success,
+    ).toBe(true);
+  });
 
   test("new provider without label → error", () => {
     const result = PersistedConfigSchema.safeParse({
@@ -529,19 +527,45 @@ describe("provider overrides (new format)", () => {
     expect(result.success).toBe(false);
   });
 
-  test("extends unknown provider → error", () => {
-    const result = PersistedConfigSchema.safeParse({
-      agents: {
-        providers: {
-          zai: {
-            extends: "unknown",
-            label: "ZAI",
+  test("extends plugin provider ID → accepted; self-extension or invalid extends → error", () => {
+    expect(
+      PersistedConfigSchema.safeParse({
+        agents: {
+          providers: {
+            "antigravity-account-1": {
+              extends: "antigravity",
+              label: "Example Work Account",
+            },
           },
         },
-      },
-    });
+      }).success,
+    ).toBe(true);
 
-    expect(result.success).toBe(false);
+    expect(
+      PersistedConfigSchema.safeParse({
+        agents: {
+          providers: {
+            zai: {
+              extends: "zai",
+              label: "ZAI",
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
+
+    expect(
+      PersistedConfigSchema.safeParse({
+        agents: {
+          providers: {
+            zai: {
+              extends: "BAD/ID",
+              label: "ZAI",
+            },
+          },
+        },
+      }).success,
+    ).toBe(false);
   });
 
   test("invalid provider ID format → error", () => {
@@ -1370,5 +1394,43 @@ describe("persisted settings writer ownership", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+describe("PersistedConfigSchema gateway mark after a downgrade", () => {
+  test("an older daemon's rewrite drops the mark and the next load restores it", () => {
+    const home = createTempHome();
+    const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+    const id = `gateway-account-${creationId}`;
+    const gateway = {
+      extends: "claude",
+      label: "Example Gateway",
+      gateway: {},
+      env: {
+        ANTHROPIC_BASE_URL: "https://gateway.example.test",
+        CLAUDE_CONFIG_DIR: path.join(home, "gateway-accounts", id),
+      },
+    };
+    // An entry that only looks like one: its Claude folder is not the gateway's own.
+    const lookalike = {
+      ...gateway,
+      env: { ...gateway.env, CLAUDE_CONFIG_DIR: path.join(home, "elsewhere") },
+    };
+    delete (lookalike as { gateway?: unknown }).gateway;
+    const lookalikeId = "gateway-account-0b6bd1c4-37c1-4c47-9f5b-0d3a8c9b8d21";
+    savePersistedConfig(home, { agents: { providers: { [id]: gateway } } });
+
+    // The older daemon's schema is today's without the mark; zod drops the unknown key on load,
+    // and the daemon saves what it loaded.
+    const olderProvider = ProviderOverrideSchema.omit({ gateway: true });
+    const stripped = olderProvider.parse(gateway);
+    expect(stripped).not.toHaveProperty("gateway");
+    savePersistedConfig(home, {
+      agents: { providers: { [id]: stripped, [lookalikeId]: lookalike } },
+    });
+
+    const reloaded = loadPersistedConfig(home).agents!.providers!;
+    expect(reloaded[id]).toEqual(gateway);
+    expect(reloaded[lookalikeId]).not.toHaveProperty("gateway");
   });
 });

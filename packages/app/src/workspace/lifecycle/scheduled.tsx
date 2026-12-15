@@ -9,6 +9,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useShallow } from "zustand/react/shallow";
 import { useFetchQueries } from "@/data/query";
+import { pollingInterval } from "@/runtime/polling";
 import {
   useHosts,
   useHostRuntimeConnectionStatuses,
@@ -126,7 +127,9 @@ export function ScheduledWorkspaceProvider({ children }: PropsWithChildren) {
         queryKey: ["schedules", "workspace-indicators", serverId],
         enabled: active && statuses.get(serverId) === "online",
         staleTimeMs: 5_000,
-        refetchInterval: active ? pollIntervalMs : false,
+        refetchInterval: active
+          ? pollingInterval({ activeMs: pollIntervalMs, idleMs: 60_000 })
+          : false,
         dataShape: "list" as const,
         queryFn: async () => {
           const client = getHostRuntimeStore().getClient(serverId);

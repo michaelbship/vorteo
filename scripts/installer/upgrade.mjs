@@ -43,6 +43,8 @@ import { effectiveConfigModule, installedDevParticipation } from "./dev-particip
 import { InstallerError, privateWrite, writeJson } from "./primitives.mjs";
 import { STEPS, pointLink } from "./steps.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
+import { refreshInstalledCompanions } from "../lib/refresh-installed-companions.mjs";
+import { excludeFromTimeMachine } from "../lib/time-machine-exclusions.mjs";
 import { compareVersions as compareCalendarVersions, parseTag } from "../vorteo-version.mjs";
 
 export const UPGRADE_JOURNAL = path.join("state", "upgrade.json");
@@ -924,6 +926,7 @@ async function releaseStep(s) {
       }),
   });
   writeJson(marker, { revision: plan.to.revision, builtAt: context.now().toISOString() });
+  excludeFromTimeMachine([plan.release], { platform: context.platform });
   return { message: `Built ${label(plan.to)} in ${plan.release}.${unrecorded ?? ""}` };
 }
 
@@ -1156,7 +1159,18 @@ async function hostStep(s) {
     env: s.context.env,
     platform: s.context.platform,
   });
-  return { message: `The Host daemon runs ${label(s.plan.to)}. ${commandMessage}` };
+  const companions = refreshInstalledCompanions({
+    release: s.plan.release,
+    home: s.context.home,
+    installRoot: s.context.root,
+    hostRoot: s.install.plan.paths.host,
+    hostHome: s.install.plan.paths.hostHome,
+    hostReleaseLink: s.install.plan.paths.hostReleaseLink,
+    node: s.install.plan.executables.node,
+    coordinatorConfig: current,
+  });
+  const suffix = companions.summary ? ` ${companions.summary}` : "";
+  return { message: `The Host daemon runs ${label(s.plan.to)}. ${commandMessage}${suffix}` };
 }
 
 async function coordinatorHealth(s, port) {
@@ -2356,7 +2370,14 @@ const UPDATES_CHOICE =
 export async function cancelUpgrade(
   context,
   emit,
-  { checkOnly = false, id, by, pauseUpdates = false, keepAutomatic = false } = {},
+  {
+    checkOnly = false,
+    id,
+    by,
+    pauseUpdates = false,
+    keepAutomatic = false,
+    endHostJobs = process.env.VORTEO_CANCEL_END_HOST_JOBS === "1",
+  } = {},
 ) {
   const { plan: installPlan } = loadInstall(context.root).data;
   const s = {
@@ -2364,6 +2385,8 @@ export async function cancelUpgrade(
     context,
     outputs: {},
     manager: createServiceManager(installPlan.services.manager, context),
+    // The operator's override: end every unfinished Host restart job with the upgrade.
+    endHostJobs,
   };
   if (checkOnly) return reportCancel(s, emit, id);
   const unlock = lockUpgrade(context.root);
@@ -2442,14 +2465,25 @@ function ownedHostJob(s, { kind, item }) {
   return job && ADMITTED.has(job.status) ? job : null;
 }
 
-/** The IDs of the unfinished Host jobs that belong to the upgrades a cancel ends. */
-const ownedHostJobIds = (s, requests) =>
-  new Set(
-    requests.flatMap((request) => {
-      const job = ownedHostJob(s, request);
-      return job ? [job.id] : [];
-    }),
-  );
+/**
+ * The IDs of the unfinished Host jobs a cancel ends with its upgrades: each upgrade's own job,
+ * and with the operator's override (`--end-host-jobs`) every unfinished Host restart job. The
+ * override exists for a machine that stays held after its owner tried to restart the Host out
+ * of a stuck upgrade: that restart request is another Host job, and it would otherwise make the
+ * cancel refuse again. It applies only when the cancel ends a release or source upgrade.
+ */
+function ownedHostJobIds(s, requests) {
+  const own = requests.flatMap((request) => {
+    const job = ownedHostJob(s, request);
+    return job ? [job.id] : [];
+  });
+  if (!s.endHostJobs || !requests.some((request) => request.kind !== "Lab update"))
+    return new Set(own);
+  const every = (readJson(restartJobsFile(s)) ?? [])
+    .filter((job) => job.target === "host" && ADMITTED.has(job.status))
+    .map((job) => job.id);
+  return new Set([...own, ...every]);
+}
 
 /**
  * Ends the Host jobs of the upgrades a cancel ends, with no coordinator running, so none restarts
@@ -2535,7 +2569,7 @@ async function reviewCancel(s, id) {
 }
 
 const CANCEL_CONFLICT_FIX =
-  "Wait for it to finish or cancel it in Installation controls, then run the command again.";
+  "Wait for it to finish or cancel it in Installation controls, then run the command again. If it is a Host restart that Installation controls cannot cancel, run the command with --end-host-jobs to end it with the upgrade.";
 
 /** A reviewed request as the command reports it. */
 function describeRequest({ kind, item, refusal, fix, caution, hostJob }) {
@@ -2558,6 +2592,9 @@ const nothingToCancel = (id) =>
 
 const HOST_JOB_ENDS =
   "Its own Host job will be ended with it, so that job neither restarts the Host later nor keeps new messages held.";
+
+const EVERY_HOST_JOB_ENDS =
+  "Every unfinished Host restart job will be ended with it, because --end-host-jobs was given.";
 
 const AUTOMATIC_NEXT =
   "This installation installs new releases automatically, so its coordinator may start the next one about a minute after the cancel.";
@@ -2586,6 +2623,7 @@ async function reportCancel(s, emit, id) {
       message: `Nothing can be cancelled now, because the coordinator would restart. ${conflict} ${CANCEL_CONFLICT_FIX}`,
     });
   if (automatic) emit({ status: "note", message: `${AUTOMATIC_NEXT} ${UPDATES_CHOICE}` });
+  if (s.endHostJobs && requests.length) emit({ status: "note", message: EVERY_HOST_JOB_ENDS });
   emit({
     result: {
       requests: requests.map((request) => describeRequest(request)),

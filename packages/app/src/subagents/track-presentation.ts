@@ -5,6 +5,7 @@ import type { ComposerTrackPillSegment } from "@/composer/tracks";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { agentStateWord, STATUS_BUCKET_ORDER } from "@/utils/sidebar-agent-state";
 import type { SubagentRow } from "./select";
+import { ENDED_FOLD_THRESHOLD, foldsEndedRows, orderCardRows } from "@/card-list/order";
 import { subagentRowBucket, subagentRowGroup, type SubagentRowGroup } from "./row-group";
 
 export { subagentRowGroup, type SubagentRowGroup } from "./row-group";
@@ -53,22 +54,138 @@ export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowP
  */
 export type GroupedSubagentRows = Record<SubagentRowGroup, SubagentRow[]>;
 
-/** Splits rows by group. Each group keeps the order it was given, which is creation order. */
-export function groupSubagentRows(rows: readonly SubagentRow[]): GroupedSubagentRows {
-  const groups: GroupedSubagentRows = { needsYou: [], working: [], finished: [] };
-  for (const row of rows) groups[subagentRowGroup(row)].push(row);
-  return groups;
+/**
+ * The best time a single snapshot gives for when a row entered its state. A working row uses its
+ * turn's start; a stopped one its last activity; a working provider row its creation and a stopped
+ * one the provider's last reported change. Last activity and the provider's change also move when
+ * nothing about the state changes (a rename, a progress report), so the card keeps the first time
+ * it saw for as long as the row stays in that state and run; see `retainSubagentEnteredAt`.
+ */
+export function subagentEnteredStateAt(
+  row: SubagentRow,
+  bucket: SidebarStateBucket | null,
+): Date | null {
+  if (row.kind === "provider") {
+    return bucket === "running" ? row.createdAt : (row.updatedAt ?? null);
+  }
+  if (bucket === "running" && row.turn.phase === "open") {
+    return row.turn.startedAt ?? row.lastActivityAt ?? null;
+  }
+  return row.lastActivityAt ?? null;
 }
 
 /**
- * Finished rows fold behind one line once there are more than this many and something is still
- * live. A few finished rows cost no more room than the line that would hide them.
+ * The state a row is in, as a key that changes exactly when the row changes state: its section of
+ * the card and its status within it. The status alone is not enough. A worker that is still
+ * starting and one that has finished both read as done, but one sits under Working and the other
+ * under Finished.
  */
-export const FINISHED_FOLD_THRESHOLD = 3;
+export function subagentRowBand(row: SubagentRow): string {
+  const bucket = buildSubagentRowPresentationData(row).statusBucket;
+  return `${subagentRowGroup(row)}:${bucket ?? "none"}`;
+}
 
+/**
+ * An entry time that no later change can move without a state change: an open turn's start, and a
+ * working provider row's creation. These are read straight from the row and never kept.
+ */
+function stableSubagentEnteredAt(row: SubagentRow, bucket: SidebarStateBucket | null): Date | null {
+  if (bucket !== "running") return null;
+  if (row.kind === "provider") return row.createdAt;
+  return row.turn.phase === "open" ? (row.turn.startedAt ?? null) : null;
+}
+
+/**
+ * What a kept time belongs to: the row's state and, for a managed worker, a mark of its latest run,
+ * so a worker that ran again while the card was not rendering (a hidden thread is frozen on web) is
+ * placed by its new run instead of its old one. Every run changes the worker's reported token
+ * counts, whoever prompted it; a rename does not. A message typed to the worker also counts, for
+ * a provider that reports no usage. A worker with neither keeps its old time after an unseen run.
+ */
+function subagentEnteredAtIdentity(row: SubagentRow): string {
+  if (row.kind !== "paseo") return subagentRowBand(row);
+  const usage = row.usage;
+  const run = [
+    row.lastUserMessageAt?.getTime(),
+    usage?.sessionTokens,
+    usage?.inputTokens,
+    usage?.cachedInputTokens,
+    usage?.outputTokens,
+  ].join("/");
+  return `${subagentRowBand(row)}|${run}`;
+}
+
+/** The state and run each row was last seen in, and the time the card kept for its entry into it. */
+export type SubagentEnteredAt = ReadonlyMap<string, { identity: string; enteredAt: Date | null }>;
+
+/**
+ * Carries each row's entry time forward while it stays in the same state and run, so a rename or
+ * a progress report cannot move it. Stable times (an open turn's start, a working provider row's
+ * creation) are read from the row every time. A row seen for the first time, or in a new state or
+ * run, takes the snapshot's time. On first sight that is the most a snapshot can say: a row
+ * already renamed before the card opened is placed by that later time. Rows that left the list
+ * are dropped, so one that returns is placed afresh.
+ */
+export function retainSubagentEnteredAt(
+  previous: SubagentEnteredAt,
+  rows: readonly SubagentRow[],
+): SubagentEnteredAt {
+  const next = new Map<string, { identity: string; enteredAt: Date | null }>();
+  for (const row of rows) {
+    const key = subagentRowKey(row);
+    const identity = subagentEnteredAtIdentity(row);
+    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    const stable = stableSubagentEnteredAt(row, bucket);
+    const kept = previous.get(key);
+    if (stable === null && kept && kept.identity === identity) {
+      next.set(key, kept);
+      continue;
+    }
+    next.set(key, { identity, enteredAt: stable ?? subagentEnteredStateAt(row, bucket) });
+  }
+  return next;
+}
+
+/**
+ * Splits rows by group, then orders each the way every card list is ordered: a request before a
+ * failure, and inside each state the newest first, by when the row entered it. Pass the times the
+ * card kept (`retainSubagentEnteredAt`) so a row moves only when its state changes; without them,
+ * each row's snapshot time is used.
+ */
+export function groupSubagentRows(
+  rows: readonly SubagentRow[],
+  enteredAt?: SubagentEnteredAt,
+): GroupedSubagentRows {
+  const groups: GroupedSubagentRows = { needsYou: [], working: [], finished: [] };
+  for (const row of rows) groups[subagentRowGroup(row)].push(row);
+  const orderOf = (row: SubagentRow) => {
+    const bucket = buildSubagentRowPresentationData(row).statusBucket;
+    const kept = enteredAt?.get(subagentRowKey(row));
+    return { bucket, enteredAt: kept ? kept.enteredAt : subagentEnteredStateAt(row, bucket) };
+  };
+  return {
+    needsYou: orderCardRows(groups.needsYou, orderOf),
+    working: orderCardRows(groups.working, orderOf),
+    finished: orderCardRows(groups.finished, orderOf),
+  };
+}
+
+/**
+ * The key a row is known by across renders, the same one its list item uses. The prefix keeps it
+ * apart from the fold line's key in the same list.
+ */
+export function subagentRowKey(row: SubagentRow): string {
+  return row.kind === "paseo"
+    ? `row:${row.address.serverId}:${row.id}`
+    : `row:${row.parentAgentId}:${row.id}`;
+}
+
+/**
+ * Finished rows fold behind one line by the rule every card list shares: once there are more
+ * than a few and something is still live. A few cost no more room than the line that hides them.
+ */
 export function foldsFinishedSubagents(groups: GroupedSubagentRows): boolean {
-  const live = groups.needsYou.length + groups.working.length;
-  return live > 0 && groups.finished.length > FINISHED_FOLD_THRESHOLD;
+  return foldsEndedRows(groups.needsYou.length + groups.working.length, groups.finished.length);
 }
 
 export function pageSubagentRows(
@@ -81,7 +198,7 @@ export function pageSubagentRows(
   const showFold = folds && live.length <= visibleCount;
   const finishedRows = folds && !finishedOpen ? [] : groups.finished;
   // Opening the fold must reveal finished workers even when live rows fill the page.
-  const minimumFinishedCount = showFold && finishedOpen ? FINISHED_FOLD_THRESHOLD + 1 : 0;
+  const minimumFinishedCount = showFold && finishedOpen ? ENDED_FOLD_THRESHOLD + 1 : 0;
   const finished = finishedRows.slice(
     0,
     Math.max(minimumFinishedCount, visibleCount - live.length),

@@ -1,9 +1,13 @@
-import { projectInstallationProviders } from "./providers.js";
+import { isHostOnlyProviderDefinition, projectInstallationProviders } from "./providers.js";
+import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import { installationResourceRevision } from "./resource-bindings.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
 import {
   InstallationSettingsSchema,
+  UNSET_ACCOUNT_ORDER_MOVES,
+  UNSET_PAID_USAGE,
+  type PaidUsageAccountChoice,
   installationProviderReference,
   localInstallationProvider,
   type InstallationProjectPolicy,
@@ -81,6 +85,46 @@ function automaticAware(localConfig: MutableDaemonConfig): boolean {
   return localConfig.installationPrimaryConnectionAutomatic !== undefined;
 }
 
+/** Same capability rule as the time zone: daemons that follow the account order report the key. */
+function projectAccountOrderMoves(
+  settings: Pick<InstallationSettings, "accountOrderMoves">,
+  localConfig: MutableDaemonConfig,
+): { accountOrderMoves?: NonNullable<MutableDaemonConfig["accountOrderMoves"]> } {
+  if (localConfig.accountOrderMoves === undefined) return {};
+  return { accountOrderMoves: { ...(settings.accountOrderMoves ?? UNSET_ACCOUNT_ORDER_MOVES) } };
+}
+
+/**
+ * "When a plan runs out", with each account's choice keyed by this daemon's local account id
+ * (the definition's binding for it). Shared between projection and daemon-side admission checks.
+ */
+export function localPaidUsage(
+  settings: Pick<InstallationSettings, "paidUsage" | "providerDefinitions">,
+  serverId: string,
+): NonNullable<MutableDaemonConfig["paidUsage"]> {
+  const paid = settings.paidUsage ?? UNSET_PAID_USAGE;
+  const accounts: Record<string, PaidUsageAccountChoice> = {};
+  for (const definition of settings.providerDefinitions ?? []) {
+    const local = definition.bindings[serverId];
+    const choice = paid.accounts[definition.id];
+    if (local && choice) accounts[local] = choice;
+  }
+  return { mode: paid.mode, accounts };
+}
+
+/**
+ * Same capability rule: daemons that know the setting always report the key; older ones never
+ * receive it.
+ */
+function projectPaidUsage(
+  settings: Pick<InstallationSettings, "paidUsage" | "providerDefinitions">,
+  localConfig: MutableDaemonConfig,
+  serverId: string,
+): { paidUsage?: NonNullable<MutableDaemonConfig["paidUsage"]> } {
+  if (localConfig.paidUsage === undefined) return {};
+  return { paidUsage: localPaidUsage(settings, serverId) };
+}
+
 /**
  * The definitions a daemon receives. COMPAT(primaryConnectionAutomatic): added 2026-11-25,
  * remove after 2027-05-25. Older daemons parse definitions strictly and reject the Automatic
@@ -98,18 +142,34 @@ function daemonDefinitions(
   });
 }
 
+function projectedProviderDefinitions(
+  definitions: readonly InstallationProvider[] | undefined,
+  environmentKind: ExecutionEnvironmentKind | undefined,
+): InstallationProvider[] | undefined {
+  if (!definitions) return undefined;
+  if (environmentKind === "container") {
+    return definitions.filter((definition) => !isHostOnlyProviderDefinition(definition));
+  }
+  return [...definitions];
+}
+
 export function projectInstallationSettings(
   settings: InstallationSettings,
   serverId: string,
   localConfig: MutableDaemonConfig,
   installationInstructions = "",
+  environmentKind?: ExecutionEnvironmentKind,
 ) {
   const exclusions = settings.resourceExclusions[serverId];
+  const projectedDefinitions = projectedProviderDefinitions(
+    settings.providerDefinitions,
+    environmentKind,
+  );
   let effectiveProviders = localConfig.providers;
-  if (settings.providerDefinitions) {
+  if (projectedDefinitions) {
     try {
       effectiveProviders = projectInstallationProviders(
-        settings.providerDefinitions,
+        projectedDefinitions,
         serverId,
         localConfig.providers,
         exclusions?.providerIds,
@@ -188,10 +248,10 @@ export function projectInstallationSettings(
     ...(settings.browserTools
       ? { browserTools: { enabled: settings.browserTools.enabled && !exclusions?.browserTools } }
       : {}),
-    ...(settings.providerDefinitions
+    ...(projectedDefinitions
       ? {
           installationProviderPolicy: {
-            definitions: daemonDefinitions(settings.providerDefinitions, localConfig),
+            definitions: daemonDefinitions(projectedDefinitions, localConfig),
             excludedIds: exclusions?.providerIds ?? [],
           },
         }
@@ -214,6 +274,8 @@ export function projectInstallationSettings(
       : {}),
     // Same capability rule: daemons that store the owner's time zone always report the key.
     ...projectTimeZone(settings, localConfig),
+    ...projectAccountOrderMoves(settings, localConfig),
+    ...projectPaidUsage(settings, localConfig, serverId),
     expectedInstallationResourceRevision: installationResourceRevision(localConfig),
     installationResourceBindings: {
       terminalProfiles: retainedTerminals,

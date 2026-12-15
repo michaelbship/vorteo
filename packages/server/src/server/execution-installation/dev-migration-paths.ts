@@ -120,16 +120,21 @@ export async function validateImportedHostPath(input: {
   field: string;
   context: ImportedPathValidationContext;
   remapPath?: (raw: string, root?: string) => { cwd: string; remapped: boolean };
+  deadlineMs?: number;
 }): Promise<ImportedPathValidationResult> {
   if (!input.rawPath || input.rawPath.includes("\0")) {
     return { ok: false, reason: `invalid ${input.field}` };
+  }
+  // B2: Reject every non-absolute path (e.g. "../../..", "~/.ssh", "C:\\x") at both stage and apply.
+  if (!input.rawPath.startsWith("/")) {
+    return { ok: false, reason: `non-absolute ${input.field} (${input.rawPath})` };
   }
   const mapped = input.remapPath
     ? input.remapPath(input.rawPath, input.context.projectsRoot)
     : { cwd: input.rawPath, remapped: false };
 
   if (!mapped.cwd.startsWith("/")) {
-    return { ok: true, value: mapped.cwd, resolvedPath: mapped.cwd, remapped: mapped.remapped };
+    return { ok: false, reason: `non-absolute ${input.field} (${input.rawPath})` };
   }
 
   if (!input.context.projectsRoot || !input.context.projectsRootReal) {
@@ -172,6 +177,9 @@ export async function validateImportedHostPath(input: {
       ok: false,
       reason: `${input.field} (${input.rawPath}) points into a Vorteo worktrees directory`,
     };
+  }
+  if (input.deadlineMs !== undefined && Date.now() > input.deadlineMs) {
+    return { ok: false, reason: "startup import time budget exceeded" };
   }
   const worktreesRoot = path.join(input.context.projectsRootReal, ".vorteo", "worktrees");
   const ownership = await isPaseoOwnedWorktreeCwd(candidateReal, {

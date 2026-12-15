@@ -48,7 +48,9 @@ import {
   type RestartJob,
 } from "@getpaseo/protocol/execution-installation";
 import {
+  endedUnrestarted,
   InstallationRestarts,
+  LAB_UPDATE_REQUESTER,
   RestartRequestError,
   type RestartJournal,
   type RestartExecutor,
@@ -1085,6 +1087,153 @@ test("a finish-current-turns hold asks the owner after its deadline and logs hol
   expect(restartWhenIdle).toHaveBeenCalledTimes(1);
 });
 
+test("an installation's hold stops running turns ten minutes after it began, then restarts", async () => {
+  const journal = new MemoryJournal();
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  let busy = true;
+  const holdState = memoryState({});
+  const held: Array<number | undefined> = [];
+  let unreachable = true;
+  const stopHeldTurns = vi.fn(async () => {
+    busy = false;
+    return true;
+  });
+  const restartWhenIdle = vi.fn(async () => "replacement verified");
+  const executor: RestartExecutor = {
+    restartContinuationAvailable: async () => false,
+    inspect: async () => idleImpact("host", busy),
+    // The target announces the stop time to its running agents and says so.
+    holdCurrentTurns: async (_target, _id, stopAt) => {
+      if (unreachable) throw new Error("Host does not answer");
+      held.push(stopAt);
+      return true;
+    },
+    stopHeldTurns,
+    releaseCurrentTurns: async () => {},
+    restart: async () => "unexpected force restart",
+    restartWhenIdle,
+  };
+  // The owner's "ask" policy and a 60-minute setting do not apply to an installation's hold.
+  const startup = (): RestartStartupOptions => ({
+    fenced: false,
+    finishTurnsDeadlineMs: 60 * 60_000,
+    afterHoldDeadline: "ask",
+    holdState,
+  });
+  const queue = new InstallationRestarts(journal, executor, () => now, {}, startup());
+  const request = queue.request(
+    { target: "host", reason: "Lab update", requester: LAB_UPDATE_REQUESTER },
+    "owner",
+  );
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  // A hold the target has not accepted starts no clock: agents get their full ten minutes
+  // from the acknowledgement, however long the hold kept failing before it.
+  await queue.drain();
+  now += 9.5 * 60_000;
+  await queue.drain();
+  expect(queue.holdStopsAt(onlyJob(queue))).toBeUndefined();
+  expect(onlyJob(queue).status).toBe("approved");
+  unreachable = false;
+  await queue.drain();
+  const stopAt = now + 10 * 60_000;
+  expect(queue.holdStopsAt(onlyJob(queue))).toBe(new Date(stopAt).toISOString());
+  now += 9 * 60_000;
+  // The hold start is coordinator-private, never journaled, and survives a coordinator restart.
+  expect(JSON.stringify(journal.jobs)).not.toContain("stops");
+  const recovered = new InstallationRestarts(journal, executor, () => now, {}, startup());
+  await recovered.drain();
+  expect(stopHeldTurns).not.toHaveBeenCalled();
+  now += 60_000;
+  await recovered.drain();
+  expect(stopHeldTurns).toHaveBeenCalledExactlyOnceWith("host", request.id);
+  expect(recovered.holdDeadlineExceeded(request.id)).toBe(false);
+  expect(restartWhenIdle).not.toHaveBeenCalled();
+  await recovered.drain();
+  expect(restartWhenIdle).toHaveBeenCalledOnce();
+  // Every poll named the same stop time, counted from the first hold.
+  expect(new Set(held)).toEqual(new Set([stopAt]));
+});
+
+test("an installation whose hold is never accepted fails after its attempt bound and releases", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const released = vi.fn(async () => {});
+  const queue = new InstallationRestarts(
+    new MemoryJournal(),
+    {
+      restartContinuationAvailable: async () => false,
+      inspect: async () => idleImpact("host", true),
+      // The target may already hold messages while its acknowledgement keeps failing.
+      holdCurrentTurns: async () => {
+        throw new Error("Host does not answer");
+      },
+      stopHeldTurns: async () => false,
+      releaseCurrentTurns: released,
+      restart: async () => "unexpected force restart",
+      restartWhenIdle: async () => "unexpected restart",
+    },
+    () => now,
+    {},
+    { fenced: false, holdState: memoryState({}) },
+  );
+  const request = queue.request(
+    { target: "host", reason: "Lab update", requester: LAB_UPDATE_REQUESTER },
+    "owner",
+  );
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  await queue.drain();
+  now += 14 * 60_000;
+  await queue.drain();
+  expect(onlyJob(queue).status).toBe("approved");
+  now += 60_000;
+  await queue.drain();
+  expect(onlyJob(queue)).toMatchObject({ status: "failed", holdReleased: true });
+  expect(endedUnrestarted(onlyJob(queue))).toBe(true);
+  expect(released).toHaveBeenCalledOnce();
+});
+
+test("an installation fails and releases its hold when work outlasts the stop, instead of waiting on", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const released = vi.fn(async () => {});
+  const restartWhenIdle = vi.fn(async () => "unexpected restart");
+  const executor: RestartExecutor = {
+    restartContinuationAvailable: async () => false,
+    inspect: async () => idleImpact("host", true),
+    holdCurrentTurns: async () => true,
+    // Something the stop cannot end keeps the target busy.
+    stopHeldTurns: async () => false,
+    releaseCurrentTurns: released,
+    restart: async () => "unexpected force restart",
+    restartWhenIdle,
+  };
+  const queue = new InstallationRestarts(
+    new MemoryJournal(),
+    executor,
+    () => now,
+    {},
+    {
+      fenced: false,
+      holdState: memoryState({}),
+    },
+  );
+  const request = queue.request(
+    { target: "host", reason: "Lab update", requester: LAB_UPDATE_REQUESTER },
+    "owner",
+  );
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  await queue.drain();
+  now += 12 * 60_000;
+  await queue.drain();
+  expect(onlyJob(queue).status).toBe("approved");
+  expect(released).not.toHaveBeenCalled();
+  now += 60_000;
+  await queue.drain();
+  expect(onlyJob(queue)).toMatchObject({ status: "failed", holdReleased: true });
+  // Its requester can tell that nothing was restarted, so it asks for no rollback restart.
+  expect(endedUnrestarted(onlyJob(queue))).toBe(true);
+  expect(released).toHaveBeenCalledExactlyOnceWith("host", request.id);
+  expect(restartWhenIdle).not.toHaveBeenCalled();
+});
+
 function memoryState(initial?: unknown) {
   const state = {
     saved: initial,
@@ -2071,7 +2220,12 @@ test.each(["missing", "damaged", "original", "other revision", "corrupt observat
     }
   },
 );
-test.each(["build", "readiness"])("a Host %s hang stays bounded without replay", async (phase) => {
+// "shared journal": another writer of the journal file, as service maintenance is, saves a
+// record after dispatch without this queue's snapshot. That once made every deadline path
+// decide the dispatch was no longer its own, so the job ran and held new messages for good.
+const HANG_PHASES = ["build", "readiness", "readiness with a shared journal write"];
+test.each(HANG_PHASES)("a Host %s hang stays bounded without replay", async (name) => {
+  const phase = name.split(" ")[0];
   vi.useFakeTimers();
   try {
     const f = automaticFixture();
@@ -2106,6 +2260,17 @@ test.each(["build", "readiness"])("a Host %s hang stays bounded without replay",
     const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
     queue.decide(job.id, job.revision, "approve", update.sha256);
     const drain = queue.drain();
+    if (name !== phase) {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.journal.jobs[0].status).toBe("running");
+      f.journal.jobs.push({
+        ...f.journal.jobs[0],
+        id: randomUUID(),
+        target: "container-daemon",
+        status: "rejected",
+        update: undefined,
+      });
+    }
     await vi.advanceTimersByTimeAsync(51);
     expect(executor.releaseRestartContinuation).toHaveBeenCalledTimes(
       phase === "readiness" ? 1 : 0,

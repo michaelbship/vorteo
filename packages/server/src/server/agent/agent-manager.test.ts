@@ -31,10 +31,12 @@ import { buildProviderRegistry } from "./provider-registry.js";
 
 import {
   mkdirSync,
+  promises as fsPromises,
   realpathSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -58,6 +60,7 @@ import {
 } from "./agent-manager.js";
 
 import { AgentStorage, StoredAgentRecord } from "./agent-storage.js";
+import { attachAgentStoragePersistence } from "../persistence-hooks.js";
 
 import { cancelAgentRunCommand } from "./lifecycle-command.js";
 
@@ -1886,6 +1889,7 @@ async function createControlledInterruptFixture(options: {
   agentId: string;
   turnId: string;
   interrupt: (session: ControlledInterruptSession) => Promise<void>;
+  now?: () => number;
 }): Promise<ControlledInterruptFixture> {
   const workdir = mkdtempSync(join(tmpdir(), `agent-manager-${options.name}-`));
   const session = new ControlledInterruptSession(
@@ -1904,6 +1908,7 @@ async function createControlledInterruptFixture(options: {
     logger,
     rescueTimeouts: { interruptSessionMs: 10 },
     idFactory: () => options.agentId,
+    now: options.now,
   });
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
@@ -3280,6 +3285,253 @@ test("blocked-work reviews follow a three-step ladder that only a real prompt re
   expect(blockedReviewDue({ ...conditioned, tasks: [] }, at(5).getTime(), available)).toBe(true);
 });
 
+test("a Claude family stop keeps its scope through team holds and queued admission", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-family-"));
+  const storageDir = join(workdir, "agents");
+  const storage = new AgentStorage(storageDir, logger);
+  const sessions: SteeringTestSession[] = [];
+  class LimitSession extends SteeringTestSession {
+    constructor(
+      config: AgentSessionConfig,
+      private readonly defaultModel: string,
+    ) {
+      super(config);
+    }
+
+    override async getRuntimeInfo() {
+      const info = await super.getRuntimeInfo();
+      return { ...info, model: info.model ?? this.defaultModel };
+    }
+  }
+  class LimitClient extends TestAgentClient {
+    override async fetchCatalog() {
+      return { models: [], modes: [] };
+    }
+
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const defaultModel = sessions.length ? "claude-opus-5-5" : "claude-fable-5-2";
+      const session = new LimitSession(config, defaultModel);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { claude: new LimitClient("claude") },
+    registry: storage,
+    logger,
+  });
+  const gate = new AccountQuotaGate({
+    readCachedUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
+    readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+    resolveProviderType: (provider) => manager.resolveProviderType(provider),
+  });
+  manager.setMessageQueueControl(usageLimitQueue([]));
+  manager.setAccountQuotaGate(gate, () => true);
+  manager.setUsageLimitObserver((provider, event, model) =>
+    gate.recordLiveStop(provider, event, model),
+  );
+  try {
+    const root = await manager.createAgent(
+      {
+        provider: "claude",
+        cwd: workdir,
+        profileLaunch: {
+          profile: { id: "team", name: "Team", provider: "claude", maxWorkers: 1 },
+          worker: { id: "worker", name: "Worker", provider: "claude", model: "claude-opus-5-5" },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const teammate = await manager.createAgent(
+      { provider: "claude", cwd: workdir, model: "claude-opus-5-5" },
+      undefined,
+      { workspaceId: undefined, labels: { [PARENT_AGENT_ID_LABEL]: root.id } },
+    );
+    const unrelated = await manager.createAgent({ provider: "claude", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    expect(unrelated.config.model).toBeUndefined();
+    expect(unrelated.runtimeInfo?.model).toBe("claude-opus-5-5");
+    const run = manager.streamAgent(teammate.id, "Work");
+    const drain = (async () => {
+      for await (const event of run) void event;
+    })();
+    await vi.waitFor(() => expect(sessions[1].startCount).toBe(1));
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "claude",
+      code: "quota_exhausted",
+      error: "You've hit your Fable limit",
+      usageLimit: { window: "seven_day_overage_included", claudeModelFamily: "fable" },
+    });
+
+    await vi.waitFor(() => expect(sessions[1].interruptCount).toBe(1));
+    await drain;
+    expect(() => manager.assertNoQuotaLatch(teammate.id)).toThrow("Quota exhausted");
+    expect(await manager.admitQueuedMessageQuota(unrelated.id)).toBe(true);
+    expect(await gate.check("claude", "claude-fable-5-2")).toMatchObject({
+      allowed: false,
+      source: "live_stop",
+    });
+
+    // Reopen the registry and use a fresh gate so only persisted holds affect admission.
+    await manager.flush();
+    const restored = new AgentManager({
+      clients: {},
+      registry: new AgentStorage(storageDir, logger),
+      logger,
+    });
+    const restoredGate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date().toISOString(), providers: [] }),
+      readHeldThreads: (provider) => restored.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+    });
+    expect(await restoredGate.check("claude", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await restoredGate.check("claude", "claude-fable-5-2")).toMatchObject({
+      allowed: false,
+      source: "usage_hold",
+    });
+    expect(await restored.readHeldThreadsForProvider("claude")).toEqual(
+      expect.arrayContaining([
+        {
+          model: "claude-fable-5-2",
+          hold: expect.objectContaining({ claudeModelFamily: "fable" }),
+        },
+        { model: "claude-opus-5-5", hold: expect.objectContaining({ claudeModelFamily: "fable" }) },
+      ]),
+    );
+
+    // Resume now on the runtime-selected Fable thread leaves the separate Sonnet stop live.
+    expect(root.config.model).toBeUndefined();
+    gate.recordLiveStop(
+      "claude",
+      { usageLimit: { claudeModelFamily: "sonnet" } },
+      "claude-sonnet-4-6",
+    );
+    expect(
+      await manager.resumeAfterUsageLimit(root.id, { manual: true, text: "Continue." }),
+    ).toMatchObject({ releasedAt: expect.any(String) });
+    expect(await gate.check("claude", "claude-sonnet-4-6")).toMatchObject({
+      allowed: false,
+      source: "live_stop",
+    });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  {
+    reset: "known reset followed by a shared stop",
+    resetMinute: 15,
+    releaseMinute: 18,
+    readyMinute: 32,
+  },
+  {
+    reset: "unknown reset with a one-hour fallback",
+    resetMinute: undefined,
+    releaseMinute: 30,
+    readyMinute: 60,
+  },
+])(
+  "a Claude automatic continuation obeys quota admission for $reset",
+  async ({ resetMinute, releaseMinute, readyMinute }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-retry-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const sessions: SteeringTestSession[] = [];
+    class RetryClient extends TestAgentClient {
+      override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        const session = new SteeringTestSession(config);
+        sessions.push(session);
+        return session;
+      }
+    }
+
+    const t0 = Date.parse("2026-12-07T18:00:00.000Z");
+    const minute = 60_000;
+    let now = t0;
+    const model = "claude-fable-5-2";
+    const manager = new AgentManager({
+      clients: { claude: new RetryClient("claude") },
+      registry: storage,
+      logger,
+      now: () => now,
+    });
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(now).toISOString(), providers: [] }),
+      readHeldThreads: (provider) => manager.readHeldThreadsForProvider(provider),
+      resolveProviderType: (provider) => manager.resolveProviderType(provider),
+      now: () => now,
+    });
+    manager.setAccountQuotaGate(gate);
+    manager.setMessageQueueControl(usageLimitQueue([]));
+    try {
+      const agent = await manager.createAgent(
+        { provider: "claude", cwd: workdir, model },
+        undefined,
+        {
+          workspaceId: undefined,
+        },
+      );
+      const resetsAt =
+        resetMinute === undefined ? undefined : new Date(t0 + resetMinute * minute).toISOString();
+      await manager.updateUsageLimitHold(agent.id, () => ({
+        stoppedAt: new Date(now).toISOString(),
+        attempts: 0,
+        claudeModelFamily: "fable",
+        resetsAt,
+      }));
+      gate.recordLiveStop(
+        "claude",
+        { usageLimit: { claudeModelFamily: "fable", resetsAt } },
+        model,
+      );
+      if (resetMinute !== undefined) {
+        now = t0 + (resetMinute + 1) * minute;
+        gate.recordLiveStop(
+          "claude",
+          { usageLimit: { resetsAt: new Date(t0 + 30 * minute).toISOString() } },
+          model,
+        );
+      }
+      now = t0 + releaseMinute * minute;
+
+      const continuation = "Continue.";
+      expect(
+        await manager.resumeAfterUsageLimit(agent.id, { manual: false, text: continuation }),
+      ).toMatchObject({ attempts: 1 });
+      expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(false);
+      expect(await manager.isAccountQuotaAllowed("claude", model)).toMatchObject({
+        allowed: false,
+        source: "live_stop",
+      });
+      now = t0 + readyMinute * minute;
+      expect(await manager.admitQueuedMessageQuota(agent.id)).toBe(true);
+
+      const stream = manager.startQueuedMessage(agent.id, continuation, {
+        id: "usage-retry",
+        revision: 0,
+        createdAt: new Date(now).toISOString(),
+        delivery: { status: "queued" },
+        text: continuation,
+        attachments: [],
+      });
+      if (!stream) throw new Error("The released continuation could not start");
+      const drain = (async () => {
+        for await (const event of stream) void event;
+      })();
+      await vi.waitFor(() => expect(sessions[0].startCount).toBe(1));
+      await manager.cancelAgentRun(agent.id);
+      await drain;
+    } finally {
+      await manager.flush();
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
 test("a usage limit holds a standalone thread for its reset without pausing it", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "paseo-usage-limit-hold-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -3320,6 +3572,15 @@ test("a usage limit holds a standalone thread for its reset without pausing it",
       }),
     );
     expect(stops).toEqual([{ provider: "claude", error: "You've hit your session limit" }]);
+    await vi.waitFor(() =>
+      expect(manager.getTimeline(agent.id)).toContainEqual(
+        expect.objectContaining({
+          type: "assistant_message",
+          text: expect.stringMatching(/^\[System Error\]/),
+          messageId: expect.stringMatching(/^system-error-[0-9a-f-]{36}$/),
+        }),
+      ),
+    );
     expect(manager.getAgent(agent.id)?.config.quotaPausedAt).toBeUndefined();
     expect(() => manager.assertQuotaNotPaused(agent.id)).not.toThrow();
     expect(await manager.usageLimitedUntil("claude")).toBe(
@@ -8402,6 +8663,107 @@ test("importProviderSession imports the selected session without listing and pub
   expect((await storage.get(imported.id))?.title).toBe("Trace provider imports");
 });
 
+test.each([
+  { cleanupFailure: "timeline deletion", remainingTimelineRows: 1 },
+  { cleanupFailure: "record read", remainingTimelineRows: 0 },
+])(
+  "a late import save failure rolls back despite a failed $cleanupFailure",
+  async ({ cleanupFailure, remainingTimelineRows }) => {
+    // The import's caller removes the workspace it made for a failed import; a thread
+    // still loaded would be saved into it later and hold the conversation for good.
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-import-save-fails-"));
+    const agentId = "00000000-0000-4000-8000-0000000001f1";
+    const retryId = "00000000-0000-4000-8000-0000000001f2";
+    const saveError = new Error("Could not finish the first snapshot");
+    class FirstSaveFails extends AgentStorage {
+      failNext = true;
+      override async applySnapshot(...args: Parameters<AgentStorage["applySnapshot"]>) {
+        await super.applySnapshot(...args);
+        if (this.failNext) {
+          this.failNext = false;
+          throw saveError;
+        }
+      }
+
+      override async get(id: string) {
+        if (id === agentId && !this.failNext && cleanupFailure === "record read") {
+          throw new Error("Could not read the failed import's record");
+        }
+        return super.get(id);
+      }
+    }
+    class ImportTimelineStore extends RecordingTimelineStore {
+      override async deleteAgent(id: string) {
+        if (id === agentId && cleanupFailure === "timeline deletion") {
+          throw new Error("Could not delete the failed import's timeline");
+        }
+        await super.deleteAgent(id);
+      }
+    }
+    const timeline = new ImportTimelineStore();
+    const storage = new FirstSaveFails(join(workdir, "agents"), logger);
+    let closedSessions = 0;
+    class ImportedSession extends TestAgentSession {
+      override async close(): Promise<void> {
+        closedSessions += 1;
+      }
+    }
+    class ImportClient extends TestAgentClient {
+      async importSession(input: ImportProviderSessionInput) {
+        return {
+          session: new ImportedSession({ provider: "codex", cwd: workdir }),
+          config: { provider: "codex" as const, cwd: workdir },
+          persistence: {
+            provider: "codex" as const,
+            sessionId: input.providerHandleId,
+            nativeHandle: input.providerHandleId,
+            metadata: { provider: "codex", cwd: workdir },
+          },
+          timeline: [
+            {
+              item: { type: "user_message" as const, text: "Imported conversation" },
+              timestamp: "2026-01-02T00:00:00.000Z",
+            },
+          ],
+        };
+      }
+    }
+    const manager = new AgentManager({
+      clients: { codex: new ImportClient() },
+      registry: storage,
+      durableTimelineStore: timeline,
+      idFactory: () => (storage.failNext ? agentId : retryId),
+      resolvePaseoToolPolicy: () => ({ disabledTools: ["list_agents"] }),
+      logger,
+    });
+    const request = {
+      provider: "codex" as const,
+      providerHandleId: "thread-save-fails",
+      cwd: workdir,
+      workspaceId: "ws-import",
+    };
+
+    const events: AgentManagerEvent[] = [];
+    const unsubscribe = manager.subscribe((event) => events.push(event), { replayState: false });
+    await expect(manager.importProviderSession(request)).rejects.toBe(saveError);
+    unsubscribe();
+    expect(manager.listAgents()).toEqual([]);
+    expect(closedSessions).toBe(1);
+    expect(manager.getPaseoToolPolicy(agentId)).toBeUndefined();
+    expect(await timeline.getCommittedRows(agentId)).toHaveLength(remainingTimelineRows);
+    expect(await storage.list()).toEqual([]);
+    expect(events.filter((event) => event.type === "agent_removed")).toEqual([
+      { type: "agent_removed", agentId, workspaceId: request.workspaceId, internal: false },
+    ]);
+
+    // Bringing it in again gives one thread, and closing everything, as shutdown does, saves only that one.
+    const imported = await manager.importProviderSession(request);
+    expect(manager.listAgents().map((agent) => agent.id)).toEqual([imported.id]);
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    expect((await storage.list()).map((record) => record.id)).toEqual([imported.id]);
+  },
+);
+
 test("reloadAgentSession passes daemon launch env through the provider launch context", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-reload-context-"));
   const storagePath = join(workdir, "agents");
@@ -9241,6 +9603,623 @@ test("setLabels merges and persists labels", async () => {
     surface: "mobile",
     phase: "1a",
   });
+});
+
+test("setLabels saves and broadcasts a retry of a write whose save failed", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-retry-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const labelStates: Record<string, string>[] = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") labelStates.push({ ...event.agent.labels });
+      },
+      { replayState: false },
+    );
+    const writeFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.setLabels(snapshot.id, { team: "infra" })).rejects.toThrow("disk full");
+    writeFailure.mockRestore();
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+    expect(labelStates.at(-1)).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Other windows learn labels only from a broadcast. A save that persists the live agent without
+// emitting it (appendTimelineItem, a thread_started persist, a quota reserve advance) between the
+// failed write and its retry makes the retry look stored; it must still be broadcast.
+test("setLabels broadcasts a retry whose failed write was later saved without a broadcast", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-retry-silent-save-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const labelStates: Record<string, string>[] = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state") labelStates.push({ ...event.agent.labels });
+      },
+      { replayState: false },
+    );
+    const writeFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.setLabels(snapshot.id, { team: "infra" })).rejects.toThrow("disk full");
+    writeFailure.mockRestore();
+    await manager.appendTimelineItem(snapshot.id, { type: "assistant_message", text: "working" });
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+
+    expect(labelStates.at(-1)).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A writer on another lane (updateUsageLimitHold, clearQuotaPause) saves a whole record it read
+// while a label save was still queued, so its write puts the old labels back after the label save
+// lands. A resend of the labels must not be skipped while that write is still pending.
+test("setLabels saves a resent label while an older record write for the agent is queued", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-queued-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.flush();
+    const writes = storage as unknown as {
+      writeRecord(record: StoredAgentRecord): Promise<void>;
+    };
+    const writeRecord = writes.writeRecord.bind(storage);
+    const held: Array<() => void> = [];
+    const hold = vi.spyOn(writes, "writeRecord").mockImplementation(async (record) => {
+      await new Promise<void>((resolve) => held.push(resolve));
+      await writeRecord(record);
+    });
+    const labelWrite = manager.setLabels(snapshot.id, { team: "infra" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    const holdWrite = manager.updateUsageLimitHold(snapshot.id, () => ({
+      stoppedAt: new Date().toISOString(),
+      attempts: 0,
+    }));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    held[0]();
+    await labelWrite;
+    await vi.waitFor(() => expect(held).toHaveLength(2));
+    hold.mockRestore();
+
+    const resend = manager.setLabels(snapshot.id, { team: "infra" });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    held[1]();
+    await Promise.all([resend, holdWrite]);
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.labels).toEqual({ team: "infra" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// markAgentUnread changes the live agent's attention before a save that can fail, and broadcasts
+// only after that save. Skipping a resend of an applied label would leave storage and other
+// windows on the old attention until some later save and broadcast.
+test("setLabels does not skip a resend while a failed attention change has not been broadcast", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-failed-save-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const states: Array<{ requiresAttention: boolean; labels: Record<string, string> }> = [];
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state")
+          states.push({
+            requiresAttention: event.agent.attention.requiresAttention,
+            labels: { ...event.agent.labels },
+          });
+      },
+      { replayState: false },
+    );
+    const saveFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.markAgentUnread(snapshot.id)).rejects.toThrow("disk full");
+    saveFailure.mockRestore();
+    expect(manager.getAgent(snapshot.id)?.attention.requiresAttention).toBe(true);
+    expect(states).toEqual([]);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect(states.at(-1)?.requiresAttention).toBe(true);
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A whole-record writer in another lane (the usage-limit hold) reads the stored record while the
+// attention change's save is on disk and writes it back after it. No save failed; the resend saves
+// the live agent because storage is not what a save would write.
+test("a label resend repairs an attention change a stale record write put back", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-stale-writer-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const internal = storage as unknown as { writeRecord: (r: StoredAgentRecord) => Promise<void> };
+    const realWrite = internal.writeRecord.bind(storage);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const attentionWriting = new Promise<void>((resolve) => (entered = resolve));
+    const slow = vi
+      .spyOn(internal, "writeRecord")
+      .mockImplementationOnce(async (record: StoredAgentRecord) => {
+        entered();
+        await gate;
+        return realWrite(record);
+      });
+    const markUnread = manager.markAgentUnread(snapshot.id);
+    await attentionWriting;
+    // The attention save is on disk; the hold update reads the record and queues a write of it.
+    const hold = manager.updateUsageLimitHold(snapshot.id, () => null);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    release();
+    await markUnread;
+    await hold;
+    slow.mockRestore();
+    await manager.flush();
+    expect(manager.getAgent(snapshot.id)?.attention.requiresAttention).toBe(true);
+    // The stale writer put the old attention back, with no failed save.
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(false);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A broadcast that saves nothing (as after a usage-hold or background-work update) leaves the
+// stored record behind a failed save; only a save stores the live agent again.
+test("a label resend still saves a failed attention change after a broadcast that saved nothing", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-quiet-broadcast-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const saveFailure = vi
+      .spyOn(storage, "applySnapshot")
+      .mockRejectedValueOnce(new Error("disk full"));
+    await expect(manager.markAgentUnread(snapshot.id)).rejects.toThrow("disk full");
+    saveFailure.mockRestore();
+    // A broadcast that does not save the live agent (usage hold cleared from the stored record).
+    await manager.updateUsageLimitHold(snapshot.id, () => null);
+    expect(manager.getAgent(snapshot.id)?.attention.requiresAttention).toBe(true);
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(false);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await storage.get(snapshot.id))?.requiresAttention).toBe(true);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A journal append writes the sidecar before the record. When the record write then fails, the
+// sidecar holds an entry whose append was refused until the next save rewrites it from the cache.
+// A label resend must make that save, or a reload shows the refused entry.
+test("a label resend repairs a journal sidecar whose record write failed", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-journal-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const recordPath = (storage as unknown as { pathById: Map<string, string> }).pathById.get(
+      snapshot.id,
+    )!;
+    // A directory in place of the record file makes the record write fail after the sidecar.
+    renameSync(recordPath, `${recordPath}.saved`);
+    mkdirSync(recordPath);
+    try {
+      await expect(
+        manager.appendJournal(snapshot.id, {
+          entryId: "11111111-1111-4111-8111-111111111111",
+          text: "Refused entry",
+        }),
+      ).rejects.toThrow();
+    } finally {
+      rmSync(recordPath, { recursive: true, force: true });
+      renameSync(`${recordPath}.saved`, recordPath);
+    }
+    expect((await storage.get(snapshot.id))?.journal ?? []).toEqual([]);
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get(snapshot.id))?.journal ?? []).toEqual([]);
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// The stored record a save builds shares nested objects with the live agent. An in-place edit of
+// one of them changes the cached record too, so the skip must compare with what was written, not
+// with the cached object, or a resend leaves the edit unsaved. What was written must also be judged
+// when the main file is serialized: a journal write stores its sidecar first, and an edit made
+// meanwhile reaches the main file.
+test("a label resend saves a live change made in place on a shared object", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-in-place-"));
+  const storagePath = join(workdir, "agents");
+  const storage = new AgentStorage(storagePath, logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const snapshot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+    const live = (
+      manager as unknown as { agents: Map<string, { labels: Record<string, string> }> }
+    ).agents.get(snapshot.id)!;
+    live.labels.owner = "ops";
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    expect((await new AgentStorage(storagePath, logger).get(snapshot.id))?.labels).toEqual({
+      team: "infra",
+      owner: "ops",
+    });
+
+    // The label changes in place while a journal append's sidecar write is held, so the main file
+    // stores the changed value; the change is then undone in place and a label resend arrives.
+    const realWriteFile = fsPromises.writeFile.bind(fsPromises);
+    let releaseSidecar!: () => void;
+    const sidecarHeld = new Promise<void>((resolve) => (releaseSidecar = resolve));
+    let sidecarEntered!: () => void;
+    const sidecarWriting = new Promise<void>((resolve) => (sidecarEntered = resolve));
+    const holdSidecar = vi
+      .spyOn(fsPromises, "writeFile")
+      .mockImplementation(async (...args: Parameters<typeof fsPromises.writeFile>) => {
+        if (String(args[0]).includes("agent-journals")) {
+          sidecarEntered();
+          await sidecarHeld;
+        }
+        return realWriteFile(...args);
+      });
+    const append = manager.appendJournal(snapshot.id, {
+      entryId: "22222222-2222-4222-8222-222222222222",
+      text: "Progress",
+    });
+    await sidecarWriting;
+    live.labels.owner = "infra-lead";
+    releaseSidecar();
+    await append;
+    holdSidecar.mockRestore();
+    live.labels.owner = "ops";
+
+    await manager.setLabels(snapshot.id, { team: "infra" });
+    await manager.flush();
+
+    const reloaded = new AgentStorage(storagePath, logger);
+    expect((await reloaded.get(snapshot.id))?.labels).toEqual({ team: "infra", owner: "ops" });
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// The skip waits only for the written agent's queued saves, not for every agent's: a slow or stuck
+// save of one agent must not hold another agent's label resend and that agent's lifecycle lane.
+test("a label resend does not wait for another agent's queued save", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-other-agent-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const held: Array<() => void> = [];
+  try {
+    const slow = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    const labelled = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    await manager.setLabels(labelled.id, { team: "infra" });
+    await manager.flush();
+    const writes = storage as unknown as {
+      writeRecord(record: StoredAgentRecord): Promise<void>;
+    };
+    const writeRecord = writes.writeRecord.bind(storage);
+    vi.spyOn(writes, "writeRecord").mockImplementation(async (record) => {
+      if (record.id === slow.id) await new Promise<void>((resolve) => held.push(resolve));
+      await writeRecord(record);
+    });
+    const slowWrite = manager.setLabels(slow.id, { phase: "saving" });
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+
+    const resend = manager.setLabels(labelled.id, { team: "infra" }).then(() => "done");
+    const outcome = await Promise.race([
+      resend,
+      new Promise<string>((resolve) => setTimeout(() => resolve("still waiting"), 300)),
+    ]);
+    held[0]();
+    await Promise.all([slowWrite, resend]);
+
+    expect(outcome).toBe("done");
+  } finally {
+    for (const release of held) release();
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// Old clients resend the open-tab label of sub-agent tabs, typically while those workers run. Every
+// stream event moves the live agent's updatedAt without a save, so a skip that compares updatedAt
+// never matches while a turn streams: each resend saves and broadcasts, and each broadcast makes
+// every old window resend again. The production persistence hook is attached, as in bootstrap.
+test("label resends to a streaming agent are neither saved nor broadcast", async () => {
+  const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-streaming-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    registry: storage,
+    logger,
+  });
+  const detach = attachAgentStoragePersistence(logger, manager, storage);
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await manager.setLabels(agent.id, { team: "infra" });
+    const run = (async () => {
+      for await (const _event of manager.streamAgent(agent.id, "work", {
+        clientMessageId: "work",
+      })) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await manager.flush();
+
+    const internal = manager as unknown as {
+      writeLabels: (...args: unknown[]) => Promise<unknown>;
+    };
+    const writeLabels = internal.writeLabels.bind(manager);
+    let inLabelWrite = false;
+    vi.spyOn(internal, "writeLabels").mockImplementation(async (...args: unknown[]) => {
+      inLabelWrite = true;
+      try {
+        return await writeLabels(...args);
+      } finally {
+        inLabelWrite = false;
+      }
+    });
+    let labelBroadcasts = 0;
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === agent.id && inLabelWrite)
+          labelBroadcasts += 1;
+      },
+      { replayState: false },
+    );
+    for (let index = 0; index < 20; index += 1) {
+      session.pushEvent({
+        type: "timeline",
+        provider: "codex",
+        turnId: "active-turn-1",
+        item: { type: "assistant_message", text: `chunk ${index}` },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      await manager.setLabels(agent.id, { team: "infra" });
+    }
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    expect(labelBroadcasts).toBe(0);
+
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await run;
+  } finally {
+    detach();
+    vi.restoreAllMocks();
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// After a daemon restart the stored record is the one parsed from disk, not the object a save
+// built. At most the first resend may save; later resends must match.
+test("after a restart, label resends to a loaded agent save at most once", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-label-resend-restart-"));
+  const first = new AgentStorage(join(workdir, "agents"), logger);
+  const before = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: first,
+    logger,
+  });
+  const detachFirst = attachAgentStoragePersistence(logger, before, first);
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+  const detach = attachAgentStoragePersistence(logger, manager, storage);
+  try {
+    const created = await before.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-a",
+    });
+    await before.setLabels(created.id, { team: "infra" });
+    for await (const _event of before.streamAgent(created.id, "hello", { clientMessageId: "m1" })) {
+    }
+    await before.flush();
+    detachFirst();
+
+    await storage.initialize();
+    await ensureAgentLoaded(created.id, { agentManager: manager, agentStorage: storage, logger });
+    await manager.flush();
+    let broadcasts = 0;
+    manager.subscribe(
+      (event) => {
+        if (event.type === "agent_state" && event.agent.id === created.id) broadcasts += 1;
+      },
+      { replayState: false },
+    );
+    for (let index = 0; index < 3; index += 1) {
+      await manager.setLabels(created.id, { team: "infra" });
+      await manager.flush();
+    }
+    expect(broadcasts).toBeLessThanOrEqual(1);
+  } finally {
+    detach();
+    await manager.flush();
+    await before.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+// A team pause that set its message only on saved and broadcast copies left the live agent without
+// it, so the live agent's next save (here a label resend) erased it from storage and every window.
+test("a label resend keeps a team-paused idle worker's pause message", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "paseo-quota-stop-label-resend-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const sessions: SteeringTestSession[] = [];
+  class QuotaClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      const session = new SteeringTestSession(config);
+      sessions.push(session);
+      return session;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new QuotaClient() },
+    registry: storage,
+    logger,
+  });
+  try {
+    const root = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: workdir,
+        profileLaunch: {
+          profile: { id: "team", name: "Team", provider: "codex", maxWorkers: 1 },
+          worker: { id: "worker", name: "Worker", provider: "codex", model: "gpt-5.4" },
+        },
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const idleChild = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+      labels: { [PARENT_AGENT_ID_LABEL]: root.id },
+    });
+    sessions[0].pushEvent({
+      type: "turn_failed",
+      provider: "codex",
+      code: "quota_exhausted",
+      error: "Quota exhausted",
+    });
+    await vi.waitFor(async () =>
+      expect((await storage.get(idleChild.id))?.lastError).toContain("Team paused"),
+    );
+    await manager.flush();
+    expect(manager.getAgent(idleChild.id)?.lastError).toContain("Team paused");
+
+    await manager.setLabels(idleChild.id, { [PARENT_AGENT_ID_LABEL]: root.id });
+    await manager.flush();
+
+    expect((await storage.get(idleChild.id))?.lastError).toContain("Team paused");
+  } finally {
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("detachAgent removes relationship lifecycle labels from a live agent and emits state", async () => {
@@ -13084,7 +14063,11 @@ test.each([
         clientMessageId: "rejected-prompt",
         messageId: "rejected-prompt",
       },
-      { type: "assistant_message", text: "[System Error] Invalid request: missing field `text`" },
+      {
+        type: "assistant_message",
+        text: "[System Error] Invalid request: missing field `text`",
+        messageId: expect.stringMatching(/^system-error-/),
+      },
     ],
   },
   {
@@ -17430,6 +18413,8 @@ test("usage session is a pure read of the live adapter and disappears on close",
   try {
     expect(manager.usageSession(agent.id)).toBe(descriptor);
     expect(manager.usageSession(agent.id)).toBe(descriptor);
+    // The session names its harness; the account it was launched on comes from the launch.
+    expect(manager.usageAccount(agent.id)).toBe("codex");
   } finally {
     await manager.closeAgent(agent.id);
   }
@@ -18092,6 +19077,203 @@ test("maintenance interruption preserves restart goal continuation and waits for
     await fixture.cleanup();
   }
 });
+
+test("an installation's hold tells each running turn its stop time once and stops it only after that", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const fixtures = await Promise.all(
+    ["idle", "running"].map((name) =>
+      createControlledInterruptFixture({
+        name: `install-wind-down-${name}`,
+        agentId: randomUUID(),
+        turnId: `turn-${name}`,
+        now: () => now,
+        interrupt: async (session) => {
+          session.pushEvent({
+            type: "turn_completed",
+            provider: session.provider,
+            turnId: `turn-${name}`,
+          });
+        },
+      }),
+    ),
+  );
+  const [idle, running] = fixtures;
+  const steers = fixtures.map((fixture) => {
+    const count = { steers: 0 };
+    Object.defineProperty(fixture.session, "steerActiveTurn", {
+      value: async () => {
+        count.steers += 1;
+        return { status: "accepted" as const };
+      },
+    });
+    return count;
+  });
+  const notices = (fixture: (typeof fixtures)[number]) =>
+    fixture.manager
+      .getTimeline(fixture.agentId)
+      .flatMap((item) => (item.type === "notification" ? [item.message] : []));
+  const settled = (fixture: (typeof fixtures)[number]) =>
+    expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+  try {
+    await running.startForegroundRun();
+    const id = randomUUID();
+    const stopAt = now + 10 * 60_000;
+    for (const fixture of fixtures) {
+      // The coordinator repeats the hold on every poll; the notice still goes out once.
+      fixture.manager.beginRestartDrain(id, stopAt);
+      await settled(fixture);
+      fixture.manager.beginRestartDrain(id, stopAt + 60_000);
+      await settled(fixture);
+    }
+    expect(steers.map((count) => count.steers)).toEqual([0, 1]);
+    expect(notices(idle)).toEqual([]);
+    expect(notices(running)).toEqual([
+      expect.stringContaining(`at ${new Date(stopAt).toISOString()}, about 10 minutes from now`),
+    ]);
+
+    // Before the announced time, and for any hold this daemon does not keep, nothing is stopped.
+    expect(await running.manager.stopRestartDrainTurns(id)).toBe(false);
+    expect(await running.manager.stopRestartDrainTurns(randomUUID())).toBe(false);
+    expect(running.session.interruptCalled).toBe(false);
+
+    // A turn the provider begins on its own late in the hold is told too, with a full minute.
+    // No turn of this daemon had been told a time, so the later announcement replaced the first.
+    now = stopAt + 60_000 - 1000;
+    idle.session.pushEvent({ type: "turn_started", provider: "codex", turnId: "late-turn" });
+    await expect.poll(() => steers[0].steers).toBe(1);
+    await settled(idle);
+    expect(notices(idle)).toEqual([
+      expect.stringContaining(
+        `at ${new Date(now + 60_000).toISOString()}, about a minute from now`,
+      ),
+    ]);
+
+    expect(await running.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(running.session.interruptCalled).toBe(true);
+    expect(running.manager.getAgent(running.agentId)?.lifecycle).toBe("idle");
+    // The hold itself stays until the coordinator releases it after the restart.
+    expect(running.manager.getRestartImpact().restartDrainId).toBe(id);
+    expect(notices(running).at(-1)).toContain("stopped for an installation");
+
+    // The late turn keeps running until its own minute is up.
+    expect(await idle.manager.stopRestartDrainTurns(id)).toBe(false);
+    expect(idle.session.interruptCalled).toBe(false);
+    now += 60_000;
+    expect(await idle.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(idle.session.interruptCalled).toBe(true);
+  } finally {
+    await Promise.all(fixtures.map((fixture) => fixture.cleanup()));
+  }
+});
+
+test("a turn prepared before the hold carried a stop time is told that time and then stopped", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const fixture = await createControlledInterruptFixture({
+    name: "install-wind-down-untold",
+    agentId: randomUUID(),
+    turnId: "turn-early",
+    now: () => now,
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "turn_completed",
+        provider: session.provider,
+        turnId: "turn-early",
+      });
+    },
+  });
+  let steers = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steers += 1;
+      return { status: "accepted" as const };
+    },
+  });
+  const settled = () => expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    // Prepared and warned with no stop time, as a turn is that starts before the first drain
+    // carrying one. It must not stay untold, or it could never be stopped.
+    fixture.manager.beginRestartDrain(id);
+    await settled();
+    const stopAt = now + 10 * 60_000;
+    fixture.manager.beginRestartDrain(id, stopAt);
+    await settled();
+    expect(steers).toBe(2);
+    expect(
+      fixture.manager
+        .getTimeline(fixture.agentId)
+        .flatMap((item) => (item.type === "notification" ? [item.message] : []))
+        .at(-1),
+    ).toContain(`at ${new Date(stopAt).toISOString()}`);
+    now = stopAt;
+    expect(await fixture.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(fixture.session.interruptCalled).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a turn that never settles after its stop is cancelled by force and does not keep other turns running", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-install-stop-stuck-"));
+  const ids = [randomUUID(), randomUUID()];
+  const sessions = ["stuck", "prompt"].map(
+    (name) =>
+      new ControlledInterruptSession(
+        { provider: "codex", cwd: workdir },
+        `turn-${name}`,
+        async (session) => {
+          // The stuck provider acknowledges the interrupt and never ends its turn.
+          if (name === "prompt")
+            session.pushEvent({
+              type: "turn_completed",
+              provider: session.provider,
+              turnId: `turn-${name}`,
+            });
+        },
+      ),
+  );
+  let created = 0;
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return sessions[created++]!;
+        }
+      })(),
+    },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    rescueTimeouts: { interruptSessionMs: 10 },
+    idFactory: () => ids[created]!,
+    now: () => now,
+  });
+  try {
+    for (const _session of sessions) {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      const run = manager.streamAgent(agent.id, "work");
+      void (async () => {
+        for await (const _event of run) {
+          // Keep the stream subscribed until the turn settles.
+        }
+      })();
+      await manager.waitForAgentRunStart(agent.id);
+    }
+    const hold = randomUUID();
+    manager.beginRestartDrain(hold, now + 10 * 60_000);
+    await expect.poll(() => manager.getRestartImpact().pendingStarts).toBe(0);
+    now += 10 * 60_000;
+    expect(await manager.stopRestartDrainTurns(hold)).toBe(true);
+    expect(sessions.map((session) => session.interruptCalled)).toEqual([true, true]);
+    expect(ids.map((id) => manager.getAgent(id)?.lifecycle)).toEqual(["idle", "idle"]);
+  } finally {
+    for (const id of ids) await manager.closeAgent(id).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("beginRestartDrain records a timeline warning when steerActiveTurn returns unavailable", async () => {
   const fixture = await createControlledInterruptFixture({
@@ -20973,6 +22155,65 @@ test.each(["paused queue", "active goal", "watched child", "pending permission"]
       expect(fixture.manager.getAgent(fixture.agent.id)).toMatchObject({ lifecycle: "idle" });
     } finally {
       Reflect.get(fixture.manager, "agents").get(fixture.agent.id)?.pendingPermissions.clear();
+      await fixture.cleanup();
+    }
+  },
+);
+
+// Everything that acts on a goal needs to pause it: delivering a queued message, capturing a
+// restart, the stop button. Claude Code's /goal cannot be paused, so the daemon may read it and
+// nothing more. If a later change lets such a goal reach those paths, the "no goal" column of
+// this table stops matching the other one.
+test.each([
+  ["no goal", null],
+  ["a goal its provider keeps for itself", "Ship the parser"],
+] as const)(
+  "a thread with %s is queued, restarted, stopped and released alike",
+  async (_, kept) => {
+    const fixture = await idleReleaseFixture();
+    const client: AgentClient = Reflect.get(fixture.manager, "clients").get("codex");
+    Object.assign(client, { nativeGoalCommand: "/goal", readNativeGoal: async () => kept });
+    const { manager, agent } = fixture;
+    try {
+      // The thread's own agent can read the goal, and is told plainly that it cannot change it.
+      expect(await manager.readThreadGoal(agent.id)).toMatchObject({
+        nativeCommand: "/goal",
+        state: { status: "ready", goal: kept ? { objective: kept, status: "active" } : null },
+      });
+      await expect(manager.setAgentGoal(agent.id, { status: "paused" })).rejects.toThrow("/goal");
+      await expect(manager.clearAgentGoal(agent.id)).rejects.toThrow("/goal");
+      expect(manager.getAgent(agent.id)?.session.goals).toBeUndefined();
+      expect(manager.getAgent(agent.id)?.goalState).toBeUndefined();
+
+      // A queued message starts, and the stop button ends its turn without an error.
+      const item = {
+        id: "queued-1",
+        revision: 0,
+        text: "Queued",
+        attachments: [],
+        createdAt: new Date().toISOString(),
+        delivery: {
+          status: "dispatching" as const,
+          attemptId: "a1",
+          startedAt: new Date().toISOString(),
+        },
+      };
+      const stream = manager.startQueuedMessage(agent.id, "Queued", item);
+      expect(stream).not.toBeNull();
+      const drained = (async () => {
+        for await (const event of stream!) void event;
+      })();
+      await manager.waitForAgentRunStart(agent.id);
+      await manager.cancelAgentRun(agent.id);
+      await drained;
+
+      // A restart is captured without waiting on the goal, and an idle thread is released.
+      const restart = randomUUID();
+      await manager.captureRestartContinuation(restart);
+      await manager.releaseRestartContinuation(restart, "cancelled");
+      await vi.waitFor(() => expect(manager.getAgent(agent.id)?.lifecycle).toBe("idle"));
+      expect(await manager.releaseIdleSession(agent.id)).toBe(true);
+    } finally {
       await fixture.cleanup();
     }
   },

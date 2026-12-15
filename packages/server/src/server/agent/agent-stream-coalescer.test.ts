@@ -805,4 +805,58 @@ describe("AgentStreamCoalescer", () => {
       { type: "assistant_message", text: "b" },
     ]);
   });
+
+  test("keeps turn-tagged anonymous system errors and quota_exhausted stops separate from assistant chunks", async () => {
+    const { coalescer, flushes } = createHarness();
+    primeLeadingEdge(coalescer, flushes);
+
+    coalescer.handle("agent-1", {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: { type: "assistant_message", text: "Part 1." },
+    });
+    coalescer.handle("agent-1", {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: { type: "assistant_message", text: "[System Error] Connection lost" },
+    });
+    coalescer.handle("agent-1", {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "assistant_message",
+        messageId: "msg-1",
+        model: "opus",
+        text: "Before stop.",
+      },
+    });
+    coalescer.handle("agent-1", {
+      type: "timeline",
+      provider: "claude",
+      turnId: "turn-1",
+      item: {
+        type: "assistant_message",
+        messageId: "msg-1",
+        model: "opus",
+        text: "[System Error] Limit reached (code: quota_exhausted)",
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(60);
+
+    expect(flushes.map((flush) => flush.item)).toEqual([
+      { type: "assistant_message", text: "Part 1." },
+      { type: "assistant_message", text: "[System Error] Connection lost" },
+      { type: "assistant_message", messageId: "msg-1", model: "opus", text: "Before stop." },
+      {
+        type: "assistant_message",
+        messageId: "msg-1",
+        model: "opus",
+        text: "[System Error] Limit reached (code: quota_exhausted)",
+      },
+    ]);
+  });
 });

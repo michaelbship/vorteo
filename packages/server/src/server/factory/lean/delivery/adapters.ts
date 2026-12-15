@@ -44,6 +44,7 @@ import type {
   StepNotStarted,
   StepOutput,
 } from "./executor.js";
+import { gitProcessEnv } from "../../../../utils/git-process-env.js";
 
 const exec = promisify(execFile);
 export const OUTPUT_TAIL_BYTES = 16 * 1024;
@@ -149,7 +150,14 @@ export function createGitRunner(
 ): GitRunner {
   return {
     async run(cwd, args, env = {}) {
-      const options = { env: { ...GIT_ENV, ...baseEnv, ...env }, timeout: GIT_TIMEOUT_MS };
+      const options = {
+        env: await gitProcessEnv({
+          env: { ...GIT_ENV, ...baseEnv, ...env },
+          gitPath: gitBinary,
+          locationArgs: ["-C", cwd],
+        }),
+        timeout: GIT_TIMEOUT_MS,
+      };
       const { stdout } = await exec(gitBinary, ["-C", cwd, ...args], options);
       return stdout.trim();
     },

@@ -166,11 +166,14 @@ export function CoordinatorFollowCard({ client }: { client: InstallationClient |
   );
 }
 
-/** A pending or running upgrade in Installation controls. Details live in Vorteo updates. */
+/**
+ * The install under way, in the Host's System details beside the Host restart it requested, so
+ * Cancel install is where the owner watches it. A pending upgrade is decided in Updates.
+ */
 export function InstallationUpgradeCard({ client }: { client: InstallationClient | null }) {
   const status = useInstallationUpgradeStatus(client);
   const upgrade = activeUpgrade(status.data);
-  if (!client || !status.data || !upgrade) return null;
+  if (!client || !status.data || !upgrade || upgrade.status === "pending") return null;
   return (
     <View style={[styles.cardBody, settingsStyles.rowBorder]} testID="installation-upgrade-card">
       <InstallationUpgradeDetails client={client} upgrade={upgrade} status={status.data} />
@@ -452,13 +455,43 @@ export function confirmWaitAction(action: "cancel-remaining" | "defer-dev") {
   });
 }
 
+/** The one confirmation before Cancel install, for release and source upgrades alike. */
+export function confirmCancelInstall() {
+  return confirmDialog({
+    title: "Cancel this install?",
+    message:
+      "The install stops now. Steps that already finished stay installed and nothing is rolled back. New messages are no longer held. If the Host has already switched to the new release, its restart and interface update finish on their own. If another step stops part way, check the installation afterwards by running vorteo doctor in a terminal.",
+    confirmLabel: "Cancel install",
+    cancelLabel: "Keep installing",
+    destructive: true,
+  });
+}
+
+/** Decisions that stop an install; never styled as the primary action. */
+const STOPS: ReadonlySet<UpgradeDecision["decision"]> = new Set([
+  "cancel-remaining",
+  "cancel-running",
+]);
+
 const DECISION_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
   "approve-after-work": "Install after current work",
   reject: "Skip this release",
   "cancel-remaining": "Cancel remaining steps",
+  "cancel-running": "Cancel install",
   "defer-dev": "Defer Dev",
   "retry-wait": "Retry",
 };
+
+/** The sidebar row's shorter words; each button's accessible name keeps the full wording. */
+const ROW_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
+  "approve-after-work": "After current work",
+  reject: "Skip",
+};
+
+/** The sidebar row puts Install now first, as the primary choice. */
+function rowOrder(decisions: readonly UpgradeDecision["decision"][]) {
+  return decisions.toSorted((a, b) => Number(b === "approve") - Number(a === "approve"));
+}
 
 /**
  * Install after current work, Install now and Skip this release for a pending upgrade, and
@@ -470,11 +503,17 @@ export function UpgradeDecisionButtons({
   upgrade,
   status,
   statusButton,
+  row = false,
 }: {
   client: InstallationClient;
   upgrade: InstallationUpgrade;
   status: UpgradeStatus;
   statusButton?: ReactNode;
+  /**
+   * The sidebar System section: the decisions on one row, Install now first, in shorter words;
+   * handlers, confirmations and accessible names stay the same.
+   */
+  row?: boolean;
 }) {
   const controlSize = useVortonTouch() ? "md" : "sm";
   const { decide } = useInstallationUpgradeActions(client);
@@ -486,6 +525,7 @@ export function UpgradeDecisionButtons({
       if (decision === "cancel-remaining" || decision === "defer-dev") {
         if (!(await confirmWaitAction(decision))) return;
       }
+      if (decision === "cancel-running" && !(await confirmCancelInstall())) return;
       if (decision === "approve" && canWait) {
         const confirmed = await confirmDialog({
           title: `Install Vorteo ${releaseVersionLabel(upgrade.release)} now?`,
@@ -500,6 +540,31 @@ export function UpgradeDecisionButtons({
     [canWait, decide, status.container, status.upgrades, upgrade],
   );
   if (decisions.length === 0 && !statusButton) return null;
+  if (row) {
+    return (
+      <View style={styles.decisions}>
+        <View style={styles.rowDecisions}>
+          {rowOrder(decisions).map((decision) => {
+            const label = DECISION_LABELS[decision] ?? (canWait ? "Install now" : "Install");
+            return (
+              <DecisionButton
+                key={decision}
+                decision={decision}
+                primary={decision === "approve"}
+                size={controlSize}
+                label={ROW_LABELS[decision] ?? label}
+                accessibilityLabel={label}
+                pending={decide.isPending}
+                loading={decide.isPending && decide.variables?.decision === decision}
+                onChoose={choose}
+              />
+            );
+          })}
+        </View>
+        {decide.error ? <SettingsStatusLine message={toErrorMessage(decide.error)} /> : null}
+      </View>
+    );
+  }
   const multipleSidebarDecisions = Boolean(statusButton && decisions.length > 1);
   return (
     <View style={styles.decisions}>
@@ -520,7 +585,7 @@ export function UpgradeDecisionButtons({
               key={decision}
               decision={decision}
               primary={
-                decision !== "cancel-remaining" &&
+                !STOPS.has(decision) &&
                 (statusButton ? decision === "approve" : decision === decisions[0])
               }
               size={controlSize}
@@ -544,6 +609,7 @@ function DecisionButton({
   primary,
   size,
   label,
+  accessibilityLabel,
   pending,
   loading,
   onChoose,
@@ -552,6 +618,8 @@ function DecisionButton({
   primary: boolean;
   size: "sm" | "md";
   label: string;
+  /** Set when the visible words are shorter than the decision's full name. */
+  accessibilityLabel?: string;
   pending: boolean;
   loading: boolean;
   onChoose: (decision: UpgradeDecision["decision"]) => Promise<void>;
@@ -561,7 +629,8 @@ function DecisionButton({
     <Button
       variant={primary ? "default" : "outline"}
       size={size}
-      leftIcon={decision === "approve" ? Download : undefined}
+      leftIcon={decision === "approve" && !accessibilityLabel ? Download : undefined}
+      accessibilityLabel={accessibilityLabel}
       onPress={press}
       disabled={pending}
       loading={loading}
@@ -729,6 +798,8 @@ const styles = StyleSheet.create((theme) => ({
   security: { flexDirection: "row" },
   link: { flexDirection: "row" },
   statusAction: { marginRight: "auto" },
+  // Wraps only where even the short words cannot share one line.
+  rowDecisions: { flexDirection: "row", flexWrap: "wrap", gap: theme.spacing[2], minWidth: 0 },
   sidebarDecisions: {
     flexDirection: "row",
     flexWrap: "wrap",

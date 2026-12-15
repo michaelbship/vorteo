@@ -172,7 +172,6 @@ describe("AccountQuotaGate", () => {
     expect(quotaBucketKey("antigravity", "o3-mini")).toBe("third_party");
     expect(quotaBucketKey("antigravity", "o4-mini")).toBe("third_party");
     expect(quotaBucketKey("antigravity", "gemini-pro-orchestrator-neon")).toBe("*");
-    expect(quotaBucketKey("claude", "claude-opus-4-6")).toBe("*");
 
     // Gemini model passes even when third_party is exhausted.
     expect(await gate.check("antigravity", "gemini-2.5-pro")).toEqual({ allowed: true });
@@ -208,6 +207,93 @@ describe("AccountQuotaGate", () => {
       source: "live_stop",
       resetsAt: futureReset,
     });
+  });
+
+  it("scopes a Claude stop or hold that names its thread's model family to that family", async () => {
+    let now = T0;
+    const reset = new Date(T0 + 60 * MINUTE).toISOString();
+    const holds: Array<{ model?: string; hold: UsageLimitHold }> = [];
+    const gate = new AccountQuotaGate({
+      readCachedUsage: async () => ({ fetchedAt: new Date(T0).toISOString(), providers: [] }),
+      readHeldThreads: async () => holds,
+      resolveProviderType: () => "claude",
+      now: () => now,
+    });
+    const blocked = (source: "live_stop" | "usage_hold") => ({
+      allowed: false,
+      source,
+      resetsAt: reset,
+    });
+    const fableLimit = { usageLimit: { resetsAt: reset, claudeModelFamily: "fable" as const } };
+
+    // A Fable limit leaves Opus free; another Fable model, or an unknown model, stays held.
+    gate.recordLiveStop("claude-personal", fableLimit, "claude-fable-5-2");
+    expect(await gate.check("claude-personal", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-personal", "claude-fable-5-1")).toEqual(blocked("live_stop"));
+    expect(await gate.check("claude-personal", undefined)).toEqual(blocked("live_stop"));
+    // A completed Opus turn says nothing about Fable.
+    gate.clearLiveStop("claude-personal", "claude-opus-5-5", { recordCompletion: true });
+    expect(await gate.check("claude-personal", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+
+    // An account-wide stop on the same account still blocks both families.
+    gate.recordLiveStop("claude-personal", { usageLimit: { resetsAt: reset } }, "claude-opus-5-5");
+    expect(await gate.check("claude-personal", "claude-opus-5-5")).toEqual(blocked("live_stop"));
+    expect(await gate.check("claude-personal", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+    gate.clearLiveStop("claude-personal", "claude-opus-5-5", { recordCompletion: true });
+    expect(await gate.check("claude-personal", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-personal", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+
+    // A completion without a known model does not prove Fable recovered.
+    gate.clearLiveStop("claude-personal", undefined, { recordCompletion: true });
+    expect(await gate.check("claude-personal", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+
+    // An unknown or mismatched model cannot establish a family scope.
+    gate.recordLiveStop("claude-other", fableLimit, "claude-opus-5-5");
+    gate.recordLiveStop("claude-unknown", fableLimit, "claude-unknown");
+    for (const account of ["claude-other", "claude-unknown"]) {
+      expect(await gate.check(account, "claude-opus-5-5")).toEqual(blocked("live_stop"));
+      expect(await gate.check(account, "claude-fable-5-2")).toEqual(blocked("live_stop"));
+    }
+
+    // The reverse arrival order still blocks both families until the shared window resets.
+    const sharedReset = new Date(T0 + 5 * MINUTE).toISOString();
+    gate.recordLiveStop(
+      "claude-reverse",
+      { usageLimit: { resetsAt: sharedReset } },
+      "claude-opus-5-5",
+    );
+    gate.recordLiveStop("claude-reverse", fableLimit, "claude-fable-5-2");
+    expect(await gate.check("claude-reverse", "claude-opus-5-5")).toEqual({
+      allowed: false,
+      source: "live_stop",
+      resetsAt: sharedReset,
+    });
+    expect(await gate.check("claude-reverse", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+    now = T0 + 10 * MINUTE;
+    expect(await gate.check("claude-reverse", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-reverse", "claude-fable-5-2")).toEqual(blocked("live_stop"));
+
+    // Stored holds follow the same rule.
+    const hold = { stoppedAt: new Date(T0 - MINUTE).toISOString(), resetsAt: reset, attempts: 0 };
+    holds.push({ model: "claude-fable-5-2", hold: { ...hold, claudeModelFamily: "fable" } });
+    expect(await gate.check("claude-held", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-held", "claude-fable-5-2")).toEqual(blocked("usage_hold"));
+    gate.clearLiveStop("claude-held", "claude-unknown", { recordCompletion: true });
+    expect(await gate.check("claude-held", "claude-fable-5-2")).toEqual(blocked("usage_hold"));
+    // A newer account-wide hold still blocks known models after the unknown completion.
+    now += MINUTE;
+    const newerHold = { ...hold, stoppedAt: new Date(now).toISOString() };
+    holds.push({ model: "claude-fable-5-2", hold: { ...newerHold, claudeModelFamily: "saga" } });
+    expect(await gate.check("claude-held", "claude-opus-5-5")).toEqual(blocked("usage_hold"));
+    holds.pop();
+    holds.push({ model: "claude-fable-5-2", hold: newerHold });
+    expect(await gate.check("claude-held", "claude-opus-5-5")).toEqual(blocked("usage_hold"));
+
+    // A fresh Fable stop must not resurrect an older account-wide hold that already cleared.
+    gate.clearLiveStop("claude-held", "claude-fable-5-2", { recordCompletion: true });
+    gate.recordLiveStop("claude-held", fableLimit, "claude-fable-5-2");
+    expect(await gate.check("claude-held", "claude-opus-5-5")).toEqual({ allowed: true });
+    expect(await gate.check("claude-held", "claude-fable-5-2")).toEqual(blocked("live_stop"));
   });
 
   it("fails open when usage telemetry is unavailable, errored, or throws", async () => {
@@ -357,5 +443,73 @@ describe("AccountQuotaGate", () => {
     now += FORCE_REFRESH_COOLDOWN_MS;
     await gate.recheckWaitingAgents();
     expect(readCachedUsage).toHaveBeenCalledWith({ forceRefresh: true });
+  });
+
+  it("wakes a queue held on an exhausted account when the account order has a move for it", async () => {
+    const now = T0;
+    const resetAt = new Date(T0 + 5 * 60 * MINUTE).toISOString();
+    const woken: string[] = [];
+    const recovered: string[] = [];
+    const gate = new AccountQuotaGate({
+      // Home stays out; only another account in the order has recovered.
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("claude-home", [
+            { id: "weekly", label: "Weekly", remainingPct: 0, usedPct: 100, resetsAt: resetAt },
+          ]),
+        ],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      onQueueWake: (agentId) => woken.push(agentId),
+      onProviderRecovered: (provider) => recovered.push(provider),
+      now: () => now,
+    });
+    const movable = new Set<string>();
+    gate.setAccountOrderMoveCheck(async (agentId) => movable.has(agentId));
+    gate.registerWaitingAgent("thread-1", "claude-home", "claude-opus-4-6", resetAt);
+
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual([]);
+
+    // Studio recovers first: the order now has a move for the thread, so its queue wakes and
+    // delivery moves it. Home itself has not recovered, so nothing reports that it did.
+    movable.add("thread-1");
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual(["thread-1"]);
+    expect(recovered).toEqual([]);
+  });
+
+  it("wakes a queue the account order holds only once the order admits its turn, not on quota", async () => {
+    const now = T0;
+    const woken: string[] = [];
+    const gate = new AccountQuotaGate({
+      // Studio has plenty of quota; the order holds the thread because Studio would bill.
+      readCachedUsage: async () => ({
+        fetchedAt: new Date(now).toISOString(),
+        providers: [
+          makeUsage("claude-studio", [
+            { id: "weekly", label: "Weekly", remainingPct: 70, usedPct: 30, resetsAt: null },
+          ]),
+        ],
+      }),
+      readHeldThreads: async () => [],
+      resolveProviderType: () => "claude",
+      onQueueWake: (agentId) => woken.push(agentId),
+      now: () => now,
+    });
+    let admits = false;
+    gate.setAccountOrderAdmissionCheck(async () => admits);
+    gate.registerWaitingAgent("thread-1", "claude-studio", "claude-opus-4-6", undefined, {
+      accountOrder: true,
+    });
+
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual([]);
+
+    admits = true;
+    await gate.recheckWaitingAgents();
+    expect(woken).toEqual(["thread-1"]);
   });
 });

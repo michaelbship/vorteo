@@ -1,3 +1,4 @@
+import path from "node:path";
 import { getProviderProbeCwd } from "../../utils/provider-probe-cwd.js";
 import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@getpaseo/protocol/agent-types";
@@ -27,6 +28,8 @@ import {
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
+import { hostKeyFile, type HostKeyStore } from "../host-keys/host-key-store.js";
+import type { GatewaySource } from "../gateway/gateway-source.js";
 import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type {
   AgentProviderRuntimeSettingsMap,
@@ -35,6 +38,10 @@ import type {
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import { ClaudeAgentClient } from "./providers/claude/agent.js";
+import {
+  claudeManagedAccountEnvironment,
+  isManagedClaudeAccount,
+} from "./providers/claude/sign-in-mode.js";
 import {
   createHostedAgentClient,
   type HostedSessionRouting,
@@ -65,6 +72,8 @@ import {
   getAgentProviderDefinition,
   type AgentProviderDefinition,
 } from "@getpaseo/protocol/provider-manifest";
+import type { ProviderAccountSupport } from "@getpaseo/plugin/server/provider";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 
 function isNonEmptyStringArray(value: string[]): value is [string, ...string[]] {
   return value.length > 0;
@@ -74,9 +83,33 @@ export type { AgentProviderDefinition };
 
 export { AGENT_PROVIDER_DEFINITIONS, getAgentProviderDefinition };
 
+export function toProviderAccountMetadata(
+  accounts: ProviderAccountMetadata | ProviderAccountSupport | undefined,
+): ProviderAccountMetadata | undefined {
+  if (!accounts) return undefined;
+  return {
+    loginMode: accounts.loginMode,
+    ...(accounts.fields !== undefined
+      ? { fields: accounts.fields.map((field) => ({ ...field })) }
+      : {}),
+    ...(accounts.signInButtonLabel !== undefined
+      ? { signInButtonLabel: accounts.signInButtonLabel }
+      : {}),
+    ...(accounts.codeInputPrompt !== undefined
+      ? { codeInputPrompt: accounts.codeInputPrompt }
+      : {}),
+    ...(accounts.startFailureMessage !== undefined
+      ? { startFailureMessage: accounts.startFailureMessage }
+      : {}),
+  };
+}
+
 export interface ProviderDefinition extends AgentProviderDefinition {
   /** Effective inputs after overrides and inheritance; plugin registrations are owned separately. */
-  configuration: Omit<ResolvedProvider, "createBaseClient" | "contract"> | null;
+  configuration: Omit<
+    ResolvedProvider,
+    "createBaseClient" | "createConfiguredClient" | "contract" | "accountSupport"
+  > | null;
   iconSvg?: string;
   enabled: boolean;
   /**
@@ -86,6 +119,9 @@ export interface ProviderDefinition extends AgentProviderDefinition {
    */
   derivedFromProviderId: string | null;
   supportsExactMcpPreapproval: boolean;
+  defaultCommand?: readonly [string, ...string[]];
+  accounts?: ProviderAccountMetadata;
+  accountSupport?: ProviderAccountSupport;
   applyToolPolicy: (
     config: AgentSessionConfig,
     toolPolicy: ToolPolicy | undefined,
@@ -109,6 +145,8 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
   requiresConfiguration?: boolean;
   iconSvg?: string;
   supportsExactMcpPreapproval: boolean;
+  defaultCommand?: readonly [string, ...string[]];
+  accounts?: ProviderAccountSupport;
   createClient: (logger: Logger, runtimeSettings?: ProviderRuntimeSettings) => AgentClient;
 }
 
@@ -120,6 +158,13 @@ export type ResolveFactoryManagedCodexAccount = (
 export interface BuildProviderRegistryOptions {
   resolveFactoryManagedCodexAccount?: ResolveFactoryManagedCodexAccount;
   pluginProviders?: Record<string, RegisteredProviderDefinition>;
+  /**
+   * When true, derived entries whose `extends` targets a non-built-in plugin provider not yet
+   * registered are skipped instead of throwing so startup survives before plugins load.
+   * When a set of provider IDs is given, only those existing derived entries are skipped while
+   * newly introduced unknown `extends` targets still throw.
+   */
+  allowUnresolvedPluginExtends?: boolean | ReadonlySet<string>;
   runtimeSettings?: AgentProviderRuntimeSettingsMap;
   providerOverrides?: Record<string, ProviderOverride>;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
@@ -129,7 +174,13 @@ export interface BuildProviderRegistryOptions {
   openCodeBridge?: OpenCodeBridge;
   /** Routes eligible Claude sessions through the durable session host. */
   sessionHost?: HostedSessionRouting;
-  /** The daemon's home folder, which holds the Claude memory pools. */
+  /** The daemon's one host key store, for model gateway accounts. */
+  hostKeys?: HostKeyStore;
+  /** Where gateway accounts' own Claude folders live, one per account id. */
+  gatewayAccountsRoot?: string;
+  /** Where gateway accounts' models come from. */
+  gatewaySource?: GatewaySource;
+  /** The daemon's home folder, which holds the host key store a gateway's key helper reads and the Claude memory pools. */
   paseoHome?: string;
 }
 
@@ -140,6 +191,9 @@ interface ProviderClientFactoryOptions extends Pick<
   | "ompRuntime"
   | "sessionHost"
   | "resolveFactoryManagedCodexAccount"
+  | "hostKeys"
+  | "gatewayAccountsRoot"
+  | "gatewaySource"
   | "paseoHome"
 > {
   openCodeBridge?: OpenCodeBridge;
@@ -147,6 +201,8 @@ interface ProviderClientFactoryOptions extends Pick<
     id: string;
     label: string;
     extends: string;
+    /** A model gateway account: its key comes from the host key store. */
+    gateway?: { plainHttp: boolean; hiddenModels?: string[] };
   };
 }
 
@@ -162,11 +218,19 @@ interface ResolvedProvider {
   profileModels: ProviderProfileModel[];
   additionalModels: ProviderProfileModel[];
   profileModelsAreAdditive: boolean;
+  gateway?: ProviderOverride["gateway"];
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
   createBaseClient: (logger: Logger) => AgentClient;
+  createConfiguredClient?: (
+    logger: Logger,
+    runtimeSettings?: ProviderRuntimeSettings,
+  ) => AgentClient;
   contract: ProviderContract;
+  defaultCommand?: readonly [string, ...string[]];
+  accounts?: ProviderAccountMetadata;
+  accountSupport?: ProviderAccountSupport;
 }
 
 interface ProviderContract {
@@ -212,14 +276,38 @@ const HUB_E2E_PROVIDER_CONTRACT: ProviderContract = {
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   claude: (logger, runtimeSettings, options) => {
+    const custom = options?.customProvider;
+    const root = options?.gatewayAccountsRoot;
+    const gateway = custom?.gateway
+      ? {
+          accountId: custom.id,
+          keys: options?.hostKeys,
+          plainHttp: custom.gateway.plainHttp,
+          folder: root ? path.join(root, custom.id) : undefined,
+          keyFile: options?.paseoHome ? hostKeyFile(options.paseoHome, custom.id) : undefined,
+          source: options?.gatewaySource,
+          hiddenModels: custom.gateway.hiddenModels,
+        }
+      : undefined;
     const client = new ClaudeAgentClient({
       logger,
       runtimeSettings,
+      ...(gateway ? { gateway } : {}),
       paseoHome: options?.paseoHome,
     });
     // Durable sessions phase 1 hosts Claude only; the wrapper defers to the setting per session.
-    return options?.sessionHost
-      ? createHostedAgentClient({ inner: client, runtimeSettings, routing: options.sessionHost })
+    // KNOWN-LIMITATION(gateway-no-session-host): gateway threads run in the daemon process, so they do not survive a daemon restart; accepted because an older session host would launch them without their key and the credential guard; to close: teach the session host the gateway launch and its guard, behind a capability.
+    // A gateway account always runs in the daemon: an older session host would launch it
+    // without its key and without the credential guard.
+    return options?.sessionHost && !gateway
+      ? createHostedAgentClient({
+          inner: client,
+          runtimeSettings,
+          routing: options.sessionHost,
+          // The account only: a custom provider in the request would change how the host builds
+          // Claude.
+          accountId: options?.customProvider?.id,
+        })
       : client;
   },
   codex: (logger, runtimeSettings, options) => {
@@ -431,10 +519,18 @@ function mergeModels(
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
   runtimeModels: AgentModelDefinition[],
-  options?: { profileModelsAreAdditive?: boolean },
+  policy: Pick<ResolvedProvider, "profileModelsAreAdditive" | "gateway">,
 ): AgentModelDefinition[] {
   const baseModels = runtimeModels.map((model) => mapModel(provider, model));
-  if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
+  if (policy.gateway) {
+    const advertised = new Set(baseModels.map((model) => model.id));
+    return mergeModelAdditions(
+      provider,
+      baseModels,
+      [...profileModels, ...additionalModels].filter((model) => advertised.has(model.id)),
+    );
+  }
+  if (profileModels.length > 0 && !policy.profileModelsAreAdditive) {
     return mergeModelAdditions(
       provider,
       profileModels.map((model) => mapModel(provider, model)),
@@ -607,6 +703,12 @@ function nativeSessionOperations(provider: AgentProvider, inner: AgentClient) {
       : undefined,
     readConversationSettings: inner.readConversationSettings?.bind(inner),
     assertPublicHistory: inner.assertPublicHistory?.bind(inner),
+    // A goal kept inside a native session is read from the account's files, as an archive is.
+    nativeGoalCommand: inner.nativeGoalCommand,
+    readNativeGoal: inner.readNativeGoal
+      ? (handle: AgentPersistenceHandle, launchEnv?: Record<string, string>) =>
+          inner.readNativeGoal!({ ...handle, provider: inner.provider }, launchEnv)
+      : undefined,
     archiveNativeSession: archive
       ? async (handle: AgentPersistenceHandle) => archive({ ...handle, provider: inner.provider })
       : undefined,
@@ -621,7 +723,7 @@ function wrapClientProvider(
   inner: AgentClient,
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
-  profileModelsAreAdditive: boolean,
+  catalogPolicy: Pick<ResolvedProvider, "profileModelsAreAdditive" | "gateway">,
   providerOptions: ProviderOptions | undefined,
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
@@ -678,6 +780,7 @@ function wrapClientProvider(
       ? (handle, launchEnv) =>
           inner.locateNativeSession!({ ...handle, provider: inner.provider }, launchEnv)
       : undefined,
+    describeServiceBackend: inner.describeServiceBackend?.bind(inner),
     carryNativeSession: inner.carryNativeSession
       ? async (source, launchEnv) => {
           const carried = await inner.carryNativeSession!(
@@ -691,9 +794,13 @@ function wrapClientProvider(
       const catalog = await inner.fetchCatalog({ ...options, providerOptions }, context);
       return {
         ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-          profileModelsAreAdditive,
-        }),
+        models: mergeModels(
+          provider,
+          profileModels,
+          additionalModels,
+          catalog.models,
+          catalogPolicy,
+        ),
         modes: catalog.modes,
       };
     },
@@ -766,6 +873,7 @@ function wrapClientProvider(
     ...nativeSessionOperations(provider, inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
+    unavailableReason: inner.unavailableReason?.bind(inner),
     getDiagnostic: inner.getDiagnostic?.bind(inner),
     // The daemon reaches every provider through this wrapper, so a client member it does not
     // name is lost. The check makes the compiler say so for any new member.
@@ -784,7 +892,8 @@ function createRegistryEntry(
     modelClient,
     resolved.additionalModels,
   );
-  const hasReplacementModels = profileModels.length > 0 && !resolved.profileModelsAreAdditive;
+  const hasReplacementModels =
+    profileModels.length > 0 && !resolved.profileModelsAreAdditive && !resolved.gateway;
   const replacementModels = hasReplacementModels
     ? profileModels.map((model) => mapModel(provider, model))
     : [];
@@ -802,13 +911,22 @@ function createRegistryEntry(
 
   const hasStaticModes = resolved.definition.modes.length > 0;
 
-  const { createBaseClient: _createBaseClient, contract: _contract, ...configuration } = resolved;
+  const {
+    createBaseClient: _createBaseClient,
+    createConfiguredClient: _createConfiguredClient,
+    contract: _contract,
+    accountSupport: _accountSupport,
+    ...configuration
+  } = resolved;
   return {
     ...resolved.definition,
     configuration,
     enabled: resolved.enabled,
     derivedFromProviderId: resolved.derivedFromProviderId,
     supportsExactMcpPreapproval: resolved.contract.supportsExactMcpPreapproval,
+    ...(resolved.defaultCommand ? { defaultCommand: resolved.defaultCommand } : {}),
+    ...(resolved.accounts ? { accounts: resolved.accounts } : {}),
+    ...(resolved.accountSupport ? { accountSupport: resolved.accountSupport } : {}),
     applyToolPolicy: (config, toolPolicy) => {
       if (toolPolicy && !resolved.contract.supportsExactMcpPreapproval) {
         throw new ToolPolicyUnsupportedError(provider);
@@ -862,9 +980,7 @@ function createRegistryEntry(
       const catalog = await catalogClient.fetchCatalog(options, context);
       return {
         ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-          profileModelsAreAdditive: resolved.profileModelsAreAdditive,
-        }),
+        models: mergeModels(provider, profileModels, additionalModels, catalog.models, resolved),
         modes: decorateModes(catalog.modes),
       };
     },
@@ -884,7 +1000,7 @@ function createResolvedProviderClient(
     inner,
     profileModels,
     additionalModels,
-    resolved.profileModelsAreAdditive,
+    resolved,
     resolved.providerOptions,
   );
 }
@@ -892,9 +1008,15 @@ function createResolvedProviderClient(
 interface RegisteredProvider {
   definition: AgentProviderDefinition;
   createClient: ProviderClientFactory;
+  createConfiguredClient?: (
+    logger: Logger,
+    runtimeSettings?: ProviderRuntimeSettings,
+  ) => AgentClient;
   contract: ProviderContract;
   runtimeSettings?: ProviderRuntimeSettings;
   override?: ProviderOverride;
+  defaultCommand?: readonly [string, ...string[]];
+  accounts?: ProviderAccountSupport;
 }
 
 function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider {
@@ -903,6 +1025,7 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
     mergeRuntimeSettings(input.runtimeSettings, toRuntimeSettings(override)),
     override,
   );
+  const accounts = toProviderAccountMetadata(input.accounts);
   return {
     definition: applyOverrideToDefinition(definition, override),
     runtimeSettings,
@@ -913,7 +1036,12 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
     derivedFromProviderId: null,
     providerOptions: configuredProviderOptions(override),
     createBaseClient: (logger) => input.createClient(logger, runtimeSettings),
+    ...(input.createConfiguredClient
+      ? { createConfiguredClient: input.createConfiguredClient }
+      : {}),
     contract,
+    ...(input.defaultCommand ? { defaultCommand: input.defaultCommand } : {}),
+    ...(accounts ? { accounts, accountSupport: input.accounts } : {}),
   };
 }
 
@@ -928,6 +1056,7 @@ function buildResolvedBuiltinProviders(
     | "openCodeBridge"
     | "sessionHost"
     | "resolveFactoryManagedCodexAccount"
+    | "hostKeys"
     | "paseoHome"
   >,
   isDev: boolean,
@@ -955,6 +1084,7 @@ function buildResolvedBuiltinProviders(
             openCodeBridge: options.openCodeBridge,
             sessionHost: options.sessionHost,
             resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
+            hostKeys: options.hostKeys,
             paseoHome: options.paseoHome,
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
@@ -963,6 +1093,135 @@ function buildResolvedBuiltinProviders(
   }
 
   return resolvedProviders;
+}
+
+/** A gateway account uses only its own provider options, never the built-in entry's. */
+function derivedProviderOptions(
+  base: ResolvedProvider,
+  override: ProviderOverride,
+  gateway: ProviderOverride["gateway"],
+): ProviderOptions | undefined {
+  const own = configuredProviderOptions(override);
+  return gateway ? own : (own ?? base.providerOptions);
+}
+
+/**
+ * A derived account's settings merged over its base's. A gateway account takes only the built-in
+ * entry's command, never its environment, so no credential set for the built-in account reaches
+ * the gateway.
+ */
+function derivedRuntimeSettings(
+  providerId: string,
+  baseProviderId: string,
+  base: ResolvedProvider,
+  override: ProviderOverride,
+  gateway: ProviderOverride["gateway"],
+): ProviderRuntimeSettings | undefined {
+  const own = toRuntimeSettings(override);
+  if (gateway) {
+    const command = base.runtimeSettings?.command;
+    return mergeRuntimeSettings(command ? { command } : undefined, own);
+  }
+  // A managed Claude account's stored defaults sit beneath only its own values, never beneath
+  // the base provider's or the daemon's, so a lost default cannot let their key through.
+  const isolated = isManagedClaudeAccount(providerId, baseProviderId, override.env)
+    ? { ...own, env: { ...claudeManagedAccountEnvironment(), ...own?.env } }
+    : own;
+  return mergeRuntimeSettings(base.runtimeSettings, isolated);
+}
+
+function addAcpDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  override: ProviderOverride,
+): void {
+  if (!override.command || !isNonEmptyStringArray(override.command)) {
+    throw new Error(`ACP provider '${providerId}' requires a command`);
+  }
+  // Capture command in const for closure - TypeScript can't track type refinement inside closures
+  const command = override.command;
+
+  resolvedProviders.set(providerId, {
+    definition: createDerivedDefinition(
+      providerId,
+      {
+        id: providerId,
+        label: override.label ?? providerId,
+        description: override.description ?? "Custom ACP provider",
+        defaultModeId: null,
+        modes: [],
+      },
+      override,
+    ),
+    runtimeSettings: toRuntimeSettings(override),
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: null,
+    providerOptions: configuredProviderOptions(override),
+    createBaseClient: (logger) => {
+      const acpOptions = {
+        logger,
+        command,
+        env: override.env,
+        providerId,
+        label: override.label ?? providerId,
+      };
+      if (providerId === "cursor") {
+        return new CursorACPAgentClient(acpOptions);
+      }
+      if (providerId === "kimi") {
+        return new KimiACPAgentClient(acpOptions);
+      }
+      if (providerId === "kiro") {
+        return new KiroACPAgentClient(acpOptions);
+      }
+      if (providerId === "traecli") {
+        return new TraeACPAgentClient(acpOptions);
+      }
+      return new GenericACPAgentClient(acpOptions);
+    },
+    contract:
+      providerId === HUB_E2E_PROVIDER_ID
+        ? HUB_E2E_PROVIDER_CONTRACT
+        : UNSUPPORTED_PROVIDER_CONTRACT,
+  });
+}
+
+function addPluginDerivedProvider(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerId: string,
+  override: ProviderOverride,
+  baseProviderId: string,
+  baseProvider: ResolvedProvider,
+): void {
+  const baseCreateClient = baseProvider.createConfiguredClient;
+  if (!baseCreateClient) {
+    throw new Error(`No provider client factory registered for '${baseProviderId}'`);
+  }
+  const mergedRuntimeSettings = mergeRuntimeSettings(
+    baseProvider.runtimeSettings,
+    toRuntimeSettings(override),
+  );
+  const providerOptions = configuredProviderOptions(override) ?? baseProvider.providerOptions;
+
+  resolvedProviders.set(providerId, {
+    definition: createDerivedDefinition(providerId, baseProvider.definition, override),
+    runtimeSettings: mergedRuntimeSettings,
+    profileModels: override.models ?? [],
+    additionalModels: override.additionalModels ?? [],
+    profileModelsAreAdditive: false,
+    enabled: override.enabled !== false,
+    derivedFromProviderId: baseProviderId,
+    providerOptions,
+    createBaseClient: (logger) => baseCreateClient(logger, mergedRuntimeSettings),
+    createConfiguredClient: baseCreateClient,
+    contract: baseProvider.contract,
+    ...(baseProvider.defaultCommand ? { defaultCommand: baseProvider.defaultCommand } : {}),
+    ...(baseProvider.accounts ? { accounts: baseProvider.accounts } : {}),
+    ...(baseProvider.accountSupport ? { accountSupport: baseProvider.accountSupport } : {}),
+  });
 }
 
 function addDerivedProviders(
@@ -974,7 +1233,11 @@ function addDerivedProviders(
     | "openCodeBridge"
     | "sessionHost"
     | "resolveFactoryManagedCodexAccount"
+    | "hostKeys"
+    | "gatewayAccountsRoot"
+    | "gatewaySource"
     | "paseoHome"
+    | "allowUnresolvedPluginExtends"
   >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
@@ -988,76 +1251,49 @@ function addDerivedProviders(
     }
 
     if (override.extends === "acp") {
-      if (!override.command || !isNonEmptyStringArray(override.command)) {
-        throw new Error(`ACP provider '${providerId}' requires a command`);
-      }
-      // Capture command in const for closure - TypeScript can't track type refinement inside closures
-      const command = override.command;
-
-      resolvedProviders.set(providerId, {
-        definition: createDerivedDefinition(
-          providerId,
-          {
-            id: providerId,
-            label: override.label ?? providerId,
-            description: override.description ?? "Custom ACP provider",
-            defaultModeId: null,
-            modes: [],
-          },
-          override,
-        ),
-        runtimeSettings: toRuntimeSettings(override),
-        profileModels: override.models ?? [],
-        additionalModels: override.additionalModels ?? [],
-        profileModelsAreAdditive: false,
-        enabled: override.enabled !== false,
-        derivedFromProviderId: null,
-        providerOptions: configuredProviderOptions(override),
-        createBaseClient: (logger) => {
-          const acpOptions = {
-            logger,
-            command,
-            env: override.env,
-            providerId,
-            label: override.label ?? providerId,
-          };
-          if (providerId === "cursor") {
-            return new CursorACPAgentClient(acpOptions);
-          }
-          if (providerId === "kimi") {
-            return new KimiACPAgentClient(acpOptions);
-          }
-          if (providerId === "kiro") {
-            return new KiroACPAgentClient(acpOptions);
-          }
-          if (providerId === "traecli") {
-            return new TraeACPAgentClient(acpOptions);
-          }
-          return new GenericACPAgentClient(acpOptions);
-        },
-        contract:
-          providerId === HUB_E2E_PROVIDER_ID
-            ? HUB_E2E_PROVIDER_CONTRACT
-            : UNSUPPORTED_PROVIDER_CONTRACT,
-      });
+      addAcpDerivedProvider(resolvedProviders, providerId, override);
       continue;
     }
 
     const baseProviderId = override.extends;
     const baseProvider = resolvedProviders.get(baseProviderId);
     if (!baseProvider) {
+      const allowUnresolved =
+        options.allowUnresolvedPluginExtends === true ||
+        (options.allowUnresolvedPluginExtends instanceof Set &&
+          options.allowUnresolvedPluginExtends.has(providerId));
+      if (
+        allowUnresolved &&
+        baseProviderId !== providerId &&
+        baseProviderId !== "acp" &&
+        !BUILTIN_PROVIDER_IDS.includes(baseProviderId)
+      ) {
+        continue;
+      }
       throw new Error(
         `Custom provider '${providerId}' extends unknown provider '${baseProviderId}'`,
       );
     }
 
+    const baseDefinition = baseProvider.definition;
+    if (!Object.prototype.hasOwnProperty.call(PROVIDER_CLIENT_FACTORIES, baseProviderId)) {
+      addPluginDerivedProvider(
+        resolvedProviders,
+        providerId,
+        override,
+        baseProviderId,
+        baseProvider,
+      );
+      continue;
+    }
+
+    const gateway = baseProviderId === "claude" ? override.gateway : undefined;
     const mergedRuntimeSettings = withOwnMemoryPool(
-      mergeRuntimeSettings(baseProvider.runtimeSettings, toRuntimeSettings(override)),
+      derivedRuntimeSettings(providerId, baseProviderId, baseProvider, override, gateway),
       override,
     );
-    const baseDefinition = baseProvider.definition;
     const baseFactory = getProviderClientFactory(baseProviderId);
-    const providerOptions = configuredProviderOptions(override) ?? baseProvider.providerOptions;
+    const providerOptions = derivedProviderOptions(baseProvider, override, gateway);
 
     resolvedProviders.set(providerId, {
       definition: createDerivedDefinition(providerId, baseDefinition, override),
@@ -1065,6 +1301,7 @@ function addDerivedProviders(
       profileModels: override.models ?? [],
       additionalModels: override.additionalModels ?? [],
       profileModelsAreAdditive: false,
+      gateway,
       enabled: override.enabled !== false,
       derivedFromProviderId: baseProviderId,
       providerOptions,
@@ -1074,11 +1311,20 @@ function addDerivedProviders(
           openCodeBridge: options.openCodeBridge,
           sessionHost: options.sessionHost,
           resolveFactoryManagedCodexAccount: options.resolveFactoryManagedCodexAccount,
+          hostKeys: options.hostKeys,
+          gatewayAccountsRoot: options.gatewayAccountsRoot,
+          gatewaySource: options.gatewaySource,
           paseoHome: options.paseoHome,
           customProvider: {
             id: providerId,
             label: override.label ?? providerId,
             extends: baseProviderId,
+            gateway: gateway
+              ? {
+                  plainHttp: gateway.plainHttp === true,
+                  hiddenModels: gateway.hiddenModels,
+                }
+              : undefined,
           },
         }),
       contract: baseProvider.contract,
@@ -1105,16 +1351,27 @@ function addPluginProviders(
       logger.warn({ provider }, "Plugin provider shadowed by configured provider");
       continue;
     }
+    const {
+      defaultCommand,
+      accounts,
+      createClient,
+      requiresConfiguration: _requiresConfiguration,
+      supportsExactMcpPreapproval,
+      ...baseDefinition
+    } = definition;
     resolvedProviders.set(
       provider,
       resolveRegisteredProvider({
-        definition,
+        definition: baseDefinition,
         override,
         runtimeSettings: runtimeSettings?.[provider],
-        createClient: definition.createClient,
+        createClient,
+        createConfiguredClient: createClient,
         contract: {
-          supportsExactMcpPreapproval: definition.supportsExactMcpPreapproval,
+          supportsExactMcpPreapproval,
         },
+        defaultCommand,
+        accounts,
       }),
     );
   }
@@ -1131,6 +1388,9 @@ export function buildProviderRegistry(
     openCodeBridge: options?.openCodeBridge,
     sessionHost: options?.sessionHost,
     resolveFactoryManagedCodexAccount: options?.resolveFactoryManagedCodexAccount,
+    hostKeys: options?.hostKeys,
+    gatewayAccountsRoot: options?.gatewayAccountsRoot,
+    gatewaySource: options?.gatewaySource,
     paseoHome: options?.paseoHome,
   };
   const resolvedProviders = buildResolvedBuiltinProviders(
@@ -1150,7 +1410,10 @@ export function buildProviderRegistry(
     runtimeSettings,
     options?.pluginProviders,
   );
-  addDerivedProviders(resolvedProviders, providerOverrides, sharedFactoryOptions);
+  addDerivedProviders(resolvedProviders, providerOverrides, {
+    ...sharedFactoryOptions,
+    allowUnresolvedPluginExtends: options?.allowUnresolvedPluginExtends,
+  });
 
   return Object.fromEntries(
     [...resolvedProviders.entries()].map(([provider, resolved]) => [

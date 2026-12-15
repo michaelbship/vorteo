@@ -69,6 +69,8 @@ export const DevMigrationResultSchema = z.object({
   stagedImportId: z.string().optional(),
   registryImportPending: z.boolean().optional(),
   registryImportError: z.string().optional(),
+  registryImportSkippedCount: z.number().int().nonnegative().optional(),
+  registryImportSkippedItems: z.array(z.string()).optional(),
 });
 export type DevMigrationResult = z.infer<typeof DevMigrationResultSchema>;
 
@@ -97,6 +99,11 @@ export const DevEnvironmentStatusSchema = z.object({
   detail: z.string().optional(),
   recoveryImageId: z.string().optional(),
   activationPending: z.boolean().optional(),
+  capabilities: z
+    .object({
+      excludeAllConflicts: z.boolean().optional(),
+    })
+    .optional(),
   migration: DevMigrationStateSchema.optional(),
 });
 export type DevEnvironmentStatus = z.infer<typeof DevEnvironmentStatusSchema>;
@@ -120,6 +127,8 @@ export const DevEnvironmentChangeSchema = z
     hostProjectsRoot: z.string().startsWith("/").optional(),
     excludeConflictPaths: z.array(z.string().min(1)).max(5000).optional(),
     excludeAllConflicts: z.literal(true).optional(),
+    clearExcludedPaths: z.array(z.string().min(1)).max(5000).optional(),
+    resetExclusions: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
@@ -139,7 +148,10 @@ export const DevEnvironmentChangeSchema = z
   })
   .refine(
     (input) =>
-      (!input.excludeConflictPaths?.length && input.excludeAllConflicts !== true) ||
+      (!input.excludeConflictPaths?.length &&
+        input.excludeAllConflicts !== true &&
+        !input.clearExcludedPaths?.length &&
+        input.resetExclusions !== true) ||
       input.action === "migrate-data",
     {
       message: "Excluded conflict options are only valid when migrating Dev data.",

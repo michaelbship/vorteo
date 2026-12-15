@@ -1,3 +1,6 @@
+import { accountPlaces, rankedOrder } from "./account-order-model";
+import { ManagedGatewaySettings } from "@/provider-gateway/managed-gateway-settings";
+import type { GatewayAwareInstallationSettings } from "@/execution-installation/settings";
 import { DisclosureCaret, disclosureProps } from "@/components/settings/disclosure";
 import { DraggableList, type DraggableRenderItemInfo } from "@/components/draggable-list";
 import type { DraggableListDragHandleProps } from "@/components/draggable-list.types";
@@ -55,6 +58,7 @@ import { useInstallationSettings } from "@/execution-installation/settings";
 import { settingsStyles } from "@/styles/settings";
 import type { Theme } from "@/styles/theme";
 import { ProvidersSection } from "./providers-section";
+import { PaidUsageSettings } from "./paid-usage-settings";
 import { ProviderDetail } from "./provider-detail-page";
 import { providerRowAnchorId, useSettingsFocus } from "./settings-focus";
 
@@ -131,7 +135,9 @@ function ProviderFamilyCard({
         expectedRevision: snapshot.revision,
         settings: {
           providerDefinitions: snapshot.settings?.providerDefinitions?.map((entry) =>
-            entry.providerType === family.id && !entry.removed
+            entry.providerType === family.id &&
+            entry.accountSetup?.provider !== "gateway" &&
+            !entry.removed
               ? { ...entry, policy: { ...entry.policy, enabled } }
               : entry,
           ),
@@ -446,7 +452,7 @@ function familyKey(family: ProviderFamily) {
   return family.id;
 }
 
-type ProviderCatalogSnapshot = InstallationSettingsSnapshot & {
+type ProviderCatalogSnapshot = GatewayAwareInstallationSettings & {
   settings: InstallationSettings & {
     providerDefinitions: InstallationProvider[];
   };
@@ -547,7 +553,7 @@ function ProviderCatalog({
         expectedRevision: data.revision,
         settings: {
           providerDefinitions: data.settings.providerDefinitions.map((entry) =>
-            entry.providerType === family.id
+            entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
               ? {
                   ...entry,
                   removed: false,
@@ -573,14 +579,24 @@ function ProviderCatalog({
       let next = 0;
       const merged = families.map((family) => (ids.has(family.id) ? ordered[next++] : family));
       const rank = new Map(merged.map((family, index) => [family.id, index]));
+      // Accounts keep their place inside the family, so the picker and moves keep the order.
+      const places = accountPlaces(data.settings.providerDefinitions);
       return change.mutateAsync({
         expectedRevision: data.revision,
         settings: {
+          // Every account gets its family's rank plus its place in the family (one account order).
+          // Gateways are not in the account order: they take their family's rank in last place,
+          // so hosts list them after the family's subscription accounts.
           providerDefinitions: data.settings.providerDefinitions.map((entry) => ({
             ...entry,
             policy: {
               ...entry.policy,
-              order: rank.get(entry.providerType) ?? merged.length,
+              order: rankedOrder(
+                rank.get(entry.providerType) ?? merged.length,
+                entry.accountSetup?.provider === "gateway"
+                  ? Number.MAX_SAFE_INTEGER
+                  : (places.get(entry.id) ?? 0),
+              ),
             },
           })),
         },
@@ -694,7 +710,15 @@ function ProviderCatalog({
           Add provider
         </Button>
       </View>
+      <ManagedGatewaySettings snapshot={data} environments={environments} save={save} />
       <PrimaryConnectionRow definitions={definitions} environments={environments} />
+      <PaidUsageSettings
+        snapshot={data}
+        definitions={definitions}
+        environments={environments}
+        busy={change.isPending}
+        save={change.mutate}
+      />
       {[true, false].map((enabled) => (
         <DraggableList
           key={String(enabled)}

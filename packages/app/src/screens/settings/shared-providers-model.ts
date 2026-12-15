@@ -10,7 +10,9 @@ export interface ProviderDetectionSource {
   serverId: string;
   kind: "host" | "container";
   /** Undefined while the snapshot is still loading. */
-  entries: readonly { provider: string; status: string }[] | undefined;
+  entries:
+    | readonly { provider: string; status: string; detected?: ProviderSnapshotEntry["detected"] }[]
+    | undefined;
 }
 
 export interface ProviderAccount {
@@ -32,14 +34,20 @@ export interface ProviderFamily {
 
 type Detection = "ready" | "installed" | "missing" | "unknown";
 
-/** "error" means the CLI ran and failed (for example it needs sign-in), so it is installed. */
+/**
+ * "error" means the CLI ran and failed (for example it needs sign-in), so it is installed. A
+ * found sign-in the daemon reports signed out is installed too, though unavailable; one whose
+ * check could not finish says nothing about the CLI, so it is unknown.
+ */
 function detectIn(definition: InstallationProvider, source: ProviderDetectionSource): Detection {
   const localId = definition.bindings[source.serverId];
   if (!localId) return "missing";
   if (!source.entries) return "unknown";
-  const status = source.entries.find((entry) => entry.provider === localId)?.status;
+  const entry = source.entries.find((candidate) => candidate.provider === localId);
+  const status = entry?.status;
   if (status === "ready") return "ready";
-  if (status === "error") return "installed";
+  if (entry?.detected === "check-failed") return "unknown";
+  if (status === "error" || entry?.detected === "signed-out") return "installed";
   if (status === "loading") return "unknown";
   return "missing";
 }
@@ -99,7 +107,8 @@ export function groupInstallationProviders(
   sources: readonly ProviderDetectionSource[] = [],
 ): ProviderFamily[] {
   const families = new Map<string, ProviderFamily>();
-  for (const definition of definitions) {
+  const subscriptions = definitions.filter((entry) => entry.accountSetup?.provider !== "gateway");
+  for (const definition of subscriptions) {
     if ((definition.removed === true) !== (visibility === "removed")) continue;
     const type = definition.providerType;
     const manifest = AGENT_PROVIDER_DEFINITIONS.find((entry) => entry.id === type);
@@ -107,7 +116,7 @@ export function groupInstallationProviders(
     if (!family) {
       family = {
         id: type,
-        name: familyName(type, definitions, manifest?.label),
+        name: familyName(type, subscriptions, manifest?.label),
         enabled: false,
         installed: false,
         controllable: false,

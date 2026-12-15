@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Agent } from "@/stores/session-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
-import { getAgentTabsNeedingOpenLabel } from "./open-tab-labels";
+import { createOpenTabLabelWriter, getAgentTabsNeedingOpenLabel } from "./open-tab-labels";
 
 const label = "paseo.open-agent-tab.client-1";
 
@@ -49,5 +49,165 @@ describe("getAgentTabsNeedingOpenLabel", () => {
         pendingAgentIds: new Set(["pending"]),
       }),
     ).toEqual([]);
+  });
+});
+
+describe("createOpenTabLabelWriter", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(updateAgent: (agentId: string) => Promise<void>) {
+    vi.useFakeTimers();
+    const agents = new Map([
+      ["first", agent({ id: "first", parentAgentId: "parent" })],
+      ["second", agent({ id: "second", parentAgentId: "parent" })],
+    ]);
+    const writes: string[] = [];
+    const writer = createOpenTabLabelWriter({
+      getTabs: () => [tab("first", 1), tab("second", 2)],
+      getAgent: (agentId) => agents.get(agentId),
+      resolveLabel: async () => label,
+      updateAgent: (agentId) => {
+        writes.push(agentId);
+        return updateAgent(agentId);
+      },
+      warn: () => {},
+    });
+    // Every store update re-triggers the writer, as the hook does.
+    const storeUpdates = async () => {
+      for (let index = 0; index < 20; index += 1) {
+        writer.trigger();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    };
+    return { agents, writes, writer, storeUpdates };
+  }
+
+  it("writes each unlabelled open tab once, however often the store changes meanwhile", async () => {
+    const resolvers: Array<() => void> = [];
+    const { agents, writes, writer, storeUpdates } = setup(
+      () => new Promise<void>((resolve) => resolvers.push(resolve)),
+    );
+
+    await storeUpdates();
+    expect(writes).toEqual(["first"]);
+
+    // The write is acknowledged, but the store does not show the label yet.
+    resolvers[0]();
+    await storeUpdates();
+    resolvers[1]();
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second"]);
+
+    agents.set("first", agent({ id: "first", parentAgentId: "parent", open: true }));
+    agents.set("second", agent({ id: "second", parentAgentId: "parent", open: true }));
+    await storeUpdates();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(writes).toEqual(["first", "second"]);
+    writer.dispose();
+  });
+
+  it("labels a tab again at once when it is closed and reopened soon after its write", async () => {
+    const { agents, writes, writer } = setup(async () => {});
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first", "second"]);
+
+    // The store shows the label, then the tab is closed (the label is cleared) and reopened,
+    // all before the writer looks again.
+    agents.set("first", agent({ id: "first", parentAgentId: "parent", open: true }));
+    await vi.advanceTimersByTimeAsync(5_000);
+    agents.set("first", {
+      ...agent({ id: "first", parentAgentId: "parent" }),
+      labels: { [label]: "false" },
+    });
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first", "second", "first"]);
+    writer.dispose();
+  });
+
+  it("retries a failed write after its backoff without holding up other tabs", async () => {
+    const { writes, writer, storeUpdates } = setup(async (agentId) => {
+      if (agentId === "first") {
+        throw new Error("offline");
+      }
+    });
+
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second"]);
+
+    await vi.advanceTimersByTimeAsync(1_900);
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second"]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(writes).toEqual(["first", "second", "first"]);
+
+    await vi.advanceTimersByTimeAsync(3_900);
+    await storeUpdates();
+    expect(writes).toEqual(["first", "second", "first"]);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(writes).toEqual(["first", "second", "first", "first"]);
+    writer.dispose();
+  });
+
+  it("drops holds and cancels wake timers on confirmation or tab close so false->true->false reopens re-label immediately", async () => {
+    vi.useFakeTimers();
+    let openTabs: WorkspaceTab[] = [tab("first", 1)];
+    const agents = new Map<string, Agent>([
+      [
+        "first",
+        {
+          ...agent({ id: "first", parentAgentId: "parent" }),
+          labels: { [label]: "false" },
+        },
+      ],
+    ]);
+    const writes: string[] = [];
+    const writer = createOpenTabLabelWriter({
+      getTabs: () => openTabs,
+      getAgent: (agentId) => agents.get(agentId),
+      resolveLabel: async () => label,
+      updateAgent: async (agentId) => {
+        writes.push(agentId);
+      },
+      warn: () => {},
+    });
+
+    // Opening a previously-closed tab ("false") writes "true" and arms the 30s unconfirmed hold.
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first"]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Server confirms "true": sync() drops the hold and cancels the wake timer without calling trigger().
+    agents.set("first", agent({ id: "first", parentAgentId: "parent", open: true }));
+    writer.sync();
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Closing ("false") and reopening within 5s re-labels immediately rather than waiting 30s.
+    await vi.advanceTimersByTimeAsync(5_000);
+    openTabs = [];
+    agents.set("first", {
+      ...agent({ id: "first", parentAgentId: "parent" }),
+      labels: { [label]: "false" },
+    });
+    writer.sync();
+
+    openTabs = [tab("first", 2)];
+    writer.sync();
+    writer.trigger();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writes).toEqual(["first", "first"]);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // Closing the tab before confirmation also drops its hold and cancels the wake timer.
+    openTabs = [];
+    writer.sync();
+    expect(vi.getTimerCount()).toBe(0);
+    writer.dispose();
   });
 });

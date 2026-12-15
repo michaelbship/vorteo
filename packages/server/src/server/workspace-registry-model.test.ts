@@ -179,4 +179,38 @@ describe("workspace placement", () => {
       mainRepoRoot: "/repo",
     });
   });
+
+  test("keeps system-managed workspaces pinned to directory placement even at a git checkout", () => {
+    const workspace = {
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_builds",
+        projectId: "prj_system",
+        cwd: "/repo",
+        kind: "directory",
+        displayName: "builds-runner",
+        title: "Vorteo :: Builds",
+        createdAt: "2026-03-01T00:00:00.000Z",
+        updatedAt: "2026-03-01T00:00:00.000Z",
+      }),
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    };
+
+    const update = reconcileWorkspacePlacement({
+      workspace,
+      checkout: {
+        cwd: "/repo",
+        isGit: true,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/example/vorteo.git",
+        worktreeRoot: "/repo",
+        isPaseoOwnedWorktree: false,
+        mainRepoRoot: "/repo",
+      },
+      updatedAt: "2026-03-02T00:00:00.000Z",
+    });
+
+    expect(update).toBeNull();
+  });
 });

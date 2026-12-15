@@ -141,6 +141,7 @@ import {
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
 import type { ProviderQuotaObservationService } from "../services/quota-fetcher/governor-service.js";
 import { ProviderResetService } from "../services/quota-fetcher/reset-service.js";
+import type { AccountOrderStatus } from "@getpaseo/protocol/account-order";
 import { ResetCreditStore } from "../services/quota-fetcher/reset-store.js";
 import { getProcessMemoryDiagnostics, getProcessUptimeSeconds } from "./process-diagnostics.js";
 import {
@@ -242,6 +243,8 @@ interface WebSocketServerConfig {
   daemonStatusRpc?: boolean;
   relayConfig?: boolean;
   startPaused?: boolean;
+  readAccountOrderStatus?: (model?: string) => Promise<AccountOrderStatus>;
+  readProfileRouteFacts?: SessionOptions["readProfileRouteFacts"];
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -747,6 +750,10 @@ export class VoiceAssistantWebSocketServer {
   private serverCapabilities: ServerCapabilities | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
+  private readonly readAccountOrderStatus:
+    | ((model?: string) => Promise<AccountOrderStatus>)
+    | undefined;
+  private readonly readProfileRouteFacts: SessionOptions["readProfileRouteFacts"];
   private readonly runtimeMetrics = new WebSocketRuntimeMetricsWindow();
   private lastRuntimeMetricsSnapshot: WebSocketRuntimeDiagnosticPayload | null = null;
   private runtimeMetricsInterval: ReturnType<typeof setInterval> | null = null;
@@ -847,6 +854,8 @@ export class VoiceAssistantWebSocketServer {
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.coordinatorBootstrap = wsConfig.coordinatorBootstrap;
     this.maintenanceRestart = wsConfig.maintenanceRestart;
+    this.readAccountOrderStatus = wsConfig.readAccountOrderStatus;
+    this.readProfileRouteFacts = wsConfig.readProfileRouteFacts;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -915,6 +924,8 @@ export class VoiceAssistantWebSocketServer {
           onDispatch: batch.onDispatch,
           logger: this.logger,
         });
+        // Only owner sends follow the account order, so only they are ever held into the queue.
+        if (disposition === "queued") throw new Error("An agent message was held unexpectedly.");
         if (disposition === "turn_started" && !skipped)
           await waitForAgentRunStartWithTimeout(agentManager, batch.recipientId);
         return disposition;
@@ -1072,14 +1083,23 @@ export class VoiceAssistantWebSocketServer {
     this.providerLoginService = new ProviderLoginService({
       logger: this.logger,
       startFailureMessage: (providerId) => {
-        const definition =
+        const snapshotDefinition = this.providerSnapshotManager.getProviderDefinition?.(providerId);
+        const stateDefinition =
           this.providerSnapshotManager.getAgentManagerProviderState().providerDefinitions[
             providerId
           ];
-        const kind = definition?.derivedFromProviderId ?? providerId;
+        const baseProviderId =
+          snapshotDefinition?.derivedFromProviderId ?? stateDefinition?.derivedFromProviderId;
+        const kind = baseProviderId ?? providerId;
         if (kind === "claude") return CLAUDE_START_FAILURE;
         if (kind === "codex") return CODEX_START_FAILURE;
-        return undefined;
+        const baseDefinition = baseProviderId
+          ? this.providerSnapshotManager.getProviderDefinition?.(baseProviderId)
+          : undefined;
+        return (
+          snapshotDefinition?.accounts?.startFailureMessage ??
+          baseDefinition?.accounts?.startFailureMessage
+        );
       },
       getClient: (providerId) => {
         const state = this.providerSnapshotManager.getAgentManagerProviderState();
@@ -2269,6 +2289,8 @@ export class VoiceAssistantWebSocketServer {
       providerQuotaObservationService: this.providerQuotaObservationService,
       providerResetService: this.providerResetService,
       providerLoginService: this.providerLoginService,
+      readAccountOrderStatus: this.readAccountOrderStatus,
+      readProfileRouteFacts: this.readProfileRouteFacts,
       hubExecutionAgents: options.hubExecutionAgents,
       hubRelationships: options.hubRelationships,
       servicePrincipals: options.servicePrincipals,
@@ -2630,7 +2652,7 @@ export class VoiceAssistantWebSocketServer {
     socket: WebSocketLike,
   ): {
     account: { ownerCommandAccount?: string };
-    feature: { ownerCommand?: true; ownerCommandSubmissionKey?: true };
+    feature: { ownerCommand?: true; ownerCommandOrigin?: true; ownerCommandSubmissionKey?: true };
   } {
     const offered =
       !!this.passwordHash &&
@@ -2639,7 +2661,7 @@ export class VoiceAssistantWebSocketServer {
     if (!offered) return { account: {}, feature: {} };
     return {
       account: { ownerCommandAccount: ownerCommandAccount() },
-      feature: { ownerCommand: true, ownerCommandSubmissionKey: true },
+      feature: { ownerCommand: true, ownerCommandOrigin: true, ownerCommandSubmissionKey: true },
     };
   }
 
@@ -2676,6 +2698,8 @@ export class VoiceAssistantWebSocketServer {
         connectedHosts: true,
         hostMultiplexing: true,
         executionNodes: true,
+        // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+        executionNodeUpdate: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -2726,6 +2750,8 @@ export class VoiceAssistantWebSocketServer {
         providersSnapshot: true,
         // COMPAT(providerQuotaObservation): added in v0.7.2, remove gate after 2027-03-14.
         providerQuotaObservation: true,
+        // COMPAT(gatewayTest): added 2026-12-09, remove gate after 2027-06-09.
+        gatewayTest: true,
         scheduleConfigurationRevision: true,
         // Policy-aware scheduling fails closed when its execution backend is unavailable.
         scheduleQuotaPolicy: true,
@@ -2796,6 +2822,9 @@ export class VoiceAssistantWebSocketServer {
         blockedWorkReviewSetting: true,
         // COMPAT(accountQuotaPolicy): added 2026-11-20, retain until 2027-05-20. Storage only.
         accountQuotaPolicy: true,
+        // COMPAT(claudeModelFamilyLimits): added 2026-12-07, retain until 2027-06-07. Holds and
+        // the account gate scope a Claude limit to the model family it names.
+        claudeModelFamilyLimits: true,
         // COMPAT(presetFenceSetting): added 2026-11-23, retain until 2027-05-23. The daemon reads
         // `presetFence` and accepts changes only from the owner's app.
         presetFenceSetting: true,
@@ -2840,6 +2869,7 @@ export class VoiceAssistantWebSocketServer {
         restartDrainObservation: true,
         restartContinuation: this.agentManager.supportsRestartContinuation(),
         heldIdleRestart: this.maintenanceRestart?.supported() === true,
+        restartDrainStop: true,
         restartImpactTurnStart: true,
         // COMPAT(projectRemove): added in v0.1.97, drop the gate when floor >= v0.1.97.
         projectRemove: true,
@@ -2863,10 +2893,19 @@ export class VoiceAssistantWebSocketServer {
         fileByteWrites: true,
         // COMPAT(providerUsageList): added in v0.1.98, drop the gate when daemon floor >= v0.1.98.
         providerUsageList: true,
+        // COMPAT(foundAccounts): added 2026-12-12; a found sign-in nobody chose that is not ready
+        // is published as unavailable and off with `detected`, and nothing reads its login.
+        foundAccounts: true,
         providerResetManagement: true,
         providerResetCreditSelection: true,
+        // COMPAT(accountOrderStatus): added 2026-12-09, remove gate after 2027-06-09.
+        accountOrderStatus: this.readAccountOrderStatus !== undefined,
         codexAccountCreation: true,
         claudeAccountCreation: true,
+        gatewayAccountCreation: true,
+        installationGatewayAccounts: true,
+        // COMPAT(genericAccountCreation): added after v26.12.1401; older daemons omit it and older apps ignore it.
+        genericAccountCreation: true,
         claudeFullSignIn: true,
         // COMPAT(claudeSignInUpgrade): added after v26.11.206, remove gate after 2027-05-02.
         claudeSignInUpgrade: true,
@@ -2879,6 +2918,7 @@ export class VoiceAssistantWebSocketServer {
         codexLegacySessionHold: true,
         providerSecretDelivery: true,
         speechSecretDelivery: true,
+        gatewayKeyDelivery: true,
         providerCredentialRemoval: true,
         providerOrdering: true,
         providerAccountLogin: Object.values(
@@ -2888,10 +2928,14 @@ export class VoiceAssistantWebSocketServer {
         agentDetach: true,
         guardedWorkerArchive: true,
         finishedWorkerArchive: true,
+        // COMPAT(agentMove): added 2026-12-08; gate moving a thread to another workspace.
+        agentMove: true,
         agentGoals: true,
         agentContextBreakdown: true,
         heavyJobStatus: session.getPermissions().includes("daemon.read"),
         usageLimitResume: true,
+        // COMPAT(providerUsageForecast): added 2026-12-06, remove gate after 2027-06-06.
+        providerUsageForecast: true,
         ...bootstrapReviewFeatures(this.coordinatorBootstrap),
         durableMessageQueue: true,
         // COMPAT(messageQueueEditHold): added 2026-11-27, remove gate after 2027-05-27.
@@ -3018,6 +3062,7 @@ export class VoiceAssistantWebSocketServer {
         installationProfileAuthority: Boolean(
           this.daemonConfigStore.get().sharedProviderPreferences,
         ),
+        profileLibrary: true,
         installationResourceBindings: true,
         // COMPAT(projectPolicies): added 2026-10-22, remove gate after 2027-04-22.
         installationProjectPolicies: true,
@@ -3037,6 +3082,14 @@ export class VoiceAssistantWebSocketServer {
         agentProfileSwitchPreview: true,
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: true,
+        // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12.
+        agentProfileSwitchFullerRecord: true,
+        // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06.
+        agentHistoryLookup: true,
+        // COMPAT(conversationImport): added 2026-12-07; retain gate through 2027-06-07.
+        conversationImport: true,
+        // COMPAT(conversationImportCancel): added 2026-12-07; retain gate through 2027-06-07.
+        conversationImportCancel: true,
         // COMPAT(agentProviderRecovery): added in Vorteo 2026-10, remove gate after 2027-04-28.
         agentProviderRecovery: true,
         // COMPAT(agentNativeSessionCopy): added 2026-12-07, remove gate after 2027-06-07.

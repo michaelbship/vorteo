@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { claudeProjectDirName } from "../agent/providers/claude/project-dir.js";
 import type { InstallationConfig } from "./config.js";
 import {
   devContainerRunning,
@@ -44,6 +45,7 @@ import {
   computeMigrationSourceDigest,
   createInitialMigrationResult,
   createStagedRegistryImportState,
+  isWriteOrBackupFailureDetail,
   loadPersistedExclusions,
   loadPriorMigrationContext,
   MERGEABLE_PROJECT_REGISTRIES,
@@ -58,7 +60,9 @@ import {
   scanHostAgentIds,
   stagingDirPath,
   writeStagedImportManifest,
+  type MigratedSessionRef,
   type MigrationEngineState,
+  type TranscriptFamily,
 } from "./dev-migration-engine.js";
 import { createImportedPathValidationContext } from "./dev-migration-paths.js";
 import {
@@ -231,8 +235,8 @@ async function resolveProjectsRoot(
   }
   if (!candidate || !path.isAbsolute(candidate)) return undefined;
   try {
-    const st = await lstat(candidate);
-    if (st.isSymbolicLink() || !st.isDirectory()) return undefined;
+    const st = await stat(candidate);
+    if (!st.isDirectory()) return undefined;
     return await realpath(candidate);
   } catch {
     return undefined;
@@ -763,14 +767,25 @@ async function migratePaseoBucket(input: {
         });
         break;
       case "agent-journals":
-      case "message-queues":
-      case "agent-requests":
       case "agent-switch-history":
         await migrateSidecarFile({
           bucket: input.dir,
           relPath: file.relPath,
           devSession: input.devSession,
           stagingSession: input.stagingSession,
+          backupSession: input.backupSession,
+          state: input.state,
+        });
+        break;
+      case "message-queues":
+      case "message-queue-attachments":
+      case "agent-requests":
+        // B1: Message queues and agent-requests stay backup-only so nothing queued executes on Host boot.
+        await backupOnlyFile({
+          scope: "paseo",
+          relPath: file.relPath,
+          backupSubdir: "paseo",
+          srcSession: input.devSession,
           backupSession: input.backupSession,
           state: input.state,
         });
@@ -785,7 +800,6 @@ async function migratePaseoBucket(input: {
         });
         break;
       case "uploads":
-      case "message-queue-attachments":
         await migrateDirectOnDemandFile({
           scope: "paseo",
           relPath: file.relPath,
@@ -800,6 +814,57 @@ async function migratePaseoBucket(input: {
         break;
     }
   }
+}
+
+const SAFE_CODEX_DATE_DIR_RE = /^\d{4}\/\d{2}\/\d{2}$/;
+
+function matchMigratedSessionForTranscript(input: {
+  family: TranscriptFamily;
+  hostProvider: string;
+  fileName: string;
+  sessions: readonly MigratedSessionRef[];
+}): MigratedSessionRef | undefined {
+  for (const ref of input.sessions) {
+    if (ref.family !== input.family || ref.hostProvider !== input.hostProvider) continue;
+    const exact = `${ref.sessionId}.jsonl`;
+    if (input.family === "claude") {
+      if (input.fileName === exact) return ref;
+    } else if (input.family === "codex") {
+      if (input.fileName === exact || input.fileName.endsWith(`-${exact}`)) return ref;
+    } else if (
+      input.fileName === exact ||
+      input.fileName.endsWith(`_${exact}`) ||
+      input.fileName.endsWith(`-${exact}`)
+    ) {
+      return ref;
+    }
+  }
+  return undefined;
+}
+
+async function resolveSafeTranscriptDest(input: {
+  family: TranscriptFamily;
+  basePrefix: string;
+  relPath: string;
+  session: MigratedSessionRef;
+}): Promise<string> {
+  const leaf = path.posix.basename(input.relPath);
+  if (input.family === "claude") {
+    // Required #7: Derive Claude project folder from the agent's remapped cwd, never guest folder names.
+    const encodedDir = await claudeProjectDirName(input.session.remappedCwd);
+    return `${input.basePrefix}/${encodedDir}/${input.session.sessionId}.jsonl`;
+  }
+  if (input.family === "codex") {
+    const inner = input.relPath.startsWith(`${input.basePrefix}/`)
+      ? input.relPath.slice(input.basePrefix.length + 1)
+      : leaf;
+    const parent = path.posix.dirname(inner);
+    return SAFE_CODEX_DATE_DIR_RE.test(parent)
+      ? `${input.basePrefix}/${parent}/${leaf}`
+      : `${input.basePrefix}/${leaf}`;
+  }
+  const safeSlug = `--${input.session.remappedCwd.replace(/^\/+/, "").replace(/[^a-zA-Z0-9._-]/g, "-")}--`;
+  return `${input.basePrefix}/${safeSlug}/${leaf}`;
 }
 
 async function migrateManagedAccountTranscripts(input: {
@@ -831,7 +896,31 @@ async function migrateManagedAccountTranscripts(input: {
       });
       continue;
     }
-    const destRelPath = `${file.accountsDir}/${mappedAccountId}/${file.innerRelPath}`;
+    const matchedSession = matchMigratedSessionForTranscript({
+      family: file.family,
+      hostProvider: mappedAccountId,
+      fileName: path.posix.basename(file.relPath),
+      sessions: input.state.migratedSessions,
+    });
+    if (!matchedSession) {
+      // Required #7: Unreferenced transcripts stay in backup only and are never planted on Host.
+      await backupOnlyFile({
+        scope: "paseo",
+        relPath: file.relPath,
+        backupSubdir: "paseo",
+        srcSession: input.devSession,
+        backupSession: input.backupSession,
+        state: input.state,
+      });
+      continue;
+    }
+    const subdir = file.family === "claude" ? "projects" : "sessions";
+    const destRelPath = await resolveSafeTranscriptDest({
+      family: file.family,
+      basePrefix: `${file.accountsDir}/${mappedAccountId}/${subdir}`,
+      relPath: `${file.accountsDir}/${mappedAccountId}/${file.innerRelPath}`,
+      session: matchedSession,
+    });
     await migrateDirectOnDemandFile({
       scope: "paseo",
       relPath: file.relPath,
@@ -846,6 +935,12 @@ async function migrateManagedAccountTranscripts(input: {
   }
 }
 
+function familyForProviderTranscriptDir(normalizedRel: string): TranscriptFamily {
+  if (normalizedRel.startsWith(".claude/")) return "claude";
+  if (normalizedRel.startsWith(".codex/")) return "codex";
+  return "pi";
+}
+
 async function migrateProviderTranscripts(input: {
   devHome: string;
   devHomeSession: DirFdSession;
@@ -855,6 +950,7 @@ async function migrateProviderTranscripts(input: {
 }): Promise<void> {
   for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
     const normalizedRel = rel.split(path.sep).join("/");
+    const family = familyForProviderTranscriptDir(normalizedRel);
     const walk = await walkInertFilesNoFollow(
       path.join(input.devHome, rel),
       normalizedRel,
@@ -865,10 +961,34 @@ async function migrateProviderTranscripts(input: {
       recordUnreadableOrExclude(input.state, unreadable);
     }
     for (const file of walk.files) {
+      const matchedSession = matchMigratedSessionForTranscript({
+        family,
+        hostProvider: family,
+        fileName: path.posix.basename(file.relPath),
+        sessions: input.state.migratedSessions,
+      });
+      if (!matchedSession) {
+        // Required #7: Copy ONLY sessions referenced by a migrated agent; keep the rest in backup.
+        await backupOnlyFile({
+          scope: "provider",
+          relPath: file.relPath,
+          backupSubdir: "provider-home",
+          srcSession: input.devHomeSession,
+          backupSession: input.backupProviderSession,
+          state: input.state,
+        });
+        continue;
+      }
+      const destRelPath = await resolveSafeTranscriptDest({
+        family,
+        basePrefix: normalizedRel,
+        relPath: file.relPath,
+        session: matchedSession,
+      });
       await migrateDirectOnDemandFile({
         scope: "provider",
         relPath: file.relPath,
-        destRelPath: file.relPath,
+        destRelPath,
         backupSubdir: "provider-home",
         srcSession: input.devHomeSession,
         destSession: input.hostOsSession,
@@ -953,6 +1073,36 @@ async function assertMigrationPreconditions(
   return source.devPaseoHome;
 }
 
+function resolveNextPersistedExclusions(input: {
+  existing: Set<string>;
+  priorReceipt?: Partial<StoredDevMigrationReceipt>;
+  excludeConflictPaths?: readonly string[];
+  excludeAllConflicts?: boolean;
+  clearExcludedPaths?: readonly string[];
+  resetExclusions?: boolean;
+}): Set<string> {
+  const next = input.resetExclusions ? new Set<string>() : new Set(input.existing);
+  for (const item of input.clearExcludedPaths ?? []) {
+    if (item.trim().length > 0) next.delete(normalizeExclusionKey(item));
+  }
+  for (const item of input.excludeConflictPaths ?? []) {
+    if (item.trim().length > 0) next.add(normalizeExclusionKey(item));
+  }
+  if (input.excludeAllConflicts) {
+    // Required #6: Restrict "leave out all current conflicts" strictly to the keys shown in the
+    // previous receipt, never auto-excluding unseen failures or write/backup failures.
+    for (const detail of input.priorReceipt?.result?.conflictPaths ?? []) {
+      if (!isWriteOrBackupFailureDetail(detail)) {
+        next.add(normalizeExclusionKey(detail));
+      }
+    }
+    for (const unreadable of input.priorReceipt?.result?.unreadablePaths ?? []) {
+      next.add(normalizeExclusionKey(unreadable));
+    }
+  }
+  return next;
+}
+
 export async function migrateLegacyDevData(input: {
   source: DevMigrationSource;
   hostPaseoHome: string;
@@ -964,6 +1114,8 @@ export async function migrateLegacyDevData(input: {
   hostServerId?: string;
   excludeConflictPaths?: readonly string[];
   excludeAllConflicts?: boolean;
+  clearExcludedPaths?: readonly string[];
+  resetExclusions?: boolean;
   dirFdOptions?: Pick<DirFdSessionOptions, "timeoutMs" | "helperScriptOverride">;
   python3Check?: () => Promise<Python3Availability>;
 }): Promise<{ result: DevMigrationResult; backupDir: string; receiptPath: string }> {
@@ -976,10 +1128,15 @@ export async function migrateLegacyDevData(input: {
 
   const receiptPath = path.join(input.stateDir, "dev-migration-receipt.json");
   const prior = await loadPriorMigrationContext(receiptPath, input.hostPaseoHome);
-  const persistedExclusions = await loadPersistedExclusions(input.hostPaseoHome);
-  for (const item of input.excludeConflictPaths ?? []) {
-    if (item.trim().length > 0) persistedExclusions.add(normalizeExclusionKey(item));
-  }
+  const existingExclusions = await loadPersistedExclusions(input.hostPaseoHome);
+  const persistedExclusions = resolveNextPersistedExclusions({
+    existing: existingExclusions,
+    priorReceipt: prior.priorReceipt,
+    excludeConflictPaths: input.excludeConflictPaths,
+    excludeAllConflicts: input.excludeAllConflicts,
+    clearExcludedPaths: input.clearExcludedPaths,
+    resetExclusions: input.resetExclusions,
+  });
 
   const projectsRoot = await resolveProjectsRoot(input.hostPaseoHome, input.hostProjectsRoot);
   const pathContext = await createImportedPathValidationContext({
@@ -1026,6 +1183,12 @@ export async function migrateLegacyDevData(input: {
   const manifest: DevMigrationManifestEntry[] = [];
   const digestEntries: string[] = [];
   const migratedAgentIds = new Set<string>(prior.appliedAgentIds);
+  for (const wsId of prior.appliedWorkspaceIds) {
+    staged.validAgentWorkspaceIds.add(wsId);
+  }
+  for (const [fromId, toId] of prior.appliedWorkspaceIdRemap) {
+    staged.workspaceIdRemap.set(fromId, toId);
+  }
 
   try {
     devSession = await openDirFdSession(devPaseoHome, input.dirFdOptions);
@@ -1066,13 +1229,13 @@ export async function migrateLegacyDevData(input: {
       hostAgents,
       prior,
       persistedExclusions,
-      excludeAllConflicts: input.excludeAllConflicts === true,
       remapPath: remapContainerCwd,
       staged,
       stagingImportId,
       stagedConversations: new Map(),
       stagedSchedules: [],
       migratedAgentIds,
+      migratedSessions: [],
       result,
       conflictPaths,
       unreadablePaths,
@@ -1150,6 +1313,12 @@ export async function migrateLegacyDevData(input: {
     hostProjectsRoot: projectsRoot ?? null,
     ...(stagedImportId ? { stagedImportId } : {}),
     ...(migratedAgentIds.size > 0 ? { migratedAgentIds: Array.from(migratedAgentIds).sort() } : {}),
+    ...(staged.validAgentWorkspaceIds.size > 0
+      ? { validAgentWorkspaceIds: Array.from(staged.validAgentWorkspaceIds).sort() }
+      : {}),
+    ...(staged.workspaceIdRemap.size > 0
+      ? { workspaceIdRemap: Object.fromEntries(staged.workspaceIdRemap) }
+      : {}),
     ...(excludedFilePaths.length > 0 ? { excludedPaths: excludedFilePaths } : {}),
     manifest,
     result,

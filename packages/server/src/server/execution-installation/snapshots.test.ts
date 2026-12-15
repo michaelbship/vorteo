@@ -67,8 +67,10 @@ function installation() {
   write(path.join(host, "config.json"), '{"daemon":{}}');
   write(path.join(host, "rotated-away.log"), "log");
   write(path.join(host, ".cache/huge.bin"), "cache");
+  write(path.join(host, "vorteo-host-keys/gateway-acme.json"), "{}");
   write(path.join(container, "data/home/.bashrc"), "export A=1");
   write(path.join(container, "data/home/.npm/_cacache/x"), "cache");
+  write(path.join(container, "data/home/.paseo/vorteo-host-keys/gateway-acme.json"), "{}");
   write(path.join(container, "data/home/project/.cache/y"), "cache");
   write(path.join(container, ".env"), "PASEO_IMAGE=old");
   write(path.join(container, "compose.yaml"), "services: {}");
@@ -126,9 +128,11 @@ posixTest("captures every part with a manifest and leaves caches out", async () 
   const stored = service.storedParts(snapshot);
   expect(existsSync(path.join(stored[2].stored, "config.json"))).toBe(true);
   expect(existsSync(path.join(stored[2].stored, ".cache"))).toBe(false);
+  expect(existsSync(path.join(stored[2].stored, "vorteo-host-keys"))).toBe(false);
   expect(existsSync(path.join(stored[2].stored, "rotated-away.log"))).toBe(false);
   expect(existsSync(path.join(stored[3].stored, ".bashrc"))).toBe(true);
   expect(existsSync(path.join(stored[3].stored, ".npm"))).toBe(false);
+  expect(existsSync(path.join(stored[3].stored, ".paseo/vorteo-host-keys"))).toBe(false);
   expect(existsSync(path.join(stored[3].stored, "project/.cache"))).toBe(false);
   expect(existsSync(path.join(stored[4].stored, ".env"))).toBe(true);
   expect(existsSync(path.join(stored[4].stored, "data"))).toBe(false);

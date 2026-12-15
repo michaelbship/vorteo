@@ -17,6 +17,7 @@ import {
   WorkspaceScriptPayloadSchema,
   WorkspaceScriptRestartPreviewRequestSchema,
   ProfileSwitchTimelineItemSchema,
+  AgentProfileSwitchRequestMessageSchema,
 } from "./messages.js";
 
 test("profile switches retain legacy replies and optional preview results", () => {
@@ -648,6 +649,25 @@ test("owner commands add only optional fields and reuse the shell tool call", ()
       command: "echo hi",
     }),
   ).toMatchObject({ command: "echo hi" });
+  // A command run from a reply says so in an optional field, sent only to a daemon that
+  // advertises it; any other value is refused rather than read as something else.
+  const fromReply = {
+    type: "agent.owner_command.run.request",
+    requestId: "r2",
+    agentId: "a1",
+    command: "echo hi",
+    origin: "reply",
+  };
+  expect(SessionInboundMessageSchema.parse(fromReply)).toMatchObject({ origin: "reply" });
+  expect(SessionInboundMessageSchema.safeParse({ ...fromReply, origin: "owner" }).success).toBe(
+    false,
+  );
+  expect(
+    ServerInfoStatusPayloadSchema.parse({
+      ...legacy,
+      features: { ownerCommand: true, ownerCommandOrigin: true },
+    }).features,
+  ).toMatchObject({ ownerCommandOrigin: true });
   expect(
     SessionOutboundMessageSchema.parse({
       type: "agent.owner_command.run.response",
@@ -754,6 +774,75 @@ test("profile switch markers parse and stay optional in requests and server feat
       capabilities: { profile_switch_timeline: true },
     }).capabilities,
   ).toEqual({ profile_switch_timeline: true });
+});
+
+test("history lookup fields stay optional in both directions", () => {
+  // The owner's answer: a new daemon keeps it; an older daemon's schema drops it.
+  const request = {
+    type: "agent.profile.switch.request",
+    agentId: "agent",
+    provider: "claude",
+    historyLookups: false,
+    requestId: "request",
+  };
+  expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+  const { historyLookups: _answer, ...older } = request;
+  expect(
+    AgentProfileSwitchRequestMessageSchema.omit({ historyLookups: true }).parse(request),
+  ).toEqual(older);
+  // A snapshot from an older daemon has no field; a later scope value does not break a reader.
+  const snapshot = {
+    id: "agent-1",
+    provider: "claude",
+    cwd: "/tmp/project",
+    model: null,
+    thinkingOptionId: null,
+    effectiveThinkingOptionId: null,
+    createdAt: "2026-05-23T00:00:00.000Z",
+    updatedAt: "2026-05-23T00:00:00.000Z",
+    lastUserMessageAt: null,
+    status: "idle",
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: null,
+    labels: {},
+  };
+  expect(AgentSnapshotPayloadSchema.parse(snapshot).historyLookup).toBeUndefined();
+  const later = {
+    ...snapshot,
+    historyLookup: {
+      switchId: "switch",
+      scope: "a-later-scope",
+      declinedBefore: true,
+      crossedVendor: true,
+      boundarySwitchId: "earlier-switch",
+      withheldReason: "a-later-reason",
+    },
+  };
+  expect(AgentSnapshotPayloadSchema.parse(later).historyLookup).toEqual(later.historyLookup);
+  // Turning lookups off is its own request; it carries no value that could ask for on.
+  const disable = {
+    type: "agent.history_lookup.disable.request",
+    agentId: "agent",
+    requestId: "request",
+  };
+  expect(SessionInboundMessageSchema.parse(disable)).toEqual(disable);
+  expect(SessionInboundMessageSchema.parse({ ...disable, enabled: true })).toEqual(disable);
+  const response = {
+    type: "agent.history_lookup.disable.response",
+    payload: { requestId: "request", agentId: "agent", accepted: true, error: null },
+  };
+  expect(SessionOutboundMessageSchema.parse(response)).toEqual(response);
 });
 
 test("blocked setup preserves the legacy failed shape and optional provenance", () => {
@@ -1003,6 +1092,27 @@ test("account quota policy is optional and later shapes stay readable", () => {
   expect(MutableDaemonConfigPatchSchema.parse({ accountQuotaPolicy: null })).toEqual({
     accountQuotaPolicy: null,
   });
+});
+
+test("the retired per-daemon account order requests are no longer part of the protocol", () => {
+  // The order now comes from Settings; these requests never shipped in a release.
+  const set = {
+    type: "usage.account_order.set.request",
+    requestId: "set",
+    order: { version: 1, enabled: true, rows: [], afterLast: "ask" },
+    expectedRevision: null,
+  };
+  expect(SessionInboundMessageSchema.safeParse(set).success).toBe(false);
+  const get = { type: "usage.account_order.get.request", requestId: "get" };
+  expect(SessionInboundMessageSchema.safeParse(get).success).toBe(false);
+  const response = {
+    type: "usage.account_order.get.response",
+    payload: { requestId: "get", order: null, revision: null, problem: null },
+  };
+  expect(SessionOutboundMessageSchema.safeParse(response).success).toBe(false);
+  // The status read stays.
+  const status = { type: "usage.account_order.status.request", requestId: "status" };
+  expect(SessionInboundMessageSchema.safeParse(status).success).toBe(true);
 });
 
 test("forwarded governance on a create is optional, and an older Dev drops it (#360 C2)", () => {

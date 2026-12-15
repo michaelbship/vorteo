@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import { effectiveInstallationConfig } from "./effective-installation-config.js";
+import { installationAgentPrincipal } from "./agent-principal.js";
 import { realpath } from "node:fs/promises";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -286,6 +288,19 @@ describe("Host-only, local-only and deployment configuration", () => {
     await expect(
       read({ ...input, access: { remote: "tailscale", gateRoute: { authority: "http://gate" } } }),
     ).rejects.toThrow();
+    await expect(
+      read({
+        ...input,
+        public: { ...input.public, origin: "https://example.test:8443" },
+        access: { remote: "tailscale", gateRoute: { authority: "example.test:8443" } },
+      }),
+    ).rejects.toThrow("owner authority");
+    await expect(
+      read({
+        ...input,
+        access: { remote: "tailscale", gateRoute: { authority: "127.0.0.1:4000" } },
+      }),
+    ).rejects.toThrow("owner authority");
   });
 });
 
@@ -299,5 +314,35 @@ describe("Host-owned Codex sign-in", () => {
       codexHostRefreshEnabled(InstallationConfigSchema.parse({ ...base, codexHostRefresh: true })),
     ).toBe(true);
     expect(codexHostRefreshEnabled({ ...base, codexHostRefresh: false })).toBe(false);
+  });
+});
+
+describe("installationAgentPrincipal", () => {
+  test("maps each agent credential to exactly one configured environment", () => {
+    const hash = (token: string) => createHash("sha256").update(token).digest("hex");
+    const parsed = InstallationConfigSchema.parse({
+      ...config({ launchdService: "gui/501/local.vorteo.fixture" }),
+      hostAgentTokenHash: hash("host-token"),
+      containerAgentTokenHash: hash("dev-token"),
+    });
+    expect(installationAgentPrincipal(parsed, "dev-token")).toEqual({
+      kind: "container",
+      requester: "container-agent",
+      serverId: "dev",
+    });
+    expect(installationAgentPrincipal(parsed, "host-token")).toEqual({
+      kind: "host",
+      requester: "host-agent",
+      serverId: "host",
+    });
+    for (const token of [null, "", "dev-token ", hash("dev-token")])
+      expect(installationAgentPrincipal(parsed, token)).toBeNull();
+
+    const { container: _container, ...alone } = parsed;
+    const hostOnly = InstallationConfigSchema.parse({
+      ...alone,
+      public: { ...alone.public, environments: [alone.public.environments[0]] },
+    });
+    expect(installationAgentPrincipal(hostOnly, "dev-token")).toBeNull();
   });
 });

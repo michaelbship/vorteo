@@ -113,15 +113,20 @@ function MigrationReceipt({
   result,
   backupDir,
   busy,
+  canExcludeAll,
   onLeaveOutConflicts,
+  onClearExclusions,
 }: {
   result: DevMigrationResult;
   backupDir?: string;
   busy?: boolean;
+  canExcludeAll?: boolean;
   onLeaveOutConflicts?: () => void;
+  onClearExclusions?: () => void;
 }) {
   const notices = buildMigrationReceiptNotices(result);
   const hasBlockers = (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
+  const hasExclusions = (result.excludedCount ?? 0) > 0;
   return (
     <View style={styles.card} testID="dev-migration-receipt">
       <Text style={styles.cardTitle}>Data copied and verified on Host</Text>
@@ -129,25 +134,39 @@ function MigrationReceipt({
         {`${result.conversationsMigrated} new conversations moved (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
       </Text>
       <Text style={styles.hint}>
-        Migrated conversations and provider transcripts arrive as readable history only on the Host;
-        start a fresh thread on the Host to continue work.
+        Migrated conversations arrive closed, as readable history only, with queued messages and
+        running work not carried over. Start a fresh thread on the Host to continue work.
       </Text>
       {notices.map((notice) => (
         <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
           {notice.text}
         </Text>
       ))}
-      {hasBlockers && onLeaveOutConflicts ? (
+      {(hasBlockers && canExcludeAll && onLeaveOutConflicts) ||
+      (hasExclusions && onClearExclusions) ? (
         <View style={styles.actions}>
-          <Button
-            variant="outline"
-            size="sm"
-            onPress={onLeaveOutConflicts}
-            disabled={busy}
-            testID="dev-migration-leave-out-conflicts"
-          >
-            {busy ? "Updating…" : "Leave out all current conflicts & continue"}
-          </Button>
+          {hasBlockers && canExcludeAll && onLeaveOutConflicts ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onPress={onLeaveOutConflicts}
+              disabled={busy}
+              testID="dev-migration-leave-out-conflicts"
+            >
+              {busy ? "Updating…" : "Leave out all current conflicts & continue"}
+            </Button>
+          ) : null}
+          {hasExclusions && onClearExclusions ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onPress={onClearExclusions}
+              disabled={busy}
+              testID="dev-migration-clear-exclusions"
+            >
+              Clear exclusions &amp; re-run
+            </Button>
+          ) : null}
         </View>
       ) : null}
       {backupDir ? (
@@ -266,10 +285,10 @@ function MigrateStep({
       <Text style={styles.lead}>Move conversations and data to your Host</Text>
       <Text style={styles.hint}>
         Requires the Dev container to be stopped in Docker. Vorteo creates a timestamped
-        pre-migration backup, stages conversations, registries, and paused schedules for the next
-        Host restart, never overwrites existing Host files, and remaps container workspace paths.
-        Migrated conversations and transcripts arrive as readable history only on the Host; start a
-        fresh thread on the Host to continue work.
+        pre-migration backup, stages closed conversation history, registries, and paused schedules
+        for the next Host restart, never overwrites existing Host files, and remaps container
+        workspace paths. Migrated conversations arrive closed, as readable history only, with queued
+        messages and running work not carried over.
       </Text>
       {inventory ? <InventorySummary inventory={inventory} /> : null}
       <View style={styles.actions}>
@@ -294,6 +313,21 @@ function MigrateStep({
   );
 }
 
+function hasUnresolvedMigrationIssues(result?: DevMigrationResult): boolean {
+  if (!result) return false;
+  return (
+    (result.conflictsCount ?? 0) > 0 ||
+    (result.unreadableEntries ?? 0) > 0 ||
+    (result.registryImportSkippedCount ?? 0) > 0
+  );
+}
+
+function getDeleteButtonLabel(busy: boolean, isRemoving: boolean): string {
+  if (busy) return "Removing…";
+  if (isRemoving) return "Retry removal";
+  return "Delete Dev container";
+}
+
 function DisposeStep({
   migrationResult,
   backupDir,
@@ -301,12 +335,14 @@ function DisposeStep({
   busy,
   isRemoving,
   withoutDataMigration,
+  canExcludeAll,
   onSelectScoped,
   onSelectFull,
   onDelete,
   onRetryRemove,
   onRerunMigrate,
   onLeaveOutConflicts,
+  onClearExclusions,
   onConvert,
 }: {
   migrationResult?: DevMigrationResult;
@@ -315,20 +351,19 @@ function DisposeStep({
   busy: boolean;
   isRemoving: boolean;
   withoutDataMigration: boolean;
+  canExcludeAll: boolean;
   onSelectScoped: () => void;
   onSelectFull: () => void;
   onDelete: () => void;
   onRetryRemove: () => void;
   onRerunMigrate: () => void;
   onLeaveOutConflicts: () => void;
+  onClearExclusions: () => void;
   onConvert: () => void;
 }) {
-  const hasUnresolvedIssues =
-    (migrationResult?.conflictsCount ?? 0) > 0 || (migrationResult?.unreadableEntries ?? 0) > 0;
+  const hasUnresolvedIssues = hasUnresolvedMigrationIssues(migrationResult);
   const convertDisabled = busy || hasUnresolvedIssues || isRemoving || withoutDataMigration;
-  let deleteButtonLabel = "Delete Dev container";
-  if (busy) deleteButtonLabel = "Removing…";
-  else if (isRemoving) deleteButtonLabel = "Retry removal";
+  const deleteButtonLabel = getDeleteButtonLabel(busy, isRemoving);
   return (
     <View style={styles.section}>
       {migrationResult ? (
@@ -336,7 +371,9 @@ function DisposeStep({
           result={migrationResult}
           backupDir={backupDir}
           busy={busy}
+          canExcludeAll={canExcludeAll}
           onLeaveOutConflicts={onLeaveOutConflicts}
+          onClearExclusions={onClearExclusions}
         />
       ) : null}
       {withoutDataMigration ? (
@@ -484,6 +521,7 @@ function WizardStepBody({
   onDelete,
   onRetryRemove,
   onLeaveOutConflicts,
+  onClearExclusions,
   onConvert,
   onClose,
 }: {
@@ -502,6 +540,7 @@ function WizardStepBody({
   onDelete: () => void;
   onRetryRemove: () => void;
   onLeaveOutConflicts: () => void;
+  onClearExclusions: () => void;
   onConvert: () => void;
   onClose: () => void;
 }) {
@@ -536,12 +575,14 @@ function WizardStepBody({
         busy={busy}
         isRemoving={status?.state === "removing"}
         withoutDataMigration={withoutDataMigration}
+        canExcludeAll={status?.capabilities?.excludeAllConflicts === true}
         onSelectScoped={onSelectScoped}
         onSelectFull={onSelectFull}
         onDelete={onDelete}
         onRetryRemove={onRetryRemove}
         onRerunMigrate={onNextMigrate}
         onLeaveOutConflicts={onLeaveOutConflicts}
+        onClearExclusions={onClearExclusions}
         onConvert={onConvert}
       />
     );
@@ -637,6 +678,19 @@ export function DevMigrationWizard({
         action: "migrate-data",
         revision: status.revision,
         excludeAllConflicts: true,
+      });
+      setStatus(next);
+      setStep("dispose");
+    });
+  }, [client, status, busy, runAction]);
+
+  const handleClearExclusions = useCallback(() => {
+    if (!client || !status || busy) return;
+    void runAction(async () => {
+      const next = await client.changeDevEnvironment({
+        action: "migrate-data",
+        revision: status.revision,
+        resetExclusions: true,
       });
       setStatus(next);
       setStep("dispose");
@@ -774,6 +828,7 @@ export function DevMigrationWizard({
             onDelete={handleDeleteContainer}
             onRetryRemove={handleRetryRemoval}
             onLeaveOutConflicts={handleLeaveOutConflicts}
+            onClearExclusions={handleClearExclusions}
             onConvert={handleConvertToNode}
             onClose={onClose}
           />

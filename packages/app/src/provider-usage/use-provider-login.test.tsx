@@ -73,3 +73,13 @@ it("keeps unrelated host sign-in available while installation controls are locke
   expect(hook.result.current.connected).toBe(true);
   expect(queries.filter((query) => query.enabled)).toHaveLength(1);
 });
+
+it("routes managed Antigravity accounts directly to Home Host login without coordinator sync", () => {
+  owner.status = "unlocked";
+  const managed = renderHook(() =>
+    useSharedInstallationSignIn("host", "antigravity", "antigravity-account-1"),
+  );
+  expect(managed.result.current).toBe(false);
+  expect(queries).toHaveLength(2);
+  expect(queries.every((query) => query.enabled === false)).toBe(true);
+});

@@ -189,7 +189,7 @@ export function isUsageLimitContinuation(item: StreamItem): boolean {
 const EMPTY_RUNS: ReadonlyMap<string, UsageLimitStopRun> = new Map();
 const EMPTY_IDS: ReadonlyMap<string, string> = new Map();
 const NO_EXPANDED: ReadonlySet<string> = new Set();
-// A host row is revised when its run grows or opens, so its mounted line redraws.
+// A host row is revised when its run grows, opens or gets a new last time, so its line redraws.
 const revisedHosts = new WeakMap<StreamItem, { key: string; row: StreamItem }>();
 
 function unfolded(rows: StreamItem[]): UsageLimitStopFold {
@@ -212,10 +212,10 @@ function lastStopOfRun(rows: StreamItem[], first: number): number {
   return lastStop;
 }
 
-/** The row that draws a run's line, given a new identity whenever its count or state changes. */
-function lineRow(host: StreamItem, count: number, expanded: boolean): StreamItem {
+/** The row that draws a run's line, given a new identity whenever what the line shows changes. */
+function lineRow(host: StreamItem, count: number, expanded: boolean, lastAt: Date): StreamItem {
   if (count <= 1) return host;
-  const key = `${count}:${expanded}`;
+  const key = `${count}:${expanded}:${lastAt.getTime()}`;
   const revised = revisedHosts.get(host);
   const row = revised?.key === key ? revised.row : { ...host };
   revisedHosts.set(host, { key, row });
@@ -266,7 +266,7 @@ export function foldUsageLimitStops(
       hostIdByFoldedMessageId.set(getStreamItemMessageId(member), host.id);
       if (!expanded) hostIdByHiddenRowId.set(member.id, host.id);
     }
-    output.push(lineRow(host, count, expanded), ...(expanded ? folded : []));
+    output.push(lineRow(host, count, expanded, lastAt), ...(expanded ? folded : []));
     index = lastStop + 1;
   }
   const fold = { runsByHostId, hostIdByHiddenRowId, hostIdByFoldedMessageId };

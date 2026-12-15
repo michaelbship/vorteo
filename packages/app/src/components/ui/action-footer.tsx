@@ -5,10 +5,22 @@ import { StyleSheet } from "react-native-unistyles";
 /** Shared bottom actions for cards and dialogs. Ordinary actions stay on the right. */
 export const FixedActionFooterContext = createContext(false);
 
+/**
+ * Marks the footer and its leading group in the DOM. A dialog with nothing to type into gives
+ * its opening focus to the footer's last action outside the leading group, so Enter confirms
+ * (see `focusFirstElement` in keyboard/internal/overlay-registration.web.ts).
+ */
+const FOOTER_DATA_SET = { actionFooter: "true" };
+const LEADING_DATA_SET = { actionFooterLeading: "true" };
+
 export function ActionFooter({ children, style, ...props }: ViewProps) {
   const fixed = useContext(FixedActionFooterContext);
   return (
-    <View {...props} style={[style, styles.footer, fixed && styles.fixed]}>
+    <View
+      {...props}
+      dataSet={FOOTER_DATA_SET}
+      style={[style, styles.footer, fixed && styles.fixed]}
+    >
       {children}
     </View>
   );
@@ -16,7 +28,11 @@ export function ActionFooter({ children, style, ...props }: ViewProps) {
 
 /** Keep destructive actions separated from the save/close group, including when wrapping. */
 export function ActionFooterLeading({ children }: PropsWithChildren) {
-  return <View style={styles.leading}>{children}</View>;
+  return (
+    <View dataSet={LEADING_DATA_SET} style={styles.leading}>
+      {children}
+    </View>
+  );
 }
 
 /** Keep related actions together when a leading delete action forces another row. */

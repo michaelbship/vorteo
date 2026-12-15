@@ -40,7 +40,7 @@ async function listDirectSubdirNames(dirPath: string): Promise<Set<string>> {
 interface NonSecretProviderBinding {
   providerType: string;
   removed?: boolean;
-  accountSetup?: { provider: "codex" | "claude"; creationId: string };
+  accountSetup?: { provider: string; creationId: string };
   bindings: Record<string, string>;
 }
 

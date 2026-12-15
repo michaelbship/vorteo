@@ -1,10 +1,11 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PROVIDER_USAGE_DISPLAY_STALE_MS,
   quotaReading,
   limitingWindow,
   nextReset,
   resetDescription,
+  withModelNote,
 } from "./quota-reading";
 import { retainLastKnownUsage } from "./usage-cache";
 import { providerUsageView } from "./usage-view";
@@ -330,4 +331,186 @@ it("shows a limit-message window as an ordinary reading and marks its source", (
   const observed = reading(observedUsage);
   expect(observed).toMatchObject({ remaining: 0, statusLabel: null, observed: true });
   expect(resetDescription(observed.usage, observed.window!)).toBe("Weekly resets in 9h");
+});
+
+it("keeps a limit message for one Claude family to that family", () => {
+  vi.useFakeTimers({ now: 0 });
+  const fableStop = {
+    ...payload.providers[0],
+    providerId: "claude-setup",
+    status: "available" as const,
+    windows: [
+      {
+        id: "weekly",
+        label: "Weekly",
+        remainingPct: 0,
+        resetsAt: new Date(9 * HOUR).toISOString(),
+        claudeModelFamily: "fable" as const,
+      },
+    ],
+    details: [
+      { id: "claude-setup-token", label: "Subscription", value: "Setup-token connection." },
+      { id: "claude-limit-observation", label: "Source", value: "From last limit message" },
+    ],
+  };
+  const stopView: ProviderUsageView = {
+    ...view,
+    payload: { ...payload, providers: [fableStop] },
+  };
+  const account = quotaReading(stopView, "claude-setup", 1);
+  expect(account).toMatchObject({ window: null, remaining: null, observed: true });
+  expect(withModelNote(account, null)).toBe("Fable out · back in 9h");
+  expect(quotaReading(stopView, "claude-setup", 1, { model: "claude-fable-5-2" })).toMatchObject({
+    remaining: 0,
+    observed: true,
+  });
+  expect(quotaReading(stopView, "claude-setup", 1, { model: "claude-opus-5-5" })).toMatchObject({
+    window: null,
+    remaining: null,
+  });
+});
+
+describe("per-model Claude limits", () => {
+  // Fable's own weekly limit is used up; the account's limits are not.
+  const fableOut = claudeUsage([
+    { id: "five_hour", label: "Session", remainingPct: 90, resetsAt: new Date(HOUR).toISOString() },
+    { id: "weekly", label: "Weekly", remainingPct: 60, resetsAt: new Date(6 * DAY).toISOString() },
+    {
+      id: "weekly_model_fable",
+      label: "Weekly · Fable",
+      remainingPct: 0,
+      resetsAt: new Date(3 * DAY).toISOString(),
+      claudeModelFamily: "fable",
+    },
+    {
+      id: "weekly_model_opus",
+      label: "Weekly · Opus",
+      remainingPct: 75,
+      resetsAt: new Date(4 * DAY).toISOString(),
+      claudeModelFamily: "opus",
+    },
+  ]);
+  const fableView: ProviderUsageView = {
+    kind: "ready",
+    payload: { ...payload, providers: [fableOut] },
+    isRefreshing: false,
+  };
+
+  it("uses only the selected family when there is no account-wide window", () => {
+    const familyOnly = {
+      ...fableOut,
+      windows: [
+        ...fableOut.windows.filter((window) => window.claudeModelFamily),
+        {
+          id: "weekly_model_fable_extra",
+          label: "Fable (additional window)",
+          remainingPct: 25,
+          claudeModelFamily: "fable" as const,
+        },
+      ],
+    };
+    const familyOnlyView = {
+      ...fableView,
+      payload: { ...fableView.payload, providers: [familyOnly] },
+    };
+    expect(quotaReading(familyOnlyView, "claude-two", 0, { model: "opus" })).toMatchObject({
+      remaining: 75,
+      accountRemaining: null,
+      modelLimit: { claudeModelFamily: "opus" },
+      statusLabel: null,
+    });
+    expect(quotaReading(familyOnlyView, "claude-two", 0, { model: "fable" }).remaining).toBe(0);
+    expect(quotaReading(familyOnlyView, "claude-two", 0, { model: "sonnet" })).toMatchObject({
+      window: null,
+      remaining: null,
+      statusLabel: "Usage unavailable",
+    });
+    expect(
+      quotaReading(familyOnlyView, "claude-two", 0, { model: "default" }).remaining,
+    ).toBeNull();
+    expect(quotaReading(familyOnlyView, "claude-two", 0).remaining).toBe(75);
+
+    const exhausted = {
+      ...familyOnly,
+      windows: familyOnly.windows.map((window) => Object.assign({}, window, { remainingPct: 0 })),
+    };
+    const exhaustedView = {
+      ...familyOnlyView,
+      payload: { ...familyOnlyView.payload, providers: [exhausted] },
+    };
+    expect(quotaReading(exhaustedView, "claude-two", 0).remaining).toBe(0);
+    const partial = {
+      ...familyOnly,
+      windows: familyOnly.windows
+        .filter((window) => window.id !== "weekly_model_fable_extra")
+        .map((window) =>
+          window.claudeModelFamily === "opus"
+            ? Object.assign({}, window, { remainingPct: null })
+            : window,
+        ),
+    };
+    const partialView = {
+      ...familyOnlyView,
+      payload: { ...familyOnlyView.payload, providers: [partial] },
+    };
+    expect(quotaReading(partialView, "claude-two", 0).remaining).toBeNull();
+  });
+
+  it("applies the tighter of the shared and selected family windows", () => {
+    expect(quotaReading(fableView, "claude-two", 0)).toMatchObject({
+      remaining: 60,
+      modelLimits: [{ claudeModelFamily: "fable" }],
+    });
+    expect(quotaReading(fableView, "claude-two", 0, { model: "claude-opus-5-5" }).remaining).toBe(
+      60,
+    );
+    expect(quotaReading(fableView, "claude-two", 0, { model: "claude-fable-5-2" })).toMatchObject({
+      remaining: 0,
+      accountRemaining: 60,
+      modelLimit: { claudeModelFamily: "fable" },
+    });
+    expect(quotaReading(fableView, "claude-two", 0, { allModels: true }).remaining).toBe(0);
+  });
+
+  it("breaks ties by the earliest applicable reset", () => {
+    const sharedReset = new Date(6 * DAY).toISOString();
+    const opusReset = new Date(4 * DAY).toISOString();
+    const usage = claudeUsage([
+      { id: "weekly", label: "Weekly", remainingPct: 20, resetsAt: sharedReset },
+      {
+        id: "weekly_model_opus",
+        label: "Weekly · Opus",
+        remainingPct: 20,
+        resetsAt: opusReset,
+        claudeModelFamily: "opus",
+      },
+      {
+        id: "weekly_model_fable",
+        label: "Weekly · Fable",
+        remainingPct: 0,
+        resetsAt: new Date(DAY).toISOString(),
+        claudeModelFamily: "fable",
+      },
+    ]);
+    const tieView = { ...fableView, payload: { ...fableView.payload, providers: [usage] } };
+    expect(quotaReading(tieView, "claude-two", 0, { model: "opus" }).window?.resetsAt).toBe(
+      opusReset,
+    );
+
+    vi.useFakeTimers({ now: 0 });
+    const withoutSharedReset = {
+      ...usage,
+      windows: usage.windows.map((window) =>
+        window.id === "weekly" ? Object.assign({}, window, { resetsAt: null }) : window,
+      ),
+    };
+    const shared = limitingWindow({
+      ...withoutSharedReset,
+      windows: withoutSharedReset.windows.filter((window) => !window.claudeModelFamily),
+    });
+    expect(shared).not.toBeNull();
+    if (shared) {
+      expect(resetDescription(withoutSharedReset, shared, "sonnet")).toBe("Reset time unavailable");
+    }
+  });
 });

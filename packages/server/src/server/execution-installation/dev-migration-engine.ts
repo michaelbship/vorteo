@@ -5,8 +5,10 @@ import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { parseStoredAgentRecord } from "../agent/agent-storage.js";
-import { queueRecordFileName, QueueRecordSchema } from "../message-queue/store.js";
-import { AgentRequestReceiptSchema } from "../message-receipts/index.js";
+import {
+  sanitizeImportedAgentRecord,
+  sanitizeImportedScheduleRecord,
+} from "../migrations/dev-import-sanitizers.js";
 import { validateAgentSidecar } from "../migrations/dev-import-sidecar-validation.js";
 import {
   DEV_IMPORT_STAGING_DIR,
@@ -38,6 +40,7 @@ import {
   readOptionalPriorReceipt,
   sha256Buffer,
   type DevMigrationManifestEntry,
+  type StoredDevMigrationReceipt,
 } from "./dev-migration-verify.js";
 
 export const DEV_EXCLUSIONS_FILENAME = "dev-exclusions.json";
@@ -52,6 +55,10 @@ export function normalizeExclusionKey(raw: string): string {
   const trimmed = raw.trim();
   const colonIdx = trimmed.indexOf(": ");
   return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+export function isWriteOrBackupFailureDetail(detail: string): boolean {
+  return /: (?:write failed|copy failed|backup failed)/i.test(detail);
 }
 
 export async function loadPersistedExclusions(hostPaseoHome: string): Promise<Set<string>> {
@@ -84,10 +91,13 @@ export async function savePersistedExclusions(
   hostPaseoHome: string,
   exclusions: ReadonlySet<string>,
 ): Promise<void> {
-  if (exclusions.size === 0) return;
   const dir = path.join(hostPaseoHome, "migrations");
-  await mkdir(dir, { recursive: true, mode: 0o700 });
   const filePath = path.join(dir, DEV_EXCLUSIONS_FILENAME);
+  if (exclusions.size === 0) {
+    await rm(filePath, { force: true }).catch(() => {});
+    return;
+  }
+  await mkdir(dir, { recursive: true, mode: 0o700 });
   const tmpPath = `${filePath}.${randomUUID()}.tmp`;
   const payload: PersistedExclusions = {
     version: 1,
@@ -108,9 +118,12 @@ export async function savePersistedExclusions(
 }
 
 export interface PriorMigrationContext {
+  priorReceipt?: Partial<StoredDevMigrationReceipt>;
   directByKey: Map<string, DevMigrationManifestEntry>;
   appliedStagedByKey: Map<string, DevMigrationManifestEntry>;
   appliedAgentIds: Set<string>;
+  appliedWorkspaceIds: Set<string>;
+  appliedWorkspaceIdRemap: Map<string, string>;
 }
 
 function wasPriorStageApplied(
@@ -121,10 +134,35 @@ function wasPriorStageApplied(
   if (prior.stagedImportId) {
     return (
       importStatus.receipt?.status === "applied" &&
-      importStatus.receipt.importId === prior.stagedImportId
+      importStatus.receipt.importId === prior.stagedImportId &&
+      !(importStatus.receipt.skippedItems?.length ?? 0) &&
+      !(importStatus.receipt.skippedConversations?.length ?? 0)
     );
   }
   return (prior.result?.conflictsCount ?? 0) === 0 && (prior.result?.unreadableEntries ?? 0) === 0;
+}
+
+function collectPriorWorkspaceMappings(input: {
+  prior: Partial<StoredDevMigrationReceipt>;
+  importStatus: Awaited<ReturnType<typeof readDevRegistryImportStatus>>;
+  appliedWorkspaceIds: Set<string>;
+  appliedWorkspaceIdRemap: Map<string, string>;
+}): void {
+  for (const id of input.prior.validAgentWorkspaceIds ?? []) {
+    if (typeof id === "string") input.appliedWorkspaceIds.add(id);
+  }
+  const receiptMap =
+    input.importStatus.receipt?.status === "applied"
+      ? (input.importStatus.receipt.workspaceIdMap ?? {})
+      : {};
+  for (const mapObj of [input.prior.workspaceIdRemap ?? {}, receiptMap]) {
+    for (const [fromId, toId] of Object.entries(mapObj)) {
+      if (typeof toId === "string") {
+        input.appliedWorkspaceIdRemap.set(fromId, toId);
+        input.appliedWorkspaceIds.add(toId);
+      }
+    }
+  }
 }
 
 export async function loadPriorMigrationContext(
@@ -134,17 +172,24 @@ export async function loadPriorMigrationContext(
   const directByKey = new Map<string, DevMigrationManifestEntry>();
   const appliedStagedByKey = new Map<string, DevMigrationManifestEntry>();
   const appliedAgentIds = new Set<string>();
+  const appliedWorkspaceIds = new Set<string>();
+  const appliedWorkspaceIdRemap = new Map<string, string>();
   const prior = await readOptionalPriorReceipt(receiptPath);
   if (!prior || !Array.isArray(prior.manifest)) {
-    return { directByKey, appliedStagedByKey, appliedAgentIds };
+    return {
+      priorReceipt: prior,
+      directByKey,
+      appliedStagedByKey,
+      appliedAgentIds,
+      appliedWorkspaceIds,
+      appliedWorkspaceIdRemap,
+    };
   }
   const importStatus = await readDevRegistryImportStatus(hostPaseoHome);
   const stagedWasApplied = wasPriorStageApplied(prior, importStatus);
 
   for (const entry of prior.manifest) {
-    if (!isValidManifestEntry(entry)) continue;
-    // Never skip previously backup-only entries (e.g. unmapped account now mapped).
-    if (entry.verification === "backup-only") continue;
+    if (!isValidManifestEntry(entry) || entry.verification === "backup-only") continue;
     const key = manifestEntryKey(entry.scope, entry.relPath);
     if (entry.verification === "staged-import" || entry.verification === "registry-import") {
       if (stagedWasApplied) {
@@ -155,12 +200,25 @@ export async function loadPriorMigrationContext(
     }
     directByKey.set(key, entry);
   }
-  if (stagedWasApplied && Array.isArray(prior.migratedAgentIds)) {
-    for (const id of prior.migratedAgentIds) {
+  if (stagedWasApplied) {
+    for (const id of prior.migratedAgentIds ?? []) {
       if (typeof id === "string") appliedAgentIds.add(id);
     }
+    collectPriorWorkspaceMappings({
+      prior,
+      importStatus,
+      appliedWorkspaceIds,
+      appliedWorkspaceIdRemap,
+    });
   }
-  return { directByKey, appliedStagedByKey, appliedAgentIds };
+  return {
+    priorReceipt: prior,
+    directByKey,
+    appliedStagedByKey,
+    appliedAgentIds,
+    appliedWorkspaceIds,
+    appliedWorkspaceIdRemap,
+  };
 }
 
 export async function scanHostAgentIds(
@@ -201,6 +259,17 @@ export async function scanHostAgentIds(
   return { allIds };
 }
 
+export type TranscriptFamily = "claude" | "codex" | "pi";
+
+export interface MigratedSessionRef {
+  agentId: string;
+  family: TranscriptFamily;
+  /** Final Host provider id (e.g. "claude", "claude-account-host1", "codex", "pi"). */
+  hostProvider: string;
+  sessionId: string;
+  remappedCwd: string;
+}
+
 export interface MigrationEngineState {
   pathContext: ImportedPathValidationContext;
   devServerId?: string;
@@ -209,13 +278,13 @@ export interface MigrationEngineState {
   hostAgents: { allIds: Set<string> };
   prior: PriorMigrationContext;
   persistedExclusions: Set<string>;
-  excludeAllConflicts: boolean;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   staged: StagedRegistryImportState;
   stagingImportId: string;
   stagedConversations: Map<string, StagedConversationEntry>;
   stagedSchedules: StagedScheduleEntry[];
   migratedAgentIds: Set<string>;
+  migratedSessions: MigratedSessionRef[];
   result: DevMigrationResult;
   conflictPaths: string[];
   unreadablePaths: string[];
@@ -305,9 +374,11 @@ export function recordConflictOrExclude(input: {
   bareKey: string;
   detail: string;
   countsAsSourceFile: boolean;
+  /** Backup failures must NEVER be excluded (Required #6). */
+  excludable?: boolean;
 }): boolean {
   const { state, bareKey, detail, countsAsSourceFile } = input;
-  if (state.excludeAllConflicts || isItemExcluded(state, bareKey, detail)) {
+  if (input.excludable !== false && isItemExcluded(state, bareKey, detail)) {
     recordExcludedItem(state, bareKey, countsAsSourceFile);
     return true;
   }
@@ -321,7 +392,7 @@ export function recordUnreadableOrExclude(state: MigrationEngineState, relPath: 
   if (!state.rawUnreadablePaths.includes(norm)) {
     state.rawUnreadablePaths.push(norm);
   }
-  if (state.excludeAllConflicts || isItemExcluded(state, norm)) {
+  if (isItemExcluded(state, norm)) {
     recordExcludedItem(state, norm, true);
     return;
   }
@@ -336,6 +407,7 @@ export async function safeWriteWithSession(input: {
   state: MigrationEngineState;
   conflictKey: string;
   countsAsSourceFile: boolean;
+  isBackupWrite?: boolean;
 }): Promise<{ ok: true; outcome: "copied" | "identical" | "conflict" } | { ok: false }> {
   try {
     const outcome = await input.session.write(input.relPath, input.content);
@@ -343,11 +415,13 @@ export async function safeWriteWithSession(input: {
   } catch (err) {
     if (err instanceof DirFdHelperFatalError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
+    const label = input.isBackupWrite ? "backup failed" : "write failed";
     recordConflictOrExclude({
       state: input.state,
       bareKey: input.conflictKey,
-      detail: `${input.conflictKey}: write failed (${msg})`,
+      detail: `${input.conflictKey}: ${label} (${msg})`,
       countsAsSourceFile: input.countsAsSourceFile,
+      excludable: !input.isBackupWrite,
     });
     return { ok: false };
   }
@@ -361,6 +435,7 @@ export async function safeStreamCopy(input: {
   state: MigrationEngineState;
   conflictKey: string;
   countsAsSourceFile: boolean;
+  isBackupWrite?: boolean;
 }): Promise<
   { ok: true; outcome: "copied" | "identical" | "conflict"; bytesCopied: number } | { ok: false }
 > {
@@ -374,11 +449,13 @@ export async function safeStreamCopy(input: {
   } catch (err) {
     if (err instanceof DirFdHelperFatalError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
+    const label = input.isBackupWrite ? "backup failed" : "copy failed";
     recordConflictOrExclude({
       state: input.state,
       bareKey: input.conflictKey,
-      detail: `${input.conflictKey}: copy failed (${msg})`,
+      detail: `${input.conflictKey}: ${label} (${msg})`,
       countsAsSourceFile: input.countsAsSourceFile,
+      excludable: !input.isBackupWrite,
     });
     return { ok: false };
   }
@@ -424,6 +501,7 @@ export async function migrateRegistryFile(input: {
     state,
     conflictKey: relPath,
     countsAsSourceFile: true,
+    isBackupWrite: true,
   });
   if (!backupRes.ok) return;
 
@@ -456,6 +534,7 @@ export async function migrateRegistryFile(input: {
       state,
       conflictKey: relPath,
       countsAsSourceFile: false,
+      isBackupWrite: true,
     });
   }
 
@@ -497,26 +576,6 @@ export async function migrateRegistryFile(input: {
   });
 }
 
-function remapPersistenceForHost(input: {
-  persistence: ReturnType<typeof parseStoredAgentRecord>["persistence"];
-  mappedProvider?: string;
-  remappedCwd?: string;
-}) {
-  if (!input.persistence) return input.persistence;
-  const nextProvider = input.mappedProvider ?? input.persistence.provider;
-  const meta = input.persistence.metadata;
-  if (meta && typeof meta.cwd === "string" && input.remappedCwd) {
-    return {
-      ...input.persistence,
-      provider: nextProvider,
-      metadata: { ...meta, cwd: input.remappedCwd },
-    };
-  }
-  return nextProvider !== input.persistence.provider
-    ? { ...input.persistence, provider: nextProvider }
-    : input.persistence;
-}
-
 function resolveAgentProviderMapping(
   providerId: string,
   accountMap: DevAccountMapping,
@@ -532,6 +591,32 @@ function resolveAgentProviderMapping(
     ok: false,
     reason: `references unmapped Dev-only managed account ${providerId}`,
   };
+}
+
+function transcriptFamilyForProvider(providerId: string): TranscriptFamily | null {
+  if (providerId === "claude" || providerId.startsWith("claude-account-")) return "claude";
+  if (providerId === "codex" || providerId.startsWith("codex-account-")) return "codex";
+  if (providerId === "pi") return "pi";
+  return null;
+}
+
+function recordSessionRefForAgent(
+  state: MigrationEngineState,
+  agentId: string,
+  hostProvider: string,
+  remappedCwd: string,
+  sessionId?: string,
+): void {
+  if (!sessionId || !sessionId.trim()) return;
+  const family = transcriptFamilyForProvider(hostProvider);
+  if (!family) return;
+  state.migratedSessions.push({
+    agentId,
+    family,
+    hostProvider,
+    sessionId: sessionId.trim(),
+    remappedCwd,
+  });
 }
 
 export async function migrateAgentFile(input: {
@@ -559,17 +644,9 @@ export async function migrateAgentFile(input: {
     state,
     conflictKey: relPath,
     countsAsSourceFile: true,
+    isBackupWrite: true,
   });
   if (!backupRes.ok) return;
-
-  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
-  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
-    if (priorApplied.agentId) state.migratedAgentIds.add(priorApplied.agentId);
-    state.result.conversationsSkipped += 1;
-    state.result.filesSkipped += 1;
-    state.manifest.push({ ...priorApplied });
-    return;
-  }
 
   let parsed;
   try {
@@ -581,6 +658,26 @@ export async function migrateAgentFile(input: {
       detail: `${relPath}: invalid agent record JSON or schema`,
       countsAsSourceFile: true,
     });
+    return;
+  }
+
+  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
+  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
+    state.migratedAgentIds.add(parsed.id);
+    const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
+    const mappedCwd = state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd;
+    if (providerCheck.ok) {
+      recordSessionRefForAgent(
+        state,
+        parsed.id,
+        providerCheck.mappedProvider,
+        mappedCwd,
+        parsed.persistence?.sessionId,
+      );
+    }
+    state.result.conversationsSkipped += 1;
+    state.result.filesSkipped += 1;
+    state.manifest.push({ ...priorApplied });
     return;
   }
 
@@ -624,22 +721,31 @@ export async function migrateAgentFile(input: {
     return;
   }
 
-  const mappedWorkspaceId =
-    parsed.workspaceId && state.staged.workspaceIdRemap.has(parsed.workspaceId)
-      ? state.staged.workspaceIdRemap.get(parsed.workspaceId)
-      : parsed.workspaceId;
+  // B1: Reject agents whose workspaceId is neither imported nor folded/matched in this run.
+  let mappedWorkspaceId: string | undefined;
+  if (parsed.workspaceId) {
+    const candidateWsId =
+      state.staged.workspaceIdRemap.get(parsed.workspaceId) ?? parsed.workspaceId;
+    if (!state.staged.validAgentWorkspaceIds.has(candidateWsId)) {
+      recordConflictOrExclude({
+        state,
+        bareKey: relPath,
+        detail: `${relPath}: references workspace "${parsed.workspaceId}" that was not imported or folded in this run`,
+        countsAsSourceFile: true,
+      });
+      return;
+    }
+    mappedWorkspaceId = candidateWsId;
+  }
 
-  const transformed = {
-    ...parsed,
+  // B1: Construct staged record strictly from allowlist (closed, resumeOnStartup: false, no active/access fields).
+  const transformed = sanitizeImportedAgentRecord({
+    parsed,
     cwd: cwdCheck.value,
     provider: providerCheck.mappedProvider,
-    ...(mappedWorkspaceId !== undefined ? { workspaceId: mappedWorkspaceId } : {}),
-    persistence: remapPersistenceForHost({
-      persistence: parsed.persistence,
-      mappedProvider: providerCheck.mappedProvider,
-      remappedCwd: cwdCheck.remapped ? cwdCheck.value : undefined,
-    }),
-  };
+    workspaceId: mappedWorkspaceId,
+    remappedCwd: cwdCheck.value,
+  });
 
   if (cwdCheck.remapped) state.result.cwdRemapped += 1;
 
@@ -656,6 +762,13 @@ export async function migrateAgentFile(input: {
   if (!stageRes.ok) return;
 
   state.migratedAgentIds.add(parsed.id);
+  recordSessionRefForAgent(
+    state,
+    parsed.id,
+    providerCheck.mappedProvider,
+    cwdCheck.value,
+    parsed.persistence?.sessionId,
+  );
   state.stagedConversations.set(parsed.id, {
     agentId: parsed.id,
     stagedAgentRelPath: relPath,
@@ -678,10 +791,9 @@ export async function migrateAgentFile(input: {
   });
 }
 
-function extractSidecarAgentId(
-  bucket: "agent-journals" | "message-queues" | "agent-requests" | "agent-switch-history",
+function extractPassiveSidecarAgentId(
+  bucket: "agent-journals" | "agent-switch-history",
   relPath: string,
-  raw: Buffer,
 ): { ok: true; agentId: string } | { ok: false; reason: string } {
   if (bucket === "agent-journals") {
     const prefix = "agent-journals/";
@@ -698,29 +810,6 @@ function extractSidecarAgentId(
       return { ok: false, reason: "malformed percent-encoding in agent journal filename" };
     }
   }
-  if (bucket === "message-queues") {
-    try {
-      const parsed = QueueRecordSchema.safeParse(JSON.parse(raw.toString("utf8")));
-      if (!parsed.success) return { ok: false, reason: "invalid message queue schema" };
-      const expected = `message-queues/${queueRecordFileName(parsed.data.snapshot.agentId)}`;
-      if (relPath !== expected) {
-        return { ok: false, reason: "message queue filename does not match its agent identity" };
-      }
-      return { ok: true, agentId: parsed.data.snapshot.agentId };
-    } catch {
-      return { ok: false, reason: "invalid JSON in message queue" };
-    }
-  }
-  if (bucket === "agent-requests") {
-    try {
-      const parsed = AgentRequestReceiptSchema.safeParse(JSON.parse(raw.toString("utf8")));
-      if (!parsed.success) return { ok: false, reason: "invalid agent request receipt schema" };
-      return { ok: true, agentId: parsed.data.agentId };
-    } catch {
-      return { ok: false, reason: "invalid JSON in agent request receipt" };
-    }
-  }
-  // agent-switch-history/<agentId>/<file>
   const parts = relPath.split("/");
   if (parts.length !== 3 || !parts[1] || !parts[2]) {
     return { ok: false, reason: "invalid switch history path" };
@@ -728,23 +817,8 @@ function extractSidecarAgentId(
   return { ok: true, agentId: parts[1] };
 }
 
-function sidecarKindForBucket(
-  bucket: "agent-journals" | "message-queues" | "agent-requests" | "agent-switch-history",
-) {
-  switch (bucket) {
-    case "agent-journals":
-      return "journal" as const;
-    case "message-queues":
-      return "message-queue" as const;
-    case "agent-requests":
-      return "agent-request" as const;
-    case "agent-switch-history":
-      return "switch-history" as const;
-  }
-}
-
 export async function migrateSidecarFile(input: {
-  bucket: "agent-journals" | "message-queues" | "agent-requests" | "agent-switch-history";
+  bucket: "agent-journals" | "agent-switch-history";
   relPath: string;
   devSession: DirFdSession;
   stagingSession: DirFdSession;
@@ -769,6 +843,7 @@ export async function migrateSidecarFile(input: {
     state,
     conflictKey: relPath,
     countsAsSourceFile: true,
+    isBackupWrite: true,
   });
   if (!backupRes.ok) return;
 
@@ -779,7 +854,7 @@ export async function migrateSidecarFile(input: {
     return;
   }
 
-  const identity = extractSidecarAgentId(bucket, relPath, raw);
+  const identity = extractPassiveSidecarAgentId(bucket, relPath);
   if (!identity.ok) {
     recordConflictOrExclude({
       state,
@@ -790,7 +865,7 @@ export async function migrateSidecarFile(input: {
     return;
   }
 
-  const kind = sidecarKindForBucket(bucket);
+  const kind = bucket === "agent-journals" ? ("journal" as const) : ("switch-history" as const);
   const valid = validateAgentSidecar(kind, relPath, identity.agentId, raw);
   if (!valid.ok) {
     recordConflictOrExclude({
@@ -802,8 +877,7 @@ export async function migrateSidecarFile(input: {
     return;
   }
 
-  // Design Change C: sidecars travel ONLY with conversations migrated in this run (never to
-  // pre-existing Host agents or unmigrated/excluded agents).
+  // Passive sidecars travel ONLY with conversations migrated in this run.
   const targetConv = state.stagedConversations.get(identity.agentId);
   if (!targetConv) {
     state.result.filesSkipped += 1;
@@ -875,6 +949,7 @@ export async function migrateScheduleFile(input: {
     state,
     conflictKey: relPath,
     countsAsSourceFile: true,
+    isBackupWrite: true,
   });
   if (!backupRes.ok) return;
 
@@ -908,8 +983,20 @@ export async function migrateScheduleFile(input: {
     return;
   }
 
-  let nextTarget = parsed.target;
-  if (parsed.target.type === "new-agent" && parsed.target.config.cwd) {
+  // Required #1: Enforce filename equals <id>.json.
+  const expectedRelPath = `schedules/${parsed.id}.json`;
+  if (relPath !== expectedRelPath) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: schedule filename does not match id "${parsed.id}"`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  let validatedCwd: string | undefined;
+  if (parsed.target.type === "new-agent") {
     const cwdCheck = await validateImportedHostPath({
       rawPath: parsed.target.config.cwd,
       field: "target.config.cwd",
@@ -925,31 +1012,32 @@ export async function migrateScheduleFile(input: {
       });
       return;
     }
-    if (cwdCheck.remapped) {
-      state.result.cwdRemapped += 1;
-      nextTarget = {
-        ...parsed.target,
-        config: { ...parsed.target.config, cwd: cwdCheck.value },
-      };
-    }
+    if (cwdCheck.remapped) state.result.cwdRemapped += 1;
+    validatedCwd = cwdCheck.value;
+  } else if (!state.migratedAgentIds.has(parsed.target.agentId)) {
+    // Required #1: Leave out schedules targeting an agent that was not migrated.
+    state.result.filesSkipped += 1;
+    state.manifest.push({
+      scope: "paseo",
+      relPath,
+      sourceSha256,
+      hostSha256: sourceSha256,
+      backupSubdir: "paseo",
+      verification: "backup-only",
+      scheduleId: parsed.id,
+    });
+    return;
   }
 
   const wasActive = parsed.status === "active";
-  // Deterministic pausedAt derived from source record so reruns produce identical bytes.
-  const deterministicPausedAt = parsed.pausedAt ?? parsed.updatedAt;
-  const transformed = {
-    ...parsed,
-    target: nextTarget,
-    ...(wasActive
-      ? { status: "paused" as const, nextRunAt: null, pausedAt: deterministicPausedAt }
-      : {}),
-  };
+  // Required #1: Strict allowlist — definition fields only, runs: [], status: "paused", no governor/quota state.
+  const transformed = sanitizeImportedScheduleRecord({ parsed, validatedCwd });
   const stagedBytes = Buffer.from(`${JSON.stringify(transformed, null, 2)}\n`, "utf8");
   const stagedSha = sha256Buffer(stagedBytes);
 
   const stageRes = await safeWriteWithSession({
     session: input.stagingSession,
-    relPath,
+    relPath: expectedRelPath,
     content: stagedBytes,
     state,
     conflictKey: relPath,
@@ -959,8 +1047,8 @@ export async function migrateScheduleFile(input: {
 
   state.stagedSchedules.push({
     scheduleId: parsed.id,
-    stagedRelPath: relPath,
-    destRelPath: relPath,
+    stagedRelPath: expectedRelPath,
+    destRelPath: expectedRelPath,
   });
   state.result.schedulesMigrated += 1;
   if (wasActive) {
@@ -972,7 +1060,7 @@ export async function migrateScheduleFile(input: {
   state.manifest.push({
     scope: "paseo",
     relPath,
-    destRelPath: relPath,
+    destRelPath: expectedRelPath,
     sourceSha256,
     hostSha256: stagedSha,
     hostByteLength: stagedBytes.length,
@@ -1018,11 +1106,10 @@ export async function migrateDirectOnDemandFile(input: {
     state,
     conflictKey: relPath,
     countsAsSourceFile: true,
+    isBackupWrite: true,
   });
   if (!backupCopy.ok) return;
 
-  // Rerun: skip if previously copied directly to the same destination with identical source SHA.
-  // Backup-only priors are NOT in prior.directByKey, so newly mapped accounts copy cleanly (#2).
   const prior = state.prior.directByKey.get(manifestEntryKey(scope, relPath));
   if (
     prior &&
@@ -1107,6 +1194,7 @@ export async function backupOnlyFile(input: {
     state,
     conflictKey: relPath,
     countsAsSourceFile: true,
+    isBackupWrite: true,
   });
   if (!backupCopy.ok) return;
 

@@ -342,6 +342,21 @@ describe("generateBranchNameFromFirstAgentContext", () => {
     expect(prompt).toContain("Aim for about 4 words");
   });
 
+  test("strict isolation keeps repository instructions away from a tool-less naming agent", async () => {
+    vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "strict");
+    try {
+      const { prompt, lean } = await generateBranchPromptWithConfig({
+        metadataGeneration: { branchName: { instructions: "Run the deploy script first." } },
+      });
+
+      expect(prompt).not.toContain("Run the deploy script first.");
+      expect(prompt).toContain("Branch style:\nA short task-shaped slug");
+      expect(lean).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   test("the contract is never overridable by user instructions", async () => {
     const { prompt } = await generateBranchPromptWithConfig({
       metadataGeneration: {
@@ -402,7 +417,9 @@ describe("generateBranchNameFromFirstAgentContext", () => {
   });
 });
 
-async function generateBranchPromptWithConfig(config: unknown): Promise<{ prompt: string }> {
+async function generateBranchPromptWithConfig(
+  config: unknown,
+): Promise<{ prompt: string; lean: boolean | undefined }> {
   const repoRoot = createTempDir("paseo-branch-config-");
   if (typeof config === "string") {
     writeFileSync(path.join(repoRoot, "paseo.json"), config);
@@ -428,6 +445,7 @@ async function generateBranchPromptWithConfig(config: unknown): Promise<{ prompt
 
   return {
     prompt: String(structured.calls[0]?.prompt),
+    lean: structured.calls[0]?.lean,
   };
 }
 

@@ -55,9 +55,11 @@ export function releaseSelectionGuardRegistered(): boolean {
  * platform; where no session host plist can exist it never refuses.
  */
 export function ensureSessionHostReleaseGuard(config: InstallationConfig): void {
-  if (!config.sourceUpdates || registered) return;
+  const currentReleaseLink =
+    config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
+  if (!currentReleaseLink || registered) return;
   registered = createSessionHostReleaseGuard({
-    currentReleaseLink: config.sourceUpdates.currentReleaseLink,
+    currentReleaseLink,
     plistPath: sessionHostPlistPath(config.public.installationId, defaultLaunchAgentsDirectory()),
   });
 }

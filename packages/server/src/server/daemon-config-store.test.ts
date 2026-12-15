@@ -121,6 +121,87 @@ describe("DaemonConfigStore", () => {
     }
   });
 
+  test("concurrent creations of one account binding commit once; the later one sees the first", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {},
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+    const binding = (address: string) => ({
+      extends: "claude",
+      label: "Gateway",
+      gateway: {},
+      env: { ANTHROPIC_BASE_URL: address },
+    });
+    const sameAddress = (address: string) => (existing: { env?: Record<string, string> }) => {
+      if (existing.env?.ANTHROPIC_BASE_URL !== address) throw new Error("already in use");
+    };
+    const results = await Promise.allSettled([
+      store.createProviderAccountBinding(
+        "gateway-a",
+        binding("https://one.example.test"),
+        sameAddress("https://one.example.test"),
+      ),
+      store.createProviderAccountBinding(
+        "gateway-a",
+        binding("https://two.example.test"),
+        sameAddress("https://two.example.test"),
+      ),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(["fulfilled", "rejected"]);
+    expect(store.get().providers["gateway-a"]?.env).toEqual({
+      ANTHROPIC_BASE_URL: "https://one.example.test",
+    });
+    expect(loadPersistedConfig(paseoHome).agents?.providers?.["gateway-a"]?.env).toEqual({
+      ANTHROPIC_BASE_URL: "https://one.example.test",
+    });
+  });
+
+  test("a client settings write cannot add the gateway mark or move a gateway's address or folder", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const env = {
+      ANTHROPIC_BASE_URL: "https://gw.example.test",
+      CLAUDE_CONFIG_DIR: path.join(paseoHome, "gateway-acme"),
+    };
+    const store = new DaemonConfigStore(paseoHome, {
+      relay: { enabled: false },
+      mcp: { injectIntoAgents: false },
+      browserTools: { enabled: false },
+      providers: {
+        "gateway-acme": { extends: "claude", label: "Acme gateway", gateway: {}, env },
+        zai: { extends: "claude", label: "ZAI" },
+      },
+      metadataGeneration: { providers: [] },
+      autoArchiveAfterMerge: false,
+      enableTerminalAgentHooks: false,
+      appendSystemPrompt: "",
+    });
+    await expect(
+      store.patchFromClient({
+        providers: {
+          "gateway-acme": { env: { ...env, ANTHROPIC_BASE_URL: "http://gw.example.test" } },
+        },
+      }),
+    ).rejects.toThrow(/gateway/);
+    await expect(
+      store.patchFromClient({ providers: { "gateway-acme": { command: ["/elsewhere/claude"] } } }),
+    ).rejects.toThrow(/gateway/);
+    await expect(store.patchFromClient({ providers: { zai: { gateway: {} } } })).rejects.toThrow(
+      /gateway/,
+    );
+    // Other edits still go through.
+    await store.patchFromClient({ providers: { "gateway-acme": { label: "Renamed" } } });
+    expect(store.get().providers["gateway-acme"]).toMatchObject({ label: "Renamed", env });
+  });
+
   test("patch persists relay state and emits its field change", async () => {
     const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
     tempDirs.push(paseoHome);
@@ -1901,7 +1982,11 @@ describe("DaemonConfigStore", () => {
     };
     const admission: InstallationSettingsAdmission = {
       ...binding,
-      settings: { ...readInstallationSettings(initial), appendSystemPrompt: "Canonical" },
+      settings: {
+        ...readInstallationSettings(initial),
+        appendSystemPrompt: "Canonical",
+        paidUsage: { mode: "per-account", accounts: {} },
+      },
       installationInstructions: "",
     };
     let read = async () => admission;
@@ -2952,6 +3037,166 @@ test("usage policy persists across restart and live reload", async () => {
     rmSync(paseoHome, { recursive: true, force: true });
   }
 });
+describe("account order under an installation coordinator", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const binding = {
+    installationId: "4c07b582-7d41-4be4-9725-36f975708983",
+    serverId: "host",
+    environment: "host" as const,
+    revision: 1,
+  };
+  // Two connected Claude accounts that carry no place, as accounts added through Settings do.
+  const providers = {
+    "claude-home": { extends: "claude", label: "Home", enabled: true },
+    "claude-work": { extends: "claude", label: "Work", enabled: true },
+  };
+
+  function managedStore(home: string, admission: () => InstallationSettingsAdmission) {
+    const initial = { ...reloadableConfig({}), providers: structuredClone(providers) };
+    writeFileSync(
+      path.join(home, "config.json"),
+      JSON.stringify({ agents: { providers: initial.providers } }),
+    );
+    return {
+      initial,
+      store: new DaemonConfigStore(
+        home,
+        {
+          ...initial,
+          sharedProviderPreferences: {
+            version: 1,
+            revision: 1,
+            providers: {},
+            legacyProfiles: {},
+            installation: binding,
+          },
+        },
+        undefined,
+        { installationSettingsReader: { read: async () => admission() } },
+      ),
+    };
+  }
+
+  test("the coordinator's stored places pass the daemon's admission and launch checks", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-account-order-places-"));
+    tempDirs.push(home);
+    let admission!: InstallationSettingsAdmission;
+    const { initial, store } = managedStore(home, () => admission);
+    // What the coordinator stores: the definitions with each account's place.
+    const stored = settingsWithAccountOrderPlaces({
+      ...readInstallationSettings(initial),
+      providerDefinitions: readInstallationProviders("host", initial.providers),
+    });
+    admission = { ...binding, installationInstructions: "", settings: stored };
+    const { installationProviderPolicy } = projectInstallationSettings(stored, "host", store.get());
+    await store.patchFromClient({ installationProviderPolicy });
+    expect(store.get().providers["claude-home"]?.order).toBeLessThan(
+      store.get().providers["claude-work"]!.order as number,
+    );
+    for (const id of ["claude-home", "claude-work"])
+      expect(() => assertInstallationProviderLaunch(store.get(), id, admission)).not.toThrow();
+  });
+
+  test("a daemon copies the switch only as the coordinator holds it", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-account-order-switch-"));
+    tempDirs.push(home);
+    let admission!: InstallationSettingsAdmission;
+    const { initial, store } = managedStore(home, () => admission);
+    admission = {
+      ...binding,
+      installationInstructions: "",
+      settings: {
+        ...readInstallationSettings(initial),
+        providerDefinitions: readInstallationProviders("host", initial.providers),
+        accountOrderMoves: { enabled: false, afterLast: "wait" },
+      },
+    };
+    await expect(
+      store.patchFromClient({ accountOrderMoves: { enabled: true, afterLast: "wait" } }),
+    ).rejects.toThrow("Move threads in this order");
+    expect(store.get().accountOrderMoves?.enabled).toBe(false);
+    admission.settings.accountOrderMoves = { enabled: true, afterLast: "wait" };
+    await store.patchFromClient({ accountOrderMoves: { enabled: true, afterLast: "wait" } });
+    expect(store.get().accountOrderMoves?.enabled).toBe(true);
+  });
+
+  test("an installation daemon refuses paidUsage changes that do not match coordinator admission", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "vorteo-paid-usage-admission-"));
+    tempDirs.push(home);
+    let admission!: InstallationSettingsAdmission;
+    const { initial, store } = managedStore(home, () => admission);
+    const definitions = [
+      ...readInstallationProviders("host", initial.providers),
+      {
+        id: "def-claude",
+        providerType: "claude",
+        bindings: { host: "claude" },
+        policy: { label: "Claude", enabled: true },
+      },
+    ];
+    const claudeDef = definitions.find((entry) => entry.bindings.host === "claude")!;
+    admission = {
+      ...binding,
+      installationInstructions: "",
+      settings: {
+        ...readInstallationSettings(initial),
+        providerDefinitions: definitions,
+        paidUsage: { mode: "wait", accounts: {} },
+      },
+    };
+    // A coordinator-managed daemon starts on Wait until the coordinator projects paidUsage.
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
+    // Direct client attempt to flip to keep-going while coordinator holds Wait is refused.
+    await expect(
+      store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } }),
+    ).rejects.toThrow("When a plan runs out");
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
+    // Coordinator-admitted keep-going succeeds, then Coordinator-admitted Wait returns to Wait.
+    admission.settings.paidUsage = { mode: "keep-going", accounts: {} };
+    await store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } });
+    expect(store.get().paidUsage).toEqual({ mode: "keep-going", accounts: {} });
+    admission.settings.paidUsage = { mode: "wait", accounts: {} };
+    await store.patchFromClient({ paidUsage: { mode: "wait", accounts: {} } });
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
+    // Per-account mismatch (wrong choice for the local binding) is refused.
+    admission.settings.paidUsage = {
+      mode: "per-account",
+      accounts: { [claudeDef.id]: "pick" },
+    };
+    await expect(
+      store.patchFromClient({
+        paidUsage: { mode: "per-account", accounts: { claude: "use" } },
+      }),
+    ).rejects.toThrow("When a plan runs out");
+    expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
+
+    // Exact coordinator-admitted per-account projection (mapped from definition id to local id) succeeds.
+    await store.patchFromClient({
+      paidUsage: { mode: "per-account", accounts: { claude: "pick" } },
+    });
+    expect(store.get().paidUsage).toEqual({
+      mode: "per-account",
+      accounts: { claude: "pick" },
+    });
+
+    // Older coordinator omitting paidUsage fails closed on any change.
+    delete admission.settings.paidUsage;
+    await expect(
+      store.patchFromClient({ paidUsage: { mode: "keep-going", accounts: {} } }),
+    ).rejects.toThrow("When a plan runs out");
+    expect(store.get().paidUsage).toEqual({
+      mode: "per-account",
+      accounts: { claude: "pick" },
+    });
+  });
+});
+
 import { readInstallationProviders } from "./execution-installation/settings/providers.js";
 
 import {
@@ -2960,6 +3205,8 @@ import {
 } from "./execution-installation/settings/projection.js";
 
 import type { InstallationSettingsAdmission } from "./execution-installation/settings/admission.js";
+import { settingsWithAccountOrderPlaces } from "./execution-installation/settings/account-order-places.js";
+import { assertInstallationProviderLaunch } from "./execution-installation/settings/provider-admission.js";
 
 import { installationResourceRevision } from "./execution-installation/settings/resource-bindings.js";
 
