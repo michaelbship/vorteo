@@ -1,6 +1,8 @@
 import type { AgentAddress } from "./addresses.js";
 export const PARENT_SERVER_ID_LABEL = "paseo.parent-server-id";
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+export const MIGRATED_FROM_DEV_LABEL = "vorteo.migrated-from-dev";
+export const MIGRATED_DEV_CONTINUE_NOTICED_LABEL = "vorteo.migrated-from-dev-noticed";
 const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
 
 export function getOpenAgentTabLabel(clientId: string): string {
@@ -24,6 +26,10 @@ export function getParentAgentIdFromLabels(labels: Record<string, unknown> | nul
 
 export function isDelegatedAgent(agent: AgentLabelSource): boolean {
   return getParentAgentIdFromLabels(agent.labels) !== null;
+}
+
+export function isMigratedFromDevAgent(agent: AgentLabelSource): boolean {
+  return agent.labels?.[MIGRATED_FROM_DEV_LABEL] === "true";
 }
 
 export function hasOpenAgentTab(labels: Record<string, unknown> | null | undefined): boolean {

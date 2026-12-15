@@ -53,7 +53,7 @@ const LogicalProjectMembershipSchema = WorkspaceProjectMembershipSchema.transfor
   key: logicalProjectKey(membership.key) ?? membership.key,
 }));
 
-const PersistedProjectRecordSchema = z.object({
+export const PersistedProjectRecordSchema = z.object({
   projectId: z.string(),
   rootPath: LogicalPathSchema,
   kind: z.enum(["git", "non_git"]),
@@ -93,7 +93,7 @@ const PersistedProjectRecordSchema = z.object({
   systemProject: ProjectSystemMarkerSchema.optional(),
 });
 
-const PersistedWorkspaceRecordSchema = z.object({
+export const PersistedWorkspaceRecordSchema = z.object({
   workspaceId: z.string(),
   projectId: z.string(),
   projectMembership: LogicalProjectMembershipSchema.nullable().optional(),

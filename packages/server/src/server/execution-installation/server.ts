@@ -3496,9 +3496,9 @@ export function createInstallationServer(
       "The installation type changed while reading its status. Try again.",
     );
   };
-  app.post("/api/installation/owner/dev-environment/query", (_req, res) => {
+  app.post("/api/installation/owner/dev-environment/query", (_req, res, next) => {
     if (!devEnvironment) return void res.sendStatus(404);
-    res.json(devEnvironment.status());
+    void devEnvironment.status().then((status) => res.json(status), next);
   });
   app.post("/api/installation/owner/dev-environment/change", (req, res, next) => {
     if (!devEnvironment) return void res.sendStatus(404);

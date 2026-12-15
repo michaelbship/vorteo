@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const DevMigrationInventorySchema = z.object({
   sourceKind: z.enum(["bind-mount", "docker-cp", "unavailable"]),
+  unavailableReason: z.enum(["container-absent", "no-bind-mount"]).optional(),
   sourceDigest: z.string().optional(),
   conversations: z.number().int().nonnegative(),
   newConversations: z.number().int().nonnegative(),
@@ -12,12 +13,18 @@ export const DevMigrationInventorySchema = z.object({
   creations: z.number().int().nonnegative(),
   projects: z.number().int().nonnegative(),
   schedules: z.number().int().nonnegative(),
+  messageQueues: z.number().int().nonnegative().optional(),
   providerFiles: z.number().int().nonnegative(),
   totalBytes: z.number().int().nonnegative(),
   symlinksSkipped: z.number().int().nonnegative(),
   unreadableEntries: z.number().int().nonnegative().optional(),
   unreadablePaths: z.array(z.string()).optional(),
   nonInertSkipped: z.number().int().nonnegative().optional(),
+  homeTranscriptsUnavailable: z.boolean().optional(),
+  python3Missing: z.boolean().optional(),
+  python3Detail: z.string().optional(),
+  devContainerRunning: z.boolean().optional(),
+  runningAgents: z.array(z.string()).optional(),
 });
 export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
@@ -29,10 +36,24 @@ export const DevMigrationResultSchema = z.object({
   uploadsMigrated: z.number().int().nonnegative(),
   creationsMigrated: z.number().int().nonnegative(),
   projectsMigrated: z.number().int().nonnegative(),
+  workspacesMigrated: z.number().int().nonnegative().optional(),
+  labelsMigrated: z.number().int().nonnegative().optional(),
   schedulesMigrated: z.number().int().nonnegative(),
+  schedulesPaused: z.number().int().nonnegative().optional(),
+  pausedScheduleNames: z.array(z.string()).optional(),
   providerFilesMigrated: z.number().int().nonnegative(),
+  homeTranscriptsUnavailable: z.boolean().optional(),
+  historyDroppedCount: z.number().int().nonnegative().optional(),
+  switchHistorySkippedCount: z.number().int().nonnegative().optional(),
+  unmappedAccountsCount: z.number().int().nonnegative().optional(),
+  unmappedAccountIds: z.array(z.string()).optional(),
   filesCopied: z.number().int().nonnegative(),
   filesSkipped: z.number().int().nonnegative(),
+  updatedOnRerunCount: z.number().int().nonnegative().optional(),
+  bothChangedKeptHostCount: z.number().int().nonnegative().optional(),
+  bothChangedPaths: z.array(z.string()).optional(),
+  excludedCount: z.number().int().nonnegative().optional(),
+  excludedPaths: z.array(z.string()).optional(),
   conflictsCount: z.number().int().nonnegative().optional(),
   conflictPaths: z.array(z.string()).optional(),
   unreadableEntries: z.number().int().nonnegative().optional(),
@@ -40,6 +61,18 @@ export const DevMigrationResultSchema = z.object({
   symlinksRejected: z.number().int().nonnegative(),
   bytesCopied: z.number().int().nonnegative(),
   cwdRemapped: z.number().int().nonnegative(),
+  unremappedPathsCount: z.number().int().nonnegative().optional(),
+  projectsMatchedExisting: z.number().int().nonnegative().optional(),
+  workspacesMatchedExisting: z.number().int().nonnegative().optional(),
+  workspacesSkippedExisting: z.number().int().nonnegative().optional(),
+  workspacesDuplicateCwd: z.number().int().nonnegative().optional(),
+  labelsSkippedExisting: z.number().int().nonnegative().optional(),
+  systemEntriesSkipped: z.number().int().nonnegative().optional(),
+  stagedImportId: z.string().optional(),
+  registryImportPending: z.boolean().optional(),
+  registryImportError: z.string().optional(),
+  registryImportSkippedCount: z.number().int().nonnegative().optional(),
+  registryImportSkippedItems: z.array(z.string()).optional(),
 });
 export type DevMigrationResult = z.infer<typeof DevMigrationResultSchema>;
 
@@ -68,6 +101,11 @@ export const DevEnvironmentStatusSchema = z.object({
   detail: z.string().optional(),
   recoveryImageId: z.string().optional(),
   activationPending: z.boolean().optional(),
+  capabilities: z
+    .object({
+      excludeAllConflicts: z.boolean().optional(),
+    })
+    .optional(),
   migration: DevMigrationStateSchema.optional(),
 });
 export type DevEnvironmentStatus = z.infer<typeof DevEnvironmentStatusSchema>;
@@ -85,14 +123,40 @@ export const DevEnvironmentChangeSchema = z
     ]),
     revision: z.string().min(1),
     confirmRemoval: z.literal(true).optional(),
+    confirmWithoutDataMigration: z.literal(true).optional(),
     confirmConvert: z.literal(true).optional(),
     nodeProfile: z.enum(["full-user", "scoped-user"]).optional(),
     hostProjectsRoot: z.string().startsWith("/").optional(),
+    excludeConflictPaths: z.array(z.string().min(1)).max(5000).optional(),
+    excludeAllConflicts: z.literal(true).optional(),
+    clearExcludedPaths: z.array(z.string().min(1)).max(5000).optional(),
+    resetExclusions: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
   })
+  .refine(
+    (input) =>
+      input.confirmWithoutDataMigration !== true ||
+      input.action === "remove" ||
+      input.action === "retry",
+    {
+      message:
+        "Skip-unavailable acknowledgement is only valid when removing or retrying removal of the Dev environment.",
+    },
+  )
   .refine((input) => (input.action === "convert-to-node") === (input.confirmConvert === true), {
     message: "Confirm conversion only when converting the Dev container to an Execution Node.",
-  });
+  })
+  .refine(
+    (input) =>
+      (!input.excludeConflictPaths?.length &&
+        input.excludeAllConflicts !== true &&
+        !input.clearExcludedPaths?.length &&
+        input.resetExclusions !== true) ||
+      input.action === "migrate-data",
+    {
+      message: "Excluded conflict options are only valid when migrating Dev data.",
+    },
+  );
 export type DevEnvironmentChange = z.infer<typeof DevEnvironmentChangeSchema>;

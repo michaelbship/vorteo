@@ -9704,6 +9704,58 @@ test.each([false, true])(
   },
 );
 
+test("synchronous send on a closing WebSocket rejects with DaemonConnectionError", async () => {
+  const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const ws = {
+    readyState: 1,
+    send: vi.fn(),
+    close: vi.fn(),
+    addEventListener: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+      const set = listeners.get(event) ?? new Set();
+      set.add(handler);
+      listeners.set(event, set);
+    }),
+    removeEventListener: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
+      listeners.get(event)?.delete(handler);
+    }),
+  };
+  const client = new DaemonClient({
+    url: "ws://closing",
+    clientId: "closing-send",
+    reconnect: { enabled: false },
+    webSocketFactory: () => ws,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  for (const listener of listeners.get("open") ?? []) listener();
+  for (const listener of listeners.get("message") ?? []) {
+    listener({
+      data: wrapSessionMessage({
+        type: "status",
+        payload: {
+          status: "server_info",
+          serverId: "srv_test",
+          hostname: null,
+          version: null,
+          features: { daemonStatusRpc: true },
+        },
+      }),
+    });
+  }
+  await connected;
+
+  // Worker starts closing the socket before the WebSocket close event fires.
+  ws.readyState = 2;
+  const error = await client.getDaemonStatus().catch((err: unknown) => err);
+  expect(error).toBeInstanceOf(DaemonConnectionError);
+  expect((error as DaemonConnectionError).code).toBe("DAEMON_CONNECTION_LOST");
+  expect((error as DaemonConnectionError).outcome).toBeUndefined();
+  expect((error as DaemonConnectionError).cause).toBeInstanceOf(Error);
+  expect(((error as DaemonConnectionError).cause as Error).message).toBe(
+    "WebSocket not open (readyState=2)",
+  );
+});
+
 test("initial acquisition preserves structured transport failures and ordinary offline errors retain their cause", async () => {
   const transport = createMockTransport();
   const failure = Object.assign(new Error("Destination identity changed"), {

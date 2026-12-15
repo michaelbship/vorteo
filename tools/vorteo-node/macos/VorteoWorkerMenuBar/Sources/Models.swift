@@ -6,6 +6,16 @@ struct PowerStatus: Codable, Equatable {
     let batteryPercent: Int
 }
 
+struct SystemPowerPolicy: Codable, Equatable {
+    let acSleepDisabled: Bool
+    let acSleepMinutes: Int
+    let powerNapOnAC: Bool?
+    let externalAwakeHolders: Int?
+    let externalAwakeHolderNames: [String]?
+    let sleepDisabled: Bool?
+    let assertionVerified: Bool
+}
+
 struct LocalJobSummary: Codable, Equatable, Identifiable {
     let jobId: String
     let state: String
@@ -20,6 +30,16 @@ struct LocalJobSummary: Codable, Equatable, Identifiable {
     var id: String { jobId }
 }
 
+struct LocalPeerSummary: Codable, Equatable, Identifiable {
+    let hostId: String
+    let label: String
+    let connected: Bool
+    let lastSeenAt: Int64
+    let lastSeenAgoSec: Int64
+
+    var id: String { hostId }
+}
+
 struct LocalStatusResponse: Codable, Equatable {
     let ok: Bool
     let nodeId: String
@@ -32,12 +52,14 @@ struct LocalStatusResponse: Codable, Equatable {
     let stateDir: String
     let pid: Int
     let activePeers: Int
+    let peers: [LocalPeerSummary]?
     let draining: Bool
     let localPaused: Bool?
     let batteryPaused: Bool
     let pauseOnBattery: Bool
     let keepAwakeOnAC: Bool?
     let awakeAssertionActive: Bool?
+    let systemPowerPolicy: SystemPowerPolicy?
     let allowHostUpdates: Bool?
     let updateState: String?
     let updateError: String?
@@ -46,6 +68,7 @@ struct LocalStatusResponse: Codable, Equatable {
     var isLocallyPaused: Bool { localPaused ?? false }
     var isKeepAwakeOnAC: Bool { keepAwakeOnAC ?? false }
     var isAwakeAssertionActive: Bool { awakeAssertionActive ?? false }
+    var linkedPeers: [LocalPeerSummary] { peers ?? [] }
     var isUpdating: Bool {
         updateState == "checking" || updateState == "draining" || updateState == "applying"
     }

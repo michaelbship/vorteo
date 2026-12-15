@@ -1690,6 +1690,8 @@ export const es: TranslationResources = {
       untitled: "Hilo sin título",
       foldHint: "{{count}} hilos. Pulsa el número para desplegarlos bajo este espacio de trabajo.",
       openQuestions: "{{count}} preguntas abiertas",
+      migratedFromDevBadge: "De Dev",
+      migratedFromDevTooltip: "Migrado del contenedor Dev heredado",
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",

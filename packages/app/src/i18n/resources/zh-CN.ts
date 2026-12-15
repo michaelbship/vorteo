@@ -1615,6 +1615,8 @@ export const zhCN: TranslationResources = {
       untitled: "未命名线程",
       foldHint: "{{count}} 个线程。点按数字可在此工作区下展开。",
       openQuestions: "{{count}} 个待回答问题",
+      migratedFromDevBadge: "来自 Dev",
+      migratedFromDevTooltip: "从旧版 Dev 容器迁移",
     },
     display: {
       showBackground: "显示后台工作区",

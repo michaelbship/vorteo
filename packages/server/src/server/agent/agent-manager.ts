@@ -96,9 +96,12 @@ import {
   getParentAgentIdFromLabels,
   hasOpenAgentTab,
   isDelegatedAgent,
+  isMigratedFromDevAgent,
   isOpenAgentTabLabel,
+  MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   PARENT_AGENT_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
+import { strictestApprovalModeForProvider } from "../migrations/dev-import-sanitizers.js";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 import type { ArchiveWorkerRefusal } from "@getpaseo/protocol/archive-worker-refusal";
 import type { Logger } from "pino";
@@ -5720,6 +5723,7 @@ export class AgentManager {
     );
     if ((await this.readStoredToolAccess(resolvedAgentId)) === "none")
       config = { ...config, toolAccess: "none" };
+    config = this.enforceMigratedDevApprovalMode(config, options.labels);
     if (!delivery?.restoreUnstarted) await this.deleteAgentState(resolvedAgentId);
     this.assertAcceptingAgentRegistrations();
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -5792,6 +5796,7 @@ export class AgentManager {
       launchEnv: options.env ? { ...options.env } : undefined,
       historyPrimed: true,
     });
+    await this.maybeAppendMigratedDevContinueNotice(resolvedAgentId);
     if (!agent.internal) {
       this.pluginLifecycle?.emit("agent.create.after", {
         agent: describeHookAgent({ ...agent, title: agent.config.title }),
@@ -5874,6 +5879,31 @@ export class AgentManager {
       throw new Error("Controller-managed execution must resume through its controller.");
   }
 
+  private async applyInheritedParentQuotaPause(
+    mergedConfig: AgentSessionConfig,
+    provider: AgentProvider,
+    labels?: Record<string, string>,
+  ): Promise<void> {
+    const parentId = labels?.[PARENT_AGENT_ID_LABEL];
+    if (!parentId) return;
+    const parent = this.agents.get(parentId) ?? (await this.registry?.get(parentId));
+    const pausedAt = inheritedQuotaPause(parent, provider);
+    if (pausedAt) mergedConfig.quotaPausedAt = pausedAt;
+  }
+
+  private resolveResumePurposeOptions(
+    record: { archivedAt?: unknown } | null,
+    resumeOptions?: AgentResumeSessionOptions,
+  ): {
+    currentResumeOptions: AgentResumeSessionOptions | undefined;
+    purpose: "history" | "interactive";
+  } {
+    const currentResumeOptions = record
+      ? { purpose: record.archivedAt ? ("history" as const) : ("interactive" as const) }
+      : resumeOptions;
+    return { currentResumeOptions, purpose: currentResumeOptions?.purpose ?? "interactive" };
+  }
+
   private async resumeAgentFromPersistenceInternal(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
@@ -5905,20 +5935,16 @@ export class AgentManager {
       provider: handle.provider,
     } as AgentSessionConfig;
     const parentId = options?.labels?.[PARENT_AGENT_ID_LABEL];
-    if (parentId) {
-      const parent = this.agents.get(parentId) ?? (await this.registry?.get(parentId));
-      const pausedAt = inheritedQuotaPause(parent, handle.provider);
-      if (pausedAt) mergedConfig.quotaPausedAt = pausedAt;
-    }
+    await this.applyInheritedParentQuotaPause(mergedConfig, handle.provider, options?.labels);
     // Decide residency from durable state inside the lifecycle lane. A loader may
     // have read the record before a queued archive or restore completed. Residency is
     // settled before the config is prepared, because a history load reads an archived
     // agent whose working directory may be gone.
     const record = this.registry ? await this.registry.get(resolvedAgentId) : null;
-    const currentResumeOptions = record
-      ? { purpose: record.archivedAt ? ("history" as const) : ("interactive" as const) }
-      : resumeOptions;
-    const purpose = currentResumeOptions?.purpose ?? "interactive";
+    const { currentResumeOptions, purpose } = this.resolveResumePurposeOptions(
+      record,
+      resumeOptions,
+    );
     reconcileArchivedImportResume({
       config: mergedConfig,
       record,
@@ -5927,6 +5953,7 @@ export class AgentManager {
     // S-e: Narrow unloaded/stored child threads against their ancestor chain's current
     // attachedNodeIds at restore time so detached nodes are never regained on resume.
     await this.narrowChildNodesAgainstAncestors(resolvedAgentId, mergedConfig, parentId, record);
+    this.applyInteractiveMigratedDevMode(mergedConfig, purpose, record?.labels ?? options?.labels);
 
     const launchEnv = record?.launchEnv;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -5973,6 +6000,7 @@ export class AgentManager {
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     return this.registerSession(session, storedConfig, resolvedAgentId, {
       ...options,
+      labels: options?.labels ?? record?.labels,
       launchEnv,
       persistence: handle,
       restoring: true,
@@ -6465,6 +6493,7 @@ export class AgentManager {
     const client = await this.requireAvailableClient({ provider: input.config.provider });
     const targetConfig = { ...input.config };
     if (targetConfig.provider !== source.config.provider) delete targetConfig.defaultModelId;
+    this.applyInteractiveMigratedDevMode(targetConfig, "interactive", source.labels);
     const prepared = await this.prepareSessionConfig(targetConfig, agentId);
     if (input.preservedSettings) {
       await this.validateProfileSwitchSettings(
@@ -7084,6 +7113,7 @@ export class AgentManager {
         restoring: true,
         profileSwitches: [...(params.earlierSwitches ?? []).map(withoutUnconfirmedCarry), record],
       });
+      await this.maybeAppendMigratedDevContinueNotice(agentId);
       return plan;
     } catch (error) {
       if (closedExisting) {
@@ -10921,10 +10951,67 @@ export class AgentManager {
       for (const subagent of this.providerSubagents.list(agentId)) {
         this.dispatch({ type: "provider_subagent", event: { type: "upsert", subagent } });
       }
+      await this.maybeAppendMigratedDevContinueNotice(agentId);
     } finally {
       // Rows from history are committed (or were already); held live events may follow them now.
       agent.session.historyApplied?.();
     }
+  }
+
+  /**
+   * Host-side enforcement for conversations migrated from the legacy Dev container (Round 6 #2):
+   * on first continuation, always start in the provider's strictest approval mode regardless of
+   * permissive Host defaults. Once the one-time notice is stamped, the owner may change mode freely.
+   */
+  private applyInteractiveMigratedDevMode(
+    config: AgentSessionConfig,
+    purpose: AgentResumePurpose,
+    labels?: Record<string, string>,
+  ): void {
+    if (purpose !== "interactive") return;
+    Object.assign(config, this.enforceMigratedDevApprovalMode(config, labels));
+  }
+
+  private enforceMigratedDevApprovalMode(
+    config: AgentSessionConfig,
+    labels?: Record<string, string>,
+  ): AgentSessionConfig {
+    if (
+      !isMigratedFromDevAgent({ labels }) ||
+      labels?.[MIGRATED_DEV_CONTINUE_NOTICED_LABEL] === "true"
+    ) {
+      return config;
+    }
+    const restrictiveMode = strictestApprovalModeForProvider(
+      config.provider,
+      this.resolveProviderFamily(config.provider),
+    );
+    return restrictiveMode ? { ...config, modeId: restrictiveMode } : config;
+  }
+
+  /** Appends a one-time notice when a Dev-migrated conversation is first continued on the Host. */
+  private async maybeAppendMigratedDevContinueNotice(agentId: string): Promise<void> {
+    const agent = this.agents.get(agentId);
+    if (
+      !agent ||
+      !isMigratedFromDevAgent(agent) ||
+      agent.labels[MIGRATED_DEV_CONTINUE_NOTICED_LABEL] === "true"
+    ) {
+      return;
+    }
+    const stored = this.registry ? await this.registry.get(agentId) : null;
+    if (stored?.archivedAt) return;
+    agent.labels = {
+      ...agent.labels,
+      [MIGRATED_DEV_CONTINUE_NOTICED_LABEL]: "true",
+    };
+    await this.appendTimelineItem(agentId, {
+      type: "notification",
+      id: `migrated-from-dev:${agentId}`,
+      level: "info",
+      message:
+        "This conversation's history was written inside the Dev container; it continues under this Host account.",
+    });
   }
 
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {

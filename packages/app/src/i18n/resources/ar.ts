@@ -1556,6 +1556,8 @@ export const ar: TranslationResources = {
       untitled: "محادثة بلا عنوان",
       foldHint: "{{count}} من المحادثات. اضغط على العدد لعرضها تحت مساحة العمل هذه.",
       openQuestions: "{{count}} من الأسئلة المفتوحة",
+      migratedFromDevBadge: "من Dev",
+      migratedFromDevTooltip: "تم ترحيله من حاوية Dev السابقة",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -54,8 +56,11 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	}
 	defer d.Close()
 
-	var onBattery atomic.Bool
+	var onBattery, probeFails atomic.Bool
 	d.Scheduler.SetPowerSourceFunc(func() sys.PowerStatus {
+		if probeFails.Load() {
+			return sys.PowerStatus{BatteryPercent: -1, Unknown: true}
+		}
 		return sys.PowerStatus{
 			HasBattery:     true,
 			OnBattery:      onBattery.Load(),
@@ -181,6 +186,14 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 		t.Fatalf("expected job to stay queued while on battery, got active=%d queued=%d", st.ActiveJobs, st.QueuedJobs)
 	}
 
+	// A failed or timed-out power probe must keep the battery pause, not read as AC power.
+	probeFails.Store(true)
+	st = getStatus()
+	if !st.BatteryPaused || !st.Power.OnBattery || st.QueuedJobs != 1 || st.ActiveJobs != 0 {
+		t.Fatalf("failed power probe released the battery pause: %+v", st)
+	}
+	probeFails.Store(false)
+
 	// Plug back into AC power: RefreshPowerPolicy dispatches the queued job automatically!
 	onBattery.Store(false)
 	st = getStatus()
@@ -217,5 +230,144 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	resp.Body.Close()
 	if st = getStatus(); st.KeepAwakeOnAC || st.AwakeAssertionActive {
 		t.Fatalf("expected keepAwakeOnAC=false and assertion released, got %+v", st)
+	}
+}
+
+func TestLocalControlNicknameAndPeerConnectionStatus(t *testing.T) {
+	tmp, err := os.MkdirTemp("/tmp", "vn-ctrl-peer-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+
+	stateDir := filepath.Join(tmp, "st")
+	store, err := identity.Init(stateDir, identity.Config{
+		Name:       "initial-host-name",
+		Profile:    protocol.ProfileFullUser,
+		AuditMode:  protocol.AuditModeBuffered,
+		ListenAddr: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerStore, err := identity.Init(filepath.Join(tmp, "peer"), identity.Config{
+		Name:       "peer-host",
+		Profile:    protocol.ProfileFullUser,
+		AuditMode:  protocol.AuditModeBuffered,
+		ListenAddr: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peerCertPEM, err := peerStore.CertPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer := identity.PeerGrant{
+		HostID:       "srv_host_1",
+		Label:        "Primary Host",
+		Fingerprint:  peerStore.FP,
+		CertPEM:      string(peerCertPEM),
+		Direction:    "inbound",
+		Tenant:       "srv_host_1",
+		Capabilities: []protocol.Capability{protocol.CapExec},
+		LinkedAt:     time.Now().Unix(),
+	}
+	if err := store.AddOrUpdatePeer(peer); err != nil {
+		t.Fatalf("AddOrUpdatePeer: %v", err)
+	}
+
+	d, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sockPath := LocalControlSocketPath(stateDir)
+	if err := d.StartLocalControl(ctx, sockPath); err != nil {
+		t.Fatalf("StartLocalControl: %v", err)
+	}
+	client := unixHTTPClient(sockPath)
+
+	getStatus := func() LocalStatusResponse {
+		t.Helper()
+		resp, err := client.Get("http://unix/local/status")
+		if err != nil {
+			t.Fatalf("GET /local/status: %v", err)
+		}
+		defer resp.Body.Close()
+		var out LocalStatusResponse
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		return out
+	}
+
+	// Before any Host ping, peer is listed as waiting (connected=false, lastSeenAgoSec=-1).
+	st := getStatus()
+	if len(st.Peers) != 1 {
+		t.Fatalf("expected 1 peer in local status, got %d", len(st.Peers))
+	}
+	if st.Peers[0].HostID != "srv_host_1" || st.Peers[0].Label != "Primary Host" || st.Peers[0].Connected || st.Peers[0].LastSeenAgoSec != -1 {
+		t.Fatalf("unexpected initial peer status: %+v", st.Peers[0])
+	}
+
+	// Simulate an authenticated Host request through Handler() (same path as /v1/status and /v1/health).
+	req := httptest.NewRequest(http.MethodGet, "/v1/health", nil)
+	req = req.WithContext(context.WithValue(req.Context(), ctxKeyPeer{}, peer))
+	rec := httptest.NewRecorder()
+	d.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/health code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	st = getStatus()
+	if !st.Peers[0].Connected || st.Peers[0].LastSeenAt == 0 || st.Peers[0].LastSeenAgoSec < 0 || st.Peers[0].LastSeenAgoSec > 5 {
+		t.Fatalf("expected connected peer right after ping, got %+v", st.Peers[0])
+	}
+
+	// Simulate an older ping outside the connected window -> Connected=false with accurate elapsed seconds.
+	d.peerSeenMu.Lock()
+	d.peerLastSeen[peer.HostID] = time.Now().Add(-3 * time.Minute)
+	d.peerSeenMu.Unlock()
+	st = getStatus()
+	if st.Peers[0].Connected || st.Peers[0].LastSeenAgoSec < 179 {
+		t.Fatalf("expected idle peer after 3m, got %+v", st.Peers[0])
+	}
+
+	// Update Node nickname via POST /local/preferences.
+	resp, err := client.Post("http://unix/local/preferences", "application/json", bytes.NewBufferString(`{"name":"  Studio Compute  "}`))
+	if err != nil {
+		t.Fatalf("POST /local/preferences name: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /local/preferences name code=%d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	st = getStatus()
+	if st.Name != "Studio Compute" {
+		t.Fatalf("expected updated name 'Studio Compute', got %q", st.Name)
+	}
+	reopened, err := identity.Open(stateDir)
+	if err != nil {
+		t.Fatalf("reopen store: %v", err)
+	}
+	if reopened.Config().Name != "Studio Compute" {
+		t.Fatalf("expected persisted name 'Studio Compute', got %q", reopened.Config().Name)
+	}
+
+	// Invalid names must be rejected with HTTP 400.
+	for _, bad := range []string{`{"name":"   "}`, `{"name":"bad\nname"}`, `{"name":"` + strings.Repeat("a", 65) + `"}`} {
+		resp, err := client.Post("http://unix/local/preferences", "application/json", bytes.NewBufferString(bad))
+		if err != nil {
+			t.Fatalf("POST bad name: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d", bad, resp.StatusCode)
+		}
 	}
 }

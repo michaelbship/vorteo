@@ -5,11 +5,17 @@ import type {
 } from "@getpaseo/protocol/installation-enrollment";
 import { InstallationRouteUnavailable, OwnerAccessExpired } from "./client";
 import { expect, test, vi } from "vitest";
-import { InstallationClient, OPERATION_PROGRESS, hasInstallationConnections } from "./client";
+import {
+  HOLD_STOPS_AT,
+  InstallationClient,
+  OPERATION_PROGRESS,
+  hasInstallationConnections,
+} from "./client";
 
-// The progress flag is requested only once the protocol defines its fields (#720), so these
-// expectations hold whichever of the interface and coordinator changes merges first.
+// The progress and hold-stop flags are requested only once the protocol defines their fields, so
+// these expectations hold whichever of the interface and coordinator changes merges first.
 const PROGRESS_SUFFIX = OPERATION_PROGRESS ? "&operationProgress=1" : "";
+const HOLD_STOPS_AT_SUFFIX = HOLD_STOPS_AT ? "&holdStopsAt=1" : "";
 import type { HostProfile } from "@/types/host-connection";
 import {
   validateExecutionInstallation,
@@ -165,7 +171,8 @@ test("session-capable clients discard the password and restore verified connecti
     await client.listRestarts();
     expect(calls.at(-1)).toEqual([
       "restarts/query?sourceUpdates=1&sourceBatches=1&containerSourceUpdates=1&supervisorMaintenance=1&hostAutomaticRestarts=1&factoryRuntimeAdoption=1&engineRestart=1&engineRecovery=1&hostLauncherUpdate=1&bootEntrySwitch=1&delegatedRequests=1&restartHoldDeadline=1" +
-        PROGRESS_SUFFIX,
+        PROGRESS_SUFFIX +
+        HOLD_STOPS_AT_SUFFIX,
       "",
     ]);
     expect(await client.restoreSession()).toBe(true);
@@ -201,7 +208,8 @@ test("capable installation clients request extended restart details without chan
   expect(calls).toEqual([
     "unlock",
     "restarts/query?idleRestarts=1&sourceUpdates=1&sourceBatches=1&containerSourceUpdates=1&supervisorMaintenance=1&hostAutomaticRestarts=1&factoryRuntimeAdoption=1&engineRestart=1&engineRecovery=1&hostLauncherUpdate=1&bootEntrySwitch=1&delegatedRequests=1&restartHoldDeadline=1" +
-      PROGRESS_SUFFIX,
+      PROGRESS_SUFFIX +
+      HOLD_STOPS_AT_SUFFIX,
   ]);
 });
 

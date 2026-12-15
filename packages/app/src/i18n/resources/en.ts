@@ -2108,6 +2108,8 @@ export const en = {
       untitled: "Untitled thread",
       foldHint: "{{count}} threads. Press the count to fold them out under this workspace.",
       openQuestions: "{{count}} open questions",
+      migratedFromDevBadge: "From Dev",
+      migratedFromDevTooltip: "Migrated from legacy Dev container",
     },
     display: {
       showBackground: "Show background",

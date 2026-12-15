@@ -28,6 +28,23 @@ type PowerStatus struct {
 	HasBattery     bool `json:"hasBattery"`
 	OnBattery      bool `json:"onBattery"`
 	BatteryPercent int  `json:"batteryPercent"` // 0..100 when HasBattery is true, -1 otherwise
+	// Unknown is set when the power source probe failed or timed out. Callers must keep their
+	// last known state instead of treating the zero value as "on AC power".
+	Unknown bool `json:"unknown,omitempty"`
+}
+
+// SystemPowerPolicy summarizes host sleep settings and active sleep-prevention assertions
+// (e.g. macOS `pmset -g custom` and `pmset -g assertions`) so companions report real OS state.
+type SystemPowerPolicy struct {
+	ACSleepDisabled bool `json:"acSleepDisabled"`        // AC Power: sleep == 0 in OS power settings
+	ACSleepMinutes  int  `json:"acSleepMinutes"`         // -1 unknown, 0 never, >0 minutes
+	PowerNapOnAC    bool `json:"powerNapOnAC,omitempty"` // AC Power: powernap == 1
+	// ExternalAwakeHolders counts other processes holding PreventSystemSleep or
+	// PreventUserIdleSystemSleep, excluding this node's own caffeinate child.
+	ExternalAwakeHolders     int      `json:"externalAwakeHolders,omitempty"`
+	ExternalAwakeHolderNames []string `json:"externalAwakeHolderNames,omitempty"` // up to 5 process names
+	SleepDisabled            bool     `json:"sleepDisabled,omitempty"`            // `pmset -g` SleepDisabled 1 (pmset disablesleep)
+	AssertionVerified        bool     `json:"assertionVerified"`                  // our caffeinate PID verified in pmset -g assertions
 }
 
 // ServiceSpec parameterizes launchd or systemd unit generation.

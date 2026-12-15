@@ -1578,6 +1578,8 @@ export const fr: TranslationResources = {
       foldHint:
         "{{count}} fils. Appuyez sur le nombre pour les déplier sous cet espace de travail.",
       openQuestions: "{{count}} questions ouvertes",
+      migratedFromDevBadge: "Depuis Dev",
+      migratedFromDevTooltip: "Migré depuis l’ancien conteneur Dev",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",

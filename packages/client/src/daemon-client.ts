@@ -241,6 +241,7 @@ import {
   describeEndpointSecurityClose,
   describeTransportClose,
   describeTransportError,
+  TransportNotOpenError,
   type DaemonTransport,
   type DaemonTransportFactory,
   type WebSocketFactory,
@@ -2600,10 +2601,27 @@ export class DaemonClient {
     try {
       submitted?.();
       const payload = typeof frame === "string" ? frame : asUint8Array(frame)!;
-      return this.chunkedTransport!.send(payload);
+      return this.chunkedTransport!.send(payload).catch((error) => {
+        throw this.normalizeTransportSendError(error);
+      });
+    } catch (error) {
+      throw this.normalizeTransportSendError(error);
     } finally {
       this.endTraceSection(isOpen);
     }
+  }
+
+  private normalizeTransportSendError(error: unknown): Error {
+    if (
+      error instanceof TransportNotOpenError ||
+      (error instanceof Error &&
+        (/^WebSocket not open \(readyState=\d+\)$/.test(error.message) ||
+          error.message === "WebSocket closed while draining" ||
+          error.message === "Transport closed"))
+    ) {
+      return this.unavailableError(error);
+    }
+    return error instanceof Error ? error : new Error(String(error));
   }
 
   /**
@@ -2877,10 +2895,10 @@ export class DaemonClient {
     });
   }
 
-  private unavailableError(): DaemonConnectionError {
+  private unavailableError(cause?: Error): DaemonConnectionError {
     return new DaemonConnectionError("Transport not connected", "DAEMON_CONNECTION_LOST", {
       serverId: this.destinationServerId,
-      cause: this.connectionFailure,
+      cause: cause ?? this.connectionFailure,
     });
   }
 

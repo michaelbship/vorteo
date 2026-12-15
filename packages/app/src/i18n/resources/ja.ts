@@ -1554,6 +1554,8 @@ export const ja: TranslationResources = {
       untitled: "無題のスレッド",
       foldHint: "{{count}} 件のスレッド。数字を押すとこのワークスペースの下に展開します。",
       openQuestions: "未回答の質問 {{count}} 件",
+      migratedFromDevBadge: "Devから移行",
+      migratedFromDevTooltip: "従来の Dev コンテナから移行",
     },
     display: {
       showBackground: "バックグラウンドを表示",

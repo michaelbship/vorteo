@@ -1,3 +1,4 @@
+import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
 import { openQuestionCount } from "@/open-questions/model";
@@ -74,6 +75,7 @@ export interface WorkspaceThreadRow {
   title: string | null;
   state: SidebarStatusKeyState;
   openQuestions: number;
+  migratedFromDev?: boolean;
   /** When it entered its state, as far as the app knows: newest first within a state. */
   enteredAt: Date;
 }
@@ -118,6 +120,7 @@ function threadRow(agent: Agent, hasWorkingSubagent: boolean): WorkspaceThreadRo
     title: agent.title ?? null,
     state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
     openQuestions: openQuestionCount(agent.questions),
+    migratedFromDev: isMigratedFromDevAgent(agent),
     enteredAt: agent.attentionTimestamp ?? agent.updatedAt,
   };
 }
@@ -214,6 +217,7 @@ export function sameWorkspaceThreadRows(
       row.title === other.title &&
       row.state === other.state &&
       row.openQuestions === other.openQuestions &&
+      Boolean(row.migratedFromDev) === Boolean(other.migratedFromDev) &&
       row.enteredAt.getTime() === other.enteredAt.getTime()
     );
   });

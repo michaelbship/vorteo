@@ -1,5 +1,10 @@
 import type { Logger } from "pino";
-import { PARENT_AGENT_ID_LABEL, PARENT_SERVER_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
+  MIGRATED_FROM_DEV_LABEL,
+  PARENT_AGENT_ID_LABEL,
+  PARENT_SERVER_ID_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import type { ForwardedGovernance, PresetFencePolicy } from "@getpaseo/protocol/messages";
 import { effectivePresetFencePolicy, type PresetFencePath } from "./fence-policy.js";
 
@@ -71,6 +76,8 @@ export const RESERVED_AGENT_LABELS = [
   LEAD_LAUNCH_REQUESTED_BY_LABEL,
   LEAD_LAUNCH_ID_LABEL,
   FACTORY_ROLE_LABEL,
+  MIGRATED_FROM_DEV_LABEL,
+  MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
 ] as const;
 
 /** Refuses an agent's attempt to set a reserved label on any thread. */

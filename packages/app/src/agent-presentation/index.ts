@@ -1,3 +1,4 @@
+import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import { useShallow } from "zustand/shallow";
 import { useProviderIcon } from "@/components/provider-icons";
 import type { PanelDescriptor } from "@/panels/panel-registry";
@@ -46,6 +47,7 @@ export function useAgentDescriptor(
         requiresAttention: agent?.requiresAttention ?? false,
         attentionReason: agent?.attentionReason ?? null,
         isTurnActive: selectAgentTurnPresentation(session, target.agentId).isActive,
+        migratedFromDev: agent ? isMigratedFromDevAgent(agent) : false,
       };
     }),
   );
@@ -61,15 +63,20 @@ export function buildAgentDescriptor(input: {
   requiresAttention: boolean;
   attentionReason: Agent["attentionReason"];
   isTurnActive: boolean;
+  migratedFromDev?: boolean;
   icon: PanelDescriptor["icon"];
 }): PanelDescriptor {
   const provider = input.provider;
   const label = resolveAgentLabel(input.title);
+  const baseSubtitle = `${formatProviderLabel(provider)} agent`;
+  const subtitle = input.migratedFromDev ? `From Dev · ${baseSubtitle}` : baseSubtitle;
+  const baseTooltip = label ?? baseSubtitle;
+  const tooltip = input.migratedFromDev ? `${baseTooltip} (Migrated from Dev)` : baseTooltip;
 
   return {
     label: label ?? "",
-    subtitle: `${formatProviderLabel(provider)} agent`,
-    tooltip: label ?? `${formatProviderLabel(provider)} agent`,
+    subtitle,
+    tooltip,
     titleState: label ? "ready" : "loading",
     icon: input.icon,
     statusBucket: input.status

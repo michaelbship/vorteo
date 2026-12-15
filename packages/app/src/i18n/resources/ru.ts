@@ -1562,6 +1562,8 @@ export const ru: TranslationResources = {
       foldHint:
         "Потоков: {{count}}. Нажмите на число, чтобы развернуть их под этим рабочим пространством.",
       openQuestions: "Открытых вопросов: {{count}}",
+      migratedFromDevBadge: "Из Dev",
+      migratedFromDevTooltip: "Перенесено из прежнего контейнера Dev",
     },
     display: {
       showBackground: "Показать фоновые пространства",
