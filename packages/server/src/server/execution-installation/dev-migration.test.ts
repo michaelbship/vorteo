@@ -974,6 +974,94 @@ describe("Legacy Dev container migration", () => {
     expect(quitDocker).toHaveBeenCalledTimes(1);
   });
 
+  it("skips Dev's own system runner record in the move and the digest, but not an owner record that only resembles one", async () => {
+    const f = await setupLifecycleFixture();
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return f.containerId;
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      return "";
+    };
+    // With a projects folder configured, a path under the Dev home's .paseo is refused, as it
+    // was for the runner's record on a real Dev home.
+    const hostProjects = path.join(f.root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+    const runnerCwd = "/home/paseo/.paseo/system/runners/optimization-runner";
+    const runnerDir = "home-paseo-.paseo-system-runners-optimization-runner";
+    const record = async (dir: string, id: string, cwd: string, title: string) => {
+      const file = path.join(f.devPaseo, "agents", dir, `${id}.json`);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, JSON.stringify(makeStoredAgent(id, cwd, title)));
+      return file;
+    };
+    const runner = await record(runnerDir, "sys-runner", runnerCwd, "Mechanic");
+    // Same storage directory name, but the working directory is not inside system/runners.
+    const sameDirName = await record(
+      runnerDir,
+      "owner-same-dir",
+      "/home/paseo/.paseo-system-runners-optimization-runner",
+      "Owner A",
+    );
+    // The runner's working directory, stored somewhere a runner's record never is.
+    await record("workspace-app", "owner-claims-runner-cwd", runnerCwd, "Owner B");
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+    const inspect = async () =>
+      (
+        await lifecycle.transition({
+          action: "inspect-migration",
+          revision: lifecycle.status().revision,
+        })
+      ).migration!.inventory!;
+    const first = await inspect();
+    // conv-1 and the two owner records count; the runner's own record does not.
+    expect(first.conversations).toBe(3);
+
+    // The daemon rewriting its runner record does not move the digest.
+    await writeFile(
+      runner,
+      JSON.stringify({ ...makeStoredAgent("sys-runner", runnerCwd, "Mechanic"), updatedAt: "x" }),
+    );
+    expect((await inspect()).sourceDigest).toBe(first.sourceDigest);
+    // An owner record in the look-alike directory is still digested.
+    await writeFile(
+      sameDirName,
+      JSON.stringify(
+        makeStoredAgent(
+          "owner-same-dir",
+          "/home/paseo/.paseo-system-runners-optimization-runner",
+          "Owner A renamed",
+        ),
+      ),
+    );
+    const afterOwnerEdit = await inspect();
+    expect(afterOwnerEdit.sourceDigest).not.toBe(first.sourceDigest);
+
+    const moved = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const result = moved.migration!.result!;
+    expect(result.systemEntriesSkipped).toBe(1);
+    expect(moved.migration!.sourceDigest).toBe(afterOwnerEdit.sourceDigest);
+    const conflicts = (result.conflictPaths ?? []).join("\n");
+    expect(conflicts).not.toContain("sys-runner");
+    // Claiming the runner's working directory from another directory is still a conflict.
+    expect(conflicts).toContain("owner-claims-runner-cwd");
+  });
+
   it("keeps the revision when a move fails after the confirmed stop, so the wizard's next request is not refused as stale", async () => {
     const f = await setupLifecycleFixture();
     let containerRunning = true;

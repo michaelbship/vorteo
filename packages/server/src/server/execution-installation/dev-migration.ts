@@ -66,7 +66,11 @@ import {
   type MigrationEngineState,
   type TranscriptFamily,
 } from "./dev-migration-engine.js";
-import { createImportedPathValidationContext } from "./dev-migration-paths.js";
+import {
+  createImportedPathValidationContext,
+  isDevSystemRunnerAgentRecord,
+  mayBeDevSystemRunnerAgentRecord,
+} from "./dev-migration-paths.js";
 import {
   verifyMigrationReceiptAndBackup as verifyReceiptAndBackupImpl,
   type DevMigrationManifestEntry,
@@ -614,6 +618,15 @@ async function inspectPaseoBucket(input: {
       input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
       input.unreadablePaths.push(file.relPath);
       continue;
+    }
+    // Dev's own system runner records are skipped by the move and left out of the digest and
+    // the counts, by the same rule the move applies.
+    if (input.dir === "agents" && mayBeDevSystemRunnerAgentRecord(file.relPath)) {
+      const raw = await input.devPaseoSession.read(file.relPath).catch((err: unknown) => {
+        if (err instanceof DirFdHelperFatalError) throw err;
+        return null;
+      });
+      if (raw && isDevSystemRunnerAgentRecord(file.relPath, raw)) continue;
     }
     readableCount += 1;
     input.inv.totalBytes += st.size ?? 0;

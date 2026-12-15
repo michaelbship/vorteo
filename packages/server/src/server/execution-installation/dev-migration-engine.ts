@@ -29,6 +29,7 @@ import { DirFdHelperFatalError, type DirFdSession } from "./dev-migration-dirfd.
 import {
   validateImportedHostPath,
   type ImportedPathValidationContext,
+  isDevSystemRunnerAgentRecord,
 } from "./dev-migration-paths.js";
 import {
   createStagedRegistryImportState,
@@ -760,6 +761,12 @@ export async function migrateAgentFile(input: {
     state,
   });
   if (!raw) return;
+
+  // Dev's own system runner: not the owner's, never imported, and out of the digest.
+  if (isDevSystemRunnerAgentRecord(relPath, raw)) {
+    state.result.systemEntriesSkipped = (state.result.systemEntriesSkipped ?? 0) + 1;
+    return;
+  }
 
   const sourceSha256 = sha256Buffer(raw);
   state.digestEntries.push(`paseo:${relPath}:${sourceSha256}`);
