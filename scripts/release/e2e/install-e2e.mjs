@@ -13,15 +13,30 @@
 //   assert-shared-projects          Host and Dev can create and edit shared project files
 //   assert-identity                 Dev kept the legacy deployment's server-id
 //   assert-no-docker                the Host-only install never invoked Docker
+//   reshape-source-updates          reshape a Host-only install into the Host source updates layout
+//   convert-failure <host|coordinator>
+//                                   upgrade with that service kept from starting; all is restored
+//   convert-kill <host|coordinator> kill -9 the upgrade inside that switch, then one rerun converts
+//   assert-converted                standard link and launcher, no sourceUpdates, interface loads
+//   second-upgrade                  a further upgrade switches Host and coordinator directly
 //   uninstall                       `vorteo uninstall` removes the services it added
 //   diagnose                        print status and service state after a failure
 //
 // Secrets: the owner password is read from its file, masked in GitHub logs and
 // never printed. Diagnostics print status and service state, not credentials.
 import { randomUUID } from "node:crypto";
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -676,6 +691,285 @@ function assertNoDocker() {
   step("no Docker command ran during the Host-only install");
 }
 
+// Conversion from Host source updates -----------------------------------------
+//
+// These commands have not run yet: they were written with the conversion and wait for
+// their first run on a disposable macOS runner (install-tests.yml, convert-macos).
+
+const SUPERVISOR = "packages/server/dist/scripts/supervisor-entrypoint.js";
+const WEB_UI = "packages/server/dist/server/web-ui";
+const MANAGED = ["PASEO_MANAGED_RELEASE_LINK", "PASEO_MANAGED_RELEASE_ROOT"];
+const conversionJournal = () => path.join(CONTRACT.home, "state", "conversion.json");
+const readJsonFile = (file) => JSON.parse(readFileSync(file, "utf8"));
+const launchdTarget = (label) => `gui/${process.getuid()}/${label}`;
+const plistOf = (label) => path.join(os.homedir(), "Library", "LaunchAgents", `${label}.plist`);
+const plistJson = (file) => JSON.parse(run("plutil", ["-convert", "json", "-o", "-", file]).stdout);
+
+async function reloadService(label) {
+  run("launchctl", ["bootout", launchdTarget(label)], { check: false });
+  for (let wait = 0; wait < 120; wait += 1) {
+    if (run("launchctl", ["print", launchdTarget(label)], { check: false }).status !== 0) break;
+    await sleep(250);
+  }
+  for (let attempt = 1; ; attempt += 1) {
+    const result = run("launchctl", ["bootstrap", `gui/${process.getuid()}`, plistOf(label)], {
+      check: false,
+    });
+    if (result.status === 0) return;
+    if (attempt >= 10) fail(`launchctl bootstrap ${label} failed: ${result.stderr}`);
+    await sleep(1000);
+  }
+}
+
+/**
+ * Reshapes the Host-only installation the old release's installer just made into the layout
+ * adoption leaves an installation that kept Host source updates: the Host runs a release
+ * inside a managed root, through that root's own link, with a launcher that sets both managed
+ * variables; the interface is served from a folder outside any release; the standard
+ * `host-current` link does not exist; and the coordinator configuration and the installer's
+ * journal name the managed link.
+ *
+ * What this cannot reproduce: a real pre-installer installation is made by
+ * scripts/install-execution-host.mjs from a hand-written plan and then adopted, and its web
+ * folder carries a publication receipt and source binding from `configure-web-source`. Here
+ * `sourceRepository` is the installer's checkout, `toolingDirectory` the release's scripts
+ * and `webDirectory` a plain copy. The old coordinator must start on this configuration for
+ * the case to mean anything, which `wait-ready` after this command checks; whether its Host
+ * source updates would work is not, and the conversion never uses them.
+ */
+async function reshapeSourceUpdates() {
+  const journal = readJsonFile(installJournal());
+  const { paths, services } = journal.plan;
+  const standardLink = paths.hostReleaseLink;
+  const release = realpathSync(standardLink);
+  const commit = path.basename(release);
+  const root = path.join(paths.host, "managed-releases");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const managed = path.join(root, commit);
+  // An APFS clone: the managed supervisor starts only a release that is inside its root.
+  run("cp", ["-Rc", release, managed]);
+  writeFileSync(
+    path.join(managed, ".installation-source.json"),
+    JSON.stringify({ sourceCommit: commit }),
+  );
+  const link = path.join(root, "current");
+  symlinkSync(managed, link);
+  const web = path.join(paths.host, "web");
+  run("cp", ["-R", path.join(managed, WEB_UI), web]);
+  rmSync(standardLink);
+
+  const config = readJsonFile(paths.coordinatorConfig);
+  config.sourceUpdates = {
+    sourceRepository: paths.source,
+    releaseRoot: root,
+    currentReleaseLink: link,
+    webDirectory: web,
+    toolingDirectory: path.join(managed, "scripts"),
+    integrationRef: "refs/heads/main",
+  };
+  config.deployment.hostReleaseLink = link;
+  config.host.startupValidation.entrypoint = path.join(link, SUPERVISOR);
+  config.webDistDir = web;
+  writeFileSync(paths.coordinatorConfig, JSON.stringify(config, null, 2) + "\n", { mode: 0o600 });
+  journal.plan.paths.hostReleaseLink = link;
+  writeFileSync(installJournal(), JSON.stringify(journal, null, 2) + "\n", { mode: 0o600 });
+
+  const hostPlist = plistOf(services.host);
+  const definition = plistJson(hostPlist);
+  const args = definition.ProgramArguments.map((item) =>
+    item === path.join(standardLink, SUPERVISOR) ? path.join(link, SUPERVISOR) : item,
+  );
+  if (!args.includes(path.join(link, SUPERVISOR)))
+    fail(`${hostPlist} does not start the supervisor through host-current.`);
+  run("plutil", ["-replace", "ProgramArguments", "-json", JSON.stringify(args), hostPlist]);
+  run("plutil", [
+    "-replace",
+    "EnvironmentVariables",
+    "-json",
+    JSON.stringify({
+      ...definition.EnvironmentVariables,
+      PASEO_MANAGED_RELEASE_LINK: link,
+      PASEO_MANAGED_RELEASE_ROOT: root,
+    }),
+    hostPlist,
+  ]);
+  await reloadService(services.host);
+  await reloadService(services.coordinator);
+  saveState("legacy.json", {
+    link,
+    root,
+    hostPlist,
+    configFile: paths.coordinatorConfig,
+    config: readFileSync(paths.coordinatorConfig, "utf8"),
+    plist: readFileSync(hostPlist, "utf8"),
+    services,
+  });
+  step(`reshaped to Host source updates: the Host runs ${managed} through ${link}`);
+}
+
+/** Starts this checkout's installer over the installation without waiting for it. */
+function startUpgrade() {
+  const child = spawn("bash", ["-s", "--", "--yes", "--no-open"], {
+    env: { ...process.env, VORTEO_INSTALL_SOURCE: repoRoot },
+    stdio: ["pipe", "inherit", "inherit"],
+  });
+  child.stdin.end(readFileSync(path.join(repoRoot, "install.sh")));
+  const exited = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+  return { child, exited };
+}
+
+/** Waits until the conversion's journal says it reached one of `points`. */
+async function waitReached(points, exited) {
+  let over = false;
+  void exited.then(() => (over = true));
+  for (;;) {
+    let record;
+    try {
+      record = readJsonFile(conversionJournal());
+    } catch {
+      /* not started, or being replaced */
+    }
+    if (record?.phase === "intent" && points.includes(record.reached)) return record;
+    if (over) fail(`The installer exited before the conversion reached ${points.join(" or ")}.`);
+    await sleep(20);
+  }
+}
+
+function assertLegacyRestored(when) {
+  const legacy = loadState("legacy.json");
+  if (readFileSync(legacy.configFile, "utf8") !== legacy.config)
+    fail(`${when}: ${legacy.configFile} is not byte for byte what it was.`);
+  if (readFileSync(legacy.hostPlist, "utf8") !== legacy.plist)
+    fail(`${when}: ${legacy.hostPlist} is not byte for byte what it was.`);
+  const loaded = run("launchctl", ["print", launchdTarget(legacy.services.host)]).stdout;
+  if (!MANAGED.every((name) => loaded.includes(`${name} => `)))
+    fail(`${when}: the loaded Host job lost its managed release variables.`);
+  run("launchctl", ["print", launchdTarget(legacy.services.coordinator)]);
+  step(`${when}: configuration and Host launcher are byte for byte as before, both jobs loaded`);
+}
+
+const SWITCHES = {
+  host: {
+    points: [
+      "stopping the Host daemon",
+      "writing the Host service file",
+      "starting the Host daemon",
+    ],
+    failAt: "starting the Host daemon",
+    service: "host",
+  },
+  coordinator: {
+    points: ["writing the coordinator configuration", "starting the coordinator"],
+    failAt: "starting the coordinator",
+    service: "coordinator",
+  },
+};
+
+/**
+ * Forces one service not to become ready on the new release: once the installer has started
+ * it, its launchd job is booted out, so nothing answers until the installer gives up, about
+ * two minutes later. The installer must then restore the legacy layout itself.
+ */
+async function convertFailure(which) {
+  const { failAt, service } = SWITCHES[which] ?? fail("Usage: convert-failure <host|coordinator>");
+  const legacy = loadState("legacy.json");
+  const { exited } = startUpgrade();
+  await waitReached([failAt], exited);
+  const target = launchdTarget(legacy.services[service]);
+  // The job exists a moment after the journal entry; boot it out as soon as it does.
+  for (let wait = 0; wait < 400; wait += 1) {
+    if (run("launchctl", ["bootout", target], { check: false }).status === 0) break;
+    await sleep(50);
+  }
+  if ((await exited) === 0) fail(`The upgrade succeeded although the ${which} job was removed.`);
+  assertLegacyRestored(`after a forced ${which} failure`);
+}
+
+/** `kill -9` inside one switch, then one rerun, which must finish the conversion. */
+async function convertKill(which) {
+  const { points } = SWITCHES[which] ?? fail("Usage: convert-kill <host|coordinator>");
+  const { child, exited } = startUpgrade();
+  const record = await waitReached(points, exited);
+  const lock = path.join(CONTRACT.home, "state", "upgrade.lock");
+  const engine = readJsonFile(lock).pid;
+  process.kill(engine, "SIGKILL");
+  child.kill("SIGKILL");
+  await exited;
+  step(`killed the installer (process ${engine}) while ${record.reached}`);
+  // A killed run cannot release its lock; the installer names the file to remove.
+  rmSync(lock, { force: true });
+  upgrade();
+}
+
+async function assertConverted() {
+  const legacy = loadState("legacy.json");
+  const journal = readJsonFile(installJournal());
+  const { paths, services } = journal.plan;
+  const standard = path.join(paths.host, "releases", "host-current");
+  if (paths.hostReleaseLink !== standard)
+    fail(`The installer records ${paths.hostReleaseLink}, not ${standard}.`);
+  const config = readJsonFile(paths.coordinatorConfig);
+  if (config.sourceUpdates) fail("The configuration still has sourceUpdates.");
+  if (config.deployment.hostReleaseLink !== standard)
+    fail(`deployment.hostReleaseLink is ${config.deployment.hostReleaseLink}.`);
+  if (config.webDistDir !== path.join(paths.coordinatorReleaseLink, WEB_UI))
+    fail(`webDistDir is ${config.webDistDir}.`);
+  const loaded = run("launchctl", ["print", launchdTarget(services.host)]).stdout;
+  const present = MANAGED.filter((name) => loaded.includes(`${name} => `));
+  if (present.length) fail(`The loaded Host job still sets ${present.join(" and ")}.`);
+  if (!loaded.includes(`\t\t${path.join(standard, SUPERVISOR)}\n`))
+    fail(`The loaded Host job does not start through ${standard}.`);
+  const head = run("git", ["-C", repoRoot, "rev-parse", "HEAD"]).stdout.trim();
+  const selected = realpathSync(standard);
+  if (selected !== realpathSync(path.join(path.dirname(standard), head)))
+    fail(`${standard} selects ${selected}, not the release built beside it.`);
+  if (!existsSync(legacy.link)) fail(`The old link ${legacy.link} was removed.`);
+  const origin = CONTRACT.localUrl(readStatus())?.replace(/\/$/, "");
+  const page = await httpRequest(`${origin}/`);
+  if (page.status !== 200 || !/<html/i.test(page.body))
+    fail(`The interface answered ${page.status} from the installed release.`);
+  step(`converted: the Host starts through ${standard} and the interface loads from the release`);
+}
+
+/**
+ * Upgrades once more, to an empty commit on top of this checkout, and checks the installer
+ * took the path every installation takes: a Host switch and a coordinator switch, no conversion.
+ */
+function secondUpgrade() {
+  const next = path.join(stateDir, "next-source");
+  run("git", ["-C", repoRoot, "worktree", "add", "--detach", next, "HEAD"]);
+  run("git", [
+    "-C",
+    next,
+    "-c",
+    "user.name=install-tests",
+    "-c",
+    "user.email=install-tests@example.invalid",
+    "commit",
+    "--allow-empty",
+    "--quiet",
+    "-m",
+    "A second release for the upgrade after conversion",
+  ]);
+  const result = run("bash", ["-s", "--", "--yes", "--no-open"], {
+    input: readFileSync(path.join(next, "install.sh")),
+    env: { ...process.env, VORTEO_INSTALL_SOURCE: next },
+    check: false,
+  });
+  process.stdout.write(result.stdout ?? "");
+  process.stderr.write(result.stderr ?? "");
+  if (result.status !== 0 || !/^VORTEO_STATUS upgraded /m.test(result.stdout))
+    fail(`The second upgrade exited ${result.status} without reporting an upgrade.`);
+  const steps = readJsonFile(path.join(CONTRACT.home, "state", "upgrade.json")).plan.steps;
+  if (!steps.includes("upgrade-host") || steps.includes("upgrade-convert"))
+    fail(`The second upgrade ran ${steps.join(", ")}.`);
+  const { paths } = readJsonFile(installJournal()).plan;
+  const head = run("git", ["-C", next, "rev-parse", "HEAD"]).stdout.trim();
+  if (path.basename(realpathSync(paths.hostReleaseLink)) !== head)
+    fail("The Host does not run the second release.");
+  step("the second upgrade switched the Host and coordinator directly");
+}
+
 // Uninstall -----------------------------------------------------------------
 
 async function uninstall() {
@@ -746,6 +1040,11 @@ const COMMANDS = {
   "assert-identity": assertIdentity,
   "assert-shared-projects": assertSharedProjects,
   "assert-no-docker": assertNoDocker,
+  "reshape-source-updates": reshapeSourceUpdates,
+  "convert-failure": convertFailure,
+  "convert-kill": convertKill,
+  "assert-converted": assertConverted,
+  "second-upgrade": secondUpgrade,
   uninstall,
   diagnose,
 };

@@ -43,6 +43,18 @@ export function createLaunchdManager({
       return false;
     }
   }
+  /** bootout returns before launchd releases the label, so an early bootstrap can fail. */
+  async function bootstrap(label) {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        await run(LAUNCHCTL, ["bootstrap", `gui/${uid}`, file(label)]);
+        return;
+      } catch (error) {
+        if (attempt >= 5) throw error;
+        await sleep(1000);
+      }
+    }
+  }
   return {
     kind: "launchd",
     directory,
@@ -59,8 +71,7 @@ export function createLaunchdManager({
     },
     isRegistered,
     async start(label) {
-      if (!(await isRegistered(label)))
-        await run(LAUNCHCTL, ["bootstrap", `gui/${uid}`, file(label)]);
+      if (!(await isRegistered(label))) await bootstrap(label);
     },
     /** Reloads the written definition: launchd keeps the loaded copy until bootout. */
     async reload(label) {
@@ -70,18 +81,19 @@ export function createLaunchdManager({
         // fails with "5: Input/output error".
         for (let wait = 0; wait < 40 && (await isRegistered(label)); wait += 1) await sleep(250);
       }
-      for (let attempt = 1; ; attempt += 1) {
-        try {
-          await run(LAUNCHCTL, ["bootstrap", `gui/${uid}`, file(label)]);
-          return;
-        } catch (error) {
-          if (attempt >= 5) throw error;
-          await sleep(1000);
-        }
-      }
+      await bootstrap(label);
     },
+    /**
+     * Restarts a loaded job. A label that is not loaded, as an installer killed between a stop
+     * and a start leaves it, cannot be kickstarted and is loaded from its file instead.
+     */
     async restart(label) {
-      await run(LAUNCHCTL, ["kickstart", "-k", target(label)]);
+      try {
+        await run(LAUNCHCTL, ["kickstart", "-k", target(label)]);
+      } catch (error) {
+        if (await isRegistered(label)) throw error;
+        await bootstrap(label);
+      }
     },
     async stop(label) {
       if (await isRegistered(label)) await run(LAUNCHCTL, ["bootout", target(label)]);
