@@ -2,6 +2,7 @@ import type { ProviderRemovalPlan } from "@getpaseo/protocol/provider-removal";
 import type { ProviderAccountSupport, ProviderLaunch } from "@getpaseo/plugin/server/provider";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
+import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
 import { homedir } from "node:os";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
@@ -76,6 +77,41 @@ const GENERIC_SIGN_OUT_TIMEOUT_MS = 15_000;
 const ACCOUNT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
+ * Guards against running `agy logout` inside a legacy Dev home holding an access-only
+ * token projected by an earlier build, which could otherwise revoke the Home Host's grant.
+ */
+async function hasProjectedAntigravityToken(accountDir: string): Promise<boolean> {
+  const stateDir = path.join(accountDir, ".vorteo-signin");
+  const journal = path.join(stateDir, "projection.json");
+  try {
+    const dirStat = await lstat(stateDir);
+    if (dirStat.isDirectory() && !dirStat.isSymbolicLink()) {
+      const fileStat = await lstat(journal);
+      if (fileStat.isFile() && !fileStat.isSymbolicLink()) return true;
+    }
+  } catch {
+    // No projection journal; inspect the token file directly.
+  }
+  const tokenPath = path.join(accountDir, ".gemini", "antigravity-cli", "antigravity-oauth-token");
+  try {
+    const tokenStat = await lstat(tokenPath);
+    if (!tokenStat.isFile() || tokenStat.isSymbolicLink()) return false;
+    const raw: unknown = JSON.parse(await readFile(tokenPath, "utf8"));
+    if (!raw || typeof raw !== "object") return false;
+    const record = raw as Record<string, unknown>;
+    const token =
+      record.token && typeof record.token === "object"
+        ? (record.token as Record<string, unknown>)
+        : record;
+    const access = typeof token.access_token === "string" ? token.access_token.trim() : "";
+    const refresh = typeof token.refresh_token === "string" ? token.refresh_token.trim() : "";
+    return access.length > 0 && refresh.length === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Invokes plugin-provided account sign-out with a 15-second timeout and converts any failure
  * into a non-blocking warning string so removal can still proceed.
  */
@@ -88,10 +124,13 @@ export async function signOutGenericAccount(input: {
   if (!signOut) return undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const signOutPromise = signOut({
-      launch: input.launch as ProviderLaunch,
-      accountDir: input.accountDir,
-    });
+    const signOutPromise = (async () => {
+      if (await hasProjectedAntigravityToken(input.accountDir)) return undefined;
+      return signOut({
+        launch: input.launch as ProviderLaunch,
+        accountDir: input.accountDir,
+      });
+    })();
     // Avoid unhandled rejection if the 15s timeout wins the race.
     void signOutPromise.catch(() => {});
     const timeoutPromise = new Promise<never>((_, reject) => {

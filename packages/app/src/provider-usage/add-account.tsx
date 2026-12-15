@@ -575,21 +575,23 @@ function UnlockedAddProviderAccountButton({
 
 function resolveGenericSheetGate(input: {
   supported: boolean;
-  serverCount: number;
   canManage: boolean;
   inInstallation: boolean;
+  hasLegacyContainer: boolean;
+  isContainerTarget: boolean;
   interactiveGeneric: boolean;
 }): string | null {
+  if (
+    input.isContainerTarget ||
+    (input.inInstallation && input.interactiveGeneric && input.hasLegacyContainer)
+  ) {
+    return "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.";
+  }
   if (!input.supported) {
-    return input.serverCount > 1
-      ? "Update every installation environment to add accounts here."
-      : "Update this host to add accounts here.";
+    return "Update this host to add accounts here.";
   }
   if (!input.canManage) {
     return "This connection needs permission to manage the host before it can add an account.";
-  }
-  if (input.inInstallation && input.interactiveGeneric && input.serverCount > 1) {
-    return "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.";
   }
   return null;
 }
@@ -615,7 +617,17 @@ function GenericAccountSheet({
   const installation = readExecutionInstallation();
   const installationServerIds = installation?.environments.map(({ serverId }) => serverId) ?? [];
   const inInstallation = installationServerIds.includes(props.serverId);
-  const serverIds = inInstallation ? installationServerIds : [props.serverId];
+  const hostServerIds =
+    installation?.environments
+      .filter((environment) => environment.kind === "host")
+      .map(({ serverId }) => serverId) ?? [];
+  const hasLegacyContainer = Boolean(
+    installation?.environments.some((environment) => environment.kind === "container"),
+  );
+  const isContainerTarget =
+    findInstallationEnvironment(installation, props.serverId)?.kind === "container";
+  // Generic plugin accounts live strictly on the Home Host; legacy Dev containers are excluded.
+  const serverIds = inInstallation && hostServerIds.length > 0 ? hostServerIds : [props.serverId];
   const support = useHostFeatureMap(serverIds, "genericAccountCreation");
   const supported = serverIds.every((serverId) => support.get(serverId) === true);
   const interactiveGeneric =
@@ -646,9 +658,10 @@ function GenericAccountSheet({
   );
   const message = resolveGenericSheetGate({
     supported,
-    serverCount: serverIds.length,
     canManage,
     inInstallation,
+    hasLegacyContainer,
+    isContainerTarget,
     interactiveGeneric,
   });
   if (!message && config) {
@@ -755,14 +768,21 @@ function useGenericAccountForm({
         if (!current) throw new Error("Reconnect to the host and try again.");
         const options = buildValidatedOptions(accounts.fields, live.current.fieldValues);
         const installation = readExecutionInstallation();
-        if (installation?.environments.some((environment) => environment.serverId === serverId)) {
+        const hostServerIds =
+          installation?.environments
+            .filter((environment) => environment.kind === "host")
+            .map((environment) => environment.serverId) ?? [];
+        if (
+          installation?.environments.some((environment) => environment.serverId === serverId) &&
+          hostServerIds.length > 0
+        ) {
           const shared = await createSharedAccountDefinition(
             {
               creationId,
               name,
               provider: "generic",
               baseProviderId,
-              serverIds: installation.environments.map((environment) => environment.serverId),
+              serverIds: hostServerIds,
               ...(options ? { options } : {}),
             },
             { read: () => requestInstallationSettings(), save: requestInstallationSettings },

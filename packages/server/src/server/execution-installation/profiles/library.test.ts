@@ -454,7 +454,7 @@ describe("fix round 1: storage and migration", () => {
     expect(refusal).not.toBeInstanceOf(ProfileSharingConflict);
     expect(refusal).toMatchObject({
       code: "profile_sharing_refused",
-      message: "Update every environment before changing a worker team.",
+      message: "Update the Host before changing a worker team.",
     });
     // Deleting a profile an environment's earlier id still names is refused the same way.
     const pruned = structuredClone(journal.state.providers);

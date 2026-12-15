@@ -365,3 +365,48 @@ it("runs signOutGenericAccount with non-blocking warnings on errors, warnings, a
     vi.useRealTimers();
   }
 });
+
+it("skips plugin sign-out when an Antigravity home holds a pre-cut projected credential, but runs sign-out on a normal Host home", async () => {
+  const signOut = vi.fn(async () => ({}));
+  const support: ProviderAccountSupport = {
+    loginMode: "oauth-code",
+    buildEnv: ({ accountDir }) => ({ HOME: accountDir }),
+    signOut,
+  };
+
+  // Marker 1: .vorteo-signin/projection.json written by the pre-cut staging build.
+  const projectedByJournal = mkdtempSync(path.join(tmpdir(), "agy-projected-journal-"));
+  homes.push(projectedByJournal);
+  mkdirSync(path.join(projectedByJournal, ".vorteo-signin"), { recursive: true });
+  writeFileSync(path.join(projectedByJournal, ".vorteo-signin", "projection.json"), "{}");
+  await expect(
+    signOutGenericAccount({ accountSupport: support, accountDir: projectedByJournal }),
+  ).resolves.toBeUndefined();
+  expect(signOut).not.toHaveBeenCalled();
+
+  // Marker 2: access-only antigravity-oauth-token without a refresh_token.
+  const projectedByToken = mkdtempSync(path.join(tmpdir(), "agy-projected-token-"));
+  homes.push(projectedByToken);
+  mkdirSync(path.join(projectedByToken, ".gemini", "antigravity-cli"), { recursive: true });
+  writeFileSync(
+    path.join(projectedByToken, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+    JSON.stringify({ token: { access_token: "access-only" } }),
+  );
+  await expect(
+    signOutGenericAccount({ accountSupport: support, accountDir: projectedByToken }),
+  ).resolves.toBeUndefined();
+  expect(signOut).not.toHaveBeenCalled();
+
+  // Normal Home Host home with a refresh_token still invokes sign-out.
+  const hostHome = mkdtempSync(path.join(tmpdir(), "agy-host-home-"));
+  homes.push(hostHome);
+  mkdirSync(path.join(hostHome, ".gemini", "antigravity-cli"), { recursive: true });
+  writeFileSync(
+    path.join(hostHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"),
+    JSON.stringify({ token: { access_token: "access", refresh_token: "refresh" } }),
+  );
+  await expect(
+    signOutGenericAccount({ accountSupport: support, accountDir: hostHome }),
+  ).resolves.toBeUndefined();
+  expect(signOut).toHaveBeenCalledOnce();
+});

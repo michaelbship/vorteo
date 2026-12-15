@@ -25,7 +25,6 @@ import {
   useClaudeSignInUpgradeAvailable,
   useProviderLogin,
   useSharedInstallationSignIn,
-  useSharedInstallationSignInStatus,
 } from "./use-provider-login";
 import type {
   ProviderAccountMetadata,
@@ -143,8 +142,7 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.permissions,
   );
   // Installation accounts sign in through the coordinator, whichever environment opened this.
-  const sharedStatus = useSharedInstallationSignInStatus(serverId, provider, providerId, accounts);
-  const shared = sharedStatus.shared;
+  const shared = useSharedInstallationSignIn(serverId, provider, providerId);
   const installation = readExecutionInstallation();
   const inInstallation = Boolean(
     installation?.environments.some((environment) => environment.serverId === serverId),
@@ -183,8 +181,8 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
 }
 
 function LoginPanelContent(props: LoginPanelProps) {
-  const { provider = "codex", serverId, providerId, accounts } = props;
-  const shared = useSharedInstallationSignIn(serverId, provider, providerId, accounts);
+  const { provider = "codex", serverId, providerId } = props;
+  const shared = useSharedInstallationSignIn(serverId, provider, providerId);
   if (provider === "claude" && shared && !claudeProviderConnectsToInstallation(providerId))
     return (
       <Text style={styles.text}>

@@ -97,6 +97,14 @@ export class GatewayKeyDeliveryService {
 
     const match = gatewayDefinitionForDelivery(authority.settings, delivery);
     if (delivery.values.key === undefined) {
+      // Legacy Dev containers never receive gateway definitions in admission; a stale Dev
+      // binding that never received a key still accepts keyless withdrawal as a clean no-op.
+      if (
+        authority.environment === "container" &&
+        delivery.providerId.startsWith("gateway-account-")
+      ) {
+        return;
+      }
       // A generation that wrote a copy can withdraw it after its binding disappears from policy.
       if (!match && !previous) throw new ProviderSecretsDeliveryError();
       return;

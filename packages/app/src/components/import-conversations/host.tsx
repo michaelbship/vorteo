@@ -73,11 +73,13 @@ export function useOpenImportConversations(): {
   const chooseHost = useHostChooser();
   const openSheet = useImportConversationsStore((state) => state.open);
   const openForHost = useCallback(
-    (serverId: string) =>
+    (serverId: string) => {
+      if (!isImportableConversationHost({ serverId })) return;
       openSheet({
         serverId,
         batch: selectHostFeature(useSessionStore.getState(), serverId, "conversationImport"),
-      }),
+      });
+    },
     [openSheet],
   );
   const open = useCallback(

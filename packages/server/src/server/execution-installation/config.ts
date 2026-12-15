@@ -401,6 +401,7 @@ export function parseInstallationConfig(text: string): InstallationConfig {
     throw new Error("Host and container daemon credentials must be distinct");
   }
   validateEnvironmentSet(config);
+  validateGateRoute(config);
   validateAccess(config);
   return config;
 }
@@ -418,6 +419,21 @@ function validateEnvironmentSet(config: InstallationConfig): void {
     );
   if (!config.container && (config.containerSourceUpdates || config.deployment?.containerDirectory))
     throw new Error("Dev container settings require a configured Dev container");
+}
+
+/** The gate route's authority never overlaps what the owner interface is served on. */
+function validateGateRoute(config: InstallationConfig): void {
+  const route = config.access?.gateRoute;
+  if (!route) return;
+  const ownerAuthorities = [
+    `127.0.0.1:${config.listenPort}`,
+    `localhost:${config.listenPort}`,
+    new URL(config.public.origin).host,
+    ...(config.recoveryOrigin ? [new URL(config.recoveryOrigin).host] : []),
+    ...(config.redirectOrigins ?? []).map((origin) => new URL(origin).host),
+  ];
+  if (ownerAuthorities.includes(route.authority))
+    throw new Error("The gate route authority must not be an owner authority");
 }
 
 function validateAccess(config: InstallationConfig): void {

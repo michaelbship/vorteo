@@ -1,4 +1,5 @@
-import { projectInstallationProviders } from "./providers.js";
+import { isHostOnlyProviderDefinition, projectInstallationProviders } from "./providers.js";
+import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import { installationResourceRevision } from "./resource-bindings.js";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { DEFAULT_TERMINAL_PROFILES } from "@getpaseo/protocol/terminal-profiles";
@@ -141,18 +142,34 @@ function daemonDefinitions(
   });
 }
 
+function projectedProviderDefinitions(
+  definitions: readonly InstallationProvider[] | undefined,
+  environmentKind: ExecutionEnvironmentKind | undefined,
+): InstallationProvider[] | undefined {
+  if (!definitions) return undefined;
+  if (environmentKind === "container") {
+    return definitions.filter((definition) => !isHostOnlyProviderDefinition(definition));
+  }
+  return [...definitions];
+}
+
 export function projectInstallationSettings(
   settings: InstallationSettings,
   serverId: string,
   localConfig: MutableDaemonConfig,
   installationInstructions = "",
+  environmentKind?: ExecutionEnvironmentKind,
 ) {
   const exclusions = settings.resourceExclusions[serverId];
+  const projectedDefinitions = projectedProviderDefinitions(
+    settings.providerDefinitions,
+    environmentKind,
+  );
   let effectiveProviders = localConfig.providers;
-  if (settings.providerDefinitions) {
+  if (projectedDefinitions) {
     try {
       effectiveProviders = projectInstallationProviders(
-        settings.providerDefinitions,
+        projectedDefinitions,
         serverId,
         localConfig.providers,
         exclusions?.providerIds,
@@ -231,10 +248,10 @@ export function projectInstallationSettings(
     ...(settings.browserTools
       ? { browserTools: { enabled: settings.browserTools.enabled && !exclusions?.browserTools } }
       : {}),
-    ...(settings.providerDefinitions
+    ...(projectedDefinitions
       ? {
           installationProviderPolicy: {
-            definitions: daemonDefinitions(settings.providerDefinitions, localConfig),
+            definitions: daemonDefinitions(projectedDefinitions, localConfig),
             excludedIds: exclusions?.providerIds ?? [],
           },
         }

@@ -1487,7 +1487,7 @@ test("S6: a profile refusal answers 400 with its sentence and code; only a stale
   });
   expect(refused.status).toBe(400);
   expect(await refused.json()).toEqual({
-    error: "Update every environment before changing a worker team.",
+    error: "Update the Host before changing a worker team.",
     code: "profile_sharing_refused",
   });
   // Another save moves the revision on; a save from the earlier read is the one conflict.

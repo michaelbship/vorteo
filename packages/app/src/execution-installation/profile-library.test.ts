@@ -73,7 +73,7 @@ describe("the save contract with the coordinator (S6)", () => {
     await expect(
       requestProfileLibrary(save, reply(409, { error: "Revision 3 is stale" })),
     ).rejects.toBeInstanceOf(ProfileLibraryChanged);
-    const sentence = "Update every environment before changing a worker team.";
+    const sentence = "Update the Host before changing a worker team.";
     const refused = requestProfileLibrary(
       save,
       reply(400, { error: sentence, code: "profile_sharing_refused" }),

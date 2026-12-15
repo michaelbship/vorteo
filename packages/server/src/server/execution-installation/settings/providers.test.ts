@@ -450,8 +450,9 @@ test("generic managed accounts validate baseProviderId bindings and skip exclude
     }),
   ).toThrow("deterministic binding IDs");
 
-  expect(installationAccountBindingsComplete([definition], "host")).toBe(true);
+  expect(installationAccountBindingsComplete([definition], "host", [], "host")).toBe(true);
   expect(installationAccountBindingsComplete([definition], "dev")).toBe(false);
+  expect(installationAccountBindingsComplete([definition], "dev", [], "container")).toBe(true);
   expect(installationAccountBindingsComplete([definition], "dev", [definition.id])).toBe(true);
 
   const localHost: ProviderOverrides = {

@@ -1,4 +1,4 @@
-import { validateProviderAccountSetup } from "./providers.js";
+import { isHostOnlyProviderDefinition, validateProviderAccountSetup } from "./providers.js";
 import {
   ACCOUNT_ORDER_MOVES_SETTINGS_FILE,
   type HeldAccountOrderMoves,
@@ -482,7 +482,7 @@ async function prepareProviderAccountDefinition(
   validateProviderAccountSetup(definition);
   const setup = definition.accountSetup;
   if (!setup || !Object.hasOwn(definition.bindings, serverId)) return;
-  if (setup.provider === "gateway" && environmentKind !== "host") return;
+  if (isHostOnlyProviderDefinition(definition) && environmentKind !== "host") return;
   const features = client.getLastServerInfoMessage()?.features;
   // An older daemon never receives gateway definitions (see the projection filter
   // below), so its binding waits for an update instead of holding back every other
@@ -742,8 +742,10 @@ export function createInstallationSettings(
             ...patch,
             installationProviderPolicy: {
               ...projection,
-              definitions: projection.definitions.filter(
-                (provider) => provider.accountSetup?.provider !== "gateway",
+              definitions: projection.definitions.filter((provider) =>
+                environment.kind !== "host"
+                  ? !isHostOnlyProviderDefinition(provider)
+                  : provider.accountSetup?.provider !== "gateway",
               ),
             },
           };

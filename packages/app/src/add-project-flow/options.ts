@@ -3,6 +3,7 @@ import {
   parseGitHubRemoteUrl,
   parseGitRemoteLocation,
 } from "@getpaseo/protocol/git-remote";
+import { isImportableConversationHost } from "@/components/import-conversations/host-filter";
 import { shortenPath } from "@/utils/shorten-path";
 import type { AddProjectHost, GithubRepositoryChoice } from "./model";
 
@@ -79,13 +80,15 @@ export function buildAddProjectMethods(host: AddProjectHost): AddProjectMethodOp
     description: githubMethodDescription(host),
     disabled: !host.canCloneGithubRepositories,
   });
-  options.push(importConversationsMethod(host));
+  if (isImportableConversationHost(host)) {
+    options.push(importConversationsMethod(host));
+  }
   return options;
 }
 
 // Every new project lives in the Projects folder, so choosing and cloning are all there is.
 function projectsFolderMethods(host: AddProjectHost, root: string): AddProjectMethodOption[] {
-  return [
+  const options: AddProjectMethodOption[] = [
     {
       id: "open-folder",
       label: "Choose a folder",
@@ -97,8 +100,11 @@ function projectsFolderMethods(host: AddProjectHost, root: string): AddProjectMe
       description: githubMethodDescription(host),
       disabled: !host.canCloneGithubRepositories,
     },
-    importConversationsMethod(host),
   ];
+  if (isImportableConversationHost(host)) {
+    options.push(importConversationsMethod(host));
+  }
+  return options;
 }
 
 // Not a new folder at all: a conversation started outside Vorteo brings its own project with it.

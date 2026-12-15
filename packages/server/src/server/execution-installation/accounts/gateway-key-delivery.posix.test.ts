@@ -367,3 +367,12 @@ test("a container daemon refuses gateway key writes while accepting keyless with
   expect((await f.request({ ...f.delivery, revision: 2, values: {} })).status).toBe(200);
   expect(await f.hostKeys.keyFor(f.id, ADDRESS)).toEqual({ outcome: "missing" });
 });
+
+test("a container daemon accepts keyless withdrawal as a no-op even without a projected definition or prior journal", async () => {
+  const f = await fixture({ environment: "container" });
+  f.authority.settings.providerDefinitions = [];
+  const response = await f.request({ ...f.delivery, values: {} });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ kind: "gateway", phase: "applied", conflicts: [] });
+  expect(await f.hostKeys.keyFor(f.id, ADDRESS)).toEqual({ outcome: "missing" });
+});

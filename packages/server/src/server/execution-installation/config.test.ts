@@ -288,6 +288,19 @@ describe("Host-only, local-only and deployment configuration", () => {
     await expect(
       read({ ...input, access: { remote: "tailscale", gateRoute: { authority: "http://gate" } } }),
     ).rejects.toThrow();
+    await expect(
+      read({
+        ...input,
+        public: { ...input.public, origin: "https://example.test:8443" },
+        access: { remote: "tailscale", gateRoute: { authority: "example.test:8443" } },
+      }),
+    ).rejects.toThrow("owner authority");
+    await expect(
+      read({
+        ...input,
+        access: { remote: "tailscale", gateRoute: { authority: "127.0.0.1:4000" } },
+      }),
+    ).rejects.toThrow("owner authority");
   });
 });
 

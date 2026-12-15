@@ -61,12 +61,11 @@ function resolveSharedSignInDecision(input: {
   return false;
 }
 
-export function useSharedInstallationSignInStatus(
+export function useSharedInstallationSignIn(
   serverId: string | null,
   provider: string,
   providerId?: string,
-  _accounts?: ProviderAccountMetadata,
-): { shared: boolean; pending: boolean } {
+): boolean {
   const ownerAllowed = useOwnerAllowed(serverId);
   const installation = readExecutionInstallation();
   const inInstallation = Boolean(
@@ -89,22 +88,12 @@ export function useSharedInstallationSignInStatus(
     dataShape: "value",
     retry: false,
   });
-  const shared = resolveSharedSignInDecision({
+  return resolveSharedSignInDecision({
     inInstallation,
     provider,
     codexAvailable: codex.data,
     codexAccountShared: codexAccount.data,
   });
-  return { shared, pending: false };
-}
-
-export function useSharedInstallationSignIn(
-  serverId: string | null,
-  provider: string,
-  providerId?: string,
-  accounts?: ProviderAccountMetadata,
-): boolean {
-  return useSharedInstallationSignInStatus(serverId, provider, providerId, accounts).shared;
 }
 
 /**
@@ -284,13 +273,13 @@ export function useProviderLogin(
   providerId: string,
   provider: string = "codex",
   flow: ProviderLoginFlow = "connect",
-  accounts?: ProviderAccountMetadata,
+  _accounts?: ProviderAccountMetadata,
 ) {
   const client = useHostRuntimeClient(serverId ?? "");
   const hostConnected = useHostRuntimeIsConnected(serverId ?? "");
   const ownerAllowed = useOwnerAllowed(serverId);
   const installation = readExecutionInstallation();
-  const shared = useSharedInstallationSignIn(serverId, provider, providerId, accounts);
+  const shared = useSharedInstallationSignIn(serverId, provider, providerId);
   const sharedProvider = resolveSharedInstallationProvider(provider);
   const sharedClaude = shared && provider === "claude";
   const connected = ownerAllowed && (shared || hostConnected);

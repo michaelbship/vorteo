@@ -11,7 +11,6 @@ import {
   useClaudeSignInUpgradeAvailable,
   useProviderLogin,
   useSharedInstallationSignIn,
-  useSharedInstallationSignInStatus,
 } from "./use-provider-login";
 
 const sessionState = vi.hoisted(() => ({
@@ -52,7 +51,6 @@ vi.mock("./codex-adoption", () => ({
 vi.mock("./use-provider-login", () => ({
   useProviderLogin: vi.fn(),
   useSharedInstallationSignIn: vi.fn(),
-  useSharedInstallationSignInStatus: vi.fn(),
   useClaudeSignInUpgradeAvailable: vi.fn(),
 }));
 vi.mock("@/stores/session-store", () => ({
@@ -117,7 +115,6 @@ beforeEach(async () => {
   sessionState.genericAccountCreation = true;
   sessionState.installation = null;
   vi.mocked(useSharedInstallationSignIn).mockReturnValue(false);
-  vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: false });
   vi.mocked(useClaudeSignInUpgradeAvailable).mockReturnValue(false);
   await page.viewport(1280, 800);
 });
@@ -276,7 +273,6 @@ test("preserves claude-browser-login and claude-login-code test IDs", async () =
 
 test("allows direct Home Host Antigravity sign-in on a Host-only installation and fails closed on a legacy multi-environment installation", () => {
   vi.mocked(useSharedInstallationSignIn).mockReturnValue(false);
-  vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: false });
   vi.mocked(useProviderLogin).mockReturnValue(makeLogin({ status: "idle" }));
 
   // Host-only installation: managed Antigravity account signs in directly on Home Host.
@@ -329,7 +325,6 @@ test("shows CLI note for unlinked default antigravity entry inside an installati
     environments: [{ kind: "host", serverId: "host" }],
   };
   vi.mocked(useSharedInstallationSignIn).mockReturnValue(false);
-  vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: false });
   vi.mocked(useProviderLogin).mockReturnValue(makeLogin({ status: "idle" }));
 
   renderPanel({
@@ -351,7 +346,6 @@ test("shows CLI note for unlinked default antigravity entry inside an installati
 
 test("allows non-Antigravity OAuth plugin in Host-only installation and fails closed in multi-environment installation", () => {
   vi.mocked(useSharedInstallationSignIn).mockReturnValue(false);
-  vi.mocked(useSharedInstallationSignInStatus).mockReturnValue({ shared: false, pending: false });
   vi.mocked(useProviderLogin).mockReturnValue(makeLogin({ status: "idle" }));
 
   // Host-only (#1003) installation: single environment allows local interactive sign-in.

@@ -9,7 +9,7 @@ In this fork, daemon commands, provider credentials and project paths belong to 
 
 ## Reference guides (read only what matches the task)
 
-- [Plans, handoffs, and installation delivery](references/plans-and-delivery.md) — formal planning, carrying approved plans into new threads, and Lab/Host/Dev installation updates.
+- [Plans, handoffs, and installation delivery](references/plans-and-delivery.md) — formal planning, carrying approved plans into new threads, and Lab, Host, and Worker installation updates.
 - [Media previews and question attachments](references/media-and-questions.md) — inline audio/video Markdown links and `update_questions` option `media` payloads.
 - [Connected hosts, projects, and CLI semantics](references/hosts-and-cli.md) — remote `serverId` orchestration, CLI project registry, and `paseo` CLI equivalents.
 

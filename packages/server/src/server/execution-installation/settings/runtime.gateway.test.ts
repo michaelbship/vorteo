@@ -47,6 +47,17 @@ const claude: InstallationProvider = {
   bindings: { "dev-id": "claude-account-c6c1b1f0-5b0f-4d7e-9b44-1f1e8d0c2a11" },
   policy: { label: "Work" },
 };
+const generic: InstallationProvider = {
+  id: "managed/generic-custom",
+  providerType: "custom",
+  accountSetup: {
+    provider: "generic",
+    baseProviderId: "custom",
+    creationId: "d7d2c2f1-6c10-4e8f-8c55-2a2f9e1d3b22",
+  },
+  bindings: { "dev-id": "custom-account-d7d2c2f1-6c10-4e8f-8c55-2a2f9e1d3b22" },
+  policy: { label: "Custom API" },
+};
 
 function containerEnvironment() {
   const client = {
@@ -54,12 +65,14 @@ function containerEnvironment() {
       features: {
         installationSettingsAuthority: true,
         claudeAccountCreation: true,
+        genericAccountCreation: true,
         installationGatewayAccounts: true,
         gatewayAccountCreation: true,
         gatewayKeyDelivery: true,
       },
     }),
     createGatewayAccount: vi.fn(async () => undefined),
+    createProviderAccount: vi.fn(async () => undefined),
     createClaudeAccount: vi.fn(async () => undefined),
     patchDaemonConfig: vi.fn(async (patch: unknown) => ({ config: patch })),
     close: vi.fn(async () => undefined),
@@ -77,11 +90,14 @@ function containerEnvironment() {
   return { client, environment };
 }
 
-test("a container environment never supports, creates, or receives model gateway accounts", async () => {
+test("a container environment never supports, creates, or receives model gateway or generic plugin accounts", async () => {
   const { client, environment } = containerEnvironment();
   await expect(environment.supportsGatewayAccounts?.()).resolves.toBe(false);
-  await expect(environment.prepareProviderAccounts([gateway, claude])).resolves.toBeUndefined();
+  await expect(
+    environment.prepareProviderAccounts([gateway, generic, claude]),
+  ).resolves.toBeUndefined();
   expect(client.createGatewayAccount).not.toHaveBeenCalled();
+  expect(client.createProviderAccount).not.toHaveBeenCalled();
   expect(client.createClaudeAccount).toHaveBeenCalledExactlyOnceWith(
     claude.accountSetup!.creationId,
     "Work",
@@ -90,7 +106,7 @@ test("a container environment never supports, creates, or receives model gateway
   await environment.patch({
     installationProviderPolicy: {
       revision: 1,
-      definitions: [gateway, claude],
+      definitions: [gateway, generic, claude],
       exclusions: [],
     },
   });

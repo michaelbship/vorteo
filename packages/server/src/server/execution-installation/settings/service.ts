@@ -10,6 +10,7 @@ import {
   gatewayBindingsMissing,
   installationAccountBindingsComplete,
   installationProvidersSettled,
+  isHostOnlyProviderDefinition,
   mergeInstallationProviders,
   readInstallationProviders,
   validateProviderAccountSetup,
@@ -1029,6 +1030,7 @@ export class InstallationSettingsService {
         (definition) =>
           !definition.removed &&
           definition.accountSetup &&
+          !(environment.kind === "container" && isHostOnlyProviderDefinition(definition)) &&
           Object.hasOwn(definition.bindings, environment.serverId) &&
           !excluded.includes(definition.id),
       ) ?? [];
@@ -1090,6 +1092,7 @@ export class InstallationSettingsService {
         environment.serverId,
         localConfig,
         environment.installationInstructions,
+        environment.kind,
       );
     } catch (error) {
       if (!(error instanceof InstallationAccountBindingUnavailable)) throw error;
@@ -1117,7 +1120,11 @@ export class InstallationSettingsService {
       pluginsSettled &&
       (!state.settings.providerDefinitions ||
         installationProvidersSettled(
-          state.settings.providerDefinitions,
+          environment.kind === "container"
+            ? state.settings.providerDefinitions.filter(
+                (definition) => !isHostOnlyProviderDefinition(definition),
+              )
+            : state.settings.providerDefinitions,
           environment.serverId,
           localConfig.providers,
           state.settings.resourceExclusions[environment.serverId]?.providerIds,

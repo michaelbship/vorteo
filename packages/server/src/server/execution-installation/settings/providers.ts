@@ -162,6 +162,15 @@ export function installationProvidersSettled(
   );
 }
 
+/**
+ * Model gateways and generic plugin accounts live strictly on the Home Host; legacy Dev
+ * containers are never provisioned, bound, or projected for them.
+ */
+export function isHostOnlyProviderDefinition(definition: InstallationProvider): boolean {
+  const provider = definition.accountSetup?.provider;
+  return provider === "gateway" || provider === "generic";
+}
+
 /** A projected policy is not a complete account connection when an environment has no binding. */
 export function installationAccountBindingsComplete(
   definitions: readonly InstallationProvider[],
@@ -172,9 +181,8 @@ export function installationAccountBindingsComplete(
   return definitions.every((definition) => {
     const inactive = definition.removed || definition.policy.enabled === false;
     if (inactive || excludedIds.includes(definition.id)) return true;
-    // Model gateway accounts live strictly on the Home Host; legacy Dev containers are never bound.
-    if (environmentKind === "container" && definition.accountSetup?.provider === "gateway")
-      return true;
+    // Model gateways and generic plugin accounts live strictly on the Home Host.
+    if (environmentKind === "container" && isHostOnlyProviderDefinition(definition)) return true;
     // An environment's built-in provider entry (local id equal to its type, no account)
     // belongs to that environment by identity; another environment can never be missing it.
     // A named account, even one defined in a single environment, still needs every binding.

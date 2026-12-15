@@ -2152,18 +2152,23 @@ test("generic account setup validates baseProviderId and deterministic bindings 
   expect(excludedSync.sources.host).toMatchObject({ pendingRevision: null, error: null });
   expect(excludedSync.sources.container).toMatchObject({ pendingRevision: null, error: null });
 
+  // Generic plugin accounts stay strictly on the Home Host: removing container exclusions
+  // never provisions the account in legacy Dev or reports account_binding_unavailable there.
   container.rejectAccountSetup = true;
   await service.update({
     expectedRevision: excludedSync.revision,
     settings: { resourceExclusions: {} },
   });
-  const unready = await service.reconcile();
-  expect(unready.sources.host).toMatchObject({ pendingRevision: null, error: null });
-  expect(unready.sources.container.error).toBe("account_binding_unavailable");
+  const withoutExclusion = await service.reconcile();
+  expect(withoutExclusion.sources.host).toMatchObject({ pendingRevision: null, error: null });
+  expect(withoutExclusion.sources.container).toMatchObject({ pendingRevision: null, error: null });
+  expect(container.accountCreations).toEqual([]);
+  expect(container.config.providers[providerId]).toBeUndefined();
 
   container.rejectAccountSetup = false;
   const ready = await service.reconcile();
-  expect(container.accountCreations).toEqual([providerId]);
+  expect(container.accountCreations).toEqual([]);
+  expect(container.config.providers[providerId]).toBeUndefined();
   expect(ready.sources.host).toMatchObject({ pendingRevision: null, error: null });
   expect(ready.sources.container).toMatchObject({ pendingRevision: null, error: null });
 });
@@ -2227,9 +2232,8 @@ test("runtime prepareProviderAccounts gates generic accounts on genericAccountCr
       { workspace: "demo" },
     );
 
-    await expect(devEnv.prepareProviderAccounts([definition])).rejects.toThrow(
-      "Update the daemon before creating shared account bindings.",
-    );
+    // Legacy Dev containers skip generic plugin accounts even if a stale binding exists.
+    await expect(devEnv.prepareProviderAccounts([definition])).resolves.toBeUndefined();
     expect(devClient.createProviderAccount).not.toHaveBeenCalled();
 
     await expect(
@@ -2239,4 +2243,44 @@ test("runtime prepareProviderAccounts gates generic accounts on genericAccountCr
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+test("reconciling a legacy Dev container with a stale gateway entry disables it and settles cleanly", async () => {
+  const { service, host, container } = fixture();
+  const creationId = "9f1a2b3c-4d5e-4f6a-8b9c-0d1e2f3a4b5c";
+  const localId = `gateway-account-${creationId}`;
+  const gatewayProvider = {
+    extends: "claude",
+    label: "Model gateway",
+    enabled: true,
+    gateway: {},
+    env: { ANTHROPIC_BASE_URL: "https://gateway.example.test" },
+  };
+  host.config.providers = { [localId]: structuredClone(gatewayProvider) };
+  container.config.providers = { [localId]: structuredClone(gatewayProvider) };
+  const initial = await service.reconcile();
+  const saved = await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [
+        {
+          id: `managed/${creationId}`,
+          providerType: "claude",
+          accountSetup: {
+            provider: "gateway",
+            creationId,
+            address: "https://gateway.example.test",
+          },
+          bindings: { host: localId, container: localId },
+          policy: { label: "Model gateway", enabled: true },
+        },
+      ],
+    },
+  });
+  expect(saved.settings?.providerDefinitions).toHaveLength(1);
+  const reconciled = await service.reconcile();
+  expect(reconciled.sources.host.error).toBeNull();
+  expect(reconciled.sources.container.error).toBeNull();
+  expect(host.config.providers[localId]?.enabled).toBe(true);
+  expect(container.config.providers[localId]?.enabled).toBe(false);
 });

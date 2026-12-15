@@ -29,6 +29,7 @@ const state = vi.hoisted(() => ({
   entries: [] as unknown[],
   client: null as unknown,
   feature: true,
+  featureByServer: {} as Record<string, boolean>,
   environments: [
     { kind: "host", serverId: "host", endpoint: "h.example.test", useTls: true },
     { kind: "container", serverId: "dev", endpoint: "d.example.test", useTls: true },
@@ -123,7 +124,8 @@ vi.mock("@/hooks/use-daemon-config", () => ({
 }));
 vi.mock("@/runtime/host-features", () => ({
   useHostFeature: () => state.feature,
-  useHostFeatureMap: (serverIds: string[]) => new Map(serverIds.map((id) => [id, state.feature])),
+  useHostFeatureMap: (serverIds: string[]) =>
+    new Map(serverIds.map((id) => [id, state.featureByServer[id] ?? state.feature])),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => state.client,
@@ -146,6 +148,7 @@ beforeEach(async () => {
   state.entries = [];
   state.client = null;
   state.feature = true;
+  state.featureByServer = {};
   state.environments = [...MULTI_ENVIRONMENTS];
   state.loginPanelProps = null;
   state.savedUpdates = [];
@@ -308,7 +311,8 @@ test("AddProviderAccountButton creates a generic Antigravity account on a Host-o
   });
 });
 
-test("AddProviderAccountButton gates on genericAccountCreation capability", async () => {
+test("AddProviderAccountButton gates on genericAccountCreation capability on the Home Host", async () => {
+  state.environments = [...HOST_ONLY_ENVIRONMENTS];
   state.feature = false;
   container = document.createElement("div");
   document.body.appendChild(container);
@@ -331,9 +335,12 @@ test("AddProviderAccountButton gates on genericAccountCreation capability", asyn
   });
   const sheet = document.querySelector<HTMLElement>('[data-testid="sheet"]')!;
   expect(sheet.querySelector('[data-testid="antigravity-account-create"]')).toBeNull();
+  expect(sheet.textContent).toContain("Update this host to add accounts here.");
 });
 
-test("AddProviderAccountButton skips ProviderLoginPanel when loginMode is none", async () => {
+test("AddProviderAccountButton binds non-interactive generic accounts to Host only and ignores outdated Dev capabilities", async () => {
+  state.environments = [...MULTI_ENVIRONMENTS];
+  state.featureByServer = { host: true, dev: false };
   const createProviderAccount = vi.fn(async (_base: string, _creationId: string, name: string) => ({
     providerId: "custom-account-1",
     name,
@@ -365,10 +372,16 @@ test("AddProviderAccountButton skips ProviderLoginPanel when loginMode is none",
   expect(
     document.querySelector<HTMLElement>('[data-testid="custom-account-created"]')!.textContent,
   ).toBe("Custom 1 added.");
+  const saved = state.savedUpdates[0] as {
+    settings: { providerDefinitions: InstallationProvider[] };
+  };
+  expect(saved.settings.providerDefinitions).toHaveLength(1);
+  expect(Object.keys(saved.settings.providerDefinitions[0]!.bindings)).toEqual(["host"]);
 });
 
-test("AddProviderAccountButton fails closed for interactive OAuth providers on a legacy multi-environment installation", async () => {
+test("AddProviderAccountButton shows migration guidance first for interactive OAuth providers on a legacy multi-environment installation even when Dev lacks genericAccountCreation", async () => {
   state.environments = [...MULTI_ENVIRONMENTS];
+  state.featureByServer = { host: true, dev: false };
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -390,6 +403,9 @@ test("AddProviderAccountButton fails closed for interactive OAuth providers on a
   });
   expect(document.querySelector('[data-testid="sheet"]')?.textContent).toContain(
     "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.",
+  );
+  expect(document.querySelector('[data-testid="sheet"]')?.textContent).not.toContain(
+    "Update every installation environment",
   );
   expect(document.querySelector('[data-testid="antigravity-account-create"]')).toBeNull();
 });

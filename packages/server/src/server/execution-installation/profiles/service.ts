@@ -462,6 +462,12 @@ export class InstallationProfiles {
     return operation;
   }
 
+  /** Legacy Dev containers are retired and never block Host-only profile capabilities. */
+  private capabilityEnvironments(): readonly ProfileEnvironment[] {
+    const hosts = this.environments.filter((environment) => environment.kind !== "container");
+    return hosts.length > 0 ? hosts : this.environments;
+  }
+
   snapshot(): InstallationProfilesSnapshot | null {
     const status = this.status();
     if (
@@ -470,12 +476,13 @@ export class InstallationProfiles {
       Object.values(this.state.sources).some((source) => !source.projection)
     )
       return null;
+    const capabilityTargets = this.capabilityEnvironments();
     return {
       ...status,
       providers: structuredClone(this.state.providers),
-      workerTeams: this.environments.every((environment) => environment.workerTeams === true),
-      workerAccounts: this.environments.every((environment) => environment.workerAccounts === true),
-      uncappedManagedWorkers: this.environments.every(
+      workerTeams: capabilityTargets.every((environment) => environment.workerTeams === true),
+      workerAccounts: capabilityTargets.every((environment) => environment.workerAccounts === true),
+      uncappedManagedWorkers: capabilityTargets.every(
         (environment) => environment.uncappedManagedWorkers === true,
       ),
     };
@@ -708,9 +715,11 @@ export class InstallationProfiles {
       Object.values(next.providers).some((group) =>
         [group.defaults, ...group.workflows].some((profile) => profile.uncappedWorkers === true),
       ) &&
-      !this.environments.every((environment) => environment.uncappedManagedWorkers === true)
+      !this.capabilityEnvironments().every(
+        (environment) => environment.uncappedManagedWorkers === true,
+      )
     ) {
-      throw new ProfileSaveRefused("Update every environment before selecting uncapped workers.");
+      throw new ProfileSaveRefused("Update the Host before selecting uncapped workers.");
     }
     this.validateWorkerEdits(state, next);
     this.validateRetainedWorkflows(next);
@@ -765,9 +774,9 @@ export class InstallationProfiles {
           profile.workerProfileIds = [...original.workerProfileIds];
         if (
           !isDeepStrictEqual(profile.workerProfileIds, original?.workerProfileIds) &&
-          !this.environments.every((environment) => environment.workerTeams === true)
+          !this.capabilityEnvironments().every((environment) => environment.workerTeams === true)
         )
-          throw new ProfileSaveRefused("Update every environment before changing a worker team.");
+          throw new ProfileSaveRefused("Update the Host before changing a worker team.");
         if (profile.workerProfileIds !== undefined) {
           // COMPAT(workerTeams): older daemons resolve the first member through the legacy slot.
           // Empty strings also block inherited worker and account defaults after rollback.
@@ -778,11 +787,9 @@ export class InstallationProfiles {
         if (
           profile.workerAccount &&
           profile.workerAccount !== original?.workerAccount &&
-          !this.environments.every((environment) => environment.workerAccounts === true)
+          !this.capabilityEnvironments().every((environment) => environment.workerAccounts === true)
         )
-          throw new ProfileSaveRefused(
-            "Update every environment before selecting a worker account.",
-          );
+          throw new ProfileSaveRefused("Update the Host before selecting a worker account.");
       }
     }
   }

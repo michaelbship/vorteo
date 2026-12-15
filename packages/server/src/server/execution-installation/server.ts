@@ -310,6 +310,15 @@ function withoutGatewayAccounts(catalog: InstallationSettings) {
     );
 }
 
+function withoutHostOnlyAccounts(catalog: InstallationSettings) {
+  if (catalog.providerDefinitions)
+    catalog.providerDefinitions = catalog.providerDefinitions.filter(
+      (provider) =>
+        provider.accountSetup?.provider !== "gateway" &&
+        provider.accountSetup?.provider !== "generic",
+    );
+}
+
 function ownerSettingsClient(req: Request) {
   return {
     removalAware: req.get("X-Vorteo-Provider-Removal") === "1",
@@ -2164,8 +2173,8 @@ export function createInstallationServer(
     else snapshot.settings.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
-    if (kind !== "host" || req.query.gatewayAccounts !== "1")
-      withoutGatewayAccounts(snapshot.settings);
+    if (kind !== "host") withoutHostOnlyAccounts(snapshot.settings);
+    else if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
       serverId: agent.serverId,
