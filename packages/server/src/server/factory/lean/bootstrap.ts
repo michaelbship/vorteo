@@ -1856,9 +1856,10 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
     let deliveryStopped = false;
     async function attachDelivery() {
       if (!deps.delivery || delivery || deliveryStopped || provisioning) return;
-      if ((await options.deliveryEpoch("delivery")) === null) return;
       provisioning = true;
       try {
+        // Callers detach this function, so the authority read must fail inside the handler.
+        if ((await options.deliveryEpoch("delivery")) === null) return;
         const ports = await deps.delivery(deliveryProject);
         if (!ports || deliveryStopped) return;
         const accounts = createAccountTable({
