@@ -57,7 +57,9 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	defer d.Close()
 
 	var onBattery, probeFails atomic.Bool
+	var probes atomic.Int64
 	d.Scheduler.SetPowerSourceFunc(func() sys.PowerStatus {
+		probes.Add(1)
 		if probeFails.Load() {
 			return sys.PowerStatus{BatteryPercent: -1, Unknown: true}
 		}
@@ -142,22 +144,29 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 		t.Fatalf("expected localPaused=false draining=false after local resume, got %+v", st)
 	}
 
-	// Enable pauseOnBattery and simulate switching to battery power
+	// The machine switches to battery and the maintenance tick sees it while the preference is
+	// still off. Turning the preference on must then take effect on that stored reading: neither
+	// the preference change nor a status poll probes the power source again.
 	onBattery.Store(true)
+	d.Scheduler.RefreshPowerPolicy()
+	probesAtTick := probes.Load()
 	resp, err = client.Post("http://unix/local/preferences", "application/json", bytes.NewBufferString(`{"pauseOnBattery":true}`))
 	if err != nil {
 		t.Fatalf("POST /local/preferences: %v", err)
 	}
 	resp.Body.Close()
 
-	// The status poll reuses the maintenance loop's power reading; this stands in for its tick.
+	st = getStatus()
+	if !st.PauseOnBattery || !st.BatteryPaused || !st.Power.OnBattery {
+		t.Fatalf("expected pauseOnBattery=true and batteryPaused=true on battery, got %+v", st)
+	}
+	if got := probes.Load(); got != probesAtTick {
+		t.Fatalf("status polls must reuse the tick's power reading, but probed %d more time(s)", got-probesAtTick)
+	}
+	// Later power changes reach a status poll through the tick; this stands in for it.
 	afterTick := func() LocalStatusResponse {
 		d.Scheduler.RefreshPowerPolicy()
 		return getStatus()
-	}
-	st = afterTick()
-	if !st.PauseOnBattery || !st.BatteryPaused || !st.Power.OnBattery {
-		t.Fatalf("expected pauseOnBattery=true and batteryPaused=true on battery, got %+v", st)
 	}
 	// Verify preference persisted in config.json
 	reopened, err := identity.Open(stateDir)
@@ -215,6 +224,29 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	if waitResp.Job.State != protocol.JobSucceeded {
 		t.Fatalf("expected queued job to succeed after AC restored, got %s (%s)", waitResp.Job.State, waitResp.Job.Error)
 	}
+
+	// A status poll only re-applies policy to the reading the tick stored. Race polls that began
+	// on AC against a tick that sees battery: the pause must hold and the stored reading must
+	// stay battery, or queued jobs would start on battery.
+	for i := 0; i < 200; i++ {
+		onBattery.Store(false)
+		d.Scheduler.RefreshPowerPolicy()
+		onBattery.Store(true)
+		polled := make(chan struct{})
+		go func() {
+			defer close(polled)
+			for j := 0; j < 40; j++ {
+				d.Scheduler.PowerPolicy()
+			}
+		}()
+		d.Scheduler.RefreshPowerPolicy()
+		<-polled
+		if power, paused := d.Scheduler.PowerPolicy(); !power.OnBattery || !paused {
+			t.Fatalf("iteration %d: a status poll undid the tick's battery reading (onBattery=%v paused=%v)", i, power.OnBattery, paused)
+		}
+	}
+	onBattery.Store(false)
+	d.Scheduler.RefreshPowerPolicy()
 
 	// Verify keepAwakeOnAC defaults false, persists true, and turns back off cleanly.
 	if st.KeepAwakeOnAC {

@@ -82,19 +82,26 @@ struct LaunchAgentController {
         return runAtLoad && keepAlive && !isDisabledInLaunchd(label: Self.workerLabel)
     }
 
-    /// True when the plist asks for auto-start but the job launchd has loaded was bootstrapped
-    /// from the earlier plist, so KeepAlive is not in effect until the next login or restart.
-    /// launchd reads a plist only at bootstrap; re-bootstrapping here would restart the Node.
-    func workerAutoStartAppliesAtNextLogin() -> Bool {
-        guard workerAutoStartEnabled() else { return false }
+    /// What the auto-start toggle has asked for that the loaded launchd job does not do yet.
+    enum PendingAutoStart { case none, turnsOn, turnsOff }
+
+    /// launchd reads a plist only when the job is bootstrapped, so a toggle changes the plist
+    /// while the loaded job keeps its old KeepAlive until the next login, or until Restart in
+    /// this menu re-bootstraps it. (A Host-initiated update restarts with `kickstart -k`, which
+    /// does not re-read the plist.) Re-bootstrapping on toggle would restart the Node.
+    func workerAutoStartPending() -> PendingAutoStart {
+        guard let dict = readPlist(at: workerPlistPath) else { return .none }
+        let wanted = ((dict["RunAtLoad"] as? Bool) ?? false) && ((dict["KeepAlive"] as? Bool) ?? false)
         let uid = getuid()
         let (code, out) = run("/bin/launchctl", ["print", "gui/\(uid)/\(Self.workerLabel)"])
-        guard code == 0 else { return false }
+        guard code == 0 else { return .none }
         // `launchctl print` shows e.g. "properties = keepalive | runatload | inferred program".
         guard let properties = out.split(separator: "\n").first(where: {
             $0.trimmingCharacters(in: .whitespaces).hasPrefix("properties =")
-        }) else { return false }
-        return !properties.contains("keepalive")
+        }) else { return .none }
+        let loaded = properties.contains("keepalive")
+        if wanted == loaded { return .none }
+        return wanted ? .turnsOn : .turnsOff
     }
 
     func setWorkerAutoStart(_ enabled: Bool) throws {

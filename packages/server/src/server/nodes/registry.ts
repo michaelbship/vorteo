@@ -303,6 +303,8 @@ export class ExecutionNodeRegistry {
       lastError: null,
     };
     this.records.set(nodeId, record);
+    // A re-registered node starts with a clean heartbeat slate.
+    this.heartbeatNodes.delete(nodeId);
     await this.save();
     if (record.endpoint) {
       await this.refreshOne(nodeId);
@@ -548,9 +550,12 @@ export class ExecutionNodeRegistry {
       const cachedHead = this.witness.getCachedHead(rec.nodeId, rec.fingerprint);
       if (status.auditHeadSeq > cachedHead.seq && !state.auditSyncInFlight) {
         state.auditSyncInFlight = true;
-        void this.syncAuditSafe(rec).finally(() => {
-          state.auditSyncInFlight = false;
-        });
+        // Not syncAuditSafe: that resets this node's heartbeat state, which is in use here.
+        void this.syncAuditFromNode(rec)
+          .catch(() => undefined)
+          .finally(() => {
+            state.auditSyncInFlight = false;
+          });
       }
     } catch (err) {
       state.failures += 1;
@@ -594,7 +599,20 @@ export class ExecutionNodeRegistry {
     await this.save();
   }
 
+  /**
+   * Any successful request to a node (Refresh, re-registration, a job, a transfer) proves it
+   * reachable: the heartbeat asks it again on the next tick instead of sitting out a backoff,
+   * and an earlier heartbeat error is cleared.
+   */
+  private noteSuccessfulContact(rec: StoredNodeRecord): void {
+    this.heartbeatNodes.delete(rec.nodeId);
+    rec.lastError = null;
+    rec.lastSeenAt = new Date().toISOString();
+  }
+
+  /** Called after a request to the node succeeded; pulls any audit records it has since made. */
   private async syncAuditSafe(rec: StoredNodeRecord): Promise<void> {
+    this.noteSuccessfulContact(rec);
     try {
       await this.syncAuditFromNode(rec);
     } catch {

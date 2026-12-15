@@ -642,10 +642,14 @@ struct WorkerPopoverView: View {
 
     private var workerAutoStartSubtitle: String {
         if vm.workerDisabledInSystemSettings { return "Disabled in launchd (launchctl disable)" }
-        if vm.workerAutoStartAppliesAtNextLogin {
-            return "On: applies at next login or Node restart"
+        switch vm.workerAutoStartPending {
+        case .turnsOn:
+            return "Takes effect at next login, or after Restart in this menu"
+        case .turnsOff:
+            return "Still kept running until next login, or after Restart in this menu"
+        case .none:
+            return "LaunchAgent RunAtLoad & KeepAlive on login"
         }
-        return "LaunchAgent RunAtLoad & KeepAlive on login"
     }
 
     // MARK: - Footer

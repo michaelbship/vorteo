@@ -11,8 +11,11 @@ final class WorkerViewModel: ObservableObject {
     @Published var copiedToast: String?
     @Published var workerAutoStart: Bool = false
     @Published var menuBarAutoStart: Bool = false
-    /// The plist asks for auto-start but the loaded launchd job does not keep the Node alive yet.
-    @Published var workerAutoStartAppliesAtNextLogin: Bool = false
+    /// The auto-start toggle and the loaded launchd job disagree until the job is reloaded.
+    @Published var workerAutoStartPending: LaunchAgentController.PendingAutoStart = .none
+    /// Only the latest launchd read is applied, so two overlapping reads cannot land out of order.
+    private var launchdReadGeneration = 0
+    private var keyWindowObserver: NSObjectProtocol?
     @Published var workerDisabledInSystemSettings: Bool = false
     @Published var menuBarDisabledInSystemSettings: Bool = false
     @Published var tailscaleHost: String?
@@ -26,6 +29,13 @@ final class WorkerViewModel: ObservableObject {
         launchAgent.ensureMenuBarDefaultAutoStart()
         self.tailscaleHost = launchAgent.tailscaleHost()
         refreshLaunchdState()
+        // The popover is this app's window: read launchd state whenever one of its windows
+        // becomes key. This backs up the view's onAppear, which may not fire on every open.
+        keyWindowObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.refreshLaunchdState() }
+        }
         startPolling()
     }
 
@@ -69,16 +79,19 @@ final class WorkerViewModel: ObservableObject {
     /// Reads the login toggles' real state from the LaunchAgent plists and `launchctl`
     /// (four `launchctl` runs). Called at launch, each time the popover opens and after a toggle.
     func refreshLaunchdState() {
+        launchdReadGeneration += 1
+        let generation = launchdReadGeneration
         let launchAgent = self.launchAgent
         Task.detached(priority: .utility) {
             let autoStart = launchAgent.workerAutoStartEnabled()
-            let pendingLogin = launchAgent.workerAutoStartAppliesAtNextLogin()
+            let pending = launchAgent.workerAutoStartPending()
             let mbAutoStart = launchAgent.menuBarAutoStartEnabled()
             let wDis = launchAgent.workerDisabledInSystemSettings()
             let mbDis = launchAgent.menuBarDisabledInSystemSettings()
             await MainActor.run {
+                guard generation == self.launchdReadGeneration else { return }
                 self.workerAutoStart = autoStart
-                self.workerAutoStartAppliesAtNextLogin = pendingLogin
+                self.workerAutoStartPending = pending
                 self.menuBarAutoStart = mbAutoStart
                 self.workerDisabledInSystemSettings = wDis
                 self.menuBarDisabledInSystemSettings = mbDis

@@ -45,7 +45,11 @@ func (a *AwakeController) SetActive(want bool) bool {
 		if done != nil {
 			<-done
 		}
-		InvalidateSystemPowerPolicyCache()
+		// Nothing changed unless an assertion was actually dropped. This runs on every status
+		// poll with keep-awake off; invalidating each time would re-run pmset on each poll.
+		if cmd != nil {
+			InvalidateSystemPowerPolicyCache()
+		}
 		return false
 	}
 

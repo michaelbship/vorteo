@@ -128,6 +128,7 @@ function startPagedAuditServer(
   nodeIdentity: HostNodeIdentity,
   allReceipts: WireAuditReceipt[],
   headId: string,
+  port = 0,
 ): Promise<{
   port: number;
   getPageRequests: () => number;
@@ -202,10 +203,10 @@ function startPagedAuditServer(
   );
 
   return new Promise((resolve) => {
-    srv.listen(0, "127.0.0.1", () => {
-      const { port } = srv.address() as AddressInfo;
+    srv.listen(port, "127.0.0.1", () => {
+      const { port: listeningPort } = srv.address() as AddressInfo;
       resolve({
-        port,
+        port: listeningPort,
         getPageRequests: () => pageRequests,
         close: () => new Promise<void>((done) => srv.close(() => done())),
       });
@@ -1511,6 +1512,15 @@ describe("Execution Node security hardening", () => {
       await srv.close();
       await registry.runHeartbeatTick();
       expect((await registry.getNode("heartbeat-node"))?.error ?? null).toBeNull();
+      await registry.runHeartbeatTick();
+      expect((await registry.getNode("heartbeat-node"))?.error).toBeTruthy();
+      // The node comes back and a manual Refresh reaches it: the heartbeat's backoff is reset,
+      // so a death straight afterwards is seen on the next two ticks, not minutes later.
+      const back = await startPagedAuditServer(nodeKey, [], "", srv.port);
+      await registry.refreshNodes("heartbeat-node");
+      expect((await registry.getNode("heartbeat-node"))?.error ?? null).toBeNull();
+      await back.close();
+      await registry.runHeartbeatTick();
       await registry.runHeartbeatTick();
       expect((await registry.getNode("heartbeat-node"))?.error).toBeTruthy();
       registry.close();
