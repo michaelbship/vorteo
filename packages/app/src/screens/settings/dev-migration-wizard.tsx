@@ -840,7 +840,7 @@ export function DevMigrationWizard({
       const confirmed = await confirmDialog({
         title: "Quit Docker?",
         message:
-          "The Dev container is removed and Vorteo no longer needs Docker. Vorteo quits Docker Desktop on this machine only if no other containers are running.",
+          "The Dev container is removed and Vorteo no longer needs Docker. Vorteo quits Docker Desktop on this machine only if no other containers are running. Quitting cuts off any image build still in progress.",
         confirmLabel: "Quit Docker",
       });
       if (!confirmed) return;

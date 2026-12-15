@@ -1,7 +1,7 @@
 ### Fixed
 
 - The legacy Dev migration wizard no longer sends the owner to Docker to stop the container. With the container running, **Move data to Host** asks for confirmation (naming any Dev agents that will be interrupted), then the Host stops the container by ID and copies its data. Deleting the container stops it the same way, and keeping it as a Node starts it again when it was stopped.
-- After the Dev container is removed, the wizard offers **Quit Docker**. The Host quits Docker Desktop on macOS only after confirmation, only for a Docker Desktop engine, and only when no other container is running.
+- After the Dev container is removed, the wizard offers **Quit Docker**. The Host quits Docker Desktop on macOS only after confirmation, only for a Docker Desktop engine, and only when no other container is running. The confirmation says that quitting cuts off any image build in progress.
 
 ## Maintenance review
 
