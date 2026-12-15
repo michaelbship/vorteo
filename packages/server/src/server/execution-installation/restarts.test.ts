@@ -1092,6 +1092,7 @@ test("an installation's hold stops running turns ten minutes after it began, the
   let busy = true;
   const holdState = memoryState({});
   const held: Array<number | undefined> = [];
+  let unreachable = true;
   const stopHeldTurns = vi.fn(async () => {
     busy = false;
     return true;
@@ -1102,6 +1103,7 @@ test("an installation's hold stops running turns ten minutes after it began, the
     inspect: async () => idleImpact("host", busy),
     // The target announces the stop time to its running agents and says so.
     holdCurrentTurns: async (_target, _id, stopAt) => {
+      if (unreachable) throw new Error("Host does not answer");
       held.push(stopAt);
       return true;
     },
@@ -1123,6 +1125,13 @@ test("an installation's hold stops running turns ten minutes after it began, the
     "owner",
   );
   queue.decide(request.id, request.revision, "finish-current-turns");
+  // A hold the target has not accepted starts no clock: agents get their full ten minutes
+  // from the acknowledgement, however long the hold kept failing before it.
+  await queue.drain();
+  now += 9.5 * 60_000;
+  await queue.drain();
+  expect(queue.holdStopsAt(onlyJob(queue))).toBeUndefined();
+  unreachable = false;
   await queue.drain();
   const stopAt = now + 10 * 60_000;
   expect(queue.holdStopsAt(onlyJob(queue))).toBe(new Date(stopAt).toISOString());
@@ -1141,6 +1150,47 @@ test("an installation's hold stops running turns ten minutes after it began, the
   expect(restartWhenIdle).toHaveBeenCalledOnce();
   // Every poll named the same stop time, counted from the first hold.
   expect(new Set(held)).toEqual(new Set([stopAt]));
+});
+
+test("an installation fails and releases its hold when work outlasts the stop, instead of waiting on", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const released = vi.fn(async () => {});
+  const restartWhenIdle = vi.fn(async () => "unexpected restart");
+  const executor: RestartExecutor = {
+    restartContinuationAvailable: async () => false,
+    inspect: async () => idleImpact("host", true),
+    holdCurrentTurns: async () => true,
+    // Something the stop cannot end keeps the target busy.
+    stopHeldTurns: async () => false,
+    releaseCurrentTurns: released,
+    restart: async () => "unexpected force restart",
+    restartWhenIdle,
+  };
+  const queue = new InstallationRestarts(
+    new MemoryJournal(),
+    executor,
+    () => now,
+    {},
+    {
+      fenced: false,
+      holdState: memoryState({}),
+    },
+  );
+  const request = queue.request(
+    { target: "host", reason: "Lab update", requester: LAB_UPDATE_REQUESTER },
+    "owner",
+  );
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  await queue.drain();
+  now += 12 * 60_000;
+  await queue.drain();
+  expect(onlyJob(queue).status).toBe("approved");
+  expect(released).not.toHaveBeenCalled();
+  now += 60_000;
+  await queue.drain();
+  expect(onlyJob(queue)).toMatchObject({ status: "failed", holdReleased: true });
+  expect(released).toHaveBeenCalledExactlyOnceWith("host", request.id);
+  expect(restartWhenIdle).not.toHaveBeenCalled();
 });
 
 function memoryState(initial?: unknown) {

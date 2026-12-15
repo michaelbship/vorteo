@@ -9,6 +9,12 @@ import { answerMessageId } from "../agent/questions/model.js";
 type QueueListener = (snapshot: QueueSnapshot) => void;
 
 /** One instance belongs to the daemon. Subscriptions never own stored messages. */
+/**
+ * It does not say the Host restarted: the installation may have been cancelled after the stop.
+ */
+const STOPPED_FOR_INSTALL =
+  "Your previous turn was stopped for an installation after its wind-down time ended. Check what that turn left unfinished, then continue the work from your saved notes, following the owner's latest instructions.";
+
 export class MessageQueueService {
   private readonly restartOwner = randomUUID();
   private readonly listeners = new Map<string, Set<QueueListener>>();
@@ -225,22 +231,42 @@ export class MessageQueueService {
   }
 
   /**
-   * Rewords the queued restart continuation of an agent whose turn an installation stopped at
-   * its deadline, so the agent learns why the turn ended when it resumes. Nothing changes when
-   * no continuation was queued: other queued work already continues the agent.
+   * Makes sure an agent whose turn an installation stopped is told why when it resumes. The
+   * continuation queued when the hold began is reworded; an agent that has other queued work,
+   * and so got none, gets this one at the front. A paused queue is left as the owner paused it,
+   * and the caller must not promise a resume. A turn the owner stopped gets nothing.
    */
-  async markRestartContinuationStopped(agentId: string, requestId: string): Promise<void> {
+  async queueStoppedRestartContinuation(
+    agentId: string,
+    requestId: string,
+  ): Promise<"queued" | "paused" | "none"> {
+    const retained = await this.store.restartContinuation(agentId);
+    if (retained?.requestId === requestId && retained.abandoned) return "none";
     const id = `restart-${requestId}-${agentId}`;
-    const item = (await this.read(agentId)).items.find((queued) => queued.id === id);
-    if (!item) return;
-    await this.mutate(agentId, {
-      kind: "edit",
-      operationId: `${id}-stopped`,
-      messageId: id,
-      expectedRevision: item.revision,
-      attachments: [],
-      text: "Your previous turn was stopped for an installation after its wind-down time ended, and the Host has restarted. Check what that turn left unfinished, then continue the work from your saved notes, following the owner's latest instructions.",
-    });
+    const snapshot = await this.read(agentId);
+    const item = snapshot.items.find((queued) => queued.id === id);
+    const content = { attachments: [], text: STOPPED_FOR_INSTALL };
+    // A repeated stop finds the text already there; the same edit twice would conflict.
+    if (item?.text === STOPPED_FOR_INSTALL) return snapshot.paused ? "paused" : "queued";
+    if (snapshot.paused && !item) return "paused";
+    if (item)
+      await this.mutate(agentId, {
+        kind: "edit",
+        operationId: `${id}-stopped-${item.revision}`,
+        messageId: id,
+        expectedRevision: item.revision,
+        ...content,
+      });
+    else
+      await this.trackQueueMutation(agentId, () =>
+        this.mutateQueued(
+          agentId,
+          { kind: "enqueue", operationId: id, messageId: id, ...content },
+          undefined,
+          { insertAtFront: true },
+        ),
+      );
+    return snapshot.paused ? "paused" : "queued";
   }
 
   /**

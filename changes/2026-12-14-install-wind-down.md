@@ -2,7 +2,7 @@
 
 - An installation no longer waits for current turns without limit. A source update, which release and source upgrades use, and a Lab update's Host restart wait ten minutes from the moment they hold new messages, then stop the turns still running and proceed.
 - When the hold begins, every agent with a running turn is told once that an installation is waiting, to finish as soon as possible and leave its work resumable, and the time at which its turn is stopped. Idle agents are told nothing and no turn is started.
-- A stopped turn resumes after the restart through the continuation saved when the hold began, with a message saying it was stopped for an installation.
+- A stopped turn resumes through a queued continuation saying it was stopped for an installation, placed at the front when the agent already had queued work. A queue the owner paused stays paused.
 - The Host's status shows "Agents have until" the stop time while the installation waits.
 - The ten-minute deadline replaces `restartHoldDeadlineMinutes` and the `ask` or `auto` choice of `restartHoldAfterDeadline` for these holds. Both settings stay and still govern plain restarts.
 - Known limitation: the first installation after this ships still runs the previous wait, because the Host daemon that holds turns during an upgrade is the release being replaced. It applies from the next installation on, and only to daemons that advertise `restartDrainStop`.
