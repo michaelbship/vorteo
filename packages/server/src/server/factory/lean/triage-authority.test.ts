@@ -83,7 +83,23 @@ interface ConfigSnapshot {
   primary: string;
   shadow?: "review-rehearsal";
   triageEnabled: boolean;
+  release?: boolean;
 }
+
+const releaseCommand = { run: "exit 99", where: "host" };
+const releaseRecipe = {
+  checkout: { name: "synthetic" },
+  identity: "commit",
+  channels: { beta: { tag: "beta" }, stable: { tag: "stable" } },
+  gates: { beta: [], stable: [] },
+  steps: {
+    deployBeta: releaseCommand,
+    verifyBeta: releaseCommand,
+    promote: releaseCommand,
+    verifyStable: releaseCommand,
+    rollback: { kind: "none", where: "host" },
+  },
+};
 
 function encodeGitObject(snapshot: ConfigSnapshot) {
   const config = Buffer.from(
@@ -100,6 +116,7 @@ function encodeGitObject(snapshot: ConfigSnapshot) {
         intervalMinutes: 15,
         maxIssuesPerTick: 5,
       },
+      ...(snapshot.release ? { release: releaseRecipe } : {}),
     }),
   );
   const blob = createHash("sha1").update(`blob ${config.length}\0`).update(config).digest("hex");
@@ -122,7 +139,11 @@ async function setupBootstrapFixture(
   home: string,
   activeSnapshot: () => ConfigSnapshot,
   snapshots: Record<string, ConfigSnapshot>,
-  options?: { issueNumber?: number; issueLabels?: string[] },
+  options?: {
+    issueNumber?: number;
+    issueLabels?: string[];
+    onPublisherRead?: () => void;
+  },
 ) {
   const issueNumber = options?.issueNumber ?? 42;
   const issueLabels = options?.issueLabels ?? [];
@@ -281,7 +302,10 @@ async function setupBootstrapFixture(
     localEnvironment: "host",
     logger: { ...createTestLogger(), warn },
     settings: () => MutableDaemonConfigSchema.parse({}),
-    managedBuilderPublication: async () => publisher,
+    managedBuilderPublication: async () => {
+      options?.onPublisherRead?.();
+      return publisher;
+    },
     factoryAccounts: { providerType: ({ provider }: { provider?: string }) => provider ?? null },
     runner: {
       createAgent: vi.fn(async () => {
@@ -472,6 +496,102 @@ it("invalidates a suspended live triage pass when primary ownership leaves and r
       await bootstrap.shutdown();
     }
   } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("keeps a failed owner configuration read during delivery attachment a handled retry", async () => {
+  vi.resetAllMocks();
+  harness.capturedRuntimeOptions.length = 0;
+  const commitA = "a".repeat(40);
+  const snapshotA: ConfigSnapshot = {
+    commit: commitA,
+    primary: installation,
+    triageEnabled: false,
+    release: true,
+  };
+  const facts: LeanGitHubFacts = {
+    issues: [
+      {
+        number: 7,
+        title: "Active issue for runtime handle",
+        body: "Active",
+        labels: ["factory:ready"],
+        trust: { trusted: true, reason: "owner" },
+        plan: null,
+        go: false,
+        needsOwner: false,
+        updatedAt: date,
+      },
+    ],
+    prs: [],
+    leases: [],
+    verdicts: [],
+    acceptances: [],
+    defaultBranchSha: commitA,
+    readAt: date,
+    merged: [],
+  };
+  harness.facts.mockImplementation(async () => structuredClone(facts));
+
+  // The reconcile pass resolves the publisher between its own configuration read and the
+  // detached delivery attachment, so failing the next repository read lands on the attachment.
+  let armed = false;
+  let failNext = false;
+  let injected = 0;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+
+  const home = await mkdtemp(join(tmpdir(), "factory-delivery-attach-"));
+  try {
+    const { bootstrap, warn } = await setupBootstrapFixture(
+      home,
+      () => snapshotA,
+      { [commitA]: snapshotA },
+      {
+        issueNumber: 7,
+        issueLabels: ["factory:ready"],
+        onPublisherRead() {
+          if (!armed) return;
+          armed = false;
+          failNext = true;
+        },
+      },
+    );
+    const fixtureRest = harness.rest.getMockImplementation()!;
+    harness.rest.mockImplementation(async (method: string, route: string, body?: unknown) => {
+      if (failNext && method === "GET" && route === `repos/${repository}`) {
+        failNext = false;
+        injected += 1;
+        return { status: 502, body: {} };
+      }
+      return fixtureRest(method, route, body);
+    });
+    try {
+      bootstrap.activate();
+      await bootstrap.mode.start(projectId);
+      await vi.waitFor(() => {
+        expect(harness.capturedRuntimeOptions.length).toBeGreaterThan(0);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      armed = true;
+      await harness.capturedRuntimeOptions[0]!.operationActions.retryWait("project", 1);
+      await vi.waitFor(() => expect(injected).toBe(1));
+      await vi.waitFor(() => {
+        expect(warn).toHaveBeenCalledWith(
+          expect.objectContaining({ projectId }),
+          "Lean Factory delivery initialization failed",
+        );
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(unhandled).toEqual([]);
+    } finally {
+      await bootstrap.shutdown();
+    }
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
     await rm(home, { recursive: true, force: true });
   }
 });
