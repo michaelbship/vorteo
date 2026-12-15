@@ -731,6 +731,17 @@ function serializeAgentCapabilities(capabilities: Agent["capabilities"]) {
   };
 }
 
+function serializeAgentNodeFields(
+  agent: Pick<Agent, "attachedNodeIds" | "primaryNodeId" | "hostExcluded" | "mismatchedNodeIds">,
+) {
+  return {
+    ...(agent.attachedNodeIds !== undefined ? { attachedNodeIds: [...agent.attachedNodeIds] } : {}),
+    ...(agent.primaryNodeId ? { primaryNodeId: agent.primaryNodeId } : {}),
+    ...(agent.hostExcluded ? { hostExcluded: true } : {}),
+    ...(agent.mismatchedNodeIds?.length ? { mismatchedNodeIds: [...agent.mismatchedNodeIds] } : {}),
+  };
+}
+
 function serializeAgent(agent: Agent): StoredAgent {
   const snapshot = {
     id: agent.id,
@@ -765,6 +776,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     profile: agent.profile,
     quotaPausedAt: agent.quotaPausedAt,
     usageLimitHold: agent.usageLimitHold,
+    ...serializeAgentNodeFields(agent),
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,

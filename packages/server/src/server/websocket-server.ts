@@ -995,7 +995,11 @@ export class VoiceAssistantWebSocketServer {
       onChanged: (snapshot) => this.publishSidebarStateChanged(snapshot),
     });
     this.connectedHosts = new ConnectedHosts(paseoHome, { serverId, label: getHostName() });
-    this.executionNodes = new ExecutionNodeRegistry(paseoHome, { serverId, label: getHostName() });
+    this.executionNodes = new ExecutionNodeRegistry(
+      paseoHome,
+      { serverId, label: getHostName() },
+      this.logger,
+    );
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
     this.servicePrincipalManagement = {
       list: () => this.servicePrincipals.list(),
@@ -2448,6 +2452,7 @@ export class VoiceAssistantWebSocketServer {
     });
     connection.permissionCeiling = message.sessionPermissions;
     connection.session.setRouted(message.routed === true);
+    connection.session.setSourceRouted(ws, message.routed === true);
     connection.session.setSourceHostLink(ws, hostLinkOf(ws, message));
     this.assignHostSource(connection, message, admitted.principalId, pluginId);
     this.sessions.set(ws, connection);
@@ -2585,7 +2590,7 @@ export class VoiceAssistantWebSocketServer {
     existing.session.setAgentGrants(pending.admission!.agentGrants);
     // Per socket: sockets already on the session keep the kind their own hello proved.
     existing.session.setSourceCredential(ws, pending.admission!.credential ?? null);
-    existing.session.setRouted(message.routed === true);
+    existing.session.setSourceRouted(ws, message.routed === true);
     existing.session.setSourceHostLink(ws, hostLinkOf(ws, message));
     this.assignHostSource(existing, message, pending.admission!.principalId);
     const newAppVersion = message.appVersion ?? null;
@@ -2665,6 +2670,28 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  private buildExecutionNodeFeatures(session: Session, socket: WebSocketLike) {
+    const liveAttachAllowed = session.canMutateExecutionNodes(socket);
+    return {
+      // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
+      executionNodes: true,
+      // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+      executionNodesLiveAttach: true,
+      // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+      executionNodesLiveAttachAllowed: liveAttachAllowed,
+      // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+      ...(!liveAttachAllowed
+        ? {
+            executionNodesLiveAttachReason: !this.passwordHash
+              ? ("password_not_configured" as const)
+              : ("session_not_eligible" as const),
+          }
+        : {}),
+      // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+      executionNodeUpdate: true,
+    };
+  }
+
   private buildServerInfoStatusPayload(
     session: Session,
     socket: WebSocketLike,
@@ -2697,9 +2724,7 @@ export class VoiceAssistantWebSocketServer {
         workspaceMatchSuggestions: true,
         connectedHosts: true,
         hostMultiplexing: true,
-        executionNodes: true,
-        // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
-        executionNodeUpdate: true,
+        ...this.buildExecutionNodeFeatures(session, socket),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

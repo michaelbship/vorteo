@@ -73,6 +73,37 @@ describe("explicit preset handoff", () => {
     );
     expect(api.createAgent).not.toHaveBeenCalled();
   });
+  it("preserves attached execution nodes, primary node, and hostExcluded across handoffs", async () => {
+    const api = client();
+    const nodeSource = {
+      ...source,
+      attachedNodeIds: ["node_m5", "node_studio"],
+      primaryNodeId: "node_m5",
+      hostExcluded: true,
+    } as AgentSnapshotPayload;
+    api.fetchAgent.mockResolvedValue({ agent: nodeSource });
+    await createProfileSuccessor(api, nodeSource, profile, "context");
+    expect(api.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachedNodeIds: ["node_m5", "node_studio"],
+        primaryNodeId: "node_m5",
+        hostExcluded: true,
+      }),
+    );
+  });
+
+  it("never widens legacy threads with undefined attachedNodeIds (S3)", async () => {
+    const api = client();
+    const legacySource = { ...source };
+    delete (legacySource as { attachedNodeIds?: string[] }).attachedNodeIds;
+    api.fetchAgent.mockResolvedValue({ agent: legacySource });
+    await createProfileSuccessor(api, legacySource, profile, "Reviewed handoff");
+    expect(api.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachedNodeIds: [],
+      }),
+    );
+  });
 });
 
 it("cross-environment handoff uses the reviewed destination workspace instead of the source path", async () => {
@@ -115,6 +146,7 @@ it("cross-environment handoff uses the reviewed destination workspace instead of
   expect(destinationApi.createAgent).toHaveBeenCalledWith(
     expect.objectContaining({
       workspaceId: "destination-workspace",
+      attachedNodeIds: [],
       config: expect.objectContaining({
         cwd: "/destination/worktree",
         profileId: "other",

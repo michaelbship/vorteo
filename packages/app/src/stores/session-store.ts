@@ -96,6 +96,14 @@ export interface Agent {
   createdByAgentId?: string | null;
   /** The creator still holds a finish subscription for this thread, so it hears its approvals. */
   permissionWatchedByCreator?: boolean;
+  /** Linked Execution Node IDs scoped to this thread. */
+  attachedNodeIds?: string[];
+  /** Optional primary remote Execution Node ID for this thread. */
+  primaryNodeId?: string;
+  /** Advisory preference: prefer remote nodes (Host tools remain available). */
+  hostExcluded?: boolean;
+  /** Attached node IDs whose registered certificate fingerprint changed since pinning. */
+  mismatchedNodeIds?: string[];
   serverId: string;
   id: string;
   provider: AgentProvider;

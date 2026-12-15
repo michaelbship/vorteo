@@ -5,7 +5,7 @@ import {
 } from "@/create-agent-preferences/last-used-profile";
 import {
   clearAttachedNodes,
-  getAttachedNodesSelection,
+  resolveDraftNodeCreationPayload,
 } from "@/task-environments/attached-nodes-store";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -154,12 +154,11 @@ function resolveAccountChosenByOwner(
   return !autoSubmitConfig && accountChosenByOwner === true;
 }
 
-function buildAttachedNodeOptions(serverId: string) {
-  const attached = getAttachedNodesSelection(serverId);
-  return {
-    ...(attached.attachedNodeIds.length > 0 ? { attachedNodeIds: attached.attachedNodeIds } : {}),
-    ...(attached.primaryNodeId ? { primaryNodeId: attached.primaryNodeId } : {}),
-  };
+function buildAttachedNodeOptions(serverId: string, client: DaemonClient) {
+  return resolveDraftNodeCreationPayload(serverId, {
+    supportsExecutionNodes: client.supportsExecutionNodes(),
+    supportsLiveAttach: client.supportsExecutionNodesLiveAttach(),
+  });
 }
 
 /** Exported for the mounted test of the owner's account pick (owner-account-pick.browser.test.tsx). */
@@ -242,7 +241,7 @@ export async function submitDraftCreateRequest(input: {
     ...(attempt.goal ? { initialGoal: attempt.goal } : {}),
     ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
     ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
-    ...buildAttachedNodeOptions(input.serverId),
+    ...buildAttachedNodeOptions(input.serverId, client),
   };
   const creation = useWorkspaceDraftSubmissionStore.getState().creationByDraftId[input.draftId];
   const result = creation ? await creation.retry(options) : await client.createAgent(options);

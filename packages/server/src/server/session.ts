@@ -993,8 +993,10 @@ interface ClientActivity {
 
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
+  private readonly executionNodes?: ExecutionNodeRegistry;
   private readonly executionNodeSession: ExecutionNodeSession | null;
   private routed = false;
+  private readonly sourceRouted = new WeakMap<object, boolean>();
   isRouted(): boolean {
     return this.routed;
   }
@@ -1008,6 +1010,15 @@ export class Session {
   }
   setRouted(routed: boolean): void {
     this.routed = routed;
+  }
+  setSourceRouted(source: object, routed: boolean): void {
+    this.sourceRouted.set(source, routed);
+  }
+  routedFor(source: object | undefined): boolean {
+    if (source && this.sourceRouted.has(source)) {
+      return this.sourceRouted.get(source) === true;
+    }
+    return this.routed;
   }
   /**
    * Per socket, set by the WebSocket server and never from the hello: present only for a socket
@@ -1274,6 +1285,7 @@ export class Session {
     this.sessionId = uuidv4();
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
+    this.executionNodes = options.executionNodes;
     this.executionNodeSession = createExecutionNodeSession(options.executionNodes, (message) =>
       this.publish(message),
     );
@@ -2585,15 +2597,46 @@ export class Session {
     };
   }
 
-  private async enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload> {
+  private computeMismatchedNodeIds(
+    attachedNodeIds: readonly string[] | undefined,
+    attachedNodeFingerprints: Record<string, string> | undefined,
+  ): string[] | undefined {
+    if (!this.executionNodes || !attachedNodeIds?.length || !attachedNodeFingerprints) {
+      return undefined;
+    }
+    const getFp = this.executionNodes.getFingerprintSync?.bind(this.executionNodes);
+    if (!getFp) return undefined;
+    const mismatched: string[] = [];
+    for (const id of attachedNodeIds) {
+      const pinned = attachedNodeFingerprints[id];
+      if (!pinned) continue;
+      const liveFp = getFp(id);
+      if (liveFp && liveFp !== pinned) {
+        mismatched.push(id);
+      }
+    }
+    return mismatched.length > 0 ? mismatched : undefined;
+  }
+
+  private async enrichAgentPayload(
+    payload: AgentSnapshotPayload,
+    liveFingerprints?: Record<string, string>,
+  ): Promise<AgentSnapshotPayload> {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
+    const mismatched = this.computeMismatchedNodeIds(
+      payload.attachedNodeIds,
+      liveFingerprints ?? storedRecord?.config?.attachedNodeFingerprints,
+    );
+    if (mismatched) {
+      payload.mismatchedNodeIds = mismatched;
+    }
     return payload;
   }
 
   private buildAgentPayload(agent: ManagedAgent): Promise<AgentSnapshotPayload> {
-    return this.enrichAgentPayload(toAgentPayload(agent));
+    return this.enrichAgentPayload(toAgentPayload(agent), agent.config.attachedNodeFingerprints);
   }
 
   private buildStoredAgentPayload(
@@ -2602,7 +2645,15 @@ export class Session {
       this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
     ),
   ): AgentSnapshotPayload {
-    return this.agentManager.projectStoredAgent(record, registeredProviderIds);
+    const payload = this.agentManager.projectStoredAgent(record, registeredProviderIds);
+    const mismatched = this.computeMismatchedNodeIds(
+      payload.attachedNodeIds,
+      record.config?.attachedNodeFingerprints,
+    );
+    if (mismatched) {
+      payload.mismatchedNodeIds = mismatched;
+    }
+    return payload;
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -3889,7 +3940,19 @@ export class Session {
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
-        return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
+        return this.handleUpdateAgentRequest(
+          msg.agentId,
+          msg.name,
+          msg.labels,
+          msg.requestId,
+          {
+            attachedNodeIds: msg.attachedNodeIds,
+            primaryNodeId: msg.primaryNodeId,
+            hostExcluded: msg.hostExcluded,
+            repinNodeIds: msg.repinNodeIds,
+          },
+          source,
+        );
       case "project.rename.request":
         return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
       case "project.icon.set.request":
@@ -5271,20 +5334,61 @@ export class Session {
     };
   }
 
+  /**
+   * Per-socket owner gate for live execution-node mutations.
+   * Stops CLI local-credential sockets, service principals, plugin sockets, hub/host-linked
+   * sockets (`hostLinkFor(source) !== null`), and passwordless (`open`) sessions.
+   * Note: `this.routed` comes from the client's `hello` message (only `hostLinkFor(source)` is
+   * server-side), and on a passworded Host a process running as the daemon's OS user can still
+   * read the owner password file and open a `"browser"` socket. This is therefore a fence on a
+   * passworded Host until #525 lands, and refuses live toggling for everyone on passwordless daemons.
+   */
+  canMutateExecutionNodes(source: object | undefined): boolean {
+    return (
+      isOwnerAppClient(this.clientType) &&
+      this.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null &&
+      !this.routedFor(source)
+    );
+  }
+
   private async handleUpdateAgentRequest(
     agentId: string,
     name: string | undefined,
     labels: Record<string, string> | undefined,
     requestId: string,
+    nodeUpdates?: {
+      attachedNodeIds?: string[];
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+      repinNodeIds?: string[];
+    },
+    source?: object,
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
     if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
+    const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
+    if (cleanedNodeUpdates && !this.canMutateExecutionNodes(source)) {
+      this.emit({
+        type: "update_agent_response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error:
+            "Only a direct, password-authenticated owner app session can change a thread's execution nodes.",
+        },
+      });
+      return;
+    }
     this.sessionLogger.info(
       {
         agentId,
         requestId,
         hasName: typeof name === "string",
         labelCount: labels ? Object.keys(labels).length : 0,
+        hasNodeUpdates: cleanedNodeUpdates !== null,
       },
       "session: update_agent_request",
     );
@@ -5292,9 +5396,14 @@ export class Session {
     // The connection that sent the request; other tabs can share this session.
     const requester = this.delivery.currentSource;
     try {
+      const wasLive = Boolean(this.agentManager.getAgent(agentId));
       const result = await updateAgentCommand(
-        { agentManager: this.agentManager },
-        { agentId, name, labels },
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          executionNodes: this.executionNodes,
+        },
+        { agentId, name, labels, ...cleanedNodeUpdates },
       );
 
       if (!result.accepted) {
@@ -5308,6 +5417,35 @@ export class Session {
           },
         });
         return;
+      }
+
+      for (const pinEvent of result.pinEvents ?? []) {
+        this.sessionLogger.info(
+          {
+            agentId,
+            requestId,
+            event: pinEvent.kind,
+            nodeId: pinEvent.nodeId,
+            ...(pinEvent.previousFingerprintPrefix
+              ? { previousFingerprintPrefix: pinEvent.previousFingerprintPrefix }
+              : {}),
+            newFingerprintPrefix: pinEvent.newFingerprintPrefix,
+          },
+          "session: execution node certificate pin updated",
+        );
+      }
+      if (result.droppedUnknownNodeIds?.length) {
+        this.sessionLogger.info(
+          { agentId, requestId, droppedUnknownNodeIds: result.droppedUnknownNodeIds },
+          "session: dropped removed execution nodes during thread update",
+        );
+      }
+
+      if (!wasLive && this.agentUpdates.hasSubscription()) {
+        const stored = await this.agentStorage.get(agentId);
+        if (stored) {
+          await this.agentUpdates.emitStoredRecord(stored);
+        }
       }
 
       // A label write that changed nothing was neither saved nor broadcast
@@ -7064,20 +7202,74 @@ export class Session {
         cwd: config.cwd,
       }),
     });
-    config = { ...config, cwd: intent.cwd };
-    const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
-    if (nodeBinding.attachedNodeIds !== undefined) {
-      config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
-    }
-    if (nodeBinding.primaryNodeId) {
-      config = { ...config, primaryNodeId: nodeBinding.primaryNodeId };
-    }
+    config = await this.applyCreateAgentExecutionNodes(
+      { ...config, cwd: intent.cwd },
+      request,
+      callerAgent,
+    );
 
     return {
       config,
       intent,
       createdDirectoryWorkspace: !createdWorktree && !request.workspaceId && !callerAgent,
     };
+  }
+
+  private async applyCreateAgentExecutionNodes(
+    baseConfig: AgentSessionConfig,
+    request: CreateAgentRequestMessage,
+    callerAgent: ManagedAgent | null,
+  ): Promise<AgentSessionConfig> {
+    // Server stays fail-closed on absent attachedNodeIds: threads started by agents,
+    // schedules, Factory, CLI, or older clients get zero nodes unless explicitly attached.
+    // The owner's app picker sends the explicit node list.
+    let config = baseConfig;
+    const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
+    const inheritedFromParent = callerAgent !== null && request.attachedNodeIds === undefined;
+    let resolvedPrimaryNodeId = nodeBinding.primaryNodeId;
+    if (nodeBinding.attachedNodeIds !== undefined) {
+      if (nodeBinding.attachedNodeIds.length > 0) {
+        if (!this.executionNodes) {
+          throw new Error("Execution node registry is unavailable on this daemon.");
+        }
+        const pinned = await validateAndPinCreateNodes(
+          nodeBinding.attachedNodeIds,
+          this.executionNodes,
+          callerAgent?.config.attachedNodeFingerprints,
+          inheritedFromParent,
+        );
+        config = { ...config, attachedNodeIds: pinned.attachedNodeIds };
+        if (Object.keys(pinned.fingerprints).length > 0) {
+          config = { ...config, attachedNodeFingerprints: pinned.fingerprints };
+        }
+        if (resolvedPrimaryNodeId && !pinned.attachedNodeIds.includes(resolvedPrimaryNodeId)) {
+          resolvedPrimaryNodeId = undefined;
+        }
+        if (pinned.droppedUnknownNodeIds.length > 0) {
+          this.sessionLogger.info(
+            { droppedUnknownNodeIds: pinned.droppedUnknownNodeIds, callerAgentId: callerAgent?.id },
+            "session: dropped removed execution nodes inherited from parent on thread create",
+          );
+        }
+        for (const [nodeId, fp] of Object.entries(pinned.fingerprints)) {
+          if (!callerAgent?.config.attachedNodeFingerprints?.[nodeId]) {
+            this.sessionLogger.info(
+              { nodeId, newFingerprintPrefix: fp.slice(0, 12), event: "create_pin" },
+              "session: execution node certificate pinned on thread create",
+            );
+          }
+        }
+      } else {
+        config = { ...config, attachedNodeIds: [] };
+      }
+    }
+    if (resolvedPrimaryNodeId) {
+      config = { ...config, primaryNodeId: resolvedPrimaryNodeId };
+    }
+    if (nodeBinding.hostExcluded) {
+      config = { ...config, hostExcluded: true };
+    }
+    return config;
   }
 
   private async handleResumeAgentRequest(
@@ -12813,6 +13005,44 @@ function createExecutionNodeSession(
   return registry ? new ExecutionNodeSession(registry, emit) : null;
 }
 
+function extractDefinedNodeUpdates(nodeUpdates?: {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+  repinNodeIds?: string[];
+}): {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+  repinNodeIds?: string[];
+} | null {
+  if (!nodeUpdates) return null;
+  const out: {
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+    hostExcluded?: boolean;
+    repinNodeIds?: string[];
+  } = {};
+  let hasAny = false;
+  if (nodeUpdates.attachedNodeIds !== undefined) {
+    out.attachedNodeIds = nodeUpdates.attachedNodeIds;
+    hasAny = true;
+  }
+  if (nodeUpdates.primaryNodeId !== undefined) {
+    out.primaryNodeId = nodeUpdates.primaryNodeId;
+    hasAny = true;
+  }
+  if (nodeUpdates.hostExcluded !== undefined) {
+    out.hostExcluded = nodeUpdates.hostExcluded;
+    hasAny = true;
+  }
+  if (nodeUpdates.repinNodeIds && nodeUpdates.repinNodeIds.length > 0) {
+    out.repinNodeIds = nodeUpdates.repinNodeIds;
+    hasAny = true;
+  }
+  return hasAny ? out : null;
+}
+
 function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: string): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
@@ -12829,10 +13059,42 @@ function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: st
   return out;
 }
 
+async function validateAndPinCreateNodes(
+  nodeIds: readonly string[],
+  registry: Pick<ExecutionNodeRegistry, "listNodes">,
+  inheritedFingerprints?: Record<string, string>,
+  allowDropUnknown = false,
+): Promise<{
+  attachedNodeIds: string[];
+  fingerprints: Record<string, string>;
+  droppedUnknownNodeIds: string[];
+}> {
+  const registered = await registry.listNodes();
+  const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
+  const unknown = nodeIds.filter((id) => !byId.has(id));
+  if (unknown.length > 0 && !allowDropUnknown) {
+    throw new Error(`Unknown execution node(s): ${unknown.join(", ")}`);
+  }
+  const surviving = allowDropUnknown ? nodeIds.filter((id) => byId.has(id)) : [...nodeIds];
+  const fingerprints: Record<string, string> = {};
+  for (const id of surviving) {
+    // Preserve parent's pinned fingerprint for child threads so a child never silently re-pins
+    // a replaced certificate; root threads capture the live registered fingerprint.
+    const fp = inheritedFingerprints?.[id] ?? byId.get(id);
+    if (fp) fingerprints[id] = fp;
+  }
+  return {
+    attachedNodeIds: surviving,
+    fingerprints,
+    droppedUnknownNodeIds: allowDropUnknown ? unknown : [],
+  };
+}
+
 function inheritCallerExecutionNodeBinding(callerConfig?: {
   attachedNodeIds?: readonly string[];
   primaryNodeId?: string;
-}): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  hostExcluded?: boolean;
+}): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
   if (callerConfig === undefined) {
     return {};
   }
@@ -12847,6 +13109,7 @@ function inheritCallerExecutionNodeBinding(callerConfig?: {
   return {
     attachedNodeIds: [...callerAttached],
     ...(primaryNodeId ? { primaryNodeId } : {}),
+    ...(callerConfig.hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
@@ -12854,7 +13117,8 @@ function scopeExplicitExecutionNodeBinding(
   normalized: string[],
   requestedPrimary: string | undefined,
   callerAttached: readonly string[],
-): { attachedNodeIds: string[]; primaryNodeId?: string } {
+  hostExcluded?: boolean,
+): { attachedNodeIds: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
   const callerSet = new Set(callerAttached);
   const scoped = normalized.filter((id) => callerSet.has(id));
   if (normalized.length > 0 && scoped.length === 0) {
@@ -12865,16 +13129,30 @@ function scopeExplicitExecutionNodeBinding(
   return {
     attachedNodeIds: scoped,
     ...(primary ? { primaryNodeId: primary } : {}),
+    ...(hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
 export function resolveThreadExecutionNodeBinding(
-  request: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
-  callerConfig?: { attachedNodeIds?: readonly string[]; primaryNodeId?: string },
-): { attachedNodeIds?: string[]; primaryNodeId?: string } {
+  request: {
+    attachedNodeIds?: readonly string[];
+    primaryNodeId?: string;
+    hostExcluded?: boolean;
+  },
+  callerConfig?: {
+    attachedNodeIds?: readonly string[];
+    primaryNodeId?: string;
+    hostExcluded?: boolean;
+  },
+): { attachedNodeIds?: string[]; primaryNodeId?: string; hostExcluded?: boolean } {
   const requestedPrimary = request.primaryNodeId?.trim() || undefined;
+  const effectiveHostExcluded = Boolean(request.hostExcluded || callerConfig?.hostExcluded);
   if (!requestedPrimary && request.attachedNodeIds === undefined) {
-    return inheritCallerExecutionNodeBinding(callerConfig);
+    const inherited = inheritCallerExecutionNodeBinding(callerConfig);
+    return {
+      ...inherited,
+      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
+    };
   }
 
   const normalized = normalizeNodeIds(request.attachedNodeIds, requestedPrimary);
@@ -12884,15 +13162,24 @@ export function resolveThreadExecutionNodeBinding(
     const callerAttached = Array.isArray(callerConfig.attachedNodeIds)
       ? callerConfig.attachedNodeIds
       : [];
-    return scopeExplicitExecutionNodeBinding(normalized, requestedPrimary, callerAttached);
+    return scopeExplicitExecutionNodeBinding(
+      normalized,
+      requestedPrimary,
+      callerAttached,
+      effectiveHostExcluded,
+    );
   }
 
   if (request.attachedNodeIds !== undefined && normalized.length === 0) {
-    return { attachedNodeIds: [] };
+    return {
+      attachedNodeIds: [],
+      ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
+    };
   }
 
   return {
     ...(normalized.length ? { attachedNodeIds: normalized } : {}),
     ...(requestedPrimary ? { primaryNodeId: requestedPrimary } : {}),
+    ...(effectiveHostExcluded ? { hostExcluded: true } : {}),
   };
 }

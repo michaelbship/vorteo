@@ -54,6 +54,7 @@ interface NodeCliOptions extends CommandOptions {
   tag?: string;
   channel?: "beta" | "stable";
   dryRun?: boolean;
+  replace?: boolean;
 }
 
 export function createNodeCommand(): Command {
@@ -137,7 +138,8 @@ export function createNodeCommand(): Command {
       .requiredOption("--cert-file <path>", "Path to the Worker's PEM certificate (node.crt)")
       .option("--node-id <id>", "Explicit node ID from `vorteo-worker link` output")
       .option("--profile <profile>", "full-user | scoped-user", "full-user")
-      .option("--direction <dir>", "inbound | outbound | both", "inbound"),
+      .option("--direction <dir>", "inbound | outbound | both", "inbound")
+      .option("--replace", "Explicitly replace an existing registered node's certificate"),
   ).action(
     withOutput(
       async (options: NodeCliOptions, _command: Command): Promise<CommandResult<NodeSummary>> => {
@@ -151,6 +153,7 @@ export function createNodeCommand(): Command {
             nodeCertPem,
             profile: options.profile,
             direction: options.direction,
+            ...(options.replace ? { replaceExisting: true } : {}),
           });
           return { type: "single", data: registered, schema: nodeSchema };
         } finally {

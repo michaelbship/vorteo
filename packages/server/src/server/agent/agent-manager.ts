@@ -606,9 +606,53 @@ function restoreNodeBinding(
   if (stored.attachedNodeIds !== undefined) {
     config.attachedNodeIds = [...stored.attachedNodeIds];
   }
+  if (stored.attachedNodeFingerprints && Object.keys(stored.attachedNodeFingerprints).length > 0) {
+    config.attachedNodeFingerprints = { ...stored.attachedNodeFingerprints };
+  }
   if (stored.primaryNodeId) {
     config.primaryNodeId = stored.primaryNodeId;
   }
+  if (stored.hostExcluded) {
+    config.hostExcluded = true;
+  }
+}
+
+/**
+ * S-e: Narrows a child agent's attached nodes to the intersection of its parent's current
+ * attached set so unloaded/stored descendants cannot regain detached nodes on resume.
+ */
+export function intersectChildNodeBindingWithParent(
+  config: Pick<
+    AgentSessionConfig,
+    "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId"
+  >,
+  parentAllowedNodeIds: readonly string[],
+): boolean {
+  if (!config.attachedNodeIds || config.attachedNodeIds.length === 0) {
+    return false;
+  }
+  const allowed = new Set(parentAllowedNodeIds);
+  const narrowed = config.attachedNodeIds.filter((id) => allowed.has(id));
+  if (narrowed.length === config.attachedNodeIds.length) {
+    return false;
+  }
+  config.attachedNodeIds = narrowed;
+  if (config.attachedNodeFingerprints) {
+    const nextFps: Record<string, string> = {};
+    for (const id of narrowed) {
+      const fp = config.attachedNodeFingerprints[id];
+      if (fp) nextFps[id] = fp;
+    }
+    if (Object.keys(nextFps).length > 0) {
+      config.attachedNodeFingerprints = nextFps;
+    } else {
+      delete config.attachedNodeFingerprints;
+    }
+  }
+  if (config.primaryNodeId && !allowed.has(config.primaryNodeId)) {
+    delete config.primaryNodeId;
+  }
+  return true;
 }
 
 /** A history loader may have read the record before re-import refreshed its settings. */
@@ -1217,6 +1261,45 @@ interface WriteLabelsResult {
 interface AgentMetadataPatch {
   title?: string;
   labels?: AgentLabelPatch;
+  attachedNodeIds?: string[];
+  attachedNodeFingerprints?: Record<string, string>;
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+}
+
+function applyStoredNodeBindingPatch(
+  existing: StoredAgentRecord["config"],
+  patch: AgentMetadataPatch,
+): NonNullable<StoredAgentRecord["config"]> {
+  const next: NonNullable<StoredAgentRecord["config"]> = existing ? { ...existing } : {};
+  if (patch.attachedNodeIds !== undefined) {
+    next.attachedNodeIds = [...patch.attachedNodeIds];
+    if (next.primaryNodeId && !next.attachedNodeIds.includes(next.primaryNodeId)) {
+      delete next.primaryNodeId;
+    }
+  }
+  if (patch.attachedNodeFingerprints !== undefined) {
+    if (Object.keys(patch.attachedNodeFingerprints).length > 0) {
+      next.attachedNodeFingerprints = { ...patch.attachedNodeFingerprints };
+    } else {
+      delete next.attachedNodeFingerprints;
+    }
+  }
+  if (patch.primaryNodeId !== undefined) {
+    if (patch.primaryNodeId) {
+      next.primaryNodeId = patch.primaryNodeId;
+    } else {
+      delete next.primaryNodeId;
+    }
+  }
+  if (patch.hostExcluded !== undefined) {
+    if (patch.hostExcluded) {
+      next.hostExcluded = true;
+    } else {
+      delete next.hostExcluded;
+    }
+  }
+  return next;
 }
 
 function normalizePersistenceForConfig(
@@ -5841,6 +5924,9 @@ export class AgentManager {
       record,
       requestedPurpose: resumeOptions?.purpose,
     });
+    // S-e: Narrow unloaded/stored child threads against their ancestor chain's current
+    // attachedNodeIds at restore time so detached nodes are never regained on resume.
+    await this.narrowChildNodesAgainstAncestors(resolvedAgentId, mergedConfig, parentId, record);
 
     const launchEnv = record?.launchEnv;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -8510,10 +8596,19 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
 
+    const hasNodeUpdates =
+      patch.attachedNodeIds !== undefined ||
+      patch.primaryNodeId !== undefined ||
+      patch.hostExcluded !== undefined;
+    const nextConfig = hasNodeUpdates
+      ? applyStoredNodeBindingPatch(record.config, patch)
+      : record.config;
+
     const nextRecord = {
       ...record,
       ...(patch.title ? { title: patch.title } : {}),
       ...(patch.labels ? { labels: applyLabelPatch(record.labels, patch.labels) } : {}),
+      ...(hasNodeUpdates ? { config: nextConfig } : {}),
       updatedAt: this.nextStoredUpdatedAt(record),
     };
     await registry.upsert(nextRecord);
@@ -8938,6 +9033,11 @@ export class AgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+      repinnedNodeIds?: string[];
     },
   ): Promise<{ labelWriteSkipped: boolean }> {
     return this.runLifecycleMutation(agentId, () =>
@@ -8968,11 +9068,242 @@ export class AgentManager {
     });
   }
 
+  private async readParentNodeScope(
+    agentId: string,
+  ): Promise<{ attachedNodeIds: string[]; nextParentId: string | null } | null> {
+    const live = this.agents.get(agentId);
+    if (live) {
+      return {
+        attachedNodeIds: live.config.attachedNodeIds ?? [],
+        nextParentId: live.createdByAgentId ?? getParentAgentIdFromLabels(live.labels),
+      };
+    }
+    const stored = await this.registry?.get(agentId);
+    if (!stored?.config) return null;
+    return {
+      attachedNodeIds: stored.config.attachedNodeIds ?? [],
+      nextParentId: stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels),
+    };
+  }
+
+  private collectLiveDescendants(rootAgentId: string): ManagedAgent[] {
+    const parentIds = new Set<string>([rootAgentId]);
+    const descendants: ManagedAgent[] = [];
+    let added = true;
+    while (added) {
+      added = false;
+      for (const candidate of this.agents.values()) {
+        if (parentIds.has(candidate.id)) continue;
+        const parentId = candidate.createdByAgentId ?? getParentAgentIdFromLabels(candidate.labels);
+        if (parentId && parentIds.has(parentId)) {
+          parentIds.add(candidate.id);
+          descendants.push(candidate);
+          added = true;
+        }
+      }
+    }
+    return descendants;
+  }
+
+  private async narrowChildNodesAgainstAncestors(
+    agentId: string,
+    config: AgentSessionConfig,
+    parentIdFromOptions: string | undefined,
+    record: StoredAgentRecord | null,
+  ): Promise<void> {
+    const initialParentId =
+      parentIdFromOptions ??
+      record?.createdByAgentId ??
+      (record ? getParentAgentIdFromLabels(record.labels) : null);
+    if (!initialParentId || !config.attachedNodeIds?.length) {
+      return;
+    }
+    const visited = new Set<string>([agentId]);
+    let cursor: string | null = initialParentId;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const parent = await this.readParentNodeScope(cursor);
+      if (!parent) break;
+      const beforeIds = [...(config.attachedNodeIds ?? [])];
+      const beforePrimary = config.primaryNodeId;
+      intersectChildNodeBindingWithParent(config, parent.attachedNodeIds);
+      const afterSet = new Set(config.attachedNodeIds ?? []);
+      const removedNodeIds = beforeIds.filter((id) => !afterSet.has(id));
+      const clearedPrimary = beforePrimary && !config.primaryNodeId ? beforePrimary : undefined;
+      if (removedNodeIds.length > 0 || clearedPrimary) {
+        this.logger.info(
+          { agentId, ancestorAgentId: cursor, removedNodeIds, clearedPrimary },
+          "Narrowed child execution nodes against ancestor on resume",
+        );
+      }
+      cursor = parent.nextParentId;
+    }
+  }
+
+  private async cascadeNarrowAttachedNodesToDescendants(
+    rootAgentId: string,
+    allowedIds: readonly string[],
+    allowedFingerprints?: Record<string, string>,
+  ): Promise<void> {
+    const allowedSet = new Set(allowedIds);
+    const descendants = this.collectLiveDescendants(rootAgentId);
+    for (const child of descendants) {
+      const currentIds = child.config.attachedNodeIds ?? [];
+      const narrowed = currentIds.filter((id) => allowedSet.has(id));
+      if (narrowed.length === currentIds.length) continue;
+      const removedNodeIds = currentIds.filter((id) => !allowedSet.has(id));
+      const previousPrimary = child.config.primaryNodeId;
+      child.config.attachedNodeIds = narrowed;
+      if (child.config.attachedNodeFingerprints) {
+        const nextFps: Record<string, string> = {};
+        for (const id of narrowed) {
+          const fp = child.config.attachedNodeFingerprints[id] ?? allowedFingerprints?.[id];
+          if (fp) nextFps[id] = fp;
+        }
+        if (Object.keys(nextFps).length > 0) {
+          child.config.attachedNodeFingerprints = nextFps;
+        } else {
+          delete child.config.attachedNodeFingerprints;
+        }
+      }
+      if (child.config.primaryNodeId && !allowedSet.has(child.config.primaryNodeId)) {
+        delete child.config.primaryNodeId;
+      }
+      this.logger.info(
+        {
+          rootAgentId,
+          childAgentId: child.id,
+          removedNodeIds,
+          clearedPrimary:
+            previousPrimary && !child.config.primaryNodeId ? previousPrimary : undefined,
+        },
+        "Cascaded execution node narrowing to descendant thread",
+      );
+      await this.persistSnapshot(child);
+      this.emitState(child);
+    }
+  }
+
+  private async propagateRepinnedFingerprintsToDescendants(
+    rootAgentId: string,
+    repinnedNodeIds: readonly string[],
+    parentFingerprints: Record<string, string> | undefined,
+  ): Promise<void> {
+    if (!repinnedNodeIds.length || !parentFingerprints) return;
+    const liveIds = new Set<string>();
+    for (const child of this.collectLiveDescendants(rootAgentId)) {
+      liveIds.add(child.id);
+      const updated = applyRepinnedFingerprintsToConfig(
+        child.config,
+        repinnedNodeIds,
+        parentFingerprints,
+      );
+      if (updated.length === 0) continue;
+      this.logger.info(
+        { rootAgentId, childAgentId: child.id, repinnedNodeIds: updated },
+        "Propagated re-pinned execution node certificate to live descendant",
+      );
+      await this.persistSnapshot(child);
+      this.emitState(child);
+    }
+    if (!this.registry) return;
+    const allStored = await this.registry.list();
+    const descendantIds = collectStoredDescendantIds(rootAgentId, allStored);
+    for (const record of allStored) {
+      if (!descendantIds.has(record.id) || liveIds.has(record.id) || !record.config) continue;
+      const nextConfig = {
+        ...record.config,
+        ...(record.config.attachedNodeFingerprints
+          ? { attachedNodeFingerprints: { ...record.config.attachedNodeFingerprints } }
+          : {}),
+      };
+      const updated = applyRepinnedFingerprintsToConfig(
+        nextConfig,
+        repinnedNodeIds,
+        parentFingerprints,
+      );
+      if (updated.length === 0) continue;
+      this.logger.info(
+        { rootAgentId, childAgentId: record.id, repinnedNodeIds: updated },
+        "Propagated re-pinned execution node certificate to stored descendant",
+      );
+      await this.registry.upsert({
+        ...record,
+        config: nextConfig,
+        updatedAt: this.nextStoredUpdatedAt(record),
+      });
+    }
+  }
+
+  private async applyLiveAgentNodeUpdates(
+    agentId: string,
+    liveAgent: ManagedAgent,
+    updates: {
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+      repinnedNodeIds?: string[];
+    },
+  ): Promise<void> {
+    if (updates.attachedNodeIds !== undefined) {
+      liveAgent.config.attachedNodeIds = [...updates.attachedNodeIds];
+      if (
+        liveAgent.config.primaryNodeId &&
+        !liveAgent.config.attachedNodeIds.includes(liveAgent.config.primaryNodeId)
+      ) {
+        delete liveAgent.config.primaryNodeId;
+      }
+    }
+    if (updates.attachedNodeFingerprints !== undefined) {
+      if (Object.keys(updates.attachedNodeFingerprints).length > 0) {
+        liveAgent.config.attachedNodeFingerprints = { ...updates.attachedNodeFingerprints };
+      } else {
+        delete liveAgent.config.attachedNodeFingerprints;
+      }
+    }
+    if (updates.primaryNodeId !== undefined) {
+      if (updates.primaryNodeId) {
+        liveAgent.config.primaryNodeId = updates.primaryNodeId;
+      } else {
+        delete liveAgent.config.primaryNodeId;
+      }
+    }
+    if (updates.hostExcluded !== undefined) {
+      if (updates.hostExcluded) {
+        liveAgent.config.hostExcluded = true;
+      } else {
+        delete liveAgent.config.hostExcluded;
+      }
+    }
+    await this.persistSnapshot(liveAgent);
+    this.emitState(liveAgent);
+    if (updates.attachedNodeIds !== undefined) {
+      await this.cascadeNarrowAttachedNodesToDescendants(
+        agentId,
+        liveAgent.config.attachedNodeIds ?? [],
+        liveAgent.config.attachedNodeFingerprints,
+      );
+    }
+    if (updates.repinnedNodeIds?.length) {
+      await this.propagateRepinnedFingerprintsToDescendants(
+        agentId,
+        updates.repinnedNodeIds,
+        liveAgent.config.attachedNodeFingerprints,
+      );
+    }
+  }
+
   private async updateAgentMetadataUnlocked(
     agentId: string,
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+      repinnedNodeIds?: string[];
     },
   ): Promise<{ labelWriteSkipped: boolean }> {
     const liveAgent = this.getAgent(agentId);
@@ -8981,11 +9312,28 @@ export class AgentManager {
         await this.setTitle(agentId, updates.title);
       }
       const labelWrite = updates.labels ? await this.writeLabels(agentId, updates.labels) : null;
-      // A title change was broadcast, which already refreshes every view.
-      return { labelWriteSkipped: labelWrite?.skipped === true && !updates.title };
+      const hasNodeUpdates =
+        updates.attachedNodeIds !== undefined ||
+        updates.attachedNodeFingerprints !== undefined ||
+        updates.primaryNodeId !== undefined ||
+        updates.hostExcluded !== undefined;
+      if (hasNodeUpdates) {
+        await this.applyLiveAgentNodeUpdates(agentId, liveAgent, updates);
+      }
+      // A title or node change was broadcast, which already refreshes every view.
+      return {
+        labelWriteSkipped: labelWrite?.skipped === true && !updates.title && !hasNodeUpdates,
+      };
     }
 
     await this.writeStoredMetadata(agentId, updates);
+    if (updates.repinnedNodeIds?.length) {
+      await this.propagateRepinnedFingerprintsToDescendants(
+        agentId,
+        updates.repinnedNodeIds,
+        updates.attachedNodeFingerprints,
+      );
+    }
     return { labelWriteSkipped: false };
   }
 
@@ -14208,4 +14556,47 @@ async function tryCaptureWorkspaceRootIdentity(
   } catch {
     return undefined;
   }
+}
+
+export function applyRepinnedFingerprintsToConfig(
+  config: Pick<AgentSessionConfig, "attachedNodeIds" | "attachedNodeFingerprints">,
+  repinnedNodeIds: readonly string[],
+  parentFingerprints: Record<string, string>,
+): string[] {
+  const attached = config.attachedNodeIds ?? [];
+  if (attached.length === 0) return [];
+  const attachedSet = new Set(attached);
+  const updated: string[] = [];
+  for (const nodeId of repinnedNodeIds) {
+    if (!attachedSet.has(nodeId)) continue;
+    const nextFp = parentFingerprints[nodeId];
+    if (!nextFp) continue;
+    const prevFp = config.attachedNodeFingerprints?.[nodeId];
+    if (prevFp === nextFp) continue;
+    config.attachedNodeFingerprints = { ...config.attachedNodeFingerprints, [nodeId]: nextFp };
+    updated.push(nodeId);
+  }
+  return updated;
+}
+
+function collectStoredDescendantIds(
+  rootAgentId: string,
+  records: readonly StoredAgentRecord[],
+): Set<string> {
+  const parentIds = new Set<string>([rootAgentId]);
+  const descendants = new Set<string>();
+  let added = true;
+  while (added) {
+    added = false;
+    for (const record of records) {
+      if (parentIds.has(record.id)) continue;
+      const parentId = record.createdByAgentId ?? getParentAgentIdFromLabels(record.labels);
+      if (parentId && parentIds.has(parentId)) {
+        parentIds.add(record.id);
+        descendants.add(record.id);
+        added = true;
+      }
+    }
+  }
+  return descendants;
 }

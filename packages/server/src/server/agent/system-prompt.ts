@@ -57,11 +57,17 @@ export function ownerTimeZoneGuidance(
 export function executionNodesGuidance(config: {
   attachedNodeIds?: readonly string[];
   primaryNodeId?: string;
+  hostExcluded?: boolean;
 }): string | undefined {
   const attached = config.attachedNodeIds?.filter(Boolean) ?? [];
   const primary = config.primaryNodeId?.trim() || undefined;
-  if (!primary && attached.length === 0) return undefined;
+  if (!primary && attached.length === 0 && !config.hostExcluded) return undefined;
   const parts: string[] = [];
+  if (config.hostExcluded) {
+    parts.push(
+      "Advisory preference: prefer running workspace shell, filesystem, and file transfer operations on the attached Execution Nodes rather than locally on this Host when possible. Host tools remain available for local coordination.",
+    );
+  }
   if (primary) {
     parts.push(
       `Primary Execution Node: ${primary}. Prefer running workspace shell, filesystem, and file transfer operations on this node via node_status, node_exec, node_fs, and node_transfer while keeping thread state, journals, checklists, and artifacts on this Host.`,

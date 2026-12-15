@@ -25,7 +25,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import {
   clearAttachedNodes,
-  getAttachedNodesSelection,
+  resolveDraftNodeCreationPayload,
 } from "@/task-environments/attached-nodes-store";
 import {
   readExecutionInstallation,
@@ -1029,15 +1029,18 @@ async function transferNewWorkspaceFiles(
   return result;
 }
 
-function buildAttachedNodeOptions(serverId: string): {
+function buildAttachedNodeOptions(
+  serverId: string,
+  client: DaemonClient | null | undefined,
+): {
   attachedNodeIds?: string[];
   primaryNodeId?: string;
+  hostExcluded?: boolean;
 } {
-  const { attachedNodeIds, primaryNodeId } = getAttachedNodesSelection(serverId);
-  return {
-    ...(attachedNodeIds.length > 0 ? { attachedNodeIds: [...attachedNodeIds] } : {}),
-    ...(primaryNodeId ? { primaryNodeId } : {}),
-  };
+  return resolveDraftNodeCreationPayload(serverId, {
+    supportsExecutionNodes: client?.supportsExecutionNodes() === true,
+    supportsLiveAttach: client?.supportsExecutionNodesLiveAttach() === true,
+  });
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {
@@ -1085,7 +1088,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<Su
     clientMessageId: `${input.draftId}:initial-message`,
     images: images?.length ? images : undefined,
     attachments: wirePayload.attachments?.length ? wirePayload.attachments : undefined,
-    ...buildAttachedNodeOptions(serverId),
+    ...buildAttachedNodeOptions(serverId, input.resolveClient()),
   };
   const execute = async (requestedAgent = initialAgent): Promise<AgentSnapshotPayload> => {
     const { agent } = await ensureWorkspace({
