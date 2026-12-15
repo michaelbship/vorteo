@@ -12,6 +12,17 @@ on:
         required: true
         default: main
         type: string
+      macos_runner:
+        description: "Runner label for the macOS jobs; use macos-15-intel when arm64 runners are short"
+        required: false
+        default: macos-latest
+        type: string
+      only:
+        description: "Run all jobs, or only the macOS ones"
+        required: false
+        default: all
+        type: choice
+        options: [all, macos]
 
 permissions:
   contents: read
@@ -25,6 +36,7 @@ env:
 jobs:
   linux:
     name: ubuntu (Dev in gate mode, then a legacy wrap)
+    if: inputs.only != 'macos'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -130,6 +142,7 @@ jobs:
 
   upgrade-linux:
     name: ubuntu upgrade from ${{ matrix.from }} (Dev in gate mode)
+    if: inputs.only != 'macos'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -193,7 +206,7 @@ jobs:
 
   upgrade-macos:
     name: macos upgrade from ${{ matrix.from }} (Host only, launchd)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -238,7 +251,7 @@ jobs:
     name: macos conversion from Host source updates, kill in the ${{ matrix.kill }} switch
     # Written with the conversion and not yet run; see install-e2e.mjs reshape-source-updates
     # for what the reshaped installation does not reproduce.
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 150
     strategy:
       fail-fast: false
@@ -296,7 +309,7 @@ jobs:
   macos:
     name: macos (Host only, launchd)
     # GitHub's macOS runners have no Docker, so macOS covers the Host-only path.
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 60
     env:
       VORTEO_E2E_STATE: ${{ github.workspace }}/.runtime/vorteo-e2e
