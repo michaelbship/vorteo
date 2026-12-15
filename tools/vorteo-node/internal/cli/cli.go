@@ -729,6 +729,7 @@ func cmdManifest(args []string) error {
 		channel := fs.String("channel", "beta", "release channel")
 		version := fs.String("version", "", "release version")
 		artifactsPath := fs.String("artifacts", "", "JSON file mapping os/arch -> {url,sha256,size}")
+		companionsPath := fs.String("companions", "", "optional JSON file mapping os/arch -> companion {url,sha256,size}")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
@@ -740,12 +741,19 @@ func cmdManifest(args []string) error {
 		if err := identity.LoadJSON(*artifactsPath, &arts); err != nil {
 			return err
 		}
+		var companions map[string]updater.Artifact
+		if strings.TrimSpace(*companionsPath) != "" {
+			if err := identity.LoadJSON(*companionsPath, &companions); err != nil {
+				return err
+			}
+		}
 		sm, err := updater.SignManifest(updater.ManifestPayload{
-			Channel:     *channel,
-			Version:     *version,
-			WireVersion: protocol.WireVersion,
-			PublishedAt: time.Now().Unix(),
-			Artifacts:   arts,
+			Channel:            *channel,
+			Version:            *version,
+			WireVersion:        protocol.WireVersion,
+			PublishedAt:        time.Now().Unix(),
+			Artifacts:          arts,
+			CompanionArtifacts: companions,
 		}, ed25519.PrivateKey(privBytes))
 		if err != nil {
 			return err
@@ -882,6 +890,10 @@ func cmdUpdate(args []string) error {
 		_ = updater.PersistPendingUpdate(store.Root, res)
 		if err != nil {
 			return err
+		}
+		// What happened to the menu bar or tray app, on stderr so the JSON result stays as it was.
+		if comp := updater.LoadCompanionSync(store.Root); comp != nil && comp.TargetVersion == res.NewVersion {
+			fmt.Fprintf(os.Stderr, "Companion app: %s (%s)\n", comp.State, comp.Note)
 		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetEscapeHTML(false)

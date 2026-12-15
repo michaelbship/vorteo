@@ -43,8 +43,10 @@ struct LaunchAgentController {
         (stateDir as NSString).appendingPathComponent("control.sock")
     }
 
-    /// Checks macOS launchd's disabled-services table (`launchctl print-disabled gui/<uid>`),
-    /// which is where System Settings > General > Login Items & Extensions records user toggles.
+    /// Checks launchd's disabled-services table (`launchctl print-disabled gui/<uid>`), which is
+    /// what `launchctl disable` writes. Whether the switch in System Settings > General > Login
+    /// Items also lands here has not been verified (on macOS 13 and later that switch belongs to
+    /// Background Task Management), so the interface claims only "disabled in launchd".
     func isDisabledInLaunchd(label: String) -> Bool {
         let uid = getuid()
         let (code, out) = run("/bin/launchctl", ["print-disabled", "gui/\(uid)"])
@@ -78,6 +80,28 @@ struct LaunchAgentController {
         let runAtLoad = (dict["RunAtLoad"] as? Bool) ?? false
         let keepAlive = (dict["KeepAlive"] as? Bool) ?? false
         return runAtLoad && keepAlive && !isDisabledInLaunchd(label: Self.workerLabel)
+    }
+
+    /// What the auto-start toggle has asked for that the loaded launchd job does not do yet.
+    enum PendingAutoStart { case none, turnsOn, turnsOff }
+
+    /// launchd reads a plist only when the job is bootstrapped, so a toggle changes the plist
+    /// while the loaded job keeps its old KeepAlive until the next login, or until Restart in
+    /// this menu re-bootstraps it. (A Host-initiated update restarts with `kickstart -k`, which
+    /// does not re-read the plist.) Re-bootstrapping on toggle would restart the Node.
+    func workerAutoStartPending() -> PendingAutoStart {
+        guard let dict = readPlist(at: workerPlistPath) else { return .none }
+        let wanted = ((dict["RunAtLoad"] as? Bool) ?? false) && ((dict["KeepAlive"] as? Bool) ?? false)
+        let uid = getuid()
+        let (code, out) = run("/bin/launchctl", ["print", "gui/\(uid)/\(Self.workerLabel)"])
+        guard code == 0 else { return .none }
+        // `launchctl print` shows e.g. "properties = keepalive | runatload | inferred program".
+        guard let properties = out.split(separator: "\n").first(where: {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("properties =")
+        }) else { return .none }
+        let loaded = properties.contains("keepalive")
+        if wanted == loaded { return .none }
+        return wanted ? .turnsOn : .turnsOff
     }
 
     func setWorkerAutoStart(_ enabled: Bool) throws {

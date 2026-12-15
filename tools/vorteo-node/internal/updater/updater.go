@@ -38,11 +38,12 @@ type Artifact struct {
 
 // ManifestPayload is the canonical payload signed by the release Ed25519 key.
 type ManifestPayload struct {
-	Channel     string              `json:"channel"` // "beta" | "stable"
-	Version     string              `json:"version"` // e.g. "26.12.100-beta.1"
-	WireVersion int                 `json:"wireVersion"`
-	PublishedAt int64               `json:"publishedAt"`
-	Artifacts   map[string]Artifact `json:"artifacts"` // key: "<os>/<arch>", e.g. "darwin/arm64"
+	Channel            string              `json:"channel"` // "beta" | "stable"
+	Version            string              `json:"version"` // e.g. "26.12.100-beta.1"
+	WireVersion        int                 `json:"wireVersion"`
+	PublishedAt        int64               `json:"publishedAt"`
+	Artifacts          map[string]Artifact `json:"artifacts"`                    // key: "<os>/<arch>", e.g. "darwin/arm64"
+	CompanionArtifacts map[string]Artifact `json:"companionArtifacts,omitempty"` // optional menu bar / tray companion archives
 }
 
 // SignedManifest wraps ManifestPayload with its base64-encoded Ed25519 signature.
@@ -256,6 +257,8 @@ type Manager struct {
 	RestartFn       func() error
 	HealthFn        func(ctx context.Context) error
 	RollbackTTL     time.Duration
+	// CompanionHooks overrides how the companion app is stopped and reopened (tests only).
+	CompanionHooks *CompanionSwapHooks
 }
 
 // ApplyResult summarizes an update attempt and whether rollback occurred.
@@ -317,6 +320,11 @@ func (m *Manager) StageFromManifest(ctx context.Context, sm SignedManifest, plat
 		return ApplyResult{}, err
 	}
 
+	// Best-effort: stage the menu bar or tray app that matches this release. A failure is
+	// recorded and never fails the update, and the wait is bounded (companionDownloadTimeout).
+	// Nothing is installed here; the app is swapped only after the daemon update is confirmed.
+	StageCompanionBestEffort(ctx, filepath.Dir(m.ReleasesDir), payload, m.HTTPClient)
+
 	prevTarget, _ := os.Readlink(m.CurrentLink)
 	return ApplyResult{
 		PreviousTarget: prevTarget,
@@ -373,6 +381,17 @@ func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, plat
 		if err := m.waitForHealth(hCtx); err != nil {
 			return rollback(fmt.Errorf("post-update health check failed within %s: %w", ttl, err))
 		}
+	}
+	// The daemon update is confirmed; only now is the companion app replaced. Never fatal.
+	if homeDir, err := os.UserHomeDir(); err == nil {
+		ApplyStagedCompanion(
+			runtime.GOOS,
+			filepath.Dir(m.ReleasesDir),
+			homeDir,
+			res.NewVersion,
+			fmt.Sprintf("cli-%s-%d", res.NewVersion, time.Now().UnixNano()),
+			m.CompanionHooks,
+		)
 	}
 	return res, nil
 }

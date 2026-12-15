@@ -20,6 +20,7 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/updater"
 )
 
 // LocalPeerSummary reports a linked Host's recent connection state for local companions.
@@ -56,6 +57,8 @@ type LocalStatusResponse struct {
 	AllowHostUpdates     bool                      `json:"allowHostUpdates"`
 	UpdateState          string                    `json:"updateState,omitempty"`
 	UpdateError          string                    `json:"updateError,omitempty"`
+	CompanionState       string                    `json:"companionState,omitempty"`
+	CompanionNote        string                    `json:"companionNote,omitempty"`
 	Power                sys.PowerStatus           `json:"power"`
 	ActiveJobs           int                       `json:"activeJobs"`
 	QueuedJobs           int                       `json:"queuedJobs"`
@@ -131,7 +134,8 @@ func (d *NodeDaemon) StartLocalControl(ctx context.Context, sockPath string) err
 func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 	cfg := d.Store.Config()
 	tel := sys.CollectTelemetry(d.Store.Root)
-	power, batteryPaused := d.Scheduler.RefreshPowerPolicy()
+	// The maintenance loop probes the power source; a status poll reuses its reading.
+	power, batteryPaused := d.Scheduler.PowerPolicy()
 	ps := d.Scheduler.PressureStatus()
 	govName := d.Scheduler.GovernorName()
 	if govName == "" {
@@ -144,6 +148,11 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 	now := time.Now()
 	peers := d.peerConnectionSnapshots(now)
 	sysPolicy := sys.CollectSystemPowerPolicy(d.Scheduler.AwakeAssertionPID())
+	var compState, compNote string
+	if comp := updater.LoadCompanionSync(d.Store.Root); comp != nil {
+		compState = comp.State
+		compNote = comp.Note
+	}
 	return LocalStatusResponse{
 		OK:                   true,
 		NodeID:               cfg.NodeID,
@@ -167,6 +176,8 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		AllowHostUpdates:     cfg.HostUpdatesAllowed(),
 		UpdateState:          updateState,
 		UpdateError:          updateErr,
+		CompanionState:       compState,
+		CompanionNote:        compNote,
 		Power:                power,
 		ActiveJobs:           ps.ActiveJobs,
 		QueuedJobs:           ps.QueuedJobs,
