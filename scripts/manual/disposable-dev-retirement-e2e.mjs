@@ -348,6 +348,209 @@ async function runRealDevImageMode(image, nodeBinary) {
   const stopDelayIndex = process.argv.indexOf("--stop-delay-ms");
   const stopDelayMs = stopDelayIndex === -1 ? 0 : Number(process.argv[stopDelayIndex + 1]);
 
+  // The three endings of a scenario, split out of `scenario` so each stays readable. Each takes
+  // what `scenario` set up and returns the recovery image to clean up, if it made one.
+  async function endWithFailedConversion(c) {
+    const {
+      readConf,
+      payloadDir,
+      assetName,
+      installer,
+      transition,
+      isRunning,
+      lifecycle,
+      confOwner,
+      ownerAtRest,
+      log,
+    } = c;
+    // Fail after the config edit and the start: the pinned payload no longer verifies.
+    const original = await readConf();
+    await writeFile(
+      path.join(payloadDir, "SHA256SUMS.txt"),
+      `${"0".repeat(64)}  ${assetName}\n${await sha(installer)}  install-node.sh\n`,
+    );
+    await assert.rejects(
+      transition({
+        action: "convert-to-node",
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+      /checksum mismatch/i,
+    );
+    assert.equal(await isRunning(), false);
+    assert.equal(lifecycle.status().state, "active");
+    assert.ok(original.equals(await readConf()), "supervisor config must be restored exactly");
+    assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
+    log(
+      `failed conversion PASS: container stopped, supervisor config restored byte for byte (${original.length} bytes), owner and mode ${ownerAtRest} before and after`,
+    );
+    return "";
+  }
+
+  async function endWithConversion(c) {
+    const {
+      transition,
+      isRunning,
+      lifecycle,
+      confOwner,
+      ownerAtRest,
+      log,
+      devPaseo,
+      hooks,
+      digest,
+      movedDigest,
+      fileHashes,
+      changedFiles,
+      supervisor,
+      containerName,
+    } = c;
+    const lateWrite = path.join(devPaseo, "agents", "workspace-app", "e2e-late.json");
+    hooks.afterContainerStart = async () =>
+      writeFile(lateWrite, JSON.stringify(makeStoredAgent("e2e-late", "/workspace/app", "Late")));
+    await assert.rejects(
+      transition({
+        action: "convert-to-node",
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+      /changed after migration/i,
+    );
+    assert.equal(await isRunning(), false, "a refused conversion stops the container again");
+    assert.equal(lifecycle.status().state, "active");
+    hooks.afterContainerStart = null;
+    await rm(lateWrite);
+    assert.equal(await digest(), movedDigest);
+    assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
+    log(
+      "failed post-stop check PASS: write after the Host's start refused, container stopped again",
+    );
+
+    log(`digest before start:      ${(await digest())?.slice(0, 16)}`);
+    const beforeStart = await fileHashes();
+    if (stopDelayMs > 0) {
+      // Let the legacy daemon win the race on purpose: it gets this long before the Host's
+      // first call in the started container.
+      hooks.afterContainerStart = async () => {
+        hooks.afterContainerStart = null;
+        await new Promise((resolve) => setTimeout(resolve, stopDelayMs));
+      };
+      log(`delaying the Host's first call after start by ${stopDelayMs} ms`);
+    }
+    hooks.afterLegacyStopped = async () => {
+      hooks.afterLegacyStopped = null;
+      log(`digest after early stop:  ${(await digest())?.slice(0, 16)}`);
+      log(
+        `files changed across start and early stop: ${changedFiles(beforeStart, await fileHashes()).join(", ") || "none"}`,
+      );
+    };
+    const converted = await transition({
+      action: "convert-to-node",
+      confirmConvert: true,
+      nodeProfile: "scoped-user",
+    });
+    log(`digest after conversion:  ${(await digest())?.slice(0, 16)}`);
+    assert.equal(converted.state, "converted");
+    assert.equal(converted.migration?.workerHealthVerified, true);
+    const recoveryImageId = converted.recoveryImageId ?? "";
+    assert.equal(await isRunning(), true);
+    assert.match(await supervisor("vorteo-worker"), /RUNNING/);
+    const legacy = (await supervisor("paseo")).trim();
+    // "Not started" is supervisor's word for a program that never ran since it booted.
+    assert.match(legacy, /STOPPED\s+Not started/, `legacy service ran: ${legacy}`);
+    const confFacts = await runCmd("docker", [
+      "exec",
+      containerName,
+      "sh",
+      "-c",
+      `stat -c '%U:%G %a' ${SUP}; sed -n '/^\\[program:paseo\\]/,/^\\[/p' ${SUP} | grep -i autostart; grep -c 'BEGIN VORTEO-WORKER' ${SUP}`,
+    ]);
+    log(
+      `legacy service: ${legacy}; config owner/mode, paseo autostart, worker blocks: ${confFacts.replace(/\n/g, " | ")}`,
+    );
+    log(`Host-started convert PASS: worker ${(await supervisor("vorteo-worker")).trim()}`);
+    return recoveryImageId;
+  }
+
+  /** Paths of kept-from-Host conversations the Host still wants acknowledged, if any. */
+  function unacknowledgedKeptPaths(lifecycle) {
+    const migration = lifecycle.status().migration;
+    const done = new Set(migration?.keptFromHostAcknowledged ?? []);
+    const paths = (migration?.keptFromHostPending ?? [])
+      .map((item) => item.path)
+      .filter((item) => !done.has(item));
+    return paths.length > 0 ? paths : undefined;
+  }
+
+  async function moveByHandThenGuided({ transition, isRunning, log, hostHome }) {
+    // A move the owner starts by hand first, then the one the wizard makes before a cutover:
+    // the second finds nothing new, and the gate must still hold for what the first kept.
+    const manual = await transition({ action: "migrate-data", confirmStopContainer: true });
+    await applyPendingDevRegistryImport(hostHome);
+    log(
+      `manual move after Dev ran PASS: ${manual.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host`,
+    );
+    const again = await transition({ action: "migrate-data", confirmStopContainer: true });
+    assert.equal(await isRunning(), false);
+    assert.equal(again.migration?.result?.conflictsCount ?? 0, 0);
+    await applyPendingDevRegistryImport(hostHome);
+    log(
+      `re-move after import PASS: ${again.migration?.result?.filesCopied} copied, ${again.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host, ${again.migration?.result?.systemEntriesSkipped ?? 0} system entries skipped`,
+    );
+  }
+
+  async function endWithRemoval(c) {
+    const { transition, lifecycle, log, digest, movedDigest, containerName, waitLegacyRunning } = c;
+    await runCmd("docker", ["start", containerName]);
+    await waitLegacyRunning();
+    await new Promise((resolve) => setTimeout(resolve, 25_000));
+    const remove = () =>
+      transition({ action: "remove", confirmRemoval: true, confirmStopContainer: true });
+    const bootedDigest = await digest();
+    log(
+      `digest after Dev booted again: ${bootedDigest?.slice(0, 16)} (moved ${movedDigest?.slice(0, 16)})`,
+    );
+    if (bootedDigest !== movedDigest) {
+      await assert.rejects(remove(), /changed after migration/i);
+      assert.equal(lifecycle.status().state, "active");
+      log("remove of a Dev whose data changed PASS: refused, nothing removed");
+    }
+    const unacknowledgedKept = () => unacknowledgedKeptPaths(lifecycle);
+    await moveByHandThenGuided(c);
+    // The Host kept its copy of a conversation Dev changed: removal waits for the owner.
+    if ((unacknowledgedKept()?.length ?? 0) > 0) {
+      await assert.rejects(remove(), /changed in Dev after the Host imported them/i);
+      log(
+        `kept-from-Host gate PASS: removal refused until acknowledged (${JSON.stringify(lifecycle.status().migration?.keptFromHostPending)})`,
+      );
+    }
+    const removed = await transition({
+      action: "remove",
+      confirmRemoval: true,
+      confirmStopContainer: true,
+      acknowledgeKeptFromHost: unacknowledgedKept(),
+    });
+    assert.equal(removed.state, "removed");
+    const recoveryImageId = removed.recoveryImageId ?? "";
+    assert.equal(
+      await runCmd("docker", [
+        "ps",
+        "-a",
+        "--filter",
+        `name=${containerName}`,
+        "--format",
+        "{{.ID}}",
+      ]),
+      "",
+    );
+    log(`remove after stop PASS: container gone, recovery image ${recoveryImageId.slice(0, 19)}`);
+    return recoveryImageId;
+  }
+
+  function endingFor(kind) {
+    if (kind === "convert-fails") return endWithFailedConversion;
+    return kind.startsWith("convert") ? endWithConversion : endWithRemoval;
+  }
+
   async function scenario(kind) {
     const runId = randomBytes(4).toString("hex");
     const projectName = `vorteo-disposable-e2e-${runId}`;
@@ -608,163 +811,28 @@ async function runRealDevImageMode(image, nodeBinary) {
         return `${octal(108)}:${octal(116)} ${octal(100).toString(8)}`;
       };
       const ownerAtRest = await confOwner();
-      if (kind === "convert-fails") {
-        // Fail after the config edit and the start: the pinned payload no longer verifies.
-        const original = await readConf();
-        await writeFile(
-          path.join(payloadDir, "SHA256SUMS.txt"),
-          `${"0".repeat(64)}  ${assetName}\n${await sha(installer)}  install-node.sh\n`,
-        );
-        await assert.rejects(
-          transition({
-            action: "convert-to-node",
-            confirmConvert: true,
-            nodeProfile: "scoped-user",
-          }),
-          /checksum mismatch/i,
-        );
-        assert.equal(await isRunning(), false);
-        assert.equal(lifecycle.status().state, "active");
-        assert.ok(original.equals(await readConf()), "supervisor config must be restored exactly");
-        assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
-        log(
-          `failed conversion PASS: container stopped, supervisor config restored byte for byte (${original.length} bytes), owner and mode ${ownerAtRest} before and after`,
-        );
-      } else if (kind.startsWith("convert")) {
-        const lateWrite = path.join(devPaseo, "agents", "workspace-app", "e2e-late.json");
-        hooks.afterContainerStart = async () =>
-          writeFile(
-            lateWrite,
-            JSON.stringify(makeStoredAgent("e2e-late", "/workspace/app", "Late")),
-          );
-        await assert.rejects(
-          transition({
-            action: "convert-to-node",
-            confirmConvert: true,
-            nodeProfile: "scoped-user",
-          }),
-          /changed after migration/i,
-        );
-        assert.equal(await isRunning(), false, "a refused conversion stops the container again");
-        assert.equal(lifecycle.status().state, "active");
-        hooks.afterContainerStart = null;
-        await rm(lateWrite);
-        assert.equal(await digest(), movedDigest);
-        assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
-        log(
-          "failed post-stop check PASS: write after the Host's start refused, container stopped again",
-        );
-
-        log(`digest before start:      ${(await digest())?.slice(0, 16)}`);
-        const beforeStart = await fileHashes();
-        if (stopDelayMs > 0) {
-          // Let the legacy daemon win the race on purpose: it gets this long before the Host's
-          // first call in the started container.
-          hooks.afterContainerStart = async () => {
-            hooks.afterContainerStart = null;
-            await new Promise((resolve) => setTimeout(resolve, stopDelayMs));
-          };
-          log(`delaying the Host's first call after start by ${stopDelayMs} ms`);
-        }
-        hooks.afterLegacyStopped = async () => {
-          hooks.afterLegacyStopped = null;
-          log(`digest after early stop:  ${(await digest())?.slice(0, 16)}`);
-          log(
-            `files changed across start and early stop: ${changedFiles(beforeStart, await fileHashes()).join(", ") || "none"}`,
-          );
-        };
-        const converted = await transition({
-          action: "convert-to-node",
-          confirmConvert: true,
-          nodeProfile: "scoped-user",
-        });
-        log(`digest after conversion:  ${(await digest())?.slice(0, 16)}`);
-        assert.equal(converted.state, "converted");
-        assert.equal(converted.migration?.workerHealthVerified, true);
-        recoveryImageId = converted.recoveryImageId ?? "";
-        assert.equal(await isRunning(), true);
-        assert.match(await supervisor("vorteo-worker"), /RUNNING/);
-        const legacy = (await supervisor("paseo")).trim();
-        // "Not started" is supervisor's word for a program that never ran since it booted.
-        assert.match(legacy, /STOPPED\s+Not started/, `legacy service ran: ${legacy}`);
-        const confFacts = await runCmd("docker", [
-          "exec",
-          containerName,
-          "sh",
-          "-c",
-          `stat -c '%U:%G %a' ${SUP}; sed -n '/^\\[program:paseo\\]/,/^\\[/p' ${SUP} | grep -i autostart; grep -c 'BEGIN VORTEO-WORKER' ${SUP}`,
-        ]);
-        log(
-          `legacy service: ${legacy}; config owner/mode, paseo autostart, worker blocks: ${confFacts.replace(/\n/g, " | ")}`,
-        );
-        log(`Host-started convert PASS: worker ${(await supervisor("vorteo-worker")).trim()}`);
-      } else {
-        await runCmd("docker", ["start", containerName]);
-        await waitLegacyRunning();
-        await new Promise((resolve) => setTimeout(resolve, 25_000));
-        const remove = () =>
-          transition({ action: "remove", confirmRemoval: true, confirmStopContainer: true });
-        const bootedDigest = await digest();
-        log(
-          `digest after Dev booted again: ${bootedDigest?.slice(0, 16)} (moved ${movedDigest?.slice(0, 16)})`,
-        );
-        if (bootedDigest !== movedDigest) {
-          await assert.rejects(remove(), /changed after migration/i);
-          assert.equal(lifecycle.status().state, "active");
-          log("remove of a Dev whose data changed PASS: refused, nothing removed");
-        }
-        const unacknowledgedKept = () => {
-          const migration = lifecycle.status().migration;
-          const done = new Set(migration?.keptFromHostAcknowledged ?? []);
-          const paths = (migration?.keptFromHostPending ?? [])
-            .map((item) => item.path)
-            .filter((item) => !done.has(item));
-          return paths.length > 0 ? paths : undefined;
-        };
-        // A move the owner starts by hand first, then the one the wizard makes before a cutover:
-        // the second finds nothing new, and the gate must still hold for what the first kept.
-        const manual = await transition({ action: "migrate-data", confirmStopContainer: true });
-        await applyPendingDevRegistryImport(hostHome);
-        log(
-          `manual move after Dev ran PASS: ${manual.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host`,
-        );
-        const again = await transition({ action: "migrate-data", confirmStopContainer: true });
-        assert.equal(await isRunning(), false);
-        assert.equal(again.migration?.result?.conflictsCount ?? 0, 0);
-        await applyPendingDevRegistryImport(hostHome);
-        log(
-          `re-move after import PASS: ${again.migration?.result?.filesCopied} copied, ${again.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host, ${again.migration?.result?.systemEntriesSkipped ?? 0} system entries skipped`,
-        );
-        // The Host kept its copy of a conversation Dev changed: removal waits for the owner.
-        if ((unacknowledgedKept()?.length ?? 0) > 0) {
-          await assert.rejects(remove(), /changed in Dev after the Host imported them/i);
-          log(
-            `kept-from-Host gate PASS: removal refused until acknowledged (${JSON.stringify(lifecycle.status().migration?.keptFromHostPending)})`,
-          );
-        }
-        const removed = await transition({
-          action: "remove",
-          confirmRemoval: true,
-          confirmStopContainer: true,
-          acknowledgeKeptFromHost: unacknowledgedKept(),
-        });
-        assert.equal(removed.state, "removed");
-        recoveryImageId = removed.recoveryImageId ?? "";
-        assert.equal(
-          await runCmd("docker", [
-            "ps",
-            "-a",
-            "--filter",
-            `name=${containerName}`,
-            "--format",
-            "{{.ID}}",
-          ]),
-          "",
-        );
-        log(
-          `remove after stop PASS: container gone, recovery image ${recoveryImageId.slice(0, 19)}`,
-        );
-      }
+      recoveryImageId = await endingFor(kind)({
+        readConf,
+        payloadDir,
+        assetName,
+        installer,
+        transition,
+        isRunning,
+        lifecycle,
+        confOwner,
+        ownerAtRest,
+        log,
+        devPaseo,
+        hooks,
+        digest,
+        movedDigest,
+        fileHashes,
+        changedFiles,
+        supervisor,
+        containerName,
+        waitLegacyRunning,
+        hostHome,
+      });
     } finally {
       await runCmd("docker", ["rm", "-f", containerName]).catch(() => {});
       if (recoveryImageId) await runCmd("docker", ["rmi", "-f", recoveryImageId]).catch(() => {});
