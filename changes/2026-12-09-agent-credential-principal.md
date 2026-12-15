@@ -4,4 +4,4 @@
 
 ## Maintenance review
 
-First slice of "a room's token maps to that room alone" for plain-systemd rooms. Revised the "Environment network gate" entry in `docs/vorteo-customizations.md`. Coordinator-only refactor with one new test; no wire, app or README change. Source only; not installed.
+Revised the "Environment network gate" entry in `docs/vorteo-customizations.md`. Coordinator-only refactor with one new test; no wire, app or README change. Source only; not installed.

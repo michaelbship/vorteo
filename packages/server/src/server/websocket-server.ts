@@ -2,11 +2,6 @@ import { SidebarStateStore, type SidebarStateChangedSnapshot } from "./sidebar-s
 import { cachedPreviewBrokerSupportsRetire } from "./preview-broker-status.js";
 import { dashboardScopedHistoryAvailable } from "./dashboard-scope-history.js";
 import { bootstrapReviewFeatures } from "./execution-installation/coordinator-bootstrap-session.js";
-import {
-  containerMarkerPresent,
-  daemonEnvironmentRuntime,
-  daemonRunsNoChats,
-} from "./execution-installation/network-mode.js";
 import { serializeLegacyChecklistMessage } from "./agent/task-checklist/compatibility.js";
 import { QueueAttachmentStore } from "./message-queue/attachments.js";
 import { createAgentQueueDelivery } from "./message-queue/agent-delivery.js";
@@ -753,7 +748,6 @@ export class VoiceAssistantWebSocketServer {
     | ((workspaceId: string, oldBranch: string | null, newBranch: string | null) => void)
     | null;
   private serverCapabilities: ServerCapabilities | undefined;
-  private containerMarker: boolean | undefined;
   private readonly coordinatorBootstrap: SessionOptions["coordinatorBootstrap"];
   private readonly maintenanceRestart: SessionOptions["maintenanceRestart"];
   private readonly readAccountOrderStatus:
@@ -866,11 +860,6 @@ export class VoiceAssistantWebSocketServer {
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
     this.serverId = serverId;
-    // Read once at startup; until then `environmentRuntime` is omitted where it needs the answer.
-    void containerMarkerPresent().then((present) => {
-      this.containerMarker = present;
-      return present;
-    });
     this.daemonVersion = requireDaemonVersion(daemonVersion);
     this.credentialSource = auth;
     this.daemonRuntimeConfig = daemonRuntimeConfig;
@@ -2676,24 +2665,6 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
-  /** What this daemon says about itself for the installation coordinator's checks. */
-  private environmentReport(): Pick<
-    ServerInfoStatusPayload,
-    "environmentRuntime" | "chatsRefused"
-  > {
-    const environmentRuntime = daemonEnvironmentRuntime(process.env, this.containerMarker);
-    return {
-      // COMPAT(environmentRuntime): added 2026-12-09; permanent (absence means no evidence). The
-      // installation coordinator compares this with its own configuration before it treats the
-      // environment as Docker Dev.
-      ...(environmentRuntime ? { environmentRuntime } : {}),
-      // COMPAT(chatsRefused): added 2026-12-09; permanent (absence means no evidence). Sent only
-      // when true; the coordinator checks it against host.chats before it treats this daemon as
-      // a Host that runs no chats.
-      ...(daemonRunsNoChats(process.env) ? { chatsRefused: true } : {}),
-    };
-  }
-
   private buildServerInfoStatusPayload(
     session: Session,
     socket: WebSocketLike,
@@ -2714,7 +2685,6 @@ export class VoiceAssistantWebSocketServer {
       ...(this.daemonRuntimeConfig?.projectsFolder
         ? { projectsRoot: this.daemonRuntimeConfig.projectsFolder.root }
         : {}),
-      ...this.environmentReport(),
       ...(this.serverCapabilities ? { capabilities: this.serverCapabilities } : {}),
       ...ownerCommand.account,
       features: {

@@ -1,12 +1,12 @@
 # Plans, handoffs, and installation delivery
 
-Read this reference when preparing formal implementation plans, carrying approved plans into new threads, or delivering Lab/Host/Dev installation changes.
+Read this reference when preparing formal implementation plans, carrying approved plans into new threads, or delivering Lab/Host and Worker installation changes.
 
 ## Delivering installation changes
 
 For an authorized interface change on a Lab installation, the Host thread claims the affected files and edits the served live checkout, or promotes its prepared local branch. Verify Fast Refresh and the requested behavior. Coordinate file overlaps and snapshot locks with their owners. Builds handles GitHub integration separately. See `docs/live-dev-mode.md` in the Vorteo repository.
 
-For Host or Dev runtime updates, read the installed `installation-maintenance` skill and inspect its client's `capabilities` before proposing a host handoff. Prepare and validate committed source, submit an update for each affected target, and return its exact owner approval link. Follow contribution receipts through installation and verify the result. The scoped client requests operations; it cannot approve them. A missing capability or concrete policy rejection requires bootstrap or repair, not broader guest credentials. Include delivery, approval and installed-behavior verification as separate checklist items when planning this work.
+For Host (and any legacy Dev, if still installed) runtime updates, read the installed `installation-maintenance` skill and inspect its client's `capabilities` before proposing a host handoff. Prepare and validate committed source, submit an update for each affected target, and return its exact owner approval link. Follow contribution receipts through installation and verify the result. The scoped client requests operations; it cannot approve them. A missing capability or concrete policy rejection requires bootstrap or repair, not broader guest credentials. Include delivery, approval and installed-behavior verification as separate checklist items when planning this work.
 
 ## Formal plans and handoff checklists
 

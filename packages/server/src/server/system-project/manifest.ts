@@ -27,8 +27,8 @@ export const BUILDS_ROLE = "builds-runner";
 
 /**
  * System-managed workspaces each daemon keeps in its Vorteo System project.
- * The Host runners also cover the Dev container, so the container has none
- * until monitoring ships its collector.
+ * Standing system runners run on the Home Host and single-daemon installs only
+ * (legacy Dev containers do not create separate system runners).
  */
 export const SYSTEM_ROLES: readonly SystemRole[] = [
   { role: OPTIMIZER_ROLE, title: "Vorteo :: Mechanic", environments: ["host", "single"] },

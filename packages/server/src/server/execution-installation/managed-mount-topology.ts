@@ -6,7 +6,6 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { ExecutionInstallationSchema } from "@getpaseo/protocol/execution-installation";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
-import { isNonHostNetworkMode } from "./network-mode.js";
 
 const fileName = "managed-mount-topology.json";
 const identifier = z.string().min(1).max(256);
@@ -382,7 +381,7 @@ export async function verifyManagedMountTopology(input: ManagedMountTopologyInpu
   if (
     uid === undefined ||
     input.environment !== "host" ||
-    isNonHostNetworkMode() ||
+    process.env.PASEO_NETWORK_MODE ||
     !input.protectedPaths.length
   )
     return null;

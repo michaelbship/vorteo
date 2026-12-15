@@ -4,7 +4,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
-  isPlainSystemdRoom,
   ServiceDescriptorSchema,
   SystemdUserServiceSchema,
   type InstallationConfig,
@@ -134,13 +133,11 @@ export function managedServices(
 ): ManagedServices | string {
   const coordinator = config.deployment?.coordinator?.service;
   if (!coordinator) return "The installer did not record the coordinator service.";
-  if ("systemdSystemService" in config.host)
-    return "Host runs as a systemd system unit managed outside Vorteo.";
   const host =
     "launchdService" in config.host
       ? { launchdService: config.host.launchdService }
       : { systemdService: config.host.systemdService };
-  if (!config.container || isPlainSystemdRoom(config.container)) return { coordinator, host };
+  if (!config.container) return { coordinator, host };
   // Adoption records no deployment directory for a Dev it does not manage; that Dev is left
   // out, so restores and upgrades never stop, replace or start it.
   const directory = config.deployment?.containerDirectory;

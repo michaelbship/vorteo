@@ -1,7 +1,6 @@
 import { isAccountOrderHoldError } from "./agent/account-order/hold-error.js";
 import { readProfileRouteFacts } from "./agent/account-order/profile-facts.js";
 import { parseGitHubRemoteUrl } from "@getpaseo/protocol/git-remote";
-import { daemonRunsNoChats } from "./execution-installation/network-mode.js";
 import {
   createDashboardCollector,
   summarizeDashboard,
@@ -1498,8 +1497,6 @@ export async function createPaseoDaemon(
   });
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
-    // C1: the core's Host daemon (PASEO_NO_CHATS) keeps no provider client and refuses chats.
-    runsNoChats: daemonRunsNoChats(process.env),
     getSharedProviderConfig: () => daemonConfigStore.get(),
     isProviderOutOfUse: (provider) => providersOutOfUse().includes(provider),
     assertWorkspaceArchiveAllowed: assertArchiveAllowed,
