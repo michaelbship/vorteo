@@ -1793,10 +1793,12 @@ async function finish(s) {
 /**
  * The first job the coordinator would fail or strand when it restarts (restarts.ts activate):
  * approved or running work, including restarts approved to wait for idle agents, and
- * preparation still under way.
+ * preparation still under way. `owned` holds the IDs of jobs the caller ends itself, which are
+ * not counted; only cancel-upgrade passes any.
  */
-function lifecycleJobConflict(state) {
+function lifecycleJobConflict(state, owned = new Set()) {
   for (const job of readJson(path.join(state, "restart-jobs.json")) ?? []) {
+    if (owned.has(job.id)) continue;
     const what = `A ${job.target ?? job.kind ?? "maintenance"} job`;
     if (job.status === "approved" && job.whenIdle)
       return `${what} is approved to run once agents are idle.`;
@@ -2381,12 +2383,13 @@ export async function cancelUpgrade(
     await cancelWhileStopped(s, review, {
       id,
       pause,
+      by,
       detail: `Cancelled outside the coordinator${by ? ` by ${by}` : ""}. Completed steps were kept.`,
     });
     for (const request of requests)
       emit({
         status: "note",
-        message: `${requestName(request)} is cancelled; its finished steps were kept.${request.caution ? ` ${request.caution}` : ""}`,
+        message: `${requestName(request)} is cancelled; its finished steps were kept.${request.hostJob ? " Its own Host job was ended with it." : ""}${request.caution ? ` ${request.caution}` : ""}`,
       });
     if (pause)
       emit({
@@ -2420,6 +2423,62 @@ const cancelSignature = (requests) =>
     .toSorted()
     .join("\n");
 
+const restartJobsFile = (s) =>
+  path.join(s.install.plan.paths.coordinatorState, "restart-jobs.json");
+
+/**
+ * The Host restart job a release or source upgrade created for its own Host step, while that job
+ * is not finished. The upgrade record names it in `private.hostJobId` (release-upgrades.ts
+ * runHost). An installer-made Host records `installer-<upgrade id>` there instead, which is no
+ * restart job and matches none. Upgrades record no Dev job, and a Lab update's restarts are not
+ * covered: a Lab update is refused once it restarts anything.
+ */
+function ownedHostJob(s, { kind, item }) {
+  const id = kind === "Lab update" ? undefined : item.private?.hostJobId;
+  if (!id) return null;
+  const job = (readJson(restartJobsFile(s)) ?? []).find(
+    (candidate) => candidate.id === id && candidate.target === "host",
+  );
+  return job && ADMITTED.has(job.status) ? job : null;
+}
+
+/** The IDs of the unfinished Host jobs that belong to the upgrades a cancel ends. */
+const ownedHostJobIds = (s, requests) =>
+  new Set(
+    requests.flatMap((request) => {
+      const job = ownedHostJob(s, request);
+      return job ? [job.id] : [];
+    }),
+  );
+
+/**
+ * Ends the Host jobs of the upgrades a cancel ends, with no coordinator running, so none restarts
+ * the Host later or stays in the queue. One the coordinator had not dispatched is rejected, as
+ * its own cancel of a queued restart does. One it had dispatched is failed, as its startup does
+ * to an interrupted restart: left running, a coordinator that can observe Host updates would
+ * keep following it and keep its hold on new messages (restarts.ts activate). The job keeps its
+ * finish-turns fields, so the coordinator releases that hold on its first drain after it starts
+ * (restarts.ts releaseFinishedHolds). Returns whether it wrote.
+ */
+function endOwnedHostJobs(s, requests, by) {
+  const owned = ownedHostJobIds(s, requests);
+  if (!owned.size) return false;
+  const who = `outside the coordinator${by ? ` by ${by}` : ""}`;
+  const jobs = readJson(restartJobsFile(s));
+  for (const job of jobs.filter((candidate) => owned.has(candidate.id)))
+    Object.assign(
+      job,
+      job.status === "running"
+        ? {
+            status: "failed",
+            detail: `Ended ${who} with its upgrade. Inspect target before requesting a new restart.`,
+          }
+        : { status: "rejected", detail: `Cancelled ${who} with its upgrade.` },
+    );
+  writeJson(restartJobsFile(s), jobs);
+  return true;
+}
+
 /** The pid of the coordinator that answers health, or null when none does. */
 async function coordinatorPid(s) {
   try {
@@ -2432,6 +2491,11 @@ async function coordinatorPid(s) {
 /**
  * Other work the coordinator drives, which restarting it would fail or strand: a running request
  * this cancel leaves alone, a restart job, a custom domain change or an open coordinator request.
+ *
+ * The Host job of an upgrade this cancel ends is not other work. The upgrade created it, and the
+ * cancel ends it with the upgrade (endOwnedHostJobs). Counting it made the command refuse the
+ * stuck upgrade it exists to end, because of that upgrade's own job. Any other restart job
+ * still blocks.
  */
 async function cancelConflict(s, requests) {
   const kept = activeRequests(s).find(
@@ -2442,7 +2506,7 @@ async function cancelConflict(s, requests) {
   if (kept) return `${requestName(kept)} is running and is not one this cancel ends.`;
   const { coordinatorState: state, coordinatorReleaseLink } = s.install.plan.paths;
   return (
-    lifecycleJobConflict(state) ??
+    lifecycleJobConflict(state, ownedHostJobIds(s, requests)) ??
     customDomainConflict(s, state) ??
     // Read with the reader of the release the coordinator runs.
     (await coordinatorRequestConflict(s, state, coordinatorReleaseLink))
@@ -2458,7 +2522,11 @@ async function reviewCancel(s, id) {
   assertNoDetachedInstaller(s);
   const requests = [];
   for (const request of cancelTargets(s, id))
-    requests.push({ ...request, ...(await cancelVerdict(s, request)) });
+    requests.push({
+      ...request,
+      ...(await cancelVerdict(s, request)),
+      hostJob: ownedHostJob(s, request),
+    });
   const conflict = requests.length ? await cancelConflict(s, requests) : null;
   const policy = readJson(updatePolicyFile(s))?.policy;
   const automatic =
@@ -2470,7 +2538,7 @@ const CANCEL_CONFLICT_FIX =
   "Wait for it to finish or cancel it in Installation controls, then run the command again.";
 
 /** A reviewed request as the command reports it. */
-function describeRequest({ kind, item, refusal, fix, caution }) {
+function describeRequest({ kind, item, refusal, fix, caution, hostJob }) {
   const described = { kind, id: item.id, status: item.status };
   if (item.release) described.release = item.release;
   const step = unfinishedStep(item);
@@ -2478,6 +2546,8 @@ function describeRequest({ kind, item, refusal, fix, caution }) {
   described.cancellable = !refusal;
   if (refusal) Object.assign(described, { reason: refusal, fix });
   if (caution) described.caution = caution;
+  // The upgrade's own Host job, which the cancel ends with it.
+  if (hostJob) described.hostJob = hostJob.id;
   return described;
 }
 
@@ -2485,6 +2555,9 @@ const nothingToCancel = (id) =>
   id
     ? `No active install request has the ID ${id}.`
     : "No install request is pending, approved or running.";
+
+const HOST_JOB_ENDS =
+  "Its own Host job will be ended with it, so that job neither restarts the Host later nor keeps new messages held.";
 
 const AUTOMATIC_NEXT =
   "This installation installs new releases automatically, so its coordinator may start the next one about a minute after the cancel.";
@@ -2496,7 +2569,7 @@ async function reportCancel(s, emit, id) {
   for (const request of requests) {
     const verdict = request.refusal
       ? `It cannot be cancelled now. ${request.refusal} ${request.fix}`
-      : `It can be cancelled.${request.caution ? ` ${request.caution}` : ""}`;
+      : `It can be cancelled.${request.hostJob ? ` ${HOST_JOB_ENDS}` : ""}${request.caution ? ` ${request.caution}` : ""}`;
     emit({
       status: "note",
       message: `${requestName(request)} is ${request.item.status}. ${verdict}`,
@@ -2571,15 +2644,21 @@ async function confirmStopped(s, id, { requests, policy }) {
  * switches updates to manual when `pause`, and starts the coordinator again. A failure anywhere
  * takes the edits back with the coordinator stopped, starts it and throws.
  */
-async function cancelWhileStopped(s, review, { id, pause, detail }) {
+async function cancelWhileStopped(s, review, { id, pause, by, detail }) {
   const { requests } = review;
   const { plan } = s.install;
   const service = plan.services.coordinator;
   const before = await coordinatorPid(s);
   const ready = () => coordinatorReady(s, plan.ports.coordinator, before);
   let paused;
+  let jobs;
   const undo = () => {
     undoTakeover(s);
+    // The restart jobs go back only while they still are what the cancel wrote.
+    if (jobs?.after && sameBytes(journalCopy(jobs.before.file).data, jobs.after.data)) {
+      privateWrite(jobs.before.file, jobs.before.data);
+      utimesSync(jobs.before.file, jobs.before.atime, jobs.before.mtime);
+    }
     // The policy goes back only while it still is what the cancel wrote.
     if (paused && sameBytes(journalCopy(paused.before.file).data, paused.after.data)) {
       privateWrite(paused.before.file, paused.before.data);
@@ -2595,6 +2674,9 @@ async function cancelWhileStopped(s, review, { id, pause, detail }) {
     s.takenOver = [...journals.keys()].map((file) => ({ before: journalCopy(file) }));
     for (const request of journals.values()) cancelIn(s, request, ids, detail);
     for (const taken of s.takenOver) taken.after = journalCopy(taken.before.file);
+    // Decided from the jobs as they are now, like the conflict check confirmStopped just made.
+    jobs = { before: journalCopy(restartJobsFile(s)) };
+    if (endOwnedHostJobs(s, requests, by)) jobs.after = journalCopy(restartJobsFile(s));
     if (pause) {
       paused = { before: journalCopy(updatePolicyFile(s)) };
       // From the file as it is now, which confirmStopped matched against the review.
