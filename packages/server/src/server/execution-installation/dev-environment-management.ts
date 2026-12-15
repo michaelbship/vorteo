@@ -5,7 +5,7 @@ import type {
 import type { InstallationConfig } from "./config.js";
 import { createDevEnvironmentActivation } from "./dev-environment-activation.js";
 import { createDevEnvironmentLifecycle } from "./dev-environment-lifecycle.js";
-import { inspectRunningDevAgents, withIdleDevContainer } from "./dev-environment-idle.js";
+import { probeRunningDevAgents, withIdleDevContainer } from "./dev-environment-idle.js";
 import { RestartRequestError } from "./restarts.js";
 
 export function createDevEnvironmentManagement(input: {
@@ -32,7 +32,7 @@ export function createDevEnvironmentManagement(input: {
       input.assertIdle();
     },
     withIdleContainer: withIdleDevContainer,
-    inspectRunningAgents: inspectRunningDevAgents,
+    probeRunningAgents: probeRunningDevAgents,
     activateConfig: async () => {
       const enabled = lifecycle.status().state === "active";
       reloadRequired = enabled !== runningDev;

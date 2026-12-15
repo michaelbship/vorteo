@@ -19675,6 +19675,61 @@ test("held idle restart refuses a hold released after checkpoint completion", as
   ).toBe(false);
 });
 
+test("restart hold queues one check for an idle thread whose background work it will stop", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "restart-background-work",
+    agentId: randomUUID(),
+    turnId: "unused",
+    interrupt: async () => {},
+  });
+  const path = mkdtempSync(join(tmpdir(), "restart-background-work-"));
+  const queue = new MessageQueueService(
+    new MessageQueueStore(path),
+    new QueueAttachmentStore(path),
+  );
+  fixture.manager.setMessageQueueControl(queue);
+  const queued = async () => (await queue.read(fixture.agentId)).items.length;
+  try {
+    // No turn is running. An idle thread with nothing in the background gets no prompt.
+    const quiet = randomUUID();
+    await fixture.manager.captureRestartContinuation(quiet);
+    expect(await queued()).toBe(0);
+    expect(await fixture.manager.releaseRestartContinuation(quiet, "cancelled")).toBe(true);
+
+    // The same thread now waits on a background shell, which ends with its provider process.
+    fixture.session.pushEvent({
+      type: "background_work",
+      provider: "codex",
+      items: [
+        {
+          id: "publish",
+          kind: "shell",
+          title: "Merge when checks pass",
+          status: "running",
+          startedAt: "2026-12-15T07:44:00.000Z",
+        },
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(fixture.manager.getAgent(fixture.agentId)?.backgroundWork).toHaveLength(1),
+    );
+    const request = randomUUID();
+    await fixture.manager.captureRestartContinuation(request);
+    expect(await queued()).toBe(1);
+    expect(fixture.manager.beginRestartDrain(request)).toBe(true);
+    await expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+    expect(await queued()).toBe(1);
+    expect(fixture.session.interruptCalled).toBe(false);
+    // A restart that never happens stops nothing, so its prompt is withdrawn.
+    expect(await fixture.manager.releaseRestartContinuation(request, "cancelled")).toBe(true);
+    expect(await queued()).toBe(0);
+  } finally {
+    queue.close();
+    await fixture.cleanup();
+    rmSync(path, { recursive: true, force: true });
+  }
+});
+
 test("restart drain warns once without interrupting and rejects new turns until cancellation", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const client = new (class extends TestAgentClient {

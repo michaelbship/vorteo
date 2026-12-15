@@ -212,7 +212,15 @@ export class MessageQueueService {
     return "queued";
   }
 
-  async queueRestartContinuation(agentId: string, requestId: string): Promise<void> {
+  /**
+   * Queues the prompt that resumes an agent after the restart hold. `interrupted` says what the
+   * restart takes from it: a running turn, or background work an idle thread was waiting on.
+   */
+  async queueRestartContinuation(
+    agentId: string,
+    requestId: string,
+    interrupted: "turn" | "background" = "turn",
+  ): Promise<void> {
     const retained = await this.store.restartContinuation(agentId);
     if (retained?.requestId === requestId && (retained.phase !== "held" || retained.abandoned))
       return;
@@ -226,7 +234,10 @@ export class MessageQueueService {
       operationId: id,
       messageId: id,
       attachments: [],
-      text: "The installation restart hold has ended. Continue the work you saved for this restart, following the owner's latest instructions.",
+      text:
+        interrupted === "background"
+          ? "An installation restart was scheduled while this thread was waiting on background tasks, such as background shells, monitors and subagents. A restart stops them. Check whether each is still running or finished, and restart any you still need, following the owner's latest instructions."
+          : "The installation restart hold has ended. Continue the work you saved for this restart, following the owner's latest instructions.",
     });
   }
 

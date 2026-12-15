@@ -38,7 +38,12 @@ valid through the provider's final turn dispatch, rather than relying on an earl
 
 The existing Vorteo tracked restart continuation remains separate. Its durable queue entry,
 exact request release and cold provider loading are preserved, even when `agents.resumeOnStartup`
-is unset or false. Hosted-session recovery and
+is unset or false. It queues one continuation for each agent the restart interrupts: an
+agent with a turn in flight continues that work, and an idle agent whose provider last reported
+running background work, such as a background shell, monitor or subagent, is told to check
+those tasks and restart any it still needs, because they end with its provider process. A
+provider that reports no background work list gets no such prompt, and neither does a daemon
+that crashes outside a tracked restart. Hosted-session recovery and
 native-goal continuation retain their own ownership checks. This setting does not approve a
 restart or bypass installation controls.
 

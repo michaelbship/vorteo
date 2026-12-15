@@ -22,6 +22,7 @@ import {
   HostPairDevicePage,
   HostProvidersPage,
   HostTerminalsPage,
+  TerminalAgentHooksSection,
   HostUsagePage,
   HostWorkspacesPage,
 } from "./host-page";
@@ -116,6 +117,8 @@ export function InstallationSettingsContent({
     case "metadata":
       return (
         <InstallationSettingsStatus title="Metadata">
+          {/* The Agents section's one Advanced group holds both rarely changed controls. */}
+          <TerminalAgentHooksSection serverId={serverId} />
           <MetadataGenerationPage serverId={serverId} />
         </InstallationSettingsStatus>
       );

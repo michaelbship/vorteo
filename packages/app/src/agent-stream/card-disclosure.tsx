@@ -367,6 +367,7 @@ export function CardDisclosure({
  * Non-expanding sidebar footer section row that matches `GlobalCard` / `CardDisclosure`
  * (`Live previews`, `Open questions`) in leading icon size and alignment, left-aligned muted
  * title, right-aligned count badge, row height, and hover highlight, without an accordion toggle.
+ * A right-facing arrow sits where a section's fold arrow would, marking it as navigation.
  */
 export function SidebarSectionButton({
   title,
@@ -407,6 +408,9 @@ export function SidebarSectionButton({
             >
               {title}
             </TruncatedText>
+            <View testID={`${testID}-arrow`} style={styles.arrow}>
+              <RightCalm size={16} />
+            </View>
             {count ? (
               <View style={styles.metadata} testID={`${testID}-metadata`}>
                 {count}
