@@ -364,7 +364,8 @@ class Transition {
    * them before asking.
    */
   private async stopConfirmedContainer(target: DevContainerTarget) {
-    await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
+    // `-t`, not `--timeout`: Docker 24 and earlier reject the long spelling.
+    await this.run(target, ["container", "stop", "-t", "90", target.containerId]);
     if (await devContainerRunning(target, this.run))
       throw new DevEnvironmentConflict(
         "Docker did not stop the Dev container. Check Docker and retry.",
@@ -407,7 +408,7 @@ class Transition {
           "Stop the managed Dev container when its work is finished, then retry removal.",
         );
       await this.options.withIdleContainer(this.input.config, target.containerId, async () => {
-        await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
+        await this.run(target, ["container", "stop", "-t", "90", target.containerId]);
       });
       // Dev could still write while it shut down: check the migration again before removing.
       await options?.reverifyAfterStop?.();
@@ -750,9 +751,7 @@ class Transition {
     } catch (error) {
       // The container goes back to stopped, as it was, so a failed conversion never leaves a
       // legacy Dev daemon running that could take work.
-      await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]).catch(
-        () => "",
-      );
+      await this.run(target, ["container", "stop", "-t", "90", target.containerId]).catch(() => "");
       // Unknown counts as running: the owner must hear about a container that may be up.
       const stillRunning = await devContainerRunning(target, this.run).catch(() => true);
       const cause =

@@ -333,7 +333,10 @@ async function runRealDevImageMode(image, nodeBinary) {
     await runCmd("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
   ).replace(/^unix:\/\//, "");
   const realDevBefore = await snapshotRealDevContainers();
-  const pinnedVersion = await dm.resolveHostPinnedVersion();
+  // The version the Host pins is its source checkout's; each scenario gets a stand-in checkout.
+  const pinnedVersion = JSON.parse(
+    await readFile(path.join(repoRoot, "packages/server/package.json"), "utf8"),
+  ).version;
   const versionOut = await runCmd("file", [nodeBinary]);
   assert.match(versionOut, /ELF 64-bit.*(aarch64|x86-64)/, "node binary must be a Linux build");
   const arch = /aarch64/.test(versionOut) ? "arm64" : "amd64";
@@ -362,8 +365,21 @@ async function runRealDevImageMode(image, nodeBinary) {
       const devPaseo = path.join(devHome, ".paseo");
       const projectsRoot = path.join(baseDir, "projects");
       const payloadDir = path.join(baseDir, "worker-payload");
-      for (const dir of [stateDir, hostHome, hostOsHome, devHome, projectsRoot, payloadDir])
+      const sourceDir = path.join(baseDir, "source");
+      for (const dir of [
+        stateDir,
+        hostHome,
+        hostOsHome,
+        devHome,
+        projectsRoot,
+        payloadDir,
+        sourceDir,
+      ])
         await mkdir(dir, { recursive: true, mode: 0o700 });
+      await writeFile(
+        path.join(sourceDir, "package.json"),
+        JSON.stringify({ version: pinnedVersion }),
+      );
       await writeFile(
         path.join(hostHome, "projects-folder.json"),
         JSON.stringify({ root: projectsRoot }),
@@ -470,7 +486,7 @@ async function runRealDevImageMode(image, nodeBinary) {
           container: { endpoint: "127.0.0.1:2", password: "disposable-dev-password" },
           deployment: {
             installRoot,
-            sourceDirectory: path.join(baseDir, "source"),
+            sourceDirectory: sourceDir,
             hostHome,
             containerDirectory: containerDir,
             containerHome: devHome,
