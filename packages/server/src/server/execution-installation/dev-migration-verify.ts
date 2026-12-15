@@ -2,26 +2,9 @@ import type { DevMigrationResult } from "@getpaseo/protocol/dev-environment";
 import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
 import path from "node:path";
-import { parseStoredAgentRecord } from "../agent/agent-storage.js";
 import { readDevRegistryImportStatus } from "../migrations/dev-registry-import.migration.js";
-import {
-  closeDirFdSessions,
-  DirFdHelperFatalError,
-  openDirFdSession,
-  type DirFdSession,
-} from "./dev-migration-dirfd.js";
+import { closeDirFdSessions, openDirFdSession, type DirFdSession } from "./dev-migration-dirfd.js";
 import { DevEnvironmentConflict } from "./dev-environment-state.js";
-
-const PASEO_JSON_BUCKETS = new Set([
-  "agents",
-  "agent-journals",
-  "agent-requests",
-  "agent-switch-history",
-  "creations",
-  "projects",
-  "schedules",
-  "message-queues",
-]);
 
 export interface DevMigrationManifestEntry {
   scope: "paseo" | "provider";
@@ -31,11 +14,9 @@ export interface DevMigrationManifestEntry {
   hostSha256: string;
   hostByteLength?: number;
   backupSubdir: "paseo" | "provider-home";
-  verification?: "sha256" | "registry-import" | "registry-containment" | "backup-only";
+  verification?: "sha256" | "staged-import" | "registry-import" | "backup-only";
   agentId?: string;
   scheduleId?: string;
-  bothChangedKeptHost?: boolean;
-  requiredRegistryIds?: string[];
 }
 
 export interface StoredDevMigrationReceipt {
@@ -46,6 +27,7 @@ export interface StoredDevMigrationReceipt {
   backupDir: string;
   hostProjectsRoot: string | null;
   stagedImportId?: string;
+  migratedAgentIds?: string[];
   excludedPaths?: string[];
   manifest: DevMigrationManifestEntry[];
   result: DevMigrationResult;
@@ -107,108 +89,26 @@ export async function readAndParseMigrationReceipt(
   }
 }
 
-async function verifyHostAgentEntry(
-  entry: DevMigrationManifestEntry,
-  hostSession: DirFdSession,
-  getHostAgentIds: () => Promise<Set<string>>,
-): Promise<void> {
-  const dest = entry.destRelPath ?? entry.relPath;
-  let hostBytes: Buffer | undefined;
-  try {
-    hostBytes = await hostSession.read(dest);
-  } catch (err) {
-    if (err instanceof DirFdHelperFatalError) throw err;
-    hostBytes = undefined;
-  }
-  if (!hostBytes) {
-    // Missing on Host: either moved by AgentStorage to a new cwd folder, or intentionally deleted by owner.
-    return;
-  }
-  if (sha256Buffer(hostBytes) === entry.hostSha256) return;
-  try {
-    const parsed = parseStoredAgentRecord(JSON.parse(hostBytes.toString("utf8")) as unknown);
-    if (!entry.agentId || parsed.id === entry.agentId) return;
-  } catch {
-    // Fall through to full scan in case another valid file holds this agentId
-  }
-  if (entry.agentId && (await getHostAgentIds()).has(entry.agentId)) return;
-  throw new DevEnvironmentConflict(
-    `Migrated Host content mismatch for ${dest}; re-run migration before destructive cutover.`,
-  );
-}
-
-function verifyHostJsonPayload(
-  entry: DevMigrationManifestEntry,
-  hostBytes: Buffer,
-  bucket: string,
-): void {
-  const dest = entry.destRelPath ?? entry.relPath;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(hostBytes.toString("utf8"));
-  } catch {
-    throw new DevEnvironmentConflict(
-      `Migrated Host content mismatch for ${dest}; re-run migration before destructive cutover.`,
-    );
-  }
-  if (bucket !== "schedules") return;
-  const obj = parsed as { id?: unknown } | null;
-  if (!obj || typeof obj !== "object" || (entry.scheduleId && obj.id !== entry.scheduleId)) {
-    throw new DevEnvironmentConflict(
-      `Migrated Host content mismatch for ${dest}; re-run migration before destructive cutover.`,
-    );
-  }
-}
-
-async function verifyHostTranscriptPrefix(
-  entry: DevMigrationManifestEntry,
-  hostSession: DirFdSession,
-): Promise<void> {
-  const dest = entry.destRelPath ?? entry.relPath;
-  const check = await hostSession.statHash(
-    dest,
-    entry.hostByteLength !== undefined ? { prefixBytes: entry.hostByteLength } : undefined,
-  );
-  if (!check.exists) return; // Owner deleted transcript on Host (S4)
-  if (!check.regular || check.prefixShort || check.sha256 !== entry.hostSha256) {
-    throw new DevEnvironmentConflict(
-      `Migrated Host transcript was truncated or altered for ${dest}; re-run migration before destructive cutover.`,
-    );
-  }
-}
-
-async function verifyMutableHostCopy(input: {
+async function verifyDirectHostCopy(input: {
   entry: DevMigrationManifestEntry;
   hostSession: DirFdSession;
-  getHostAgentIds: () => Promise<Set<string>>;
 }): Promise<void> {
   const { entry, hostSession } = input;
   const dest = entry.destRelPath ?? entry.relPath;
-  if (entry.bothChangedKeptHost) {
-    // Both Dev and Host changed on rerun; Host copy was preserved and newer Dev copy is in backup.
-    return;
-  }
-  if (entry.scope === "paseo" && dest.startsWith("agents/")) {
-    await verifyHostAgentEntry(entry, hostSession, input.getHostAgentIds);
-    return;
-  }
-  if (dest.endsWith(".jsonl")) {
-    await verifyHostTranscriptPrefix(entry, hostSession);
-    return;
-  }
   const hostStat = await hostSession.statHash(dest);
-  if (!hostStat.exists) return; // Owner deleted file on Host after import (S4)
+  // Owner deleted or moved the file on Host after import; Host is authoritative once imported.
+  if (!hostStat.exists) return;
   if (!hostStat.regular) {
+    throw new DevEnvironmentConflict(
+      `Migrated Host path is not a regular file for ${dest}; re-run migration before destructive cutover.`,
+    );
+  }
+  // Transcripts (.jsonl) may be appended, rewritten, or compacted legitimately on Host after import.
+  if (dest.endsWith(".jsonl")) return;
+  if (hostStat.sha256 !== entry.hostSha256) {
     throw new DevEnvironmentConflict(
       `Migrated Host content mismatch for ${dest}; re-run migration before destructive cutover.`,
     );
-  }
-  if (hostStat.sha256 === entry.hostSha256) return;
-
-  const bucket = dest.split("/")[0] ?? "";
-  if (entry.scope === "paseo" && PASEO_JSON_BUCKETS.has(bucket)) {
-    const hostBytes = await hostSession.read(dest);
-    verifyHostJsonPayload(entry, hostBytes, bucket);
   }
 }
 
@@ -218,7 +118,6 @@ async function verifyManifestEntry(
   expectedBackupDir: string,
   hostPaseoHome: string,
   hostOsHome: string,
-  getHostAgentIds: () => Promise<Set<string>>,
 ): Promise<void> {
   if (!isValidManifestEntry(entry)) {
     throw new DevEnvironmentConflict(
@@ -244,22 +143,23 @@ async function verifyManifestEntry(
       `Pre-migration backup content mismatch for ${entry.relPath}; re-run migration before destructive cutover.`,
     );
   }
+  // Staged Host stores are verified by backup SHA-256 + applied startup receipt;
+  // backup-only entries (e.g., unmapped accounts) live only in the backup directory.
   if (
+    entry.verification === "staged-import" ||
     entry.verification === "registry-import" ||
-    entry.verification === "registry-containment" ||
     entry.verification === "backup-only"
   ) {
     return;
   }
   const hostRoot = entry.scope === "paseo" ? hostPaseoHome : hostOsHome;
-  await verifyMutableHostCopy({
+  await verifyDirectHostCopy({
     entry,
     hostSession: await getSession(hostRoot),
-    getHostAgentIds,
   });
 }
 
-async function assertRegistryImportApplied(input: {
+async function assertStagedImportApplied(input: {
   hostPaseoHome: string;
   stagedImportId?: string;
   expectedSourceDigest: string;
@@ -268,18 +168,18 @@ async function assertRegistryImportApplied(input: {
   if (importStatus.pendingFileExists) {
     if (importStatus.receipt?.status === "failed") {
       throw new DevEnvironmentConflict(
-        `Host startup refused or failed to apply staged Dev registries (${importStatus.receipt.error}). Re-run data migration on the Host daemon before cutover.`,
+        `Host startup refused or failed to apply staged Dev migration import (${importStatus.receipt.error}). Re-run data migration on the Host daemon before cutover.`,
       );
     }
     throw new DevEnvironmentConflict(
-      "Migrated Dev projects, workspaces, or labels are staged for Host import. Restart the Host daemon through Installation controls so Host loads them, then retry.",
+      "Migrated Dev projects, workspaces, conversations, or schedules are staged for Host import. Restart the Host daemon through Installation controls so Host loads them, then retry.",
     );
   }
   if (!input.stagedImportId) return;
   const applied = importStatus.receipt;
   if (applied?.status === "failed") {
     throw new DevEnvironmentConflict(
-      `Host startup failed to apply staged Dev registries (${applied.error}). Re-run data migration before destructive cutover.`,
+      `Host startup failed to apply staged Dev migration import (${applied.error}). Re-run data migration before destructive cutover.`,
     );
   }
   if (
@@ -288,7 +188,7 @@ async function assertRegistryImportApplied(input: {
     applied.sourceDigest !== input.expectedSourceDigest
   ) {
     throw new DevEnvironmentConflict(
-      "Staged Dev registry import has not been applied by the Host daemon for this migration. Restart the Host daemon or re-run data migration before destructive cutover.",
+      "Staged Dev migration import has not been applied by the Host daemon for this migration. Restart the Host daemon or re-run data migration before destructive cutover.",
     );
   }
 }
@@ -300,10 +200,6 @@ export async function verifyMigrationReceiptAndBackup(input: {
   hostPaseoHome: string;
   hostOsHome: string;
   expectedFileCount: number;
-  scanHostAgentIds: (
-    hostPaseoHome: string,
-    hostSession: DirFdSession,
-  ) => Promise<{ allIds: Set<string> }>;
 }): Promise<void> {
   const receipt = await readAndParseMigrationReceipt(input.receiptPath);
   if (
@@ -318,7 +214,7 @@ export async function verifyMigrationReceiptAndBackup(input: {
   }
   if ((receipt.result?.conflictsCount ?? 0) > 0 || (receipt.result?.unreadableEntries ?? 0) > 0) {
     throw new DevEnvironmentConflict(
-      "Migration receipt records unresolved conflicts or unreadable entries; reconcile and re-run migration.",
+      "Migration receipt records unresolved conflicts or unreadable entries; reconcile or leave them out and re-run migration.",
     );
   }
   const accountedCount = receipt.manifest.length + (receipt.excludedPaths?.length ?? 0);
@@ -327,23 +223,12 @@ export async function verifyMigrationReceiptAndBackup(input: {
       "Migration receipt manifest is incomplete for current Dev data; re-run migration before destructive cutover.",
     );
   }
-  await assertRegistryImportApplied({
+  await assertStagedImportApplied({
     hostPaseoHome: input.hostPaseoHome,
     stagedImportId: receipt.stagedImportId,
     expectedSourceDigest: input.expectedSourceDigest,
   });
   const sessions = new Map<string, DirFdSession>();
-  let cachedHostAgentIds: Set<string> | undefined;
-  const getHostAgentIds = async (): Promise<Set<string>> => {
-    if (cachedHostAgentIds) return cachedHostAgentIds;
-    let hostSession = sessions.get(input.hostPaseoHome);
-    if (!hostSession) {
-      hostSession = await openDirFdSession(input.hostPaseoHome);
-      sessions.set(input.hostPaseoHome, hostSession);
-    }
-    cachedHostAgentIds = (await input.scanHostAgentIds(input.hostPaseoHome, hostSession)).allIds;
-    return cachedHostAgentIds;
-  };
   try {
     for (const entry of receipt.manifest) {
       await verifyManifestEntry(
@@ -352,7 +237,6 @@ export async function verifyMigrationReceiptAndBackup(input: {
         input.expectedBackupDir,
         input.hostPaseoHome,
         input.hostOsHome,
-        getHostAgentIds,
       );
     }
   } finally {

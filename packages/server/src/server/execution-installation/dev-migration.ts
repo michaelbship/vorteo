@@ -1,5 +1,4 @@
 import type { DevMigrationInventory, DevMigrationResult } from "@getpaseo/protocol/dev-environment";
-import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
@@ -20,7 +19,6 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { parseStoredAgentRecord } from "../agent/agent-storage.js";
 import type { InstallationConfig } from "./config.js";
 import {
   devContainerRunning,
@@ -30,41 +28,47 @@ import {
   type DevDockerCommand,
 } from "./dev-environment-docker.js";
 import { DevEnvironmentConflict, type DevContainerTarget } from "./dev-environment-state.js";
+import { loadDevAccountMapping, type ManagedAccountFamily } from "./dev-migration-accounts.js";
 import {
-  DEV_REGISTRY_IMPORT_FILENAME,
-  type DevRegistryImportPayload,
-} from "../migrations/dev-registry-import.migration.js";
-import {
-  loadDevAccountMapping,
-  managedAccountFamilyForProviderId,
-  type DevAccountMapping,
-  type ManagedAccountFamily,
-} from "./dev-migration-accounts.js";
-import {
+  checkPython3Available,
   closeDirFdSessions,
   DirFdHelperFatalError,
   openDirFdSession,
   type DirFdSession,
   type DirFdSessionOptions,
+  type Python3Availability,
 } from "./dev-migration-dirfd.js";
 import {
+  backupOnlyFile,
+  cleanupStagingDir,
+  computeMigrationSourceDigest,
+  createInitialMigrationResult,
   createStagedRegistryImportState,
-  isContainerLocalPath,
-  isWithinProjectsRoot,
+  loadPersistedExclusions,
+  loadPriorMigrationContext,
   MERGEABLE_PROJECT_REGISTRIES,
-  planProjectRegistryMigration,
-  type StagedRegistryImportState,
-} from "./dev-migration-registries.js";
+  migrateAgentFile,
+  migrateDirectOnDemandFile,
+  migrateRegistryFile,
+  migrateScheduleFile,
+  migrateSidecarFile,
+  normalizeExclusionKey,
+  recordUnreadableOrExclude,
+  savePersistedExclusions,
+  scanHostAgentIds,
+  stagingDirPath,
+  writeStagedImportManifest,
+  type MigrationEngineState,
+} from "./dev-migration-engine.js";
+import { createImportedPathValidationContext } from "./dev-migration-paths.js";
 import {
-  isValidManifestEntry,
-  manifestEntryKey,
-  readOptionalPriorReceipt,
   verifyMigrationReceiptAndBackup as verifyReceiptAndBackupImpl,
   type DevMigrationManifestEntry,
   type StoredDevMigrationReceipt,
 } from "./dev-migration-verify.js";
 
 export type { DevMigrationManifestEntry } from "./dev-migration-verify.js";
+export { checkPython3Available, type Python3Availability } from "./dev-migration-dirfd.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -76,33 +80,24 @@ export interface DevMigrationSource {
 }
 
 /**
- * Inert conversation and session state buckets only.
- * Explicitly excludes executable/config/credential directories (e.g. skill-library, .agents,
- * broad .pi extensions/settings, local-credential, daemon-keypair.json, node-identity).
+ * Inert conversation and session state buckets only, ordered so registries plan first
+ * (populating project/workspace remaps), then agents (populating migratedAgentIds),
+ * then per-conversation sidecars, schedules, and direct on-demand uploads/attachments.
+ * Explicitly omits `creations/` (ephemeral idempotency receipts) and all executable/config/credential dirs.
  */
-const PASEO_JSON_BUCKETS = new Set([
-  "agents",
-  "agent-journals",
-  "agent-requests",
-  "agent-switch-history",
-  "creations",
-  "projects",
-  "schedules",
-  "message-queues",
-]);
-
 const PASEO_MIGRATE_DIRS = [
+  "projects",
   "agents",
   "agent-journals",
+  "message-queues",
   "agent-requests",
   "agent-switch-history",
-  "uploads",
-  "creations",
-  "projects",
   "schedules",
-  "message-queues",
+  "uploads",
   "message-queue-attachments",
 ] as const;
+
+type PaseoMigrateBucket = (typeof PASEO_MIGRATE_DIRS)[number];
 
 const PROVIDER_TRANSCRIPT_DIRS = [
   path.join(".claude", "projects"),
@@ -120,7 +115,6 @@ const MANAGED_ACCOUNT_TRANSCRIPT_ROOTS: ReadonlyArray<{
 ];
 
 const CONTAINER_CWD_PREFIXES = ["/workspace", "/home/paseo/projects", "/home/paseo"] as const;
-const MAX_REPORTED_PATHS = 50;
 
 interface WalkFileEntry {
   relPath: string;
@@ -134,10 +128,6 @@ interface WalkOutcome {
   unreadableEntries: number;
   unreadablePaths: string[];
   nonInertSkipped: number;
-}
-
-function recordCapped(list: string[], value: string): void {
-  if (list.length < MAX_REPORTED_PATHS) list.push(value);
 }
 
 async function safeDirectoryExists(dirPath: string): Promise<boolean> {
@@ -167,7 +157,7 @@ async function walkInertFilesNoFollow(
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === "ENOENT") return out;
     out.unreadableEntries += 1;
-    recordCapped(out.unreadablePaths, relPrefix || ".");
+    out.unreadablePaths.push(relPrefix || ".");
     return out;
   }
   if (rootSt.isSymbolicLink()) {
@@ -181,7 +171,7 @@ async function walkInertFilesNoFollow(
     entries = await readdir(rootDir, { withFileTypes: true });
   } catch {
     out.unreadableEntries += 1;
-    recordCapped(out.unreadablePaths, relPrefix || ".");
+    out.unreadablePaths.push(relPrefix || ".");
     return out;
   }
 
@@ -194,7 +184,7 @@ async function walkInertFilesNoFollow(
       st = await lstat(fullPath);
     } catch {
       out.unreadableEntries += 1;
-      recordCapped(out.unreadablePaths, relPath);
+      out.unreadablePaths.push(relPath);
       continue;
     }
     if (st.isSymbolicLink()) {
@@ -207,7 +197,7 @@ async function walkInertFilesNoFollow(
       out.symlinksSkipped += nested.symlinksSkipped;
       out.unreadableEntries += nested.unreadableEntries;
       out.nonInertSkipped += nested.nonInertSkipped;
-      for (const p of nested.unreadablePaths) recordCapped(out.unreadablePaths, p);
+      out.unreadablePaths.push(...nested.unreadablePaths);
       continue;
     }
     if (!st.isFile()) {
@@ -388,6 +378,7 @@ function emptyInventory(
     creations: 0,
     projects: 0,
     schedules: 0,
+    messageQueues: 0,
     providerFiles: 0,
     totalBytes: 0,
     symlinksSkipped: 0,
@@ -399,7 +390,7 @@ function emptyInventory(
 
 function addPaseoBucketCount(
   inv: DevMigrationInventory,
-  bucket: (typeof PASEO_MIGRATE_DIRS)[number],
+  bucket: PaseoMigrateBucket,
   count: number,
 ): void {
   switch (bucket) {
@@ -411,10 +402,8 @@ function addPaseoBucketCount(
       inv.requests += count;
       break;
     case "uploads":
+    case "message-queue-attachments":
       inv.uploads += count;
-      break;
-    case "creations":
-      inv.creations += count;
       break;
     case "projects":
       inv.projects += count;
@@ -422,16 +411,25 @@ function addPaseoBucketCount(
     case "schedules":
       inv.schedules += count;
       break;
+    case "message-queues":
+      inv.messageQueues = (inv.messageQueues ?? 0) + count;
+      break;
     default:
       break;
   }
 }
 
-function filterForPaseoBucket(bucket: (typeof PASEO_MIGRATE_DIRS)[number]) {
+function filterForPaseoBucket(bucket: PaseoMigrateBucket): (rel: string) => boolean {
   if (bucket === "projects") {
-    return (rel: string) => MERGEABLE_PROJECT_REGISTRIES.has(rel);
+    return (rel) => MERGEABLE_PROJECT_REGISTRIES.has(rel);
   }
-  return PASEO_JSON_BUCKETS.has(bucket) ? (rel: string) => rel.endsWith(".json") : () => true;
+  if (bucket === "agent-switch-history") {
+    return (rel) => rel.endsWith(".segment.jsonl") || rel.endsWith(".json");
+  }
+  if (bucket === "uploads" || bucket === "message-queue-attachments") {
+    return () => true;
+  }
+  return (rel) => rel.endsWith(".json");
 }
 
 interface ManagedAccountTranscriptFile {
@@ -474,7 +472,7 @@ async function walkManagedAccountTranscripts(devPaseoHome: string): Promise<{
         st = await lstat(accountPath);
       } catch {
         out.unreadableEntries += 1;
-        recordCapped(out.unreadablePaths, `${root.accountsDir}/${entry.name}`);
+        out.unreadablePaths.push(`${root.accountsDir}/${entry.name}`);
         continue;
       }
       if (st.isSymbolicLink() || !st.isDirectory()) continue;
@@ -487,7 +485,7 @@ async function walkManagedAccountTranscripts(devPaseoHome: string): Promise<{
       out.symlinksSkipped += walk.symlinksSkipped;
       out.unreadableEntries += walk.unreadableEntries;
       out.nonInertSkipped += walk.nonInertSkipped;
-      for (const p of walk.unreadablePaths) recordCapped(out.unreadablePaths, p);
+      out.unreadablePaths.push(...walk.unreadablePaths);
       for (const file of walk.files) {
         const innerRelPath = file.relPath.slice(`${root.accountsDir}/${entry.name}/`.length);
         out.files.push({
@@ -514,7 +512,7 @@ async function inspectManagedAccountTranscripts(input: {
   input.inv.symlinksSkipped += walk.symlinksSkipped;
   input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + walk.unreadableEntries;
   input.inv.nonInertSkipped = (input.inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
-  for (const p of walk.unreadablePaths) recordCapped(input.unreadablePaths, p);
+  input.unreadablePaths.push(...walk.unreadablePaths);
   for (const file of walk.files) {
     let st;
     try {
@@ -522,12 +520,12 @@ async function inspectManagedAccountTranscripts(input: {
     } catch (err) {
       if (err instanceof DirFdHelperFatalError) throw err;
       input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-      recordCapped(input.unreadablePaths, file.relPath);
+      input.unreadablePaths.push(file.relPath);
       continue;
     }
     if (!st.exists || !st.regular || !st.sha256) {
       input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-      recordCapped(input.unreadablePaths, file.relPath);
+      input.unreadablePaths.push(file.relPath);
       continue;
     }
     input.inv.providerFiles += 1;
@@ -553,7 +551,7 @@ async function inspectProviderTranscripts(input: {
     input.inv.symlinksSkipped += walk.symlinksSkipped;
     input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + walk.unreadableEntries;
     input.inv.nonInertSkipped = (input.inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
-    for (const p of walk.unreadablePaths) recordCapped(input.unreadablePaths, p);
+    input.unreadablePaths.push(...walk.unreadablePaths);
     for (const file of walk.files) {
       let st;
       try {
@@ -561,12 +559,12 @@ async function inspectProviderTranscripts(input: {
       } catch (err) {
         if (err instanceof DirFdHelperFatalError) throw err;
         input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-        recordCapped(input.unreadablePaths, file.relPath);
+        input.unreadablePaths.push(file.relPath);
         continue;
       }
       if (!st.exists || !st.regular || !st.sha256) {
         input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-        recordCapped(input.unreadablePaths, file.relPath);
+        input.unreadablePaths.push(file.relPath);
         continue;
       }
       input.inv.providerFiles += 1;
@@ -580,7 +578,7 @@ async function inspectPaseoBucket(input: {
   devPaseoHome: string;
   hostPaseoHome: string;
   devPaseoSession: DirFdSession;
-  dir: (typeof PASEO_MIGRATE_DIRS)[number];
+  dir: PaseoMigrateBucket;
   inv: DevMigrationInventory;
   digestEntries: string[];
   unreadablePaths: string[];
@@ -593,7 +591,7 @@ async function inspectPaseoBucket(input: {
   input.inv.symlinksSkipped += walk.symlinksSkipped;
   input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + walk.unreadableEntries;
   input.inv.nonInertSkipped = (input.inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
-  for (const p of walk.unreadablePaths) recordCapped(input.unreadablePaths, p);
+  input.unreadablePaths.push(...walk.unreadablePaths);
 
   let readableCount = 0;
   for (const file of walk.files) {
@@ -603,12 +601,12 @@ async function inspectPaseoBucket(input: {
     } catch (err) {
       if (err instanceof DirFdHelperFatalError) throw err;
       input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-      recordCapped(input.unreadablePaths, file.relPath);
+      input.unreadablePaths.push(file.relPath);
       continue;
     }
     if (!st.exists || !st.regular || !st.sha256) {
       input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-      recordCapped(input.unreadablePaths, file.relPath);
+      input.unreadablePaths.push(file.relPath);
       continue;
     }
     readableCount += 1;
@@ -635,8 +633,15 @@ export async function inspectLegacyDevData(input: {
   source: DevMigrationSource;
   hostPaseoHome: string;
   dirFdOptions?: Pick<DirFdSessionOptions, "timeoutMs" | "helperScriptOverride">;
+  python3Check?: () => Promise<Python3Availability>;
 }): Promise<DevMigrationInventory> {
   const inv = emptyInventory(input.source.kind, input.source.unavailableReason);
+  const py = await (input.python3Check ?? checkPython3Available)();
+  if (!py.available) {
+    inv.python3Missing = true;
+    inv.python3Detail = py.detail;
+    return inv;
+  }
   if (input.source.kind === "unavailable" || !input.source.devPaseoHome) return inv;
   if (!input.source.devHome) {
     inv.homeTranscriptsUnavailable = true;
@@ -686,11 +691,9 @@ export async function inspectLegacyDevData(input: {
     await closeDirFdSessions([devPaseoSession, devHomeSession]);
   }
 
-  digestEntries.sort();
-  inv.unreadablePaths = unreadablePaths;
-  inv.sourceDigest = createHash("sha256")
-    .update(JSON.stringify({ entries: digestEntries, unreadable: unreadablePaths }))
-    .digest("hex");
+  const sortedUnreadable = [...unreadablePaths].sort();
+  inv.unreadablePaths = sortedUnreadable;
+  inv.sourceDigest = computeMigrationSourceDigest(digestEntries, sortedUnreadable);
   return inv;
 }
 
@@ -718,806 +721,85 @@ export function remapContainerCwd(
   return { cwd, remapped: false };
 }
 
-function remapPersistenceForHost(input: {
-  persistence: ReturnType<typeof parseStoredAgentRecord>["persistence"];
-  mappedProvider?: string;
-  projectsRoot?: string;
-}) {
-  if (!input.persistence) return input.persistence;
-  let next = input.persistence;
-  if (input.mappedProvider && next.provider !== input.mappedProvider) {
-    next = { ...next, provider: input.mappedProvider };
-  }
-  if (next.metadata && typeof next.metadata.cwd === "string") {
-    const mapped = remapContainerCwd(next.metadata.cwd, input.projectsRoot);
-    if (mapped.remapped) {
-      next = { ...next, metadata: { ...next.metadata, cwd: mapped.cwd } };
-    }
-  }
-  return next;
-}
-
-function transformMigratedAgentJson(input: {
-  raw: Buffer;
-  projectsRoot?: string;
-  accountMap: DevAccountMapping;
-}):
-  | {
-      ok: true;
-      agentId: string;
-      bytes: Buffer;
-      remapped: boolean;
-      unremappedContainerPath: boolean;
-    }
-  | { ok: false; reason: string } {
-  let record: ReturnType<typeof parseStoredAgentRecord>;
-  try {
-    record = parseStoredAgentRecord(JSON.parse(input.raw.toString("utf8")) as unknown);
-  } catch {
-    return { ok: false, reason: "invalid Dev agent JSON" };
-  }
-  let nextProvider = record.provider;
-  const managedFamily = managedAccountFamilyForProviderId(record.provider);
-  if (managedFamily) {
-    const mapped = input.accountMap.resolveManagedAccount(managedFamily, record.provider);
-    if (mapped) {
-      nextProvider = mapped;
-    } else if (!input.accountMap.hasHostManagedAccount(managedFamily, record.provider)) {
-      return {
-        ok: false,
-        reason: `Dev account "${record.provider}" is not configured on this Host`,
-      };
-    }
-  }
-
-  const { cwd: nextCwd, remapped } = remapContainerCwd(record.cwd, input.projectsRoot);
-  const unremappedContainerPath = !remapped && isContainerLocalPath(record.cwd);
-  const nextLabels: Record<string, string> = {
-    ...record.labels,
-    "vorteo.migrated-from": "legacy-dev-container",
-    ...(remapped ? { "vorteo.legacy-cwd": record.cwd } : {}),
-  };
-  const nextPersistence = remapPersistenceForHost({
-    persistence: record.persistence,
-    mappedProvider: nextProvider !== record.provider ? nextProvider : undefined,
-    projectsRoot: input.projectsRoot,
-  });
-  const updated = {
-    ...record,
-    provider: nextProvider,
-    cwd: nextCwd,
-    labels: nextLabels,
-    ...(nextPersistence !== undefined ? { persistence: nextPersistence } : {}),
-  };
-  return {
-    ok: true,
-    agentId: record.id,
-    bytes: Buffer.from(`${JSON.stringify(updated, null, 2)}\n`, "utf8"),
-    remapped,
-    unremappedContainerPath,
-  };
-}
-
-function transformMigratedScheduleJson(input: {
-  raw: Buffer;
-  projectsRoot?: string;
-  migratedAt: string;
-}):
-  | {
-      ok: true;
-      scheduleId: string;
-      scheduleLabel: string;
-      wasPausedByMigration: boolean;
-      bytes: Buffer;
-      remapped: boolean;
-    }
-  | { ok: false; reason: string } {
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(input.raw.toString("utf8"));
-  } catch {
-    return { ok: false, reason: "invalid Dev JSON" };
-  }
-  const parsed = StoredScheduleSchema.safeParse(parsedJson);
-  if (!parsed.success) {
-    return { ok: false, reason: "invalid Dev schedule record" };
-  }
-  const schedule = parsed.data;
-  let nextTarget = schedule.target;
-  let remapped = false;
-  if (schedule.target.type === "new-agent") {
-    const rawCwd = schedule.target.config.cwd;
-    const mapped = remapContainerCwd(rawCwd, input.projectsRoot);
-    if (mapped.remapped) {
-      remapped = true;
-      nextTarget = {
-        ...schedule.target,
-        config: { ...schedule.target.config, cwd: mapped.cwd },
-      };
-    } else if (
-      !isContainerLocalPath(rawCwd) &&
-      !isWithinProjectsRoot(rawCwd, input.projectsRoot) &&
-      rawCwd.startsWith("/")
-    ) {
-      return { ok: false, reason: `non-container absolute schedule cwd (${rawCwd})` };
-    }
-  }
-  const wasPausedByMigration = schedule.status === "active";
-  const updated = {
-    ...schedule,
-    target: nextTarget,
-    ...(wasPausedByMigration
-      ? {
-          status: "paused" as const,
-          pausedAt: schedule.pausedAt ?? input.migratedAt,
-          nextRunAt: null,
-        }
-      : {}),
-  };
-  return {
-    ok: true,
-    scheduleId: schedule.id,
-    scheduleLabel: schedule.name?.trim() || schedule.id,
-    wasPausedByMigration,
-    bytes: Buffer.from(`${JSON.stringify(updated, null, 2)}\n`, "utf8"),
-    remapped,
-  };
-}
-
-async function scanHostAgentIds(
-  hostPaseoHome: string,
-  hostSession: DirFdSession,
-): Promise<{ allIds: Set<string>; migratedIds: Set<string> }> {
-  const allIds = new Set<string>();
-  const migratedIds = new Set<string>();
-  const walk = await walkInertFilesNoFollow(path.join(hostPaseoHome, "agents"), "agents", (rel) =>
-    rel.endsWith(".json"),
-  );
-  for (const file of walk.files) {
-    let raw: Buffer;
-    try {
-      raw = await hostSession.read(file.relPath);
-    } catch (err) {
-      if (err instanceof DirFdHelperFatalError) throw err;
-      continue;
-    }
-    try {
-      const record = parseStoredAgentRecord(JSON.parse(raw.toString("utf8")) as unknown);
-      allIds.add(record.id);
-      if (record.labels["vorteo.migrated-from"] === "legacy-dev-container") {
-        migratedIds.add(record.id);
-      }
-    } catch {
-      // Ignore corrupt or non-agent JSON files while indexing valid Host agents
-    }
-  }
-  return { allIds, migratedIds };
-}
-
-function recordBucketMigration(
-  result: DevMigrationResult,
-  bucket: (typeof PASEO_MIGRATE_DIRS)[number],
-): void {
-  switch (bucket) {
-    case "agent-journals":
-      result.journalsMigrated += 1;
-      break;
-    case "uploads":
-      result.uploadsMigrated += 1;
-      break;
-    case "creations":
-      result.creationsMigrated += 1;
-      break;
-    case "schedules":
-      result.schedulesMigrated += 1;
-      break;
-    default:
-      break;
-  }
-}
-
-function matchesExclusion(excludeSet: ReadonlySet<string>, relPath: string, detail?: string) {
-  return excludeSet.has(relPath) || (detail ? excludeSet.has(detail) : false);
-}
-
-interface ThreeWayWriteOutcome {
-  kind: "copied" | "updated" | "identical" | "both-changed" | "conflict";
-  manifestHostSha256: string;
-  manifestHostByteLength?: number;
-}
-
-async function applyThreeWayHostWrite(input: {
-  prior?: DevMigrationManifestEntry;
-  sourceSha256: string;
-  destRelPath: string;
-  hostSession: DirFdSession;
-  newHostSha256: string;
-  newHostByteLength?: number;
-  writeToHost: (options?: {
-    replaceIfSha256?: string;
-  }) => Promise<"copied" | "identical" | "conflict">;
-}): Promise<ThreeWayWriteOutcome> {
-  const { prior } = input;
-  if (prior) {
-    // 1. Dev unchanged since last migration -> Host is authoritative (keeps edits, moves & deletions)
-    if (prior.sourceSha256 === input.sourceSha256) {
-      return {
-        kind: "identical",
-        manifestHostSha256: prior.hostSha256,
-        manifestHostByteLength: prior.hostByteLength,
-      };
-    }
-    // 2. Dev changed -> check if Host copy is still byte-equal to what we wrote previously
-    const hostStat = await input.hostSession.statHash(input.destRelPath);
-    if (hostStat.exists && hostStat.regular && hostStat.sha256 === prior.hostSha256) {
-      const outcome = await input.writeToHost({ replaceIfSha256: prior.hostSha256 });
-      if (outcome === "copied" || outcome === "identical") {
-        return {
-          kind: "updated",
-          manifestHostSha256: input.newHostSha256,
-          manifestHostByteLength: input.newHostByteLength,
-        };
-      }
-    }
-    // 3. Both Dev and Host changed (or Host moved/deleted) -> keep Host, keep newer Dev in backup
-    return {
-      kind: "both-changed",
-      manifestHostSha256: prior.hostSha256,
-      manifestHostByteLength: prior.hostByteLength,
-    };
-  }
-  const outcome = await input.writeToHost();
-  return {
-    kind: outcome,
-    manifestHostSha256: input.newHostSha256,
-    manifestHostByteLength: input.newHostByteLength,
-  };
-}
-
-async function stageProjectRegistryFile(input: {
-  relPath: string;
-  rawBytes: Buffer;
-  sourceSha256: string;
-  hostSession: DirFdSession;
-  backupHostPreMergeSession: DirFdSession;
-  projectsRoot?: string;
-  devServerId?: string;
-  hostServerId?: string;
-  staged: StagedRegistryImportState;
-  result: DevMigrationResult;
-  excludeSet: ReadonlySet<string>;
-  excludedPaths: string[];
-  conflictPaths: string[];
-  manifest: DevMigrationManifestEntry[];
-}): Promise<void> {
-  let existingHostBytes: Buffer | undefined;
-  try {
-    existingHostBytes = await input.hostSession.read(input.relPath);
-  } catch (err) {
-    if (err instanceof DirFdHelperFatalError) throw err;
-    existingHostBytes = undefined;
-  }
-  if (existingHostBytes) {
-    await input.backupHostPreMergeSession.write(input.relPath, existingHostBytes);
-  }
-
-  const recordConflict = (detail: string) => {
-    input.result.conflictsCount = (input.result.conflictsCount ?? 0) + 1;
-    recordCapped(input.conflictPaths, detail);
-  };
-  const recordExcluded = (detail: string) => {
-    input.result.excludedCount = (input.result.excludedCount ?? 0) + 1;
-    recordCapped(input.excludedPaths, detail);
-  };
-  const planned = planProjectRegistryMigration({
-    relPath: input.relPath,
-    devRawBytes: input.rawBytes,
-    hostRawBytes: existingHostBytes,
-    projectsRoot: input.projectsRoot,
-    devServerId: input.devServerId,
-    hostServerId: input.hostServerId,
-    remapPath: remapContainerCwd,
-    staged: input.staged,
-    result: input.result,
-    excludeSet: input.excludeSet,
-    recordExcluded,
-    recordConflict,
-  });
-
-  if (planned.hadConflicts) {
-    input.result.filesSkipped += 1;
-    return;
-  }
-  if (planned.added > 0) {
-    if (input.relPath === "projects/projects.json") {
-      input.result.projectsMigrated += planned.added;
-    } else if (input.relPath === "projects/workspaces.json") {
-      input.result.workspacesMigrated = (input.result.workspacesMigrated ?? 0) + planned.added;
-    } else if (input.relPath === "projects/workspace-labels.json") {
-      input.result.labelsMigrated = (input.result.labelsMigrated ?? 0) + planned.added;
-    }
-  } else {
-    input.result.filesSkipped += 1;
-  }
-  input.manifest.push({
-    scope: "paseo",
-    relPath: input.relPath,
-    sourceSha256: input.sourceSha256,
-    hostSha256: existingHostBytes ? sha256Buffer(existingHostBytes) : input.sourceSha256,
-    backupSubdir: "paseo",
-    verification: "registry-import",
-  });
-}
-
-function recordPaseoOutcome(input: {
-  dir: (typeof PASEO_MIGRATE_DIRS)[number];
-  relPath: string;
-  isAgentJson: boolean;
-  agentId?: string;
-  scheduleId?: string;
-  scheduleLabel?: string;
-  wasPausedByMigration?: boolean;
-  sourceSha256: string;
-  bytesWritten: number;
-  remappedCount: number;
-  outcome: ThreeWayWriteOutcome;
-  result: DevMigrationResult;
-  excludeSet: ReadonlySet<string>;
-  excludedPaths: string[];
-  excludedFilePaths: string[];
-  bothChangedPaths: string[];
-  pausedScheduleNames: string[];
-  conflictPaths: string[];
-  manifest: DevMigrationManifestEntry[];
-}): void {
-  const entryMeta = {
-    ...(input.agentId ? { agentId: input.agentId } : {}),
-    ...(input.scheduleId ? { scheduleId: input.scheduleId } : {}),
-  };
-  if (input.outcome.kind === "copied" || input.outcome.kind === "updated") {
-    input.result.filesCopied += 1;
-    input.result.bytesCopied += input.bytesWritten;
-    input.result.cwdRemapped += input.remappedCount;
-    if (input.outcome.kind === "updated") {
-      input.result.updatedOnRerunCount = (input.result.updatedOnRerunCount ?? 0) + 1;
-    }
-    if (input.isAgentJson) {
-      input.result.conversationsMigrated += 1;
-    } else {
-      recordBucketMigration(input.result, input.dir);
-    }
-    if (input.wasPausedByMigration && input.scheduleLabel) {
-      input.result.schedulesPaused = (input.result.schedulesPaused ?? 0) + 1;
-      recordCapped(input.pausedScheduleNames, input.scheduleLabel);
-    }
-    input.manifest.push({
-      scope: "paseo",
-      relPath: input.relPath,
-      sourceSha256: input.sourceSha256,
-      hostSha256: input.outcome.manifestHostSha256,
-      backupSubdir: "paseo",
-      ...entryMeta,
-    });
-    return;
-  }
-  if (input.outcome.kind === "identical") {
-    input.result.filesSkipped += 1;
-    if (input.isAgentJson) input.result.conversationsSkipped += 1;
-    input.manifest.push({
-      scope: "paseo",
-      relPath: input.relPath,
-      sourceSha256: input.sourceSha256,
-      hostSha256: input.outcome.manifestHostSha256,
-      backupSubdir: "paseo",
-      ...entryMeta,
-    });
-    return;
-  }
-  if (input.outcome.kind === "both-changed") {
-    input.result.filesSkipped += 1;
-    if (input.isAgentJson) input.result.conversationsSkipped += 1;
-    input.result.bothChangedKeptHostCount = (input.result.bothChangedKeptHostCount ?? 0) + 1;
-    recordCapped(input.bothChangedPaths, input.relPath);
-    input.manifest.push({
-      scope: "paseo",
-      relPath: input.relPath,
-      sourceSha256: input.sourceSha256,
-      hostSha256: input.outcome.manifestHostSha256,
-      backupSubdir: "paseo",
-      bothChangedKeptHost: true,
-      ...entryMeta,
-    });
-    return;
-  }
-  input.result.filesSkipped += 1;
-  if (input.isAgentJson) input.result.conversationsSkipped += 1;
-  if (matchesExclusion(input.excludeSet, input.relPath)) {
-    input.result.excludedCount = (input.result.excludedCount ?? 0) + 1;
-    recordCapped(input.excludedPaths, input.relPath);
-    input.excludedFilePaths.push(input.relPath);
-    return;
-  }
-  input.result.conflictsCount = (input.result.conflictsCount ?? 0) + 1;
-  recordCapped(input.conflictPaths, input.relPath);
-}
-
-function recordConflictOrExcludeFile(input: {
-  relPath: string;
-  detail: string;
-  isAgentJson: boolean;
-  result: DevMigrationResult;
-  excludeSet: ReadonlySet<string>;
-  excludedPaths: string[];
-  excludedFilePaths: string[];
-  conflictPaths: string[];
-}): void {
-  input.result.filesSkipped += 1;
-  if (input.isAgentJson) input.result.conversationsSkipped += 1;
-  if (matchesExclusion(input.excludeSet, input.relPath, input.detail)) {
-    input.result.excludedCount = (input.result.excludedCount ?? 0) + 1;
-    recordCapped(input.excludedPaths, input.detail);
-    input.excludedFilePaths.push(input.relPath);
-    return;
-  }
-  input.result.conflictsCount = (input.result.conflictsCount ?? 0) + 1;
-  recordCapped(input.conflictPaths, input.detail);
-}
-
-interface PreparedPaseoPayload {
-  payload: Buffer;
-  remappedCount: number;
-  agentId?: string;
-  scheduleId?: string;
-  scheduleLabel?: string;
-  wasPausedByMigration?: boolean;
-}
-
-function preparePaseoPayload(input: {
-  dir: (typeof PASEO_MIGRATE_DIRS)[number];
-  relPath: string;
-  rawBytes: Buffer;
-  projectsRoot?: string;
-  migratedAt: string;
-  accountMap: DevAccountMapping;
-  result: DevMigrationResult;
-}): { ok: true; data: PreparedPaseoPayload } | { ok: false; detail: string } {
-  if (input.dir === "agents" && input.relPath.endsWith(".json")) {
-    const transformed = transformMigratedAgentJson({
-      raw: input.rawBytes,
-      projectsRoot: input.projectsRoot,
-      accountMap: input.accountMap,
-    });
-    if (!transformed.ok) {
-      return { ok: false, detail: `${input.relPath}: ${transformed.reason}` };
-    }
-    if (transformed.unremappedContainerPath) {
-      input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
-    }
-    return {
-      ok: true,
-      data: {
-        payload: transformed.bytes,
-        remappedCount: transformed.remapped ? 1 : 0,
-        agentId: transformed.agentId,
-      },
-    };
-  }
-  if (input.dir === "schedules" && input.relPath.endsWith(".json")) {
-    const sched = transformMigratedScheduleJson({
-      raw: input.rawBytes,
-      projectsRoot: input.projectsRoot,
-      migratedAt: input.migratedAt,
-    });
-    if (!sched.ok) {
-      return { ok: false, detail: `${input.relPath}: ${sched.reason}` };
-    }
-    return {
-      ok: true,
-      data: {
-        payload: sched.bytes,
-        remappedCount: sched.remapped ? 1 : 0,
-        scheduleId: sched.scheduleId,
-        scheduleLabel: sched.scheduleLabel,
-        wasPausedByMigration: sched.wasPausedByMigration,
-      },
-    };
-  }
-  if (PASEO_JSON_BUCKETS.has(input.dir)) {
-    try {
-      JSON.parse(input.rawBytes.toString("utf8"));
-      return { ok: true, data: { payload: input.rawBytes, remappedCount: 0 } };
-    } catch {
-      return { ok: false, detail: `${input.relPath}: invalid Dev JSON` };
-    }
-  }
-  return { ok: true, data: { payload: input.rawBytes, remappedCount: 0 } };
-}
-
-interface MigrationRunState {
-  projectsRoot?: string;
-  migratedAt: string;
-  devServerId?: string;
-  hostServerId?: string;
-  accountMap: DevAccountMapping;
-  hostAgents: { allIds: Set<string>; migratedIds: Set<string> };
-  priorByKey: ReadonlyMap<string, DevMigrationManifestEntry>;
-  excludeSet: ReadonlySet<string>;
-  staged: StagedRegistryImportState;
-  result: DevMigrationResult;
-  conflictPaths: string[];
-  unreadablePaths: string[];
-  excludedPaths: string[];
-  excludedFilePaths: string[];
-  bothChangedPaths: string[];
-  pausedScheduleNames: string[];
-  unmappedAccountIds: Set<string>;
-  manifest: DevMigrationManifestEntry[];
-  digestEntries: string[];
-}
-
-function recordUnreadableOrExclude(state: MigrationRunState, relPath: string): void {
-  if (matchesExclusion(state.excludeSet, relPath)) {
-    state.result.excludedCount = (state.result.excludedCount ?? 0) + 1;
-    recordCapped(state.excludedPaths, `${relPath}: unreadable entry left out`);
-    state.excludedFilePaths.push(relPath);
-    return;
-  }
-  state.result.unreadableEntries = (state.result.unreadableEntries ?? 0) + 1;
-  recordCapped(state.unreadablePaths, relPath);
-}
-
 async function migratePaseoBucket(input: {
   devPaseoHome: string;
   devSession: DirFdSession;
   hostSession: DirFdSession;
+  stagingSession: DirFdSession;
   backupSession: DirFdSession;
   backupHostPreMergeSession: DirFdSession;
-  dir: (typeof PASEO_MIGRATE_DIRS)[number];
-  state: MigrationRunState;
+  dir: PaseoMigrateBucket;
+  state: MigrationEngineState;
 }): Promise<void> {
-  const { state } = input;
   const walk = await walkInertFilesNoFollow(
     path.join(input.devPaseoHome, input.dir),
     input.dir,
     filterForPaseoBucket(input.dir),
   );
-  if (input.dir === "projects") {
-    const rank = (rel: string) => {
-      if (rel === "projects/projects.json") return 0;
-      if (rel === "projects/workspaces.json") return 1;
-      return 2;
-    };
-    walk.files.sort((a, b) => rank(a.relPath) - rank(b.relPath));
+  input.state.result.symlinksRejected += walk.symlinksSkipped;
+  for (const unreadable of walk.unreadablePaths) {
+    recordUnreadableOrExclude(input.state, unreadable);
   }
-  state.result.symlinksRejected += walk.symlinksSkipped;
-  for (const p of walk.unreadablePaths) recordUnreadableOrExclude(state, p);
 
   for (const file of walk.files) {
-    let rawBytes: Buffer;
-    try {
-      rawBytes = await input.devSession.read(file.relPath);
-    } catch (err) {
-      if (err instanceof DirFdHelperFatalError) throw err;
-      recordUnreadableOrExclude(state, file.relPath);
-      continue;
+    switch (input.dir) {
+      case "projects":
+        await migrateRegistryFile({
+          relPath: file.relPath,
+          devSession: input.devSession,
+          hostSession: input.hostSession,
+          backupSession: input.backupSession,
+          backupHostPreMergeSession: input.backupHostPreMergeSession,
+          state: input.state,
+        });
+        break;
+      case "agents":
+        await migrateAgentFile({
+          relPath: file.relPath,
+          devSession: input.devSession,
+          stagingSession: input.stagingSession,
+          backupSession: input.backupSession,
+          state: input.state,
+        });
+        break;
+      case "agent-journals":
+      case "message-queues":
+      case "agent-requests":
+      case "agent-switch-history":
+        await migrateSidecarFile({
+          bucket: input.dir,
+          relPath: file.relPath,
+          devSession: input.devSession,
+          stagingSession: input.stagingSession,
+          backupSession: input.backupSession,
+          state: input.state,
+        });
+        break;
+      case "schedules":
+        await migrateScheduleFile({
+          relPath: file.relPath,
+          devSession: input.devSession,
+          stagingSession: input.stagingSession,
+          backupSession: input.backupSession,
+          state: input.state,
+        });
+        break;
+      case "uploads":
+      case "message-queue-attachments":
+        await migrateDirectOnDemandFile({
+          scope: "paseo",
+          relPath: file.relPath,
+          destRelPath: file.relPath,
+          backupSubdir: "paseo",
+          srcSession: input.devSession,
+          destSession: input.hostSession,
+          backupSession: input.backupSession,
+          state: input.state,
+          isUpload: true,
+        });
+        break;
     }
-
-    const sourceSha256 = sha256Buffer(rawBytes);
-    state.digestEntries.push(`paseo:${file.relPath}:${sourceSha256}`);
-    await input.backupSession.write(file.relPath, rawBytes);
-
-    if (input.dir === "projects" && MERGEABLE_PROJECT_REGISTRIES.has(file.relPath)) {
-      await stageProjectRegistryFile({
-        relPath: file.relPath,
-        rawBytes,
-        sourceSha256,
-        hostSession: input.hostSession,
-        backupHostPreMergeSession: input.backupHostPreMergeSession,
-        projectsRoot: state.projectsRoot,
-        devServerId: state.devServerId,
-        hostServerId: state.hostServerId,
-        staged: state.staged,
-        result: state.result,
-        excludeSet: state.excludeSet,
-        excludedPaths: state.excludedPaths,
-        conflictPaths: state.conflictPaths,
-        manifest: state.manifest,
-      });
-      continue;
-    }
-
-    const isAgentJson = input.dir === "agents" && file.relPath.endsWith(".json");
-    const prepared = preparePaseoPayload({
-      dir: input.dir,
-      relPath: file.relPath,
-      rawBytes,
-      projectsRoot: state.projectsRoot,
-      migratedAt: state.migratedAt,
-      accountMap: state.accountMap,
-      result: state.result,
-    });
-    if (!prepared.ok) {
-      recordConflictOrExcludeFile({
-        relPath: file.relPath,
-        detail: prepared.detail,
-        isAgentJson,
-        result: state.result,
-        excludeSet: state.excludeSet,
-        excludedPaths: state.excludedPaths,
-        excludedFilePaths: state.excludedFilePaths,
-        conflictPaths: state.conflictPaths,
-      });
-      continue;
-    }
-
-    const prior = state.priorByKey.get(manifestEntryKey("paseo", file.relPath));
-    const { data } = prepared;
-    // S2: Detect first-run agent ID collision even when Host stores it in a different cwd directory.
-    if (
-      isAgentJson &&
-      !prior &&
-      data.agentId &&
-      state.hostAgents.allIds.has(data.agentId) &&
-      !state.hostAgents.migratedIds.has(data.agentId)
-    ) {
-      recordConflictOrExcludeFile({
-        relPath: file.relPath,
-        detail: `${file.relPath}: agent id "${data.agentId}" already exists on Host`,
-        isAgentJson: true,
-        result: state.result,
-        excludeSet: state.excludeSet,
-        excludedPaths: state.excludedPaths,
-        excludedFilePaths: state.excludedFilePaths,
-        conflictPaths: state.conflictPaths,
-      });
-      continue;
-    }
-
-    const newHostSha256 = sha256Buffer(data.payload);
-    let outcome: ThreeWayWriteOutcome;
-    if (isAgentJson && !prior && data.agentId && state.hostAgents.migratedIds.has(data.agentId)) {
-      // Agent was already migrated earlier (e.g., moved by AgentStorage without prior receipt).
-      outcome = { kind: "identical", manifestHostSha256: newHostSha256 };
-    } else {
-      outcome = await applyThreeWayHostWrite({
-        prior,
-        sourceSha256,
-        destRelPath: file.relPath,
-        hostSession: input.hostSession,
-        newHostSha256,
-        writeToHost: (opts) => input.hostSession.write(file.relPath, data.payload, opts),
-      });
-    }
-
-    recordPaseoOutcome({
-      dir: input.dir,
-      relPath: file.relPath,
-      isAgentJson,
-      agentId: data.agentId,
-      scheduleId: data.scheduleId,
-      scheduleLabel: data.scheduleLabel,
-      wasPausedByMigration: data.wasPausedByMigration,
-      sourceSha256,
-      bytesWritten: data.payload.length,
-      remappedCount: data.remappedCount,
-      outcome,
-      result: state.result,
-      excludeSet: state.excludeSet,
-      excludedPaths: state.excludedPaths,
-      excludedFilePaths: state.excludedFilePaths,
-      bothChangedPaths: state.bothChangedPaths,
-      pausedScheduleNames: state.pausedScheduleNames,
-      conflictPaths: state.conflictPaths,
-      manifest: state.manifest,
-    });
   }
-}
-
-async function migrateSingleTranscript(input: {
-  scope: "paseo" | "provider";
-  backupSubdir: "paseo" | "provider-home";
-  srcRelPath: string;
-  destRelPath: string;
-  srcSession: DirFdSession;
-  destSession: DirFdSession;
-  backupSession: DirFdSession;
-  state: MigrationRunState;
-}): Promise<void> {
-  const { state } = input;
-  let st;
-  try {
-    st = await input.srcSession.statHash(input.srcRelPath);
-  } catch (err) {
-    if (err instanceof DirFdHelperFatalError) throw err;
-    recordUnreadableOrExclude(state, input.srcRelPath);
-    return;
-  }
-  if (!st.exists || !st.regular || !st.sha256) {
-    recordUnreadableOrExclude(state, input.srcRelPath);
-    return;
-  }
-  const sourceSha256 = st.sha256;
-  const sourceBytes = st.size ?? 0;
-  state.digestEntries.push(`${input.scope}:${input.srcRelPath}:${sourceSha256}`);
-  await input.srcSession.streamCopyTo(input.srcRelPath, input.backupSession, input.srcRelPath);
-
-  const prior = state.priorByKey.get(manifestEntryKey(input.scope, input.srcRelPath));
-  const outcome = await applyThreeWayHostWrite({
-    prior,
-    sourceSha256,
-    destRelPath: input.destRelPath,
-    hostSession: input.destSession,
-    newHostSha256: sourceSha256,
-    newHostByteLength: sourceBytes,
-    writeToHost: async (opts) =>
-      (
-        await input.srcSession.streamCopyTo(
-          input.srcRelPath,
-          input.destSession,
-          input.destRelPath,
-          opts,
-        )
-      ).outcome,
-  });
-
-  const destMeta = input.destRelPath !== input.srcRelPath ? { destRelPath: input.destRelPath } : {};
-  if (outcome.kind === "copied" || outcome.kind === "updated") {
-    state.result.filesCopied += 1;
-    state.result.providerFilesMigrated += 1;
-    state.result.bytesCopied += sourceBytes;
-    if (outcome.kind === "updated") {
-      state.result.updatedOnRerunCount = (state.result.updatedOnRerunCount ?? 0) + 1;
-    }
-    state.manifest.push({
-      scope: input.scope,
-      relPath: input.srcRelPath,
-      ...destMeta,
-      sourceSha256,
-      hostSha256: outcome.manifestHostSha256,
-      hostByteLength: outcome.manifestHostByteLength,
-      backupSubdir: input.backupSubdir,
-    });
-    return;
-  }
-  if (outcome.kind === "identical") {
-    state.result.filesSkipped += 1;
-    state.manifest.push({
-      scope: input.scope,
-      relPath: input.srcRelPath,
-      ...destMeta,
-      sourceSha256,
-      hostSha256: outcome.manifestHostSha256,
-      hostByteLength: outcome.manifestHostByteLength,
-      backupSubdir: input.backupSubdir,
-    });
-    return;
-  }
-  if (outcome.kind === "both-changed") {
-    state.result.filesSkipped += 1;
-    state.result.bothChangedKeptHostCount = (state.result.bothChangedKeptHostCount ?? 0) + 1;
-    recordCapped(state.bothChangedPaths, input.srcRelPath);
-    state.manifest.push({
-      scope: input.scope,
-      relPath: input.srcRelPath,
-      ...destMeta,
-      sourceSha256,
-      hostSha256: outcome.manifestHostSha256,
-      hostByteLength: outcome.manifestHostByteLength,
-      backupSubdir: input.backupSubdir,
-      bothChangedKeptHost: true,
-    });
-    return;
-  }
-  recordConflictOrExcludeFile({
-    relPath: input.srcRelPath,
-    detail: input.srcRelPath,
-    isAgentJson: false,
-    result: state.result,
-    excludeSet: state.excludeSet,
-    excludedPaths: state.excludedPaths,
-    excludedFilePaths: state.excludedFilePaths,
-    conflictPaths: state.conflictPaths,
-  });
 }
 
 async function migrateManagedAccountTranscripts(input: {
@@ -1525,52 +807,41 @@ async function migrateManagedAccountTranscripts(input: {
   devSession: DirFdSession;
   hostSession: DirFdSession;
   backupSession: DirFdSession;
-  state: MigrationRunState;
+  state: MigrationEngineState;
 }): Promise<void> {
-  const { state } = input;
   const walk = await walkManagedAccountTranscripts(input.devPaseoHome);
-  state.result.symlinksRejected += walk.symlinksSkipped;
-  for (const p of walk.unreadablePaths) recordUnreadableOrExclude(state, p);
-
+  input.state.result.symlinksRejected += walk.symlinksSkipped;
+  for (const unreadable of walk.unreadablePaths) {
+    recordUnreadableOrExclude(input.state, unreadable);
+  }
   for (const file of walk.files) {
-    const hostAccountId = state.accountMap.resolveManagedAccount(file.family, file.devAccountId);
-    if (!hostAccountId) {
-      let st;
-      try {
-        st = await input.devSession.statHash(file.relPath);
-      } catch (err) {
-        if (err instanceof DirFdHelperFatalError) throw err;
-        recordUnreadableOrExclude(state, file.relPath);
-        continue;
-      }
-      if (!st.exists || !st.regular || !st.sha256) {
-        recordUnreadableOrExclude(state, file.relPath);
-        continue;
-      }
-      state.digestEntries.push(`paseo:${file.relPath}:${st.sha256}`);
-      await input.devSession.streamCopyTo(file.relPath, input.backupSession, file.relPath);
-      state.unmappedAccountIds.add(file.devAccountId);
-      state.result.filesSkipped += 1;
-      state.manifest.push({
+    const mappedAccountId = input.state.accountMap.resolveManagedAccount(
+      file.family,
+      file.devAccountId,
+    );
+    if (!mappedAccountId) {
+      input.state.unmappedAccountIds.add(file.devAccountId);
+      await backupOnlyFile({
         scope: "paseo",
         relPath: file.relPath,
-        sourceSha256: st.sha256,
-        hostSha256: st.sha256,
         backupSubdir: "paseo",
-        verification: "backup-only",
+        srcSession: input.devSession,
+        backupSession: input.backupSession,
+        state: input.state,
       });
       continue;
     }
-    const destRelPath = `${file.accountsDir}/${hostAccountId}/${file.innerRelPath}`;
-    await migrateSingleTranscript({
+    const destRelPath = `${file.accountsDir}/${mappedAccountId}/${file.innerRelPath}`;
+    await migrateDirectOnDemandFile({
       scope: "paseo",
-      backupSubdir: "paseo",
-      srcRelPath: file.relPath,
+      relPath: file.relPath,
       destRelPath,
+      backupSubdir: "paseo",
       srcSession: input.devSession,
       destSession: input.hostSession,
       backupSession: input.backupSession,
-      state,
+      state: input.state,
+      isProviderTranscript: true,
     });
   }
 }
@@ -1580,129 +851,106 @@ async function migrateProviderTranscripts(input: {
   devHomeSession: DirFdSession;
   hostOsSession: DirFdSession;
   backupProviderSession: DirFdSession;
-  state: MigrationRunState;
+  state: MigrationEngineState;
 }): Promise<void> {
-  const { state } = input;
-  for (const relDir of PROVIDER_TRANSCRIPT_DIRS) {
-    const normalizedRel = relDir.split(path.sep).join("/");
+  for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
+    const normalizedRel = rel.split(path.sep).join("/");
     const walk = await walkInertFilesNoFollow(
-      path.join(input.devHome, relDir),
+      path.join(input.devHome, rel),
       normalizedRel,
       (fileRel) => fileRel.endsWith(".jsonl"),
     );
-    state.result.symlinksRejected += walk.symlinksSkipped;
-    for (const p of walk.unreadablePaths) recordUnreadableOrExclude(state, p);
+    input.state.result.symlinksRejected += walk.symlinksSkipped;
+    for (const unreadable of walk.unreadablePaths) {
+      recordUnreadableOrExclude(input.state, unreadable);
+    }
     for (const file of walk.files) {
-      await migrateSingleTranscript({
+      await migrateDirectOnDemandFile({
         scope: "provider",
-        backupSubdir: "provider-home",
-        srcRelPath: file.relPath,
+        relPath: file.relPath,
         destRelPath: file.relPath,
+        backupSubdir: "provider-home",
         srcSession: input.devHomeSession,
         destSession: input.hostOsSession,
         backupSession: input.backupProviderSession,
-        state,
+        state: input.state,
+        isProviderTranscript: true,
       });
     }
   }
 }
 
-async function writeStagedRegistryImportFile(input: {
-  hostSession: DirFdSession;
-  staged: StagedRegistryImportState;
+async function finalizeStagedImportIfClean(input: {
+  hostPaseoHome: string;
+  stagingImportId: string;
   sourceDigest: string;
-}): Promise<{ bytesWritten: number; importId: string }> {
-  const relPath = `projects/${DEV_REGISTRY_IMPORT_FILENAME}`;
-  const importId = randomUUID();
-  const payload: DevRegistryImportPayload = {
-    version: 1,
-    importId,
+  runState: MigrationEngineState;
+}): Promise<string | undefined> {
+  const { runState } = input;
+  const stagedConversations = Array.from(runState.stagedConversations.values());
+  const hasStagedImport =
+    runState.staged.projects.length +
+      runState.staged.projectKeyBackfills.length +
+      runState.staged.workspaces.length +
+      runState.staged.labels.length +
+      stagedConversations.length +
+      runState.stagedSchedules.length >
+    0;
+  const isClean =
+    (runState.result.conflictsCount ?? 0) === 0 && (runState.result.unreadableEntries ?? 0) === 0;
+  if (!hasStagedImport || !isClean) {
+    await cleanupStagingDir(input.hostPaseoHome, input.stagingImportId);
+    return undefined;
+  }
+  const written = await writeStagedImportManifest({
+    hostPaseoHome: input.hostPaseoHome,
+    importId: input.stagingImportId,
     sourceDigest: input.sourceDigest,
-    projects: input.staged.projects,
-    ...(input.staged.projectKeyBackfills.length > 0
-      ? { projectKeyBackfills: input.staged.projectKeyBackfills }
-      : {}),
-    workspaces: input.staged.workspaces,
-    labels: input.staged.labels,
-  };
-  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  const existing = await input.hostSession.statHash(relPath);
-  const existingSha = existing.exists && existing.regular ? existing.sha256 : undefined;
-  const outcome = await input.hostSession.write(
-    relPath,
-    bytes,
-    existingSha ? { replaceIfSha256: existingSha } : undefined,
+    staged: runState.staged,
+    conversations: stagedConversations,
+    schedules: runState.stagedSchedules,
+  });
+  runState.result.stagedImportId = written.importId;
+  runState.result.registryImportPending = true;
+  return written.importId;
+}
+
+async function writeMigrationReceiptAtomic(
+  receiptPath: string,
+  receipt: StoredDevMigrationReceipt,
+): Promise<void> {
+  const tempReceipt = `${receiptPath}.${randomUUID()}`;
+  const receiptBody = `${JSON.stringify(receipt, null, 2)}\n`;
+  const rfd = await open(
+    tempReceipt,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+    0o600,
   );
-  if (outcome === "conflict") {
+  try {
+    await rfd.writeFile(receiptBody);
+    await rfd.sync();
+  } finally {
+    await rfd.close().catch(() => {});
+  }
+  await rename(tempReceipt, receiptPath);
+}
+
+async function assertMigrationPreconditions(
+  source: DevMigrationSource,
+  python3Check?: () => Promise<Python3Availability>,
+): Promise<string> {
+  const py = await (python3Check ?? checkPython3Available)();
+  if (!py.available) {
     throw new DevEnvironmentConflict(
-      "Could not write staged Host registry import file; retry data migration.",
+      py.detail ?? "Python 3 is required for Dev data migration on this Host.",
     );
   }
-  return { bytesWritten: bytes.length, importId };
-}
-
-async function loadPriorManifestIndex(
-  receiptPath: string,
-): Promise<Map<string, DevMigrationManifestEntry>> {
-  const priorReceipt = await readOptionalPriorReceipt(receiptPath);
-  const priorByKey = new Map<string, DevMigrationManifestEntry>();
-  if (Array.isArray(priorReceipt?.manifest)) {
-    for (const entry of priorReceipt.manifest) {
-      if (isValidManifestEntry(entry)) {
-        priorByKey.set(manifestEntryKey(entry.scope, entry.relPath), entry);
-      }
-    }
+  if (source.kind === "unavailable" || !source.devPaseoHome) {
+    throw new DevEnvironmentConflict(
+      "Legacy Dev data directory could not be located on this Host. Verify Dev mounts before migrating.",
+    );
   }
-  return priorByKey;
-}
-
-function createInitialMigrationResult(input: {
-  homeTranscriptsUnavailable: boolean;
-  conflictPaths: string[];
-  unreadablePaths: string[];
-  excludedPaths: string[];
-  bothChangedPaths: string[];
-  pausedScheduleNames: string[];
-}): DevMigrationResult {
-  return {
-    sourceDigest: "",
-    conversationsMigrated: 0,
-    conversationsSkipped: 0,
-    journalsMigrated: 0,
-    uploadsMigrated: 0,
-    creationsMigrated: 0,
-    projectsMigrated: 0,
-    workspacesMigrated: 0,
-    labelsMigrated: 0,
-    schedulesMigrated: 0,
-    schedulesPaused: 0,
-    pausedScheduleNames: input.pausedScheduleNames,
-    providerFilesMigrated: 0,
-    homeTranscriptsUnavailable: input.homeTranscriptsUnavailable,
-    unmappedAccountsCount: 0,
-    unmappedAccountIds: [],
-    filesCopied: 0,
-    filesSkipped: 0,
-    updatedOnRerunCount: 0,
-    bothChangedKeptHostCount: 0,
-    bothChangedPaths: input.bothChangedPaths,
-    excludedCount: 0,
-    excludedPaths: input.excludedPaths,
-    conflictsCount: 0,
-    conflictPaths: input.conflictPaths,
-    unreadableEntries: 0,
-    unreadablePaths: input.unreadablePaths,
-    symlinksRejected: 0,
-    bytesCopied: 0,
-    cwdRemapped: 0,
-    unremappedPathsCount: 0,
-    projectsMatchedExisting: 0,
-    workspacesSkippedExisting: 0,
-    workspacesDuplicateCwd: 0,
-    labelsSkippedExisting: 0,
-    systemEntriesSkipped: 0,
-    registryImportPending: false,
-  };
+  return source.devPaseoHome;
 }
 
 export async function migrateLegacyDevData(input: {
@@ -1715,13 +963,11 @@ export async function migrateLegacyDevData(input: {
   devServerId?: string;
   hostServerId?: string;
   excludeConflictPaths?: readonly string[];
+  excludeAllConflicts?: boolean;
   dirFdOptions?: Pick<DirFdSessionOptions, "timeoutMs" | "helperScriptOverride">;
+  python3Check?: () => Promise<Python3Availability>;
 }): Promise<{ result: DevMigrationResult; backupDir: string; receiptPath: string }> {
-  if (input.source.kind === "unavailable" || !input.source.devPaseoHome) {
-    throw new DevEnvironmentConflict(
-      "Legacy Dev data directory could not be located on this Host. Verify Dev mounts before migrating.",
-    );
-  }
+  const devPaseoHome = await assertMigrationPreconditions(input.source, input.python3Check);
 
   const migratedAt = new Date().toISOString();
   const timestamp = migratedAt.replace(/[-:.]/g, "");
@@ -1729,8 +975,17 @@ export async function migrateLegacyDevData(input: {
   await mkdir(backupDir, { recursive: true, mode: 0o700 });
 
   const receiptPath = path.join(input.stateDir, "dev-migration-receipt.json");
-  const priorByKey = await loadPriorManifestIndex(receiptPath);
+  const prior = await loadPriorMigrationContext(receiptPath, input.hostPaseoHome);
+  const persistedExclusions = await loadPersistedExclusions(input.hostPaseoHome);
+  for (const item of input.excludeConflictPaths ?? []) {
+    if (item.trim().length > 0) persistedExclusions.add(normalizeExclusionKey(item));
+  }
+
   const projectsRoot = await resolveProjectsRoot(input.hostPaseoHome, input.hostProjectsRoot);
+  const pathContext = await createImportedPathValidationContext({
+    projectsRoot,
+    hostPaseoHome: input.hostPaseoHome,
+  });
   const accountMap = await loadDevAccountMapping({
     stateDir: input.stateDir,
     hostPaseoHome: input.hostPaseoHome,
@@ -1740,20 +995,20 @@ export async function migrateLegacyDevData(input: {
 
   const conflictPaths: string[] = [];
   const unreadablePaths: string[] = [];
+  const rawUnreadablePaths: string[] = [];
   const excludedPaths: string[] = [];
   const excludedFilePaths: string[] = [];
-  const bothChangedPaths: string[] = [];
   const pausedScheduleNames: string[] = [];
   const result = createInitialMigrationResult({
     homeTranscriptsUnavailable: !input.source.devHome,
     conflictPaths,
     unreadablePaths,
     excludedPaths,
-    bothChangedPaths,
     pausedScheduleNames,
   });
 
   const staged = createStagedRegistryImportState();
+  const stagingImportId = randomUUID();
   const hostOsHome = input.hostOsHome ?? os.homedir();
   const shouldMigrateProviders = Boolean(
     input.source.devHome && path.resolve(input.source.devHome) !== path.resolve(hostOsHome),
@@ -1762,6 +1017,7 @@ export async function migrateLegacyDevData(input: {
   let stagedImportId: string | undefined;
   let devSession: DirFdSession | undefined;
   let hostSession: DirFdSession | undefined;
+  let stagingSession: DirFdSession | undefined;
   let backupPaseoSession: DirFdSession | undefined;
   let backupHostPreMergeSession: DirFdSession | undefined;
   let devHomeSession: DirFdSession | undefined;
@@ -1769,10 +1025,15 @@ export async function migrateLegacyDevData(input: {
   let backupProviderSession: DirFdSession | undefined;
   const manifest: DevMigrationManifestEntry[] = [];
   const digestEntries: string[] = [];
+  const migratedAgentIds = new Set<string>(prior.appliedAgentIds);
 
   try {
-    devSession = await openDirFdSession(input.source.devPaseoHome, input.dirFdOptions);
+    devSession = await openDirFdSession(devPaseoHome, input.dirFdOptions);
     hostSession = await openDirFdSession(input.hostPaseoHome, {
+      ...input.dirFdOptions,
+      createRoot: true,
+    });
+    stagingSession = await openDirFdSession(stagingDirPath(input.hostPaseoHome, stagingImportId), {
       ...input.dirFdOptions,
       createRoot: true,
     });
@@ -1797,22 +1058,27 @@ export async function migrateLegacyDevData(input: {
     }
 
     const hostAgents = await scanHostAgentIds(input.hostPaseoHome, hostSession);
-    const runState: MigrationRunState = {
-      projectsRoot,
-      migratedAt,
+    const runState: MigrationEngineState = {
+      pathContext,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
       accountMap,
       hostAgents,
-      priorByKey,
-      excludeSet: new Set(input.excludeConflictPaths ?? []),
+      prior,
+      persistedExclusions,
+      excludeAllConflicts: input.excludeAllConflicts === true,
+      remapPath: remapContainerCwd,
       staged,
+      stagingImportId,
+      stagedConversations: new Map(),
+      stagedSchedules: [],
+      migratedAgentIds,
       result,
       conflictPaths,
       unreadablePaths,
+      rawUnreadablePaths,
       excludedPaths,
       excludedFilePaths,
-      bothChangedPaths,
       pausedScheduleNames,
       unmappedAccountIds: new Set<string>(),
       manifest,
@@ -1821,9 +1087,10 @@ export async function migrateLegacyDevData(input: {
 
     for (const dir of PASEO_MIGRATE_DIRS) {
       await migratePaseoBucket({
-        devPaseoHome: input.source.devPaseoHome,
+        devPaseoHome,
         devSession,
         hostSession,
+        stagingSession,
         backupSession: backupPaseoSession,
         backupHostPreMergeSession,
         dir,
@@ -1832,7 +1099,7 @@ export async function migrateLegacyDevData(input: {
     }
 
     await migrateManagedAccountTranscripts({
-      devPaseoHome: input.source.devPaseoHome,
+      devPaseoHome,
       devSession,
       hostSession,
       backupSession: backupPaseoSession,
@@ -1851,35 +1118,20 @@ export async function migrateLegacyDevData(input: {
 
     const unmappedList = Array.from(runState.unmappedAccountIds).sort();
     result.unmappedAccountsCount = unmappedList.length;
-    result.unmappedAccountIds = unmappedList.slice(0, MAX_REPORTED_PATHS);
+    result.unmappedAccountIds = unmappedList;
 
-    digestEntries.sort();
-    result.sourceDigest = createHash("sha256")
-      .update(JSON.stringify({ entries: digestEntries, unreadable: unreadablePaths }))
-      .digest("hex");
-
-    const hasRegistryChanges =
-      staged.projects.length +
-        staged.projectKeyBackfills.length +
-        staged.workspaces.length +
-        staged.labels.length >
-      0;
-    if (hasRegistryChanges && (result.conflictsCount ?? 0) === 0) {
-      const stagedWrite = await writeStagedRegistryImportFile({
-        hostSession,
-        staged,
-        sourceDigest: result.sourceDigest,
-      });
-      stagedImportId = stagedWrite.importId;
-      result.stagedImportId = stagedImportId;
-      result.filesCopied += 1;
-      result.bytesCopied += stagedWrite.bytesWritten;
-      result.registryImportPending = true;
-    }
+    result.sourceDigest = computeMigrationSourceDigest(digestEntries, rawUnreadablePaths);
+    stagedImportId = await finalizeStagedImportIfClean({
+      hostPaseoHome: input.hostPaseoHome,
+      stagingImportId,
+      sourceDigest: result.sourceDigest,
+      runState,
+    });
   } finally {
     await closeDirFdSessions([
       devSession,
       hostSession,
+      stagingSession,
       backupPaseoSession,
       backupHostPreMergeSession,
       devHomeSession,
@@ -1888,8 +1140,8 @@ export async function migrateLegacyDevData(input: {
     ]);
   }
 
-  const tempReceipt = `${receiptPath}.${randomUUID()}`;
-  const receipt: StoredDevMigrationReceipt = {
+  await savePersistedExclusions(input.hostPaseoHome, persistedExclusions);
+  await writeMigrationReceiptAtomic(receiptPath, {
     version: 1,
     migratedAt,
     sourceKind: input.source.kind,
@@ -1897,23 +1149,11 @@ export async function migrateLegacyDevData(input: {
     backupDir,
     hostProjectsRoot: projectsRoot ?? null,
     ...(stagedImportId ? { stagedImportId } : {}),
+    ...(migratedAgentIds.size > 0 ? { migratedAgentIds: Array.from(migratedAgentIds).sort() } : {}),
     ...(excludedFilePaths.length > 0 ? { excludedPaths: excludedFilePaths } : {}),
     manifest,
     result,
-  };
-  const receiptBody = `${JSON.stringify(receipt, null, 2)}\n`;
-  const rfd = await open(
-    tempReceipt,
-    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
-    0o600,
-  );
-  try {
-    await rfd.writeFile(receiptBody);
-    await rfd.sync();
-  } finally {
-    await rfd.close().catch(() => {});
-  }
-  await rename(tempReceipt, receiptPath);
+  });
 
   return { result, backupDir, receiptPath };
 }
@@ -1926,10 +1166,7 @@ export async function verifyMigrationReceiptAndBackup(input: {
   hostOsHome: string;
   expectedFileCount: number;
 }): Promise<void> {
-  return verifyReceiptAndBackupImpl({
-    ...input,
-    scanHostAgentIds,
-  });
+  return verifyReceiptAndBackupImpl(input);
 }
 
 export interface VerifiedWorkerPayload {

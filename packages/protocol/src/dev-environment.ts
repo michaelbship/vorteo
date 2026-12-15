@@ -13,6 +13,7 @@ export const DevMigrationInventorySchema = z.object({
   creations: z.number().int().nonnegative(),
   projects: z.number().int().nonnegative(),
   schedules: z.number().int().nonnegative(),
+  messageQueues: z.number().int().nonnegative().optional(),
   providerFiles: z.number().int().nonnegative(),
   totalBytes: z.number().int().nonnegative(),
   symlinksSkipped: z.number().int().nonnegative(),
@@ -20,6 +21,10 @@ export const DevMigrationInventorySchema = z.object({
   unreadablePaths: z.array(z.string()).optional(),
   nonInertSkipped: z.number().int().nonnegative().optional(),
   homeTranscriptsUnavailable: z.boolean().optional(),
+  python3Missing: z.boolean().optional(),
+  python3Detail: z.string().optional(),
+  devContainerRunning: z.boolean().optional(),
+  runningAgents: z.array(z.string()).optional(),
 });
 export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
@@ -56,6 +61,7 @@ export const DevMigrationResultSchema = z.object({
   cwdRemapped: z.number().int().nonnegative(),
   unremappedPathsCount: z.number().int().nonnegative().optional(),
   projectsMatchedExisting: z.number().int().nonnegative().optional(),
+  workspacesMatchedExisting: z.number().int().nonnegative().optional(),
   workspacesSkippedExisting: z.number().int().nonnegative().optional(),
   workspacesDuplicateCwd: z.number().int().nonnegative().optional(),
   labelsSkippedExisting: z.number().int().nonnegative().optional(),
@@ -112,7 +118,8 @@ export const DevEnvironmentChangeSchema = z
     confirmConvert: z.literal(true).optional(),
     nodeProfile: z.enum(["full-user", "scoped-user"]).optional(),
     hostProjectsRoot: z.string().startsWith("/").optional(),
-    excludeConflictPaths: z.array(z.string().min(1)).max(500).optional(),
+    excludeConflictPaths: z.array(z.string().min(1)).max(5000).optional(),
+    excludeAllConflicts: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
@@ -130,7 +137,12 @@ export const DevEnvironmentChangeSchema = z
   .refine((input) => (input.action === "convert-to-node") === (input.confirmConvert === true), {
     message: "Confirm conversion only when converting the Dev container to an Execution Node.",
   })
-  .refine((input) => !input.excludeConflictPaths?.length || input.action === "migrate-data", {
-    message: "Excluded conflict paths are only valid when migrating Dev data.",
-  });
+  .refine(
+    (input) =>
+      (!input.excludeConflictPaths?.length && input.excludeAllConflicts !== true) ||
+      input.action === "migrate-data",
+    {
+      message: "Excluded conflict options are only valid when migrating Dev data.",
+    },
+  );
 export type DevEnvironmentChange = z.infer<typeof DevEnvironmentChangeSchema>;

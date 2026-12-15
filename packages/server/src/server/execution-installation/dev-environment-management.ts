@@ -5,7 +5,7 @@ import type {
 import type { InstallationConfig } from "./config.js";
 import { createDevEnvironmentActivation } from "./dev-environment-activation.js";
 import { createDevEnvironmentLifecycle } from "./dev-environment-lifecycle.js";
-import { withIdleDevContainer, type DevIdleHoldInfo } from "./dev-environment-idle.js";
+import { inspectRunningDevAgents, withIdleDevContainer } from "./dev-environment-idle.js";
 import { RestartRequestError } from "./restarts.js";
 
 export function createDevEnvironmentManagement(input: {
@@ -19,7 +19,6 @@ export function createDevEnvironmentManagement(input: {
   const activation = createDevEnvironmentActivation(input.config, { conflict: input.conflict });
   let changing = false;
   let reloadRequired = false;
-  let currentHold: DevIdleHoldInfo | null = null;
   const lifecycle = createDevEnvironmentLifecycle({
     configFile: input.configFile,
     assertIdle: async (expectedDev) => {
@@ -32,18 +31,8 @@ export function createDevEnvironmentManagement(input: {
       }
       input.assertIdle();
     },
-    withIdleContainer: (config, containerId, action, holdOptions) =>
-      withIdleDevContainer(config, containerId, action, {
-        ...holdOptions,
-        onHoldAcquired: (hold) => {
-          currentHold = hold;
-          holdOptions?.onHoldAcquired?.(hold);
-        },
-        onHoldReleased: () => {
-          currentHold = null;
-          holdOptions?.onHoldReleased?.();
-        },
-      }),
+    withIdleContainer: withIdleDevContainer,
+    inspectRunningAgents: inspectRunningDevAgents,
     activateConfig: async () => {
       const enabled = lifecycle.status().state === "active";
       reloadRequired = enabled !== runningDev;
@@ -72,7 +61,6 @@ export function createDevEnvironmentManagement(input: {
   }
   return {
     status,
-    activeHold: () => currentHold,
     busy: () => changing || activation.busy(),
     fenced: () => changing || reloadRequired || activation.busy(),
     async change(request: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
@@ -100,7 +88,5 @@ export function allowDevChangeRequest(method: string, path: string): boolean {
     "/api/installation/owner/lock",
     "/api/installation/owner/dev-environment/query",
     "/api/installation/owner/dev-environment/change",
-    "/api/installation/owner/restarts/query",
-    "/api/installation/owner/restarts/impact",
   ].includes(path);
 }

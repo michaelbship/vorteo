@@ -1,22 +1,75 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
+import { promisify } from "node:util";
 import { DevEnvironmentConflict } from "./dev-environment-state.js";
 
+const execFileAsync = promisify(execFile);
+
 export const DIRFD_CHUNK_BYTES = 1024 * 1024;
+export const DIRFD_HASH_CHUNK_BYTES = 16 * 1024 * 1024;
 export const DIRFD_DEFAULT_TIMEOUT_MS = 30_000;
+const MAX_COMMIT_TIMEOUT_MS = 300_000;
 
 export class DirFdHelperFatalError extends DevEnvironmentConflict {}
+
+export interface Python3Availability {
+  available: boolean;
+  detail?: string;
+}
+
+/**
+ * Probes for a working Python 3 interpreter before Step 2 begins, distinguishing a real Python 3
+ * runtime from macOS's `/usr/bin/python3` Xcode Command Line Tools stub.
+ */
+export async function checkPython3Available(): Promise<Python3Availability> {
+  try {
+    const { stdout } = await execFileAsync(
+      "python3",
+      ["-I", "-B", "-c", "import sys; print(sys.version_info[0])"],
+      { timeout: 5_000, maxBuffer: 16 * 1024 },
+    );
+    if (stdout.trim() === "3") {
+      return { available: true };
+    }
+    return {
+      available: false,
+      detail:
+        "Python 3 is required for safe Dev data migration, but `python3` did not report version 3.",
+    };
+  } catch (error) {
+    const err = error as { stderr?: string; message?: string; code?: string };
+    const stderr = String(err.stderr ?? "");
+    const isMacStub =
+      /xcode-select|command line developer tools|xcrun/i.test(stderr) ||
+      /xcode-select|command line developer tools|xcrun/i.test(err.message ?? "");
+    if (isMacStub) {
+      return {
+        available: false,
+        detail:
+          "Python 3 is not installed yet (macOS returned the Xcode Command Line Tools stub). Install Xcode Command Line Tools (`xcode-select --install`) or Python 3 on this Host, then click Rescan.",
+      };
+    }
+    return {
+      available: false,
+      detail:
+        "Python 3 (`python3`) was not found on this Host's PATH. Install Python 3 (or Xcode Command Line Tools on macOS) and restart the coordinator, then click Rescan.",
+    };
+  }
+}
 
 const DIRFD_HELPER_SCRIPT = `
 import base64, hashlib, json, os, stat, sys, uuid
 
 O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 ROOT_FD = 3
-HASH_CHUNK = 65536
+HASH_STEP = 65536
 OPEN_READS = {}
+OPEN_HASHES = {}
 OPEN_WRITES = {}
+SWEPT_DIRS = set()
 
 def split_rel(rel):
     if not rel or os.path.isabs(rel):
@@ -63,11 +116,33 @@ def close_fds(fds):
         except OSError:
             pass
 
+def sweep_stale_tmps(parent_fd):
+    try:
+        dir_st = os.fstat(parent_fd)
+        dir_key = (dir_st.st_dev, dir_st.st_ino)
+        if dir_key in SWEPT_DIRS:
+            return
+        SWEPT_DIRS.add(dir_key)
+        active_tmps = {st["tmp"] for st in OPEN_WRITES.values()}
+        for name in os.listdir(parent_fd):
+            if not (name.startswith(".migrate-") and name.endswith(".tmp")):
+                continue
+            if name in active_tmps:
+                continue
+            try:
+                st = os.lstat(name, dir_fd=parent_fd)
+                if stat.S_ISREG(st.st_mode):
+                    os.unlink(name, dir_fd=parent_fd)
+            except OSError:
+                pass
+    except OSError:
+        pass
+
 def hash_fd(fd, max_bytes=None):
     h = hashlib.sha256()
     total = 0
     while True:
-        want = HASH_CHUNK if max_bytes is None else min(HASH_CHUNK, max_bytes - total)
+        want = HASH_STEP if max_bytes is None else min(HASH_STEP, max_bytes - total)
         if want <= 0:
             break
         chunk = os.read(fd, want)
@@ -77,36 +152,89 @@ def hash_fd(fd, max_bytes=None):
         total += len(chunk)
     return h.hexdigest(), total
 
-def handle_stat_hash(req):
+def handle_hash_open(req):
     parts = split_rel(req["relPath"])
     prefix_bytes = req.get("prefixBytes")
     parent_fd, opened = open_parent(parts, False)
     try:
         try:
-            fd = os.open(parts[-1], os.O_RDONLY | O_NOFOLLOW, dir_fd=parent_fd)
+            fd = os.open(parts[-1], os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=parent_fd)
         except FileNotFoundError:
             return {"ok": True, "exists": False}
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
+                os.close(fd)
                 return {"ok": True, "exists": True, "regular": False}
-            if prefix_bytes is not None:
-                if st.st_size < prefix_bytes:
-                    return {"ok": True, "exists": True, "regular": True, "size": st.st_size, "prefixShort": True}
-                sha, _ = hash_fd(fd, prefix_bytes)
-                return {"ok": True, "exists": True, "regular": True, "size": st.st_size, "sha256": sha}
-            sha, total = hash_fd(fd)
-            return {"ok": True, "exists": True, "regular": True, "size": total, "sha256": sha}
-        finally:
-            os.close(fd)
+            if prefix_bytes is not None and st.st_size < prefix_bytes:
+                os.close(fd)
+                return {"ok": True, "exists": True, "regular": True, "size": st.st_size, "prefixShort": True}
+            handle_id = uuid.uuid4().hex
+            OPEN_HASHES[handle_id] = {
+                "fd": fd,
+                "hasher": hashlib.sha256(),
+                "remaining": prefix_bytes,
+                "size": st.st_size,
+            }
+            return {"ok": True, "exists": True, "regular": True, "size": st.st_size, "handle": handle_id}
+        except Exception:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+            raise
     finally:
         close_fds(opened)
+
+def handle_hash_chunk(req):
+    handle_id = req["handle"]
+    st = OPEN_HASHES.get(handle_id)
+    if st is None:
+        raise ValueError("unknown hash handle")
+    budget = int(req.get("maxBytes", 16777216))
+    done = False
+    while budget > 0:
+        want = min(HASH_STEP, budget)
+        if st["remaining"] is not None:
+            want = min(want, st["remaining"])
+            if want <= 0:
+                done = True
+                break
+        chunk = os.read(st["fd"], want)
+        if not chunk:
+            done = True
+            break
+        st["hasher"].update(chunk)
+        n = len(chunk)
+        budget -= n
+        if st["remaining"] is not None:
+            st["remaining"] -= n
+            if st["remaining"] <= 0:
+                done = True
+                break
+    if done:
+        OPEN_HASHES.pop(handle_id, None)
+        try:
+            os.close(st["fd"])
+        except OSError:
+            pass
+        return {"ok": True, "done": True, "size": st["size"], "sha256": st["hasher"].hexdigest()}
+    return {"ok": True, "done": False}
+
+def handle_hash_close(req):
+    st = OPEN_HASHES.pop(req["handle"], None)
+    if st is not None:
+        try:
+            os.close(st["fd"])
+        except OSError:
+            pass
+    return {"ok": True}
 
 def handle_read_open(req):
     parts = split_rel(req["relPath"])
     parent_fd, opened = open_parent(parts, False)
     try:
-        fd = os.open(parts[-1], os.O_RDONLY | O_NOFOLLOW, dir_fd=parent_fd)
+        fd = os.open(parts[-1], os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=parent_fd)
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
@@ -154,8 +282,8 @@ def cleanup_write_state(st):
 
 def handle_write_open(req):
     parts = split_rel(req["relPath"])
-    replace_if_sha = req.get("replaceIfSha256")
     parent_fd, opened = open_parent(parts, True)
+    sweep_stale_tmps(parent_fd)
     name = parts[-1]
     tmp = ".migrate-" + uuid.uuid4().hex + ".tmp"
     try:
@@ -171,7 +299,6 @@ def handle_write_open(req):
         "tmp": tmp,
         "wfd": wfd,
         "hasher": hashlib.sha256(),
-        "replace_if_sha": replace_if_sha,
     }
     return {"ok": True, "handle": handle_id}
 
@@ -203,14 +330,13 @@ def handle_write_commit(req):
     parent_fd = st["parent_fd"]
     name = st["name"]
     tmp = st["tmp"]
-    replace_if_sha = st["replace_if_sha"]
     expected_sha = st["hasher"].hexdigest()
     try:
         os.fsync(st["wfd"])
         os.close(st["wfd"])
         st["wfd"] = None
 
-        vfd = os.open(tmp, os.O_RDONLY | O_NOFOLLOW, dir_fd=parent_fd)
+        vfd = os.open(tmp, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=parent_fd)
         try:
             actual_sha, _ = hash_fd(vfd)
         finally:
@@ -218,32 +344,24 @@ def handle_write_commit(req):
         if actual_sha != expected_sha:
             raise RuntimeError("integrity mismatch after write")
 
-        existing_regular = False
         try:
             ex_st = os.lstat(name, dir_fd=parent_fd)
             if not stat.S_ISREG(ex_st.st_mode):
                 return {"ok": True, "outcome": "conflict", "reason": "non-regular-destination"}
-            existing_regular = True
-            ex_fd = os.open(name, os.O_RDONLY | O_NOFOLLOW, dir_fd=parent_fd)
+            ex_fd = os.open(name, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=parent_fd)
             try:
                 ex_sha, _ = hash_fd(ex_fd)
             finally:
                 os.close(ex_fd)
-            if ex_sha == expected_sha:
-                return {"ok": True, "outcome": "identical"}
-            if not replace_if_sha or ex_sha != replace_if_sha:
-                return {"ok": True, "outcome": "conflict", "reason": "content-differs"}
+            return {"ok": True, "outcome": "identical" if ex_sha == expected_sha else "conflict"}
         except FileNotFoundError:
             pass
 
-        if existing_regular and replace_if_sha:
-            os.replace(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
-            return {"ok": True, "outcome": "copied"}
         try:
             os.link(tmp, name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
             return {"ok": True, "outcome": "copied"}
         except FileExistsError:
-            ex_fd = os.open(name, os.O_RDONLY | O_NOFOLLOW, dir_fd=parent_fd)
+            ex_fd = os.open(name, os.O_RDONLY | O_NOFOLLOW | O_NONBLOCK, dir_fd=parent_fd)
             try:
                 ex_sha, _ = hash_fd(ex_fd)
             finally:
@@ -253,7 +371,9 @@ def handle_write_commit(req):
         cleanup_write_state(st)
 
 HANDLERS = {
-    "stat_hash": handle_stat_hash,
+    "hash_open": handle_hash_open,
+    "hash_chunk": handle_hash_chunk,
+    "hash_close": handle_hash_close,
     "read_open": handle_read_open,
     "read_chunk": handle_read_chunk,
     "read_close": handle_read_close,
@@ -285,6 +405,11 @@ finally:
             os.close(fd)
         except OSError:
             pass
+    for st in list(OPEN_HASHES.values()):
+        try:
+            os.close(st["fd"])
+        except OSError:
+            pass
     for st in list(OPEN_WRITES.values()):
         cleanup_write_state(st)
 `;
@@ -300,23 +425,16 @@ export interface DirFdStatHashResult {
 export interface DirFdSession {
   statHash(relPath: string, options?: { prefixBytes?: number }): Promise<DirFdStatHashResult>;
   read(relPath: string): Promise<Buffer>;
-  write(
-    relPath: string,
-    content: Buffer,
-    options?: { replaceIfSha256?: string },
-  ): Promise<"copied" | "identical" | "conflict">;
-  /** Streams a file in chunks directly from this session to a target session without buffering whole files. */
+  /** Strictly no-clobber atomic write: never overwrites an existing destination file. */
+  write(relPath: string, content: Buffer): Promise<"copied" | "identical" | "conflict">;
+  /** Streams a file in chunks directly from this session to a target session (strictly no-clobber). */
   streamCopyTo(
     srcRelPath: string,
     destSession: DirFdSession,
     destRelPath: string,
-    options?: { replaceIfSha256?: string },
   ): Promise<{ outcome: "copied" | "identical" | "conflict"; bytesCopied: number }>;
   /** Internal chunked write primitive used by streamCopyTo. */
-  openWriteStream(
-    relPath: string,
-    options?: { replaceIfSha256?: string },
-  ): Promise<{
+  openWriteStream(relPath: string): Promise<{
     writeChunk(chunk: Buffer): Promise<void>;
     commit(): Promise<"copied" | "identical" | "conflict">;
     abort(): Promise<void>;
@@ -330,6 +448,11 @@ export interface DirFdSessionOptions {
   timeoutMs?: number;
   /** Test-only override for the Python helper script (e.g. to simulate a stalled helper). */
   helperScriptOverride?: string;
+}
+
+function scaledCommitTimeout(baseMs: number, bytesWritten: number): number {
+  const extraMs = Math.ceil(bytesWritten / DIRFD_HASH_CHUNK_BYTES) * 5_000;
+  return Math.max(baseMs, Math.min(MAX_COMMIT_TIMEOUT_MS, baseMs + extraMs));
 }
 
 export async function openDirFdSession(
@@ -407,7 +530,10 @@ export async function openDirFdSession(
     closed = true;
   });
 
-  const request = async <T>(payload: Record<string, unknown>): Promise<T> => {
+  const request = async <T>(
+    payload: Record<string, unknown>,
+    requestTimeoutMs: number = timeoutMs,
+  ): Promise<T> => {
     if (fatalError) throw fatalError;
     if (closed || !child.stdin) {
       throw new DirFdHelperFatalError("Descriptor-bound migration I/O helper is closed.");
@@ -432,10 +558,10 @@ export async function openDirFdSession(
         // Keep waiter in pending so failAll rejects this timed-out request and all queued waiters.
         failAll(
           new DirFdHelperFatalError(
-            `Descriptor-bound migration I/O helper timed out after ${timeoutMs}ms.`,
+            `Descriptor-bound migration I/O helper timed out after ${requestTimeoutMs}ms.`,
           ),
         );
-      }, timeoutMs);
+      }, requestTimeoutMs);
       pending.push(waiter);
       child.stdin!.write(`${JSON.stringify(payload)}\n`, (err) => {
         if (err) {
@@ -456,16 +582,14 @@ export async function openDirFdSession(
     return parsed;
   };
 
-  const openWriteStream: DirFdSession["openWriteStream"] = async (relPath, writeOptions) => {
-    const opened = await request<{ handle: string }>({
-      op: "write_open",
-      relPath,
-      ...(writeOptions?.replaceIfSha256 ? { replaceIfSha256: writeOptions.replaceIfSha256 } : {}),
-    });
+  const openWriteStream: DirFdSession["openWriteStream"] = async (relPath) => {
+    const opened = await request<{ handle: string }>({ op: "write_open", relPath });
     let finished = false;
+    let bytesWritten = 0;
     return {
       async writeChunk(chunk: Buffer): Promise<void> {
         if (chunk.length === 0) return;
+        bytesWritten += chunk.length;
         await request({
           op: "write_chunk",
           handle: opened.handle,
@@ -474,10 +598,10 @@ export async function openDirFdSession(
       },
       async commit(): Promise<"copied" | "identical" | "conflict"> {
         finished = true;
-        const res = await request<{ outcome: "copied" | "identical" | "conflict" }>({
-          op: "write_commit",
-          handle: opened.handle,
-        });
+        const res = await request<{ outcome: "copied" | "identical" | "conflict" }>(
+          { op: "write_commit", handle: opened.handle },
+          scaledCommitTimeout(timeoutMs, bytesWritten),
+        );
         return res.outcome;
       },
       async abort(): Promise<void> {
@@ -490,18 +614,45 @@ export async function openDirFdSession(
 
   const session: DirFdSession = {
     async statHash(relPath, statOptions) {
-      const res = await request<DirFdStatHashResult>({
-        op: "stat_hash",
+      const opened = await request<{
+        exists: boolean;
+        regular?: boolean;
+        size?: number;
+        prefixShort?: boolean;
+        handle?: string;
+      }>({
+        op: "hash_open",
         relPath,
         ...(statOptions?.prefixBytes !== undefined ? { prefixBytes: statOptions.prefixBytes } : {}),
       });
-      return {
-        exists: res.exists,
-        ...(res.regular !== undefined ? { regular: res.regular } : {}),
-        ...(res.size !== undefined ? { size: res.size } : {}),
-        ...(res.sha256 !== undefined ? { sha256: res.sha256 } : {}),
-        ...(res.prefixShort !== undefined ? { prefixShort: res.prefixShort } : {}),
-      };
+      if (!opened.exists || !opened.regular || opened.prefixShort || !opened.handle) {
+        return {
+          exists: opened.exists,
+          ...(opened.regular !== undefined ? { regular: opened.regular } : {}),
+          ...(opened.size !== undefined ? { size: opened.size } : {}),
+          ...(opened.prefixShort !== undefined ? { prefixShort: opened.prefixShort } : {}),
+        };
+      }
+      try {
+        while (true) {
+          const step = await request<{ done: boolean; size?: number; sha256?: string }>({
+            op: "hash_chunk",
+            handle: opened.handle,
+            maxBytes: DIRFD_HASH_CHUNK_BYTES,
+          });
+          if (step.done) {
+            return {
+              exists: true,
+              regular: true,
+              size: step.size ?? opened.size,
+              sha256: step.sha256,
+            };
+          }
+        }
+      } catch (err) {
+        await request({ op: "hash_close", handle: opened.handle }).catch(() => {});
+        throw err;
+      }
     },
     async read(relPath: string): Promise<Buffer> {
       const opened = await request<{ handle: string; size: number }>({ op: "read_open", relPath });
@@ -525,8 +676,8 @@ export async function openDirFdSession(
         throw err;
       }
     },
-    async write(relPath, content, writeOptions) {
-      const stream = await openWriteStream(relPath, writeOptions);
+    async write(relPath, content) {
+      const stream = await openWriteStream(relPath);
       try {
         for (let offset = 0; offset < content.length; offset += DIRFD_CHUNK_BYTES) {
           await stream.writeChunk(
@@ -539,21 +690,26 @@ export async function openDirFdSession(
         throw err;
       }
     },
-    async streamCopyTo(srcRelPath, destSession, destRelPath, writeOptions) {
+    async streamCopyTo(srcRelPath, destSession, destRelPath) {
       const opened = await request<{ handle: string; size: number }>({
         op: "read_open",
         relPath: srcRelPath,
       });
-      const dest = await destSession.openWriteStream(destRelPath, writeOptions);
+      let dest: Awaited<ReturnType<DirFdSession["openWriteStream"]>> | undefined;
+      let readClosedByEof = false;
       let bytesCopied = 0;
       try {
+        dest = await destSession.openWriteStream(destRelPath);
         while (true) {
           const res = await request<{ eof: boolean; dataBase64: string }>({
             op: "read_chunk",
             handle: opened.handle,
             maxBytes: DIRFD_CHUNK_BYTES,
           });
-          if (res.eof) break;
+          if (res.eof) {
+            readClosedByEof = true;
+            break;
+          }
           const buf = Buffer.from(res.dataBase64, "base64");
           bytesCopied += buf.length;
           await dest.writeChunk(buf);
@@ -561,8 +717,10 @@ export async function openDirFdSession(
         const outcome = await dest.commit();
         return { outcome, bytesCopied };
       } catch (err) {
-        await dest.abort();
-        await request({ op: "read_close", handle: opened.handle }).catch(() => {});
+        if (dest) await dest.abort();
+        if (!readClosedByEof) {
+          await request({ op: "read_close", handle: opened.handle }).catch(() => {});
+        }
         throw err;
       }
     },

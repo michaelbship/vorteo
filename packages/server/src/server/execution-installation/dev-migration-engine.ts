@@ -1,0 +1,1189 @@
+import type { DevMigrationResult } from "@getpaseo/protocol/dev-environment";
+import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
+import { createHash, randomUUID } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
+import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
+import path from "node:path";
+import { parseStoredAgentRecord } from "../agent/agent-storage.js";
+import { queueRecordFileName, QueueRecordSchema } from "../message-queue/store.js";
+import { AgentRequestReceiptSchema } from "../message-receipts/index.js";
+import { validateAgentSidecar } from "../migrations/dev-import-sidecar-validation.js";
+import {
+  DEV_IMPORT_STAGING_DIR,
+  DEV_REGISTRY_IMPORT_FILENAME,
+  readDevRegistryImportStatus,
+  type DevRegistryImportPayload,
+  type StagedConversationEntry,
+  type StagedScheduleEntry,
+} from "../migrations/dev-registry-import.migration.js";
+import {
+  managedAccountFamilyForProviderId,
+  type DevAccountMapping,
+  type ManagedAccountFamily,
+} from "./dev-migration-accounts.js";
+import { DirFdHelperFatalError, type DirFdSession } from "./dev-migration-dirfd.js";
+import {
+  validateImportedHostPath,
+  type ImportedPathValidationContext,
+} from "./dev-migration-paths.js";
+import {
+  createStagedRegistryImportState,
+  MERGEABLE_PROJECT_REGISTRIES,
+  planProjectRegistryMigration,
+  type StagedRegistryImportState,
+} from "./dev-migration-registries.js";
+import {
+  isValidManifestEntry,
+  manifestEntryKey,
+  readOptionalPriorReceipt,
+  sha256Buffer,
+  type DevMigrationManifestEntry,
+} from "./dev-migration-verify.js";
+
+export const DEV_EXCLUSIONS_FILENAME = "dev-exclusions.json";
+const MAX_EXCLUSIONS_FILE_BYTES = 8 * 1024 * 1024;
+
+export interface PersistedExclusions {
+  version: 1;
+  paths: string[];
+}
+
+export function normalizeExclusionKey(raw: string): string {
+  const trimmed = raw.trim();
+  const colonIdx = trimmed.indexOf(": ");
+  return colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+}
+
+export async function loadPersistedExclusions(hostPaseoHome: string): Promise<Set<string>> {
+  const filePath = path.join(hostPaseoHome, "migrations", DEV_EXCLUSIONS_FILENAME);
+  let fh;
+  try {
+    fh = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  } catch {
+    return new Set();
+  }
+  try {
+    const st = await fh.stat();
+    if (!st.isFile() || st.size > MAX_EXCLUSIONS_FILE_BYTES) return new Set();
+    const raw = (await fh.readFile()).toString("utf8");
+    const parsed = JSON.parse(raw) as Partial<PersistedExclusions>;
+    if (parsed?.version !== 1 || !Array.isArray(parsed.paths)) return new Set();
+    return new Set(
+      parsed.paths
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map(normalizeExclusionKey),
+    );
+  } catch {
+    return new Set();
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+export async function savePersistedExclusions(
+  hostPaseoHome: string,
+  exclusions: ReadonlySet<string>,
+): Promise<void> {
+  if (exclusions.size === 0) return;
+  const dir = path.join(hostPaseoHome, "migrations");
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const filePath = path.join(dir, DEV_EXCLUSIONS_FILENAME);
+  const tmpPath = `${filePath}.${randomUUID()}.tmp`;
+  const payload: PersistedExclusions = {
+    version: 1,
+    paths: Array.from(exclusions).sort(),
+  };
+  const fh = await open(
+    tmpPath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    await fh.writeFile(`${JSON.stringify(payload, null, 2)}\n`);
+    await fh.sync();
+  } finally {
+    await fh.close().catch(() => {});
+  }
+  await rename(tmpPath, filePath);
+}
+
+export interface PriorMigrationContext {
+  directByKey: Map<string, DevMigrationManifestEntry>;
+  appliedStagedByKey: Map<string, DevMigrationManifestEntry>;
+  appliedAgentIds: Set<string>;
+}
+
+function wasPriorStageApplied(
+  prior: Awaited<ReturnType<typeof readOptionalPriorReceipt>>,
+  importStatus: Awaited<ReturnType<typeof readDevRegistryImportStatus>>,
+): boolean {
+  if (!prior || importStatus.pendingFileExists) return false;
+  if (prior.stagedImportId) {
+    return (
+      importStatus.receipt?.status === "applied" &&
+      importStatus.receipt.importId === prior.stagedImportId
+    );
+  }
+  return (prior.result?.conflictsCount ?? 0) === 0 && (prior.result?.unreadableEntries ?? 0) === 0;
+}
+
+export async function loadPriorMigrationContext(
+  receiptPath: string,
+  hostPaseoHome: string,
+): Promise<PriorMigrationContext> {
+  const directByKey = new Map<string, DevMigrationManifestEntry>();
+  const appliedStagedByKey = new Map<string, DevMigrationManifestEntry>();
+  const appliedAgentIds = new Set<string>();
+  const prior = await readOptionalPriorReceipt(receiptPath);
+  if (!prior || !Array.isArray(prior.manifest)) {
+    return { directByKey, appliedStagedByKey, appliedAgentIds };
+  }
+  const importStatus = await readDevRegistryImportStatus(hostPaseoHome);
+  const stagedWasApplied = wasPriorStageApplied(prior, importStatus);
+
+  for (const entry of prior.manifest) {
+    if (!isValidManifestEntry(entry)) continue;
+    // Never skip previously backup-only entries (e.g. unmapped account now mapped).
+    if (entry.verification === "backup-only") continue;
+    const key = manifestEntryKey(entry.scope, entry.relPath);
+    if (entry.verification === "staged-import" || entry.verification === "registry-import") {
+      if (stagedWasApplied) {
+        appliedStagedByKey.set(key, entry);
+        if (entry.agentId) appliedAgentIds.add(entry.agentId);
+      }
+      continue;
+    }
+    directByKey.set(key, entry);
+  }
+  if (stagedWasApplied && Array.isArray(prior.migratedAgentIds)) {
+    for (const id of prior.migratedAgentIds) {
+      if (typeof id === "string") appliedAgentIds.add(id);
+    }
+  }
+  return { directByKey, appliedStagedByKey, appliedAgentIds };
+}
+
+export async function scanHostAgentIds(
+  hostPaseoHome: string,
+  hostSession: DirFdSession,
+): Promise<{ allIds: Set<string> }> {
+  const allIds = new Set<string>();
+  const stack = [path.join(hostPaseoHome, "agents")];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    let entries;
+    try {
+      const st = await lstat(current);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+      entries = await readdir(current, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name === "." || entry.name === "..") continue;
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      const rel = path.relative(hostPaseoHome, full).split(path.sep).join("/");
+      try {
+        const buf = await hostSession.read(rel);
+        const parsed = parseStoredAgentRecord(JSON.parse(buf.toString("utf8")) as unknown);
+        allIds.add(parsed.id);
+      } catch (err) {
+        if (err instanceof DirFdHelperFatalError) throw err;
+      }
+    }
+  }
+  return { allIds };
+}
+
+export interface MigrationEngineState {
+  pathContext: ImportedPathValidationContext;
+  devServerId?: string;
+  hostServerId?: string;
+  accountMap: DevAccountMapping;
+  hostAgents: { allIds: Set<string> };
+  prior: PriorMigrationContext;
+  persistedExclusions: Set<string>;
+  excludeAllConflicts: boolean;
+  remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
+  staged: StagedRegistryImportState;
+  stagingImportId: string;
+  stagedConversations: Map<string, StagedConversationEntry>;
+  stagedSchedules: StagedScheduleEntry[];
+  migratedAgentIds: Set<string>;
+  result: DevMigrationResult;
+  conflictPaths: string[];
+  unreadablePaths: string[];
+  rawUnreadablePaths: string[];
+  excludedPaths: string[];
+  excludedFilePaths: string[];
+  pausedScheduleNames: string[];
+  unmappedAccountIds: Set<string>;
+  manifest: DevMigrationManifestEntry[];
+  digestEntries: string[];
+}
+
+export function createInitialMigrationResult(input: {
+  homeTranscriptsUnavailable: boolean;
+  conflictPaths: string[];
+  unreadablePaths: string[];
+  excludedPaths: string[];
+  pausedScheduleNames: string[];
+}): DevMigrationResult {
+  return {
+    conversationsMigrated: 0,
+    conversationsSkipped: 0,
+    journalsMigrated: 0,
+    uploadsMigrated: 0,
+    creationsMigrated: 0,
+    projectsMigrated: 0,
+    workspacesMigrated: 0,
+    labelsMigrated: 0,
+    schedulesMigrated: 0,
+    schedulesPaused: 0,
+    pausedScheduleNames: input.pausedScheduleNames,
+    providerFilesMigrated: 0,
+    homeTranscriptsUnavailable: input.homeTranscriptsUnavailable,
+    unmappedAccountsCount: 0,
+    unmappedAccountIds: [],
+    filesCopied: 0,
+    filesSkipped: 0,
+    excludedCount: 0,
+    excludedPaths: input.excludedPaths,
+    conflictsCount: 0,
+    conflictPaths: input.conflictPaths,
+    unreadableEntries: 0,
+    unreadablePaths: input.unreadablePaths,
+    symlinksRejected: 0,
+    bytesCopied: 0,
+    cwdRemapped: 0,
+    unremappedPathsCount: 0,
+    projectsMatchedExisting: 0,
+    workspacesMatchedExisting: 0,
+    workspacesSkippedExisting: 0,
+    workspacesDuplicateCwd: 0,
+    labelsSkippedExisting: 0,
+    systemEntriesSkipped: 0,
+    registryImportPending: false,
+  };
+}
+
+export function isItemExcluded(
+  state: MigrationEngineState,
+  bareKey: string,
+  detail?: string,
+): boolean {
+  const norm = normalizeExclusionKey(bareKey);
+  if (state.persistedExclusions.has(norm) || state.persistedExclusions.has(bareKey)) return true;
+  if (detail && state.persistedExclusions.has(detail)) return true;
+  return false;
+}
+
+export function recordExcludedItem(
+  state: MigrationEngineState,
+  bareKey: string,
+  countsAsSourceFile: boolean,
+): void {
+  const norm = normalizeExclusionKey(bareKey);
+  state.persistedExclusions.add(norm);
+  if (!state.excludedPaths.includes(norm)) {
+    state.excludedPaths.push(norm);
+  }
+  state.result.excludedCount = state.excludedPaths.length;
+  if (countsAsSourceFile && !state.excludedFilePaths.includes(norm)) {
+    state.excludedFilePaths.push(norm);
+  }
+}
+
+export function recordConflictOrExclude(input: {
+  state: MigrationEngineState;
+  bareKey: string;
+  detail: string;
+  countsAsSourceFile: boolean;
+}): boolean {
+  const { state, bareKey, detail, countsAsSourceFile } = input;
+  if (state.excludeAllConflicts || isItemExcluded(state, bareKey, detail)) {
+    recordExcludedItem(state, bareKey, countsAsSourceFile);
+    return true;
+  }
+  state.result.conflictsCount = (state.result.conflictsCount ?? 0) + 1;
+  state.conflictPaths.push(detail);
+  return false;
+}
+
+export function recordUnreadableOrExclude(state: MigrationEngineState, relPath: string): void {
+  const norm = normalizeExclusionKey(relPath);
+  if (!state.rawUnreadablePaths.includes(norm)) {
+    state.rawUnreadablePaths.push(norm);
+  }
+  if (state.excludeAllConflicts || isItemExcluded(state, norm)) {
+    recordExcludedItem(state, norm, true);
+    return;
+  }
+  state.result.unreadableEntries = (state.result.unreadableEntries ?? 0) + 1;
+  state.unreadablePaths.push(norm);
+}
+
+export async function safeWriteWithSession(input: {
+  session: DirFdSession;
+  relPath: string;
+  content: Buffer;
+  state: MigrationEngineState;
+  conflictKey: string;
+  countsAsSourceFile: boolean;
+}): Promise<{ ok: true; outcome: "copied" | "identical" | "conflict" } | { ok: false }> {
+  try {
+    const outcome = await input.session.write(input.relPath, input.content);
+    return { ok: true, outcome };
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    recordConflictOrExclude({
+      state: input.state,
+      bareKey: input.conflictKey,
+      detail: `${input.conflictKey}: write failed (${msg})`,
+      countsAsSourceFile: input.countsAsSourceFile,
+    });
+    return { ok: false };
+  }
+}
+
+export async function safeStreamCopy(input: {
+  srcSession: DirFdSession;
+  srcRelPath: string;
+  destSession: DirFdSession;
+  destRelPath: string;
+  state: MigrationEngineState;
+  conflictKey: string;
+  countsAsSourceFile: boolean;
+}): Promise<
+  { ok: true; outcome: "copied" | "identical" | "conflict"; bytesCopied: number } | { ok: false }
+> {
+  try {
+    const res = await input.srcSession.streamCopyTo(
+      input.srcRelPath,
+      input.destSession,
+      input.destRelPath,
+    );
+    return { ok: true, ...res };
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    const msg = err instanceof Error ? err.message : String(err);
+    recordConflictOrExclude({
+      state: input.state,
+      bareKey: input.conflictKey,
+      detail: `${input.conflictKey}: copy failed (${msg})`,
+      countsAsSourceFile: input.countsAsSourceFile,
+    });
+    return { ok: false };
+  }
+}
+
+export async function readSourceBytesOrUnreadable(input: {
+  session: DirFdSession;
+  relPath: string;
+  state: MigrationEngineState;
+}): Promise<Buffer | null> {
+  try {
+    return await input.session.read(input.relPath);
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    recordUnreadableOrExclude(input.state, input.relPath);
+    return null;
+  }
+}
+
+export async function migrateRegistryFile(input: {
+  relPath: string;
+  devSession: DirFdSession;
+  hostSession: DirFdSession;
+  backupSession: DirFdSession;
+  backupHostPreMergeSession: DirFdSession;
+  state: MigrationEngineState;
+}): Promise<void> {
+  const { relPath, state } = input;
+  const raw = await readSourceBytesOrUnreadable({
+    session: input.devSession,
+    relPath,
+    state,
+  });
+  if (!raw) return;
+
+  const sourceSha256 = sha256Buffer(raw);
+  state.digestEntries.push(`paseo:${relPath}:${sourceSha256}`);
+
+  const backupRes = await safeWriteWithSession({
+    session: input.backupSession,
+    relPath,
+    content: raw,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!backupRes.ok) return;
+
+  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
+  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
+    state.result.filesSkipped += 1;
+    state.manifest.push({
+      scope: "paseo",
+      relPath,
+      sourceSha256,
+      hostSha256: sourceSha256,
+      backupSubdir: "paseo",
+      verification: "registry-import",
+    });
+    return;
+  }
+
+  let hostRawBytes: Buffer | undefined;
+  try {
+    hostRawBytes = await input.hostSession.read(relPath);
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    hostRawBytes = undefined;
+  }
+  if (hostRawBytes) {
+    await safeWriteWithSession({
+      session: input.backupHostPreMergeSession,
+      relPath,
+      content: hostRawBytes,
+      state,
+      conflictKey: relPath,
+      countsAsSourceFile: false,
+    });
+  }
+
+  const planned = await planProjectRegistryMigration({
+    relPath,
+    devRawBytes: raw,
+    hostRawBytes,
+    pathContext: state.pathContext,
+    devServerId: state.devServerId,
+    hostServerId: state.hostServerId,
+    remapPath: state.remapPath,
+    staged: state.staged,
+    result: state.result,
+    excludeSet: state.persistedExclusions,
+    recordExcluded: (key) => recordExcludedItem(state, key, false),
+    recordConflict: (key, detail) => {
+      recordConflictOrExclude({ state, bareKey: key, detail, countsAsSourceFile: false });
+    },
+  });
+
+  if (planned.added > 0) {
+    if (relPath === "projects/projects.json") state.result.projectsMigrated += planned.added;
+    else if (relPath === "projects/workspaces.json") {
+      state.result.workspacesMigrated = (state.result.workspacesMigrated ?? 0) + planned.added;
+    } else if (relPath === "projects/workspace-labels.json") {
+      state.result.labelsMigrated = (state.result.labelsMigrated ?? 0) + planned.added;
+    }
+  } else if (!planned.hadConflicts) {
+    state.result.filesSkipped += 1;
+  }
+
+  state.manifest.push({
+    scope: "paseo",
+    relPath,
+    sourceSha256,
+    hostSha256: sourceSha256,
+    backupSubdir: "paseo",
+    verification: "registry-import",
+  });
+}
+
+function remapPersistenceForHost(input: {
+  persistence: ReturnType<typeof parseStoredAgentRecord>["persistence"];
+  mappedProvider?: string;
+  remappedCwd?: string;
+}) {
+  if (!input.persistence) return input.persistence;
+  const nextProvider = input.mappedProvider ?? input.persistence.provider;
+  const meta = input.persistence.metadata;
+  if (meta && typeof meta.cwd === "string" && input.remappedCwd) {
+    return {
+      ...input.persistence,
+      provider: nextProvider,
+      metadata: { ...meta, cwd: input.remappedCwd },
+    };
+  }
+  return nextProvider !== input.persistence.provider
+    ? { ...input.persistence, provider: nextProvider }
+    : input.persistence;
+}
+
+function resolveAgentProviderMapping(
+  providerId: string,
+  accountMap: DevAccountMapping,
+): { ok: true; mappedProvider: string } | { ok: false; reason: string } {
+  const family = managedAccountFamilyForProviderId(providerId);
+  if (!family) return { ok: true, mappedProvider: providerId };
+  const mapped = accountMap.resolveManagedAccount(family, providerId);
+  if (mapped) return { ok: true, mappedProvider: mapped };
+  if (accountMap.hasHostManagedAccount(family, providerId)) {
+    return { ok: true, mappedProvider: providerId };
+  }
+  return {
+    ok: false,
+    reason: `references unmapped Dev-only managed account ${providerId}`,
+  };
+}
+
+export async function migrateAgentFile(input: {
+  relPath: string;
+  devSession: DirFdSession;
+  stagingSession: DirFdSession;
+  backupSession: DirFdSession;
+  state: MigrationEngineState;
+}): Promise<void> {
+  const { relPath, state } = input;
+  const raw = await readSourceBytesOrUnreadable({
+    session: input.devSession,
+    relPath,
+    state,
+  });
+  if (!raw) return;
+
+  const sourceSha256 = sha256Buffer(raw);
+  state.digestEntries.push(`paseo:${relPath}:${sourceSha256}`);
+
+  const backupRes = await safeWriteWithSession({
+    session: input.backupSession,
+    relPath,
+    content: raw,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!backupRes.ok) return;
+
+  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
+  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
+    if (priorApplied.agentId) state.migratedAgentIds.add(priorApplied.agentId);
+    state.result.conversationsSkipped += 1;
+    state.result.filesSkipped += 1;
+    state.manifest.push({ ...priorApplied });
+    return;
+  }
+
+  let parsed;
+  try {
+    parsed = parseStoredAgentRecord(JSON.parse(raw.toString("utf8")) as unknown);
+  } catch {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: invalid agent record JSON or schema`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  if (state.hostAgents.allIds.has(parsed.id) && !state.prior.appliedAgentIds.has(parsed.id)) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: agent id "${parsed.id}" already exists on Host`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  const cwdCheck = await validateImportedHostPath({
+    rawPath: parsed.cwd,
+    field: "cwd",
+    context: state.pathContext,
+    remapPath: state.remapPath,
+  });
+  if (!cwdCheck.ok) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: ${cwdCheck.reason}`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+  if (cwdCheck.unremapped) {
+    state.result.unremappedPathsCount = (state.result.unremappedPathsCount ?? 0) + 1;
+  }
+
+  const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
+  if (!providerCheck.ok) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: ${providerCheck.reason}`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  const mappedWorkspaceId =
+    parsed.workspaceId && state.staged.workspaceIdRemap.has(parsed.workspaceId)
+      ? state.staged.workspaceIdRemap.get(parsed.workspaceId)
+      : parsed.workspaceId;
+
+  const transformed = {
+    ...parsed,
+    cwd: cwdCheck.value,
+    provider: providerCheck.mappedProvider,
+    ...(mappedWorkspaceId !== undefined ? { workspaceId: mappedWorkspaceId } : {}),
+    persistence: remapPersistenceForHost({
+      persistence: parsed.persistence,
+      mappedProvider: providerCheck.mappedProvider,
+      remappedCwd: cwdCheck.remapped ? cwdCheck.value : undefined,
+    }),
+  };
+
+  if (cwdCheck.remapped) state.result.cwdRemapped += 1;
+
+  const stagedBytes = Buffer.from(`${JSON.stringify(transformed, null, 2)}\n`, "utf8");
+  const stagedSha = sha256Buffer(stagedBytes);
+  const stageRes = await safeWriteWithSession({
+    session: input.stagingSession,
+    relPath,
+    content: stagedBytes,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!stageRes.ok) return;
+
+  state.migratedAgentIds.add(parsed.id);
+  state.stagedConversations.set(parsed.id, {
+    agentId: parsed.id,
+    stagedAgentRelPath: relPath,
+    destAgentRelPath: relPath,
+    sidecars: [],
+  });
+  state.result.conversationsMigrated += 1;
+  state.result.filesCopied += 1;
+  state.result.bytesCopied += stagedBytes.length;
+  state.manifest.push({
+    scope: "paseo",
+    relPath,
+    destRelPath: relPath,
+    sourceSha256,
+    hostSha256: stagedSha,
+    hostByteLength: stagedBytes.length,
+    backupSubdir: "paseo",
+    verification: "staged-import",
+    agentId: parsed.id,
+  });
+}
+
+function extractSidecarAgentId(
+  bucket: "agent-journals" | "message-queues" | "agent-requests" | "agent-switch-history",
+  relPath: string,
+  raw: Buffer,
+): { ok: true; agentId: string } | { ok: false; reason: string } {
+  if (bucket === "agent-journals") {
+    const prefix = "agent-journals/";
+    if (!relPath.startsWith(prefix) || !relPath.endsWith(".json")) {
+      return { ok: false, reason: "invalid agent journal filename" };
+    }
+    const encoded = relPath.slice(prefix.length, -".json".length);
+    if (!encoded || encoded.includes("/")) {
+      return { ok: false, reason: "invalid agent journal path" };
+    }
+    try {
+      return { ok: true, agentId: decodeURIComponent(encoded) };
+    } catch {
+      return { ok: false, reason: "malformed percent-encoding in agent journal filename" };
+    }
+  }
+  if (bucket === "message-queues") {
+    try {
+      const parsed = QueueRecordSchema.safeParse(JSON.parse(raw.toString("utf8")));
+      if (!parsed.success) return { ok: false, reason: "invalid message queue schema" };
+      const expected = `message-queues/${queueRecordFileName(parsed.data.snapshot.agentId)}`;
+      if (relPath !== expected) {
+        return { ok: false, reason: "message queue filename does not match its agent identity" };
+      }
+      return { ok: true, agentId: parsed.data.snapshot.agentId };
+    } catch {
+      return { ok: false, reason: "invalid JSON in message queue" };
+    }
+  }
+  if (bucket === "agent-requests") {
+    try {
+      const parsed = AgentRequestReceiptSchema.safeParse(JSON.parse(raw.toString("utf8")));
+      if (!parsed.success) return { ok: false, reason: "invalid agent request receipt schema" };
+      return { ok: true, agentId: parsed.data.agentId };
+    } catch {
+      return { ok: false, reason: "invalid JSON in agent request receipt" };
+    }
+  }
+  // agent-switch-history/<agentId>/<file>
+  const parts = relPath.split("/");
+  if (parts.length !== 3 || !parts[1] || !parts[2]) {
+    return { ok: false, reason: "invalid switch history path" };
+  }
+  return { ok: true, agentId: parts[1] };
+}
+
+function sidecarKindForBucket(
+  bucket: "agent-journals" | "message-queues" | "agent-requests" | "agent-switch-history",
+) {
+  switch (bucket) {
+    case "agent-journals":
+      return "journal" as const;
+    case "message-queues":
+      return "message-queue" as const;
+    case "agent-requests":
+      return "agent-request" as const;
+    case "agent-switch-history":
+      return "switch-history" as const;
+  }
+}
+
+export async function migrateSidecarFile(input: {
+  bucket: "agent-journals" | "message-queues" | "agent-requests" | "agent-switch-history";
+  relPath: string;
+  devSession: DirFdSession;
+  stagingSession: DirFdSession;
+  backupSession: DirFdSession;
+  state: MigrationEngineState;
+}): Promise<void> {
+  const { bucket, relPath, state } = input;
+  const raw = await readSourceBytesOrUnreadable({
+    session: input.devSession,
+    relPath,
+    state,
+  });
+  if (!raw) return;
+
+  const sourceSha256 = sha256Buffer(raw);
+  state.digestEntries.push(`paseo:${relPath}:${sourceSha256}`);
+
+  const backupRes = await safeWriteWithSession({
+    session: input.backupSession,
+    relPath,
+    content: raw,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!backupRes.ok) return;
+
+  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
+  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
+    state.result.filesSkipped += 1;
+    state.manifest.push({ ...priorApplied });
+    return;
+  }
+
+  const identity = extractSidecarAgentId(bucket, relPath, raw);
+  if (!identity.ok) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: ${identity.reason}`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  const kind = sidecarKindForBucket(bucket);
+  const valid = validateAgentSidecar(kind, relPath, identity.agentId, raw);
+  if (!valid.ok) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: ${valid.reason}`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  // Design Change C: sidecars travel ONLY with conversations migrated in this run (never to
+  // pre-existing Host agents or unmigrated/excluded agents).
+  const targetConv = state.stagedConversations.get(identity.agentId);
+  if (!targetConv) {
+    state.result.filesSkipped += 1;
+    state.manifest.push({
+      scope: "paseo",
+      relPath,
+      sourceSha256,
+      hostSha256: sourceSha256,
+      backupSubdir: "paseo",
+      verification: "backup-only",
+      agentId: identity.agentId,
+    });
+    return;
+  }
+
+  const stageRes = await safeWriteWithSession({
+    session: input.stagingSession,
+    relPath,
+    content: raw,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!stageRes.ok) return;
+
+  targetConv.sidecars.push({
+    kind,
+    stagedRelPath: relPath,
+    destRelPath: relPath,
+  });
+  if (bucket === "agent-journals") state.result.journalsMigrated += 1;
+  state.result.filesCopied += 1;
+  state.result.bytesCopied += raw.length;
+  state.manifest.push({
+    scope: "paseo",
+    relPath,
+    destRelPath: relPath,
+    sourceSha256,
+    hostSha256: sourceSha256,
+    hostByteLength: raw.length,
+    backupSubdir: "paseo",
+    verification: "staged-import",
+    agentId: identity.agentId,
+  });
+}
+
+export async function migrateScheduleFile(input: {
+  relPath: string;
+  devSession: DirFdSession;
+  stagingSession: DirFdSession;
+  backupSession: DirFdSession;
+  state: MigrationEngineState;
+}): Promise<void> {
+  const { relPath, state } = input;
+  const raw = await readSourceBytesOrUnreadable({
+    session: input.devSession,
+    relPath,
+    state,
+  });
+  if (!raw) return;
+
+  const sourceSha256 = sha256Buffer(raw);
+  state.digestEntries.push(`paseo:${relPath}:${sourceSha256}`);
+
+  const backupRes = await safeWriteWithSession({
+    session: input.backupSession,
+    relPath,
+    content: raw,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!backupRes.ok) return;
+
+  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
+  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
+    state.result.filesSkipped += 1;
+    state.manifest.push({ ...priorApplied });
+    return;
+  }
+
+  let parsed;
+  try {
+    const check = StoredScheduleSchema.safeParse(JSON.parse(raw.toString("utf8")));
+    if (!check.success) {
+      recordConflictOrExclude({
+        state,
+        bareKey: relPath,
+        detail: `${relPath}: invalid schedule schema`,
+        countsAsSourceFile: true,
+      });
+      return;
+    }
+    parsed = check.data;
+  } catch {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: invalid schedule JSON`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  let nextTarget = parsed.target;
+  if (parsed.target.type === "new-agent" && parsed.target.config.cwd) {
+    const cwdCheck = await validateImportedHostPath({
+      rawPath: parsed.target.config.cwd,
+      field: "target.config.cwd",
+      context: state.pathContext,
+      remapPath: state.remapPath,
+    });
+    if (!cwdCheck.ok) {
+      recordConflictOrExclude({
+        state,
+        bareKey: relPath,
+        detail: `${relPath}: ${cwdCheck.reason}`,
+        countsAsSourceFile: true,
+      });
+      return;
+    }
+    if (cwdCheck.remapped) {
+      state.result.cwdRemapped += 1;
+      nextTarget = {
+        ...parsed.target,
+        config: { ...parsed.target.config, cwd: cwdCheck.value },
+      };
+    }
+  }
+
+  const wasActive = parsed.status === "active";
+  // Deterministic pausedAt derived from source record so reruns produce identical bytes.
+  const deterministicPausedAt = parsed.pausedAt ?? parsed.updatedAt;
+  const transformed = {
+    ...parsed,
+    target: nextTarget,
+    ...(wasActive
+      ? { status: "paused" as const, nextRunAt: null, pausedAt: deterministicPausedAt }
+      : {}),
+  };
+  const stagedBytes = Buffer.from(`${JSON.stringify(transformed, null, 2)}\n`, "utf8");
+  const stagedSha = sha256Buffer(stagedBytes);
+
+  const stageRes = await safeWriteWithSession({
+    session: input.stagingSession,
+    relPath,
+    content: stagedBytes,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!stageRes.ok) return;
+
+  state.stagedSchedules.push({
+    scheduleId: parsed.id,
+    stagedRelPath: relPath,
+    destRelPath: relPath,
+  });
+  state.result.schedulesMigrated += 1;
+  if (wasActive) {
+    state.result.schedulesPaused = (state.result.schedulesPaused ?? 0) + 1;
+    state.pausedScheduleNames.push(parsed.name ?? parsed.id);
+  }
+  state.result.filesCopied += 1;
+  state.result.bytesCopied += stagedBytes.length;
+  state.manifest.push({
+    scope: "paseo",
+    relPath,
+    destRelPath: relPath,
+    sourceSha256,
+    hostSha256: stagedSha,
+    hostByteLength: stagedBytes.length,
+    backupSubdir: "paseo",
+    verification: "staged-import",
+    scheduleId: parsed.id,
+  });
+}
+
+export async function migrateDirectOnDemandFile(input: {
+  scope: "paseo" | "provider";
+  relPath: string;
+  destRelPath: string;
+  backupSubdir: "paseo" | "provider-home";
+  srcSession: DirFdSession;
+  destSession: DirFdSession;
+  backupSession: DirFdSession;
+  state: MigrationEngineState;
+  isProviderTranscript?: boolean;
+  isUpload?: boolean;
+}): Promise<void> {
+  const { scope, relPath, destRelPath, state } = input;
+  let st;
+  try {
+    st = await input.srcSession.statHash(relPath);
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    recordUnreadableOrExclude(state, relPath);
+    return;
+  }
+  if (!st.exists || !st.regular || !st.sha256) {
+    recordUnreadableOrExclude(state, relPath);
+    return;
+  }
+  const sourceSha256 = st.sha256;
+  state.digestEntries.push(`${scope}:${relPath}:${sourceSha256}`);
+
+  const backupCopy = await safeStreamCopy({
+    srcSession: input.srcSession,
+    srcRelPath: relPath,
+    destSession: input.backupSession,
+    destRelPath: relPath,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!backupCopy.ok) return;
+
+  // Rerun: skip if previously copied directly to the same destination with identical source SHA.
+  // Backup-only priors are NOT in prior.directByKey, so newly mapped accounts copy cleanly (#2).
+  const prior = state.prior.directByKey.get(manifestEntryKey(scope, relPath));
+  if (
+    prior &&
+    prior.sourceSha256 === sourceSha256 &&
+    (prior.destRelPath ?? prior.relPath) === destRelPath
+  ) {
+    state.result.filesSkipped += 1;
+    state.manifest.push({ ...prior });
+    return;
+  }
+
+  const hostCopy = await safeStreamCopy({
+    srcSession: input.srcSession,
+    srcRelPath: relPath,
+    destSession: input.destSession,
+    destRelPath,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!hostCopy.ok) return;
+
+  if (hostCopy.outcome === "conflict") {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: Host already has a different file at ${destRelPath}`,
+      countsAsSourceFile: true,
+    });
+    return;
+  }
+
+  if (hostCopy.outcome === "copied") {
+    state.result.filesCopied += 1;
+    state.result.bytesCopied += hostCopy.bytesCopied;
+    if (input.isProviderTranscript) state.result.providerFilesMigrated += 1;
+    if (input.isUpload) state.result.uploadsMigrated += 1;
+  } else {
+    state.result.filesSkipped += 1;
+  }
+
+  state.manifest.push({
+    scope,
+    relPath,
+    destRelPath,
+    sourceSha256,
+    hostSha256: sourceSha256,
+    hostByteLength: st.size ?? hostCopy.bytesCopied,
+    backupSubdir: input.backupSubdir,
+    verification: "sha256",
+  });
+}
+
+export async function backupOnlyFile(input: {
+  scope: "paseo" | "provider";
+  relPath: string;
+  backupSubdir: "paseo" | "provider-home";
+  srcSession: DirFdSession;
+  backupSession: DirFdSession;
+  state: MigrationEngineState;
+}): Promise<void> {
+  const { scope, relPath, state } = input;
+  let st;
+  try {
+    st = await input.srcSession.statHash(relPath);
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    recordUnreadableOrExclude(state, relPath);
+    return;
+  }
+  if (!st.exists || !st.regular || !st.sha256) {
+    recordUnreadableOrExclude(state, relPath);
+    return;
+  }
+  state.digestEntries.push(`${scope}:${relPath}:${st.sha256}`);
+
+  const backupCopy = await safeStreamCopy({
+    srcSession: input.srcSession,
+    srcRelPath: relPath,
+    destSession: input.backupSession,
+    destRelPath: relPath,
+    state,
+    conflictKey: relPath,
+    countsAsSourceFile: true,
+  });
+  if (!backupCopy.ok) return;
+
+  state.result.filesSkipped += 1;
+  state.manifest.push({
+    scope,
+    relPath,
+    sourceSha256: st.sha256,
+    hostSha256: st.sha256,
+    hostByteLength: st.size ?? backupCopy.bytesCopied,
+    backupSubdir: input.backupSubdir,
+    verification: "backup-only",
+  });
+}
+
+export async function writeStagedImportManifest(input: {
+  hostPaseoHome: string;
+  importId: string;
+  sourceDigest: string;
+  staged: StagedRegistryImportState;
+  conversations: StagedConversationEntry[];
+  schedules: StagedScheduleEntry[];
+}): Promise<{ importId: string; bytesWritten: number }> {
+  const hasStagedFiles = input.conversations.length > 0 || input.schedules.length > 0;
+  const payload: DevRegistryImportPayload = {
+    version: 1,
+    importId: input.importId,
+    sourceDigest: input.sourceDigest,
+    ...(hasStagedFiles ? { stagingDirName: input.importId } : {}),
+    projects: input.staged.projects,
+    ...(input.staged.projectKeyBackfills.length > 0
+      ? { projectKeyBackfills: input.staged.projectKeyBackfills }
+      : {}),
+    workspaces: input.staged.workspaces,
+    labels: input.staged.labels,
+    ...(input.conversations.length > 0 ? { conversations: input.conversations } : {}),
+    ...(input.schedules.length > 0 ? { schedules: input.schedules } : {}),
+  };
+  const projectsDir = path.join(input.hostPaseoHome, "projects");
+  await mkdir(projectsDir, { recursive: true, mode: 0o700 });
+  const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
+  const tmpPath = `${importPath}.${randomUUID()}.tmp`;
+  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  const fh = await open(
+    tmpPath,
+    fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+    0o600,
+  );
+  try {
+    await fh.writeFile(bytes);
+    await fh.sync();
+  } finally {
+    await fh.close().catch(() => {});
+  }
+  await rename(tmpPath, importPath);
+  return { importId: input.importId, bytesWritten: bytes.length };
+}
+
+export function stagingDirPath(hostPaseoHome: string, importId: string): string {
+  return path.join(hostPaseoHome, DEV_IMPORT_STAGING_DIR, importId);
+}
+
+export async function cleanupStagingDir(hostPaseoHome: string, importId: string): Promise<void> {
+  await rm(stagingDirPath(hostPaseoHome, importId), { recursive: true, force: true }).catch(
+    () => {},
+  );
+}
+
+export function computeMigrationSourceDigest(
+  digestEntries: string[],
+  rawUnreadablePaths: string[],
+): string {
+  const sortedEntries = [...digestEntries].sort();
+  const sortedUnreadable = [...rawUnreadablePaths].sort();
+  return createHash("sha256")
+    .update(JSON.stringify({ entries: sortedEntries, unreadable: sortedUnreadable }))
+    .digest("hex");
+}
+
+export { createStagedRegistryImportState, MERGEABLE_PROJECT_REGISTRIES, type ManagedAccountFamily };

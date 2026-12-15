@@ -36,14 +36,13 @@ describe("DevMigrationWizard model", () => {
     expect(
       formatMigrationReconciliationNote({
         ...base,
-        updatedOnRerunCount: 1,
         projectsMatchedExisting: 2,
-        workspacesDuplicateCwd: 1,
+        workspacesMatchedExisting: 1,
         systemEntriesSkipped: 1,
         unremappedPathsCount: 3,
       }),
     ).toBe(
-      "1 Host file(s) updated from newer Dev copies · 2 project(s) matched existing Host projects · 1 workspace(s) share a folder already tracked on Host · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
+      "2 project(s) matched existing Host projects · 1 workspace(s) folded into existing Host workspaces · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
     );
     expect(
       collectMigrationExcludableItems({

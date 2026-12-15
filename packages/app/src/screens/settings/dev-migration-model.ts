@@ -24,12 +24,14 @@ export function inventoryFileCount(inventory?: DevMigrationInventory): number {
     inventory.creations +
     inventory.projects +
     inventory.schedules +
+    (inventory.messageQueues ?? 0) +
     inventory.providerFiles
   );
 }
 
 export function canSkipDataMigration(inventory?: DevMigrationInventory): boolean {
   if (!inventory || inventory.sourceKind === "unavailable") return false;
+  if (inventory.python3Missing) return false;
   if ((inventory.unreadableEntries ?? 0) > 0) return false;
   return inventoryFileCount(inventory) === 0;
 }
@@ -48,8 +50,10 @@ export interface ReceiptNotice {
   text: string;
 }
 
-function joinList(items?: string[]): string {
-  return items ? items.join(", ") : "";
+function summarizeList(items?: string[], limit = 10): string {
+  if (!items || items.length === 0) return "";
+  if (items.length <= limit) return items.join(", ");
+  return `${items.slice(0, limit).join(", ")} (+${items.length - limit} more)`;
 }
 
 function buildMigrationReceiptHints(result: DevMigrationResult): ReceiptNotice[] {
@@ -65,7 +69,7 @@ function buildMigrationReceiptHints(result: DevMigrationResult): ReceiptNotice[]
     notices.push({
       id: "schedules-paused",
       tone: "hint",
-      text: `${result.schedulesPaused} schedule(s) arrived paused (${joinList(result.pausedScheduleNames)}) so Dev and Host do not run them twice. Resume them in Schedules after retiring the container.`,
+      text: `${result.schedulesPaused} schedule(s) arrived paused (${summarizeList(result.pausedScheduleNames)}) so Dev and Host do not run them twice. Resume them in Schedules after retiring the container.`,
     });
   }
   if (result.homeTranscriptsUnavailable) {
@@ -79,21 +83,14 @@ function buildMigrationReceiptHints(result: DevMigrationResult): ReceiptNotice[]
     notices.push({
       id: "unmapped-accounts",
       tone: "hint",
-      text: `${result.unmappedAccountsCount} Dev-only account(s) (${joinList(result.unmappedAccountIds)}) are not bound on this Host; their transcripts were preserved in the backup directory instead of creating new Host accounts.`,
-    });
-  }
-  if ((result.bothChangedKeptHostCount ?? 0) > 0) {
-    notices.push({
-      id: "both-changed",
-      tone: "hint",
-      text: `${result.bothChangedKeptHostCount} file(s) changed on both Dev and Host since the last run (${joinList(result.bothChangedPaths)}). Host copies were kept and the newer Dev copies are saved in the pre-migration backup directory.`,
+      text: `${result.unmappedAccountsCount} Dev-only account(s) (${summarizeList(result.unmappedAccountIds)}) are not bound on this Host; their transcripts were preserved in the backup directory instead of creating new Host accounts.`,
     });
   }
   if ((result.excludedCount ?? 0) > 0) {
     notices.push({
       id: "excluded-items",
       tone: "hint",
-      text: `${result.excludedCount} item(s) left out at your choice (${joinList(result.excludedPaths)}); any readable Dev copies are kept in the pre-migration backup directory.`,
+      text: `${result.excludedCount} item(s) left out at your choice (${summarizeList(result.excludedPaths)}); any readable Dev copies are kept in the pre-migration backup directory.`,
     });
   }
   const reconciliationNote = formatMigrationReconciliationNote(result);
@@ -109,28 +106,28 @@ function buildMigrationReceiptErrors(result: DevMigrationResult): ReceiptNotice[
     notices.push({
       id: "registry-import-error",
       tone: "error",
-      text: `Host startup could not import staged Dev registries (${result.registryImportError}). Re-run data migration before removing or converting the Dev container.`,
+      text: `Host startup could not import staged Dev data (${result.registryImportError}). Re-run data migration before removing or converting the Dev container.`,
     });
   }
   if (result.registryImportPending) {
     notices.push({
       id: "registry-import-pending",
       tone: "error",
-      text: "New Dev projects, workspaces, or labels are staged for Host import. Restart the Host daemon through Installation controls so Host loads them before removing or converting the Dev container.",
+      text: "Migrated Dev projects, workspaces, conversations, or schedules are staged for Host import. Restart the Host daemon through Installation controls so Host loads them before removing or converting the Dev container.",
     });
   }
   if ((result.conflictsCount ?? 0) > 0) {
     notices.push({
       id: "conflicts",
       tone: "error",
-      text: `${result.conflictsCount} item(s) could not be imported automatically (${joinList(result.conflictPaths)}). Their Dev copies are preserved in the backup directory.`,
+      text: `${result.conflictsCount} item(s) could not be imported automatically (${summarizeList(result.conflictPaths)}). Their Dev copies are preserved in the backup directory.`,
     });
   }
   if ((result.unreadableEntries ?? 0) > 0) {
     notices.push({
       id: "unreadable",
       tone: "error",
-      text: `${result.unreadableEntries} unreadable Dev entry(ies) (${joinList(result.unreadablePaths)}).`,
+      text: `${result.unreadableEntries} unreadable Dev entry(ies) (${summarizeList(result.unreadablePaths)}).`,
     });
   }
   return notices;
@@ -152,19 +149,16 @@ export function collectMigrationExcludableItems(result?: DevMigrationResult): st
 
 export function formatMigrationReconciliationNote(result: DevMigrationResult): string | null {
   const parts: string[] = [];
-  if ((result.updatedOnRerunCount ?? 0) > 0) {
-    parts.push(`${result.updatedOnRerunCount} Host file(s) updated from newer Dev copies`);
-  }
   if ((result.projectsMatchedExisting ?? 0) > 0) {
     parts.push(`${result.projectsMatchedExisting} project(s) matched existing Host projects`);
   }
-  if ((result.workspacesSkippedExisting ?? 0) > 0) {
-    parts.push(`${result.workspacesSkippedExisting} workspace(s) matched existing Host entries`);
-  }
-  if ((result.workspacesDuplicateCwd ?? 0) > 0) {
+  if ((result.workspacesMatchedExisting ?? 0) > 0) {
     parts.push(
-      `${result.workspacesDuplicateCwd} workspace(s) share a folder already tracked on Host`,
+      `${result.workspacesMatchedExisting} workspace(s) folded into existing Host workspaces`,
     );
+  }
+  if ((result.workspacesSkippedExisting ?? 0) > 0) {
+    parts.push(`${result.workspacesSkippedExisting} workspace(s) already existed on Host`);
   }
   if ((result.labelsSkippedExisting ?? 0) > 0) {
     parts.push(`${result.labelsSkippedExisting} label(s) already existed on Host`);

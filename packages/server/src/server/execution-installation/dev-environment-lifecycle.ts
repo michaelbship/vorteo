@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
@@ -31,9 +31,9 @@ import {
   resolveHostPaseoHome,
   verifyMigrationReceiptAndBackup,
 } from "./dev-migration.js";
+import { loadPersistedExclusions } from "./dev-migration-engine.js";
 import { readDevRegistryImportStatus } from "../migrations/dev-registry-import.migration.js";
-import type { WithIdleDevContainerOptions } from "./dev-environment-idle.js";
-import type { DirFdSessionOptions } from "./dev-migration-dirfd.js";
+import type { DirFdSessionOptions, Python3Availability } from "./dev-migration-dirfd.js";
 import { readOptionalPriorReceipt } from "./dev-migration-verify.js";
 export { DevEnvironmentConflict } from "./dev-environment-state.js";
 
@@ -50,14 +50,17 @@ interface LifecycleOptions {
     config: InstallationConfig,
     containerId: string,
     action: () => Promise<void>,
-    options?: WithIdleDevContainerOptions,
   ) => Promise<void>;
+  /** Read-only probe for running agent names when the Dev container is still running. */
+  inspectRunningAgents?: (config: InstallationConfig) => Promise<string[]>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
   /** Optional override for host OS home in migration tests. */
   hostOsHome?: string;
   /** Optional test hook for dir_fd helper timeout / stalling simulation. */
   dirFdOptions?: Pick<DirFdSessionOptions, "timeoutMs" | "helperScriptOverride">;
+  /** Optional test hook for Python 3 availability checks. */
+  python3Check?: () => Promise<Python3Availability>;
   /** Optional version-pinned worker payload directory (defaults to Host staged/built payload). */
   workerPayloadDir?: string;
   /** Optional retry tuning for live worker health verification in tests. */
@@ -154,6 +157,33 @@ function snapshot(options: LifecycleOptions) {
 }
 type Snapshot = ReturnType<typeof snapshot>;
 
+function isPidDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ESRCH";
+  }
+}
+
+async function tryClearStaleTransitionLock(file: string): Promise<boolean> {
+  let before;
+  try {
+    before = await lstat(file);
+    if (!before.isFile() || before.isSymbolicLink()) return false;
+    const raw = await readFile(file, "utf8");
+    const parsed = JSON.parse(raw) as { pid?: unknown };
+    if (typeof parsed.pid !== "number" || !isPidDead(parsed.pid)) return false;
+    const after = await lstat(file);
+    if (after.ino !== before.ino || after.dev !== before.dev) return false;
+    await rm(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function acquireTransitionLock(config: InstallationConfig) {
   const dir = config.deployment
     ? path.join(config.deployment.installRoot, "state")
@@ -161,14 +191,22 @@ async function acquireTransitionLock(config: InstallationConfig) {
   await mkdir(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, "upgrade.lock");
   let fd;
-  try {
-    fd = await open(file, "wx", 0o600);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "EEXIST")
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fd = await open(file, "wx", 0o600);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      if (attempt === 0 && (await tryClearStaleTransitionLock(file))) continue;
       throw new DevEnvironmentConflict(
         "An installation update or Dev environment change holds the installation lock.",
       );
-    throw error;
+    }
+  }
+  if (!fd) {
+    throw new DevEnvironmentConflict(
+      "An installation update or Dev environment change holds the installation lock.",
+    );
   }
   const identity = await fd.stat();
   try {
@@ -177,8 +215,8 @@ async function acquireTransitionLock(config: InstallationConfig) {
     await fd.close();
   }
   return async () => {
-    const current = await lstat(file);
-    if (current.ino === identity.ino && current.dev === identity.dev) await rm(file);
+    const current = await lstat(file).catch(() => null);
+    if (current && current.ino === identity.ino && current.dev === identity.dev) await rm(file);
   };
 }
 
@@ -190,6 +228,14 @@ async function verifyResume(config: InstallationConfig, serverId: string) {
   } finally {
     await daemon.close();
   }
+}
+
+function formatStoppedContainerRequiredError(runningAgents: string[]): string {
+  const agentList =
+    runningAgents.length > 0
+      ? ` Running agent(s): ${runningAgents.slice(0, 5).join(", ")}${runningAgents.length > 5 ? ` (+${runningAgents.length - 5} more)` : ""}.`
+      : "";
+  return `The legacy Dev container is still running.${agentList} Stop the Dev container in Docker so its data cannot change mid-copy, then retry migration.`;
 }
 
 class Transition {
@@ -272,6 +318,29 @@ class Transition {
       );
     await this.save({ state: "removed", detail: undefined });
   }
+  private async checkRunningContainerState(): Promise<{
+    running: boolean;
+    runningAgents: string[];
+  }> {
+    let target;
+    try {
+      target = await this.identify({ allowComposeReplacement: true });
+    } catch {
+      return { running: false, runningAgents: [] };
+    }
+    if (!target) return { running: false, runningAgents: [] };
+    let running = false;
+    try {
+      running = await devContainerRunning(target, this.run);
+    } catch {
+      return { running: false, runningAgents: [] };
+    }
+    if (!running) return { running: false, runningAgents: [] };
+    const runningAgents = this.options.inspectRunningAgents
+      ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
+      : [];
+    return { running: true, runningAgents };
+  }
   private async resolveMigrationSource() {
     const direct = await resolveDevMigrationSource(this.input.config);
     if (direct.kind !== "unavailable") return direct;
@@ -297,7 +366,15 @@ class Transition {
       source,
       hostPaseoHome,
       dirFdOptions: this.options.dirFdOptions,
+      python3Check: this.options.python3Check,
     });
+    const containerState = await this.checkRunningContainerState();
+    if (containerState.running) {
+      inventory.devContainerRunning = true;
+      if (containerState.runningAgents.length > 0) {
+        inventory.runningAgents = containerState.runningAgents;
+      }
+    }
     const prevStage = this.record.migration?.stage;
     const stage =
       prevStage === "migrated" || prevStage === "converted" ? prevStage : ("inspected" as const);
@@ -312,6 +389,14 @@ class Transition {
     });
   }
   async migrateData(request: DevEnvironmentChange) {
+    // Design Change A: Step 2 migrates ONLY from a stopped Dev container so the source cannot drift.
+    const target = await this.identify({ allowComposeReplacement: true }).catch(() => null);
+    if (target && (await devContainerRunning(target, this.run))) {
+      const runningAgents = this.options.inspectRunningAgents
+        ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
+        : [];
+      throw new DevEnvironmentConflict(formatStoppedContainerRequiredError(runningAgents));
+    }
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const backupBaseDir = this.input.config.deployment
@@ -320,37 +405,20 @@ class Transition {
     const hostServerId = this.input.config.public.environments.find(
       (entry) => entry.kind === "host",
     )?.serverId;
-    let migrated: Awaited<ReturnType<typeof migrateLegacyDevData>> | undefined;
-    const runCopy = async () => {
-      migrated = await migrateLegacyDevData({
-        source,
-        hostPaseoHome,
-        hostOsHome: this.options.hostOsHome,
-        stateDir: this.input.config.stateDir,
-        backupBaseDir,
-        hostProjectsRoot: request.hostProjectsRoot,
-        devServerId: this.record.environmentId,
-        hostServerId,
-        excludeConflictPaths: request.excludeConflictPaths,
-        dirFdOptions: this.options.dirFdOptions,
-      });
-    };
-    if (this.options.withIdleContainer) {
-      const target = await this.identify({ allowComposeReplacement: true });
-      if (target && (await devContainerRunning(target, this.run))) {
-        await this.options.withIdleContainer(this.input.config, target.containerId, runCopy, {
-          releaseOnSuccess: true,
-          holdReason: "Migrating legacy Dev container data to Host",
-        });
-      } else {
-        await runCopy();
-      }
-    } else {
-      await runCopy();
-    }
-    if (!migrated) {
-      throw new DevEnvironmentConflict("Dev data migration did not complete.");
-    }
+    const migrated = await migrateLegacyDevData({
+      source,
+      hostPaseoHome,
+      hostOsHome: this.options.hostOsHome,
+      stateDir: this.input.config.stateDir,
+      backupBaseDir,
+      hostProjectsRoot: request.hostProjectsRoot,
+      devServerId: this.record.environmentId,
+      hostServerId,
+      excludeConflictPaths: request.excludeConflictPaths,
+      excludeAllConflicts: request.excludeAllConflicts === true,
+      dirFdOptions: this.options.dirFdOptions,
+      python3Check: this.options.python3Check,
+    });
     await this.save({
       migration: {
         ...this.record.migration,
@@ -367,12 +435,12 @@ class Transition {
     const result = this.record.migration?.result;
     if ((result?.conflictsCount ?? 0) > 0) {
       throw new DevEnvironmentConflict(
-        `Migration reported ${result?.conflictsCount} file conflict(s) with existing Host files. Reconcile them and re-run migration before cutover.`,
+        `Migration reported ${result?.conflictsCount} conflict(s). Leave them out or reconcile them and re-run migration before cutover.`,
       );
     }
     if ((result?.unreadableEntries ?? 0) > 0) {
       throw new DevEnvironmentConflict(
-        `Migration reported ${result?.unreadableEntries} unreadable Dev entry(ies). Fix permissions and re-run migration before cutover.`,
+        `Migration reported ${result?.unreadableEntries} unreadable Dev entry(ies). Fix permissions or leave them out and re-run migration before cutover.`,
       );
     }
   }
@@ -425,16 +493,20 @@ class Transition {
       );
     }
   }
-  private async assertUnreadableEntriesCleared(currentInv: {
-    unreadableEntries?: number;
-    unreadablePaths?: string[];
-  }) {
+  private async assertUnreadableEntriesCleared(
+    currentInv: {
+      unreadableEntries?: number;
+      unreadablePaths?: string[];
+    },
+    hostPaseoHome: string,
+  ) {
     const count = currentInv.unreadableEntries ?? 0;
     if (count === 0) return;
     const priorReceipt = this.record.migration?.receiptPath
       ? await readOptionalPriorReceipt(this.record.migration.receiptPath)
       : undefined;
-    const excluded = new Set(priorReceipt?.excludedPaths ?? []);
+    const persisted = await loadPersistedExclusions(hostPaseoHome);
+    const excluded = new Set([...(priorReceipt?.excludedPaths ?? []), ...persisted]);
     const paths = currentInv.unreadablePaths ?? [];
     const unexcluded = paths.filter((p) => !excluded.has(p));
     if (unexcluded.length > 0 || paths.length < count) {
@@ -468,8 +540,14 @@ class Transition {
       source,
       hostPaseoHome,
       dirFdOptions: this.options.dirFdOptions,
+      python3Check: this.options.python3Check,
     });
-    await this.assertUnreadableEntriesCleared(currentInv);
+    if (currentInv.python3Missing) {
+      throw new DevEnvironmentConflict(
+        currentInv.python3Detail ?? "Python 3 is required to verify Dev data before cutover.",
+      );
+    }
+    await this.assertUnreadableEntriesCleared(currentInv, hostPaseoHome);
     const totalFiles =
       currentInv.conversations +
       currentInv.journals +
@@ -478,6 +556,7 @@ class Transition {
       currentInv.creations +
       currentInv.projects +
       currentInv.schedules +
+      (currentInv.messageQueues ?? 0) +
       currentInv.providerFiles;
     if (totalFiles > 0) {
       if (!currentInv.sourceDigest) {
@@ -518,7 +597,7 @@ class Transition {
         liveRetryCount: this.options.liveRetryCount,
         liveRetryDelayMs: this.options.liveRetryDelayMs,
         onRecoveryImage: async (digest) => {
-          await this.save({ target, recoveryImageId: digest });
+          await this.save({ recoveryImageId: digest });
         },
       });
       await this.save({
@@ -560,7 +639,11 @@ class Transition {
       case "remove":
         if (request.confirmRemoval !== true)
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
-        if (this.record.state !== "active" && this.record.state !== "ignored")
+        if (
+          this.record.state !== "active" &&
+          this.record.state !== "ignored" &&
+          this.record.state !== "converted"
+        )
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
         await this.assertMigrationReconciledForCutover("remove", {
           confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,

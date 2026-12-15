@@ -22,12 +22,12 @@ const SEGMENT_SUFFIX = ".segment.jsonl";
 const LEGACY_SUFFIX = ".json";
 const WRITE_CHUNK_CHARS = 1024 * 1024;
 
-const SegmentHeaderSchema = z.object({
+export const SwitchHistorySegmentHeaderSchema = z.object({
   format: z.literal(SEGMENT_FORMAT),
   version: z.literal(1),
   previousSwitchId: z.string().nullable(),
 });
-type SegmentHeader = z.infer<typeof SegmentHeaderSchema>;
+type SegmentHeader = z.infer<typeof SwitchHistorySegmentHeaderSchema>;
 
 export class SwitchHistoryTooLargeError extends Error {
   constructor(readonly maxBytes: number) {
@@ -330,7 +330,8 @@ async function readHeader(file: string): Promise<SegmentHeader> {
     input: createReadStream(file, { encoding: "utf8", highWaterMark: 4096 }),
   });
   try {
-    for await (const line of reader) return SegmentHeaderSchema.parse(JSON.parse(line));
+    for await (const line of reader)
+      return SwitchHistorySegmentHeaderSchema.parse(JSON.parse(line));
   } finally {
     reader.close();
   }

@@ -1,34 +1,10 @@
+import { InstallationSettingsSnapshotSchema } from "@getpaseo/protocol/installation-settings";
 import { constants as fsConstants } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import path from "node:path";
-import { z } from "zod";
 
 const MAX_SHARED_SETTINGS_BYTES = 8 * 1024 * 1024;
 const MANAGED_ACCOUNT_DIR_RE = /^(claude-account-|codex-account-)[a-zA-Z0-9._-]+$/;
-
-/**
- * Strictly non-secret slice of coordinator `shared-settings/state.json`.
- * Never reads or retains credentials, tokens, OAuth grants, or key material.
- */
-const ProviderBindingsOnlySchema = z.object({
-  providers: z
-    .array(
-      z.object({
-        id: z.string().min(1),
-        providerType: z.string().min(1),
-        removed: z.boolean().optional(),
-        accountId: z.string().optional(),
-        accountSetup: z
-          .object({
-            provider: z.enum(["codex", "claude"]),
-            creationId: z.string().min(1),
-          })
-          .optional(),
-        bindings: z.record(z.string().min(1), z.string().min(1)),
-      }),
-    )
-    .optional(),
-});
 
 export type ManagedAccountFamily = "claude" | "codex";
 
@@ -61,15 +37,19 @@ async function listDirectSubdirNames(dirPath: string): Promise<Set<string>> {
   return names;
 }
 
-async function readSharedSettingsBindings(stateDir: string): Promise<
-  Array<{
-    providerType: string;
-    removed?: boolean;
-    accountId?: string;
-    accountSetup?: { provider: "codex" | "claude"; creationId: string };
-    bindings: Record<string, string>;
-  }>
-> {
+interface NonSecretProviderBinding {
+  providerType: string;
+  removed?: boolean;
+  accountSetup?: { provider: "codex" | "claude"; creationId: string };
+  bindings: Record<string, string>;
+}
+
+/**
+ * Reads ONLY non-secret provider binding IDs from the coordinator's `shared-settings/state.json`
+ * validated against `InstallationSettingsSnapshotSchema`. Never reads, logs, or retains secrets,
+ * tokens, OAuth grants, or key material.
+ */
+async function readSharedSettingsBindings(stateDir: string): Promise<NonSecretProviderBinding[]> {
   const settingsFile = path.join(stateDir, "shared-settings", "state.json");
   let fh;
   try {
@@ -87,10 +67,18 @@ async function readSharedSettingsBindings(stateDir: string): Promise<
       if (bytesRead <= 0) break;
       offset += bytesRead;
     }
-    const parsed = ProviderBindingsOnlySchema.safeParse(
+    const parsed = InstallationSettingsSnapshotSchema.safeParse(
       JSON.parse(buf.subarray(0, offset).toString("utf8")),
     );
-    return parsed.success ? (parsed.data.providers ?? []) : [];
+    if (!parsed.success || !parsed.data.settings?.providerDefinitions) {
+      return [];
+    }
+    return parsed.data.settings.providerDefinitions.map((def) => ({
+      providerType: def.providerType,
+      removed: def.removed,
+      accountSetup: def.accountSetup,
+      bindings: def.bindings,
+    }));
   } catch {
     return [];
   } finally {

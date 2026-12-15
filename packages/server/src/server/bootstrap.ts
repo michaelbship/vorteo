@@ -1287,11 +1287,13 @@ export async function createPaseoDaemon(
   const agentStorage = new AgentStorage(config.agentStoragePath, logger);
   // Before any registry parses a path, so alias paths load and store in logical form.
   setActiveProjectsFolder(config.projectsFolder);
-  await applyPendingDevRegistryImportOnHostStartup(config.paseoHome, logger).catch(
-    (error: unknown) => {
-      logger.error({ err: error }, "Failed to apply staged Dev migration registry import");
-    },
-  );
+  await applyPendingDevRegistryImportOnHostStartup(
+    config.paseoHome,
+    logger,
+    config.projectsFolder,
+  ).catch((error: unknown) => {
+    logger.error({ err: error }, "Failed to apply staged Dev migration import");
+  });
   // The same Projects folder rule the add project request applies to agent-registered projects.
   const newProjectPolicy = projectsFolderPolicyFor(config.projectsFolder);
   const projectRegistry = new FileBackedProjectRegistry(

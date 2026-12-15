@@ -1,33 +1,74 @@
 import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
+import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { constants as fsConstants } from "node:fs";
-import { mkdir, open, rename, rm } from "node:fs/promises";
+import { mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
+import { parseStoredAgentRecord } from "../agent/agent-storage.js";
 import { writeJsonFileAtomic } from "../atomic-file.js";
+import {
+  createImportedPathValidationContext,
+  resolvePathPreservingMissingTail,
+  validateImportedHostPath,
+  type ImportedPathValidationContext,
+} from "../execution-installation/dev-migration-paths.js";
 import {
   PersistedProjectRecordSchema,
   PersistedWorkspaceRecordSchema,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
+import { validateAgentSidecar, type StagedSidecarKind } from "./dev-import-sidecar-validation.js";
 
 export const DEV_REGISTRY_IMPORT_FILENAME = "dev-migration-import.json";
 export const DEV_REGISTRY_IMPORT_RECEIPT_FILENAME = "dev-migration-import.receipt.json";
+export const DEV_IMPORT_STAGING_DIR = path.join("migrations", "dev-import-staging");
+
 const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
-const MAX_RECEIPT_BYTES = 4 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
+const MAX_STAGED_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_STAGED_TOTAL_BYTES = 256 * 1024 * 1024;
+const MAX_STAGED_FILES = 10_000;
+const MAX_APPLY_DURATION_MS = 15_000;
+const SAFE_DIR_NAME_RE = /^[a-zA-Z0-9._-]+$/;
+
+const StagedSidecarSchema = z.object({
+  kind: z.enum(["journal", "message-queue", "agent-request", "switch-history"]),
+  stagedRelPath: z.string().min(1),
+  destRelPath: z.string().min(1),
+});
+export type StagedSidecarEntry = z.infer<typeof StagedSidecarSchema>;
+
+const StagedConversationSchema = z.object({
+  agentId: z.string().min(1),
+  stagedAgentRelPath: z.string().min(1),
+  destAgentRelPath: z.string().min(1),
+  sidecars: z.array(StagedSidecarSchema),
+});
+export type StagedConversationEntry = z.infer<typeof StagedConversationSchema>;
+
+const StagedScheduleSchema = z.object({
+  scheduleId: z.string().min(1),
+  stagedRelPath: z.string().min(1),
+  destRelPath: z.string().min(1),
+});
+export type StagedScheduleEntry = z.infer<typeof StagedScheduleSchema>;
 
 export const DevRegistryImportSchema = z.object({
   version: z.literal(1),
   importId: z.uuid(),
   sourceDigest: z.string().min(1),
+  stagingDirName: z.string().regex(SAFE_DIR_NAME_RE).optional(),
   projects: z.array(PersistedProjectRecordSchema),
   projectKeyBackfills: z
     .array(z.object({ projectId: z.string().min(1), previousKey: z.string().min(1) }))
     .optional(),
   workspaces: z.array(PersistedWorkspaceRecordSchema),
   labels: z.array(WorkspaceLabelDefinitionSchema),
+  conversations: z.array(StagedConversationSchema).optional(),
+  schedules: z.array(StagedScheduleSchema).optional(),
 });
 export type DevRegistryImportPayload = z.infer<typeof DevRegistryImportSchema>;
 
@@ -39,9 +80,16 @@ export const DevRegistryImportReceiptSchema = z.discriminatedUnion("status", [
     sourceDigest: z.string().min(1),
     appliedAt: z.string(),
     projectIdMap: z.record(z.string(), z.string()),
+    workspaceIdMap: z.record(z.string(), z.string()).optional(),
     projectsAdded: z.number().int().nonnegative(),
     workspacesAdded: z.number().int().nonnegative(),
     labelsAdded: z.number().int().nonnegative(),
+    conversationsAdded: z.number().int().nonnegative().optional(),
+    sidecarsAdded: z.number().int().nonnegative().optional(),
+    schedulesAdded: z.number().int().nonnegative().optional(),
+    appliedAgentIds: z.array(z.string()).optional(),
+    skippedConversations: z.array(z.string()).optional(),
+    skippedItems: z.array(z.string()).optional(),
   }),
   z.object({
     version: z.literal(1),
@@ -60,12 +108,22 @@ export interface DevRegistryImportResult {
   projectsAdded: number;
   workspacesAdded: number;
   labelsAdded: number;
+  conversationsAdded?: number;
+  sidecarsAdded?: number;
+  schedulesAdded?: number;
+  skippedItems?: string[];
   error?: string;
 }
 
 export interface DevRegistryImportStatus {
   pendingFileExists: boolean;
   receipt?: DevRegistryImportReceipt;
+}
+
+export interface ApplyDevImportOptions {
+  projectsRoot?: string;
+  root?: string;
+  maxDurationMs?: number;
 }
 
 export interface ProjectIndex {
@@ -129,13 +187,13 @@ export function findMatchingProject(
 }
 
 type CappedReadResult =
-  | { kind: "ok"; content: string }
+  | { kind: "ok"; bytes: Buffer }
   | { kind: "missing" }
   | { kind: "symlink" }
   | { kind: "non-regular" }
   | { kind: "too-large" };
 
-async function readRegularFileCapped(
+async function readRegularBytesCapped(
   filePath: string,
   maxBytes: number,
 ): Promise<CappedReadResult> {
@@ -162,19 +220,55 @@ async function readRegularFileCapped(
       if (total > maxBytes) return { kind: "too-large" };
       chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
     }
-    return { kind: "ok", content: Buffer.concat(chunks, total).toString("utf8") };
+    return { kind: "ok", bytes: Buffer.concat(chunks, total) };
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+function isSafeRelativePath(relPath: string, requiredPrefix?: string): boolean {
+  if (!relPath || relPath.startsWith("/") || relPath.includes("\0") || relPath.includes("\\")) {
+    return false;
+  }
+  const parts = relPath.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) return false;
+  if (requiredPrefix && !relPath.startsWith(requiredPrefix)) return false;
+  return true;
+}
+
+async function writeFileExclusiveNoFollow(
+  destPath: string,
+  bytes: Buffer,
+): Promise<"written" | "exists"> {
+  await mkdir(path.dirname(destPath), { recursive: true, mode: 0o700 });
+  let fh;
+  try {
+    fh = await open(
+      destPath,
+      fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW,
+      0o600,
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST" || code === "ELOOP") return "exists";
+    throw error;
+  }
+  try {
+    await fh.writeFile(bytes);
+    await fh.sync();
+    return "written";
   } finally {
     await fh.close().catch(() => {});
   }
 }
 
 async function readExistingRegistryOrThrow(filePath: string): Promise<string | undefined> {
-  const res = await readRegularFileCapped(filePath, MAX_IMPORT_BYTES);
+  const res = await readRegularBytesCapped(filePath, MAX_IMPORT_BYTES);
   if (res.kind === "missing") return undefined;
   if (res.kind !== "ok") {
     throw new Error(`Refusing ${res.kind} Host registry file: ${path.basename(filePath)}`);
   }
-  return res.content;
+  return res.bytes.toString("utf8");
 }
 
 async function backupHostRegistryFile(input: {
@@ -213,6 +307,8 @@ async function mergeImportedProjects(input: {
   importId: string;
   incoming: readonly PersistedProjectRecord[];
   projectKeyBackfills?: ReadonlyArray<{ projectId: string; previousKey: string }>;
+  pathContext: ImportedPathValidationContext;
+  skippedItems: string[];
 }): Promise<{ added: number; projectIdRemap: Map<string, string> }> {
   const projectIdRemap = new Map<string, string>();
   if (input.incoming.length === 0 && !input.projectKeyBackfills?.length) {
@@ -230,15 +326,30 @@ async function mergeImportedProjects(input: {
   let added = 0;
   for (const candidate of input.incoming) {
     if (candidate.systemProject != null) continue;
-    const matched = findMatchingProject(index, candidate);
+    const pathCheck = await validateImportedHostPath({
+      rawPath: candidate.rootPath,
+      field: "rootPath",
+      context: input.pathContext,
+    });
+    if (!pathCheck.ok) {
+      input.skippedItems.push(`project ${candidate.projectId}: ${pathCheck.reason}`);
+      continue;
+    }
+    const sanitized: PersistedProjectRecord = {
+      ...candidate,
+      projectKeyPinned: undefined,
+      factoryInstallation: undefined,
+      systemProject: undefined,
+    };
+    const matched = findMatchingProject(index, sanitized);
     if (matched) {
-      if (matched.projectId !== candidate.projectId) {
-        projectIdRemap.set(candidate.projectId, matched.projectId);
+      if (matched.projectId !== sanitized.projectId) {
+        projectIdRemap.set(sanitized.projectId, matched.projectId);
       }
       continue;
     }
-    merged.push(candidate);
-    addProjectToIndex(index, candidate);
+    merged.push(sanitized);
+    addProjectToIndex(index, sanitized);
     added += 1;
   }
 
@@ -257,13 +368,42 @@ async function mergeImportedProjects(input: {
   return { added, projectIdRemap };
 }
 
+async function validateWorkspacePathsAtApply(
+  candidate: PersistedWorkspaceRecord,
+  pathContext: ImportedPathValidationContext,
+): Promise<{ ok: true; resolvedCwd: string } | { ok: false; reason: string }> {
+  const cwdCheck = await validateImportedHostPath({
+    rawPath: candidate.cwd,
+    field: "cwd",
+    context: pathContext,
+  });
+  if (!cwdCheck.ok) return cwdCheck;
+  for (const [field, val] of [
+    ["worktreeRoot", candidate.worktreeRoot],
+    ["mainRepoRoot", candidate.mainRepoRoot],
+  ] as const) {
+    if (typeof val === "string") {
+      const check = await validateImportedHostPath({
+        rawPath: val,
+        field,
+        context: pathContext,
+      });
+      if (!check.ok) return check;
+    }
+  }
+  return { ok: true, resolvedCwd: cwdCheck.resolvedPath };
+}
+
 async function mergeImportedWorkspaces(input: {
   paseoHome: string;
   importId: string;
   incoming: readonly PersistedWorkspaceRecord[];
   projectIdRemap: ReadonlyMap<string, string>;
-}): Promise<number> {
-  if (input.incoming.length === 0) return 0;
+  pathContext: ImportedPathValidationContext;
+  skippedItems: string[];
+}): Promise<{ added: number; workspaceIdRemap: Map<string, string> }> {
+  const workspaceIdRemap = new Map<string, string>();
+  if (input.incoming.length === 0) return { added: 0, workspaceIdRemap };
 
   const workspacesFile = path.join(input.paseoHome, "projects", "workspaces.json");
   const existingRaw = await readExistingRegistryOrThrow(workspacesFile);
@@ -272,15 +412,41 @@ async function mergeImportedWorkspaces(input: {
     : [];
 
   const existingIds = new Set(existing.map((item) => item.workspaceId));
+  const existingByCwd = new Map<string, PersistedWorkspaceRecord>();
+  for (const ws of existing) {
+    const resolved = await resolvePathPreservingMissingTail(ws.cwd);
+    const prev = existingByCwd.get(resolved);
+    if (!prev || (prev.archivedAt !== null && ws.archivedAt === null)) {
+      existingByCwd.set(resolved, ws);
+    }
+  }
   const merged = [...existing];
   let added = 0;
   for (const candidate of input.incoming) {
     if (candidate.systemMembership != null) continue;
     if (existingIds.has(candidate.workspaceId)) continue;
+    const pathCheck = await validateWorkspacePathsAtApply(candidate, input.pathContext);
+    if (!pathCheck.ok) {
+      input.skippedItems.push(`workspace ${candidate.workspaceId}: ${pathCheck.reason}`);
+      continue;
+    }
+    const existingCwdMatch = existingByCwd.get(pathCheck.resolvedCwd);
+    if (existingCwdMatch) {
+      workspaceIdRemap.set(candidate.workspaceId, existingCwdMatch.workspaceId);
+      continue;
+    }
     const remappedProjectId = input.projectIdRemap.get(candidate.projectId);
-    const next = remappedProjectId ? { ...candidate, projectId: remappedProjectId } : candidate;
+    const next: PersistedWorkspaceRecord = {
+      ...candidate,
+      projectId: remappedProjectId ?? candidate.projectId,
+      isPaseoOwnedWorktree: false,
+      systemMembership: undefined,
+      factoryMembership: undefined,
+      protected: undefined,
+    };
     merged.push(next);
     existingIds.add(next.workspaceId);
+    existingByCwd.set(pathCheck.resolvedCwd, next);
     added += 1;
   }
 
@@ -295,7 +461,7 @@ async function mergeImportedWorkspaces(input: {
     }
     await writeJsonFileAtomic(workspacesFile, merged);
   }
-  return added;
+  return { added, workspaceIdRemap };
 }
 
 async function mergeImportedLabels(input: {
@@ -335,6 +501,328 @@ async function mergeImportedLabels(input: {
   return added;
 }
 
+async function scanExistingHostAgentIds(paseoHome: string): Promise<Set<string>> {
+  const ids = new Set<string>();
+  const agentsRoot = path.join(paseoHome, "agents");
+  const stack = [agentsRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        stack.push(full);
+        continue;
+      }
+      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
+      try {
+        const res = await readRegularBytesCapped(full, MAX_STAGED_FILE_BYTES);
+        if (res.kind !== "ok") continue;
+        const parsed = parseStoredAgentRecord(JSON.parse(res.bytes.toString("utf8")) as unknown);
+        ids.add(parsed.id);
+      } catch {
+        // Skip unreadable/corrupt existing files without failing startup.
+      }
+    }
+  }
+  return ids;
+}
+
+function requiredDestPrefixForSidecar(kind: StagedSidecarKind): string {
+  switch (kind) {
+    case "journal":
+      return "agent-journals/";
+    case "message-queue":
+      return "message-queues/";
+    case "agent-request":
+      return "agent-requests/";
+    case "switch-history":
+      return "agent-switch-history/";
+  }
+}
+
+interface ApplyBudget {
+  deadlineMs: number;
+  filesApplied: number;
+  bytesApplied: number;
+}
+
+function isBudgetExceeded(budget: ApplyBudget): string | null {
+  if (Date.now() > budget.deadlineMs) return "startup import time budget exceeded";
+  if (budget.filesApplied >= MAX_STAGED_FILES) return "startup import file cap exceeded";
+  if (budget.bytesApplied >= MAX_STAGED_TOTAL_BYTES) return "startup import byte cap exceeded";
+  return null;
+}
+
+async function applyStagedConversation(input: {
+  paseoHome: string;
+  stagingRoot: string;
+  conv: StagedConversationEntry;
+  existingAgentIds: Set<string>;
+  pathContext: ImportedPathValidationContext;
+  budget: ApplyBudget;
+  skippedItems: string[];
+}): Promise<{ applied: boolean; sidecarsAdded: number; skipReason?: string }> {
+  const { conv } = input;
+  if (
+    !isSafeRelativePath(conv.stagedAgentRelPath) ||
+    !isSafeRelativePath(conv.destAgentRelPath, "agents/")
+  ) {
+    return { applied: false, sidecarsAdded: 0, skipReason: "invalid staged agent path" };
+  }
+  if (input.existingAgentIds.has(conv.agentId)) {
+    return { applied: false, sidecarsAdded: 0, skipReason: "agent already exists on Host" };
+  }
+  const stagedPath = path.join(input.stagingRoot, conv.stagedAgentRelPath);
+  const readRes = await readRegularBytesCapped(stagedPath, MAX_STAGED_FILE_BYTES);
+  if (readRes.kind !== "ok") {
+    return { applied: false, sidecarsAdded: 0, skipReason: `staged agent ${readRes.kind}` };
+  }
+  let parsedAgent;
+  try {
+    parsedAgent = parseStoredAgentRecord(JSON.parse(readRes.bytes.toString("utf8")) as unknown);
+  } catch {
+    return { applied: false, sidecarsAdded: 0, skipReason: "invalid agent record schema" };
+  }
+  if (parsedAgent.id !== conv.agentId) {
+    return { applied: false, sidecarsAdded: 0, skipReason: "agent id mismatch" };
+  }
+  const cwdCheck = await validateImportedHostPath({
+    rawPath: parsedAgent.cwd,
+    field: "cwd",
+    context: input.pathContext,
+  });
+  if (!cwdCheck.ok) {
+    return { applied: false, sidecarsAdded: 0, skipReason: cwdCheck.reason };
+  }
+  const destPath = path.join(input.paseoHome, conv.destAgentRelPath);
+  const writeOutcome = await writeFileExclusiveNoFollow(destPath, readRes.bytes);
+  if (writeOutcome === "exists") {
+    return { applied: false, sidecarsAdded: 0, skipReason: "destination file already exists" };
+  }
+  input.existingAgentIds.add(conv.agentId);
+  input.budget.filesApplied += 1;
+  input.budget.bytesApplied += readRes.bytes.length;
+
+  let sidecarsAdded = 0;
+  for (const sidecar of conv.sidecars) {
+    const budgetErr = isBudgetExceeded(input.budget);
+    if (budgetErr) {
+      input.skippedItems.push(`${sidecar.destRelPath}: ${budgetErr}`);
+      continue;
+    }
+    const prefix = requiredDestPrefixForSidecar(sidecar.kind);
+    if (
+      !isSafeRelativePath(sidecar.stagedRelPath) ||
+      !isSafeRelativePath(sidecar.destRelPath, prefix)
+    ) {
+      input.skippedItems.push(`${sidecar.destRelPath}: invalid sidecar path`);
+      continue;
+    }
+    const scRes = await readRegularBytesCapped(
+      path.join(input.stagingRoot, sidecar.stagedRelPath),
+      MAX_STAGED_FILE_BYTES,
+    );
+    if (scRes.kind !== "ok") {
+      input.skippedItems.push(`${sidecar.destRelPath}: staged sidecar ${scRes.kind}`);
+      continue;
+    }
+    const valid = validateAgentSidecar(
+      sidecar.kind,
+      sidecar.destRelPath,
+      conv.agentId,
+      scRes.bytes,
+    );
+    if (!valid.ok) {
+      input.skippedItems.push(`${sidecar.destRelPath}: ${valid.reason}`);
+      continue;
+    }
+    const scWrite = await writeFileExclusiveNoFollow(
+      path.join(input.paseoHome, sidecar.destRelPath),
+      scRes.bytes,
+    );
+    if (scWrite === "written") {
+      sidecarsAdded += 1;
+      input.budget.filesApplied += 1;
+      input.budget.bytesApplied += scRes.bytes.length;
+    }
+  }
+
+  return { applied: true, sidecarsAdded };
+}
+
+async function applyOneStagedSchedule(input: {
+  paseoHome: string;
+  stagingRoot: string;
+  sched: StagedScheduleEntry;
+  pathContext: ImportedPathValidationContext;
+  budget: ApplyBudget;
+  skippedItems: string[];
+}): Promise<boolean> {
+  const { sched } = input;
+  const budgetErr = isBudgetExceeded(input.budget);
+  if (budgetErr) {
+    input.skippedItems.push(`schedule ${sched.scheduleId}: ${budgetErr}`);
+    return false;
+  }
+  if (
+    !isSafeRelativePath(sched.stagedRelPath) ||
+    !isSafeRelativePath(sched.destRelPath, "schedules/")
+  ) {
+    input.skippedItems.push(`schedule ${sched.scheduleId}: invalid staged schedule path`);
+    return false;
+  }
+  try {
+    const readRes = await readRegularBytesCapped(
+      path.join(input.stagingRoot, sched.stagedRelPath),
+      MAX_STAGED_FILE_BYTES,
+    );
+    if (readRes.kind !== "ok") {
+      input.skippedItems.push(`schedule ${sched.scheduleId}: staged file ${readRes.kind}`);
+      return false;
+    }
+    const parsed = StoredScheduleSchema.safeParse(JSON.parse(readRes.bytes.toString("utf8")));
+    if (!parsed.success || parsed.data.id !== sched.scheduleId) {
+      input.skippedItems.push(`schedule ${sched.scheduleId}: invalid schedule schema`);
+      return false;
+    }
+    if (parsed.data.target.type === "new-agent" && parsed.data.target.config.cwd) {
+      const cwdCheck = await validateImportedHostPath({
+        rawPath: parsed.data.target.config.cwd,
+        field: "target.config.cwd",
+        context: input.pathContext,
+      });
+      if (!cwdCheck.ok) {
+        input.skippedItems.push(`schedule ${sched.scheduleId}: ${cwdCheck.reason}`);
+        return false;
+      }
+    }
+    const writeOutcome = await writeFileExclusiveNoFollow(
+      path.join(input.paseoHome, sched.destRelPath),
+      readRes.bytes,
+    );
+    if (writeOutcome !== "written") return false;
+    input.budget.filesApplied += 1;
+    input.budget.bytesApplied += readRes.bytes.length;
+    return true;
+  } catch (error) {
+    input.skippedItems.push(
+      `schedule ${sched.scheduleId}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    return false;
+  }
+}
+
+async function applyStagedConversationsAndSchedules(input: {
+  paseoHome: string;
+  payload: DevRegistryImportPayload;
+  pathContext: ImportedPathValidationContext;
+  budget: ApplyBudget;
+  skippedItems: string[];
+}): Promise<{
+  conversationsAdded: number;
+  sidecarsAdded: number;
+  schedulesAdded: number;
+  appliedAgentIds: string[];
+  skippedConversations: string[];
+}> {
+  const appliedAgentIds: string[] = [];
+  const skippedConversations: string[] = [];
+  let conversationsAdded = 0;
+  let sidecarsAdded = 0;
+  let schedulesAdded = 0;
+
+  const hasConversations = (input.payload.conversations?.length ?? 0) > 0;
+  const hasSchedules = (input.payload.schedules?.length ?? 0) > 0;
+  if (!hasConversations && !hasSchedules) {
+    return {
+      conversationsAdded,
+      sidecarsAdded,
+      schedulesAdded,
+      appliedAgentIds,
+      skippedConversations,
+    };
+  }
+  if (!input.payload.stagingDirName) {
+    input.skippedItems.push("staged conversations/schedules skipped: missing stagingDirName");
+    return {
+      conversationsAdded,
+      sidecarsAdded,
+      schedulesAdded,
+      appliedAgentIds,
+      skippedConversations,
+    };
+  }
+
+  const stagingRoot = path.join(
+    input.paseoHome,
+    DEV_IMPORT_STAGING_DIR,
+    input.payload.stagingDirName,
+  );
+  const existingAgentIds = hasConversations
+    ? await scanExistingHostAgentIds(input.paseoHome)
+    : new Set<string>();
+
+  for (const conv of input.payload.conversations ?? []) {
+    const budgetErr = isBudgetExceeded(input.budget);
+    if (budgetErr) {
+      skippedConversations.push(`${conv.agentId}: ${budgetErr}`);
+      input.skippedItems.push(`agent ${conv.agentId}: ${budgetErr}`);
+      continue;
+    }
+    try {
+      const outcome = await applyStagedConversation({
+        paseoHome: input.paseoHome,
+        stagingRoot,
+        conv,
+        existingAgentIds,
+        pathContext: input.pathContext,
+        budget: input.budget,
+        skippedItems: input.skippedItems,
+      });
+      if (outcome.applied) {
+        conversationsAdded += 1;
+        sidecarsAdded += outcome.sidecarsAdded;
+        appliedAgentIds.push(conv.agentId);
+      } else if (outcome.skipReason) {
+        skippedConversations.push(`${conv.agentId}: ${outcome.skipReason}`);
+        input.skippedItems.push(`agent ${conv.agentId}: ${outcome.skipReason}`);
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      skippedConversations.push(`${conv.agentId}: ${reason}`);
+      input.skippedItems.push(`agent ${conv.agentId}: ${reason}`);
+    }
+  }
+
+  for (const sched of input.payload.schedules ?? []) {
+    const applied = await applyOneStagedSchedule({
+      paseoHome: input.paseoHome,
+      stagingRoot,
+      sched,
+      pathContext: input.pathContext,
+      budget: input.budget,
+      skippedItems: input.skippedItems,
+    });
+    if (applied) schedulesAdded += 1;
+  }
+
+  await rm(stagingRoot, { recursive: true, force: true }).catch(() => {});
+  return {
+    conversationsAdded,
+    sidecarsAdded,
+    schedulesAdded,
+    appliedAgentIds,
+    skippedConversations,
+  };
+}
+
 async function quarantineRejectedImport(input: {
   projectsDir: string;
   importPath: string;
@@ -371,7 +859,7 @@ async function quarantineRejectedImport(input: {
   ).catch(() => {});
   input.logger?.error(
     { err: input.error, importId: input.importId, quarantinedFile },
-    "Quarantined rejected staged Dev migration registry import",
+    "Quarantined rejected staged Dev migration import",
   );
   return {
     applied: false,
@@ -388,18 +876,20 @@ export async function readDevRegistryImportStatus(
   const projectsDir = path.join(paseoHome, "projects");
   const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
   const receiptPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME);
-  const importCheck = await readRegularFileCapped(importPath, 1).catch(() => ({
+  const importCheck = await readRegularBytesCapped(importPath, 1).catch(() => ({
     kind: "missing" as const,
   }));
   const pendingFileExists = importCheck.kind !== "missing";
-  const receiptRes = await readRegularFileCapped(receiptPath, MAX_RECEIPT_BYTES).catch(() => ({
+  const receiptRes = await readRegularBytesCapped(receiptPath, MAX_RECEIPT_BYTES).catch(() => ({
     kind: "missing" as const,
   }));
   if (receiptRes.kind !== "ok") {
     return { pendingFileExists };
   }
   try {
-    const parsed = DevRegistryImportReceiptSchema.safeParse(JSON.parse(receiptRes.content));
+    const parsed = DevRegistryImportReceiptSchema.safeParse(
+      JSON.parse(receiptRes.bytes.toString("utf8")),
+    );
     return { pendingFileExists, ...(parsed.success ? { receipt: parsed.data } : {}) };
   } catch {
     return { pendingFileExists };
@@ -407,17 +897,42 @@ export async function readDevRegistryImportStatus(
 }
 
 /**
- * Applies any validated Dev-container registry import staged by the installation coordinator
- * before the Host daemon loads its in-memory project, workspace, and label caches.
- * Never throws so a malformed or rejected import file can never prevent Host startup.
+ * Applies any validated Dev-container migration import staged by the installation coordinator
+ * before the Host daemon loads its in-memory project, workspace, label, agent, queue, and schedule stores.
+ * Bounded in time and size, applied per conversation, and fail-open so a malformed or rejected
+ * import can never prevent Host startup.
  */
+async function resolveApplyProjectsRoot(
+  paseoHome: string,
+  overrideRoot?: string,
+): Promise<string | undefined> {
+  if (overrideRoot && path.isAbsolute(overrideRoot)) return overrideRoot;
+  const res = await readRegularBytesCapped(path.join(paseoHome, "projects-folder.json"), 64 * 1024);
+  if (res.kind !== "ok") return undefined;
+  try {
+    const parsed = JSON.parse(res.bytes.toString("utf8")) as {
+      root?: unknown;
+      folder?: unknown;
+      path?: unknown;
+    };
+    let candidate: string | undefined;
+    if (typeof parsed.root === "string") candidate = parsed.root;
+    else if (typeof parsed.folder === "string") candidate = parsed.folder;
+    else if (typeof parsed.path === "string") candidate = parsed.path;
+    return candidate && path.isAbsolute(candidate) ? candidate : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function applyPendingDevRegistryImport(
   paseoHome: string,
   logger?: Logger,
+  options?: ApplyDevImportOptions,
 ): Promise<DevRegistryImportResult> {
   const projectsDir = path.join(paseoHome, "projects");
   const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
-  const readRes = await readRegularFileCapped(importPath, MAX_IMPORT_BYTES);
+  const readRes = await readRegularBytesCapped(importPath, MAX_IMPORT_BYTES);
   if (readRes.kind === "missing") {
     return { applied: false, projectsAdded: 0, workspacesAdded: 0, labelsAdded: 0 };
   }
@@ -426,7 +941,7 @@ export async function applyPendingDevRegistryImport(
       projectsDir,
       importPath,
       unlinkOnly: readRes.kind === "symlink",
-      error: `Refused ${readRes.kind} staged Dev registry import file.`,
+      error: `Refused ${readRes.kind} staged Dev migration import file.`,
       logger,
     });
   }
@@ -434,28 +949,54 @@ export async function applyPendingDevRegistryImport(
   let parsedImportId: string | undefined;
   let parsedSourceDigest: string | undefined;
   try {
-    const rawJson = JSON.parse(readRes.content) as Record<string, unknown> | null;
+    const rawJson = JSON.parse(readRes.bytes.toString("utf8")) as Record<string, unknown> | null;
     if (rawJson && typeof rawJson === "object") {
       if (typeof rawJson.importId === "string") parsedImportId = rawJson.importId;
       if (typeof rawJson.sourceDigest === "string") parsedSourceDigest = rawJson.sourceDigest;
     }
     const payload = DevRegistryImportSchema.parse(rawJson);
+    const effectiveProjectsRoot = await resolveApplyProjectsRoot(
+      paseoHome,
+      options?.projectsRoot ?? options?.root,
+    );
+    const pathContext = await createImportedPathValidationContext({
+      projectsRoot: effectiveProjectsRoot,
+      hostPaseoHome: paseoHome,
+    });
+    const skippedItems: string[] = [];
+    const budget: ApplyBudget = {
+      deadlineMs: Date.now() + (options?.maxDurationMs ?? MAX_APPLY_DURATION_MS),
+      filesApplied: 0,
+      bytesApplied: 0,
+    };
+
     const { added: projectsAdded, projectIdRemap } = await mergeImportedProjects({
       paseoHome,
       importId: payload.importId,
       incoming: payload.projects,
       projectKeyBackfills: payload.projectKeyBackfills,
+      pathContext,
+      skippedItems,
     });
-    const workspacesAdded = await mergeImportedWorkspaces({
+    const { added: workspacesAdded, workspaceIdRemap } = await mergeImportedWorkspaces({
       paseoHome,
       importId: payload.importId,
       incoming: payload.workspaces,
       projectIdRemap,
+      pathContext,
+      skippedItems,
     });
     const labelsAdded = await mergeImportedLabels({
       paseoHome,
       importId: payload.importId,
       incoming: payload.labels,
+    });
+    const stagedOutcome = await applyStagedConversationsAndSchedules({
+      paseoHome,
+      payload,
+      pathContext,
+      budget,
+      skippedItems,
     });
 
     const appliedReceipt: DevRegistryImportReceipt = {
@@ -465,9 +1006,20 @@ export async function applyPendingDevRegistryImport(
       sourceDigest: payload.sourceDigest,
       appliedAt: new Date().toISOString(),
       projectIdMap: Object.fromEntries(projectIdRemap),
+      ...(workspaceIdRemap.size > 0
+        ? { workspaceIdMap: Object.fromEntries(workspaceIdRemap) }
+        : {}),
       projectsAdded,
       workspacesAdded,
       labelsAdded,
+      conversationsAdded: stagedOutcome.conversationsAdded,
+      sidecarsAdded: stagedOutcome.sidecarsAdded,
+      schedulesAdded: stagedOutcome.schedulesAdded,
+      appliedAgentIds: stagedOutcome.appliedAgentIds,
+      ...(stagedOutcome.skippedConversations.length > 0
+        ? { skippedConversations: stagedOutcome.skippedConversations }
+        : {}),
+      ...(skippedItems.length > 0 ? { skippedItems } : {}),
     };
     await writeJsonFileAtomic(
       path.join(projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME),
@@ -475,10 +1027,28 @@ export async function applyPendingDevRegistryImport(
     );
     await rm(importPath, { force: true });
     logger?.info(
-      { importId: payload.importId, projectsAdded, workspacesAdded, labelsAdded },
-      "Applied staged Dev migration registry import on Host startup",
+      {
+        importId: payload.importId,
+        projectsAdded,
+        workspacesAdded,
+        labelsAdded,
+        conversationsAdded: stagedOutcome.conversationsAdded,
+        sidecarsAdded: stagedOutcome.sidecarsAdded,
+        schedulesAdded: stagedOutcome.schedulesAdded,
+        skippedCount: skippedItems.length,
+      },
+      "Applied staged Dev migration import on Host startup",
     );
-    return { applied: true, projectsAdded, workspacesAdded, labelsAdded };
+    return {
+      applied: true,
+      projectsAdded,
+      workspacesAdded,
+      labelsAdded,
+      conversationsAdded: stagedOutcome.conversationsAdded,
+      sidecarsAdded: stagedOutcome.sidecarsAdded,
+      schedulesAdded: stagedOutcome.schedulesAdded,
+      ...(skippedItems.length > 0 ? { skippedItems } : {}),
+    };
   } catch (error) {
     return quarantineRejectedImport({
       projectsDir,
@@ -501,16 +1071,17 @@ export function isHostDaemonEligibleForDevRegistryImport(paseoHome: string): boo
 export async function applyPendingDevRegistryImportOnHostStartup(
   paseoHome: string,
   logger?: Logger,
+  options?: ApplyDevImportOptions,
 ): Promise<DevRegistryImportResult> {
   if (!isHostDaemonEligibleForDevRegistryImport(paseoHome)) {
     const projectsDir = path.join(paseoHome, "projects");
     const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
-    const check = await readRegularFileCapped(importPath, 1).catch(() => ({
+    const check = await readRegularBytesCapped(importPath, 1).catch(() => ({
       kind: "missing" as const,
     }));
     if (check.kind !== "missing") {
       const error =
-        "Staged Dev registry import was refused because this daemon is not a Host daemon.";
+        "Staged Dev migration import was refused because this daemon is not a Host daemon.";
       await writeJsonFileAtomic(path.join(projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME), {
         version: 1,
         status: "failed",
@@ -522,5 +1093,5 @@ export async function applyPendingDevRegistryImportOnHostStartup(
     }
     return { applied: false, projectsAdded: 0, workspacesAdded: 0, labelsAdded: 0 };
   }
-  return applyPendingDevRegistryImport(paseoHome, logger);
+  return applyPendingDevRegistryImport(paseoHome, logger, options);
 }

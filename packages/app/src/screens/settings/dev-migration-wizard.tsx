@@ -17,7 +17,6 @@ import {
   buildMigrationReceiptNotices,
   canRetireWithoutDataMigration,
   canSkipDataMigration,
-  collectMigrationExcludableItems,
   formatMigrationBytes as formatBytes,
   initialStepFor,
   shouldAutoInspectOnOpen,
@@ -39,6 +38,17 @@ function unavailableDescription(reason?: DevMigrationInventory["unavailableReaso
 }
 
 function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
+  if (inventory.python3Missing) {
+    return (
+      <View style={styles.card} testID="dev-migration-python3-missing">
+        <Text style={styles.cardTitle}>Python 3 required on Host</Text>
+        <Text style={styles.errorText}>
+          {inventory.python3Detail ??
+            "Install Python 3 (or Xcode Command Line Tools on macOS) on this Host, then click Rescan Dev data."}
+        </Text>
+      </View>
+    );
+  }
   if (inventory.sourceKind === "unavailable") {
     return (
       <View style={styles.card}>
@@ -52,8 +62,11 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
       "Conversations",
       `${inventory.conversations} total (${inventory.newConversations} new, ${inventory.alreadyOnHostConversations} already on Host)`,
     ],
-    ["Journals", String(inventory.journals)],
-    ["Uploads & artifacts", `${inventory.uploads} uploads · ${inventory.creations} creations`],
+    [
+      "Journals & queues",
+      `${inventory.journals} journals · ${inventory.messageQueues ?? 0} queues`,
+    ],
+    ["Uploads & attachments", `${inventory.uploads} files`],
     ["Projects & schedules", `${inventory.projects} projects · ${inventory.schedules} schedules`],
     ["Provider transcripts", String(inventory.providerFiles)],
     ["Total size", formatBytes(inventory.totalBytes)],
@@ -73,6 +86,13 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
           <Text style={styles.statValue}>{value}</Text>
         </View>
       ))}
+      {inventory.devContainerRunning ? (
+        <Text style={styles.errorText} testID="dev-migration-container-running">
+          {inventory.runningAgents?.length
+            ? `Dev container is still running (active agents: ${inventory.runningAgents.join(", ")}). Stop the Dev container in Docker after they finish, then click Rescan Dev data.`
+            : "Dev container is still running. Stop the Dev container in Docker so its data cannot change during migration, then click Rescan Dev data."}
+        </Text>
+      ) : null}
       {(inventory.unreadablePaths?.length ?? 0) > 0 ? (
         <Text style={styles.errorText}>
           {`Unreadable: ${inventory.unreadablePaths!.join(", ")}`}
@@ -109,9 +129,8 @@ function MigrationReceipt({
         {`${result.conversationsMigrated} new conversations moved (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
       </Text>
       <Text style={styles.hint}>
-        Conversations arrive as readable Host history. Same-account Claude or Codex threads mapped
-        to an existing Host account can continue on Host; unmapped Dev-only accounts or
-        container-only paths and tools require starting a fresh thread on Host.
+        Migrated conversations and provider transcripts arrive as readable history only on the Host;
+        start a fresh thread on the Host to continue work.
       </Text>
       {notices.map((notice) => (
         <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
@@ -127,7 +146,7 @@ function MigrationReceipt({
             disabled={busy}
             testID="dev-migration-leave-out-conflicts"
           >
-            {busy ? "Updating…" : "Leave these items out & continue"}
+            {busy ? "Updating…" : "Leave out all current conflicts & continue"}
           </Button>
         </View>
       ) : null}
@@ -215,7 +234,12 @@ function InspectStep({
             variant="default"
             size="sm"
             onPress={onNextMigrate}
-            disabled={busy || !inventory}
+            disabled={
+              busy ||
+              !inventory ||
+              Boolean(inventory.python3Missing) ||
+              Boolean(inventory.devContainerRunning)
+            }
             testID="dev-migration-next-migrate"
           >
             Continue to move data
@@ -241,11 +265,11 @@ function MigrateStep({
     <View style={styles.section}>
       <Text style={styles.lead}>Move conversations and data to your Host</Text>
       <Text style={styles.hint}>
-        Vorteo holds Dev idle while copying, creates a timestamped pre-migration backup, verifies
-        checksums, never overwrites existing Host files, pauses active schedules, and remaps
-        container workspace paths. Conversations arrive as readable Host history; same-account
-        Claude or Codex threads mapped to an existing Host account can continue on Host, while
-        unmapped Dev-only accounts or container-only paths/tools need a fresh thread.
+        Requires the Dev container to be stopped in Docker. Vorteo creates a timestamped
+        pre-migration backup, stages conversations, registries, and paused schedules for the next
+        Host restart, never overwrites existing Host files, and remaps container workspace paths.
+        Migrated conversations and transcripts arrive as readable history only on the Host; start a
+        fresh thread on the Host to continue work.
       </Text>
       {inventory ? <InventorySummary inventory={inventory} /> : null}
       <View style={styles.actions}>
@@ -253,7 +277,9 @@ function MigrateStep({
           variant="default"
           size="sm"
           onPress={onMigrate}
-          disabled={busy}
+          disabled={
+            busy || Boolean(inventory?.python3Missing) || Boolean(inventory?.devContainerRunning)
+          }
           testID="dev-migration-run-move"
         >
           {busy ? "Moving data to Host…" : "Move data to Host"}
@@ -606,13 +632,11 @@ export function DevMigrationWizard({
 
   const handleLeaveOutConflicts = useCallback(() => {
     if (!client || !status || busy) return;
-    const excludeConflictPaths = collectMigrationExcludableItems(status.migration?.result);
-    if (excludeConflictPaths.length === 0) return;
     void runAction(async () => {
       const next = await client.changeDevEnvironment({
         action: "migrate-data",
         revision: status.revision,
-        excludeConflictPaths,
+        excludeAllConflicts: true,
       });
       setStatus(next);
       setStep("dispose");

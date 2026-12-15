@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DevEnvironmentChangeSchema } from "@getpaseo/protocol/dev-environment";
+import { InstallationSettingsSnapshotSchema } from "@getpaseo/protocol/installation-settings";
 import {
   chmod,
   mkdir,
@@ -26,6 +27,8 @@ import {
   resolveHostPinnedVersion,
 } from "./dev-migration.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { MessageQueueStore, queueRecordFileName } from "../message-queue/store.js";
+import { ScheduleStore } from "../schedule/store.js";
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "../workspace-registry.js";
 import {
   applyPendingDevRegistryImport,
@@ -248,7 +251,7 @@ describe("Legacy Dev container migration", () => {
         makeStoredAgent("agent-conflict", "/Users/host/existing", "Host Authoritative"),
       ),
     );
-    await writeFile(path.join(devPaseo, "agent-journals", "agent-new.json"), '{"entries":[]}');
+    await writeFile(path.join(devPaseo, "agent-journals", "agent-new.json"), "[]");
     await writeFile(path.join(devPaseo, "uploads", "u1", "shot.txt"), "frame-data");
     await writeFile(
       path.join(devHome, ".claude", "projects", "demo", "session.jsonl"),
@@ -289,12 +292,14 @@ describe("Legacy Dev container migration", () => {
       hostProjectsRoot: hostProjects,
     });
     expect(first.result.conversationsMigrated).toBe(1);
-    expect(first.result.conversationsSkipped).toBe(1);
+    expect(first.result.conversationsSkipped).toBe(0);
     expect(first.result.conflictsCount).toBe(1);
     expect(first.result.conflictPaths?.[0]).toMatch(/^agents\/agent-conflict\.json/);
     expect(first.result.cwdRemapped).toBe(1);
     expect(first.result.providerFilesMigrated).toBe(2);
     expect(first.result.symlinksRejected).toBe(2);
+    // Live Host agents/ is NOT written underneath a running Host daemon; staged only when clean!
+    await expect(readFile(path.join(hostPaseo, "agents", "agent-new.json"))).rejects.toThrow();
 
     // Non-inert executable/config/credential files NEVER reached Host
     await expect(
@@ -317,7 +322,8 @@ describe("Legacy Dev container migration", () => {
     ) as { title: string };
     expect(preserved.title).toBe("Host Authoritative");
 
-    // Reconcile conflict (remove stale Dev duplicate), re-run migration -> 0 copied, 0 conflicts!
+    // Reconcile conflict (remove stale Dev duplicate), re-run migration -> stages cleanly,
+    // apply Host startup import, then third run skips cleanly with 0 copied!
     await rm(path.join(devPaseo, "agents", "agent-conflict.json"));
     const second = await migrateLegacyDevData({
       source,
@@ -327,9 +333,25 @@ describe("Legacy Dev container migration", () => {
       backupBaseDir: backupBase,
       hostProjectsRoot: hostProjects,
     });
-    expect(second.result.filesCopied).toBe(0);
     expect(second.result.conflictsCount).toBe(0);
-    expect(second.result.conversationsSkipped).toBe(1);
+    expect(second.result.registryImportPending).toBe(true);
+    const applied = await applyPendingDevRegistryImport(hostPaseo, undefined, {
+      projectsRoot: hostProjects,
+    });
+    expect(applied.applied).toBe(true);
+    expect(applied.conversationsAdded).toBe(1);
+
+    const third = await migrateLegacyDevData({
+      source,
+      hostPaseoHome: hostPaseo,
+      hostOsHome,
+      stateDir,
+      backupBaseDir: backupBase,
+      hostProjectsRoot: hostProjects,
+    });
+    expect(third.result.filesCopied).toBe(0);
+    expect(third.result.conflictsCount).toBe(0);
+    expect(third.result.conversationsSkipped).toBe(1);
   });
 
   it("reports unreadable entries and blocks destructive cutover until reconciled", async () => {
@@ -538,16 +560,19 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/Verified Dev data migration and backup are required/i);
     expect(lifecycle.status().state).toBe("active");
 
-    // 2. Inspect + migrate data cleanly
+    // 2. Inspect + stop container + migrate data cleanly + apply Host startup import
     const inspected = await lifecycle.transition({
       action: "inspect-migration",
       revision: lifecycle.status().revision,
     });
+    expect(inspected.migration?.inventory?.devContainerRunning).toBe(true);
+    dockerState.running = false;
     const migrated = await lifecycle.transition({
       action: "migrate-data",
       revision: inspected.revision,
     });
     expect(migrated.migration?.result?.conversationsMigrated).toBe(1);
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
 
     // 3. Refuses conversion if Dev data changes AFTER migration (sourceDigest mismatch)
     await writeFile(
@@ -567,6 +592,8 @@ describe("Legacy Dev container migration", () => {
       revision: lifecycle.status().revision,
     });
     expect(remigrated.migration?.result?.conversationsMigrated).toBe(1);
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
+    dockerState.running = true;
 
     // 4. Refuses conversion when container is missing (identify returns null)
     dockerState.present = false;
@@ -776,6 +803,9 @@ describe("Legacy Dev container migration", () => {
     await writeFile(devAgentPath, origBytes);
     await utimes(devAgentPath, origStat.atime, origStat.mtime);
 
+    // Apply Host startup import first so cutover reaches backup/receipt/direct-copy checks
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
+
     // 4. Emptied backup directory (dir still exists!) MUST block remove & convert!
     const backupFile = path.join(backupDir, "paseo", "agents", "conv-1.json");
     const savedBackupBytes = await readFile(backupFile);
@@ -801,18 +831,24 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/receipt is corrupt/i);
     await writeFile(receiptPath, savedReceipt);
 
-    // 6. Tampered migrated Host file MUST block remove & convert!
-    const hostAgentFile = path.join(f.hostHome, "agents", "conv-1.json");
-    const savedHostBytes = await readFile(hostAgentFile);
-    await writeFile(hostAgentFile, "{}");
+    // 6. Tampered direct Host upload file (not staged) MUST block remove!
+    await mkdir(path.join(f.devPaseo, "uploads"), { recursive: true });
+    await writeFile(path.join(f.devPaseo, "uploads", "blob.bin"), "original-blob");
+    const withUpload = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    expect(withUpload.migration?.result?.uploadsMigrated).toBe(1);
+    const hostUploadFile = path.join(f.hostHome, "uploads", "blob.bin");
+    await writeFile(hostUploadFile, "tampered-blob");
     await expect(
       lifecycle.transition({
         action: "remove",
-        revision: lifecycle.status().revision,
+        revision: withUpload.revision,
         confirmRemoval: true,
       }),
     ).rejects.toThrow(/Migrated Host content mismatch/i);
-    await writeFile(hostAgentFile, savedHostBytes);
+    await writeFile(hostUploadFile, "original-blob");
 
     // 7. Unavailable source MUST block convert AND remove when containerHome is configured!
     const movedDevHome = path.join(f.root, "dev-home-moved");
@@ -1153,11 +1189,12 @@ describe("Legacy Dev container migration", () => {
 
     // Simulate tracked Host restart startup hook consuming dev-migration-import.json
     const applied = await applyPendingDevRegistryImport(hostHome);
-    expect(applied).toEqual({
+    expect(applied).toMatchObject({
       applied: true,
       projectsAdded: 1,
       workspacesAdded: 1,
       labelsAdded: 1,
+      conversationsAdded: 1,
     });
     await expect(
       stat(path.join(hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
@@ -1286,7 +1323,7 @@ describe("Legacy Dev container migration", () => {
         revision: migrated.revision,
         confirmRemoval: true,
       }),
-    ).rejects.toThrow(/file conflict/i);
+    ).rejects.toThrow(/conflict\(s\)/i);
   });
 
   it("refuses replacement containers on old-pin-present, mount-mismatch, server-id-mismatch, one-off label, or resume/convert, and re-verifies Dev digest on retry", async () => {
@@ -1374,6 +1411,7 @@ describe("Legacy Dev container migration", () => {
       });
       if (lc.status().migration?.stage !== "migrated") {
         await lc.transition({ action: "migrate-data", revision: lc.status().revision });
+        await applyPendingDevRegistryImport(f.hostHome);
       }
       const pending = await lc.transition({
         action: "remove",
@@ -1427,11 +1465,15 @@ describe("Legacy Dev container migration", () => {
       dockerCommand: retryDocker,
     });
 
-    // Migrate cleanly, then convert-to-node MUST still refuse replacement container
+    // Migrate cleanly while stopped (conv-1 already applied in loop above, so rerun skips cleanly),
+    // then start container and verify convert-to-node refuses replacement container
+    running = false;
     const migrated = await lifecycle.transition({
       action: "migrate-data",
       revision: lifecycle.status().revision,
     });
+    await applyPendingDevRegistryImport(f.hostHome);
+    running = true;
     await expect(
       lifecycle.transition({
         action: "convert-to-node",
@@ -1463,11 +1505,12 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/changed after migration/i);
     expect(presentId).toBe(recreatedId);
 
-    // Re-migrate the new thread, then simulate a SECOND Compose recreation before retry -> succeeds!
+    // Re-migrate the new thread, apply Host startup import, then simulate a SECOND Compose recreation -> succeeds!
     const remigrated = await lifecycle.transition({
       action: "migrate-data",
       revision: lifecycle.status().revision,
     });
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
     const secondRecreatedId = "8".repeat(64);
     presentId = secondRecreatedId;
     const completed = await lifecycle.transition({
@@ -1602,7 +1645,9 @@ describe("Legacy Dev container migration", () => {
     });
     const corruptRes = withCorrupt.migration!.result!;
     expect(corruptRes.conflictsCount).toBe(1);
-    expect(corruptRes.conflictPaths).toContain("agents/broken-agent.json: invalid Dev agent JSON");
+    expect(corruptRes.conflictPaths).toContain(
+      "agents/broken-agent.json: invalid agent record JSON or schema",
+    );
     // Neither guest-planted file reached Host!
     await expect(
       stat(path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
@@ -1621,8 +1666,8 @@ describe("Legacy Dev container migration", () => {
     const cleanRes = clean.migration!.result!;
     expect(cleanRes.conflictsCount).toBe(0);
     expect(cleanRes.projectsMigrated).toBe(1);
+    expect(cleanRes.workspacesMatchedExisting).toBe(1);
     expect(cleanRes.workspacesSkippedExisting).toBe(0);
-    expect(cleanRes.workspacesDuplicateCwd).toBe(1);
     expect(cleanRes.registryImportPending).toBe(true);
 
     // Host-only gate MUST skip startup import when running inside a Dev container (PASEO_NETWORK_MODE)
@@ -1640,14 +1685,15 @@ describe("Legacy Dev container migration", () => {
       else process.env.PASEO_NETWORK_MODE = prevNetworkMode;
     }
 
-    // Apply on Host startup and verify active Dev project was NOT folded into archived Host project
-    // AND Dev host:srv_dev: keys were re-keyed to host:srv_host:
+    // Apply on Host startup and verify active Dev project was NOT folded into archived Host project,
+    // same-cwd Dev workspace WAS folded into existing Host workspace, and host:srv_dev: keys were re-keyed.
     const applied = await applyPendingDevRegistryImportOnHostStartup(f.hostHome);
-    expect(applied).toEqual({
+    expect(applied).toMatchObject({
       applied: true,
       projectsAdded: 1,
-      workspacesAdded: 1,
+      workspacesAdded: 0,
       labelsAdded: 0,
+      conversationsAdded: 1,
     });
     await expect(stat(evilBackupDir)).rejects.toThrow();
 
@@ -1666,11 +1712,7 @@ describe("Legacy Dev container migration", () => {
       path.join(f.hostHome, "projects", "workspaces.json"),
       silentLogger,
     ).list();
-    const addedWorkspace = workspaces.find((w) => w.workspaceId === "wks_dev_demo")!;
-    expect(addedWorkspace.projectId).toBe("prj_dev_active");
-    expect(addedWorkspace.projectMembership!.key).toBe(
-      `host:srv_host:${path.join(hostProjects, "demo")}`,
-    );
+    expect(workspaces.map((w) => w.workspaceId)).toEqual(["wks_host_dup_cwd"]);
 
     // Rerunning migrate-data after Host renamed/moved conv-1 via AgentStorage MUST produce 0 conflicts
     // and NOT create a stale duplicate file at agents/conv-1.json!
@@ -1916,6 +1958,19 @@ describe("Legacy Dev container migration", () => {
           updatedAt: nowIso,
           archivedAt: null,
         },
+        {
+          workspaceId: "wks_worktree_ns",
+          projectId: "prj_forged",
+          cwd: path.join(hostProjects, ".vorteo", "worktrees", "abc123", "live-wt"),
+          worktreeRoot: path.join(hostProjects, ".vorteo", "worktrees", "abc123", "live-wt"),
+          mainRepoRoot: null,
+          kind: "worktree",
+          displayName: "live-wt",
+          isPaseoOwnedWorktree: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
       ]),
     );
 
@@ -1933,21 +1988,28 @@ describe("Legacy Dev container migration", () => {
       revision: lifecycle.status().revision,
     });
     const firstRes = first.migration!.result!;
-    expect(firstRes.conflictsCount).toBe(1);
-    expect(firstRes.conflictPaths![0]).toMatch(/non-container absolute cwd/i);
+    expect(firstRes.conflictsCount).toBe(2);
+    expect(firstRes.conflictPaths!.some((p) => /escapes configured projects root/i.test(p))).toBe(
+      true,
+    );
+    expect(
+      firstRes.conflictPaths!.some((p) => /points into a Vorteo worktrees directory/i.test(p)),
+    ).toBe(true);
 
-    // Owner clicks "Leave these items out & continue" in the wizard
+    // Owner clicks "Leave out all current conflicts & continue" in the wizard
     const resolved = await lifecycle.transition({
       action: "migrate-data",
       revision: first.revision,
-      excludeConflictPaths: firstRes.conflictPaths,
+      excludeAllConflicts: true,
     });
     const res = resolved.migration!.result!;
     expect(res.conflictsCount).toBe(0);
-    expect(res.excludedCount).toBe(1);
+    expect(res.excludedCount).toBe(2);
     expect(res.registryImportPending).toBe(true);
 
-    const applied = await applyPendingDevRegistryImport(f.hostHome);
+    const applied = await applyPendingDevRegistryImport(f.hostHome, undefined, {
+      projectsRoot: hostProjects,
+    });
     expect(applied).toMatchObject({ applied: true, projectsAdded: 1, workspacesAdded: 1 });
 
     const logger = createSilentLogger();
@@ -1972,30 +2034,69 @@ describe("Legacy Dev container migration", () => {
     expect(workspaces[0]!.mainRepoRoot).toBe(path.join(hostProjects, "repo"));
   });
 
-  it("releases upgrade.lock and Dev idle hold promptly when the dir_fd helper stalls past its per-chunk timeout", async () => {
+  it("refuses running Dev containers naming running agents, detects missing python3, recovers stale upgrade.lock, and releases lock on helper stall", async () => {
     const f = await setupLifecycleFixture();
-    let holdReleased = false;
-    const withIdleContainer = vi.fn(async (_cfg, _id, action: () => Promise<void>) => {
-      try {
-        await action();
-      } finally {
-        holdReleased = true;
-      }
-    });
+    let containerRunning = true;
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       if (args[0] === "container" && args[1] === "ls") return f.containerId;
       if (args[0] === "container" && args[1] === "inspect") {
-        return JSON.stringify({ Id: f.containerId, State: { Running: true } });
+        return JSON.stringify({ Id: f.containerId, State: { Running: containerRunning } });
       }
       return "";
     };
+
+    // 1. Missing python3 is detected in Step 1 inspect and blocks Step 2 cleanly
+    const noPythonLc = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+      python3Check: async () => ({
+        available: false,
+        detail: "Install Xcode Command Line Tools (`xcode-select --install`) first.",
+      }),
+    });
+    const noPyInspect = await noPythonLc.transition({
+      action: "inspect-migration",
+      revision: noPythonLc.status().revision,
+    });
+    expect(noPyInspect.migration?.inventory?.python3Missing).toBe(true);
+    expect(noPyInspect.migration?.inventory?.python3Detail).toMatch(/xcode-select/i);
+
+    // 2. Running Dev container refuses Step 2 naming running agents (Design Change A)
+    const runningLc = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      inspectRunningAgents: async () => ["Release Cut", "Schema Audit"],
+      dockerCommand,
+    });
+    await expect(
+      runningLc.transition({
+        action: "migrate-data",
+        revision: runningLc.status().revision,
+      }),
+    ).rejects.toThrow(/Release Cut, Schema Audit.*Stop the Dev container in Docker/i);
+
+    // 3. Stale upgrade.lock left by a dead PID is recovered cleanly
+    await mkdir(path.join(f.root, "state"), { recursive: true, mode: 0o700 });
+    await writeFile(
+      path.join(f.root, "state", "upgrade.lock"),
+      JSON.stringify({ pid: 999_999_999, kind: "dev-environment" }) + "\n",
+    );
+
+    // 4. Stalled dir_fd helper on stopped container rejects promptly and releases upgrade.lock
+    containerRunning = false;
     const stallingLifecycle = createDevEnvironmentLifecycle({
       configFile: f.configFile,
       setupFile: f.setupFile,
       hostOsHome: f.hostOsHome,
       assertIdle: vi.fn().mockResolvedValue(undefined),
       activateConfig: vi.fn().mockResolvedValue(undefined),
-      withIdleContainer,
       dockerCommand,
       dirFdOptions: {
         timeoutMs: 250,
@@ -2009,10 +2110,8 @@ describe("Legacy Dev container migration", () => {
         revision: stallingLifecycle.status().revision,
       }),
     ).rejects.toThrow(/timed out/i);
-    expect(withIdleContainer).toHaveBeenCalledOnce();
-    expect(holdReleased).toBe(true);
-    // upgrade.lock MUST have been released so a normal transition immediately succeeds
     await expect(stat(path.join(f.root, "state", "upgrade.lock"))).rejects.toThrow();
+
     const healthy = createDevEnvironmentLifecycle({
       configFile: f.configFile,
       setupFile: f.setupFile,
@@ -2028,7 +2127,7 @@ describe("Legacy Dev container migration", () => {
     expect(inspected.migration?.inventory?.conversations).toBe(1);
   });
 
-  it("applies three-way rerun reconciliation across buckets, pauses migrated schedules, checks append-only transcripts, and tolerates Host deletions", async () => {
+  it("stages per-conversation agents/sidecars/schedules for real Host stores, rejects invalid queues, skips unmigrated-agent sidecars, pauses schedules deterministically, and skips cleanly on rerun", async () => {
     const f = await setupLifecycleFixture();
     const nowIso = "2026-12-10T10:00:00.000Z";
     const hostProjects = path.join(f.root, "host-projects");
@@ -2037,12 +2136,58 @@ describe("Legacy Dev container migration", () => {
       path.join(f.hostHome, "projects-folder.json"),
       JSON.stringify({ root: hostProjects }),
     );
+    // Host has an existing agent "host-own-1"; Dev must NEVER touch its queue or journal
+    await mkdir(path.join(f.hostHome, "agents"), { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "agents", "host-own-1.json"),
+      JSON.stringify(
+        makeStoredAgent("host-own-1", path.join(hostProjects, "host-app"), "Host Own"),
+      ),
+    );
+
     await mkdir(path.join(f.devPaseo, "agent-journals"), { recursive: true });
+    await mkdir(path.join(f.devPaseo, "message-queues"), { recursive: true });
     await mkdir(path.join(f.devPaseo, "schedules"), { recursive: true });
     await mkdir(path.join(f.devHome, ".claude", "projects", "demo"), { recursive: true });
-    await writeFile(path.join(f.devPaseo, "agent-journals", "j-unchanged.json"), '{"v":1}');
-    await writeFile(path.join(f.devPaseo, "agent-journals", "j-dev-only.json"), '{"v":1}');
-    await writeFile(path.join(f.devPaseo, "agent-journals", "j-both.json"), '{"v":1}');
+
+    // Valid journal + valid message queue for migrated agent conv-1
+    await writeFile(
+      path.join(f.devPaseo, "agent-journals", `${encodeURIComponent("conv-1")}.json`),
+      JSON.stringify([
+        {
+          id: "00000000-0000-4000-8000-000000000011",
+          sequence: 1,
+          timestamp: nowIso,
+          text: "Migrated entry",
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "message-queues", queueRecordFileName("conv-1")),
+      JSON.stringify({
+        snapshot: { agentId: "conv-1", revision: 1, paused: false, items: [] },
+        messageIds: [],
+        receipts: [],
+        accepted: [],
+        submissions: [],
+        providerMessageIds: [],
+      }),
+    );
+    // Valid message queue for EXISTING Host agent host-own-1 -> MUST NOT be copied/staged to Host!
+    await writeFile(
+      path.join(f.devPaseo, "message-queues", queueRecordFileName("host-own-1")),
+      JSON.stringify({
+        snapshot: { agentId: "host-own-1", revision: 1, paused: true, items: [] },
+        messageIds: [],
+        receipts: [],
+        accepted: [],
+        submissions: [],
+        providerMessageIds: [],
+      }),
+    );
+    // Invalid guest queue file (bad filename & schema) -> MUST be rejected as excludable conflict!
+    await writeFile(path.join(f.devPaseo, "message-queues", "poison.json"), '{"bad":true}');
+
     await writeFile(
       path.join(f.devHome, ".claude", "projects", "demo", "t1.jsonl"),
       '{"type":"user","line":1}\n',
@@ -2089,66 +2234,86 @@ describe("Legacy Dev container migration", () => {
       dockerCommand,
     });
 
+    // Run 1 catches poison.json as a conflict and writes ZERO files to live Host stores!
     const first = await lifecycle.transition({
       action: "migrate-data",
       revision: lifecycle.status().revision,
     });
-    const firstRes = first.migration!.result!;
-    expect(firstRes.schedulesPaused).toBe(1);
-    expect(firstRes.pausedScheduleNames).toEqual(["Nightly check"]);
-    const hostSched = JSON.parse(
-      await readFile(path.join(f.hostHome, "schedules", "sched1.json"), "utf8"),
-    ) as { status: string; nextRunAt: string | null; target: { config: { cwd: string } } };
-    expect(hostSched.status).toBe("paused");
-    expect(hostSched.nextRunAt).toBeNull();
-    expect(hostSched.target.config.cwd).toBe(path.join(hostProjects, "app"));
+    expect(first.migration!.result!.conflictsCount).toBe(1);
+    expect(first.migration!.result!.conflictPaths![0]).toMatch(/^message-queues\/poison\.json/);
+    await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
+    await expect(stat(path.join(f.hostHome, "schedules", "sched1.json"))).rejects.toThrow();
+    await expect(stat(path.join(f.hostHome, "message-queues", "poison.json"))).rejects.toThrow();
 
-    // 1. Dev unchanged, Host deleted j-unchanged & appended to t1.jsonl
-    await rm(path.join(f.hostHome, "agent-journals", "j-unchanged.json"));
+    // Exclude poison.json via excludeAllConflicts -> stages cleanly for Host startup
+    const clean = await lifecycle.transition({
+      action: "migrate-data",
+      revision: first.revision,
+      excludeAllConflicts: true,
+    });
+    const cleanRes = clean.migration!.result!;
+    expect(cleanRes.conflictsCount).toBe(0);
+    expect(cleanRes.excludedCount).toBe(1);
+    expect(cleanRes.schedulesPaused).toBe(1);
+    expect(cleanRes.pausedScheduleNames).toEqual(["Nightly check"]);
+    expect(cleanRes.registryImportPending).toBe(true);
+    // Live Host stores STILL untouched prior to Host restart!
+    await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
+    await expect(stat(path.join(f.hostHome, "schedules", "sched1.json"))).rejects.toThrow();
+
+    // Simulate Host startup applying staged import, then load through EVERY real Host store!
+    const applied = await applyPendingDevRegistryImport(f.hostHome, undefined, {
+      projectsRoot: hostProjects,
+    });
+    expect(applied).toMatchObject({
+      applied: true,
+      conversationsAdded: 1,
+      sidecarsAdded: 2,
+      schedulesAdded: 1,
+    });
+
+    const logger = createSilentLogger();
+    const agentStorage = new AgentStorage(path.join(f.hostHome, "agents"), logger);
+    const loadedAgent = await agentStorage.get("conv-1");
+    expect(loadedAgent?.id).toBe("conv-1");
+    expect(loadedAgent?.cwd).toBe(path.join(hostProjects, "app"));
+    expect(loadedAgent?.journal).toHaveLength(1);
+
+    const queueStore = new MessageQueueStore(path.join(f.hostHome, "message-queues"));
+    // listAgentIds MUST NOT throw (poison.json never reached Host) and MUST NOT contain host-own-1!
+    expect(await queueStore.listAgentIds()).toEqual(["conv-1"]);
+
+    const scheduleStore = new ScheduleStore(path.join(f.hostHome, "schedules"), logger);
+    const loadedSchedule = await scheduleStore.get("sched1");
+    expect(loadedSchedule?.status).toBe("paused");
+    expect(loadedSchedule?.pausedAt).toBe(nowIso);
+    expect(loadedSchedule?.nextRunAt).toBeNull();
+    expect(
+      loadedSchedule?.target.type === "new-agent" ? loadedSchedule.target.config.cwd : null,
+    ).toBe(path.join(hostProjects, "app"));
+
+    // Mutate Host agent and rewrite transcript legitimately on Host; rerun skips cleanly without overwriting!
+    await mutateAgentViaStorage({
+      hostHome: f.hostHome,
+      agentId: "conv-1",
+      nextTitle: "Host Edited Title",
+      nextCwd: path.join(hostProjects, "app-moved"),
+    });
     const hostTranscript = path.join(f.hostOsHome, ".claude", "projects", "demo", "t1.jsonl");
-    await writeFile(hostTranscript, '{"type":"user","line":1}\n{"type":"assistant","line":2}\n');
-    // 2. Dev changed, Host unchanged (j-dev-only)
-    await writeFile(path.join(f.devPaseo, "agent-journals", "j-dev-only.json"), '{"v":2}');
-    // 3. Both changed (j-both)
-    await writeFile(path.join(f.devPaseo, "agent-journals", "j-both.json"), '{"v":"dev-new"}');
-    await writeFile(path.join(f.hostHome, "agent-journals", "j-both.json"), '{"v":"host-new"}');
+    await writeFile(hostTranscript, '{"type":"compacted"}\n');
 
     const rerun = await lifecycle.transition({
       action: "migrate-data",
-      revision: first.revision,
+      revision: clean.revision,
     });
-    const rerunRes = rerun.migration!.result!;
-    expect(rerunRes.conflictsCount).toBe(0);
-    expect(rerunRes.updatedOnRerunCount).toBe(1);
-    expect(rerunRes.bothChangedKeptHostCount).toBe(1);
-    expect(rerunRes.bothChangedPaths).toEqual(["agent-journals/j-both.json"]);
-    // Deleted Host file was NOT resurrected; Dev-only update applied; Host kept on both-changed; newer Dev saved in backup
-    await expect(
-      stat(path.join(f.hostHome, "agent-journals", "j-unchanged.json")),
-    ).rejects.toThrow();
-    expect(await readFile(path.join(f.hostHome, "agent-journals", "j-dev-only.json"), "utf8")).toBe(
-      '{"v":2}',
+    expect(rerun.migration!.result!.conflictsCount).toBe(0);
+    expect(rerun.migration!.result!.filesCopied).toBe(0);
+    expect(rerun.migration!.result!.registryImportPending).toBe(false);
+    // Host edit was NOT overwritten!
+    const afterRerunAgent = await new AgentStorage(path.join(f.hostHome, "agents"), logger).get(
+      "conv-1",
     );
-    expect(await readFile(path.join(f.hostHome, "agent-journals", "j-both.json"), "utf8")).toBe(
-      '{"v":"host-new"}',
-    );
-    expect(
-      await readFile(
-        path.join(rerun.migration!.backupDir!, "paseo", "agent-journals", "j-both.json"),
-        "utf8",
-      ),
-    ).toBe('{"v":"dev-new"}');
-
-    // Truncating Host .jsonl transcript MUST fail cutover (S5), while appended transcript succeeds!
-    await writeFile(hostTranscript, '{"type":"u"}\n');
-    await expect(
-      lifecycle.transition({
-        action: "remove",
-        revision: rerun.revision,
-        confirmRemoval: true,
-      }),
-    ).rejects.toThrow(/truncated or altered/i);
-    await writeFile(hostTranscript, '{"type":"user","line":1}\n{"type":"assistant","line":2}\n');
+    expect(afterRerunAgent?.title).toBe("Host Edited Title");
 
     const removed = await lifecycle.transition({
       action: "remove",
@@ -2158,13 +2323,18 @@ describe("Legacy Dev container migration", () => {
     expect(removed.state).toBe("removed");
   });
 
-  it("detects first-run agent ID collision across paths and maps managed-account transcripts without copying credentials or creating phantom Host accounts", async () => {
+  it("maps accounts via real InstallationSettingsSnapshotSchema, detects first-run agent ID collision, converges >100 conflicts via persisted exclusions, and turns per-file write errors into excludable conflicts", async () => {
     const f = await setupLifecycleFixture();
     await mkdir(path.join(f.stateDir, "shared-settings"), { recursive: true, mode: 0o700 });
-    await writeFile(
-      path.join(f.stateDir, "shared-settings", "state.json"),
-      JSON.stringify({
-        providers: [
+    const snapshot = InstallationSettingsSnapshotSchema.parse({
+      version: 1,
+      revision: 1,
+      sources: {
+        srv_host: { appliedRevision: 1, pendingRevision: null, error: null },
+        srv_dev: { appliedRevision: 1, pendingRevision: null, error: null },
+      },
+      settings: {
+        providerDefinitions: [
           {
             id: "def-claude-1",
             providerType: "claude",
@@ -2173,10 +2343,24 @@ describe("Legacy Dev container migration", () => {
               srv_dev: "claude-account-dev1",
               srv_host: "claude-account-host1",
             },
+            policy: { label: "Work Claude" },
           },
         ],
-      }),
+        mcp: { injectIntoAgents: false },
+        appendSystemPrompt: "",
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        metadataGeneration: { providers: [] },
+        pluginsEnabled: false,
+        terminalProfiles: [],
+        resourceExclusions: {},
+      },
+    });
+    await writeFile(
+      path.join(f.stateDir, "shared-settings", "state.json"),
+      JSON.stringify(snapshot),
     );
+
     // Host has an unmigrated agent with id "collide-1" in a different directory
     await mkdir(path.join(f.hostHome, "agents", "host-proj"), { recursive: true });
     await writeFile(
@@ -2188,6 +2372,19 @@ describe("Legacy Dev container migration", () => {
       path.join(f.devPaseo, "agents", "dev-proj", "collide-1.json"),
       JSON.stringify(makeStoredAgent("collide-1", "/workspace/proj", "Dev Spoofed ID")),
     );
+    // 110 invalid Dev agent files (>100 conflicts) to prove persisted exclusions converge in one pass
+    for (let i = 0; i < 110; i += 1) {
+      await writeFile(
+        path.join(f.devPaseo, "agents", `bad-${String(i).padStart(3, "0")}.json`),
+        "{bad",
+      );
+    }
+    // Per-file write error: destination parent path on Host is a regular file instead of directory
+    await mkdir(path.join(f.devPaseo, "uploads", "blocked-dir"), { recursive: true });
+    await writeFile(path.join(f.devPaseo, "uploads", "blocked-dir", "img.bin"), "data");
+    await mkdir(path.join(f.hostHome, "uploads"), { recursive: true });
+    await writeFile(path.join(f.hostHome, "uploads", "blocked-dir"), "not-a-directory");
+
     // Dev agent bound to mapped managed account
     const mappedAgent = {
       ...makeStoredAgent("mapped-1", "/workspace/app", "Mapped Account Thread"),
@@ -2233,18 +2430,21 @@ describe("Legacy Dev container migration", () => {
       dockerCommand: vi.fn(async () => ""),
     });
 
+    // Run 1: detects all 112 conflicts (1 collision + 110 corrupt + 1 per-file write error) without aborting!
     const first = await lifecycle.transition({
       action: "migrate-data",
       revision: lifecycle.status().revision,
     });
     const firstRes = first.migration!.result!;
-    expect(firstRes.conflictsCount).toBe(1);
-    expect(firstRes.conflictPaths![0]).toMatch(/agent id "collide-1" already exists on Host/i);
-    // Duplicate file MUST NOT have been written to Host
-    await expect(
-      stat(path.join(f.hostHome, "agents", "dev-proj", "collide-1.json")),
-    ).rejects.toThrow();
-    // Mapped transcript copied to Host's bound account; credentials excluded; no phantom orphan account
+    expect(firstRes.conflictsCount).toBe(112);
+    expect(firstRes.conflictPaths).toHaveLength(112);
+    expect(
+      firstRes.conflictPaths!.some((p) => /agent id "collide-1" already exists on Host/i.test(p)),
+    ).toBe(true);
+    expect(
+      firstRes.conflictPaths!.some((p) => /^uploads\/blocked-dir\/img\.bin: copy failed/i.test(p)),
+    ).toBe(true);
+    // Mapped transcript copied directly to Host's bound account; credentials excluded; no phantom orphan
     expect(
       await readFile(
         path.join(
@@ -2266,20 +2466,32 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow();
     expect(firstRes.unmappedAccountsCount).toBe(1);
     expect(firstRes.unmappedAccountIds).toEqual(["claude-account-orphan"]);
-    // Mapped agent record rewritten to Host's same-account providerId
+
+    // One-click "Leave out all current conflicts" converges all 112 conflicts in one pass!
+    const clean = await lifecycle.transition({
+      action: "migrate-data",
+      revision: first.revision,
+      excludeAllConflicts: true,
+    });
+    expect(clean.migration!.result!.conflictsCount).toBe(0);
+    expect(clean.migration!.result!.excludedCount).toBe(112);
+    expect(clean.migration!.result!.registryImportPending).toBe(true);
+
+    // Apply Host startup import and verify mapped-1 was rewritten to claude-account-host1
+    const applied = await applyPendingDevRegistryImport(f.hostHome);
+    expect(applied.applied).toBe(true);
     const migratedMapped = JSON.parse(
       await readFile(path.join(f.hostHome, "agents", "mapped-1.json"), "utf8"),
     ) as { provider: string; persistence: { provider: string } };
     expect(migratedMapped.provider).toBe("claude-account-host1");
     expect(migratedMapped.persistence.provider).toBe("claude-account-host1");
 
-    // Leaving the collided agent out clears conflicts cleanly
-    const clean = await lifecycle.transition({
+    // Subsequent rerun WITHOUT excludeAllConflicts remembers all 112 persisted exclusions!
+    const rerun = await lifecycle.transition({
       action: "migrate-data",
-      revision: first.revision,
-      excludeConflictPaths: firstRes.conflictPaths,
+      revision: clean.revision,
     });
-    expect(clean.migration!.result!.conflictsCount).toBe(0);
-    expect(clean.migration!.result!.excludedCount).toBe(1);
+    expect(rerun.migration!.result!.conflictsCount).toBe(0);
+    expect(rerun.migration!.result!.excludedCount).toBe(112);
   });
 });

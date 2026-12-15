@@ -1,7 +1,6 @@
 import type { DevMigrationResult } from "@getpaseo/protocol/dev-environment";
 import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
 import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
-import path from "node:path";
 import { z } from "zod";
 import {
   addProjectToIndex,
@@ -14,6 +13,14 @@ import {
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
+import {
+  isContainerLocalPath,
+  resolvePathPreservingMissingTail,
+  validateImportedHostPath,
+  type ImportedPathValidationContext,
+} from "./dev-migration-paths.js";
+
+export { isContainerLocalPath };
 
 export const MERGEABLE_PROJECT_REGISTRIES = new Set([
   "projects/projects.json",
@@ -21,7 +28,6 @@ export const MERGEABLE_PROJECT_REGISTRIES = new Set([
   "projects/workspace-labels.json",
 ]);
 
-const CONTAINER_LOCAL_PREFIXES = ["/workspace", "/home/paseo/projects", "/home/paseo"] as const;
 const WORKSPACE_PATH_FIELDS = ["cwd", "worktreeRoot", "mainRepoRoot"] as const;
 
 export interface StagedRegistryImportState {
@@ -31,6 +37,7 @@ export interface StagedRegistryImportState {
   labels: WorkspaceLabelDefinition[];
   projectIdRemap: Map<string, string>;
   projectKeyRemap: Map<string, string>;
+  workspaceIdRemap: Map<string, string>;
 }
 
 export function createStagedRegistryImportState(): StagedRegistryImportState {
@@ -41,15 +48,8 @@ export function createStagedRegistryImportState(): StagedRegistryImportState {
     labels: [],
     projectIdRemap: new Map(),
     projectKeyRemap: new Map(),
+    workspaceIdRemap: new Map(),
   };
-}
-
-export function isContainerLocalPath(rawPath: string): boolean {
-  if (!rawPath.startsWith("/") || rawPath.includes("\0")) return false;
-  const normalized = path.posix.normalize(rawPath);
-  return CONTAINER_LOCAL_PREFIXES.some(
-    (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
-  );
 }
 
 function isRecordObject(value: unknown): value is Record<string, unknown> {
@@ -91,40 +91,6 @@ function isExcludedItem(excludeSet: ReadonlySet<string>, itemKey: string, detail
   return excludeSet.has(itemKey) || excludeSet.has(detail);
 }
 
-export function isWithinProjectsRoot(rawPath: string, projectsRoot?: string): boolean {
-  if (!projectsRoot || !rawPath.startsWith("/") || rawPath.includes("\0")) return false;
-  const resolved = path.resolve(rawPath);
-  const rel = path.relative(projectsRoot, resolved);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-function sanitizeAndRemapPathField(input: {
-  rawPath: string;
-  field: string;
-  projectsRoot?: string;
-  remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
-  result: DevMigrationResult;
-}): { ok: true; value: string; remapped: boolean } | { ok: false; reason: string } {
-  const mapped = input.remapPath(input.rawPath, input.projectsRoot);
-  if (mapped.remapped) {
-    return { ok: true, value: mapped.cwd, remapped: true };
-  }
-  if (isWithinProjectsRoot(input.rawPath, input.projectsRoot)) {
-    return { ok: true, value: path.resolve(input.rawPath), remapped: false };
-  }
-  if (isContainerLocalPath(input.rawPath)) {
-    input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
-    return { ok: true, value: input.rawPath, remapped: false };
-  }
-  if (input.rawPath.startsWith("/")) {
-    return {
-      ok: false,
-      reason: `non-container absolute ${input.field} (${input.rawPath})`,
-    };
-  }
-  return { ok: true, value: input.rawPath, remapped: false };
-}
-
 function stripDaemonOwnedProjectFields(raw: Record<string, unknown>): Record<string, unknown> {
   const next: Record<string, unknown> = { ...raw };
   delete next.systemProject;
@@ -143,28 +109,31 @@ function stripDaemonOwnedWorkspaceFields(raw: Record<string, unknown>): Record<s
   return next;
 }
 
-function prepareProjectCandidate(input: {
+async function prepareProjectCandidate(input: {
   raw: unknown;
-  projectsRoot?: string;
+  pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   result: DevMigrationResult;
-}):
+}): Promise<
   | { ok: true; candidateObj: unknown; didRemap: boolean; originalKey?: string }
-  | { ok: false; reason: string } {
+  | { ok: false; reason: string }
+> {
   if (!isRecordObject(input.raw)) return { ok: true, candidateObj: input.raw, didRemap: false };
   let next = stripDaemonOwnedProjectFields(input.raw);
   let didRemap = false;
   if (typeof input.raw.rootPath === "string") {
-    const pathRes = sanitizeAndRemapPathField({
+    const pathRes = await validateImportedHostPath({
       rawPath: input.raw.rootPath,
       field: "rootPath",
-      projectsRoot: input.projectsRoot,
+      context: input.pathContext,
       remapPath: input.remapPath,
-      result: input.result,
     });
     if (!pathRes.ok) return pathRes;
+    if (pathRes.unremapped) {
+      input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
+    }
     if (pathRes.remapped) {
       didRemap = true;
       next = { ...next, rootPath: pathRes.value };
@@ -177,7 +146,7 @@ function prepareProjectCandidate(input: {
       key: input.raw.projectKey,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
-      projectsRoot: input.projectsRoot,
+      projectsRoot: input.pathContext.projectsRoot,
       remapPath: input.remapPath,
     });
     if (rekeyed.changed) {
@@ -209,10 +178,10 @@ function recordProjectBackfill(
   staged.projectKeyBackfills.push({ projectId: matched.projectId, previousKey: originalKey });
 }
 
-function planProjectsRegistry(input: {
+async function planProjectsRegistry(input: {
   devItems: unknown[];
   hostItems: PersistedProjectRecord[];
-  projectsRoot?: string;
+  pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
@@ -220,8 +189,8 @@ function planProjectsRegistry(input: {
   result: DevMigrationResult;
   excludeSet: ReadonlySet<string>;
   recordExcluded: (key: string) => void;
-  recordConflict: (detail: string) => void;
-}): { added: number; hadConflicts: boolean } {
+  recordConflict: (key: string, detail: string) => void;
+}): Promise<{ added: number; hadConflicts: boolean }> {
   const index = indexProjects(input.hostItems);
   let added = 0;
   let hadConflicts = false;
@@ -233,9 +202,9 @@ function planProjectsRegistry(input: {
       continue;
     }
     const itemKey = `projects/projects.json[${i}]`;
-    const prepared = prepareProjectCandidate({
+    const prepared = await prepareProjectCandidate({
       raw,
-      projectsRoot: input.projectsRoot,
+      pathContext: input.pathContext,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
       remapPath: input.remapPath,
@@ -244,10 +213,10 @@ function planProjectsRegistry(input: {
     if (!prepared.ok) {
       const detail = `${itemKey}: ${prepared.reason}`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
-        input.recordExcluded(detail);
+        input.recordExcluded(itemKey);
       } else {
         hadConflicts = true;
-        input.recordConflict(detail);
+        input.recordConflict(itemKey, detail);
       }
       continue;
     }
@@ -255,10 +224,10 @@ function planProjectsRegistry(input: {
     if (!parsed.success) {
       const detail = `${itemKey}: invalid project record`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
-        input.recordExcluded(detail);
+        input.recordExcluded(itemKey);
       } else {
         hadConflicts = true;
-        input.recordConflict(detail);
+        input.recordConflict(itemKey, detail);
       }
       continue;
     }
@@ -284,31 +253,40 @@ function planProjectsRegistry(input: {
   return { added, hadConflicts };
 }
 
-function prepareWorkspaceCandidate(input: {
+async function prepareWorkspaceCandidate(input: {
   raw: unknown;
-  projectsRoot?: string;
+  pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   staged: StagedRegistryImportState;
   result: DevMigrationResult;
-}): { ok: true; candidateObj: unknown; didRemap: boolean } | { ok: false; reason: string } {
+}): Promise<
+  | { ok: true; candidateObj: unknown; didRemap: boolean; resolvedCwd?: string }
+  | { ok: false; reason: string }
+> {
   if (!isRecordObject(input.raw)) return { ok: true, candidateObj: input.raw, didRemap: false };
   const next = stripDaemonOwnedWorkspaceFields(input.raw);
   let didRemap = false;
+  let resolvedCwd: string | undefined;
   for (const field of WORKSPACE_PATH_FIELDS) {
     const rawVal = input.raw[field];
     if (typeof rawVal !== "string") continue;
-    const pathRes = sanitizeAndRemapPathField({
+    const pathRes = await validateImportedHostPath({
       rawPath: rawVal,
       field,
-      projectsRoot: input.projectsRoot,
+      context: input.pathContext,
       remapPath: input.remapPath,
-      result: input.result,
     });
     if (!pathRes.ok) return pathRes;
+    if (pathRes.unremapped) {
+      input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
+    }
+    if (field === "cwd") {
+      resolvedCwd = pathRes.resolvedPath;
+      if (pathRes.remapped) didRemap = true;
+    }
     if (pathRes.remapped) {
-      if (field === "cwd") didRemap = true;
       next[field] = pathRes.value;
     }
   }
@@ -329,20 +307,20 @@ function prepareWorkspaceCandidate(input: {
         key: oldKey,
         devServerId: input.devServerId,
         hostServerId: input.hostServerId,
-        projectsRoot: input.projectsRoot,
+        projectsRoot: input.pathContext.projectsRoot,
         remapPath: input.remapPath,
       }).key;
     if (mappedKey !== oldKey) {
       next.projectMembership = { ...input.raw.projectMembership, key: mappedKey };
     }
   }
-  return { ok: true, candidateObj: next, didRemap };
+  return { ok: true, candidateObj: next, didRemap, resolvedCwd };
 }
 
-function planWorkspacesRegistry(input: {
+async function planWorkspacesRegistry(input: {
   devItems: unknown[];
   hostItems: PersistedWorkspaceRecord[];
-  projectsRoot?: string;
+  pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
@@ -350,10 +328,19 @@ function planWorkspacesRegistry(input: {
   result: DevMigrationResult;
   excludeSet: ReadonlySet<string>;
   recordExcluded: (key: string) => void;
-  recordConflict: (detail: string) => void;
-}): { added: number; hadConflicts: boolean } {
+  recordConflict: (key: string, detail: string) => void;
+}): Promise<{ added: number; hadConflicts: boolean }> {
   const hostIds = new Set(input.hostItems.map((item) => item.workspaceId));
-  const hostCwds = new Set(input.hostItems.map((item) => item.cwd));
+  const hostByResolvedCwd = new Map<string, PersistedWorkspaceRecord>();
+  for (const hostWs of input.hostItems) {
+    const resolved = await resolvePathPreservingMissingTail(hostWs.cwd);
+    const existing = hostByResolvedCwd.get(resolved);
+    // Prefer active Host workspace over archived when folding by cwd.
+    if (!existing || (existing.archivedAt !== null && hostWs.archivedAt === null)) {
+      hostByResolvedCwd.set(resolved, hostWs);
+    }
+  }
+
   let added = 0;
   let hadConflicts = false;
 
@@ -364,9 +351,9 @@ function planWorkspacesRegistry(input: {
       continue;
     }
     const itemKey = `projects/workspaces.json[${i}]`;
-    const prepared = prepareWorkspaceCandidate({
+    const prepared = await prepareWorkspaceCandidate({
       raw,
-      projectsRoot: input.projectsRoot,
+      pathContext: input.pathContext,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
       remapPath: input.remapPath,
@@ -376,10 +363,10 @@ function planWorkspacesRegistry(input: {
     if (!prepared.ok) {
       const detail = `${itemKey}: ${prepared.reason}`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
-        input.recordExcluded(detail);
+        input.recordExcluded(itemKey);
       } else {
         hadConflicts = true;
-        input.recordConflict(detail);
+        input.recordConflict(itemKey, detail);
       }
       continue;
     }
@@ -387,10 +374,10 @@ function planWorkspacesRegistry(input: {
     if (!parsed.success) {
       const detail = `${itemKey}: invalid workspace record`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
-        input.recordExcluded(detail);
+        input.recordExcluded(itemKey);
       } else {
         hadConflicts = true;
-        input.recordConflict(detail);
+        input.recordConflict(itemKey, detail);
       }
       continue;
     }
@@ -399,13 +386,19 @@ function planWorkspacesRegistry(input: {
       input.result.workspacesSkippedExisting = (input.result.workspacesSkippedExisting ?? 0) + 1;
       continue;
     }
-    if (hostCwds.has(record.cwd)) {
-      input.result.workspacesDuplicateCwd = (input.result.workspacesDuplicateCwd ?? 0) + 1;
+    const resolvedCwd =
+      prepared.resolvedCwd ?? (await resolvePathPreservingMissingTail(record.cwd));
+    const matchedHostWs = hostByResolvedCwd.get(resolvedCwd);
+    if (matchedHostWs) {
+      // Fold same-cwd Dev workspace into the existing Host workspace rather than duplicating.
+      input.staged.workspaceIdRemap.set(record.workspaceId, matchedHostWs.workspaceId);
+      input.result.workspacesMatchedExisting = (input.result.workspacesMatchedExisting ?? 0) + 1;
+      continue;
     }
     if (prepared.didRemap) input.result.cwdRemapped += 1;
     input.staged.workspaces.push(record);
     hostIds.add(record.workspaceId);
-    hostCwds.add(record.cwd);
+    hostByResolvedCwd.set(resolvedCwd, record);
     added += 1;
   }
 
@@ -419,7 +412,7 @@ function planLabelsRegistry(input: {
   result: DevMigrationResult;
   excludeSet: ReadonlySet<string>;
   recordExcluded: (key: string) => void;
-  recordConflict: (detail: string) => void;
+  recordConflict: (key: string, detail: string) => void;
 }): { added: number; hadConflicts: boolean } {
   const existingNames = new Set(input.hostItems.map((item) => item.name));
   let added = 0;
@@ -431,10 +424,10 @@ function planLabelsRegistry(input: {
     if (!parsed.success) {
       const detail = `${itemKey}: invalid label definition`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
-        input.recordExcluded(detail);
+        input.recordExcluded(itemKey);
       } else {
         hadConflicts = true;
-        input.recordConflict(detail);
+        input.recordConflict(itemKey, detail);
       }
       continue;
     }
@@ -456,11 +449,27 @@ export interface PlannedRegistryMigration {
   hadConflicts: boolean;
 }
 
-export function planProjectRegistryMigration(input: {
+function recordExcludableRegistryError(input: {
+  relPath: string;
+  reason: string;
+  excludeSet: ReadonlySet<string>;
+  recordExcluded: (key: string) => void;
+  recordConflict: (key: string, detail: string) => void;
+}): PlannedRegistryMigration {
+  const detail = `${input.relPath}: ${input.reason}`;
+  if (isExcludedItem(input.excludeSet, input.relPath, detail)) {
+    input.recordExcluded(input.relPath);
+    return { added: 0, hadConflicts: false };
+  }
+  input.recordConflict(input.relPath, detail);
+  return { added: 0, hadConflicts: true };
+}
+
+export async function planProjectRegistryMigration(input: {
   relPath: string;
   devRawBytes: Buffer;
   hostRawBytes?: Buffer;
-  projectsRoot?: string;
+  pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
@@ -468,28 +477,28 @@ export function planProjectRegistryMigration(input: {
   result: DevMigrationResult;
   excludeSet: ReadonlySet<string>;
   recordExcluded: (key: string) => void;
-  recordConflict: (detail: string) => void;
-}): PlannedRegistryMigration {
+  recordConflict: (key: string, detail: string) => void;
+}): Promise<PlannedRegistryMigration> {
   let devItems: unknown;
   try {
     devItems = JSON.parse(input.devRawBytes.toString("utf8"));
   } catch {
-    const detail = `${input.relPath}: invalid JSON in Dev registry`;
-    if (isExcludedItem(input.excludeSet, input.relPath, detail)) {
-      input.recordExcluded(detail);
-      return { added: 0, hadConflicts: false };
-    }
-    input.recordConflict(detail);
-    return { added: 0, hadConflicts: true };
+    return recordExcludableRegistryError({
+      relPath: input.relPath,
+      reason: "invalid JSON in Dev registry",
+      excludeSet: input.excludeSet,
+      recordExcluded: input.recordExcluded,
+      recordConflict: input.recordConflict,
+    });
   }
   if (!Array.isArray(devItems)) {
-    const detail = `${input.relPath}: expected JSON array in Dev registry`;
-    if (isExcludedItem(input.excludeSet, input.relPath, detail)) {
-      input.recordExcluded(detail);
-      return { added: 0, hadConflicts: false };
-    }
-    input.recordConflict(detail);
-    return { added: 0, hadConflicts: true };
+    return recordExcludableRegistryError({
+      relPath: input.relPath,
+      reason: "expected JSON array in Dev registry",
+      excludeSet: input.excludeSet,
+      recordExcluded: input.recordExcluded,
+      recordConflict: input.recordConflict,
+    });
   }
 
   let parsedHostRaw: unknown = [];
@@ -497,21 +506,31 @@ export function planProjectRegistryMigration(input: {
     try {
       parsedHostRaw = JSON.parse(input.hostRawBytes.toString("utf8"));
     } catch {
-      input.recordConflict(`${input.relPath}: existing Host registry is not valid JSON`);
-      return { added: 0, hadConflicts: true };
+      return recordExcludableRegistryError({
+        relPath: input.relPath,
+        reason: "existing Host registry is not valid JSON",
+        excludeSet: input.excludeSet,
+        recordExcluded: input.recordExcluded,
+        recordConflict: input.recordConflict,
+      });
     }
   }
 
   if (input.relPath === "projects/projects.json") {
     const hostParsed = z.array(PersistedProjectRecordSchema).safeParse(parsedHostRaw);
     if (!hostParsed.success) {
-      input.recordConflict(`${input.relPath}: existing Host registry failed schema validation`);
-      return { added: 0, hadConflicts: true };
+      return recordExcludableRegistryError({
+        relPath: input.relPath,
+        reason: "existing Host registry failed schema validation",
+        excludeSet: input.excludeSet,
+        recordExcluded: input.recordExcluded,
+        recordConflict: input.recordConflict,
+      });
     }
     return planProjectsRegistry({
       devItems,
       hostItems: hostParsed.data,
-      projectsRoot: input.projectsRoot,
+      pathContext: input.pathContext,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
       remapPath: input.remapPath,
@@ -526,13 +545,18 @@ export function planProjectRegistryMigration(input: {
   if (input.relPath === "projects/workspaces.json") {
     const hostParsed = z.array(PersistedWorkspaceRecordSchema).safeParse(parsedHostRaw);
     if (!hostParsed.success) {
-      input.recordConflict(`${input.relPath}: existing Host registry failed schema validation`);
-      return { added: 0, hadConflicts: true };
+      return recordExcludableRegistryError({
+        relPath: input.relPath,
+        reason: "existing Host registry failed schema validation",
+        excludeSet: input.excludeSet,
+        recordExcluded: input.recordExcluded,
+        recordConflict: input.recordConflict,
+      });
     }
     return planWorkspacesRegistry({
       devItems,
       hostItems: hostParsed.data,
-      projectsRoot: input.projectsRoot,
+      pathContext: input.pathContext,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
       remapPath: input.remapPath,
@@ -546,8 +570,13 @@ export function planProjectRegistryMigration(input: {
 
   const hostParsed = z.array(WorkspaceLabelDefinitionSchema).safeParse(parsedHostRaw);
   if (!hostParsed.success) {
-    input.recordConflict(`${input.relPath}: existing Host registry failed schema validation`);
-    return { added: 0, hadConflicts: true };
+    return recordExcludableRegistryError({
+      relPath: input.relPath,
+      reason: "existing Host registry failed schema validation",
+      excludeSet: input.excludeSet,
+      recordExcluded: input.recordExcluded,
+      recordConflict: input.recordConflict,
+    });
   }
   return planLabelsRegistry({
     devItems,
