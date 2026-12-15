@@ -91,18 +91,21 @@ struct WorkerPopoverView: View {
     @State private var draftName = ""
     @FocusState private var isNameFieldFocused: Bool
     private let headerLogo = BrandAssets.colorLogo()
+    private static let sectionGap: CGFloat = 20
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // Section breaks (below the header, above Pause Job Queue, above Preferences and above
+        // the footer) get a wider gap in place of the old horizontal rules; cards within a
+        // section keep a uniform 8pt gap.
+        VStack(alignment: .leading, spacing: Self.sectionGap) {
             headerSection
 
             if let st = vm.status, vm.isReachable {
-                // Uniform 8pt vertical spacing across the Host card, 2x2 telemetry cards,
-                // Pause Job Queue button, and the full-width scrollable Active / Queued card.
                 VStack(alignment: .leading, spacing: 8) {
                     hostConnectionSection(st)
                     telemetryGrid(st)
                     queueControlSection(st)
+                        .padding(.top, Self.sectionGap - 8)
                     activeQueuedCard(st)
                 }
             } else {
@@ -816,8 +819,8 @@ private struct FooterGitHubButton: View {
             NSWorkspace.shared.open(Self.repoURL)
         }) {
             GitHubMarkShape()
-                .fill(isHovered ? Color.primary : Color.secondary)
-                .frame(width: 14, height: 14)
+                .fill(Color.primary.opacity(isHovered ? 1.0 : 0.85))
+                .frame(width: 16, height: 16)
         }
         .buttonStyle(.plain)
         .help("Open terran-labs/vorteo on GitHub")
