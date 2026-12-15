@@ -66,11 +66,16 @@ struct LaunchAgentController {
     }
 
     /// Ensures menu bar login auto-start defaults to ON on first launch unless the user
-    /// explicitly opted out previously.
+    /// explicitly opted out previously (migrating the legacy bundle's preference domain once).
     func ensureMenuBarDefaultAutoStart() {
         let defaults = UserDefaults.standard
         let prefKey = "vorteo.menubar.autoStartInitialized"
         guard !defaults.bool(forKey: prefKey) else { return }
+        if let legacyDefaults = UserDefaults(suiteName: Self.legacyMenuBarLabel),
+           legacyDefaults.object(forKey: prefKey) != nil {
+            defaults.set(true, forKey: prefKey)
+            return
+        }
         defaults.set(true, forKey: prefKey)
         if !FileManager.default.fileExists(atPath: menuBarPlistPath) {
             try? setMenuBarAutoStart(true)

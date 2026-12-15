@@ -183,7 +183,7 @@ func cmdInstall(args []string) error {
 			fmt.Println("VORTEO_QUESTIONS_END")
 			return &ExitError{Code: 3}
 		}
-		return errors.New("non-interactive terminal requires --yes or explicit --profile (full-user|scoped-user)")
+		return errors.New("non-interactive install requires an explicit execution profile: pass --profile full-user (or --profile scoped-user --roots <dirs>), or --yes to accept full-user")
 	}
 
 	// Render Matrix collider banner header.

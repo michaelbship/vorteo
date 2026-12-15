@@ -249,7 +249,17 @@ func TestVersionOutputRetainsLegacyTokenForSelfUpdate(t *testing.T) {
 	}
 	out, _ := io.ReadAll(r)
 	s := string(out)
-	if !strings.Contains(s, "vorteo-node ") {
-		t.Fatalf("version output must contain 'vorteo-node ' for self-update compat, got %q", s)
+	if !strings.HasPrefix(s, "vorteo-node ") {
+		t.Fatalf("version output must start with 'vorteo-node ' so legacy updaters accept it, got %q", s)
+	}
+	if !strings.Contains(s, "wire v") {
+		t.Fatalf("version output must include wire version metadata, got %q", s)
+	}
+	// Verify both the legacy parser (checks "vorteo-node ") and newer parser (checks
+	// "vorteo-worker " || "vorteo-node ") accept this output.
+	legacyAccepted := strings.Contains(s, "vorteo-node ")
+	newerAccepted := strings.Contains(s, "vorteo-worker ") || strings.Contains(s, "vorteo-node ")
+	if !legacyAccepted || !newerAccepted {
+		t.Fatalf("version output %q failed updater compatibility check", s)
 	}
 }

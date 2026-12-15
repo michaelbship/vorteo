@@ -412,7 +412,7 @@ async function validateNodeUpdateTargets(
   );
   const survivingAttached = effectiveAttached.filter((id) => byId.has(id));
 
-  // F2: Refuse attaching a Worker that an ancestor thread does not hold so resume-time
+  // F2: Refuse attaching a Node that an ancestor thread does not hold so resume-time
   // narrowing cannot silently undo an owner attach later.
   const allowedByAncestors = await loadAncestorAllowedNodeIds(
     agentManager,
@@ -424,7 +424,7 @@ async function validateNodeUpdateTargets(
     const disallowed = survivingAttached.filter((id) => !allowedByAncestors.has(id));
     if (disallowed.length > 0) {
       return {
-        error: `Cannot attach Worker(s) ${disallowed.join(", ")}: the parent thread does not have this Worker.`,
+        error: `Cannot attach Node(s) ${disallowed.join(", ")}: the parent thread does not have this Node.`,
       };
     }
   }

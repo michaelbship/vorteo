@@ -107,16 +107,16 @@ Installation takes about 5 to 20 minutes, creates `~/vorteo` (owner password in 
 Run this on any extra Mac or Linux machine you want to connect to your Home Host as a remote Node:
 
 ```sh
-curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.15-beta.13/install-node.sh | bash
+curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.15-beta.13/install-worker.sh | bash
 ```
 
 Preview the animated setup first with `--demo`:
 
 ```sh
-curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.15-beta.13/install-node.sh | bash -s -- --demo
+curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.15-beta.13/install-worker.sh | bash -s -- --demo
 ```
 
-The installer automatically resolves and SHA-256-verifies the latest `vorteo-node` binary, registers the background service (LaunchAgent or systemd), installs the macOS menu bar monitor (`Vorteo Node.app`), and detects Steward when present. Once the next stable Vorteo release is promoted, `releases/latest/download/install-node.sh` works with no version tag. Pair the Node from **Settings > System > Nodes > Add node** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Vorteo Node operations](docs/nodes.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
+The installer automatically resolves and SHA-256-verifies the latest `vorteo-node` binary, registers the background service (LaunchAgent or systemd), offers the macOS menu bar monitor (`Vorteo Node.app`) during interactive installs, and detects Steward when present. Once the next `node-*` release is published, `install-node.sh` becomes the unified installer URL, and once the next stable Vorteo release is promoted, `releases/latest/download/install-node.sh` works with no version tag. Pair the Node from **Settings > System > Nodes > Add node** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Vorteo Node operations](docs/nodes.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
 
 ### Instructions for installation agents
 

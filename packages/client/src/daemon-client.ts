@@ -2217,10 +2217,9 @@ export class DaemonClient {
   requireExecutionNodeUpdate(): void {
     this.requireExecutionNodes();
     if (!this.supportsExecutionNodeUpdate())
-      throw Object.assign(
-        new Error("Update the managing daemon to trigger remote Worker updates"),
-        { code: "unsupported_capability" },
-      );
+      throw Object.assign(new Error("Update the managing daemon to trigger remote Node updates"), {
+        code: "unsupported_capability",
+      });
   }
 
   async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {

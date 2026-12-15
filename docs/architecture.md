@@ -21,7 +21,7 @@ Daemon-owned outbound connections and routed API scope ownership are described i
        └───────────┬───────┴──────────────────┘
                    │
             ┌──────▼──────┐        Pinned TLS 1.3 mTLS (Wire v1)        ┌────────────────────┐
-            │   Daemon    │◄───────────────────────────────────────────►│  Remote Workers    │
+            │   Daemon    │◄───────────────────────────────────────────►│   Remote Nodes     │
             │  (Node.js)  │   Tailscale / LAN / outbound reverse-dial   │  (vorteo-node Go)  │
             └──────┬──────┘                                             └────────────────────┘
                    │
@@ -87,23 +87,23 @@ workspace for a directory clears it. The store lives in memory and resets on dae
 
 **Key modules:**
 
-| Module                           | Responsibility                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/bootstrap.ts`            | Daemon initialization: HTTP server, WS server, agent manager, storage, relay                  |
-| `server/websocket-server.ts`     | WebSocket connection management, hello handshake, binary frame routing                        |
-| `server/session.ts`              | Per-client session state, timeline subscriptions, terminal operations                         |
-| `server/directory-sync/`         | Daemon-global latest-state sequences for projects, workspaces, and agents                     |
-| `server/workspace-labels/`       | Host-local label catalog, assignment mutations, and explicit subscriptions                    |
-| `server/agent/agent-manager.ts`  | Agent lifecycle state machine, timeline tracking, subscriber management                       |
-| `server/agent/agent-storage.ts`  | File-backed JSON persistence at `$PASEO_HOME/agents/`                                         |
-| `server/agent/tools/`            | Transport-neutral catalog for workspaces, agents, permissions, and automation                 |
-| `server/agent/mcp-server.ts`     | Thin MCP adapter that registers the Vorteo tool catalog with the MCP SDK                      |
-| `server/agent/providers/`        | Provider adapters (see "Agent providers" below)                                               |
-| `server/orchestration-skills/`   | Bundled catalog, host selection, convergence, and skill-directory transactions                |
-| `server/relay-transport.ts`      | Outbound relay connection with E2E encryption                                                 |
-| `server/nodes/`                  | Remote Worker registry, pinned mTLS client, audit witness, `dir_fd` transfers and agent tools |
-| `server/execution-installation/` | Host installation lifecycle, upgrade orchestration and legacy Dev migration                   |
-| `server/schedule/`               | Cron-based scheduled agents                                                                   |
+| Module                           | Responsibility                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------- |
+| `server/bootstrap.ts`            | Daemon initialization: HTTP server, WS server, agent manager, storage, relay                |
+| `server/websocket-server.ts`     | WebSocket connection management, hello handshake, binary frame routing                      |
+| `server/session.ts`              | Per-client session state, timeline subscriptions, terminal operations                       |
+| `server/directory-sync/`         | Daemon-global latest-state sequences for projects, workspaces, and agents                   |
+| `server/workspace-labels/`       | Host-local label catalog, assignment mutations, and explicit subscriptions                  |
+| `server/agent/agent-manager.ts`  | Agent lifecycle state machine, timeline tracking, subscriber management                     |
+| `server/agent/agent-storage.ts`  | File-backed JSON persistence at `$PASEO_HOME/agents/`                                       |
+| `server/agent/tools/`            | Transport-neutral catalog for workspaces, agents, permissions, and automation               |
+| `server/agent/mcp-server.ts`     | Thin MCP adapter that registers the Vorteo tool catalog with the MCP SDK                    |
+| `server/agent/providers/`        | Provider adapters (see "Agent providers" below)                                             |
+| `server/orchestration-skills/`   | Bundled catalog, host selection, convergence, and skill-directory transactions              |
+| `server/relay-transport.ts`      | Outbound relay connection with E2E encryption                                               |
+| `server/nodes/`                  | Remote Node registry, pinned mTLS client, audit witness, `dir_fd` transfers and agent tools |
+| `server/execution-installation/` | Host installation lifecycle, upgrade orchestration and legacy Dev migration                 |
+| `server/schedule/`               | Cron-based scheduled agents                                                                 |
 
 ### `packages/protocol` — Wire schemas and shared protocol types
 
@@ -170,7 +170,7 @@ traffic. Workspace assignments stay on the workspace directory sequence.
 Commander.js CLI with Docker-style commands. Common agent operations are also exposed at the top level (e.g. `vorteo ls`, `vorteo run`, compatibility binary `paseo`).
 
 - `vorteo agent ls/run/import/attach/logs/stop/delete/send/inspect/wait/archive/reload/update/mode`
-- `vorteo worker ls/pair/register/remove/refresh/audit/drain/resume` (alias: `vorteo node`)
+- `vorteo node ls/pair/register/remove/refresh/audit/drain/resume/update` (alias: `vorteo worker`)
 - `vorteo daemon start/run/stop/restart/status/reload/config/pair/set-password`
 - `vorteo terminal ls/create/capture/send-keys/kill`
 - `vorteo script ls/start/stop`

@@ -549,7 +549,7 @@ describe("agent lifecycle commands", () => {
       { agentId: "child-1", attachedNodeIds: ["node_a", "node_b"] },
     );
     expect(result.accepted).toBe(false);
-    expect(result.error).toMatch(/parent thread does not have this Worker/i);
+    expect(result.error).toMatch(/parent thread does not have this Node/i);
     expect(manager.metadataUpdates).toHaveLength(0);
   });
 

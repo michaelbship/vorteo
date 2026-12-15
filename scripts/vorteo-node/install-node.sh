@@ -432,7 +432,7 @@ chmod 700 "$STATE_DIR"
 install -m 755 "$SOURCE_BIN" "${RELEASE_DIR}/vorteo-node"
 if [ -L "${STATE_DIR}/current" ]; then
   PREV_TARGET="$(readlink "${STATE_DIR}/current" || true)"
-  if [ -n "$PREV_TARGET" ] && [ "$PREV_TARGET" != "${RELEASE_DIR}/vorteo-node" ]; then
+  if [ -n "$PREV_TARGET" ] && [ "$(dirname "$PREV_TARGET")" != "$RELEASE_DIR" ]; then
     atomic_symlink "$PREV_TARGET" "${STATE_DIR}/previous"
   fi
 fi
@@ -466,16 +466,21 @@ install_macos_menubar() {
 
   local want="$INSTALL_MENUBAR"
   if [ "$want" = "auto" ]; then
-    want="1"
-    if [ "$YES_FLAG" != "1" ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
-      { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
-      printf "\nInstall Vorteo Node menu bar monitor (shows queue/load, pause & battery controls)? [Y/n] "
-      local reply=""
-      IFS= read -r reply </dev/tty || reply=""
-      case "$reply" in
-        [nN]|[nN][oO]) want="0" ;;
-        *) want="1" ;;
-      esac
+    # In non-interactive or agent runs, do not silently build/install the menu bar app or
+    # register a login LaunchAgent unless --menu-bar was passed explicitly.
+    if [ "$NON_INTERACTIVE" = "1" ] || [ -n "${CLAUDECODE-}" ] || { ! [ -t 1 ] && ! [ -t 2 ]; }; then
+      want="0"
+    else
+      want="1"
+      if [ "$YES_FLAG" != "1" ] && (exec </dev/tty) 2>/dev/null; then
+        printf "\nInstall Vorteo Node menu bar monitor (shows queue/load, pause & battery controls)? [Y/n] "
+        local reply=""
+        IFS= read -r reply </dev/tty || reply=""
+        case "$reply" in
+          [nN]|[nN][oO]) want="0" ;;
+          *) want="1" ;;
+        esac
+      fi
     fi
   fi
   [ "$want" = "1" ] || return 0

@@ -81,11 +81,17 @@ codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
 
 echo "Built ${APP_BUNDLE}"
 
+retire_legacy_menubar_agent() {
+  local la_dir="${HOME}/Library/LaunchAgents"
+  # Retire legacy worker-menubar login agent cleanly so only one icon runs and no
+  # dangling plist points at the removed legacy bundle.
+  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.worker-menubar" 2>/dev/null || true
+  rm -f "${la_dir}/com.terranlabs.vorteo.worker-menubar.plist"
+}
+
 if [ "$REGISTER_LOGIN" = "1" ]; then
   LA_DIR="${HOME}/Library/LaunchAgents"
-  # Retire legacy worker-menubar login agent cleanly so only one icon runs.
-  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.worker-menubar" 2>/dev/null || true
-  rm -f "${LA_DIR}/com.terranlabs.vorteo.worker-menubar.plist"
+  retire_legacy_menubar_agent
   PLIST="${LA_DIR}/com.terranlabs.vorteo.node-menubar.plist"
   mkdir -p "${LA_DIR}"
   cat > "${PLIST}" <<EOF
@@ -109,6 +115,7 @@ EOF
 fi
 
 if [ "$LAUNCH" = "1" ]; then
+  retire_legacy_menubar_agent
   pkill -x VorteoWorkerMenuBar 2>/dev/null || true
   pkill -x VorteoNodeMenuBar 2>/dev/null || true
   rm -rf "${OUT_DIR}/Vorteo Worker.app" 2>/dev/null || true
