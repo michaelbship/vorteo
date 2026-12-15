@@ -40,6 +40,9 @@ type TrayApp struct {
 	mu       sync.RWMutex
 	snapshot TraySnapshot
 	revision uint32
+	lastMenu string
+	lastTip  string
+	busName  string
 	quitCh   chan struct{}
 	quitOnce sync.Once
 }
@@ -76,6 +79,7 @@ func (a *TrayApp) Run(ctx context.Context) error {
 	if err != nil || reply != dbus.RequestNameReplyPrimaryOwner {
 		return fmt.Errorf("claim D-Bus name %s: %v", busName, err)
 	}
+	a.busName = busName
 
 	a.refresh(ctx, true)
 
@@ -86,11 +90,19 @@ func (a *TrayApp) Run(ctx context.Context) error {
 		return err
 	}
 
-	// Register with the desktop StatusNotifierWatcher (KDE, GNOME AppIndicator, Waybar, XFCE).
-	watcher := conn.Object(watcherService, watcherObjectPath)
-	if call := watcher.Call(watcherService+".RegisterStatusNotifierItem", 0, busName); call.Err != nil {
-		fmt.Fprintf(os.Stderr, "vorteo-node-tray: StatusNotifierWatcher registration warning: %v\n", call.Err)
+	// The panel's StatusNotifierWatcher (KDE, GNOME AppIndicator, Waybar, XFCE) may start after
+	// the tray, or restart with the panel. Each time it gains an owner the item registers again;
+	// without this the icon would be missing for the rest of the session.
+	ownerChanges := make(chan *dbus.Signal, 8)
+	conn.Signal(ownerChanges)
+	if err := conn.AddMatchSignal(
+		dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"),
+		dbus.WithMatchArg(0, watcherService),
+	); err != nil {
+		fmt.Fprintf(os.Stderr, "vorteo-node-tray: cannot watch for the tray host: %v\n", err)
 	}
+	a.registerWithWatcher()
 
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
@@ -101,9 +113,34 @@ func (a *TrayApp) Run(ctx context.Context) error {
 			return nil
 		case <-a.quitCh:
 			return nil
+		case <-conn.Context().Done():
+			// The session bus is gone (logout). Exit so tray.lock is released and the next
+			// login's tray can start.
+			return nil
+		case sig := <-ownerChanges:
+			if watcherAppeared(sig) {
+				a.registerWithWatcher()
+			}
 		case <-ticker.C:
 			a.refresh(ctx, false)
 		}
+	}
+}
+
+// watcherAppeared reports whether a NameOwnerChanged signal says the watcher gained an owner.
+func watcherAppeared(sig *dbus.Signal) bool {
+	if sig == nil || sig.Name != "org.freedesktop.DBus.NameOwnerChanged" || len(sig.Body) != 3 {
+		return false
+	}
+	name, _ := sig.Body[0].(string)
+	newOwner, _ := sig.Body[2].(string)
+	return name == watcherService && newOwner != ""
+}
+
+func (a *TrayApp) registerWithWatcher() {
+	watcher := a.conn.Object(watcherService, watcherObjectPath)
+	if call := watcher.Call(watcherService+".RegisterStatusNotifierItem", 0, a.busName); call.Err != nil {
+		fmt.Fprintf(os.Stderr, "vorteo-node-tray: no tray host yet (%v); will register when one appears\n", call.Err)
 	}
 }
 
@@ -131,16 +168,32 @@ func (a *TrayApp) refresh(ctx context.Context, withAutostart bool) {
 	}
 	a.snapshot.SystemdAutoStart = sysAuto
 	a.snapshot.TrayAutoStart = trayAuto
-	a.revision++
-	rev := a.revision
+	if withAutostart {
+		a.snapshot.DialogHelper = HasDialogHelper()
+	}
 	snap := a.snapshot
+	// Signals go out only when what they describe changed, not on every poll.
+	menu := menuFingerprint(snap)
+	tip := FormatTrayHeader(snap) + "\n" + FormatHostLine(snap)
+	menuChanged := menu != a.lastMenu
+	tipChanged := tip != a.lastTip
+	a.lastMenu, a.lastTip = menu, tip
+	if menuChanged {
+		a.revision++
+	}
+	rev := a.revision
 	a.mu.Unlock()
 
-	if a.props != nil {
+	if tipChanged && a.props != nil {
 		a.props.SetMust(sniInterface, "ToolTip", a.buildToolTip(snap))
 	}
-	if a.conn != nil {
+	if a.conn == nil {
+		return
+	}
+	if tipChanged {
 		_ = a.conn.Emit(sniObjectPath, sniInterface+".NewToolTip")
+	}
+	if menuChanged {
 		_ = a.conn.Emit(menuObjectPath, dbusMenuInterface+".LayoutUpdated", rev, menuIDRoot)
 	}
 }
@@ -302,12 +355,21 @@ func (a *TrayApp) handleMenuClick(id int32) {
 			}
 		}
 	case menuIDRestartNode:
-		if snap.Status != nil && snap.Status.ActiveJobs > 0 && !ConfirmRestartWithJobs(snap.Status.ActiveJobs) {
+		if !restartAllowed(snap, ConfirmRestartWithJobs) {
 			return
 		}
 		_ = RestartSystemdNode()
 	case menuIDQuitAll:
-		if !ConfirmQuit() {
+		// With no dialog helper nothing can be confirmed, so only the tray closes.
+		if QuitTrayOnly(HasDialogHelper()) {
+			a.requestQuit()
+			return
+		}
+		active := 0
+		if snap.Status != nil {
+			active = snap.Status.ActiveJobs
+		}
+		if !ConfirmQuit(active) {
 			return
 		}
 		// The daemon has no local quit endpoint; stop the user service the installer registered.
@@ -350,4 +412,13 @@ func (a *TrayApp) exportMenu() error {
 		},
 	}
 	return a.conn.Export(introspect.NewIntrospectable(node), menuObjectPath, "org.freedesktop.DBus.Introspectable")
+}
+
+// restartAllowed: a restart with jobs running goes ahead only on an explicit yes. With no jobs
+// there is nothing to orphan and no question to ask.
+func restartAllowed(snap TraySnapshot, confirmWithJobs func(active int) bool) bool {
+	if snap.Status == nil || snap.Status.ActiveJobs == 0 {
+		return true
+	}
+	return confirmWithJobs(snap.Status.ActiveJobs)
 }

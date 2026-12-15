@@ -79,6 +79,9 @@ jobs:
       - name: Run Go race test suite
         working-directory: tools/vorteo-node
         run: go test -v -race ./...
+      # The installer's own tests, on Linux, where its tray step exists.
+      - name: Run installer tests
+        run: node --test scripts/vorteo-node/install-node.test.mjs
 
   build-darwin:
     needs: [prepare, test]

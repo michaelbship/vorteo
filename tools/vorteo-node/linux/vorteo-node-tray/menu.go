@@ -42,6 +42,8 @@ type TraySnapshot struct {
 	SystemdAutoStart bool
 	TrayAutoStart    bool
 	Toast            string
+	// DialogHelper is whether zenity or kdialog exists, so an action can be confirmed.
+	DialogHelper bool
 }
 
 func formatAgo(sec int64) string {
@@ -200,6 +202,23 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		copyLabel = fmt.Sprintf("Copy Hostname (%s)", strings.TrimSpace(snap.Toast))
 	}
 
+	// Restart and Quit stop the Node without waiting for jobs. With jobs running they need a
+	// confirmation; on a desktop with no dialog helper there is no way to ask, so Restart is
+	// unavailable and Quit closes only the tray.
+	active := 0
+	if s != nil {
+		active = s.ActiveJobs
+	}
+	restartLabel, restartEnabled := "Restart Node", true
+	if active > 0 && !snap.DialogHelper {
+		restartLabel = fmt.Sprintf("Restart Node (unavailable: %d job(s) running)", active)
+		restartEnabled = false
+	}
+	quitLabel := "Quit Node & Tray"
+	if QuitTrayOnly(snap.DialogHelper) {
+		quitLabel = "Quit Tray (Node keeps running)"
+	}
+
 	items := []MenuLayoutItem{
 		infoItem(menuIDHeader, FormatTrayHeader(snap)),
 		infoItem(menuIDHost, FormatHostLine(snap)),
@@ -217,8 +236,8 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		checkItem(menuIDPrefTrayLogin, "Open tray monitor at login", snap.TrayAutoStart, true),
 		separatorItem(menuIDSep4),
 		actionItem(menuIDCopyHostname, copyLabel, online && s.Hostname() != ""),
-		actionItem(menuIDRestartNode, "Restart Node", true),
-		actionItem(menuIDQuitAll, "Quit Node & Tray", true),
+		actionItem(menuIDRestartNode, restartLabel, restartEnabled),
+		actionItem(menuIDQuitAll, quitLabel, true),
 	}
 
 	children := make([]dbus.Variant, 0, len(items))
@@ -232,4 +251,18 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		},
 		Children: children,
 	}
+}
+
+// menuFingerprint changes exactly when the rendered menu would: it is what decides whether the
+// panel is told to fetch the layout again.
+func menuFingerprint(snap TraySnapshot) string {
+	var b strings.Builder
+	for _, child := range BuildMenuLayout(snap).Children {
+		item, ok := child.Value().(MenuLayoutItem)
+		if !ok {
+			continue
+		}
+		fmt.Fprintf(&b, "%d|%v|%v|%v\n", item.ID, item.Props["label"], item.Props["enabled"], item.Props["toggle-state"])
+	}
+	return b.String()
 }

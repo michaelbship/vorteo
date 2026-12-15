@@ -687,3 +687,98 @@ test("install-node.sh preserves real previous rollback target on same-version vo
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// The tray is optional: nothing about it may fail a daemon install, and it is never installed
+// from a source whose checksum file nothing vouches for. Linux only, where the installer has a
+// tray step at all.
+test(
+  "install-node.sh installs the Linux tray only on --tray from an unpinned verified archive, and a bad tray never fails the daemon install",
+  { skip: process.platform !== "linux" },
+  async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "vorteo-node-tray-"));
+    try {
+      const pinnedVersion = "26.12.15-traytest";
+      const payloadDir = path.join(tmp, "payload");
+      const assetName = hostAssetName();
+      const trayAsset = assetName.replace("vorteo-node-", "vorteo-node-tray-") + ".tar.gz";
+      mkdirSync(payloadDir, { recursive: true });
+      const binPath = path.join(payloadDir, assetName);
+      execFileSync(
+        "go",
+        [
+          "build",
+          "-ldflags",
+          `-X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${pinnedVersion}`,
+          "-o",
+          binPath,
+          "./cmd/vorteo-node",
+        ],
+        { cwd: GO_MODULE_DIR, stdio: "pipe" },
+      );
+      const binDigest = sha256File(binPath);
+      // A stand-in tray: the installer only moves it into place and asks it to register.
+      const trayStage = path.join(tmp, "tray-stage");
+      mkdirSync(trayStage, { recursive: true });
+      writeFileSync(path.join(trayStage, "vorteo-node-tray"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o755,
+      });
+      const trayArchive = path.join(payloadDir, trayAsset);
+      execFileSync("tar", ["-czf", trayArchive, "-C", trayStage, "vorteo-node-tray"]);
+      const trayDigest = sha256File(trayArchive);
+      writeFileSync(path.join(payloadDir, "VERSION"), `${pinnedVersion}\n`);
+      const writeSums = (trayHash) =>
+        writeFileSync(
+          path.join(payloadDir, "SHA256SUMS.txt"),
+          `${binDigest}  ${assetName}\n${trayHash}  ${trayAsset}\n`,
+        );
+
+      let port = 19460;
+      const install = async (name, extra) => {
+        const stateDir = path.join(tmp, name, "state");
+        const binDir = path.join(tmp, name, "bin");
+        mkdirSync(binDir, { recursive: true });
+        port += 1;
+        await execFileAsync(
+          "bash",
+          [
+            INSTALL_SCRIPT,
+            "--payload-dir",
+            payloadDir,
+            "--version",
+            pinnedVersion,
+            "--profile",
+            "full-user",
+            "--listen",
+            `127.0.0.1:${port}`,
+            "--state",
+            stateDir,
+            "--bin",
+            path.join(binDir, "vorteo-node"),
+            "--no-service",
+            ...extra,
+          ],
+          { env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: path.join(tmp, name) } },
+        );
+        return {
+          daemon: existsSync(path.join(stateDir, "config.json")),
+          tray: existsSync(path.join(stateDir, "tray", "vorteo-node-tray")),
+        };
+      };
+
+      writeSums(trayDigest);
+      // Verified and asked for: installed. Not asked for: not installed.
+      assert.deepEqual(await install("asked", ["--tray"]), { daemon: true, tray: true });
+      assert.deepEqual(await install("not-asked", []), { daemon: true, tray: false });
+      // A pin vouches for the daemon binary only, so the tray is left out.
+      assert.deepEqual(await install("pinned", ["--tray", "--sha256", binDigest]), {
+        daemon: true,
+        tray: false,
+      });
+      // A tray that fails its checksum is skipped; the daemon install still succeeds.
+      writeSums("0".repeat(64));
+      assert.deepEqual(await install("bad-sum", ["--tray"]), { daemon: true, tray: false });
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);

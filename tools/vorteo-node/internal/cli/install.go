@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -478,6 +480,9 @@ func runInstallUninstall(stateDir string, purge, color bool) error {
 			_ = exec.Command("systemctl", "--user", "daemon-reload").Run()
 			fmt.Printf("  %s Removed systemd user service %s\n", banner.Green("✓", color), unit)
 		}
+		if removeLinuxTray(stateDir, home) {
+			fmt.Printf("  %s Removed the desktop tray monitor and its login entry\n", banner.Green("✓", color))
+		}
 	}
 	if purge {
 		if err := os.RemoveAll(stateDir); err != nil {
@@ -488,6 +493,42 @@ func runInstallUninstall(stateDir string, purge, color bool) error {
 		fmt.Printf("  %s Preserved Node identity & audit logs at %s (pass --purge to delete)\n", banner.Green("✓", color), stateDir)
 	}
 	return nil
+}
+
+// removeLinuxTray undoes what `install-node.sh --tray` set up: the running tray, its XDG
+// autostart entry, the command symlink beside the Node's, and the tray binary. A machine that
+// never had the tray is left untouched. Reports whether anything was removed.
+func removeLinuxTray(stateDir, home string) bool {
+	trayDir := filepath.Join(stateDir, "tray")
+	liveTray := filepath.Join(trayDir, "vorteo-node-tray")
+	configHome := os.Getenv("XDG_CONFIG_HOME")
+	if configHome == "" {
+		configHome = filepath.Join(home, ".config")
+	}
+	autostart := filepath.Join(configHome, "autostart", "vorteo-node-tray.desktop")
+	removed := false
+	if _, err := os.Stat(liveTray); err == nil {
+		// Stop this user's running tray before its binary goes away.
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = exec.CommandContext(ctx, "pkill", "-u", strconv.Itoa(os.Getuid()), "-x", "vorteo-node-tray").Run()
+		cancel()
+	}
+	if err := os.Remove(autostart); err == nil {
+		removed = true
+	}
+	// Only a link that points at this installation's tray is ours to remove.
+	link := filepath.Join(home, ".local", "bin", "vorteo-node-tray")
+	if target, err := os.Readlink(link); err == nil && target == liveTray {
+		if os.Remove(link) == nil {
+			removed = true
+		}
+	}
+	if _, err := os.Stat(trayDir); err == nil {
+		if os.RemoveAll(trayDir) == nil {
+			removed = true
+		}
+	}
+	return removed
 }
 
 func renderHeaderBanner(color, interactiveTTY, isExisting bool, existingStore *identity.Store, tsIP string, stewardDetected bool) {

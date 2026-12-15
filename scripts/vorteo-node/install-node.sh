@@ -25,7 +25,7 @@ PINNED_SHA256="${VORTEO_NODE_SHA256:-${VORTEO_WORKER_SHA256:-}}"
 LOCAL_BINARY="${VORTEO_NODE_BINARY:-${VORTEO_WORKER_BINARY:-}}"
 REGISTER_SERVICE="${VORTEO_NODE_REGISTER_SERVICE:-1}"
 INSTALL_MENUBAR="${VORTEO_NODE_MENU_BAR:-${VORTEO_WORKER_MENU_BAR:-auto}}"
-INSTALL_TRAY="${VORTEO_NODE_TRAY:-auto}"
+INSTALL_TRAY="${VORTEO_NODE_TRAY:-0}"
 
 YES_FLAG=0
 NON_INTERACTIVE=0
@@ -64,7 +64,7 @@ Node configuration:
   --no-service              Skip LaunchAgent / systemd user service registration
   --menu-bar                Install macOS menu bar status monitor (default on macOS)
   --no-menu-bar             Skip macOS menu bar status monitor installation
-  --tray                    Install Linux desktop tray monitor (default on interactive desktop installs)
+  --tray                    Install the optional Linux desktop tray monitor (off unless passed)
   --no-tray                 Skip Linux desktop tray monitor installation
 
 Artifact source:
@@ -545,69 +545,55 @@ tray_archive_is_safe() {
   [ "$entries" = "vorteo-node-tray" ] || [ "$entries" = "./vorteo-node-tray" ]
 }
 
-# Optional Linux desktop tray monitor (StatusNotifierItem). Installed from the release's
-# SHA-256-verified prebuilt archive only; there is no source-build fallback.
+# Optional Linux desktop tray monitor (StatusNotifierItem). Opt-in only: it is installed when
+# --tray is passed and never otherwise, because it has not yet been run on a real Linux desktop.
+# Installed from the release's SHA-256-verified prebuilt archive only; no source-build fallback.
+# Nothing here can fail the install: the daemon is already in place, so every problem is a note.
 install_linux_tray() {
   [ "$OS" = "linux" ] || return 0
   [ "$DEMO_MODE" != "1" ] || return 0
   [ "$UNINSTALL_MODE" != "1" ] || return 0
+  [ "$INSTALL_TRAY" = "1" ] || return 0
 
-  local has_desktop="0"
-  if [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
-    has_desktop="1"
+  # --sha256 pins the daemon binary only. The tray's checksum would come from SHA256SUMS.txt,
+  # which nothing pins, so with a pin (the only way a plain-http payload is accepted) or any
+  # non-https source the tray is not installed.
+  if [ -n "$PINNED_SHA256" ]; then
+    echo "Note: --sha256 pins only the Node daemon, so the tray monitor was not installed. Install it from an https release without --sha256." >&2
+    return 0
   fi
-
-  local want="$INSTALL_TRAY"
-  if [ "$want" = "auto" ]; then
-    # Same rule as the macOS menu bar monitor: non-interactive or agent runs never install a
-    # companion or a login entry unless --tray was passed explicitly.
-    if [ "$REGISTER_SERVICE" != "1" ] || [ "$NON_INTERACTIVE" = "1" ] || [ -n "${CLAUDECODE-}" ] || { ! [ -t 1 ] && ! [ -t 2 ]; }; then
-      want="0"
-    elif [ "$has_desktop" != "1" ]; then
-      echo "Note: no desktop session detected (headless Linux); skipping optional tray monitor (pass --tray to install anyway)." >&2
-      want="0"
-    else
-      want="1"
-      if [ "$YES_FLAG" != "1" ] && (exec </dev/tty) 2>/dev/null; then
-        printf "\nInstall Vorteo Node desktop tray monitor (shows queue/load, pause & battery controls)? [Y/n] "
-        local reply=""
-        IFS= read -r reply </dev/tty || reply=""
-        case "$reply" in
-          [nN]|[nN][oO]) want="0" ;;
-          *) want="1" ;;
-        esac
-      fi
-    fi
-  fi
-  [ "$want" = "1" ] || return 0
-
-  # Verify in a subshell: the daemon is already installed at this point, so a bad tray checksum
-  # skips the optional tray instead of aborting, and --sha256 (which pins the daemon binary)
-  # does not apply to this archive.
   local tray_asset="vorteo-node-tray-linux-${ARCH}.tar.gz"
   local tray_archive=""
   local sums_file=""
   if [ -n "${PAYLOAD_DIR:-}" ] && [ -f "${PAYLOAD_DIR}/${tray_asset}" ]; then
     tray_archive="${PAYLOAD_DIR}/${tray_asset}"
     sums_file="${PAYLOAD_DIR}/SHA256SUMS.txt"
-  elif [ -n "${BASE_URL:-}" ] && [ -f "${TMP_DIR}/SHA256SUMS.txt" ] &&
-    awk -v f="$tray_asset" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt" &&
-    curl -fsSL "${BASE_URL}/${tray_asset}" -o "${TMP_DIR}/${tray_asset}"; then
-    tray_archive="${TMP_DIR}/${tray_asset}"
-    sums_file="${TMP_DIR}/SHA256SUMS.txt"
+  elif [ -n "${BASE_URL:-}" ]; then
+    case "$BASE_URL" in
+      https://*) ;;
+      *)
+        echo "Note: the tray monitor is installed only from an https release; skipping it." >&2
+        return 0 ;;
+    esac
+    if [ -f "${TMP_DIR}/SHA256SUMS.txt" ] &&
+      awk -v f="$tray_asset" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt" &&
+      curl -fsSL "${BASE_URL}/${tray_asset}" -o "${TMP_DIR}/${tray_asset}"; then
+      tray_archive="${TMP_DIR}/${tray_asset}"
+      sums_file="${TMP_DIR}/SHA256SUMS.txt"
+    fi
   fi
   if [ -z "$tray_archive" ]; then
     echo "Note: Linux tray monitor (${tray_asset}) is not in this release; skipping it. The Node daemon is unaffected." >&2
     return 0
   fi
-  if ! (PINNED_SHA256=""; verify_checksums_file "$sums_file" "$tray_archive" "$tray_asset"); then
+  if ! (verify_checksums_file "$sums_file" "$tray_archive" "$tray_asset"); then
     echo "Warning: Linux tray archive failed SHA-256 verification; skipping the optional tray monitor." >&2
     return 0
   fi
 
   local extract_dir="${TMP_DIR}/linux-tray"
-  mkdir -p "$extract_dir"
-  if ! tray_archive_is_safe "$tray_archive" ||
+  if ! mkdir -p "$extract_dir" ||
+    ! tray_archive_is_safe "$tray_archive" ||
     ! tar -xzf "$tray_archive" -C "$extract_dir" ||
     [ ! -f "${extract_dir}/vorteo-node-tray" ] || [ -L "${extract_dir}/vorteo-node-tray" ]; then
     echo "Warning: Linux tray archive was malformed; skipping the optional tray monitor." >&2
@@ -616,13 +602,33 @@ install_linux_tray() {
 
   local tray_dir="${STATE_DIR}/tray"
   local live_tray="${tray_dir}/vorteo-node-tray"
-  mkdir -p "$tray_dir"
-  chmod 755 "${extract_dir}/vorteo-node-tray"
-  if [ -f "$live_tray" ]; then
-    mv -f "$live_tray" "${tray_dir}/.vorteo-node-tray.previous"
+  local prev_tray="${tray_dir}/.vorteo-node-tray.previous"
+  local had_previous="0"
+  # Every step that touches the installed tray runs in this guarded subshell, so a late failure
+  # (a full disk, a read-only bin directory) is reported and the previous tray put back.
+  if ! (
+    set -e
+    mkdir -p "$tray_dir"
+    chmod 755 "${extract_dir}/vorteo-node-tray"
+    if [ -f "$live_tray" ]; then
+      mv -f "$live_tray" "$prev_tray"
+    fi
+    mv -f "${extract_dir}/vorteo-node-tray" "$live_tray"
+    atomic_symlink "$live_tray" "$(dirname "$BIN_LINK")/vorteo-node-tray"
+  ); then
+    if [ -f "$prev_tray" ]; then
+      mv -f "$prev_tray" "$live_tray" 2>/dev/null || true
+      had_previous="1"
+    else
+      rm -f "$live_tray" 2>/dev/null || true
+    fi
+    if [ "$had_previous" = "1" ]; then
+      echo "Warning: the tray monitor could not be installed; the previous one was put back. The Node daemon is unaffected." >&2
+    else
+      echo "Warning: the tray monitor could not be installed. The Node daemon is unaffected." >&2
+    fi
+    return 0
   fi
-  mv -f "${extract_dir}/vorteo-node-tray" "$live_tray"
-  atomic_symlink "$live_tray" "$(dirname "$BIN_LINK")/vorteo-node-tray"
 
   if [ "$REGISTER_SERVICE" != "1" ]; then
     echo "Linux tray monitor installed at ${live_tray} (login entry skipped under --no-service)."
@@ -630,6 +636,15 @@ install_linux_tray() {
   fi
   if ! "$live_tray" --state "$STATE_DIR" --register-autostart >/dev/null 2>&1; then
     echo "Warning: could not write the tray login entry; start it with: ${live_tray}" >&2
+  fi
+  # A desktop session, not merely DISPLAY: `ssh -X` sets DISPLAY on a headless machine.
+  local has_desktop="0"
+  if [ -n "${XDG_CURRENT_DESKTOP:-}" ]; then
+    has_desktop="1"
+  else
+    case "${XDG_SESSION_TYPE:-}" in
+      x11|wayland) has_desktop="1" ;;
+    esac
   fi
   if [ "$has_desktop" = "1" ]; then
     # The tray holds a single-instance lock, so starting it while one runs exits cleanly.
@@ -640,7 +655,6 @@ install_linux_tray() {
   fi
 }
 
-# Run the Node CLI installer (reattaching /dev/tty when piped), then install the
 # macOS menu bar or Linux desktop tray monitor when enabled.
 if [ ! -t 0 ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
   { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then

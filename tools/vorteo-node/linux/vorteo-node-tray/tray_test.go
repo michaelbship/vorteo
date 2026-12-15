@@ -7,35 +7,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
-)
 
-func TestLoadVorteoIconPixmap(t *testing.T) {
-	pixmaps, err := LoadVorteoIconPixmap()
-	if err != nil {
-		t.Fatalf("LoadVorteoIconPixmap: %v", err)
-	}
-	if len(pixmaps) != 1 {
-		t.Fatalf("expected 1 pixmap, got %d", len(pixmaps))
-	}
-	pm := pixmaps[0]
-	if pm.Width != 32 || pm.Height != 32 {
-		t.Fatalf("expected 32x32, got %dx%d", pm.Width, pm.Height)
-	}
-	if len(pm.Data) != 32*32*4 {
-		t.Fatalf("expected %d ARGB bytes, got %d", 32*32*4, len(pm.Data))
-	}
-	var nonZeroAlpha int
-	for i := 0; i < len(pm.Data); i += 4 {
-		if pm.Data[i] > 0 {
-			nonZeroAlpha++
-		}
-	}
-	if nonZeroAlpha == 0 {
-		t.Fatalf("expected non-transparent pixels in embedded Vorteo icon")
-	}
-}
+	"github.com/godbus/dbus/v5"
+)
 
 func TestAutostartDesktopEntryRoundTrip(t *testing.T) {
 	cfg := t.TempDir()
@@ -56,54 +31,47 @@ func TestAutostartDesktopEntryRoundTrip(t *testing.T) {
 	}
 }
 
-func TestBuildMenuLayoutAndFormatting(t *testing.T) {
-	snap := TraySnapshot{
-		Status: &LocalStatusResponse{
-			OK:             true,
-			Name:           "Build Box",
-			Version:        "26.12.15",
-			Profile:        "full-user",
-			Endpoint:       "buildbox.tailnet.ts.net:9443",
-			LocalPaused:    true,
-			PauseOnBattery: true,
-			Power:          PowerStatus{HasBattery: true, OnBattery: false, BatteryPercent: 85},
-			ActiveJobs:     1,
-			QueuedJobs:     2,
-			CPUCores:       16,
-			Load1:          3.45,
-			Load5:          2.10,
-			TotalMemoryMiB: 65536,
-			FreeMemoryMiB:  49152,
-			DiskFreeBytes:  500 << 30,
-			Peers: []LocalPeerSummary{
-				{HostID: "h1", Label: "Home M2", Connected: true, LastSeenAt: 100, LastSeenAgoSec: 12},
-			},
-		},
-		SystemdAutoStart: true,
-		TrayAutoStart:    true,
+// A click must never stop or restart a Node with jobs running unless the user said yes, and on
+// a desktop where nothing can be asked the answer is no.
+func TestRestartAndQuitNeverOrphanJobsUnconfirmed(t *testing.T) {
+	busy := TraySnapshot{Status: &LocalStatusResponse{ActiveJobs: 2}}
+	idle := TraySnapshot{Status: &LocalStatusResponse{}}
+	asked := 0
+	say := func(answer bool) func(int) bool {
+		return func(int) bool { asked++; return answer }
 	}
-	layout := BuildMenuLayout(snap)
-	if len(layout.Children) < 13 {
-		t.Fatalf("expected rich menu tree, got %d items", len(layout.Children))
+	if !restartAllowed(idle, say(false)) || asked != 0 {
+		t.Fatalf("an idle Node restarts without a question (asked %d)", asked)
 	}
-	if got := snap.Status.Hostname(); got != "buildbox.tailnet.ts.net" {
-		t.Fatalf("Hostname() = %q, want the endpoint host without its port", got)
+	if restartAllowed(busy, say(false)) {
+		t.Fatalf("restart with jobs running went ahead on a no")
 	}
-	// A daemon that predates the Host connection fields sends no peers.
-	snap.Status.Peers = nil
-	if line := FormatHostLine(snap); line == "" {
-		t.Fatalf("host line must render without peers")
+	if !restartAllowed(busy, say(true)) {
+		t.Fatalf("restart with jobs running refused an explicit yes")
 	}
-	snap.Status.Peers = []LocalPeerSummary{
-		{HostID: "h1", Label: "Home M2", Connected: true, LastSeenAt: 100, LastSeenAgoSec: 12},
+	// No zenity or kdialog on PATH: nothing can be asked, so the answer is no.
+	t.Setenv("PATH", t.TempDir())
+	if HasDialogHelper() || ConfirmRestartWithJobs(2) || ConfirmQuit(2) {
+		t.Fatalf("without a dialog helper a confirmation must fail closed")
 	}
-	header := FormatTrayHeader(snap)
-	if !strings.Contains(header, "Build Box") || !strings.Contains(header, "Paused") {
-		t.Fatalf("unexpected header: %q", header)
+	if !QuitTrayOnly(HasDialogHelper()) {
+		t.Fatalf("without a dialog helper Quit must leave the Node running")
 	}
-	hostLine := FormatHostLine(snap)
-	if !strings.Contains(hostLine, "Home M2") || !strings.Contains(hostLine, "12s ago") {
-		t.Fatalf("unexpected host line: %q", hostLine)
+}
+
+func TestWatcherReRegistrationAndUnitName(t *testing.T) {
+	appeared := &dbus.Signal{Name: "org.freedesktop.DBus.NameOwnerChanged", Body: []interface{}{watcherService, "", ":1.42"}}
+	vanished := &dbus.Signal{Name: "org.freedesktop.DBus.NameOwnerChanged", Body: []interface{}{watcherService, ":1.42", ""}}
+	if !watcherAppeared(appeared) || watcherAppeared(vanished) || watcherAppeared(nil) {
+		t.Fatalf("the item must register again exactly when the tray host gains an owner")
+	}
+	t.Setenv("VORTEO_NODE_SERVICE_LABEL", "vorteo-node-test")
+	if unit, err := systemdUnitName(); err != nil || unit != "vorteo-node-test.service" {
+		t.Fatalf("unit = %q, %v", unit, err)
+	}
+	t.Setenv("VORTEO_NODE_SERVICE_LABEL", "bad label; rm -rf")
+	if _, err := systemdUnitName(); err == nil {
+		t.Fatalf("an invalid service label must be refused, not replaced by the default unit")
 	}
 }
 

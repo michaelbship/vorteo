@@ -6,15 +6,44 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
 
 const (
-	systemdUnitName     = "vorteo-node.service"
 	autostartFileName   = "vorteo-node-tray.desktop"
 	desktopEntryVersion = "1.0"
 )
+
+var validUnitRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@-]{0,127}$`)
+
+// systemdUnitName is the user unit the tray controls: the installer's default, or the one named
+// by VORTEO_NODE_SERVICE_LABEL, by the same rule the daemon applies. An invalid label is an
+// error; the tray then refuses to run systemctl rather than act on the default unit.
+func systemdUnitName() (string, error) {
+	custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL"))
+	if custom == "" {
+		return "vorteo-node.service", nil
+	}
+	if !validUnitRE.MatchString(custom) {
+		return "", fmt.Errorf("invalid VORTEO_NODE_SERVICE_LABEL %q", custom)
+	}
+	if strings.HasSuffix(custom, ".service") {
+		return custom, nil
+	}
+	return custom + ".service", nil
+}
+
+func systemctlUser(timeout time.Duration, action string) ([]byte, error) {
+	unit, err := systemdUnitName()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "systemctl", "--user", action, unit).Output()
+}
 
 func autostartDesktopPath(configHome string) string {
 	if configHome == "" {
@@ -88,9 +117,7 @@ func SetTrayAutostart(configHome, execPath, stateDir string, enabled bool) error
 }
 
 func IsSystemdAutoStartEnabled() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "systemctl", "--user", "is-enabled", systemdUnitName).Output()
+	out, err := systemctlUser(2*time.Second, "is-enabled")
 	if err != nil {
 		return false
 	}
@@ -99,25 +126,22 @@ func IsSystemdAutoStartEnabled() bool {
 
 // SetSystemdAutoStart toggles user-session autostart without stopping the running daemon.
 func SetSystemdAutoStart(enabled bool) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-	defer cancel()
 	action := "disable"
 	if enabled {
 		action = "enable"
 	}
-	return exec.CommandContext(ctx, "systemctl", "--user", action, systemdUnitName).Run()
+	_, err := systemctlUser(4*time.Second, action)
+	return err
 }
 
 func RestartSystemdNode() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", "--user", "restart", systemdUnitName).Run()
+	_, err := systemctlUser(8*time.Second, "restart")
+	return err
 }
 
 func StopSystemdNode() error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", "--user", "stop", systemdUnitName).Run()
+	_, err := systemctlUser(5*time.Second, "stop")
+	return err
 }
 
 func CopyToClipboard(text string) error {
@@ -146,8 +170,17 @@ func CopyToClipboard(text string) error {
 	return fmt.Errorf("no clipboard utility (wl-copy, xclip, or xsel) found")
 }
 
-// confirm asks a yes/no question via zenity or kdialog. When neither helper is installed it
-// returns true so the action stays available on minimal desktops.
+// HasDialogHelper reports whether a yes/no question can be put to the user at all.
+func HasDialogHelper() bool {
+	if _, err := exec.LookPath("zenity"); err == nil {
+		return true
+	}
+	_, err := exec.LookPath("kdialog")
+	return err == nil
+}
+
+// confirm asks a yes/no question via zenity or kdialog. With neither installed nothing was
+// asked, so the answer is no: an action that needs confirming is never taken on a guess.
 func confirm(title, msg, okLabel string) bool {
 	if bin, err := exec.LookPath("zenity"); err == nil {
 		err := exec.Command(bin, "--question", "--title="+title, "--text="+msg, "--ok-label="+okLabel, "--cancel-label=Cancel").Run()
@@ -157,14 +190,27 @@ func confirm(title, msg, okLabel string) bool {
 		err := exec.Command(bin, "--title", title, "--yesno", msg).Run()
 		return err == nil
 	}
-	return true
+	return false
 }
 
-func ConfirmQuit() bool {
-	return confirm("Quit Vorteo Node", "Quit Vorteo Node? This stops both the tray monitor and the background Vorteo Node service.", "Quit Node & Tray")
+func orphanWarning(active int) string {
+	return fmt.Sprintf("%d job(s) are running. Stopping or restarting the Node does not wait for them: their processes keep running unsupervised, their results never reach the Host, and queued jobs are dropped.", active)
+}
+
+// ConfirmQuit asks before stopping the Node service, naming running jobs when there are any.
+func ConfirmQuit(active int) bool {
+	msg := "Quit Vorteo Node? This stops both the tray monitor and the background Vorteo Node service."
+	if active > 0 {
+		msg += "\n\n" + orphanWarning(active)
+	}
+	return confirm("Quit Vorteo Node", msg, "Quit Node & Tray")
 }
 
 // ConfirmRestartWithJobs warns that a restart does not wait for running jobs.
 func ConfirmRestartWithJobs(active int) bool {
-	return confirm("Restart Vorteo Node", fmt.Sprintf("Restart Vorteo Node while %d job(s) are running? Restarting does not wait for them and their results are not reported to the Host.", active), "Restart Anyway")
+	return confirm("Restart Vorteo Node", "Restart Vorteo Node? "+orphanWarning(active), "Restart Anyway")
 }
+
+// QuitTrayOnly reports whether Quit can only close the tray: with no way to ask, the Node
+// service is left running.
+func QuitTrayOnly(dialogHelper bool) bool { return !dialogHelper }
