@@ -97,6 +97,10 @@ test("only the owner gets live code, and only through allowlisted Metro paths", 
   const worker = "/push-worker-0123456789abcdef.js";
   expect((await get(owner, worker)).body).toBe("live bundle");
   expect((await get(visitor, worker)).body).toBe("static interface");
+  // The same holds for the manifest the live page links.
+  const manifest = "/manifest-vorteo-0123456789ab.json";
+  expect((await get(owner, manifest)).body).toBe("live bundle");
+  expect((await get(visitor, manifest)).body).toBe("static interface");
   // Editor launchers, the debugger and anything unlisted never reach Metro, whether or not
   // the request asks for a page, and encoded or dotted paths cannot be normalized into them.
   const blocked = [
@@ -111,12 +115,19 @@ test("only the owner gets live code, and only through allowlisted Metro paths", 
     "/push-worker-0123456789abcdef.js/../json",
     "/push-worker-open.js",
     "/json/push-worker-0123456789abcdef.js",
+    "/manifest-vorteo-open.json",
+    "/manifest.json",
+    "/json/manifest-vorteo-0123456789ab.json",
+    "/manifest-vorteo-0123456789ab.json/../list",
   ];
   for (const target of blocked) {
     await get(owner, target);
     await get(owner, target, page);
   }
-  expect(seen.filter((url) => url !== "/" && !url.endsWith("platform=web"))).toEqual([worker]);
+  expect(seen.filter((url) => url !== "/" && !url.endsWith("platform=web"))).toEqual([
+    worker,
+    manifest,
+  ]);
 });
 
 test("the custom domain reaches Metro as the canonical host it admits", async () => {

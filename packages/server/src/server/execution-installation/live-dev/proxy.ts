@@ -32,6 +32,11 @@ const CREDENTIAL_HEADERS = new Set(["cookie", "authorization", "proxy-authorizat
  * only has the workers it was published with, so a live page's worker comes from the checkout.
  */
 const PUSH_WORKER_PATH = /^\/push-worker-[0-9a-f]{16}\.js$/;
+/**
+ * The web app manifest the live page links, content-named like the worker. A manifest generated
+ * since the last publication would otherwise be answered with the static app page.
+ */
+const MANIFEST_PATH = /^\/manifest-vorteo-[0-9a-f]{12}\.json$/;
 
 /**
  * Bundles, source maps and assets the dev page loads, judged on the raw request path. Encoded
@@ -42,7 +47,8 @@ export function isLiveDevAssetPath(rawPath: string): boolean {
   if (/[%\\]/.test(rawPath) || rawPath.includes("//")) return false;
   if (rawPath.split("/").some((segment) => segment === "." || segment === "..")) return false;
   if (rawPath.endsWith(".bundle") || rawPath.endsWith(".map")) return true;
-  return rawPath.startsWith("/assets/") || PUSH_WORKER_PATH.test(rawPath);
+  if (PUSH_WORKER_PATH.test(rawPath) || MANIFEST_PATH.test(rawPath)) return true;
+  return rawPath.startsWith("/assets/");
 }
 
 function requestPath(req: Request): string {
