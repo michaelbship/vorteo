@@ -260,6 +260,7 @@ type Manager struct {
 
 // ApplyResult summarizes an update attempt and whether rollback occurred.
 type ApplyResult struct {
+	AttemptID      string `json:"attemptId,omitempty"`
 	PreviousTarget string `json:"previousTarget,omitempty"`
 	NewVersion     string `json:"newVersion"`
 	NewPublishedAt int64  `json:"newPublishedAt,omitempty"`
@@ -539,16 +540,17 @@ type PendingTransition struct {
 // clean absolute paths strictly inside <stateDir>/releases.
 func ValidatePendingTransitionPaths(stateDir string, pt PendingTransition) error {
 	releasesDir := filepath.Clean(filepath.Join(stateDir, "releases"))
-	if !isPathStrictlyInside(releasesDir, pt.PreviousTarget) {
+	if !IsPathStrictlyInside(releasesDir, pt.PreviousTarget) {
 		return fmt.Errorf("pending update previousTarget %q is outside %s", pt.PreviousTarget, releasesDir)
 	}
-	if !isPathStrictlyInside(releasesDir, pt.TargetTarget) {
+	if !IsPathStrictlyInside(releasesDir, pt.TargetTarget) {
 		return fmt.Errorf("pending update targetTarget %q is outside %s", pt.TargetTarget, releasesDir)
 	}
 	return nil
 }
 
-func isPathStrictlyInside(dir, candidate string) bool {
+// IsPathStrictlyInside reports whether candidate is a clean absolute path strictly beneath dir.
+func IsPathStrictlyInside(dir, candidate string) bool {
 	if candidate == "" || !filepath.IsAbs(candidate) {
 		return false
 	}

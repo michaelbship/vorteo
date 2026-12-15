@@ -918,7 +918,7 @@ func TestFailedRollbackDoesNotReportRolledBackAndLinuxRefused(t *testing.T) {
 		TargetTarget:    v2Bin,
 		TargetVersion:   "26.12.15-beta.2",
 		StartedAt:       time.Now().Unix(),
-		DeadlineAt:      time.Now().Add(300 * time.Millisecond).Unix(),
+		DeadlineAt:      time.Now().Add(2 * time.Second).Unix(),
 	})
 
 	err = RunDetachedUpdateConfirm(context.Background(), stateDir, &ConfirmHooks{
@@ -939,5 +939,381 @@ func TestFailedRollbackDoesNotReportRolledBackAndLinuxRefused(t *testing.T) {
 	}
 	if last.RolledBack {
 		t.Fatalf("SF6 violated: RolledBack=true persisted when previous version never recovered: %+v", last)
+	}
+}
+
+func countTerminalUpdateAudits(t *testing.T, d *NodeDaemon) (applied int, failed int) {
+	t.Helper()
+	recs, err := d.Audit.ReadRange(0, 1000)
+	if err != nil {
+		t.Fatalf("Audit.ReadRange: %v", err)
+	}
+	for _, r := range recs {
+		switch r.Record.Event.Action {
+		case "update.applied":
+			applied++
+		case "update.failed":
+			failed++
+		}
+	}
+	return applied, failed
+}
+
+func TestS1WatchdogRecoversWhenHelperClearsMarkerWithoutRestart(t *testing.T) {
+	origBuildVersion := BuildVersion
+	BuildVersion = "26.12.14-beta.1"
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99'\n")
+	binSum := sha256.Sum256(fakeBin)
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bin":
+			_, _ = w.Write(fakeBin)
+		case "/beta.json":
+			sm, _ := updater.SignManifest(updater.ManifestPayload{
+				Channel:     "beta",
+				Version:     "26.12.15-beta.99",
+				WireVersion: 1,
+				PublishedAt: time.Now().Unix(),
+				Artifacts: map[string]updater.Artifact{
+					plat: {URL: srvURL + "/bin", SHA256: hex.EncodeToString(binSum[:]), Size: int64(len(fakeBin))},
+				},
+			}, priv)
+			_ = json.NewEncoder(w).Encode(sm)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser,
+		func(c *identity.Config) {
+			c.UpdatePublicKey = pubHex
+			c.UpdateManifestURL = srvURL + "/beta.json"
+		},
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapSelfUpdate},
+	)
+	defer cleanup()
+
+	oldBin := filepath.Join(d.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	_ = os.MkdirAll(filepath.Dir(oldBin), 0755)
+	_ = os.WriteFile(oldBin, []byte("old"), 0755)
+	_ = os.Symlink(oldBin, d.Store.Path("current"))
+
+	// Helper runs real RunDetachedUpdateConfirm whose RestartFn fails twice: helper clears
+	// pending-update.json and writes last-update.json (RolledBack=false), leaving old daemon alive!
+	helperDone := make(chan error, 1)
+	d.updater.httpClient = srv.Client()
+	d.updater.skipExecCheck = true
+	d.updater.serviceRegFn = func() bool { return true }
+	d.updater.drainTimeout = 2 * time.Second
+	d.updater.rollbackTTL = 1 * time.Second
+	d.updater.watchdogGrace = 300 * time.Millisecond
+	d.updater.cleanupFn = func(_, _ string) {}
+	d.updater.launchConfirmFn = func(_, stDir, _ string) error {
+		go func() {
+			helperDone <- RunDetachedUpdateConfirm(context.Background(), stDir, &ConfirmHooks{
+				RestartFn: func() (bool, error) {
+					return true, errors.New("simulated kickstart failure")
+				},
+				CleanupFn:    func(_, _ string) {},
+				PollEvery:    50 * time.Millisecond,
+				RollbackWait: 200 * time.Millisecond,
+			})
+		}()
+		return nil
+	}
+
+	resp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("status = %d, want 202", resp.StatusCode)
+	}
+	if hErr := <-helperDone; hErr == nil {
+		t.Fatal("expected helper error on double kickstart failure")
+	}
+
+	// Wait for S1 watchdog to recover even though pending-update.json was already cleared!
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if !d.Scheduler.IsUpdateDraining() {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if d.Scheduler.IsUpdateDraining() {
+		t.Fatal("S1 violated: daemon stayed updateDraining after helper cleared marker without restarting")
+	}
+	st, lastErr := d.updater.snapshot()
+	if st != "failed" || !strings.Contains(lastErr, "simulated kickstart failure") {
+		t.Fatalf("S1: got state=%q err=%q, want failed with kickstart error", st, lastErr)
+	}
+	cur, _ := os.Readlink(d.Store.Path("current"))
+	if cur != oldBin {
+		t.Fatalf("S1: current=%q, want %q", cur, oldBin)
+	}
+	// Admission is fully restored.
+	execResp, err := client.Post(baseURL+"/v1/exec/start", "application/json", bytes.NewBufferString(`{"command":"echo ok","cwd":"`+d.Store.Root+`"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/exec/start after S1 recovery: %v", err)
+	}
+	execResp.Body.Close()
+	if execResp.StatusCode != http.StatusOK {
+		t.Fatalf("S1: exec after recovery status = %d, want 200", execResp.StatusCode)
+	}
+	// Exactly one terminal update.failed audit event for the attempt.
+	applied, failed := countTerminalUpdateAudits(t, d)
+	if applied != 0 || failed != 1 {
+		t.Fatalf("S1 audit count: applied=%d failed=%d, want 0/1", applied, failed)
+	}
+	// N1: Failed rollback (RolledBack=false, Error!="") still triggers 409 backoff, even with future timestamp.
+	lastUpd, _ := updater.LoadLastUpdate(d.Store.Root)
+	lastUpd.Timestamp = time.Now().Add(24 * time.Hour).Unix()
+	_ = updater.PersistPendingUpdate(d.Store.Root, lastUpd)
+	retryResp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("N1 retry POST: %v", err)
+	}
+	retryResp.Body.Close()
+	if retryResp.StatusCode != http.StatusConflict {
+		t.Fatalf("N1: failed rollback with future timestamp retry status = %d, want 409", retryResp.StatusCode)
+	}
+}
+
+func TestS2HelperLockBlocksWatchdogAndLateHelperStandsDown(t *testing.T) {
+	origBuildVersion := BuildVersion
+	BuildVersion = "26.12.14-beta.1"
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99'\n")
+	binSum := sha256.Sum256(fakeBin)
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bin":
+			_, _ = w.Write(fakeBin)
+		case "/beta.json":
+			sm, _ := updater.SignManifest(updater.ManifestPayload{
+				Channel:     "beta",
+				Version:     "26.12.15-beta.99",
+				WireVersion: 1,
+				PublishedAt: time.Now().Unix(),
+				Artifacts: map[string]updater.Artifact{
+					plat: {URL: srvURL + "/bin", SHA256: hex.EncodeToString(binSum[:]), Size: int64(len(fakeBin))},
+				},
+			}, priv)
+			_ = json.NewEncoder(w).Encode(sm)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser,
+		func(c *identity.Config) {
+			c.UpdatePublicKey = pubHex
+			c.UpdateManifestURL = srvURL + "/beta.json"
+		},
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapSelfUpdate},
+	)
+	defer cleanup()
+
+	oldBin := filepath.Join(d.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	_ = os.MkdirAll(filepath.Dir(oldBin), 0755)
+	_ = os.WriteFile(oldBin, []byte("old"), 0755)
+	_ = os.Symlink(oldBin, d.Store.Path("current"))
+
+	// Delay the helper until AFTER DeadlineAt + watchdogGrace:
+	// 1. Watchdog fires at DeadlineAt+grace, recovers cleanly, and restores admission.
+	// 2. Late helper starts AFTER DeadlineAt -> refuses to kickstart (0 restarts!) and stands down!
+	var lateRestarts atomic.Int32
+	lateHelperDone := make(chan error, 1)
+	d.updater.httpClient = srv.Client()
+	d.updater.skipExecCheck = true
+	d.updater.serviceRegFn = func() bool { return true }
+	d.updater.drainTimeout = 2 * time.Second
+	d.updater.rollbackTTL = 1 * time.Second
+	d.updater.watchdogGrace = 250 * time.Millisecond
+	d.updater.cleanupFn = func(_, _ string) {}
+	d.updater.launchConfirmFn = func(_, stDir, _ string) error {
+		go func() {
+			time.Sleep(1600 * time.Millisecond)
+			lateHelperDone <- RunDetachedUpdateConfirm(context.Background(), stDir, &ConfirmHooks{
+				RestartFn: func() (bool, error) {
+					lateRestarts.Add(1)
+					return true, nil
+				},
+				CleanupFn: func(_, _ string) {},
+			})
+		}()
+		return nil
+	}
+
+	resp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update: %v", err)
+	}
+	resp.Body.Close()
+
+	if err := <-lateHelperDone; err != nil {
+		t.Fatalf("late helper returned error: %v", err)
+	}
+	if lateRestarts.Load() != 0 {
+		t.Fatalf("S2 violated: late helper called RestartFn %d times past DeadlineAt", lateRestarts.Load())
+	}
+	if d.Scheduler.IsUpdateDraining() {
+		t.Fatal("S2: updateDraining still set after watchdog recovery")
+	}
+	applied, failed := countTerminalUpdateAudits(t, d)
+	if applied != 0 || failed != 1 {
+		t.Fatalf("S2 audit count: applied=%d failed=%d, want 0/1", applied, failed)
+	}
+}
+
+func TestS3MutualExclusionBetweenBootConfirmAndHelperRollback(t *testing.T) {
+	origBuildVersion := BuildVersion
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	// --- Ordering A: Boot reconciliation claims "applied" first -> helper sees marker gone and stands down! ---
+	BuildVersion = "26.12.15-beta.99"
+	d1, _, _, cleanup1 := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser, nil,
+		[]protocol.Capability{protocol.CapTelemetry},
+	)
+	defer cleanup1()
+
+	v1Bin := filepath.Join(d1.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2Bin := filepath.Join(d1.Store.Root, "releases", "26.12.15-beta.99", "vorteo-worker")
+	for _, p := range []string{v1Bin, v2Bin} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	_ = updater.AtomicSymlink(v2Bin, d1.Store.Path("current"))
+	_ = updater.SavePendingTransition(d1.Store.Root, updater.PendingTransition{
+		AttemptID:         "upd-s3-a",
+		PreviousTarget:    v1Bin,
+		PreviousVersion:   "26.12.14-beta.1",
+		TargetTarget:      v2Bin,
+		TargetVersion:     "26.12.15-beta.99",
+		TargetPublishedAt: 1797300001,
+		HostID:            "srv_test",
+		Tenant:            "srv_test",
+		StartedAt:         time.Now().Unix(),
+		DeadlineAt:        time.Now().Add(2 * time.Second).Unix(),
+	})
+
+	// Helper starts, calls initial restart, probe fails right as boot reconciliation confirms v2!
+	var helperRestartsA atomic.Int32
+	helperErrA := RunDetachedUpdateConfirm(context.Background(), d1.Store.Root, &ConfirmHooks{
+		RestartFn: func() (bool, error) {
+			helperRestartsA.Add(1)
+			return true, nil
+		},
+		ProbeFn: func(_ context.Context, _ *identity.Store, _ string) error {
+			// While helper's probe fails, v2's boot reconciliation claims applied!
+			d1.reconcilePendingUpdateOnBoot(context.Background())
+			return errors.New("probe timed out right at deadline")
+		},
+		CleanupFn: func(_, _ string) {},
+		PollEvery: 50 * time.Millisecond,
+	})
+	if helperErrA != nil {
+		t.Fatalf("S3-A: expected helper to stand down cleanly after daemon won applied, got %v", helperErrA)
+	}
+	if helperRestartsA.Load() != 1 {
+		t.Fatalf("S3-A violated: helper triggered rollback restart (%d total) after daemon confirmed applied", helperRestartsA.Load())
+	}
+	if cur, _ := os.Readlink(d1.Store.Path("current")); cur != v2Bin {
+		t.Fatalf("S3-A violated: current=%q, want v2Bin %q", cur, v2Bin)
+	}
+	appliedA, failedA := countTerminalUpdateAudits(t, d1)
+	if appliedA != 1 || failedA != 0 {
+		t.Fatalf("S3-A audit count: applied=%d failed=%d, want 1/0", appliedA, failedA)
+	}
+
+	// --- Ordering B: Helper claims rollback first -> slow v2 boot reconciliation stands down, v1 writes 1 update.failed ---
+	BuildVersion = "26.12.15-beta.99"
+	d2, _, _, cleanup2 := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser, nil,
+		[]protocol.Capability{protocol.CapTelemetry},
+	)
+	defer cleanup2()
+
+	v1Bin2 := filepath.Join(d2.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2Bin2 := filepath.Join(d2.Store.Root, "releases", "26.12.15-beta.99", "vorteo-worker")
+	for _, p := range []string{v1Bin2, v2Bin2} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	_ = updater.AtomicSymlink(v2Bin2, d2.Store.Path("current"))
+	longErr := strings.Repeat("x", 900)
+	_ = updater.SavePendingTransition(d2.Store.Root, updater.PendingTransition{
+		AttemptID:       "upd-s3-b",
+		PreviousTarget:  v1Bin2,
+		PreviousVersion: "26.12.14-beta.1",
+		TargetTarget:    v2Bin2,
+		TargetVersion:   "26.12.15-beta.99",
+		HostID:          "srv_test",
+		Tenant:          "srv_test",
+		StartedAt:       time.Now().Unix(),
+		DeadlineAt:      time.Now().Add(2 * time.Second).Unix(),
+	})
+
+	// Helper claims rolling_back and swaps current->v1Bin2, then before rollback completes, slow v2
+	// tries reconcilePendingUpdateOnBoot -> MUST stand down; then v1 boots and writes exactly 1 update.failed!
+	var step atomic.Int32
+	_ = RunDetachedUpdateConfirm(context.Background(), d2.Store.Root, &ConfirmHooks{
+		RestartFn: func() (bool, error) {
+			n := step.Add(1)
+			if n == 2 {
+				// Slow v2 tries to confirm right after helper claimed rolling_back: must stand down!
+				d2.reconcilePendingUpdateOnBoot(context.Background())
+				// Now v1 boots and reconciles the rollback cleanly.
+				BuildVersion = "26.12.14-beta.1"
+				d2.reconcilePendingUpdateOnBoot(context.Background())
+			}
+			return true, nil
+		},
+		ProbeFn: func(_ context.Context, _ *identity.Store, expected string) error {
+			if expected == "26.12.14-beta.1" {
+				return nil
+			}
+			return errors.New(longErr)
+		},
+		CleanupFn:     func(_, _ string) {},
+		PollEvery:     50 * time.Millisecond,
+		RollbackWait:  2 * time.Second,
+		ReconcileWait: 1 * time.Second,
+	})
+
+	appliedB, failedB := countTerminalUpdateAudits(t, d2)
+	if appliedB != 0 || failedB != 1 {
+		t.Fatalf("S3-B audit count: applied=%d failed=%d, want 0/1", appliedB, failedB)
+	}
+	// N2: Verify audit error reason was capped at maxAuditReasonBytes (512).
+	recs, _ := d2.Audit.ReadRange(0, 100)
+	for _, r := range recs {
+		if r.Record.Event.Action == "update.failed" && len(r.Record.Event.Reason) > maxAuditReasonBytes {
+			t.Fatalf("N2 violated: audit reason length = %d > %d", len(r.Record.Event.Reason), maxAuditReasonBytes)
+		}
 	}
 }

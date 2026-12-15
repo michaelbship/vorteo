@@ -438,6 +438,18 @@ func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
 	return nil
 }
 
+// SweepConfirmPlists removes any leftover update-confirm-*.plist files on daemon boot (N5).
+func SweepConfirmPlists(stateDir string) {
+	_ = os.Remove(filepath.Join(stateDir, "update-confirm.plist"))
+	matches, err := filepath.Glob(filepath.Join(stateDir, "update-confirm-*.plist"))
+	if err != nil {
+		return
+	}
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
+}
+
 // CleanupDetachedConfirm removes the transient confirm plist file and unloads its per-attempt
 // launchd job cleanly so jobs never linger in the login session or race with subsequent updates.
 func CleanupDetachedConfirm(stateDir, attemptID string) {
@@ -451,6 +463,14 @@ func CleanupDetachedConfirm(stateDir, attemptID string) {
 	}
 	if label == "" || !validServiceLabelRE.MatchString(label) {
 		return
+	}
+	if attemptID == "" {
+		if idx := strings.LastIndex(label, ".update-confirm."); idx >= 0 {
+			suffix := label[idx+len(".update-confirm."):]
+			if validServiceLabelRE.MatchString(suffix) {
+				_ = os.Remove(filepath.Join(stateDir, "update-confirm-"+suffix+".plist"))
+			}
+		}
 	}
 	target := launchdDomain() + "/" + label
 	// Boot out asynchronously after a brief pause so when called from inside the confirm job
@@ -511,6 +531,13 @@ func launchdLabel() string {
 }
 
 func launchdDomain() string {
+	plist := launchdPlistPath()
+	if strings.HasPrefix(plist, "/Library/LaunchDaemons/") {
+		return "system"
+	}
+	if plist != "" {
+		return fmt.Sprintf("gui/%d", os.Getuid())
+	}
 	if os.Geteuid() == 0 {
 		return "system"
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -248,10 +249,12 @@ WantedBy={{if .SystemWide}}multi-user.target{{else}}default.target{{end}}
 	return out.String(), nil
 }
 
-const systemctlCommandTimeout = 15 * time.Second
+const systemctlCommandTimeout = 120 * time.Second
+
+var validSystemdUnitRE = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
 
 func systemdUnitName() string {
-	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
+	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" && validSystemdUnitRE.MatchString(custom) {
 		if strings.HasSuffix(custom, ".service") {
 			return custom
 		}
@@ -308,39 +311,16 @@ func IsServiceRegistered() bool {
 	return systemdUnitPath() != ""
 }
 
-// LaunchDetachedConfirm runs `prevBin update confirm --state <stateDir>` in a transient
-// systemd unit outside the Worker's cgroup so `systemctl restart` cannot kill it.
-// Fails closed if systemd-run is unavailable (never falls back to an in-cgroup Setsid child).
-func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
-	sdRun, err := exec.LookPath("systemd-run")
-	if err != nil {
-		return errors.New("systemd-run is required for detached update confirmation on Linux")
-	}
-	token := strings.TrimSpace(attemptID)
-	if token == "" {
-		token = fmt.Sprintf("%d", time.Now().UnixNano())
-	}
-	unitName := "vorteo-node-confirm-" + token
-	args := []string{}
-	if os.Geteuid() != 0 {
-		args = append(args, "--user")
-	}
-	args = append(args, "--unit="+unitName, "--collect")
-	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
-		args = append(args, "--setenv=VORTEO_NODE_SERVICE_LABEL="+custom)
-	}
-	args = append(args, "--", prevBin, "update", "confirm", "--state", stateDir)
-	ctx, cancel := context.WithTimeout(context.Background(), systemctlCommandTimeout)
-	defer cancel()
-	out, runErr := exec.CommandContext(ctx, sdRun, args...).CombinedOutput()
-	if runErr != nil {
-		return fmt.Errorf("systemd-run confirm helper: %w (%s)", runErr, strings.TrimSpace(string(out)))
-	}
-	return nil
+// LaunchDetachedConfirm is intentionally disabled on Linux until verified on a real systemd host (N6).
+func LaunchDetachedConfirm(_, _, _ string) error {
+	return errors.New("host-initiated remote self-updates are not yet supported on linux; run 'vorteo-worker update' locally")
 }
 
-// CleanupDetachedConfirm is a no-op on Linux because systemd --collect cleans up transient units.
+// CleanupDetachedConfirm is a no-op on Linux.
 func CleanupDetachedConfirm(_, _ string) {}
+
+// SweepConfirmPlists is a no-op on Linux.
+func SweepConfirmPlists(_ string) {}
 
 // RestartRegisteredService restarts the registered Linux systemd unit if installed.
 func RestartRegisteredService() (restarted bool, err error) {
