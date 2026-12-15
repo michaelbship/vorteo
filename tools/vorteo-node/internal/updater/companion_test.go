@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -363,5 +364,41 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 	}
 	if rec := ApplyStagedCompanion("linux", stateDir, homeDir, "26.12.19", "att-linux", nil); rec.State != "skipped" {
 		t.Fatalf("expected Linux to be skipped, got %+v", rec)
+	}
+}
+
+// The running app is found by its executable path, in the resolved form too, and never by name.
+func TestCompanionProcessPatternMatchesOnlyThisInstall(t *testing.T) {
+	real := t.TempDir()
+	exe := filepath.Join(real, "Vorteo Node.app", "Contents", "MacOS", "VorteoNodeMenuBar")
+	if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(exe, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "home")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := filepath.Join(link, "Vorteo Node.app", "Contents", "MacOS", "VorteoNodeMenuBar")
+	resolved, err := filepath.EvalSymlinks(viaLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	re := regexp.MustCompile(companionProcessPattern(viaLink))
+	for _, cmdline := range []string{viaLink, resolved, resolved + " -psn_0_1"} {
+		if !re.MatchString(cmdline) {
+			t.Fatalf("expected %q to match", cmdline)
+		}
+	}
+	for _, cmdline := range []string{
+		"/Users/someone/Applications/Vorteo Node.app/Contents/MacOS/VorteoNodeMenuBar",
+		resolved + ".other",
+		"/bin/sh " + resolved,
+	} {
+		if re.MatchString(cmdline) {
+			t.Fatalf("expected %q not to match", cmdline)
+		}
 	}
 }

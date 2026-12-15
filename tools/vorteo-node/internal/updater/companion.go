@@ -476,8 +476,15 @@ type CompanionSwapHooks struct {
 // companionProcessPattern matches only a process started from this exact executable path, so a
 // copy of the app running from anywhere else (a build the owner launched by hand, another
 // install) is neither counted as "running" nor stopped.
+//
+// LaunchServices starts an app by its resolved path, so when the path contains a symlink (a
+// home directory under one, for example) the process shows the resolved form: both are matched.
 func companionProcessPattern(exePath string) string {
-	return "^" + regexp.QuoteMeta(exePath) + "( |$)"
+	alternatives := regexp.QuoteMeta(exePath)
+	if resolved, err := filepath.EvalSymlinks(exePath); err == nil && resolved != exePath {
+		alternatives += "|" + regexp.QuoteMeta(resolved)
+	}
+	return "^(" + alternatives + ")( |$)"
 }
 
 func defaultCompanionHooks() CompanionSwapHooks {
