@@ -1505,9 +1505,15 @@ describe("Execution Node security hardening", () => {
       await new Promise((r) => setTimeout(r, 25));
       await registry.runHeartbeatTick();
       const after = (await registry.getNode("heartbeat-node"))?.lastSeenAt;
-      registry.close();
       expect(after).toBeTruthy();
       expect(after).not.toBe(before);
+      // One missed heartbeat is not an outage; the second marks the node unreachable.
+      await srv.close();
+      await registry.runHeartbeatTick();
+      expect((await registry.getNode("heartbeat-node"))?.error ?? null).toBeNull();
+      await registry.runHeartbeatTick();
+      expect((await registry.getNode("heartbeat-node"))?.error).toBeTruthy();
+      registry.close();
     } finally {
       await srv.close();
     }

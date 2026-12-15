@@ -43,8 +43,10 @@ struct LaunchAgentController {
         (stateDir as NSString).appendingPathComponent("control.sock")
     }
 
-    /// Checks macOS launchd's disabled-services table (`launchctl print-disabled gui/<uid>`),
-    /// which is where System Settings > General > Login Items & Extensions records user toggles.
+    /// Checks launchd's disabled-services table (`launchctl print-disabled gui/<uid>`), which is
+    /// what `launchctl disable` writes. Whether the switch in System Settings > General > Login
+    /// Items also lands here has not been verified (on macOS 13 and later that switch belongs to
+    /// Background Task Management), so the interface claims only "disabled in launchd".
     func isDisabledInLaunchd(label: String) -> Bool {
         let uid = getuid()
         let (code, out) = run("/bin/launchctl", ["print-disabled", "gui/\(uid)"])
@@ -78,6 +80,21 @@ struct LaunchAgentController {
         let runAtLoad = (dict["RunAtLoad"] as? Bool) ?? false
         let keepAlive = (dict["KeepAlive"] as? Bool) ?? false
         return runAtLoad && keepAlive && !isDisabledInLaunchd(label: Self.workerLabel)
+    }
+
+    /// True when the plist asks for auto-start but the job launchd has loaded was bootstrapped
+    /// from the earlier plist, so KeepAlive is not in effect until the next login or restart.
+    /// launchd reads a plist only at bootstrap; re-bootstrapping here would restart the Node.
+    func workerAutoStartAppliesAtNextLogin() -> Bool {
+        guard workerAutoStartEnabled() else { return false }
+        let uid = getuid()
+        let (code, out) = run("/bin/launchctl", ["print", "gui/\(uid)/\(Self.workerLabel)"])
+        guard code == 0 else { return false }
+        // `launchctl print` shows e.g. "properties = keepalive | runatload | inferred program".
+        guard let properties = out.split(separator: "\n").first(where: {
+            $0.trimmingCharacters(in: .whitespaces).hasPrefix("properties =")
+        }) else { return false }
+        return !properties.contains("keepalive")
     }
 
     func setWorkerAutoStart(_ enabled: Bool) throws {

@@ -54,6 +54,8 @@ struct VorteoWorkerMenuBarApp: App {
         MenuBarExtra {
             WorkerPopoverView(vm: vm)
                 .frame(width: 352)
+                // launchd state is read when the popover opens, not on the status timer.
+                .onAppear { vm.refreshLaunchdState() }
         } label: {
             HStack(spacing: 3) {
                 if let logo = templateLogo {
@@ -616,9 +618,7 @@ struct WorkerPopoverView: View {
 
             PreferenceSwitchRow(
                 title: "Auto-start & keep Node running",
-                subtitle: vm.workerDisabledInSystemSettings
-                    ? "Disabled in macOS System Settings > Login Items"
-                    : "LaunchAgent RunAtLoad & KeepAlive on login",
+                subtitle: workerAutoStartSubtitle,
                 isOn: Binding(
                     get: { vm.workerAutoStart },
                     set: { vm.setWorkerAutoStart($0) }
@@ -629,7 +629,7 @@ struct WorkerPopoverView: View {
             PreferenceSwitchRow(
                 title: "Open menu bar monitor at login",
                 subtitle: vm.menuBarDisabledInSystemSettings
-                    ? "Disabled in macOS System Settings > Login Items"
+                    ? "Disabled in launchd (launchctl disable)"
                     : "LaunchAgent RunAtLoad on login",
                 isOn: Binding(
                     get: { vm.menuBarAutoStart },
@@ -638,6 +638,14 @@ struct WorkerPopoverView: View {
                 disabled: false
             )
         }
+    }
+
+    private var workerAutoStartSubtitle: String {
+        if vm.workerDisabledInSystemSettings { return "Disabled in launchd (launchctl disable)" }
+        if vm.workerAutoStartAppliesAtNextLogin {
+            return "On: applies at next login or Node restart"
+        }
+        return "LaunchAgent RunAtLoad & KeepAlive on login"
     }
 
     // MARK: - Footer

@@ -648,4 +648,6 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
 
 ## 10. Known Boundaries and Post-MVP Follow-Ups
 
+- **Restarting a Node orphans its running jobs:** a restart from the menu bar monitor, `launchctl kickstart -k` or `systemctl restart` replaces the daemon without draining. Jobs run in their own process groups, so their processes keep running with nothing supervising them, their output and exit status never reach the Host, and queued jobs are dropped. The menu bar monitor asks for confirmation when jobs are running. Pause the queue and let jobs finish first. Host-initiated updates are different: they drain before restarting.
+- **Host heartbeat:** the Host asks each registered Node for its status every 30 seconds. A single missed heartbeat does not mark the Node unreachable; the second does, and a Node that keeps failing is asked less often, up to five minutes apart, so it can take that long to show as connected again unless the owner clicks Refresh. Every registered Node has a dialable endpoint (registration refuses one without), so no healthy Node is skipped by the heartbeat.
 - **Post-MVP Hardening (Planned):** Native Windows `internal/sys` backend (Windows Service / Job Objects), signed audit segment rotation, and OS kernel-level audit sensors (macOS Endpoint Security / Linux eBPF or `auditd`).

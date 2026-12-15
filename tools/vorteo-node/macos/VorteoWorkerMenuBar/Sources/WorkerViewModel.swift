@@ -11,6 +11,8 @@ final class WorkerViewModel: ObservableObject {
     @Published var copiedToast: String?
     @Published var workerAutoStart: Bool = false
     @Published var menuBarAutoStart: Bool = false
+    /// The plist asks for auto-start but the loaded launchd job does not keep the Node alive yet.
+    @Published var workerAutoStartAppliesAtNextLogin: Bool = false
     @Published var workerDisabledInSystemSettings: Bool = false
     @Published var menuBarDisabledInSystemSettings: Bool = false
     @Published var tailscaleHost: String?
@@ -22,11 +24,8 @@ final class WorkerViewModel: ObservableObject {
     init() {
         self.client = UnixHTTPClient(socketPath: launchAgent.controlSocketPath)
         launchAgent.ensureMenuBarDefaultAutoStart()
-        self.workerAutoStart = launchAgent.workerAutoStartEnabled()
-        self.menuBarAutoStart = launchAgent.menuBarAutoStartEnabled()
-        self.workerDisabledInSystemSettings = launchAgent.workerDisabledInSystemSettings()
-        self.menuBarDisabledInSystemSettings = launchAgent.menuBarDisabledInSystemSettings()
         self.tailscaleHost = launchAgent.tailscaleHost()
+        refreshLaunchdState()
         startPolling()
     }
 
@@ -44,40 +43,45 @@ final class WorkerViewModel: ObservableObject {
         }
     }
 
+    /// Polls the daemon's local socket. It spawns no processes: launchd state is read by
+    /// `refreshLaunchdState()` when the popover opens and after a toggle, not on this timer.
     func refresh() {
         let client = self.client
-        let launchAgent = self.launchAgent
         Task.detached(priority: .utility) {
             do {
                 let data = try client.request(method: "GET", path: "/local/status")
                 let decoded = try JSONDecoder().decode(LocalStatusResponse.self, from: data)
-                let autoStart = launchAgent.workerAutoStartEnabled()
-                let mbAutoStart = launchAgent.menuBarAutoStartEnabled()
-                let wDis = launchAgent.workerDisabledInSystemSettings()
-                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
                 await MainActor.run {
                     self.status = decoded
                     self.isReachable = true
                     self.lastError = nil
-                    self.workerAutoStart = autoStart
-                    self.menuBarAutoStart = mbAutoStart
-                    self.workerDisabledInSystemSettings = wDis
-                    self.menuBarDisabledInSystemSettings = mbDis
                 }
             } catch {
-                let autoStart = launchAgent.workerAutoStartEnabled()
-                let mbAutoStart = launchAgent.menuBarAutoStartEnabled()
-                let wDis = launchAgent.workerDisabledInSystemSettings()
-                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
                 await MainActor.run {
                     self.isReachable = false
                     self.status = nil
                     self.lastError = error.localizedDescription
-                    self.workerAutoStart = autoStart
-                    self.menuBarAutoStart = mbAutoStart
-                    self.workerDisabledInSystemSettings = wDis
-                    self.menuBarDisabledInSystemSettings = mbDis
                 }
+            }
+        }
+    }
+
+    /// Reads the login toggles' real state from the LaunchAgent plists and `launchctl`
+    /// (four `launchctl` runs). Called at launch, each time the popover opens and after a toggle.
+    func refreshLaunchdState() {
+        let launchAgent = self.launchAgent
+        Task.detached(priority: .utility) {
+            let autoStart = launchAgent.workerAutoStartEnabled()
+            let pendingLogin = launchAgent.workerAutoStartAppliesAtNextLogin()
+            let mbAutoStart = launchAgent.menuBarAutoStartEnabled()
+            let wDis = launchAgent.workerDisabledInSystemSettings()
+            let mbDis = launchAgent.menuBarDisabledInSystemSettings()
+            await MainActor.run {
+                self.workerAutoStart = autoStart
+                self.workerAutoStartAppliesAtNextLogin = pendingLogin
+                self.menuBarAutoStart = mbAutoStart
+                self.workerDisabledInSystemSettings = wDis
+                self.menuBarDisabledInSystemSettings = mbDis
             }
         }
     }
@@ -151,26 +155,18 @@ final class WorkerViewModel: ObservableObject {
         isBusy = true
         let launchAgent = self.launchAgent
         Task.detached(priority: .userInitiated) {
+            let failure: String?
             do {
                 try launchAgent.setWorkerAutoStart(enabled)
-                let wAuto = launchAgent.workerAutoStartEnabled()
-                let wDis = launchAgent.workerDisabledInSystemSettings()
-                await MainActor.run {
-                    self.workerAutoStart = wAuto
-                    self.workerDisabledInSystemSettings = wDis
-                    self.lastError = nil
-                    self.isBusy = false
-                    self.refresh()
-                }
+                failure = nil
             } catch {
-                let wAuto = launchAgent.workerAutoStartEnabled()
-                let wDis = launchAgent.workerDisabledInSystemSettings()
-                await MainActor.run {
-                    self.lastError = error.localizedDescription
-                    self.workerAutoStart = wAuto
-                    self.workerDisabledInSystemSettings = wDis
-                    self.isBusy = false
-                }
+                failure = error.localizedDescription
+            }
+            await MainActor.run {
+                self.lastError = failure
+                self.isBusy = false
+                self.refreshLaunchdState()
+                self.refresh()
             }
         }
     }
@@ -178,23 +174,16 @@ final class WorkerViewModel: ObservableObject {
     func setMenuBarAutoStart(_ enabled: Bool) {
         let launchAgent = self.launchAgent
         Task.detached(priority: .userInitiated) {
+            let failure: String?
             do {
                 try launchAgent.setMenuBarAutoStart(enabled)
-                let mbAuto = launchAgent.menuBarAutoStartEnabled()
-                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
-                await MainActor.run {
-                    self.menuBarAutoStart = mbAuto
-                    self.menuBarDisabledInSystemSettings = mbDis
-                    self.lastError = nil
-                }
+                failure = nil
             } catch {
-                let mbAuto = launchAgent.menuBarAutoStartEnabled()
-                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
-                await MainActor.run {
-                    self.lastError = error.localizedDescription
-                    self.menuBarAutoStart = mbAuto
-                    self.menuBarDisabledInSystemSettings = mbDis
-                }
+                failure = error.localizedDescription
+            }
+            await MainActor.run {
+                self.lastError = failure
+                self.refreshLaunchdState()
             }
         }
     }

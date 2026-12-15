@@ -131,7 +131,8 @@ func (d *NodeDaemon) StartLocalControl(ctx context.Context, sockPath string) err
 func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 	cfg := d.Store.Config()
 	tel := sys.CollectTelemetry(d.Store.Root)
-	power, batteryPaused := d.Scheduler.RefreshPowerPolicy()
+	// The maintenance loop probes the power source; a status poll reuses its reading.
+	power, batteryPaused := d.Scheduler.PowerPolicy()
 	ps := d.Scheduler.PressureStatus()
 	govName := d.Scheduler.GovernorName()
 	if govName == "" {

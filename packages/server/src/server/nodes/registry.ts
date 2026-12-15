@@ -110,6 +110,16 @@ const MAX_AUDIT_SYNC_PAGES = 100;
 const NODE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
 const HEARTBEAT_SAVE_INTERVAL_MS = 5 * 60_000;
+/** A node that keeps failing is asked less often, up to this long between attempts. */
+const HEARTBEAT_MAX_BACKOFF_MS = 5 * 60_000;
+/** One missed heartbeat is not an outage: the node is marked unreachable on the second. */
+const HEARTBEAT_FAILURES_BEFORE_OFFLINE = 2;
+
+interface HeartbeatNodeState {
+  failures: number;
+  nextAttemptAt: number;
+  auditSyncInFlight: boolean;
+}
 
 export class ExecutionNodeRegistry {
   private readonly nodesFile: string;
@@ -122,6 +132,8 @@ export class ExecutionNodeRegistry {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatInFlight = false;
   private lastHeartbeatSaveAt = 0;
+  private heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS;
+  private readonly heartbeatNodes = new Map<string, HeartbeatNodeState>();
   private closed = false;
 
   constructor(
@@ -136,6 +148,7 @@ export class ExecutionNodeRegistry {
   startHeartbeat(intervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS): void {
     if (this.closed || this.heartbeatTimer) return;
     const ms = Math.max(1_000, intervalMs);
+    this.heartbeatIntervalMs = ms;
     this.heartbeatTimer = setInterval(() => {
       void this.runHeartbeatTick();
     }, ms);
@@ -304,6 +317,7 @@ export class ExecutionNodeRegistry {
       throw new Error(`Unknown execution node: ${nodeId}`);
     }
     this.records.delete(nodeId);
+    this.heartbeatNodes.delete(nodeId);
     await this.save();
   }
 
@@ -501,9 +515,23 @@ export class ExecutionNodeRegistry {
     return res;
   }
 
+  /**
+   * One heartbeat for one node. Nodes are pinged in parallel, each bounded by the client's own
+   * request timeout, and nothing here waits on another node. A node that keeps failing backs
+   * off; a single miss does not mark it unreachable; and a long audit sync runs beside the
+   * heartbeat instead of holding up the tick for every node.
+   */
   private async pingOne(nodeId: string): Promise<boolean> {
     const rec = this.records.get(nodeId);
+    // Registration refuses a node without an endpoint, so only a legacy record can lack one.
     if (!rec || !rec.endpoint) return false;
+    const state = this.heartbeatNodes.get(nodeId) ?? {
+      failures: 0,
+      nextAttemptAt: 0,
+      auditSyncInFlight: false,
+    };
+    this.heartbeatNodes.set(nodeId, state);
+    if (Date.now() < state.nextAttemptAt) return false;
     const prevError = rec.lastError ?? null;
     const prevProfile = rec.profile;
     const prevDefaultRoot = rec.defaultRoot;
@@ -515,17 +543,36 @@ export class ExecutionNodeRegistry {
       rec.defaultRoot = status.defaultRoot;
       rec.lastSeenAt = new Date().toISOString();
       rec.lastError = null;
+      state.failures = 0;
+      state.nextAttemptAt = 0;
       const cachedHead = this.witness.getCachedHead(rec.nodeId, rec.fingerprint);
-      if (status.auditHeadSeq > cachedHead.seq) {
-        await this.syncAuditSafe(rec);
+      if (status.auditHeadSeq > cachedHead.seq && !state.auditSyncInFlight) {
+        state.auditSyncInFlight = true;
+        void this.syncAuditSafe(rec).finally(() => {
+          state.auditSyncInFlight = false;
+        });
       }
     } catch (err) {
-      rec.lastError = err instanceof Error ? err.message : String(err);
+      state.failures += 1;
+      const backoff = Math.min(
+        this.heartbeatIntervalMs * 2 ** Math.min(state.failures - 1, 10),
+        HEARTBEAT_MAX_BACKOFF_MS,
+      );
+      // The first retry comes on the next tick; later ones wait longer.
+      state.nextAttemptAt = state.failures > 1 ? Date.now() + backoff : 0;
+      if (state.failures >= HEARTBEAT_FAILURES_BEFORE_OFFLINE) {
+        rec.lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    const nextError = rec.lastError ?? null;
+    if (prevError !== nextError) {
+      this.logger?.warn(
+        { nodeId, error: nextError },
+        nextError ? "Execution node heartbeat failing" : "Execution node heartbeat recovered",
+      );
     }
     return (
-      prevError !== (rec.lastError ?? null) ||
-      prevProfile !== rec.profile ||
-      prevDefaultRoot !== rec.defaultRoot
+      prevError !== nextError || prevProfile !== rec.profile || prevDefaultRoot !== rec.defaultRoot
     );
   }
 

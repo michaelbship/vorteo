@@ -150,7 +150,12 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	st = getStatus()
+	// The status poll reuses the maintenance loop's power reading; this stands in for its tick.
+	afterTick := func() LocalStatusResponse {
+		d.Scheduler.RefreshPowerPolicy()
+		return getStatus()
+	}
+	st = afterTick()
 	if !st.PauseOnBattery || !st.BatteryPaused || !st.Power.OnBattery {
 		t.Fatalf("expected pauseOnBattery=true and batteryPaused=true on battery, got %+v", st)
 	}
@@ -188,7 +193,7 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 
 	// A failed or timed-out power probe must keep the battery pause, not read as AC power.
 	probeFails.Store(true)
-	st = getStatus()
+	st = afterTick()
 	if !st.BatteryPaused || !st.Power.OnBattery || st.QueuedJobs != 1 || st.ActiveJobs != 0 {
 		t.Fatalf("failed power probe released the battery pause: %+v", st)
 	}
@@ -196,7 +201,7 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 
 	// Plug back into AC power: RefreshPowerPolicy dispatches the queued job automatically!
 	onBattery.Store(false)
-	st = getStatus()
+	st = afterTick()
 	if st.BatteryPaused {
 		t.Fatalf("expected batteryPaused=false after AC restored")
 	}

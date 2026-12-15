@@ -191,6 +191,7 @@ type Scheduler struct {
 	updateDraining  bool
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
+	powerProbedAt   time.Time
 	workerRSSMiB    int64
 	stopCh          chan struct{}
 	now             func() time.Time
@@ -252,6 +253,8 @@ func (s *Scheduler) SetPowerSourceFunc(fn func() sys.PowerStatus) {
 	s.mu.Lock()
 	if fn != nil {
 		s.powerFn = fn
+		// The next reading must come from the new source, not the cache.
+		s.powerProbedAt = time.Time{}
 	}
 	s.mu.Unlock()
 }
@@ -276,7 +279,8 @@ func (s *Scheduler) lastKnownPowerIfUnknown(probed sys.PowerStatus) sys.PowerSta
 	return s.powerStatus
 }
 
-// RefreshPowerPolicy re-evaluates battery pause policy immediately and dispatches if unblocked.
+// RefreshPowerPolicy probes the power source, re-evaluates battery pause policy immediately and
+// dispatches if unblocked.
 func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	s.mu.Lock()
 	fn := s.powerFn
@@ -285,6 +289,25 @@ func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	if fn != nil {
 		power = s.lastKnownPowerIfUnknown(fn())
 	}
+	return s.applyPowerPolicy(power, true)
+}
+
+// PowerPolicy re-evaluates battery pause policy against the current config using the power
+// reading the maintenance loop already took, so a status poll every two seconds does not spawn a
+// power probe of its own. It probes only when no reading is recent (before the loop starts, or
+// after the power source function was replaced).
+func (s *Scheduler) PowerPolicy() (sys.PowerStatus, bool) {
+	s.mu.Lock()
+	power := s.powerStatus
+	fresh := !s.powerProbedAt.IsZero() && s.now().Sub(s.powerProbedAt) <= 2*s.sampleTick
+	s.mu.Unlock()
+	if !fresh {
+		return s.RefreshPowerPolicy()
+	}
+	return s.applyPowerPolicy(power, false)
+}
+
+func (s *Scheduler) applyPowerPolicy(power sys.PowerStatus, probed bool) (sys.PowerStatus, bool) {
 	cfg := s.store.Config()
 	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
 	if s.awake != nil {
@@ -293,6 +316,9 @@ func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	s.mu.Lock()
 	prev := s.batteryPaused
 	s.powerStatus = power
+	if probed {
+		s.powerProbedAt = s.now()
+	}
 	s.batteryPaused = nextBatteryPaused
 	s.mu.Unlock()
 	if prev && !nextBatteryPaused {
@@ -1399,6 +1425,7 @@ func (s *Scheduler) sampleAndMaintain() {
 	var prioOps []priorityOp
 	prevBatteryPaused := s.batteryPaused
 	s.powerStatus = power
+	s.powerProbedAt = now
 	s.batteryPaused = nextBatteryPaused
 	s.workerRSSMiB = ownRSSMiB
 	s.vmPressure = vmPressure
