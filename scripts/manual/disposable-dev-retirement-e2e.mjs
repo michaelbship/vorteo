@@ -597,6 +597,17 @@ async function runRealDevImageMode(image, nodeBinary) {
         await runCmd("docker", ["cp", "-L", confInContainer, out]);
         return readFile(out);
       };
+      // Owner and permission bits as the container holds them, from the archive header.
+      const confOwner = async () => {
+        const { stdout } = await execFileAsync("docker", ["cp", confInContainer, "-"], {
+          encoding: "buffer",
+          maxBuffer: 10 * 1024 * 1024,
+        });
+        const octal = (offset) =>
+          Number.parseInt(stdout.subarray(offset, offset + 7).toString(), 8);
+        return `${octal(108)}:${octal(116)} ${octal(100).toString(8)}`;
+      };
+      const ownerAtRest = await confOwner();
       if (kind === "convert-fails") {
         // Fail after the config edit and the start: the pinned payload no longer verifies.
         const original = await readConf();
@@ -615,8 +626,9 @@ async function runRealDevImageMode(image, nodeBinary) {
         assert.equal(await isRunning(), false);
         assert.equal(lifecycle.status().state, "active");
         assert.ok(original.equals(await readConf()), "supervisor config must be restored exactly");
+        assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
         log(
-          `failed conversion PASS: container stopped, supervisor config restored byte for byte (${original.length} bytes)`,
+          `failed conversion PASS: container stopped, supervisor config restored byte for byte (${original.length} bytes), owner and mode ${ownerAtRest} before and after`,
         );
       } else if (kind.startsWith("convert")) {
         const lateWrite = path.join(devPaseo, "agents", "workspace-app", "e2e-late.json");
@@ -638,6 +650,7 @@ async function runRealDevImageMode(image, nodeBinary) {
         hooks.afterContainerStart = null;
         await rm(lateWrite);
         assert.equal(await digest(), movedDigest);
+        assert.equal(await confOwner(), ownerAtRest, "owner and mode must be restored");
         log(
           "failed post-stop check PASS: write after the Host's start refused, container stopped again",
         );
