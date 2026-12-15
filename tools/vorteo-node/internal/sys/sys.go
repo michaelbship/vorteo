@@ -4,11 +4,13 @@
 package sys
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
@@ -92,62 +94,110 @@ func findTailscaleBinary() string {
 	return ""
 }
 
-// ProbeTailscaleKey inspects `tailscale status --json` to warn before 180-day key expiry.
-func ProbeTailscaleKey() *protocol.TailscaleKeyInfo {
-	bin := findTailscaleBinary()
+const (
+	tailscaleCacheTTL    = 60 * time.Second
+	tailscaleExecTimeout = 1500 * time.Millisecond
+)
+
+var (
+	tailscaleCacheMu   sync.Mutex
+	tailscaleCachedAt  time.Time
+	tailscaleCachedKey *protocol.TailscaleKeyInfo
+	tailscaleCachedIP  string
+	tailscaleNowFn     = time.Now
+	tailscaleFindBinFn = findTailscaleBinary
+	tailscaleExecFn    = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		return exec.CommandContext(ctx, bin, args...).Output()
+	}
+)
+
+func refreshTailscaleCacheLocked() {
+	now := tailscaleNowFn()
+	if !tailscaleCachedAt.IsZero() && now.Sub(tailscaleCachedAt) < tailscaleCacheTTL {
+		return
+	}
+	tailscaleCachedAt = now
+	tailscaleCachedKey = nil
+	tailscaleCachedIP = ""
+
+	bin := tailscaleFindBinFn()
 	if bin == "" {
-		return nil
+		return
 	}
-	out, err := exec.Command(bin, "status", "--json").Output()
-	if err != nil {
-		return nil
-	}
-	var parsed struct {
-		Self struct {
-			DNSName   string `json:"DNSName"`
-			KeyExpiry string `json:"KeyExpiry"`
-		} `json:"Self"`
-	}
-	if err := json.Unmarshal(out, &parsed); err != nil {
-		return nil
-	}
-	info := &protocol.TailscaleKeyInfo{
-		DNSName: strings.TrimSuffix(parsed.Self.DNSName, "."),
-	}
-	if parsed.Self.KeyExpiry != "" {
-		if t, err := time.Parse(time.RFC3339, parsed.Self.KeyExpiry); err == nil && t.Year() > 1 {
-			info.ExpiresAt = t.Unix()
-			rem := int64(time.Until(t).Seconds())
-			info.ExpiringIn = rem
-			if rem < 14*24*3600 {
-				info.Warning = "Tailscale node key expires within 14 days; disable key expiry for unattended nodes."
+
+	ctx, cancel := context.WithTimeout(context.Background(), tailscaleExecTimeout)
+	defer cancel()
+	if out, err := tailscaleExecFn(ctx, bin, "status", "--json"); err == nil {
+		var parsed struct {
+			Self struct {
+				DNSName      string   `json:"DNSName"`
+				KeyExpiry    string   `json:"KeyExpiry"`
+				TailscaleIPs []string `json:"TailscaleIPs"`
+			} `json:"Self"`
+		}
+		if err := json.Unmarshal(out, &parsed); err == nil {
+			info := &protocol.TailscaleKeyInfo{
+				DNSName: strings.TrimSuffix(parsed.Self.DNSName, "."),
+			}
+			if parsed.Self.KeyExpiry != "" {
+				if t, err := time.Parse(time.RFC3339, parsed.Self.KeyExpiry); err == nil && t.Year() > 1 {
+					info.ExpiresAt = t.Unix()
+					rem := int64(time.Until(t).Seconds())
+					info.ExpiringIn = rem
+					if rem < 14*24*3600 {
+						info.Warning = "Tailscale node key expires within 14 days; disable key expiry for unattended nodes."
+					}
+				}
+			}
+			tailscaleCachedKey = info
+			for _, ip := range parsed.Self.TailscaleIPs {
+				if strings.Contains(ip, ".") {
+					tailscaleCachedIP = strings.TrimSpace(ip)
+					break
+				}
 			}
 		}
 	}
-	return info
+
+	if tailscaleCachedIP == "" && (tailscaleCachedKey == nil || tailscaleCachedKey.DNSName == "") {
+		ipCtx, ipCancel := context.WithTimeout(context.Background(), tailscaleExecTimeout)
+		defer ipCancel()
+		if out, err := tailscaleExecFn(ipCtx, bin, "ip", "-4"); err == nil {
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				ip := strings.TrimSpace(line)
+				if ip != "" {
+					tailscaleCachedIP = ip
+					break
+				}
+			}
+		}
+	}
+}
+
+// ProbeTailscaleKey inspects `tailscale status --json` (cached 60s with 1.5s timeout)
+// to warn before 180-day key expiry.
+func ProbeTailscaleKey() *protocol.TailscaleKeyInfo {
+	tailscaleCacheMu.Lock()
+	defer tailscaleCacheMu.Unlock()
+	refreshTailscaleCacheLocked()
+	if tailscaleCachedKey == nil {
+		return nil
+	}
+	cp := *tailscaleCachedKey
+	return &cp
 }
 
 // TailscaleReachableHost returns the machine's Tailscale MagicDNS hostname (preferred)
 // or falls back to its Tailscale IPv4 address when MagicDNS is unavailable.
+// Results are cached for 60s and guarded by a 1.5s subprocess timeout.
 func TailscaleReachableHost() string {
-	if info := ProbeTailscaleKey(); info != nil && info.DNSName != "" {
-		return info.DNSName
+	tailscaleCacheMu.Lock()
+	defer tailscaleCacheMu.Unlock()
+	refreshTailscaleCacheLocked()
+	if tailscaleCachedKey != nil && tailscaleCachedKey.DNSName != "" {
+		return tailscaleCachedKey.DNSName
 	}
-	bin := findTailscaleBinary()
-	if bin == "" {
-		return ""
-	}
-	out, err := exec.Command(bin, "ip", "-4").Output()
-	if err != nil {
-		return ""
-	}
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		ip := strings.TrimSpace(line)
-		if ip != "" {
-			return ip
-		}
-	}
-	return ""
+	return tailscaleCachedIP
 }
 
 // ResolveReachableEndpoint replaces wildcard bind addresses (0.0.0.0:port or [::]:port)

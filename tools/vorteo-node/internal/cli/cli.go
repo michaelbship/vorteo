@@ -297,7 +297,7 @@ func cmdLink(args []string) error {
 		case protocol.ProfileScopedUser:
 			capsSpec = "fs:read,fs:write,transfer,telemetry"
 		default:
-			capsSpec = "exec,fs:read,fs:write,transfer,telemetry,drain"
+			capsSpec = "exec,fs:read,fs:write,transfer,telemetry,drain,self_update"
 		}
 	}
 	var capList []protocol.Capability
@@ -806,6 +806,9 @@ func cmdUpdate(args []string) error {
 	pk := *pubHex
 	if pk == "" {
 		pk = cfg.UpdatePublicKey
+	}
+	if pk == "" {
+		pk = daemon.DefaultUpdatePublicKey
 	}
 	if url == "" || pk == "" {
 		return errors.New("manifest-url and pub key are required")

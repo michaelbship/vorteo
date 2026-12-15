@@ -137,6 +137,7 @@ import {
   NodesRefreshRequestSchema,
   NodesAuditListRequestSchema,
   NodesDrainRequestSchema,
+  NodesUpdateRequestSchema,
   NodesListResponseSchema,
   NodesPairCreateResponseSchema,
   NodesRegisterResponseSchema,
@@ -144,6 +145,7 @@ import {
   NodesRefreshResponseSchema,
   NodesAuditListResponseSchema,
   NodesDrainResponseSchema,
+  NodesUpdateResponseSchema,
 } from "./nodes.js";
 export * from "./nodes.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
@@ -4264,6 +4266,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   NodesRefreshRequestSchema,
   NodesAuditListRequestSchema,
   NodesDrainRequestSchema,
+  NodesUpdateRequestSchema,
 
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
@@ -8731,6 +8734,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   NodesRefreshResponseSchema,
   NodesAuditListResponseSchema,
   NodesDrainResponseSchema,
+  NodesUpdateResponseSchema,
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,

@@ -47,6 +47,7 @@ import type {
   NodePairingOffer,
   NodeRegisterInput,
   NodeSummary,
+  NodeUpdateResult,
 } from "@getpaseo/protocol/nodes";
 import { legacyUsageIcon } from "./legacy-usage-icons.js";
 import { subscribeTimeline, type TimelineMessage } from "./timeline-subscription/index.js";
@@ -2247,6 +2248,24 @@ export class DaemonClient {
         responseType: "nodes.drain.response",
       })
     ).node;
+  }
+
+  async updateNode(
+    nodeId: string,
+    options?: { tag?: string; channel?: "beta" | "stable"; dryRun?: boolean },
+  ): Promise<{ result: NodeUpdateResult; node: NodeSummary }> {
+    this.requireExecutionNodes();
+    const res = await this.sendCorrelatedSessionRequest({
+      message: {
+        type: "nodes.update.request",
+        nodeId,
+        ...(options?.tag ? { tag: options.tag } : {}),
+        ...(options?.channel ? { channel: options.channel } : {}),
+        ...(options?.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+      },
+      responseType: "nodes.update.response",
+    });
+    return { result: res.result, node: res.node };
   }
   async openHostRoute(serverId: string, scopeId: string): Promise<string> {
     this.requireConnectedHosts();

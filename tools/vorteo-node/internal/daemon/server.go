@@ -44,6 +44,7 @@ type NodeDaemon struct {
 
 	mux        *http.ServeMux
 	toolchains map[string]string
+	updater    *updateCoordinator
 	mu         sync.RWMutex
 	httpServer *http.Server
 }
@@ -72,6 +73,7 @@ func New(store *identity.Store) (*NodeDaemon, error) {
 		FS:         fsops.New(aud),
 		Transfers:  xf,
 		toolchains: sys.ProbeToolchains(),
+		updater:    newUpdateCoordinator(),
 	}
 	d.buildRoutes()
 	d.registerPeerWitnesses()
@@ -249,6 +251,7 @@ func (d *NodeDaemon) buildRoutes() {
 	mux.HandleFunc("GET /v1/transfer/", d.handleTransferGet)
 	mux.HandleFunc("GET /v1/audit/events", d.handleAuditEvents)
 	mux.HandleFunc("POST /v1/drain", d.handleDrain)
+	mux.HandleFunc("POST /v1/update", d.handleUpdate)
 	d.mux = mux
 }
 
@@ -285,6 +288,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 	fsView.DiskUsedBytes, fsView.DiskQuotaBytes = d.Scheduler.Storage().UsageFor(access)
 	qStats := d.Scheduler.QueueStats()
 
+	updState, updErr := d.updater.snapshot()
 	info := protocol.NodeInfo{
 		NodeID:       cfg.NodeID,
 		Name:         cfg.Name,
@@ -307,6 +311,8 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		AuditHeadSeq: seq,
 		AuditHeadID:  headID,
 		Draining:     ps.Draining || ps.LocalPaused || ps.BatteryPaused,
+		UpdateState:  updState,
+		UpdateError:  updErr,
 		TailscaleKey: sys.ProbeTailscaleKey(),
 		ObservedAt:   time.Now().Unix(),
 	}

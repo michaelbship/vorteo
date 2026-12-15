@@ -5,7 +5,9 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { ExecutionNodeRegistry } from "./registry.js";
+import { ExecutionNodeSession } from "./session.js";
 
 function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -273,5 +275,40 @@ describe("ExecutionNodeRegistry <-> live Go vorteo-node integration", () => {
     expect(
       scopedAudit.entries.some((e) => e.action === "exec.submit" && e.decision === "denied"),
     ).toBe(true);
+
+    // 6. Host-initiated update policy enforcement & session RPC routing
+    await expect(registry.updateNode(scopedNodeId, { dryRun: true })).rejects.toThrow(
+      /host-initiated updates are disabled/i,
+    );
+
+    const emitted: SessionOutboundMessage[] = [];
+    const stubRegistry = {
+      updateNode: async (nodeId: string, opts?: { channel?: string; dryRun?: boolean }) => ({
+        result: {
+          accepted: false,
+          status: "up_to_date",
+          currentVersion: "26.12.15-beta.11",
+          targetVersion: "26.12.15-beta.11",
+          channel: opts?.channel ?? "beta",
+          message: "Worker is already up to date",
+        },
+        node: (await registry.refreshNodes(nodeId))[0],
+      }),
+    } as unknown as ExecutionNodeRegistry;
+    const session = new ExecutionNodeSession(stubRegistry, (msg) => emitted.push(msg));
+    await session.dispatch({
+      type: "nodes.update.request",
+      requestId: "req_update_1",
+      nodeId: fullNodeId,
+      channel: "beta",
+      dryRun: true,
+    });
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0].type).toBe("nodes.update.response");
+    if (emitted[0].type === "nodes.update.response") {
+      expect(emitted[0].payload.requestId).toBe("req_update_1");
+      expect(emitted[0].payload.result.status).toBe("up_to_date");
+      expect(emitted[0].payload.node.nodeId).toBe(fullNodeId);
+    }
   }, 60_000);
 });

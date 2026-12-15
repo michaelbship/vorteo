@@ -348,8 +348,11 @@ function NodeListItem({
   auditOpen,
   auditState,
   confirmingRemove,
+  updating,
+  updateNotice,
   onToggleAudit,
   onToggleDrain,
+  onTriggerUpdate,
   onRequestRemove,
   onConfirmRemove,
   onCancelRemove,
@@ -359,14 +362,18 @@ function NodeListItem({
   auditOpen: boolean;
   auditState: AuditPanelState | null;
   confirmingRemove: boolean;
+  updating: boolean;
+  updateNotice: string | null;
   onToggleAudit: (nodeId: string) => void;
   onToggleDrain: (node: NodeSummary) => void;
+  onTriggerUpdate: (node: NodeSummary) => void;
   onRequestRemove: (nodeId: string) => void;
   onConfirmRemove: (nodeId: string) => void;
   onCancelRemove: () => void;
 }) {
   const handleAudit = useCallback(() => onToggleAudit(node.nodeId), [onToggleAudit, node.nodeId]);
   const handleDrain = useCallback(() => onToggleDrain(node), [onToggleDrain, node]);
+  const handleUpdate = useCallback(() => onTriggerUpdate(node), [onTriggerUpdate, node]);
   const handleRequestRemove = useCallback(
     () => onRequestRemove(node.nodeId),
     [onRequestRemove, node.nodeId],
@@ -375,6 +382,11 @@ function NodeListItem({
     () => onConfirmRemove(node.nodeId),
     [onConfirmRemove, node.nodeId],
   );
+  const isUpdating =
+    updating ||
+    node.updateState === "checking" ||
+    node.updateState === "draining" ||
+    node.updateState === "applying";
 
   return (
     <View style={styles.nodeRow} testID={`settings-node-row-${node.nodeId}`}>
@@ -384,12 +396,27 @@ function NodeListItem({
         <Text style={styles.subHint}>
           {node.endpoint} · Audit seq #{node.auditHeadSeq} · FP {node.fingerprint.slice(0, 12)}
         </Text>
+        {updateNotice ? <Text style={styles.pairHint}>{updateNotice}</Text> : null}
+        {node.updateError ? (
+          <Text style={styles.warnText}>Last update error: {node.updateError}</Text>
+        ) : null}
         {node.tailscaleWarning ? (
           <Text style={styles.warnText}>{node.tailscaleWarning}</Text>
         ) : null}
         {node.error ? <Text style={styles.errorText}>{node.error}</Text> : null}
       </View>
       <View style={styles.rowActions}>
+        {node.profile === "full-user" ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            onPress={handleUpdate}
+            disabled={isUpdating || node.status !== "online"}
+            testID={`settings-node-update-btn-${node.nodeId}`}
+          >
+            {isUpdating ? "Updating..." : "Update"}
+          </Button>
+        ) : null}
         <Button size="sm" variant="ghost" onPress={handleAudit}>
           {auditOpen ? "Hide audit" : "Audit"}
         </Button>
@@ -475,6 +502,8 @@ export function ExecutionNodesSection({
   const [auditNodeId, setAuditNodeId] = useState<string | null>(null);
   const [auditState, setAuditState] = useState<AuditPanelState | null>(null);
   const [confirmRemoveNodeId, setConfirmRemoveNodeId] = useState<string | null>(null);
+  const [updatingNodeId, setUpdatingNodeId] = useState<string | null>(null);
+  const [updateNotices, setUpdateNotices] = useState<Record<string, string>>({});
 
   const serverEpochRef = useRef(0);
   const loadRequestIdRef = useRef(0);
@@ -503,6 +532,8 @@ export function ExecutionNodesSection({
     setAuditNodeId(null);
     setAuditState(null);
     setConfirmRemoveNodeId(null);
+    setUpdatingNodeId(null);
+    setUpdateNotices({});
     resetRegisterForm();
 
     return () => {
@@ -613,6 +644,45 @@ export function ExecutionNodesSection({
         } catch (err) {
           if (serverEpochRef.current !== epoch) return;
           setError(err instanceof Error ? err.message : String(err));
+        }
+      })();
+    },
+    [client, loadNodes],
+  );
+
+  const handleTriggerUpdate = useCallback(
+    (node: NodeSummary) => {
+      if (!client) return;
+      const epoch = serverEpochRef.current;
+      setError(null);
+      setUpdatingNodeId(node.nodeId);
+      setUpdateNotices((prev) => ({
+        ...prev,
+        [node.nodeId]: "Checking signed release manifest...",
+      }));
+      void (async () => {
+        try {
+          const { result } = await client.updateNode(node.nodeId);
+          if (serverEpochRef.current !== epoch) return;
+          const summary =
+            result.status === "up_to_date"
+              ? `Up to date (${result.currentVersion})`
+              : result.message ||
+                `Update ${result.status}${result.targetVersion ? ` (${result.targetVersion})` : ""}`;
+          setUpdateNotices((prev) => ({ ...prev, [node.nodeId]: summary }));
+          await loadNodes(false);
+        } catch (err) {
+          if (serverEpochRef.current !== epoch) return;
+          setUpdateNotices((prev) => {
+            const next = { ...prev };
+            delete next[node.nodeId];
+            return next;
+          });
+          setError(err instanceof Error ? err.message : String(err));
+        } finally {
+          if (serverEpochRef.current === epoch) {
+            setUpdatingNodeId((prev) => (prev === node.nodeId ? null : prev));
+          }
         }
       })();
     },
@@ -749,8 +819,11 @@ export function ExecutionNodesSection({
             auditOpen={auditNodeId === node.nodeId}
             auditState={auditState}
             confirmingRemove={confirmRemoveNodeId === node.nodeId}
+            updating={updatingNodeId === node.nodeId}
+            updateNotice={updateNotices[node.nodeId] ?? null}
             onToggleAudit={handleViewAudit}
             onToggleDrain={handleToggleDrain}
+            onTriggerUpdate={handleTriggerUpdate}
             onRequestRemove={handleRequestRemove}
             onConfirmRemove={handleConfirmRemove}
             onCancelRemove={handleCancelRemove}

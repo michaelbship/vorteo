@@ -202,21 +202,6 @@ func SignalProcessGroup(pgid int, sig syscall.Signal) error {
 	return syscall.Kill(-pgid, sig)
 }
 
-// MeasureProcessGroup sums RSS bytes and CPU seconds across all processes in pgid.
-func MeasureProcessGroup(pgid int) ProcessTreeUsage {
-	pids := listGroupPIDs(pgid)
-	var usage ProcessTreeUsage
-	for _, pid := range pids {
-		rss, cpuSec, ok := pidRusage(pid)
-		if ok {
-			usage.RSSBytes += rss
-			usage.CPUTimeSec += cpuSec
-			usage.ProcCount++
-		}
-	}
-	return usage
-}
-
 func listGroupPIDs(pgid int) []int {
 	out, err := exec.Command("/bin/ps", "-eo", "pid=,pgid=").Output()
 	if err != nil {

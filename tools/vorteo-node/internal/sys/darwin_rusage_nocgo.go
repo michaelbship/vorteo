@@ -8,25 +8,36 @@ import (
 	"strings"
 )
 
-// pidRusage fallback when built with CGO_ENABLED=0 on darwin.
-func pidRusage(pid int) (rssBytes int64, cpuSec float64, ok bool) {
-	out, err := exec.Command("/bin/ps", "-o", "rss=,time=", "-p", strconv.Itoa(pid)).Output()
+// MeasureProcessGroup sums RSS bytes and CPU seconds across all processes in pgid
+// using a single batched `/bin/ps` invocation (instead of spawning ps per child PID).
+func MeasureProcessGroup(pgid int) ProcessTreeUsage {
+	if pgid <= 0 {
+		return ProcessTreeUsage{}
+	}
+	out, err := exec.Command("/bin/ps", "-eo", "pgid=,rss=,time=").Output()
 	if err != nil {
-		return 0, 0, false
+		return ProcessTreeUsage{}
 	}
-	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-	if len(lines) == 0 {
-		return 0, 0, false
+	return parseBatchedDarwinPS(string(out), pgid)
+}
+
+func parseBatchedDarwinPS(raw string, pgid int) ProcessTreeUsage {
+	var usage ProcessTreeUsage
+	target := strconv.Itoa(pgid)
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[0] != target {
+			continue
+		}
+		rssKiB, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		usage.RSSBytes += rssKiB * 1024
+		usage.CPUTimeSec += parsePSTime(fields[2])
+		usage.ProcCount++
 	}
-	fields := strings.Fields(lines[len(lines)-1])
-	if len(fields) < 2 {
-		return 0, 0, false
-	}
-	rssKiB, err := strconv.ParseInt(fields[0], 10, 64)
-	if err != nil {
-		return 0, 0, false
-	}
-	return rssKiB * 1024, parsePSTime(fields[1]), true
+	return usage
 }
 
 func parsePSTime(s string) float64 {
