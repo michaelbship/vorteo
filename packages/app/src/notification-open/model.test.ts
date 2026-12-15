@@ -49,6 +49,10 @@ describe("notification open", () => {
       { kind: "agent", serverId: "h", agentId: "a" },
     ],
     [
+      { serverId: "h", agentId: "a", questionId: "q" },
+      { kind: "question", serverId: "h", agentId: "a", questionId: "q" },
+    ],
+    [
       { serverId: "h", workspaceId: "w", terminalId: "t", agentId: "a" },
       { kind: "terminal", serverId: "h", workspaceId: "w", terminalId: "t" },
     ],
@@ -61,10 +65,14 @@ describe("notification open", () => {
     const agents: unknown[] = [];
     const routes: string[] = [];
     const terminals: unknown[] = [];
+    const questions: unknown[] = [];
     const router = createNotificationOpenRouter({
       source,
       openAgent: (target) => {
         agents.push(target);
+      },
+      openQuestion: (target) => {
+        questions.push(target);
       },
       openTerminal: (target) => {
         terminals.push(target);
@@ -74,7 +82,7 @@ describe("notification open", () => {
       },
       whenReadyToNavigate,
     });
-    return { source, agents, routes, terminals, router };
+    return { source, agents, routes, terminals, questions, router };
   }
 
   it("takes the launch tap once across remounts", async () => {
@@ -133,8 +141,9 @@ describe("notification open", () => {
   });
 
   it("dispatches terminals and hosts through their navigation capabilities", async () => {
-    const { source, routes, terminals, router } = setup();
+    const { source, routes, terminals, questions, router } = setup();
     const stop = router.start();
+    source.tap({ id: "question", data: { serverId: "host", agentId: "agent", questionId: "q" } });
     source.tap({
       id: "terminal",
       data: { serverId: "host", workspaceId: "ws", terminalId: "term" },
@@ -142,6 +151,9 @@ describe("notification open", () => {
     source.tap({ id: "host", data: { serverId: "host" } });
     await flush();
     expect(routes).toEqual(["/h/host"]);
+    expect(questions).toEqual([
+      { kind: "question", serverId: "host", agentId: "agent", questionId: "q" },
+    ]);
     expect(terminals).toEqual([
       { kind: "terminal", serverId: "host", workspaceId: "ws", terminalId: "term" },
     ]);

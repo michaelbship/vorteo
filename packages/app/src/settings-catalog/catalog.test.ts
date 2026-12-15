@@ -28,7 +28,10 @@ const PANE_SOURCES: Record<string, readonly string[]> = {
   "workspaces.newWorkspace": ["screens/settings/general/workspace-defaults-section.tsx"],
   "workspaces.importConversations": ["screens/settings/import-conversations-section.tsx"],
   "chat.sending": ["screens/settings/general/sending-section.tsx"],
-  "general.notifications": ["desktop/components/desktop-notifications-section.tsx"],
+  "general.notifications": [
+    "desktop/components/desktop-notifications-section.tsx",
+    "web-push/section.tsx",
+  ],
   "chat.chat": ["screens/settings/chat/chat-section.tsx"],
   "chat.editor": ["screens/settings/editor-section.tsx"],
   "terminal.terminal": ["screens/settings/terminal/terminal-section.tsx"],

@@ -47,7 +47,11 @@ import { join } from "path";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
+import type {
+  AgentManager,
+  AgentMetricsSnapshot,
+  QuestionAskedCallback,
+} from "./agent/agent-manager.js";
 import { isQuotaAdmissionRefusal } from "./agent/agent-manager.js";
 import { TranscriptTextIndex } from "./agent/transcript-search/transcript-text-index.js";
 import { createTranscriptFileResolver } from "./agent/transcript-search/transcript-file-resolver.js";
@@ -108,6 +112,7 @@ import {
   type PushNotifications,
   type PushNotificationSender,
 } from "./push/index.js";
+import { clipNotificationText, createWebPush, type WebPush } from "./push/web/index.js";
 import type { ScriptHealthState } from "./script-health-monitor.js";
 import type { ServiceProxySubsystem } from "./service-proxy.js";
 import type { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js";
@@ -116,6 +121,7 @@ import type { VoiceCallerContext, VoiceSpeakHandler } from "./voice-types.js";
 import {
   computeNotificationPlan,
   isPushEligibleAttentionReason,
+  PRESENCE_THRESHOLD_MS,
   type ClientPresenceState,
 } from "./agent-attention-policy.js";
 import {
@@ -720,6 +726,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly worktreesRoot: string | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
+  private readonly webPush: WebPush | null;
   private readonly pushNotificationSender: PushNotificationSender;
   sendPushNotification(payload: Parameters<PushNotificationSender["send"]>[0]): Promise<void> {
     return this.pushNotificationSender.send(payload);
@@ -1072,6 +1079,12 @@ export class VoiceAssistantWebSocketServer {
       filePath: join(paseoHome, "push-tokens.json"),
     });
     this.pushNotificationSender = pushNotificationSender ?? this.pushNotifications;
+    this.webPush = this.loadWebPush(pushLogger, paseoHome);
+    this.agentManager.setQuestionAskedCallback((params) => {
+      void this.pushQuestionToBrowsers(params).catch((err) => {
+        this.logger.warn({ err, agentId: params.agentId }, "Failed to push question");
+      });
+    });
 
     this.agentManager.setAgentAttentionCallback((params) => {
       void this.broadcastAgentAttention(params).catch((err) => {
@@ -2258,6 +2271,7 @@ export class VoiceAssistantWebSocketServer {
       publishScriptStatusUpdate: (message) => this.publishScriptStatusUpdate(message),
       downloadTokenStore: this.downloadTokenStore,
       pushNotifications: this.pushNotifications,
+      webPush: this.webPush ?? undefined,
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       ...(this.daemonRuntimeConfig?.projectsFolder
@@ -2672,6 +2686,13 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  private webPushFeatures(session: Session, socket: WebSocketLike) {
+    // COMPAT(webPush): added 2026-12-15, remove gate after 2027-06-15.
+    return this.webPush && session.canManageWebPush(socket)
+      ? { webPush: true, webPushPublicKey: this.webPush.publicKey }
+      : {};
+  }
+
   private buildExecutionNodeFeatures(session: Session, socket: WebSocketLike) {
     const liveAttachAllowed = session.canMutateExecutionNodes(socket);
     return {
@@ -2727,6 +2748,7 @@ export class VoiceAssistantWebSocketServer {
         connectedHosts: true,
         hostMultiplexing: true,
         ...this.buildExecutionNodeFeatures(session, socket),
+        ...this.webPushFeatures(session, socket),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -3811,6 +3833,55 @@ export class VoiceAssistantWebSocketServer {
       focusedTerminalId: activity.focusedTerminalId,
       lastActivityAtMs: activity.lastActivityAt.getTime(),
     };
+  }
+
+  /**
+   * Browser push is optional: an unreadable or damaged key file turns it off with a warning and
+   * must never stop the daemon, which owns every running agent.
+   */
+  private loadWebPush(logger: pino.Logger, directory: string): WebPush | null {
+    try {
+      return createWebPush({ logger, directory });
+    } catch (err) {
+      logger.warn({ err }, "Browser push is off: its key file could not be loaded");
+      return null;
+    }
+  }
+
+  /**
+   * Announces a new question to the owner's subscribed browsers. A device with the app on screen
+   * is skipped: its Open questions card already shows the question.
+   */
+  private async pushQuestionToBrowsers(
+    params: Parameters<QuestionAskedCallback>[0],
+  ): Promise<void> {
+    if (!this.webPush) return;
+    const nowMs = Date.now();
+    const watchingClientIds = new Set<string>();
+    for (const [ws, connection] of this.sessions) {
+      // Presence and the client ID are the client's own claims, so only a socket that could
+      // have made the subscription may silence it.
+      if (!connection.session.canManageWebPush(ws)) continue;
+      const state = this.getClientActivityState(connection.session, ws);
+      const isWatching =
+        state.appVisible &&
+        state.lastActivityAtMs !== null &&
+        nowMs - state.lastActivityAtMs <= PRESENCE_THRESHOLD_MS;
+      if (isWatching) watchingClientIds.add(connection.session.getClientId());
+    }
+    await this.webPush.send(
+      {
+        title: clipNotificationText(params.threadTitle ?? "Vorteo question", 120),
+        body: clipNotificationText(params.question.question, 300),
+        tag: `question:${params.question.id}`,
+        data: {
+          serverId: this.serverId,
+          agentId: params.agentId,
+          questionId: params.question.id,
+        },
+      },
+      { skipClientIds: watchingClientIds, topic: params.question.id.replaceAll("-", "") },
+    );
   }
 
   private async broadcastAgentAttention(params: {

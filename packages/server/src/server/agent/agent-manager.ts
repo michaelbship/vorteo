@@ -808,6 +808,13 @@ export type AgentAttentionCallback = (params: {
   reason: "finished" | "error" | "permission";
 }) => void;
 
+/** A question the owner has not seen before: a new ask, never an edit of one. */
+export type QuestionAskedCallback = (params: {
+  agentId: string;
+  threadTitle: string | null;
+  question: import("@getpaseo/protocol/agent-questions").AgentQuestion;
+}) => void;
+
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
 export interface ProviderAvailability {
@@ -2693,6 +2700,7 @@ export class AgentManager {
   private appendSystemPrompt: string;
   private ownerTimeZone: string | null;
   private onAgentAttention?: AgentAttentionCallback;
+  private onQuestionAsked?: QuestionAskedCallback;
   private ownerCommandRecords: OwnerCommandRecords | null = null;
   private onAgentArchived?: AgentArchivedCallback;
   private onWorkspaceStateMayHaveChanged?: (params: { cwd: string }) => void;
@@ -3044,6 +3052,10 @@ export class AgentManager {
       throw new QuestionError("unavailable", "This daemon cannot start confirmed lead launches.");
     agent.questions = await this.requireRegistry().requestLeadLaunch(agentId, record, question);
     this.emitState(agent, { persist: false });
+    this.announceQuestion(
+      agentId,
+      agent.questions.find((item) => item.id === question.id),
+    );
   }
 
   /**
@@ -3536,6 +3548,29 @@ export class AgentManager {
 
   setAgentAttentionCallback(callback: AgentAttentionCallback): void {
     this.onAgentAttention = callback;
+  }
+
+  setQuestionAskedCallback(callback: QuestionAskedCallback): void {
+    this.onQuestionAsked = callback;
+  }
+
+  /** Never fails the ask: the question is saved whether or not anyone is told. */
+  private announceQuestion(
+    agentId: string,
+    question: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
+  ): void {
+    const notify = this.onQuestionAsked;
+    // Clients never list internal agents, so the owner could not open their question.
+    const isInternal = this.agents.get(agentId)?.internal === true;
+    if (!notify || isInternal || question?.status !== "open") return;
+    void this.requireRegistry()
+      .get(agentId)
+      .then((record) => {
+        if (!record?.archivedAt)
+          notify({ agentId, threadTitle: record?.title?.trim() || null, question });
+        return;
+      })
+      .catch((err) => this.logger.warn({ err, agentId }, "Failed to announce question"));
   }
 
   private assertQueuedSendNowTurn(
@@ -9614,10 +9649,10 @@ export class AgentManager {
     mutation: import("@getpaseo/protocol/agent-questions").QuestionMutation,
   ): Promise<import("@getpaseo/protocol/agent-questions").AgentQuestion[]> {
     const agent = this.requireAgent(agentId);
-    const priorQuestion =
-      mutation.operation === "update" || mutation.operation === "withdraw"
-        ? (await this.readQuestions(agentId)).find((item) => item.id === mutation.id)
-        : undefined;
+    // Also read for an ask: a retried ask reuses its ID and must not be announced twice.
+    const priorQuestion = (await this.readQuestions(agentId)).find(
+      (item) => item.id === mutation.id,
+    );
     const newlyFrozenIds: string[] = [];
     let questions: import("@getpaseo/protocol/agent-questions").AgentQuestion[];
     try {
@@ -9654,6 +9689,11 @@ export class AgentManager {
     }
     agent.questions = questions;
     this.emitState(agent, { persist: false });
+    if (mutation.operation === "ask" && !priorQuestion)
+      this.announceQuestion(
+        agentId,
+        questions.find((item) => item.id === mutation.id),
+      );
     return structuredClone(questions);
   }
 
