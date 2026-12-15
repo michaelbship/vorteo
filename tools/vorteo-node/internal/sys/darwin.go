@@ -75,6 +75,41 @@ func VMPressure() protocol.PressureLevel {
 	}
 }
 
+var darwinBattPercentRe = regexp.MustCompile(`(\d{1,3})%`)
+
+// CollectPowerStatus inspects macOS power source and battery charge via pmset -g batt.
+func CollectPowerStatus() PowerStatus {
+	out, err := exec.Command("/usr/bin/pmset", "-g", "batt").Output()
+	if err != nil {
+		return PowerStatus{BatteryPercent: -1}
+	}
+	return ParseDarwinPMSetBatt(string(out))
+}
+
+// ParseDarwinPMSetBatt parses the text output of `pmset -g batt`.
+func ParseDarwinPMSetBatt(raw string) PowerStatus {
+	ps := PowerStatus{BatteryPercent: -1}
+	lower := strings.ToLower(raw)
+	if strings.Contains(lower, "battery power") {
+		ps.OnBattery = true
+	}
+	for _, line := range strings.Split(raw, "\n") {
+		if strings.Contains(line, "InternalBattery") {
+			ps.HasBattery = true
+			if m := darwinBattPercentRe.FindStringSubmatch(line); len(m) == 2 {
+				if pct, err := strconv.Atoi(m[1]); err == nil && pct >= 0 && pct <= 100 {
+					ps.BatteryPercent = pct
+				}
+			}
+			break
+		}
+	}
+	if !ps.HasBattery {
+		ps.OnBattery = false
+	}
+	return ps
+}
+
 func macOSFreeMemMiB(totalMiB int64) int64 {
 	out, err := exec.Command("/usr/bin/vm_stat").Output()
 	if err != nil {

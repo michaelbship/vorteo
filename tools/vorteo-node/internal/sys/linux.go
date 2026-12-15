@@ -93,6 +93,35 @@ func FreeDiskBytes(path string) (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
+// CollectPowerStatus inspects Linux /sys/class/power_supply for battery state.
+func CollectPowerStatus() PowerStatus {
+	ps := PowerStatus{BatteryPercent: -1}
+	entries, err := os.ReadDir("/sys/class/power_supply")
+	if err != nil {
+		return ps
+	}
+	for _, ent := range entries {
+		base := filepath.Join("/sys/class/power_supply", ent.Name())
+		typ, err := os.ReadFile(filepath.Join(base, "type"))
+		if err != nil || !strings.EqualFold(strings.TrimSpace(string(typ)), "Battery") {
+			continue
+		}
+		ps.HasBattery = true
+		if st, err := os.ReadFile(filepath.Join(base, "status")); err == nil {
+			if strings.EqualFold(strings.TrimSpace(string(st)), "Discharging") {
+				ps.OnBattery = true
+			}
+		}
+		if capRaw, err := os.ReadFile(filepath.Join(base, "capacity")); err == nil {
+			if pct, err := strconv.Atoi(strings.TrimSpace(string(capRaw))); err == nil && pct >= 0 && pct <= 100 {
+				ps.BatteryPercent = pct
+			}
+		}
+		break
+	}
+	return ps
+}
+
 // ConfigureCommand sets process-group isolation for child execution.
 func ConfigureCommand(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

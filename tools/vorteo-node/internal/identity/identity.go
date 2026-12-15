@@ -69,6 +69,7 @@ type Config struct {
 	GovernorWrapMinMiB  int64                     `json:"governorWrapMinMiB,omitempty"`  // minimum job MiB to wrap (default 4096)
 	AllowedRoots        []string                  `json:"allowedRoots,omitempty"`        // default roots for scoped-user
 	DefaultRoot         string                    `json:"defaultRoot,omitempty"`
+	PauseOnBattery      bool                      `json:"pauseOnBattery,omitempty"` // pause admitting queued jobs while on battery power
 }
 
 type fileMeta struct {

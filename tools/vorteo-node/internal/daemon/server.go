@@ -159,6 +159,9 @@ func (d *NodeDaemon) handleHealth(w http.ResponseWriter, _ *http.Request) {
 func (d *NodeDaemon) Serve(ctx context.Context) error {
 	cfg := d.Store.Config()
 	d.Scheduler.Start(ctx)
+	if err := d.StartLocalControl(ctx, LocalControlSocketPath(d.Store.Root)); err != nil {
+		log.Printf("warning: local control socket unavailable: %v", err)
+	}
 	if cfg.PressureSocket != "" {
 		if err := d.Scheduler.StartPressureHook(ctx, cfg.PressureSocket); err != nil {
 			log.Printf("warning: pressure hook unavailable at %s: %v", cfg.PressureSocket, err)

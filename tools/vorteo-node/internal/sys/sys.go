@@ -20,6 +20,13 @@ type ProcessTreeUsage struct {
 	ProcCount  int
 }
 
+// PowerStatus reports whether the machine has a battery and whether it is running on battery power.
+type PowerStatus struct {
+	HasBattery     bool `json:"hasBattery"`
+	OnBattery      bool `json:"onBattery"`
+	BatteryPercent int  `json:"batteryPercent"` // 0..100 when HasBattery is true, -1 otherwise
+}
+
 // ServiceSpec parameterizes launchd or systemd unit generation.
 type ServiceSpec struct {
 	BinaryPath string
