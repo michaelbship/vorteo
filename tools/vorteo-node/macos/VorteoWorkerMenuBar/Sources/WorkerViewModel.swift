@@ -11,7 +11,7 @@ final class WorkerViewModel: ObservableObject {
     @Published var copiedToast: String?
     @Published var workerAutoStart: Bool = false
     @Published var menuBarAutoStart: Bool = false
-    @Published var tailscaleIP: String?
+    @Published var tailscaleHost: String?
 
     private let launchAgent = LaunchAgentController()
     private let client: UnixHTTPClient
@@ -22,7 +22,7 @@ final class WorkerViewModel: ObservableObject {
         launchAgent.ensureMenuBarDefaultAutoStart()
         self.workerAutoStart = launchAgent.workerAutoStartEnabled()
         self.menuBarAutoStart = launchAgent.menuBarAutoStartEnabled()
-        self.tailscaleIP = launchAgent.tailscaleIPv4()
+        self.tailscaleHost = launchAgent.tailscaleHost()
         startPolling()
     }
 
@@ -176,13 +176,19 @@ final class WorkerViewModel: ObservableObject {
     }
 
     var displayEndpoint: String {
+        if let ep = status?.endpoint,
+           !ep.isEmpty,
+           !ep.hasPrefix("0.0.0.0:"),
+           !ep.hasPrefix("[::]:") {
+            return ep
+        }
         guard let st = status else {
-            return tailscaleIP.map { "\($0):9443" } ?? "localhost:9443"
+            return tailscaleHost.map { "\($0):9443" } ?? "localhost:9443"
         }
         if st.listenAddr.hasPrefix("0.0.0.0:") || st.listenAddr.hasPrefix("[::]:") {
             let port = st.listenAddr.split(separator: ":").last.map(String.init) ?? "9443"
-            if let ip = tailscaleIP {
-                return "\(ip):\(port)"
+            if let host = tailscaleHost {
+                return "\(host):\(port)"
             }
         }
         return st.listenAddr

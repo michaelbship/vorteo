@@ -5,6 +5,7 @@ package sys
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -75,10 +76,26 @@ func ProbeToolchains() map[string]string {
 	return found
 }
 
+func findTailscaleBinary() string {
+	if bin, err := exec.LookPath("tailscale"); err == nil {
+		return bin
+	}
+	for _, candidate := range []string{
+		"/opt/homebrew/bin/tailscale",
+		"/usr/local/bin/tailscale",
+		"/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+	} {
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return ""
+}
+
 // ProbeTailscaleKey inspects `tailscale status --json` to warn before 180-day key expiry.
 func ProbeTailscaleKey() *protocol.TailscaleKeyInfo {
-	bin, err := exec.LookPath("tailscale")
-	if err != nil {
+	bin := findTailscaleBinary()
+	if bin == "" {
 		return nil
 	}
 	out, err := exec.Command(bin, "status", "--json").Output()
@@ -108,6 +125,42 @@ func ProbeTailscaleKey() *protocol.TailscaleKeyInfo {
 		}
 	}
 	return info
+}
+
+// TailscaleReachableHost returns the machine's Tailscale MagicDNS hostname (preferred)
+// or falls back to its Tailscale IPv4 address when MagicDNS is unavailable.
+func TailscaleReachableHost() string {
+	if info := ProbeTailscaleKey(); info != nil && info.DNSName != "" {
+		return info.DNSName
+	}
+	bin := findTailscaleBinary()
+	if bin == "" {
+		return ""
+	}
+	out, err := exec.Command(bin, "ip", "-4").Output()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		ip := strings.TrimSpace(line)
+		if ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
+// ResolveReachableEndpoint replaces wildcard bind addresses (0.0.0.0:port or [::]:port)
+// with the machine's Tailscale MagicDNS hostname (or Tailscale IPv4 fallback).
+func ResolveReachableEndpoint(listenAddr string) string {
+	if strings.HasPrefix(listenAddr, "0.0.0.0:") || strings.HasPrefix(listenAddr, "[::]:") {
+		if host := TailscaleReachableHost(); host != "" {
+			if idx := strings.LastIndex(listenAddr, ":"); idx >= 0 {
+				return host + listenAddr[idx:]
+			}
+		}
+	}
+	return listenAddr
 }
 
 // OSName returns the Go GOOS identifier.

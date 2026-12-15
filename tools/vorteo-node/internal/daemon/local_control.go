@@ -29,6 +29,7 @@ type LocalStatusResponse struct {
 	Profile          protocol.ExecutionProfile `json:"profile"`
 	Fingerprint      string                    `json:"fingerprint"`
 	ListenAddr       string                    `json:"listenAddr"`
+	Endpoint         string                    `json:"endpoint,omitempty"`
 	StateDir         string                    `json:"stateDir"`
 	PID              int                       `json:"pid"`
 	ActivePeers      int                       `json:"activePeers"`
@@ -129,6 +130,7 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		Profile:          cfg.Profile,
 		Fingerprint:      d.Store.FP,
 		ListenAddr:       cfg.ListenAddr,
+		Endpoint:         sys.ResolveReachableEndpoint(cfg.ListenAddr),
 		StateDir:         d.Store.Root,
 		PID:              os.Getpid(),
 		ActivePeers:      len(d.Store.ActivePeers()),
