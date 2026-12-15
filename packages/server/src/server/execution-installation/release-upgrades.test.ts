@@ -707,6 +707,7 @@ function queuedHost(install: NonNullable<RestartExecutor["installUpdate"]>) {
     },
     cancelHostUpdate: (id) => restarts.cancelForUpgrade(id),
     releaseHostHold: (id) => restarts.releaseHoldNow(id),
+    hostHoldPending: (id) => restarts.holdPending(id),
   });
   const upgrades = new InstallationUpgrades(journal, fake.ports);
   return { upgrades, restarts, release, installUpdate, hostJob: () => restarts.list()[0] };
@@ -743,12 +744,16 @@ test("Cancel install ends a Host job that still waits for turns and releases its
   await expect(upgrades.cancelRunning(pending.id, "the owner")).rejects.toThrow("not installing");
 });
 
-test("Cancel install stops following a Host job that is activating and says it may be half done", async () => {
-  const activating = Promise.withResolvers<string>();
+test("Cancel install on an activating Host job releases the hold and lets the Host finish", async () => {
+  const activating = Promise.withResolvers<void>();
   const { upgrades, restarts, release, installUpdate, hostJob } = queuedHost(
     async (_job, options) => {
+      // The release link switches here; cancelling now must not skip interface publication.
       options.onPhase?.("readiness");
-      return activating.promise;
+      await activating.promise;
+      const stillOwned = options.onPhase?.("publication");
+      stillOwned?.();
+      return "Installed";
     },
   );
   const running = await approved(upgrades);
@@ -757,20 +762,52 @@ test("Cancel install stops following a Host job that is activating and says it m
   await vi.waitFor(() => expect(installUpdate).toHaveBeenCalled());
   expect(hostJob().status).toBe("running");
 
+  // The Host is restarting and does not confirm the release yet.
+  release.mockResolvedValueOnce(false);
   const done = await upgrades.cancelRunning(running.id, "the owner");
-  expect(done.detail).toContain("half done");
+  expect(done.detail).toContain("finish on their own");
+  expect(done.detail).toContain("has not confirmed");
   expect(statuses(upgrades)).toEqual(CANCELLED_AT_HOST);
-  expect(hostJob()).toMatchObject({ status: "failed", holdReleased: true });
-  expect(release).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledWith("host", hostJob().id, "cancelled");
+  expect(hostJob().status).toBe("running");
 
-  // The installer's late answer is not applied, and nothing follows or replays the job.
-  activating.resolve("Installed");
+  // The job is not replayed, publishes, and records its own outcome; the upgrade stays ended.
+  activating.resolve();
   await dispatch;
   await restarts.drain();
   await upgrades.drain();
-  expect(hostJob().status).toBe("failed");
+  expect(hostJob()).toMatchObject({ status: "succeeded", holdReleased: true });
   expect(installUpdate).toHaveBeenCalledOnce();
   expect(statuses(upgrades)).toEqual(CANCELLED_AT_HOST);
+  // The warning is read from the job, so it goes once the queue's retry released the hold.
+  expect(upgrades.list()[0].detail).not.toContain("has not confirmed");
+});
+
+test("an upgrade stops waiting for a Host job that outlasts its build and activation deadlines", async () => {
+  const ended: string[] = [];
+  const fake = fakePorts({
+    cancelHostUpdate: (id) => {
+      ended.push(`cancel ${id}`);
+      return "activating";
+    },
+    releaseHostHold: async (id) => ended.push(`release ${id}`),
+  });
+  const upgrades = new InstallationUpgrades(journal, fake.ports);
+  await approved(upgrades);
+  await upgrades.drain();
+  // The fake build deadline is one minute; activation is allowed an hour after it.
+  fake.advanceClock(60 * 60_000);
+  await upgrades.drain();
+  expect(upgrades.active()?.status).toBe("running");
+  expect(ended).toEqual([]);
+  fake.advanceClock(2 * 60_000);
+  await upgrades.drain();
+  const job = "00000000-0000-4000-8000-00000000000a";
+  expect(ended).toEqual([`cancel ${job}`, `release ${job}`]);
+  expect(upgrades.list()[0]).toMatchObject({
+    status: "failed",
+    detail: expect.stringContaining("released its hold on new messages"),
+  });
 });
 
 test("a delegated Host agent cancels a paused upgrade through installation management, never mid-poll", async () => {

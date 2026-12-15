@@ -1110,6 +1110,7 @@ export function createReleaseUpgradeRuntime(input: {
       jobId.startsWith(DIRECT_JOB_PREFIX) ? "ended" : restarts.cancelForUpgrade(jobId),
     releaseHostHold: async (jobId) =>
       jobId.startsWith(DIRECT_JOB_PREFIX) || (await restarts.releaseHoldNow(jobId)),
+    hostHoldPending: (jobId) => !jobId.startsWith(DIRECT_JOB_PREFIX) && restarts.holdPending(jobId),
     hostRelease() {
       const link = config.deployment?.hostReleaseLink;
       if (directHostUpgrades(config) && link) return realpathSync(link);

@@ -241,13 +241,16 @@ export interface UpgradePorts {
     approvedCommit: string,
   ): { status: "running" | "succeeded" | "failed"; detail: string };
   /**
-   * Ends the upgrade's Host restart job in the restart queue, whatever its phase, before
-   * anything else runs. "dispatched" means the Host restart had already started and may be
-   * half done; "ended" means the job had already finished.
+   * Ends the upgrade's Host restart job in the restart queue as far as its phase allows, before
+   * anything else runs. "queued" and "stopped" leave the Host unchanged. "activating" means the
+   * new Host release is already selected: the job is left to finish its restart and interface
+   * publication on its own. "ended" means it had already finished.
    */
-  cancelHostUpdate(jobId: string): "queued" | "dispatched" | "ended";
-  /** Releases that job's hold on new messages now. False when the Host did not confirm it. */
-  releaseHostHold(jobId: string): Promise<boolean>;
+  cancelHostUpdate(jobId: string): "queued" | "stopped" | "activating" | "ended";
+  /** Releases that job's hold on new messages now, waiting a few seconds at most. */
+  releaseHostHold(jobId: string): Promise<unknown>;
+  /** Whether that job still holds new messages, as far as the Host has confirmed. */
+  hostHoldPending?(jobId: string): boolean;
   /** The Host release directory selected now. */
   hostRelease(): string;
   /** The release this coordinator process runs from. */
@@ -306,6 +309,20 @@ type StepResult =
 const STALE_DEV = {
   status: "skipped",
   detail: "The Host target changed. Dev was left alone.",
+} as const;
+
+/** Three ten-minute activation phases and their recovery windows, after the build deadline. */
+const HOST_ACTIVATION_ALLOWANCE_MS = 60 * 60_000;
+
+const HOLD_UNCONFIRMED =
+  "The Host has not confirmed that new messages are released; the coordinator keeps retrying.";
+
+/** How a cancel's detail describes a Host job it could not leave unchanged. */
+const HOST_CANCEL_NOTES = {
+  activating:
+    " The new Host release was already selected, so the Host restart and interface publication finish on their own. The Host restart request in Installation controls shows how they end.",
+  ended:
+    " The Host restart had already finished. Its request in Installation controls shows the result.",
 } as const;
 
 /** What a step returns once a cancel ended its upgrade; `advance` drops it unrecorded. */
@@ -392,7 +409,12 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       (hostStep(job)?.status === "succeeded" || record.hostInstallerVerified)
         ? job.sourceCommit
         : null);
-    return effectiveCommit ? { ...job, effectiveCommit } : job;
+    const shown = effectiveCommit ? { ...job, effectiveCommit } : job;
+    // Read on every reply rather than stored, so it goes once the restart queue's retry lands.
+    const jobId = record.private.hostJobId;
+    return !upgradeIsActive(record) && jobId && this.ports.hostHoldPending?.(jobId)
+      ? { ...shown, detail: `${shown.detail} ${HOLD_UNCONFIRMED}` }
+      : shown;
   }
 
   protected activeJob(): UpgradeJob | null {
@@ -407,7 +429,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       (record !== undefined && record.status !== "pending") ||
       Boolean(this.unresolvedInstaller()) ||
       // Work a cancel could not interrupt, such as a snapshot copy, still holds the queue.
-      this.unwinding
+      this.unwinding ||
+      Boolean(this.unfinishedBuild())
     );
   }
 
@@ -444,6 +467,10 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     if (this.unresolvedInstaller())
       throw new RestartRequestError(
         "The previous Host installer has not reported its final outcome.",
+      );
+    if (this.unfinishedBuild())
+      throw new RestartRequestError(
+        "The Host build of the upgrade that was cancelled is still running. Wait for it to end.",
       );
     const conflict = this.ports.conflict();
     if (conflict) throw new RestartRequestError(conflict);
@@ -572,16 +599,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     if (refusal) throw new RestartRequestError(refusal);
     const step = record.steps.find((item) => item.status === "running");
     const hostJobId = step?.name === "host" ? record.private.hostJobId : undefined;
-    // "queued" is the only clean end of a Host job: one dispatched, or already finished without
-    // the upgrade having recorded it, may have moved the Host.
-    const hostMoved =
-      hostJobId !== undefined && this.ports.cancelHostUpdate(hostJobId) !== "queued";
-    // Half done: that, or any other step stopped outside a safe wait.
-    const halfDone = step !== undefined && !record.safeWait && (step.name !== "host" || hostMoved);
+    const host = hostJobId ? this.ports.cancelHostUpdate(hostJobId) : "queued";
     const base = `Cancelled by ${by}. Completed steps were kept and nothing was rolled back.`;
-    const detail = halfDone
-      ? `${base} It stopped during its ${step.name} step, which may be half done. Check the installation with \`vorteo doctor\`.`
-      : base;
+    let detail = base;
+    if (host === "activating" || host === "ended") detail += HOST_CANCEL_NOTES[host];
+    // Any other step stopped outside a safe wait may be part way through its work.
+    else if (step && step.name !== "host" && !record.safeWait)
+      detail += ` It stopped during its ${step.name} step, which may be half done. Check the installation with \`vorteo doctor\`.`;
     const finishedAt = this.ports.now().toISOString();
     this.unwinding = this.draining;
     const ended = this.save(record, {
@@ -591,6 +615,10 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       private: {
         ...record.private,
         ...FORGET_DEV_BUILD,
+        // Kept while a detached Host build still runs, so `unfinishedBuild` holds the queue.
+        hostBuildLaunchedAt: this.buildRunning(record)
+          ? record.private.hostBuildLaunchedAt
+          : undefined,
         devImage: undefined,
         devPreviousImage: undefined,
       },
@@ -598,12 +626,33 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
         skipUnfinished(item, base, { status: "skipped", detail, finishedAt }),
       ),
     });
-    if (!hostJobId || (await this.ports.releaseHostHold(hostJobId))) return this.projectJob(ended);
-    // The Host did not confirm, typically because it is restarting. The restart queue retries.
-    const held = `${detail} The Host has not confirmed that new messages are released; the coordinator keeps retrying.`;
-    return this.projectJob(
-      this.save(this.records.find((item) => item.id === id) ?? ended, { detail: held }),
+    // A hold the Host has not confirmed released is said in every reply until it is (projectJob).
+    if (hostJobId) await this.ports.releaseHostHold(hostJobId);
+    return this.projectJob(this.records.find((item) => item.id === id) ?? ended);
+  }
+
+  /** Whether the upgrade's detached Host build, which nothing here can stop, still runs. */
+  private buildRunning(record: UpgradeRecord): boolean {
+    const launchedAt = record.private.hostBuildLaunchedAt;
+    return (
+      launchedAt !== undefined &&
+      this.ports.now().getTime() - Date.parse(launchedAt) < this.ports.hostBuildDeadlineMs &&
+      this.ports.hostBuild(record.id).status === "running"
     );
+  }
+
+  /**
+   * A cancelled upgrade whose detached Host build has not ended. It holds the queue, so two
+   * builds never share the release directories. The key is dropped once the build reports or
+   * its deadline passes, as the Dev build keys are, for older coordinators reading the journal.
+   */
+  private unfinishedBuild(): UpgradeRecord | undefined {
+    const record = this.records.find(
+      (item) => item.status === "cancelled" && item.private.hostBuildLaunchedAt,
+    );
+    if (!record || this.buildRunning(record)) return record;
+    this.save(record, { private: { ...record.private, hostBuildLaunchedAt: undefined } });
+    return undefined;
   }
 
   private retryWait(record: UpgradeRecord): UpgradeJob {
@@ -1240,7 +1289,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
           detail:
             "The installer did not verify the Host before its deadline. Inspect the target before requesting another upgrade.",
         };
-      return { status: "waiting" };
+      return (await this.endOverdueHostUpdate(record, jobId)) ?? { status: "waiting" };
     }
     if (job.status === "failed") return { status: "failed", detail: job.detail };
     if (
@@ -1259,6 +1308,37 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       );
     }
     return { status: "succeeded", detail: job.detail };
+  }
+
+  /**
+   * The restart queue bounds its own build and each activation phase. This is the upgrade's own
+   * backstop for a queue job that stopped advancing all the same, as one did for two hours: past
+   * the build deadline plus an hour for activation, the job is ended as far as its phase allows,
+   * its hold on new messages is released and the upgrade fails. Installer jobs keep their own
+   * deadline above.
+   */
+  private async endOverdueHostUpdate(
+    record: UpgradeRecord,
+    jobId: string,
+  ): Promise<StepResult | null> {
+    const startedAt = hostStep(record)?.startedAt;
+    const limit = this.ports.hostBuildDeadlineMs + HOST_ACTIVATION_ALLOWANCE_MS;
+    if (
+      jobId === `installer-${record.id}` ||
+      !startedAt ||
+      this.ports.now().getTime() - Date.parse(startedAt) < limit
+    )
+      return null;
+    const host = this.ports.cancelHostUpdate(jobId);
+    await this.ports.releaseHostHold(jobId);
+    const note =
+      host === "activating" || host === "ended"
+        ? HOST_CANCEL_NOTES[host]
+        : " The Host was not changed.";
+    return {
+      status: "failed",
+      detail: `The Host update did not finish within ${Math.round(limit / 60_000)} minutes of starting, so the upgrade stopped waiting for it and released its hold on new messages. Nothing was rolled back.${note}`,
+    };
   }
 
   /**
@@ -1463,6 +1543,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       // Saves only real changes, so a Dev wait leaves the revision the owner decides on intact.
       persist: (changes: Partial<UpgradePrivate>) => {
         const now = latest();
+        // A cancel ended the upgrade while this step's work was awaited: record nothing more.
+        if (!upgradeIsActive(now)) return;
         if (
           Object.entries(changes).some(
             ([key, value]) => now.private[key as keyof UpgradePrivate] !== value,

@@ -1,11 +1,11 @@
 ### Improvements
 
 - Add **Cancel install** to a release or source upgrade that is approved or running: in the Host's System details, in Updates, on the sidebar install row and on a source upgrade's row. One confirmation, then the install stops at whatever step it is in. Finished steps stay, unfinished ones are marked skipped, nothing is rolled back, and the upgrade's detail names who cancelled.
-- The coordinator handles the cancel in its own process (`cancel-running`) and restarts neither itself nor the Host. It ends the upgrade's Host restart job and releases the hold on new messages before it answers. A job that has not dispatched is cancelled like a queued restart. A dispatched one is marked failed and no longer followed, and the upgrade's detail says the Host step may be half done and to run `vorteo doctor`.
+- The coordinator handles the cancel in its own process (`cancel-running`) and restarts neither itself nor the Host. It ends the upgrade's Host restart job and releases the hold on new messages before it answers. A job that has not dispatched is cancelled like a queued restart. One still validating fails before the release link switches. One whose new Host release is already selected is left to finish its restart and interface publication, and the upgrade's detail says so.
 - At a safe pause the same button replaces **Cancel remaining steps**. Coordinators report `cancelsRunning`; older ones keep the previous button.
 - A Host agent under full maintenance delegation ends a running upgrade the same way with `management-cancel`.
 - Known limitation: Cancel install is refused, with a sentence that says when to try again, while the installer engine replaces the Host of an installation without Host source updates and while the coordinator handoff runs. Neither process can be stopped from the coordinator, and neither holds new messages.
-- Known limitation: a build or a Dev replacement already running when the cancel lands is not interrupted. It runs out, its result is dropped, and no other upgrade starts until it has.
+- Known limitation: a build or a Dev replacement already running when the cancel lands is not interrupted. It runs out and its result is dropped. Awaited work in the coordinator and a detached Host build hold the upgrade queues until they end.
 
 ## Maintenance review
 

@@ -460,7 +460,7 @@ export function confirmCancelInstall() {
   return confirmDialog({
     title: "Cancel this install?",
     message:
-      "The install stops now. Steps that already finished stay installed and nothing is rolled back. New messages are no longer held. If it stops part way through the Host step, the Host may be half updated. Check it afterwards by running vorteo doctor in a terminal.",
+      "The install stops now. Steps that already finished stay installed and nothing is rolled back. New messages are no longer held. If the Host has already switched to the new release, its restart and interface update finish on their own. If another step stops part way, check the installation afterwards by running vorteo doctor in a terminal.",
     confirmLabel: "Cancel install",
     cancelLabel: "Keep installing",
     destructive: true,
