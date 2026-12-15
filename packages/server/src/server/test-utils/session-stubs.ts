@@ -39,6 +39,7 @@ export function asAgentManager(stub: {
     listProviderSubagentActivity: () => [],
     getRetiredInternalAgent: () => null,
     projectStoredAgent: buildStoredAgentPayload,
+    onAgentMoved: () => () => {},
     ...stub,
   });
 }
