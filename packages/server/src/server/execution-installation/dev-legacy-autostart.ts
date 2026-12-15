@@ -45,6 +45,9 @@ function journalPath(stateDir: string): string {
 function originalPath(stateDir: string): string {
   return path.join(workDir(stateDir), "supervisord.conf.original");
 }
+function failurePath(stateDir: string): string {
+  return path.join(workDir(stateDir), "restore-failure.txt");
+}
 function sha256(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -101,7 +104,12 @@ export async function legacyAutostartRestoreProblem(stateDir: string): Promise<s
   if (!journal) return "the record of the change is unreadable";
   const original = await readFile(originalPath(stateDir)).catch(() => null);
   if (!original) return "the saved original is missing";
-  return sha256(original) === journal.originalSha256 ? null : "the saved original changed";
+  if (sha256(original) !== journal.originalSha256) return "the saved original changed";
+  // A restore that Docker refused or that could not be verified, recorded when it happened.
+  return readFile(failurePath(stateDir), "utf8").then(
+    (text) => text.trim() || null,
+    () => null,
+  );
 }
 
 export async function readLegacyAutostartJournal(
@@ -152,6 +160,11 @@ async function readConfFacts(
   // POSIX tar header: mode at 100, uid at 108, gid at 116 (octal text), type flag at 156.
   const octal = (offset: number) => Number.parseInt(archive.slice(offset, offset + 8), 8);
   const type = archive.charAt(156);
+  // An extended header (pax or GNU long name) comes before the file's own; it is not read.
+  if ("xgLK".includes(type) && type !== "")
+    throw new DevEnvironmentConflict(
+      "Docker described the Dev container's supervisor config with an archive header Vorteo does not read; conversion was not attempted.",
+    );
   const [mode, uid, gid] = [octal(100), octal(108), octal(116)];
   if (![mode, uid, gid].every(Number.isFinite))
     throw new DevEnvironmentConflict(
@@ -334,19 +347,24 @@ export async function restoreLegacyAutostart(input: {
 }): Promise<{ ok: boolean; detail: string }> {
   const { target, run, archiveIn, stateDir } = input;
   const journal = await readLegacyAutostartJournal(stateDir);
-  const failed = (why: string) => ({
-    ok: false,
-    detail: `The Dev container's supervisor config could not be restored (${why}): its legacy Dev service will not start by itself until this is repaired.`,
-  });
+  const failed = async (why: string) => {
+    // Remembered, so the owner is offered the way out before the next attempt, not after it.
+    await writeDurably(failurePath(stateDir), why).catch(() => {});
+    return {
+      ok: false,
+      detail: `The Dev container's supervisor config could not be restored (${why}): its legacy Dev service will not start by itself until this is repaired.`,
+    };
+  };
   if (!journal) {
     return (await journalExists(stateDir))
       ? failed("the record of the change is unreadable")
       : { ok: true, detail: "" };
   }
-  if (journal.containerId !== target.containerId) return { ok: true, detail: "" };
-  const problem = await legacyAutostartRestoreProblem(stateDir);
-  if (problem) return failed(problem);
-  const original = await readFile(originalPath(stateDir));
+  if (journal.containerId !== target.containerId)
+    return failed("the record names a different container");
+  const original = await readFile(originalPath(stateDir)).catch(() => null);
+  if (!original) return failed("the saved original is missing");
+  if (sha256(original) !== journal.originalSha256) return failed("the saved original changed");
   const scratch = path.join(workDir(stateDir), "supervisord.conf.scratch");
   try {
     await copyIn(target, archiveIn, journal.confPath, original, journal.mode);
@@ -356,6 +374,7 @@ export async function restoreLegacyAutostart(input: {
   const written = await copyOut(target, run, journal.confPath, scratch);
   if (!written || sha256(written) !== journal.originalSha256)
     return failed("the copy could not be verified");
+  await rm(failurePath(stateDir), { force: true });
   await clearLegacyAutostartJournal(stateDir);
   return { ok: true, detail: "" };
 }
@@ -364,4 +383,54 @@ export async function restoreLegacyAutostart(input: {
 export async function clearLegacyAutostartJournal(stateDir: string): Promise<void> {
   await rm(journalPath(stateDir), { force: true });
   await rm(originalPath(stateDir), { force: true });
+  await rm(failurePath(stateDir), { force: true });
+}
+
+/**
+ * The owner chose to keep the edited config because the original cannot be put back. The record
+ * is cleared, but the only saved copy of the original is kept under a dated name, never deleted.
+ * Returns where it was kept, or null when there was none.
+ */
+export async function abandonLegacyAutostartRestore(stateDir: string): Promise<string | null> {
+  const kept = path.join(workDir(stateDir), `supervisord.conf.original.kept-${Date.now()}`);
+  const moved = await rename(originalPath(stateDir), kept).then(
+    () => kept,
+    () => null,
+  );
+  await rm(journalPath(stateDir), { force: true });
+  await rm(failurePath(stateDir), { force: true });
+  return moved;
+}
+
+/**
+ * Removes a Node worker block left in a stopped container's supervisor config by a conversion
+ * that never finished, so the worker cannot start with the container before the migration has
+ * been verified again. A config without the block is left alone.
+ */
+export async function removeWorkerBlockFromStoppedContainer(input: {
+  target: DevContainerTarget;
+  run: DevDockerCommand;
+  archiveIn: DevDockerArchiveIn;
+  stateDir: string;
+}): Promise<void> {
+  const { target, run, archiveIn, stateDir } = input;
+  await mkdir(workDir(stateDir), { recursive: true, mode: 0o700 });
+  const scratch = path.join(workDir(stateDir), "supervisord.conf.scratch");
+  for (const confPath of KNOWN_SUPERVISOR_CONFS) {
+    const facts = await readConfFacts(target, run, confPath);
+    if (!facts) continue;
+    const current = await copyOut(target, run, confPath, scratch);
+    if (!current) continue;
+    const text = current.toString("utf8");
+    const stripped = text.replace(/\n?# BEGIN VORTEO-WORKER[\s\S]*?# END VORTEO-WORKER\n?/g, "\n");
+    if (stripped === text) return;
+    const next = Buffer.from(`${stripped.trimEnd()}\n`, "utf8");
+    await copyIn(target, archiveIn, confPath, next, facts.mode);
+    const written = await copyOut(target, run, confPath, scratch);
+    if (!written || sha256(written) !== sha256(next))
+      throw new DevEnvironmentConflict(
+        "A Node worker entry left in the Dev container's supervisor config could not be removed; conversion was not attempted.",
+      );
+    return;
+  }
 }

@@ -20,6 +20,7 @@ import {
   formatMigrationBytes as formatBytes,
   initialStepFor,
   keptFromHostLines,
+  unacknowledgedKeptFromHost,
   shouldAutoInspectOnOpen,
   type NodeProfileChoice,
   type WizardStep,
@@ -157,7 +158,7 @@ function MigrationReceipt({
   onClearExclusions?: () => void;
 }) {
   const notices = buildMigrationReceiptNotices(result);
-  const keptFromHost = keptFromHostLines(result);
+  const keptFromHost = keptFromHostLines(result.keptFromHostConversations);
   const hasBlockers = (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
   const hasExclusions = (result.excludedCount ?? 0) > 0;
   return (
@@ -180,7 +181,7 @@ function MigrationReceipt({
       ))}
       {keptFromHost.length > 0 ? (
         <Text style={styles.hint} testID="dev-migration-kept-from-host">
-          {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy is only in the backup: ${keptFromHost.join("; ")}. Vorteo asks before deleting or converting.`}
+          {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy and newer journal entries are only in the backup: ${keptFromHost.join("; ")}. Dev's newer session transcript is on the Host with no thread pointing at it. Vorteo asks before deleting or converting.`}
         </Text>
       ) : null}
       {(hasBlockers && canExcludeAll && onLeaveOutConflicts) ||
@@ -399,9 +400,11 @@ function DisposeStep({
   onLeaveOutConflicts,
   onClearExclusions,
   onConvert,
+  interruptedConversion,
 }: {
   migrationResult?: DevMigrationResult;
   backupDir?: string;
+  interruptedConversion?: DevEnvironmentStatus["interruptedConversion"];
   profile: NodeProfileChoice;
   busy: boolean;
   isRemoving: boolean;
@@ -430,6 +433,16 @@ function DisposeStep({
           onLeaveOutConflicts={onLeaveOutConflicts}
           onClearExclusions={onClearExclusions}
         />
+      ) : null}
+      {interruptedConversion ? (
+        <View style={styles.card} testID="dev-migration-interrupted-conversion">
+          <Text style={styles.cardTitle}>An earlier conversion did not finish</Text>
+          <Text style={styles.hint}>
+            {interruptedConversion.restoreProblem
+              ? `It changed the Dev container's supervisor configuration, and Vorteo could not put the original back (${interruptedConversion.restoreProblem}). Choose Replace with Node to decide whether to keep the edited configuration.`
+              : "It left the legacy Dev service switched off inside the container. Choose Replace with Node: Vorteo stops the container if it is running, puts the original configuration back, moves anything that changed and converts again."}
+          </Text>
+        </View>
       ) : null}
       {withoutDataMigration ? (
         <View style={styles.card}>
@@ -656,6 +669,7 @@ function WizardStepBody({
       <DisposeStep
         migrationResult={status?.migration?.result}
         backupDir={status?.migration?.backupDir}
+        interruptedConversion={status?.interruptedConversion}
         profile={profile}
         busy={busy}
         isRemoving={status?.state === "removing"}
@@ -846,17 +860,21 @@ export function DevMigrationWizard({
     async (
       current: DevEnvironmentStatus,
       doing: "converting" | "deleting",
-    ): Promise<{ acknowledgeKeptFromHost?: true } | null> => {
-      const lines = keptFromHostLines(current.migration?.result);
+    ): Promise<{ acknowledgeKeptFromHost?: string[] } | null> => {
+      // The whole set the Host still holds, not only what the last move found; one the owner
+      // already agreed to is recorded on the Host, so a retry is not asked again.
+      const pending = unacknowledgedKeptFromHost(current.migration);
+      const lines = keptFromHostLines(pending);
       if (lines.length === 0) return {};
       const backup = current.migration?.backupDir ?? "the migration backup";
       const confirmed = await confirmDialog({
         title: "Keep the Host's copies?",
-        message: `These conversations changed in Dev after the Host imported them. The Host keeps its own copy; Dev's newer copy, and anything said in Dev since, stays only in ${backup}:\n\n${lines.join("\n")}\n\nContinue ${doing} the Dev container?`,
+        message: `These conversations changed in Dev after the Host imported them. The Host keeps its own copy; Dev's newer copy, and its newer journal entries, stay only in ${backup}. Dev's newer session transcript is on the Host, but no thread points at it; resume it by hand with the session and folder shown:\n\n${lines.join("\n")}\n\nContinue ${doing} the Dev container?`,
         confirmLabel: "Keep Host copies and continue",
         destructive: true,
       });
-      return confirmed ? { acknowledgeKeptFromHost: true } : null;
+      // The acknowledgement names what was shown; the Host refuses it if the set has changed.
+      return confirmed ? { acknowledgeKeptFromHost: pending.map((item) => item.path) } : null;
     },
     [],
   );
@@ -997,16 +1015,30 @@ export function DevMigrationWizard({
         confirmLabel: "Stop and remove Dev",
       });
       if (!prepared) return;
+      // Already agreed to on the first attempt: the Host recorded it, so nothing is asked.
+      // Anything the Host has listed since is shown here.
+      const kept = await acknowledgeKeptFromHost(prepared.status, "deleting");
+      if (!kept) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "retry",
           revision: prepared.status.revision,
+          ...kept,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
           ...prepared.stop,
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, prepareStop, runAction]);
+  }, [
+    applyRemovalStatus,
+    client,
+    status,
+    busy,
+    withoutDataMigration,
+    prepareStop,
+    acknowledgeKeptFromHost,
+    runAction,
+  ]);
 
   const handleConvertToNode = useCallback(() => {
     if (!client || !status || busy) return;

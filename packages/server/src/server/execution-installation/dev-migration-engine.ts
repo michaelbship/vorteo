@@ -744,6 +744,10 @@ function handlePriorAppliedAgent(input: {
         path: relPath,
         ...(typeof parsed.title === "string" ? { title: parsed.title.slice(0, 200) } : {}),
         ...(typeof parsed.updatedAt === "string" ? { devUpdatedAt: parsed.updatedAt } : {}),
+        ...(typeof parsed.persistence?.sessionId === "string"
+          ? { sessionId: parsed.persistence.sessionId }
+          : {}),
+        cwd: state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd,
       },
     ];
   }

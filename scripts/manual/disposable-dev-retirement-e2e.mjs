@@ -713,7 +713,21 @@ async function runRealDevImageMode(image, nodeBinary) {
           assert.equal(lifecycle.status().state, "active");
           log("remove of a Dev whose data changed PASS: refused, nothing removed");
         }
-        // Re-move after the Host imported the first move, as the wizard does before a cutover.
+        const unacknowledgedKept = () => {
+          const migration = lifecycle.status().migration;
+          const done = new Set(migration?.keptFromHostAcknowledged ?? []);
+          const paths = (migration?.keptFromHostPending ?? [])
+            .map((item) => item.path)
+            .filter((item) => !done.has(item));
+          return paths.length > 0 ? paths : undefined;
+        };
+        // A move the owner starts by hand first, then the one the wizard makes before a cutover:
+        // the second finds nothing new, and the gate must still hold for what the first kept.
+        const manual = await transition({ action: "migrate-data", confirmStopContainer: true });
+        await applyPendingDevRegistryImport(hostHome);
+        log(
+          `manual move after Dev ran PASS: ${manual.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host`,
+        );
         const again = await transition({ action: "migrate-data", confirmStopContainer: true });
         assert.equal(await isRunning(), false);
         assert.equal(again.migration?.result?.conflictsCount ?? 0, 0);
@@ -722,17 +736,17 @@ async function runRealDevImageMode(image, nodeBinary) {
           `re-move after import PASS: ${again.migration?.result?.filesCopied} copied, ${again.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host, ${again.migration?.result?.systemEntriesSkipped ?? 0} system entries skipped`,
         );
         // The Host kept its copy of a conversation Dev changed: removal waits for the owner.
-        if ((again.migration?.result?.bothChangedKeptHostCount ?? 0) > 0) {
+        if ((unacknowledgedKept()?.length ?? 0) > 0) {
           await assert.rejects(remove(), /changed in Dev after the Host imported them/i);
           log(
-            `kept-from-Host gate PASS: removal refused until acknowledged (${JSON.stringify(again.migration?.result?.keptFromHostConversations)})`,
+            `kept-from-Host gate PASS: removal refused until acknowledged (${JSON.stringify(lifecycle.status().migration?.keptFromHostPending)})`,
           );
         }
         const removed = await transition({
           action: "remove",
           confirmRemoval: true,
           confirmStopContainer: true,
-          acknowledgeKeptFromHost: true,
+          acknowledgeKeptFromHost: unacknowledgedKept(),
         });
         assert.equal(removed.state, "removed");
         recoveryImageId = removed.recoveryImageId ?? "";

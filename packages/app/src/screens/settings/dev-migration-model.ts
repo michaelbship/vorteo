@@ -2,6 +2,7 @@ import type {
   DevEnvironmentStatus,
   DevMigrationInventory,
   DevMigrationResult,
+  KeptFromHostConversation,
 } from "@getpaseo/protocol/dev-environment";
 
 export type WizardStep = "inspect" | "migrate" | "dispose" | "done";
@@ -226,9 +227,24 @@ export function initialStepFor(status: DevEnvironmentStatus | null): WizardStep 
  * Conversations where the Host's copy was kept over a Dev copy that changed after the Host
  * imported it, one line each, for the summary and for the question asked before a cutover.
  */
-export function keptFromHostLines(result?: DevMigrationResult): string[] {
-  return (result?.keptFromHostConversations ?? []).map((item) => {
+export function keptFromHostLines(items?: readonly KeptFromHostConversation[]): string[] {
+  return (items ?? []).map((item) => {
     const name = item.title?.trim() || item.path;
-    return item.devUpdatedAt ? `${name} (changed in Dev ${item.devUpdatedAt})` : name;
+    // The session and folder let the owner resume Dev's newer session on the Host by hand:
+    // its transcript is copied, but no Host thread points at it.
+    const facts = [
+      item.devUpdatedAt ? `changed in Dev ${item.devUpdatedAt}` : null,
+      item.sessionId ? `session ${item.sessionId}` : null,
+      item.cwd ? `folder ${item.cwd}` : null,
+    ].filter((fact): fact is string => fact !== null);
+    return facts.length > 0 ? `${name} (${facts.join(", ")})` : name;
   });
+}
+
+/** The kept-from-Host conversations a cutover still needs the owner to acknowledge. */
+export function unacknowledgedKeptFromHost(
+  migration?: DevEnvironmentStatus["migration"],
+): KeptFromHostConversation[] {
+  const acknowledged = new Set(migration?.keptFromHostAcknowledged ?? []);
+  return (migration?.keptFromHostPending ?? []).filter((item) => !acknowledged.has(item.path));
 }

@@ -4,6 +4,7 @@ import os from "node:os";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
 import type {
+  KeptFromHostConversation,
   DevEnvironmentStatus,
   DevEnvironmentChange,
 } from "@getpaseo/protocol/dev-environment";
@@ -24,10 +25,12 @@ import {
   type DockerQuitResult,
 } from "./dev-environment-docker.js";
 import {
+  abandonLegacyAutostartRestore,
   clearLegacyAutostartJournal,
   disableLegacyAutostart,
   legacyAutostartRestoreProblem,
   readLegacyAutostartJournal,
+  removeWorkerBlockFromStoppedContainer,
   restoreLegacyAutostart,
 } from "./dev-legacy-autostart.js";
 import {
@@ -325,6 +328,16 @@ function assertRunningAgentsAcknowledged(running: RunningDevAgents, request: Dev
     );
 }
 
+/** Adds a move's kept-from-Host conversations to the accumulated set, newest facts per path. */
+function mergeKeptFromHost(
+  pending: KeptFromHostConversation[] | undefined,
+  latest: KeptFromHostConversation[] | undefined,
+): KeptFromHostConversation[] | undefined {
+  const byPath = new Map((pending ?? []).map((item) => [item.path, item] as const));
+  for (const item of latest ?? []) byPath.set(item.path, item);
+  return byPath.size > 0 ? [...byPath.values()] : undefined;
+}
+
 function formatStoppedContainerRequiredError(runningAgents: string[]): string {
   const agentList =
     runningAgents.length > 0
@@ -581,17 +594,59 @@ class Transition {
         backupDir: migrated.backupDir,
         receiptPath: migrated.receiptPath,
         result: migrated.result,
+        // Accumulated, never replaced: a repeat move records the new Dev hash, so the move
+        // after it reports nothing for an item the owner has not been asked about yet.
+        keptFromHostPending: mergeKeptFromHost(
+          this.record.migration?.keptFromHostPending,
+          migrated.result.keptFromHostConversations,
+        ),
+        // A conversation that changed again is asked about again.
+        keptFromHostAcknowledged: (this.record.migration?.keptFromHostAcknowledged ?? []).filter(
+          (acknowledged) =>
+            !(migrated.result.keptFromHostConversations ?? []).some(
+              (item) => item.path === acknowledged,
+            ),
+        ),
       },
     });
   }
-  /** Set from the request: the owner saw the kept-from-Host list and confirmed the cutover. */
-  private acknowledgedKeptFromHost = false;
+  /** Kept-from-Host conversations the owner has not acknowledged for a cutover. */
+  private unacknowledgedKeptFromHost(): KeptFromHostConversation[] {
+    const acknowledged = new Set(this.record.migration?.keptFromHostAcknowledged ?? []);
+    return (this.record.migration?.keptFromHostPending ?? []).filter(
+      (item) => !acknowledged.has(item.path),
+    );
+  }
+  /**
+   * Records the owner's acknowledgement on the Host, so a retry of the same cutover does not
+   * need it again. Accepted only for exactly the set the Host holds: a list that changed since
+   * the dialog was shown is refused and asked about again.
+   */
+  private async acknowledgeKeptFromHost(paths: readonly string[] | undefined) {
+    if (!paths) return;
+    const pending = this.unacknowledgedKeptFromHost().map((item) => item.path);
+    const same = pending.length === paths.length && pending.every((item) => paths.includes(item));
+    if (!same)
+      throw new DevEnvironmentConflict(
+        "The conversations kept from the Host changed since you confirmed. Review the list and confirm again.",
+      );
+    if (pending.length === 0) return;
+    await this.save({
+      migration: {
+        ...this.record.migration!,
+        keptFromHostAcknowledged: [
+          ...(this.record.migration?.keptFromHostAcknowledged ?? []),
+          ...pending,
+        ],
+      },
+    });
+  }
   private assertSavedMigrationClean() {
     const result = this.record.migration?.result;
-    const kept = result?.bothChangedKeptHostCount ?? 0;
-    if (kept > 0 && !this.acknowledgedKeptFromHost) {
+    const kept = this.unacknowledgedKeptFromHost().length;
+    if (kept > 0) {
       throw new DevEnvironmentConflict(
-        `${kept} conversation(s) changed in Dev after the Host imported them. The Host's copies are kept and Dev's newer copies are only in the migration backup. Confirm that before cutover, or reload Vorteo if it offers no confirmation.`,
+        `${kept} conversation(s) changed in Dev after the Host imported them. The Host's threads are kept; Dev's newer copies are in the migration backup. Confirm that before cutover, or reload Vorteo if it offers no confirmation.`,
       );
     }
     if ((result?.conflictsCount ?? 0) > 0) {
@@ -761,14 +816,23 @@ class Transition {
     // stopped container before the start. A refusal here leaves the container untouched.
     // An earlier conversion that never finished is undone first, or, when its saved original
     // cannot be restored, kept as it is on the owner's explicit choice.
-    if (request.keepEditedSupervisorConfig === true) {
-      await clearLegacyAutostartJournal(stateDir);
-    } else {
-      const problem = await this.restoreInterruptedConversion(target);
-      if (problem)
-        throw new DevEnvironmentConflict(
-          `${problem} Convert again choosing to keep the edited configuration, or repair it by hand.`,
-        );
+    // The restore is always attempted first. Keeping the edited config takes effect only when
+    // that attempt failed: then a worker entry the unfinished conversion left is removed before
+    // anything can start it, and the saved original is kept under a dated name, not deleted.
+    // When the restore works the original is back in place and the choice has nothing to act on.
+    const problem = await this.restoreInterruptedConversion(target);
+    if (problem && request.keepEditedSupervisorConfig !== true)
+      throw new DevEnvironmentConflict(
+        `${problem} Convert again choosing to keep the edited configuration, or repair it by hand.`,
+      );
+    if (problem) {
+      await removeWorkerBlockFromStoppedContainer({
+        target,
+        run: this.run,
+        archiveIn: this.archiveIn,
+        stateDir,
+      });
+      await abandonLegacyAutostartRestore(stateDir);
     }
     await disableLegacyAutostart({ target, run: this.run, archiveIn: this.archiveIn, stateDir });
     try {
@@ -887,20 +951,43 @@ class Transition {
   private async restoreInterruptedConversion(target: DevContainerTarget): Promise<string | null> {
     const stateDir = this.input.config.stateDir;
     const journal = await readLegacyAutostartJournal(stateDir);
-    const problem = await legacyAutostartRestoreProblem(stateDir);
-    if (!journal) return problem;
-    if (journal.containerId !== target.containerId) return null;
+    if (!journal) return legacyAutostartRestoreProblem(stateDir);
+    if (journal.containerId !== target.containerId) {
+      // The record is about another container. If Docker no longer has it, there is nothing
+      // to restore into: the record is cleared (its saved original kept) and noted.
+      const stillThere = await this.run(target, [
+        "container",
+        "inspect",
+        "--format",
+        "{{.Id}}",
+        journal.containerId,
+      ]).then(
+        () => true,
+        () => false,
+      );
+      // Still there: the restore below refuses it and records why, so the owner gets the exit.
+      if (stillThere) return this.restoreSavedSupervisorConfig(target);
+      await abandonLegacyAutostartRestore(stateDir);
+      await this.save({
+        detail:
+          "A record of an unfinished conversion named a Dev container that no longer exists; it was cleared.",
+      });
+      return null;
+    }
     if (await devContainerRunning(target, this.run)) return null;
+    return this.restoreSavedSupervisorConfig(target);
+  }
+  private async restoreSavedSupervisorConfig(target: DevContainerTarget): Promise<string | null> {
     const restored = await restoreLegacyAutostart({
       target,
       run: this.run,
       archiveIn: this.archiveIn,
-      stateDir,
+      stateDir: this.input.config.stateDir,
     });
     return restored.ok ? null : restored.detail;
   }
   async apply(request: DevEnvironmentChange) {
-    this.acknowledgedKeptFromHost = request.acknowledgeKeptFromHost === true;
+    await this.acknowledgeKeptFromHost(request.acknowledgeKeptFromHost);
     switch (request.action) {
       case "quit-docker":
         return this.quitDocker(request);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import {
   MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
   MIGRATED_FROM_DEV_LABEL,
@@ -195,7 +195,7 @@ afterEach(async () => {
 });
 
 /** The start of a tar archive holding one regular file, as `docker cp ... -` emits it. */
-function tarHeader(mode: string, uid: string, gid: string): string {
+function tarHeader(mode: string, uid: string, gid: string, type = "0"): string {
   const field = (value: string, width: number) => value.padEnd(width, "\0");
   return (
     field("supervisord.conf", 100) +
@@ -203,7 +203,7 @@ function tarHeader(mode: string, uid: string, gid: string): string {
     field(uid.padStart(7, "0"), 8) +
     field(gid.padStart(7, "0"), 8) +
     field("", 32) +
-    "0"
+    type
   );
 }
 
@@ -530,6 +530,8 @@ describe("Legacy Dev container migration", () => {
       conf: ORIGINAL_SUPERVISOR_CONF as string,
       // Mount destinations Docker reports for the container.
       mounts: [] as string[],
+      // The tar type flag Docker reports for the config: "0" a regular file, "2" a symlink.
+      confType: "0",
     };
     const mockSupervisorctl = (args: string[]): string => {
       const action = args[args.length - 2];
@@ -615,7 +617,8 @@ describe("Legacy Dev container migration", () => {
     const mockCopy = (args: string[]): string => {
       const [from, to] = [args.at(-2)!, args.at(-1)!];
       // `docker cp <container>:<path> -` writes a tar archive; only its header is read.
-      if (from === supervisorConfInContainer && to === "-") return tarHeader("0000644", "0", "0");
+      if (from === supervisorConfInContainer && to === "-")
+        return tarHeader("0000644", "0", "0", dockerState.confType);
       if (from === supervisorConfInContainer) writeFileSync(to, dockerState.conf);
       else if (to === supervisorConfInContainer) dockerState.conf = readFileSync(from, "utf8");
       // The other known config path does not exist in this image.
@@ -735,12 +738,13 @@ describe("Legacy Dev container migration", () => {
       return false;
     };
     const blockScript = (call: string[]) => call.join(" ").includes("base64.b64decode");
-    const convert = () =>
+    const convert = (extra: { keepEditedSupervisorConfig?: true } = {}) =>
       lifecycle.transition({
         action: "convert-to-node",
         revision: lifecycle.status().revision,
         confirmConvert: true,
         nodeProfile: "scoped-user",
+        ...extra,
       });
 
     // 4. Refuses conversion when container is missing (identify returns null)
@@ -907,14 +911,27 @@ describe("Legacy Dev container migration", () => {
     expect(blocked.interruptedConversion?.restoreProblem).toMatch(/saved original is missing/i);
     writeFileSync(savedOriginal, originalBytes);
 
-    // 8d. A config on a mount is refused before anything starts. (The refused attempt first
-    // restores the original, now that it can.)
+    // 8d. A config on a mount is refused before anything starts. The refused attempt first
+    // restores the original, now that it can: asking to keep the edited config does not stop
+    // that, because the choice only takes effect when a restore has failed.
     dockerState.mounts = ["/etc/personal-tailscale"];
     dockerCalls.length = 0;
-    await expect(convert()).rejects.toThrow(/supervisor config is on a mount/i);
+    await expect(convert({ keepEditedSupervisorConfig: true })).rejects.toThrow(
+      /supervisor config is on a mount/i,
+    );
     expect(issued("container", "start")).toBe(false);
     expect(dockerState.conf).toBe(ORIGINAL_SUPERVISOR_CONF);
+    expect(
+      readdirSync(path.join(f.stateDir, "dev-conversion")).filter((name) => name.includes("kept")),
+    ).toEqual([]);
     dockerState.mounts = [];
+
+    // 8e. A config that is a symlink is never written through.
+    dockerState.confType = "2";
+    await expect(convert()).rejects.toThrow(/not a regular file/i);
+    expect(issued("container", "start")).toBe(false);
+    expect(dockerState.conf).toBe(ORIGINAL_SUPERVISOR_CONF);
+    dockerState.confType = "0";
 
     // 9. Retry: the Host starts the container, stops the legacy service, verifies, installs and
     // registers the worker, and the live doctor passes -> cleanly converted, container running.
@@ -1216,13 +1233,17 @@ describe("Legacy Dev container migration", () => {
   it("moves again after the Host imported the first move, in the layout a real Dev home has", async () => {
     const f = await setupLifecycleFixture();
     let containerPresent = true;
+    let failRemoval = false;
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
       if (args[0] === "container" && args[1] === "inspect") {
         return JSON.stringify({ Id: f.containerId, State: { Running: false } });
       }
       if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
-      if (args[0] === "container" && args[1] === "rm") containerPresent = false;
+      if (args[0] === "container" && args[1] === "rm") {
+        if (failRemoval) throw new Error("docker refused the removal");
+        containerPresent = false;
+      }
       return "";
     };
     const hostProjects = path.join(f.root, "host-projects");
@@ -1265,7 +1286,17 @@ describe("Legacy Dev container migration", () => {
         path: "agents/workspace-app/conv-real.json",
         title: "Real Layout",
         devUpdatedAt: "2026-12-15T12:00:00.000Z",
+        // The folder is the Host's, where the owner would resume Dev's newer session by hand.
+        cwd: path.join(await realpath(hostProjects), "app"),
       },
+    ]);
+
+    // Another move finds nothing new, and the conversation is still waiting for the owner.
+    const third = await move();
+    await applyPendingDevRegistryImport(f.hostHome);
+    expect(third.migration?.result?.keptFromHostConversations ?? []).toEqual([]);
+    expect(third.migration?.keptFromHostPending?.map((item) => item.path)).toEqual([
+      "agents/workspace-app/conv-real.json",
     ]);
 
     // The cutover waits for the owner's acknowledgement of that.
@@ -1277,11 +1308,30 @@ describe("Legacy Dev container migration", () => {
       }),
     ).rejects.toThrow(/changed in Dev after the Host imported them/i);
     expect(containerPresent).toBe(true);
-    const removed = await lifecycle.transition({
+    // An acknowledgement of some other list is not one for this list.
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+        acknowledgeKeptFromHost: ["agents/workspace-app/other.json"],
+      }),
+    ).rejects.toThrow(/changed since you confirmed/i);
+    expect(containerPresent).toBe(true);
+    // Removal fails after the owner agreed; the retry does not need the agreement again.
+    failRemoval = true;
+    const stuck = await lifecycle.transition({
       action: "remove",
       revision: lifecycle.status().revision,
       confirmRemoval: true,
-      acknowledgeKeptFromHost: true,
+      acknowledgeKeptFromHost: ["agents/workspace-app/conv-real.json"],
+    });
+    expect(stuck.state).toBe("removing");
+    expect(containerPresent).toBe(true);
+    failRemoval = false;
+    const removed = await lifecycle.transition({
+      action: "retry",
+      revision: lifecycle.status().revision,
     });
     expect(removed.state).toBe("removed");
   });
