@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1502 - 2026-12-15
+
+The installer's look-only run, `--plan-only`, now works; in 26.12.1500 and 26.12.1501 it stopped with an undefined function before printing anything.
+
+### Fixes
+
+- `install.sh --plan-only` works. The command line did not import the inspection it calls, so the look-only run stopped with "describeUpgradeInspection is not defined" on its first real use and printed nothing.
+
 ## 26.12.1501 - 2026-12-15
 
 Open questions can now reach a browser as push notifications, and retiring a legacy Dev container follows one guarded path: the Host stops the container itself after naming the running agents, never lets the legacy daemon start during conversion, and asks before removing a container whose conversations changed after the Host imported them.
