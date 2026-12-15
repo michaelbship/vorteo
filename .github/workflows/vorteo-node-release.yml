@@ -1,8 +1,8 @@
-name: Vorteo Worker Release
+name: Vorteo Node Release
 
-# Independent build, manifest signing, and beta/stable channel publication for vorteo-worker.
+# Independent build, manifest signing, and beta/stable channel publication for vorteo-node.
 # Uses non-v* tag prefixes (node-*) and --latest=false so it never collides with upstream
-# Paseo release triggers or hijacks /releases/latest/download/install.sh.
+# release triggers or hijacks /releases/latest/download/install.sh.
 on:
   push:
     branches: [main]
@@ -100,11 +100,11 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }} -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.DefaultUpdatePublicKey=${{ needs.prepare.outputs.update_pub_key }}" \
-            -o "dist/vorteo-worker-darwin-${{ matrix.goarch }}" ./cmd/vorteo-worker
+            -o "dist/vorteo-node-darwin-${{ matrix.goarch }}" ./cmd/vorteo-node
       - uses: actions/upload-artifact@v4
         with:
-          name: vorteo-worker-darwin-${{ matrix.goarch }}
-          path: tools/vorteo-node/dist/vorteo-worker-darwin-${{ matrix.goarch }}
+          name: vorteo-node-darwin-${{ matrix.goarch }}
+          path: tools/vorteo-node/dist/vorteo-node-darwin-${{ matrix.goarch }}
 
   build-linux:
     needs: [prepare, test]
@@ -126,11 +126,11 @@ jobs:
         run: |
           mkdir -p dist
           go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }} -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.DefaultUpdatePublicKey=${{ needs.prepare.outputs.update_pub_key }}" \
-            -o "dist/vorteo-worker-linux-${{ matrix.goarch }}" ./cmd/vorteo-worker
+            -o "dist/vorteo-node-linux-${{ matrix.goarch }}" ./cmd/vorteo-node
       - uses: actions/upload-artifact@v4
         with:
-          name: vorteo-worker-linux-${{ matrix.goarch }}
-          path: tools/vorteo-node/dist/vorteo-worker-linux-${{ matrix.goarch }}
+          name: vorteo-node-linux-${{ matrix.goarch }}
+          path: tools/vorteo-node/dist/vorteo-node-linux-${{ matrix.goarch }}
 
   publish:
     needs: [prepare, build-darwin, build-linux]
@@ -159,23 +159,24 @@ jobs:
           VER="${{ needs.prepare.outputs.version }}"
           TAG="node-${VER}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          chmod +x release-artifacts/vorteo-worker-*
-          # Publish compatibility copies under vorteo-node-* for older scripts/updaters.
-          for f in release-artifacts/vorteo-worker-*; do
-            cp "$f" "${f/vorteo-worker-/vorteo-node-}"
+          chmod +x release-artifacts/vorteo-node-*
+          # Publish compatibility copies under vorteo-worker-* for existing scripts/updaters.
+          for f in release-artifacts/vorteo-node-*; do
+            cp "$f" "${f/vorteo-node-/vorteo-worker-}"
           done
-          cp scripts/vorteo-node/install-worker.sh release-artifacts/install-worker.sh
           cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
-          chmod +x release-artifacts/install-worker.sh release-artifacts/install-node.sh
+          cp scripts/vorteo-node/install-node.sh release-artifacts/install-worker.sh
+          chmod +x release-artifacts/install-node.sh release-artifacts/install-worker.sh
           # Package the lightweight macOS SwiftUI menu bar companion sources + brand icons.
           MENUBAR_STAGE="$(mktemp -d)"
           cp -R tools/vorteo-node/macos/VorteoWorkerMenuBar "${MENUBAR_STAGE}/VorteoWorkerMenuBar"
           mkdir -p "${MENUBAR_STAGE}/VorteoWorkerMenuBar/Assets"
           cp packages/app/assets/brand/vorteo-color.png packages/app/assets/brand/vorteo-dark.png "${MENUBAR_STAGE}/VorteoWorkerMenuBar/Assets/"
-          tar -czf release-artifacts/vorteo-worker-menubar-src.tar.gz -C "${MENUBAR_STAGE}" VorteoWorkerMenuBar
+          tar -czf release-artifacts/vorteo-node-menubar-src.tar.gz -C "${MENUBAR_STAGE}" VorteoWorkerMenuBar
+          cp release-artifacts/vorteo-node-menubar-src.tar.gz release-artifacts/vorteo-worker-menubar-src.tar.gz
           rm -rf "${MENUBAR_STAGE}"
           printf '%s\n' "$VER" > release-artifacts/VERSION
-          (cd release-artifacts && sha256sum vorteo-worker-* vorteo-node-* install-worker.sh install-node.sh > SHA256SUMS.txt)
+          (cd release-artifacts && sha256sum vorteo-node-* vorteo-worker-* install-node.sh install-worker.sh > SHA256SUMS.txt)
 
           # Build artifacts JSON map for manifest signing.
           node -e '
@@ -185,7 +186,7 @@ jobs:
             const platforms = ["darwin/arm64", "darwin/amd64", "linux/amd64", "linux/arm64"];
             const out = {};
             for (const p of platforms) {
-              const file = "vorteo-worker-" + p.replace("/", "-");
+              const file = "vorteo-node-" + p.replace("/", "-");
               const data = fs.readFileSync("release-artifacts/" + file);
               out[p] = {
                 url: `${base}/${file}`,
@@ -196,7 +197,7 @@ jobs:
             fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
           ' "$BASE_URL"
 
-          (cd tools/vorteo-node && go run ./cmd/vorteo-worker manifest sign \
+          (cd tools/vorteo-node && go run ./cmd/vorteo-node manifest sign \
             --channel "$CHANNEL" \
             --version "$VER" \
             --artifacts "../../release-artifacts/artifacts.json") > "release-artifacts/${CHANNEL}.json"
@@ -206,6 +207,6 @@ jobs:
             RELEASE_FLAGS="--prerelease --latest=false"
           fi
           gh release create "$TAG" release-artifacts/* \
-            --title "Vorteo Worker ${VER} (${CHANNEL})" \
-            --notes "Independent Vorteo Worker (${CHANNEL} channel) built for darwin/linux arm64+amd64." \
+            --title "Vorteo Node ${VER} (${CHANNEL})" \
+            --notes "Independent Vorteo Node (${CHANNEL} channel) built for darwin/linux arm64+amd64." \
             $RELEASE_FLAGS

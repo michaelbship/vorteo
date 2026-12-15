@@ -1296,7 +1296,7 @@ export function buildContainerNodeBootstrapCommand(
   const versionFlag = pinnedVersion ? ` --version ${pinnedVersion}` : "";
   return [
     `bash <payload-dir>/install-node.sh --payload-dir <payload-dir>${versionFlag} --profile ${profile}${rootsFlag} --listen 0.0.0.0:9443 --no-service`,
-    `vorteo-worker doctor --live --expect-profile ${profile}`,
+    `vorteo-node doctor --live --expect-profile ${profile}`,
   ].join(" && ");
 }
 

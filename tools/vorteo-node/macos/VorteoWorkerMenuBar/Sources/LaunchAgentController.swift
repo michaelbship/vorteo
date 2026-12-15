@@ -1,10 +1,11 @@
 import Foundation
 
-/// Manages macOS LaunchAgent plists for both the background `vorteo-worker` daemon
+/// Manages macOS LaunchAgent plists for both the background `vorteo-node` daemon
 /// and this menu bar companion app.
 struct LaunchAgentController {
     static let workerLabel = "com.terranlabs.vorteo.node"
-    static let menuBarLabel = "com.terranlabs.vorteo.worker-menubar"
+    static let menuBarLabel = "com.terranlabs.vorteo.node-menubar"
+    static let legacyMenuBarLabel = "com.terranlabs.vorteo.worker-menubar"
 
     let stateDir: String
     let launchAgentsDir: String
@@ -53,7 +54,7 @@ struct LaunchAgentController {
         reloadWorkerLaunchAgent(startNow: true)
     }
 
-    /// Stops the background Vorteo Worker LaunchAgent cleanly without KeepAlive respawning it.
+    /// Stops the background Vorteo Node LaunchAgent cleanly without KeepAlive respawning it.
     func stopWorkerDaemon() {
         let uid = getuid()
         _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.workerLabel)"])
@@ -88,10 +89,15 @@ struct LaunchAgentController {
             ]
             try writePlist(dict, to: menuBarPlistPath)
             let uid = getuid()
+            _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.legacyMenuBarLabel)"])
+            try? FileManager.default.removeItem(
+                atPath: (launchAgentsDir as NSString).appendingPathComponent("\(Self.legacyMenuBarLabel).plist")
+            )
             _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.menuBarLabel)"])
             _ = run("/bin/launchctl", ["bootstrap", "gui/\(uid)", menuBarPlistPath])
         } else {
             let uid = getuid()
+            _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.legacyMenuBarLabel)"])
             _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.menuBarLabel)"])
             try? FileManager.default.removeItem(atPath: menuBarPlistPath)
         }

@@ -1074,10 +1074,10 @@ const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
   ),
   "workspaces.importConversations": () => <ImportConversationsSection />,
   "workspaces.workspaces": installationPane("workspaces"),
-  // Unified Workers group inside System (replaces rigid Environments).
+  // Unified Nodes group inside System (replaces rigid Environments).
   "environments.environments": (context) => (
     <SettingsGroup
-      title="Workers"
+      title="Nodes"
       style={settingsStyles.section}
       testID="settings-environments-group"
     >

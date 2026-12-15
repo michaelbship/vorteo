@@ -22,7 +22,7 @@ Daemon-owned outbound connections and routed API scope ownership are described i
                    │
             ┌──────▼──────┐        Pinned TLS 1.3 mTLS (Wire v1)        ┌────────────────────┐
             │   Daemon    │◄───────────────────────────────────────────►│  Remote Workers    │
-            │  (Node.js)  │   Tailscale / LAN / outbound reverse-dial   │ (vorteo-worker Go) │
+            │  (Node.js)  │   Tailscale / LAN / outbound reverse-dial   │  (vorteo-node Go)  │
             └──────┬──────┘                                             └────────────────────┘
                    │
       ┌────────────┼────────────┬────────────┬────────────┐
@@ -41,7 +41,7 @@ Daemon-owned outbound connections and routed API scope ownership are described i
 - **CLI:** Terminal interface for agent workflows that can also start and manage the daemon.
 - **Desktop app:** Electron wrapper around the web app that bundles and auto-manages its own daemon.
 - **Relay:** Optional encrypted bridge for remote access without opening ports directly.
-- **Workers (`vorteo-worker`):** Optional zero-dependency Go daemons running on additional macOS or Linux machines (or converted containers) over pinned TLS 1.3 mTLS, giving Home Host threads audited remote execution, scoped filesystem access, resumable SHA-256 transfers, DRF fair-share scheduling, and OS account isolation without moving conversations or LLM credentials off Home. See [docs/workers.md](workers.md).
+- **Vorteo Nodes (`vorteo-node`):** Optional zero-dependency Go daemons running on additional macOS or Linux machines (or converted containers) over pinned TLS 1.3 mTLS, giving Home Host threads audited remote execution, scoped filesystem access, resumable SHA-256 transfers, fair-share scheduling, and OS account isolation without moving conversations or LLM credentials off Home. See [docs/nodes.md](nodes.md).
 
 ## Packages
 
@@ -185,9 +185,9 @@ Commander.js CLI with Docker-style commands. Common agent operations are also ex
 
 Communicates with the daemon via the same WebSocket protocol as the app.
 
-### `tools/vorteo-node` — Remote Workers (`vorteo-worker`)
+### `tools/vorteo-node`: Remote Vorteo Nodes (`vorteo-node`)
 
-A standalone, zero-dependency Go 1.24 binary (`vorteo-worker`, compatibility alias `vorteo-node`) installed on additional macOS or Linux machines — or inside converted containers — to provide horizontal execution capacity for one or more Home Hosts.
+A standalone, zero-dependency Go 1.24 binary (`vorteo-node`, compatibility alias `vorteo-worker`) installed on additional macOS or Linux machines (or inside converted containers) to provide horizontal execution capacity for one or more Home Hosts.
 
 - Connects over pinned ECDSA P-256 TLS 1.3 mTLS (inbound or outbound reverse-dial tunnel) with single-use `vnode1.` pairing tokens
 - Enforces local, non-escalatable execution profiles (`full-user`, `scoped-user`, `multi-tenant-system`) and per-tenant OS user isolation
@@ -195,7 +195,7 @@ A standalone, zero-dependency Go 1.24 binary (`vorteo-worker`, compatibility ali
 - Streams resumable 4 MiB SHA-256-verified file transfers and maintains an ECDSA P-256 hash-chained audit log witnessed live by connected Hosts
 - Ships on independent `node-*` Ed25519-signed release channels with 60-second health-checked rollback
 
-See [docs/workers.md](workers.md) for the complete Wire v1 API specification, diagrams, scheduler formulas, and operations reference.
+See [docs/nodes.md](nodes.md) for the complete Wire v1 API specification, diagrams, scheduler formulas, and operations reference.
 
 ### `packages/relay` — Relay transport and E2E encryption
 

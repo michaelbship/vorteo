@@ -1,6 +1,6 @@
 # Container operations
 
-This page is the reference for Vorteo's optional Dev container. Fresh Host installations default to **Host-only** without requiring Docker; pass `--dev-container=yes` to provision Dev, or attach remote macOS and Linux **Workers** instead (see [Workers](workers.md)). Existing Dev container installations can migrate conversations to Home and either delete Dev or replace its daemon with a supervised Worker in **Settings → System → Workers**; see [Migrating off legacy Dev containers](#migrating-off-legacy-dev-containers).
+This page is the reference for Vorteo's optional Dev container. Fresh Host installations default to **Host-only** without requiring Docker; pass `--dev-container=yes` to provision Dev, or attach remote macOS and Linux **Vorteo Nodes** instead (see [Vorteo Nodes](nodes.md)). Existing Dev container installations can migrate conversations to Home and either delete Dev or replace its daemon with a supervised Node in **Settings > System > Nodes**; see [Migrating off legacy Dev containers](#migrating-off-legacy-dev-containers).
 
 Install and upgrade with the one-command installer on the computer that runs Docker:
 
@@ -106,7 +106,7 @@ For an existing installation, copy `share-folder.sh`, `shared-folders.mjs` and t
 
 ## Migrating off legacy Dev containers
 
-Installations created before the Docker-free Host default can move conversations to Home through **Settings → System → Workers → Migrate & retire...** (backed by the owner-only `/api/installation/owner/dev-environment/change` route in `packages/protocol/src/dev-environment.ts` and `packages/server/src/server/execution-installation/dev-migration.ts`).
+Installations created before the Docker-free Host default can move conversations to Home through **Settings > System > Nodes > Migrate & retire...** (backed by the owner-only `/api/installation/owner/dev-environment/change` route in `packages/protocol/src/dev-environment.ts` and `packages/server/src/server/execution-installation/dev-migration.ts`).
 
 1. **Inspect (`inspect-migration`):** Walks the legacy Dev mount without following symlinks, hashes actual file contents (SHA-256 via inherited `dir_fd`) into `sourceDigest`, and reports conversations, journals, uploads, creations, projects, schedules, `.jsonl` provider transcripts, skipped symlinks, skipped non-inert files, and any unreadable entries.
 2. **Migrate Data (`migrate-data`):**

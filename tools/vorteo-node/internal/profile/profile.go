@@ -69,7 +69,7 @@ func Resolve(cfg identity.Config, peer identity.PeerGrant) (AccessContext, error
 
 	default:
 		if string(cfg.Profile) == "multi-tenant-system" {
-			return AccessContext{}, errors.New("multi-tenant-system root profile has been removed: run an unprivileged full-user vorteo-worker per OS user account (or inside a host governor like Steward)")
+			return AccessContext{}, errors.New("multi-tenant-system root profile has been removed: run an unprivileged full-user vorteo-node per OS user account (or inside a host governor like Steward)")
 		}
 		return AccessContext{}, fmt.Errorf("unsupported execution profile: %q (supported: full-user, scoped-user)", cfg.Profile)
 	}

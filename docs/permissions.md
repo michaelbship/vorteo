@@ -40,7 +40,7 @@ Remote Worker management (`nodes.*`, gated on `server_info.features.executionNod
 (`nodes.pair.create`, `nodes.register`, `nodes.remove`), and `daemon.manage` (`nodes.drain`).
 None of the `nodes.*` operations are admitted for read-only service principals. On the Worker side,
 each linked Host is further bounded by its local non-escalatable execution profile; see
-[Workers](workers.md#6-execution-profiles-os-account-isolation-and-host-confinement).
+[Vorteo Nodes](nodes.md#6-execution-profiles-os-account-isolation-and-host-confinement).
 
 Owner, operator, and viewer are UI presets expanded into explicit permissions. Do not persist them as roles. Adding a permission must not silently widen an existing principal.
 

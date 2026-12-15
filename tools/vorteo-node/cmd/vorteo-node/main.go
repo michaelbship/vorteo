@@ -1,4 +1,4 @@
-// Command vorteo-node is a compatibility alias for vorteo-worker.
+// Command vorteo-node runs the cross-platform Vorteo Node daemon and CLI.
 package main
 
 import (

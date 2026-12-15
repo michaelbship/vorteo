@@ -307,7 +307,7 @@ test("install-node.sh verifies SHA-256 on --payload-url and refuses tampered dow
     ]);
     const cfg = JSON.parse(readFileSync(path.join(stateDir, "config.json"), "utf8"));
     assert.equal(cfg.profile, "scoped-user");
-    assert.equal(existsSync(path.join(stateDir, "releases", pinnedVersion, "vorteo-worker")), true);
+    assert.equal(existsSync(path.join(stateDir, "releases", pinnedVersion, "vorteo-node")), true);
     // Keep unused import check clean by exercising copyFileSync in a corrupted-sums test
     const badDir = path.join(tmp, "bad-payload");
     mkdirSync(badDir, { recursive: true });
@@ -369,7 +369,7 @@ test("install-worker.sh runs unified Matrix installer UX (--help, --demo, --yes,
     writeFileSync(path.join(payloadDir, "SHA256SUMS.txt"), `${binDigest}  ${asset}\n`);
 
     const helpOut = execFileSync("bash", [WORKER_SCRIPT, "--help"], { encoding: "utf8" });
-    assert.match(helpOut, /Vorteo Worker Installer/);
+    assert.match(helpOut, /Vorteo Node Installer/);
     assert.match(helpOut, /--governor/);
     assert.match(helpOut, /--demo/);
 

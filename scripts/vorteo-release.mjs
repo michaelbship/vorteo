@@ -531,13 +531,15 @@ function pushCollision(plan, date) {
 }
 
 /**
- * Writes the tagged commit's installer scripts (`install.sh` and `install-worker.sh`) to a
- * private temporary directory for upload, skipping any script absent at that commit.
+ * Writes the tagged commit's installer scripts (`install.sh`, `install-node.sh`, and compat
+ * alias `install-worker.sh`) to a private temporary directory for upload, skipping any script
+ * absent at that commit.
  */
 function installerAssets(plan) {
   const specs = [
     { source: "install.sh", filename: "install.sh" },
-    { source: "scripts/vorteo-node/install-worker.sh", filename: "install-worker.sh" },
+    { source: "scripts/vorteo-node/install-node.sh", filename: "install-node.sh" },
+    { source: "scripts/vorteo-node/install-node.sh", filename: "install-worker.sh" },
   ];
   let directory = null;
   const files = [];
@@ -560,7 +562,7 @@ function installerAssets(plan) {
 
 /**
  * Publishes a GitHub Release for the tag; beta releases are prereleases and never "latest".
- * The release carries `install.sh` and `install-worker.sh`, which
+ * The release carries `install.sh`, `install-node.sh`, and compat `install-worker.sh`, which
  * https://github.com/terran-labs/vorteo/releases/latest/download/<script> redirects to.
  */
 export function curatedReleaseNotes(input) {

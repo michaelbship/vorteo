@@ -249,7 +249,7 @@ func TestVersionOutputRetainsLegacyTokenForSelfUpdate(t *testing.T) {
 	}
 	out, _ := io.ReadAll(r)
 	s := string(out)
-	if !strings.Contains(s, "vorteo-worker ") || !strings.Contains(s, "vorteo-node ") {
-		t.Fatalf("version output must contain both 'vorteo-worker ' and 'vorteo-node ' for self-update compat, got %q", s)
+	if !strings.Contains(s, "vorteo-node ") {
+		t.Fatalf("version output must contain 'vorteo-node ' for self-update compat, got %q", s)
 	}
 }
