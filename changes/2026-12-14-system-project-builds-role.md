@@ -1,8 +1,0 @@
-### Improvements
-
-- **Vorteo :: Builds** is now a standing, protected workspace in **Vorteo System** beside **Vorteo :: Mechanic** on Host and single-daemon installs. It uses the configured `source.checkout` as its working folder (falling back to `$PASEO_HOME/system/runners/builds-runner/`), supports `system.json` adoption, bootstraps one idle top-level Builds thread without a cron heartbeat when `source.checkout` is configured, and is adopted cleanly by Project Factory's `factory-builds` role.
-- Threads inside durable or system workspaces (`standing`, `protected`, `systemMembership`, or `factoryMembership`) now always present and navigate inside their own workspace instead of climbing `parentAgentId` across workspace boundaries into another workspace's Sub-agents card.
-
-## Maintenance review
-
-Promoted `Vorteo :: Builds` (`builds-runner`) to a first-class standing role in `packages/server/src/server/system-project/` (`manifest.ts`, `ensure-system-project.ts`, `builds-agent.ts`, `builds-charter.ts`, `state.ts`), wired daemon startup in `bootstrap.ts` and Factory adoption in `factory/project/service.ts` (sharing `SYSTEM_BUILDS_INSTALLATION_RULES` with `factory/project/charters/builds.ts`), pinned system-managed workspaces in `reconcileWorkspacePlacement` and excluded them from directory-based `findOrCreateWorkspaceForDirectory` discovery, updated sidebar Factory-role awareness for `builds-runner`, and enforced the durable/system workspace boundary in `packages/app/src/subagents/workspace-root-policy.ts`. No wire schema or protocol changes. Updated `docs/system-project.md` and `docs/vorteo-customizations.md`; README overview and onboarding are unchanged.
