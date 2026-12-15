@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import path from "node:path";
 import type {
   NodeAuditEntry,
@@ -108,6 +108,8 @@ function buildNodeSummary(rec: StoredNodeRecord, head: WitnessHead): NodeSummary
 const AUDIT_PAGE_SIZE = 500;
 const MAX_AUDIT_SYNC_PAGES = 100;
 const NODE_ID_REGEX = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 30_000;
+const HEARTBEAT_SAVE_INTERVAL_MS = 5 * 60_000;
 
 export class ExecutionNodeRegistry {
   private readonly nodesFile: string;
@@ -117,6 +119,10 @@ export class ExecutionNodeRegistry {
   private saveQueue: Promise<void> = Promise.resolve();
   private identity!: HostNodeIdentity;
   private client!: NodeMtlsClient;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatInFlight = false;
+  private lastHeartbeatSaveAt = 0;
+  private closed = false;
 
   constructor(
     private readonly paseoHome: string,
@@ -125,6 +131,60 @@ export class ExecutionNodeRegistry {
   ) {
     this.nodesFile = path.join(paseoHome, "nodes.json");
     this.witness = new NodeAuditWitness(paseoHome);
+  }
+
+  startHeartbeat(intervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS): void {
+    if (this.closed || this.heartbeatTimer) return;
+    const ms = Math.max(1_000, intervalMs);
+    this.heartbeatTimer = setInterval(() => {
+      void this.runHeartbeatTick();
+    }, ms);
+    this.heartbeatTimer.unref?.();
+    void this.runHeartbeatTick();
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+  }
+
+  async runHeartbeatTick(): Promise<void> {
+    if (this.closed || this.heartbeatInFlight) return;
+    this.heartbeatInFlight = true;
+    try {
+      if (!this.readyPromise) {
+        try {
+          await access(this.nodesFile);
+        } catch {
+          return;
+        }
+      }
+      await this.ensureReady();
+      if (this.closed || this.records.size === 0) return;
+      let needsSave = false;
+      await Promise.all(
+        Array.from(this.records.keys()).map(async (id) => {
+          if (await this.pingOne(id)) {
+            needsSave = true;
+          }
+        }),
+      );
+      const now = Date.now();
+      if (
+        !this.closed &&
+        (needsSave || now - this.lastHeartbeatSaveAt >= HEARTBEAT_SAVE_INTERVAL_MS)
+      ) {
+        this.lastHeartbeatSaveAt = now;
+        await this.save();
+      }
+    } catch {
+      // Heartbeat errors are captured per-node on rec.lastError.
+    } finally {
+      this.heartbeatInFlight = false;
+    }
   }
 
   private ensureReady(): Promise<void> {
@@ -439,6 +499,34 @@ export class ExecutionNodeRegistry {
     );
     await this.syncAuditSafe(rec);
     return res;
+  }
+
+  private async pingOne(nodeId: string): Promise<boolean> {
+    const rec = this.records.get(nodeId);
+    if (!rec || !rec.endpoint) return false;
+    const prevError = rec.lastError ?? null;
+    const prevProfile = rec.profile;
+    const prevDefaultRoot = rec.defaultRoot;
+    try {
+      const status = await this.client.getStatus(this.targetFor(rec));
+      rec.lastStatus = status;
+      rec.profile = status.profile;
+      rec.allowedRoots = status.allowedRoots;
+      rec.defaultRoot = status.defaultRoot;
+      rec.lastSeenAt = new Date().toISOString();
+      rec.lastError = null;
+      const cachedHead = this.witness.getCachedHead(rec.nodeId, rec.fingerprint);
+      if (status.auditHeadSeq > cachedHead.seq) {
+        await this.syncAuditSafe(rec);
+      }
+    } catch (err) {
+      rec.lastError = err instanceof Error ? err.message : String(err);
+    }
+    return (
+      prevError !== (rec.lastError ?? null) ||
+      prevProfile !== rec.profile ||
+      prevDefaultRoot !== rec.defaultRoot
+    );
   }
 
   private async refreshOne(nodeId: string): Promise<void> {

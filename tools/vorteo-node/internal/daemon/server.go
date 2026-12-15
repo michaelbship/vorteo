@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -49,6 +50,8 @@ type NodeDaemon struct {
 	activeTransfers atomic.Int64
 	mu              sync.RWMutex
 	httpServer      *http.Server
+	peerSeenMu      sync.RWMutex
+	peerLastSeen    map[string]time.Time
 }
 
 // New initializes all subsystems from an opened identity.Store.
@@ -69,13 +72,14 @@ func New(store *identity.Store) (*NodeDaemon, error) {
 		return nil, fmt.Errorf("init transfer manager: %w", err)
 	}
 	d := &NodeDaemon{
-		Store:      store,
-		Audit:      aud,
-		Scheduler:  sc,
-		FS:         fsops.New(aud),
-		Transfers:  xf,
-		toolchains: sys.ProbeToolchains(),
-		updater:    newUpdateCoordinator(),
+		Store:        store,
+		Audit:        aud,
+		Scheduler:    sc,
+		FS:           fsops.New(aud),
+		Transfers:    xf,
+		toolchains:   sys.ProbeToolchains(),
+		updater:      newUpdateCoordinator(),
+		peerLastSeen: map[string]time.Time{},
 	}
 	d.buildRoutes()
 	d.registerPeerWitnesses()
@@ -222,6 +226,56 @@ func (d *NodeDaemon) ServeListener(ctx context.Context, ln net.Listener) error {
 	return err
 }
 
+func (d *NodeDaemon) recordPeerSeen(hostID string) {
+	if hostID == "" {
+		return
+	}
+	d.peerSeenMu.Lock()
+	d.peerLastSeen[hostID] = time.Now()
+	d.peerSeenMu.Unlock()
+}
+
+const peerConnectedWindow = 90 * time.Second
+
+func (d *NodeDaemon) peerConnectionSnapshots(now time.Time) []LocalPeerSummary {
+	peers := d.Store.ActivePeers()
+	d.peerSeenMu.RLock()
+	defer d.peerSeenMu.RUnlock()
+
+	out := make([]LocalPeerSummary, 0, len(peers))
+	for _, p := range peers {
+		label := strings.TrimSpace(p.Label)
+		if label == "" {
+			label = p.HostID
+		}
+		item := LocalPeerSummary{
+			HostID:         p.HostID,
+			Label:          label,
+			LastSeenAgoSec: -1,
+		}
+		if seen, ok := d.peerLastSeen[p.HostID]; ok && !seen.IsZero() {
+			ago := int64(now.Sub(seen).Seconds())
+			if ago < 0 {
+				ago = 0
+			}
+			item.LastSeenAt = seen.Unix()
+			item.LastSeenAgoSec = ago
+			item.Connected = now.Sub(seen) <= peerConnectedWindow
+		}
+		out = append(out, item)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Connected != out[j].Connected {
+			return out[i].Connected
+		}
+		if out[i].LastSeenAt != out[j].LastSeenAt {
+			return out[i].LastSeenAt > out[j].LastSeenAt
+		}
+		return out[i].HostID < out[j].HostID
+	})
+	return out
+}
+
 func (d *NodeDaemon) authenticateRequest(r *http.Request) (identity.PeerGrant, error) {
 	if peer, ok := r.Context().Value(ctxKeyPeer{}).(identity.PeerGrant); ok {
 		// Re-check revocation on every request even over persistent reverse tunnels!
@@ -229,6 +283,7 @@ func (d *NodeDaemon) authenticateRequest(r *http.Request) (identity.PeerGrant, e
 		if !active {
 			return identity.PeerGrant{}, errors.New("peer revoked")
 		}
+		d.recordPeerSeen(live.HostID)
 		return live, nil
 	}
 	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
@@ -239,6 +294,7 @@ func (d *NodeDaemon) authenticateRequest(r *http.Request) (identity.PeerGrant, e
 	if !ok {
 		return identity.PeerGrant{}, errors.New("unknown or revoked peer")
 	}
+	d.recordPeerSeen(peer.HostID)
 	return peer, nil
 }
 

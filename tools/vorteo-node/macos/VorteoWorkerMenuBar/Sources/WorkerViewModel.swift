@@ -11,6 +11,8 @@ final class WorkerViewModel: ObservableObject {
     @Published var copiedToast: String?
     @Published var workerAutoStart: Bool = false
     @Published var menuBarAutoStart: Bool = false
+    @Published var workerDisabledInSystemSettings: Bool = false
+    @Published var menuBarDisabledInSystemSettings: Bool = false
     @Published var tailscaleHost: String?
 
     private let launchAgent = LaunchAgentController()
@@ -22,6 +24,8 @@ final class WorkerViewModel: ObservableObject {
         launchAgent.ensureMenuBarDefaultAutoStart()
         self.workerAutoStart = launchAgent.workerAutoStartEnabled()
         self.menuBarAutoStart = launchAgent.menuBarAutoStartEnabled()
+        self.workerDisabledInSystemSettings = launchAgent.workerDisabledInSystemSettings()
+        self.menuBarDisabledInSystemSettings = launchAgent.menuBarDisabledInSystemSettings()
         self.tailscaleHost = launchAgent.tailscaleHost()
         startPolling()
     }
@@ -49,22 +53,30 @@ final class WorkerViewModel: ObservableObject {
                 let decoded = try JSONDecoder().decode(LocalStatusResponse.self, from: data)
                 let autoStart = launchAgent.workerAutoStartEnabled()
                 let mbAutoStart = launchAgent.menuBarAutoStartEnabled()
+                let wDis = launchAgent.workerDisabledInSystemSettings()
+                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
                 await MainActor.run {
                     self.status = decoded
                     self.isReachable = true
                     self.lastError = nil
                     self.workerAutoStart = autoStart
                     self.menuBarAutoStart = mbAutoStart
+                    self.workerDisabledInSystemSettings = wDis
+                    self.menuBarDisabledInSystemSettings = mbDis
                 }
             } catch {
                 let autoStart = launchAgent.workerAutoStartEnabled()
                 let mbAutoStart = launchAgent.menuBarAutoStartEnabled()
+                let wDis = launchAgent.workerDisabledInSystemSettings()
+                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
                 await MainActor.run {
                     self.isReachable = false
                     self.status = nil
                     self.lastError = error.localizedDescription
                     self.workerAutoStart = autoStart
                     self.menuBarAutoStart = mbAutoStart
+                    self.workerDisabledInSystemSettings = wDis
+                    self.menuBarDisabledInSystemSettings = mbDis
                 }
             }
         }
@@ -82,6 +94,39 @@ final class WorkerViewModel: ObservableObject {
 
     func setKeepAwakeOnAC(_ enabled: Bool) {
         performControlPost(path: "/local/preferences", payload: ["keepAwakeOnAC": enabled])
+    }
+
+    func setNodeName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Matches the daemon's limit, which counts Unicode code points.
+        guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= 64 else {
+            lastError = "Nickname must be 1 to 64 characters."
+            return
+        }
+        performControlPost(
+            path: "/local/preferences",
+            payload: ["name": trimmed],
+            successToast: "Saved nickname"
+        )
+    }
+
+    static func formatElapsedPing(_ seconds: Int64) -> String {
+        if seconds < 0 { return "Waiting for ping" }
+        if seconds < 3 { return "Just now" }
+        if seconds < 60 { return "\(seconds)s ago" }
+        let mins = seconds / 60
+        let secs = seconds % 60
+        if mins < 60 {
+            return secs > 0 ? "\(mins)m \(secs)s ago" : "\(mins)m ago"
+        }
+        let hours = mins / 60
+        let remMins = mins % 60
+        if hours < 24 {
+            return remMins > 0 ? "\(hours)h \(remMins)m ago" : "\(hours)h ago"
+        }
+        let days = hours / 24
+        let remHours = hours % 24
+        return remHours > 0 ? "\(days)d \(remHours)h ago" : "\(days)d ago"
     }
 
     func confirmAndQuitAll() {
@@ -108,16 +153,22 @@ final class WorkerViewModel: ObservableObject {
         Task.detached(priority: .userInitiated) {
             do {
                 try launchAgent.setWorkerAutoStart(enabled)
+                let wAuto = launchAgent.workerAutoStartEnabled()
+                let wDis = launchAgent.workerDisabledInSystemSettings()
                 await MainActor.run {
-                    self.workerAutoStart = launchAgent.workerAutoStartEnabled()
+                    self.workerAutoStart = wAuto
+                    self.workerDisabledInSystemSettings = wDis
                     self.lastError = nil
                     self.isBusy = false
                     self.refresh()
                 }
             } catch {
+                let wAuto = launchAgent.workerAutoStartEnabled()
+                let wDis = launchAgent.workerDisabledInSystemSettings()
                 await MainActor.run {
                     self.lastError = error.localizedDescription
-                    self.workerAutoStart = launchAgent.workerAutoStartEnabled()
+                    self.workerAutoStart = wAuto
+                    self.workerDisabledInSystemSettings = wDis
                     self.isBusy = false
                 }
             }
@@ -129,17 +180,41 @@ final class WorkerViewModel: ObservableObject {
         Task.detached(priority: .userInitiated) {
             do {
                 try launchAgent.setMenuBarAutoStart(enabled)
+                let mbAuto = launchAgent.menuBarAutoStartEnabled()
+                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
                 await MainActor.run {
-                    self.menuBarAutoStart = launchAgent.menuBarAutoStartEnabled()
+                    self.menuBarAutoStart = mbAuto
+                    self.menuBarDisabledInSystemSettings = mbDis
                     self.lastError = nil
                 }
             } catch {
+                let mbAuto = launchAgent.menuBarAutoStartEnabled()
+                let mbDis = launchAgent.menuBarDisabledInSystemSettings()
                 await MainActor.run {
                     self.lastError = error.localizedDescription
-                    self.menuBarAutoStart = launchAgent.menuBarAutoStartEnabled()
+                    self.menuBarAutoStart = mbAuto
+                    self.menuBarDisabledInSystemSettings = mbDis
                 }
             }
         }
+    }
+
+    /// Restarting replaces the daemon process. Running jobs are not stopped: they keep running in
+    /// their own process groups without supervision, and their results never reach the Host.
+    func confirmAndRestartWorker() {
+        if let st = status, isReachable, st.activeJobs > 0 {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            let noun = st.activeJobs == 1 ? "job is" : "jobs are"
+            alert.messageText = "Restart Vorteo Node while \(st.activeJobs) \(noun) running?"
+            alert.informativeText = "Restarting does not wait for running jobs. Their processes keep running without supervision, their output and results are not reported to the Host, and queued jobs are dropped. Pause the queue and let them finish first to avoid this."
+            alert.addButton(withTitle: "Restart Anyway")
+            alert.addButton(withTitle: "Cancel")
+            alert.buttons.first?.hasDestructiveAction = true
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        startOrRestartWorker()
     }
 
     func startOrRestartWorker() {
@@ -163,11 +238,45 @@ final class WorkerViewModel: ObservableObject {
         }
     }
 
-    func copyEndpoint() {
-        let endpoint = displayEndpoint
+    func copyHostname() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(endpoint, forType: .string)
-        showToast("Copied endpoint")
+        NSPasteboard.general.setString(copyableHostname, forType: .string)
+        showToast("Copied hostname")
+    }
+
+    /// Hostname without a port, preferring a DNS name (the daemon's reachable endpoint is the
+    /// Tailscale MagicDNS name when Tailscale is up) over an IP address or loopback.
+    var copyableHostname: String {
+        let candidates = [status?.endpoint, tailscaleHost, status?.listenAddr]
+            .compactMap { $0 }
+            .map(Self.stripPort)
+            .filter { !$0.isEmpty && !Self.isWildcardOrLoopback($0) }
+        if let named = candidates.first(where: { !Self.isIPAddress($0) }) {
+            return named
+        }
+        return candidates.first ?? ProcessInfo.processInfo.hostName
+    }
+
+    static func stripPort(_ endpoint: String) -> String {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") {
+            return String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
+        }
+        // A bare IPv6 address has several colons and no port to strip.
+        if trimmed.filter({ $0 == ":" }).count == 1, let colon = trimmed.lastIndex(of: ":") {
+            return String(trimmed[..<colon])
+        }
+        return trimmed
+    }
+
+    static func isIPAddress(_ host: String) -> Bool {
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        return inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1
+    }
+
+    static func isWildcardOrLoopback(_ host: String) -> Bool {
+        ["0.0.0.0", "::", "localhost", "127.0.0.1", "::1", "none"].contains(host.lowercased())
     }
 
     func openDaemonLog() {
@@ -224,7 +333,7 @@ final class WorkerViewModel: ObservableObject {
         return nil
     }
 
-    private func performControlPost(path: String, payload: [String: Any]) {
+    private func performControlPost(path: String, payload: [String: Any], successToast: String? = nil) {
         isBusy = true
         let client = self.client
         Task.detached(priority: .userInitiated) {
@@ -237,6 +346,9 @@ final class WorkerViewModel: ObservableObject {
                     self.isReachable = true
                     self.lastError = nil
                     self.isBusy = false
+                    if let toast = successToast {
+                        self.showToast(toast)
+                    }
                 }
             } catch {
                 await MainActor.run {

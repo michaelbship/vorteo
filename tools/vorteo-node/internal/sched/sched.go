@@ -139,15 +139,15 @@ type PressureState struct {
 
 // LocalJobSummary describes an active or queued job for the local menu bar companion.
 type LocalJobSummary struct {
-	JobID      string               `json:"jobId"`
-	State      protocol.JobState    `json:"state"`
+	JobID      string                 `json:"jobId"`
+	State      protocol.JobState      `json:"state"`
 	Priority   protocol.PriorityClass `json:"priority"`
-	Command    string                `json:"command"`
-	HostID     string                `json:"hostId,omitempty"`
-	RSSMiB     int64                 `json:"rssMiB"`
-	CPUTimeSec float64               `json:"cpuTimeSec"`
-	CreatedAt  int64                 `json:"createdAt"`
-	StartedAt  int64                 `json:"startedAt,omitempty"`
+	Command    string                 `json:"command"`
+	HostID     string                 `json:"hostId,omitempty"`
+	RSSMiB     int64                  `json:"rssMiB"`
+	CPUTimeSec float64                `json:"cpuTimeSec"`
+	CreatedAt  int64                  `json:"createdAt"`
+	StartedAt  int64                  `json:"startedAt,omitempty"`
 }
 
 // Scheduler owns job admission, intra-user priority ordering, floor-only QoS,
@@ -256,6 +256,26 @@ func (s *Scheduler) SetPowerSourceFunc(fn func() sys.PowerStatus) {
 	s.mu.Unlock()
 }
 
+// AwakeAssertionPID returns the PID of the active macOS caffeinate helper, or 0 if inactive.
+func (s *Scheduler) AwakeAssertionPID() int {
+	if s.awake == nil {
+		return 0
+	}
+	return s.awake.PID()
+}
+
+// lastKnownPowerIfUnknown returns the previous power reading when a probe failed or timed out,
+// so a slow `pmset` on a loaded laptop never releases a battery pause or starts the AC keep-awake
+// assertion. Before the first successful probe the previous reading is the zero value (AC).
+func (s *Scheduler) lastKnownPowerIfUnknown(probed sys.PowerStatus) sys.PowerStatus {
+	if !probed.Unknown {
+		return probed
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.powerStatus
+}
+
 // RefreshPowerPolicy re-evaluates battery pause policy immediately and dispatches if unblocked.
 func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	s.mu.Lock()
@@ -263,7 +283,7 @@ func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	s.mu.Unlock()
 	power := sys.PowerStatus{BatteryPercent: -1}
 	if fn != nil {
-		power = fn()
+		power = s.lastKnownPowerIfUnknown(fn())
 	}
 	cfg := s.store.Config()
 	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
@@ -1353,7 +1373,7 @@ func (s *Scheduler) sampleAndMaintain() {
 
 	power := sys.PowerStatus{BatteryPercent: -1}
 	if powerFn != nil {
-		power = powerFn()
+		power = s.lastKnownPowerIfUnknown(powerFn())
 	}
 	cfg := s.store.Config()
 	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
