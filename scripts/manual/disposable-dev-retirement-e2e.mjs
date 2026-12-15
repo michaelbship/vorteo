@@ -453,7 +453,16 @@ async function runRealDevImageMode(image, nodeBinary) {
       await mkdir(path.join(devPaseo, "agents", "workspace-app"), { recursive: true });
       await writeFile(
         path.join(devPaseo, "agents", "workspace-app", "e2e-conv-1.json"),
-        JSON.stringify(makeStoredAgent("e2e-conv-1", "/workspace/app", "Disposable Thread")),
+        JSON.stringify(
+          makeStoredAgent(
+            "e2e-conv-1",
+            "/workspace/app",
+            "Disposable Thread",
+            // A conversation that was running when Dev was stopped: what a booting legacy
+            // daemon would rewrite to closed.
+            kind === "convert-running" ? { lastStatus: "running", resumeOnStartup: true } : {},
+          ),
+        ),
       );
 
       const configFile = path.join(installRoot, "config.json");
@@ -582,7 +591,34 @@ async function runRealDevImageMode(image, nodeBinary) {
       const imported = await applyPendingDevRegistryImport(hostHome);
       log(`Host startup import applied=${imported.applied}`);
 
-      if (kind === "convert") {
+      const confInContainer = `${containerName}:${SUP}`;
+      const readConf = async () => {
+        const out = path.join(baseDir, `conf-${randomBytes(3).toString("hex")}`);
+        await runCmd("docker", ["cp", "-L", confInContainer, out]);
+        return readFile(out);
+      };
+      if (kind === "convert-fails") {
+        // Fail after the config edit and the start: the pinned payload no longer verifies.
+        const original = await readConf();
+        await writeFile(
+          path.join(payloadDir, "SHA256SUMS.txt"),
+          `${"0".repeat(64)}  ${assetName}\n${await sha(installer)}  install-node.sh\n`,
+        );
+        await assert.rejects(
+          transition({
+            action: "convert-to-node",
+            confirmConvert: true,
+            nodeProfile: "scoped-user",
+          }),
+          /checksum mismatch/i,
+        );
+        assert.equal(await isRunning(), false);
+        assert.equal(lifecycle.status().state, "active");
+        assert.ok(original.equals(await readConf()), "supervisor config must be restored exactly");
+        log(
+          `failed conversion PASS: container stopped, supervisor config restored byte for byte (${original.length} bytes)`,
+        );
+      } else if (kind.startsWith("convert")) {
         const lateWrite = path.join(devPaseo, "agents", "workspace-app", "e2e-late.json");
         hooks.afterContainerStart = async () =>
           writeFile(
@@ -635,7 +671,19 @@ async function runRealDevImageMode(image, nodeBinary) {
         recoveryImageId = converted.recoveryImageId ?? "";
         assert.equal(await isRunning(), true);
         assert.match(await supervisor("vorteo-worker"), /RUNNING/);
-        assert.doesNotMatch(await supervisor("paseo"), /RUNNING/);
+        const legacy = (await supervisor("paseo")).trim();
+        // "Not started" is supervisor's word for a program that never ran since it booted.
+        assert.match(legacy, /STOPPED\s+Not started/, `legacy service ran: ${legacy}`);
+        const confFacts = await runCmd("docker", [
+          "exec",
+          containerName,
+          "sh",
+          "-c",
+          `stat -c '%U:%G %a' ${SUP}; sed -n '/^\\[program:paseo\\]/,/^\\[/p' ${SUP} | grep -i autostart; grep -c 'BEGIN VORTEO-WORKER' ${SUP}`,
+        ]);
+        log(
+          `legacy service: ${legacy}; config owner/mode, paseo autostart, worker blocks: ${confFacts.replace(/\n/g, " | ")}`,
+        );
         log(`Host-started convert PASS: worker ${(await supervisor("vorteo-worker")).trim()}`);
       } else {
         await runCmd("docker", ["start", containerName]);
