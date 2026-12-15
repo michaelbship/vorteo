@@ -1,7 +1,0 @@
-### Fixes
-
-- `vorteo cancel-upgrade` no longer refuses a stuck release or source upgrade because of the Host restart job that upgrade created itself. It ends that job with the upgrade, rejected if it was still queued or failed if it had been dispatched, so the job neither restarts the Host later nor keeps new messages held. `--check` says the job will be ended. A restart job that belongs to no targeted upgrade still blocks the cancel, as do a record changed in the last 10 minutes and a running Host build or coordinator handoff.
-
-## Maintenance review
-
-An in-app release upgrade stuck in its Host step for two hours could not be ended: `cancel-upgrade` counted the upgrade's own Host job as other work and pointed the owner at Installation controls, which could not reach the coordinator. The cancel path now excludes a restart job whose ID the targeted upgrade records as its Host job, and ends it while the coordinator is stopped, keeping the fields the coordinator uses to release the message hold when it starts. The installer's other callers of the restart job check are unchanged. Installer cases cover the stuck upgrade ended with its own running job, an unrelated restart job that still blocks, and a recently changed record that still refuses with the job present. Verified with `npm run lint` and `npx vitest run scripts/installer/upgrade.test.mjs`. The README overview and onboarding are unchanged.
