@@ -5,9 +5,11 @@ import type { UsageLimitHold } from "@getpaseo/protocol/usage-limit";
 import type { AgentProfile, ProviderUsage } from "@getpaseo/protocol/messages";
 import type { StoredAgentRecord } from "../agent-storage.js";
 import type { TeamWorkerAccountChoice } from "../create-agent/create.js";
+import { usageForClaudeRetry } from "../account-pool/model-windows.js";
 import { reopenWorkerAfterUsageLimit } from "./worker-recovery.js";
 import {
   CONTINUED_FROM_LABEL,
+  USAGE_LIMIT_ORDER_CONTINUATION_TEXT,
   readingFromProviderUsage,
   usageLimitContinuationText,
   UsageLimitResumeService,
@@ -189,15 +191,22 @@ function harness(
   records: StoredAgentRecord[],
   options: {
     reading?: AccountUsageReading;
-    readUsage?: (provider: string, model?: string) => AccountUsageReading;
+    readUsage?: (
+      provider: string,
+      model: string | undefined,
+      claudeModelFamily: string | undefined,
+    ) => AccountUsageReading;
     autoResume?: boolean;
     pausedQueues?: string[];
-    onProviderRecovered?: (provider: string) => void;
+    onProviderRecovered?: (provider: string, model?: string) => void;
     recheckWaitingQueues?: () => Promise<void>;
+    /** Threads the owner's account order can move; omitted, the manager cannot move threads. */
+    movable?: string[];
   } = {},
 ) {
   let now = T0;
   const released: Array<{ id: string; text: string }> = [];
+  const moved: Array<{ id: string; text: string }> = [];
   const readings: string[] = [];
   const readingCalls: Array<{ provider: string; model?: string }> = [];
   const byId = new Map(records.map((entry) => [entry.id, entry]));
@@ -215,7 +224,20 @@ function harness(
     agentStorage: { list: async () => [...byId.values()] },
     agentManager: {
       isRestartDraining: () => false,
+      resolveProviderType: (provider) =>
+        provider.startsWith("claude-account") ? "claude" : provider,
       updateUsageLimitHold: update,
+      ...(options.movable
+        ? {
+            continueUsageLimitOnNextAccount: async (id: string, text: string) => {
+              if (!options.movable?.includes(id)) return false;
+              moved.push({ id, text });
+              // The switch clears the hold, as the real profile switch does.
+              await update(id, () => null);
+              return true;
+            },
+          }
+        : {}),
       resumeAfterUsageLimit: async (id, { text }) => {
         if (options.pausedQueues?.includes(id)) return false;
         released.push({ id, text });
@@ -230,10 +252,10 @@ function harness(
         );
       },
     },
-    readUsage: async (provider, model) => {
+    readUsage: async (provider, model, claudeModelFamily) => {
       readings.push(provider);
       readingCalls.push({ provider, model });
-      if (options.readUsage) return options.readUsage(provider, model);
+      if (options.readUsage) return options.readUsage(provider, model, claudeModelFamily);
       return options.reading ?? { kind: "unknown" };
     },
     autoResumeEnabled: () => options.autoResume ?? true,
@@ -245,6 +267,7 @@ function harness(
   return {
     service,
     released,
+    moved,
     readings,
     readingCalls,
     byId,
@@ -303,24 +326,28 @@ describe("UsageLimitResumeService", () => {
 
   it("asks the usage reader when a stop reported no reset, and adopts its reset time", async () => {
     const resetsAt = new Date(T0 + 5 * 60 * MINUTE).toISOString();
-    const h = harness([record("codex", hold({ resetsAt: undefined }))], {
+    const h = harness([record("codex", hold({ resetsAt: undefined }), { provider: "codex" })], {
       reading: { kind: "limited", resetsAt },
     });
     h.at(T0 + 31 * MINUTE);
     await h.service.tick();
-    expect(h.readings).toEqual(["claude"]);
+    expect(h.readings).toEqual(["codex"]);
     expect(h.released).toEqual([]);
     expect(h.byId.get("codex")?.config?.usageLimitHold?.resetsAt).toBe(resetsAt);
   });
 
-  it("probes an account with no usage reading after a backoff", async () => {
-    const h = harness([record("probe", hold({ resetsAt: undefined }))]);
-    h.at(T0 + 29 * MINUTE);
+  it("keeps Claude holds without a reset until the fallback and grace period elapse", async () => {
+    const h = harness([record("fable", hold({ resetsAt: undefined, claudeModelFamily: "fable" }))]);
+    h.at(T0 + 31 * MINUTE);
     await h.service.tick();
     expect(h.released).toEqual([]);
-    h.at(T0 + 30 * MINUTE);
+    expect(h.byId.get("fable")?.config?.usageLimitHold?.releasedAt).toBeUndefined();
+    h.at(T0 + 61 * MINUTE);
     await h.service.tick();
-    expect(h.released.map((entry) => entry.id)).toEqual(["probe"]);
+    expect(h.released).toEqual([]);
+    h.at(T0 + 63 * MINUTE);
+    await h.service.tick();
+    expect(h.released.map((entry) => entry.id)).toEqual(["fable"]);
   });
 
   it("stops after three automatic attempts and leaves the decision to the owner", async () => {
@@ -343,6 +370,70 @@ describe("UsageLimitResumeService", () => {
     await h.service.tick();
     expect(h.released.map((entry) => entry.id)).toEqual(["ready"]);
     expect(h.byId.get("paused")?.config?.usageLimitHold?.releasedAt).toBeUndefined();
+  });
+
+  it("reports the originating Claude hold when retrying a teammate's continuation", async () => {
+    const scopedHold = hold({ resetsAt: undefined, claudeModelFamily: "fable" });
+    const resetsAt = new Date(T0 + 90 * MINUTE).toISOString();
+    const usage: ProviderUsage = {
+      providerId: "claude",
+      displayName: "Claude",
+      status: "available",
+      planLabel: null,
+      windows: [
+        {
+          id: "weekly_fable",
+          label: "Weekly Fable",
+          claudeModelFamily: "fable",
+          remainingPct: 0,
+          resetsAt,
+        },
+      ],
+    };
+    const readUsage = vi.fn(
+      (
+        _provider: string,
+        model: string | undefined,
+        family: string | undefined,
+      ): AccountUsageReading =>
+        readingFromProviderUsage(usageForClaudeRetry(usage, model, family), T0 + 63 * MINUTE),
+    );
+    const h = harness(
+      [
+        record("teammate", scopedHold, {
+          runtimeInfo: { provider: "claude", model: "claude-opus-5-5", sessionId: null },
+        }),
+        record("unscoped", hold({ resetsAt: undefined }), {
+          runtimeInfo: { provider: "claude", model: "claude-opus-5-5", sessionId: null },
+        }),
+      ],
+      { readUsage },
+    );
+
+    h.at(T0 + 63 * MINUTE);
+    await h.service.tick();
+
+    expect(readUsage).toHaveBeenCalledWith("claude", "claude-opus-5-5", "fable");
+    expect(h.byId.get("teammate")?.config?.usageLimitHold?.resetsAt).toBe(resetsAt);
+    expect(readUsage).toHaveBeenCalledWith("claude", "claude-opus-5-5", undefined);
+    expect(h.byId.get("unscoped")?.config?.usageLimitHold?.resetsAt).toBeUndefined();
+    expect(h.released.map(({ id }) => id)).toEqual(["unscoped"]);
+
+    h.at(T0 + 93 * MINUTE);
+    await h.service.tick();
+    expect(h.released.map(({ id }) => id)).toEqual(["unscoped", "teammate"]);
+  });
+
+  it("reads a connected Claude account's thread with its resolved model", async () => {
+    const h = harness([
+      record("connected", hold({ resetsAt: undefined }), {
+        provider: "claude-account-1",
+        runtimeInfo: { provider: "claude-account-1", model: "claude-opus-5-5", sessionId: null },
+      }),
+    ]);
+    h.at(T0 + 63 * MINUTE);
+    await h.service.tick();
+    expect(h.readingCalls).toEqual([{ provider: "claude-account-1", model: "claude-opus-5-5" }]);
   });
 
   it("forwards thread models to readUsage, notifies recovered providers, and rechecks waiting queues", async () => {
@@ -389,6 +480,46 @@ describe("UsageLimitResumeService", () => {
     const empty = harness([], { recheckWaitingQueues });
     await empty.service.tick();
     expect(recheckWaitingQueues).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("UsageLimitResumeService account-order moves", () => {
+  it("continues a movable thread once on its next account without waiting for the reset", async () => {
+    const h = harness([record("movable", hold())], { movable: ["movable"] });
+
+    h.at(T0 + MINUTE);
+    await h.service.tick();
+    await h.service.tick();
+    h.at(T0 + 62 * MINUTE);
+    await h.service.tick();
+
+    expect(h.moved).toEqual([{ id: "movable", text: USAGE_LIMIT_ORDER_CONTINUATION_TEXT }]);
+    // Queued before the switch, it may run on either account, so it claims neither a move nor a
+    // reset.
+    expect(USAGE_LIMIT_ORDER_CONTINUATION_TEXT).not.toMatch(/moved|reset/i);
+    expect(h.released).toEqual([]);
+    expect(h.byId.get("movable")?.config?.usageLimitHold).toBeUndefined();
+  });
+
+  it("keeps the reset-time continuation for a thread the order cannot move", async () => {
+    const h = harness([record("staying", hold())], { movable: [] });
+
+    h.at(T0 + MINUTE);
+    await h.service.tick();
+    expect(h.released).toEqual([]);
+
+    h.at(T0 + 62 * MINUTE);
+    await h.service.tick();
+    expect(h.moved).toEqual([]);
+    expect(h.released.map(({ id }) => id)).toEqual(["staying"]);
+  });
+
+  it("leaves a thread alone when its account's automatic resume is off", async () => {
+    const h = harness([record("manual", hold())], { movable: ["manual"], autoResume: false });
+
+    h.at(T0 + MINUTE);
+    await h.service.tick();
+    expect(h.moved).toEqual([]);
   });
 });
 

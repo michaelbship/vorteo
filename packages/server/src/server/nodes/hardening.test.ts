@@ -1369,9 +1369,111 @@ describe("Execution Node security hardening", () => {
         f.endsWith(".jsonl"),
       );
       expect(auditFiles.length).toBe(2);
+
+      // F5: Re-linking the SAME machine (same cert fingerprint) succeeds in place
+      const warn = vi.fn();
+      const guardedRegistry = new ExecutionNodeRegistry(
+        home,
+        { serverId: "srv_home", label: "Home" },
+        { warn },
+      );
+      await guardedRegistry.registerNode({
+        nodeId: "mac-studio",
+        label: "Mac Studio Renamed",
+        endpoint: `127.0.0.1:${srv2.port}`,
+        nodeCertPem: secondKey.certPem,
+      });
+      expect(warn).not.toHaveBeenCalled();
+
+      // F5: Replacing an existing nodeId with a DIFFERENT certificate is refused unless replaceExisting=true
+      await expect(
+        guardedRegistry.registerNode({
+          nodeId: "mac-studio",
+          label: "Impostor",
+          endpoint: `127.0.0.1:${srv1.port}`,
+          nodeCertPem: firstKey.certPem,
+        }),
+      ).rejects.toThrow(/already registered with a different certificate fingerprint/i);
+
+      // Explicit replaceExisting succeeds and logs old/new fingerprint prefixes
+      await guardedRegistry.registerNode({
+        nodeId: "mac-studio",
+        label: "Mac Studio Replaced",
+        endpoint: `127.0.0.1:${srv1.port}`,
+        nodeCertPem: firstKey.certPem,
+        replaceExisting: true,
+      });
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          nodeId: "mac-studio",
+          previousFingerprintPrefix: expect.any(String),
+          newFingerprintPrefix: expect.any(String),
+        }),
+        expect.stringMatching(/replacing existing node certificate/i),
+      );
     } finally {
       await srv1.close();
       await srv2.close();
     }
+  });
+
+  it("refuses node_transfer access to ~/.gemini and managed antigravity-accounts directories", async () => {
+    const sandbox = await makeTempDir("vorteo-node-gemini-deny-");
+    const paseoHome = path.join(sandbox, "paseo-home");
+    const managedFile = path.join(
+      paseoHome,
+      "antigravity-accounts",
+      "antigravity-account-00000000-0000-4000-8000-000000000001",
+      "state.json",
+    );
+    await mkdir(path.dirname(managedFile), { recursive: true });
+    await writeFile(managedFile, "{}", { mode: 0o600 });
+
+    const rootIdentity = await captureWorkspaceRootIdentity(sandbox);
+    await expect(
+      resolveConfinedLocalPath(managedFile, {
+        workspaceCwd: sandbox,
+        workspaceRootIdentity: rootIdentity,
+        paseoHome,
+      }),
+    ).rejects.toThrow(/protected Host directory/i);
+
+    const managedToken = path.join(
+      paseoHome,
+      "antigravity-accounts",
+      "antigravity-account-00000000-0000-4000-8000-000000000001",
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    await mkdir(path.dirname(managedToken), { recursive: true });
+    await writeFile(managedToken, '{"token":{"access_token":"synthetic-access-fake"}}', {
+      mode: 0o600,
+    });
+    await expect(
+      resolveConfinedLocalPath(managedToken, {
+        workspaceCwd: sandbox,
+        workspaceRootIdentity: rootIdentity,
+        paseoHome,
+      }),
+    ).rejects.toThrow(/protected/i);
+
+    const geminiTarget = path.join(
+      sandbox,
+      ".gemini",
+      "antigravity-cli",
+      "antigravity-oauth-token",
+    );
+    await mkdir(path.dirname(geminiTarget), { recursive: true });
+    await writeFile(geminiTarget, '{"token":{"access_token":"synthetic-access-fake"}}', {
+      mode: 0o600,
+    });
+    await expect(
+      resolveConfinedLocalPath(geminiTarget, {
+        workspaceCwd: sandbox,
+        workspaceRootIdentity: rootIdentity,
+        paseoHome,
+      }),
+    ).rejects.toThrow(/protected \.gemini path/i);
   });
 });

@@ -151,10 +151,25 @@ describe("attached-nodes-picker", () => {
     expect(container.querySelector('[data-testid="preset-node-check-node_studio"]')).not.toBeNull();
   });
 
-  it("shows certificate mismatch warning with deliberate Re-pin button and disables toggle when disallowed (B2/S-c)", () => {
+  it("offers an explicit Re-pin action when a certificate mismatches and blocks presses when disabled (B2/S-c/N5)", () => {
     const onToggle = vi.fn();
     const onMakePrimary = vi.fn();
     const onRepin = vi.fn();
+
+    act(() => {
+      root.render(
+        <RemoteNodeTile
+          node={onlineNode}
+          selected
+          isPrimary={false}
+          mismatched={false}
+          onToggle={onToggle}
+          onMakePrimary={onMakePrimary}
+          onRepin={onRepin}
+        />,
+      );
+    });
+    expect(container.querySelector('[data-testid="preset-node-repin-node_m5"]')).toBeNull();
 
     act(() => {
       root.render(
@@ -170,8 +185,6 @@ describe("attached-nodes-picker", () => {
       );
     });
 
-    const tile = container.querySelector('[data-testid="preset-node-node_m5"]');
-    expect(tile?.textContent).toContain("Certificate changed: re-pin required");
     const repinBtn = container.querySelector('[data-testid="preset-node-repin-node_m5"]');
     expect(repinBtn).not.toBeNull();
     act(() => {
@@ -180,7 +193,7 @@ describe("attached-nodes-picker", () => {
     expect(onRepin).toHaveBeenCalledWith("node_m5");
     expect(onToggle).not.toHaveBeenCalled();
 
-    // When live toggling is disallowed (e.g. passwordless/local session), presses are disabled.
+    // When live toggling is disallowed (e.g. passwordless/local session), tile and Primary actions are disabled.
     act(() => {
       root.render(
         <RemoteNodeTile
@@ -194,9 +207,14 @@ describe("attached-nodes-picker", () => {
       );
     });
     const disabledTileBtn = container.querySelector('[aria-label="M5"]');
+    const disabledPrimaryBtn = container.querySelector(
+      '[data-testid="preset-node-primary-node_m5"]',
+    );
     act(() => {
       disabledTileBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      disabledPrimaryBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     expect(onToggle).not.toHaveBeenCalled();
+    expect(onMakePrimary).not.toHaveBeenCalled();
   });
 });

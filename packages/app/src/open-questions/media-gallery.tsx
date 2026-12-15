@@ -21,6 +21,7 @@ import { useGlobalOverlayLayer } from "@/lib/overlay-root";
 import { hoverStyle } from "@/styles/hover";
 import type { Theme } from "@/styles/theme";
 import { useVortonTouch } from "@/vorton-touch";
+import { optionButtonLabel } from "./model";
 
 const MODAL_ICON = <TaskCardIcon kind="question" />;
 const ThemedImageIcon = withUnistyles(ImageIcon);
@@ -61,7 +62,7 @@ export function collectQuestionGallerySlides(question: AgentQuestion): QuestionG
         mediaId: item.id,
         mimeType: item.mimeType,
         optionId: option.id,
-        optionLabel: option.label,
+        optionLabel: optionButtonLabel(option),
         optionDescription: option.description,
         caption: item.caption,
         indexInOption: index,

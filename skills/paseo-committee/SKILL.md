@@ -1,6 +1,6 @@
 ---
 name: paseo-committee
-description: Form a committee of two high-reasoning agents to step back, do root cause analysis, and produce a plan. Use when stuck, looping, tunnel-visioning, or facing a hard planning problem.
+description: Spawn a two-agent committee for root-cause analysis and planning. Use when stuck, looping, tunnel-visioning, or facing a hard problem.
 user-invocable: true
 ---
 

@@ -211,8 +211,30 @@ type NodeInfo struct {
 	AuditHeadSeq uint64              `json:"auditHeadSeq"`
 	AuditHeadID  string              `json:"auditHeadId,omitempty"`
 	Draining     bool                `json:"draining"`
+	UpdateState  string              `json:"updateState,omitempty"`
+	UpdateError  string              `json:"updateError,omitempty"`
 	TailscaleKey *TailscaleKeyInfo   `json:"tailscaleKey,omitempty"`
 	ObservedAt   int64               `json:"observedAt"`
+}
+
+// UpdateRequest asks a Worker to check or apply an Ed25519-signed release update.
+// The Worker independently validates the manifest URL allowlist, Ed25519 signature,
+// anti-downgrade rules, and binary SHA-256 before swapping.
+type UpdateRequest struct {
+	Tag         string `json:"tag,omitempty"`         // optional node-* release tag (e.g. "node-26.12.15-beta.11")
+	Channel     string `json:"channel,omitempty"`     // "beta" | "stable" (defaults to Worker's configured channel)
+	ManifestURL string `json:"manifestUrl,omitempty"` // optional explicit allowlisted manifest URL
+	DryRun      bool   `json:"dryRun,omitempty"`      // check + verify signature without installing
+}
+
+// UpdateResponse reports the outcome or asynchronous acceptance of a Worker update request.
+type UpdateResponse struct {
+	Accepted       bool   `json:"accepted"`
+	Status         string `json:"status"` // "up_to_date" | "update_available" | "applying" | "applied" | "rolled_back" | "failed"
+	CurrentVersion string `json:"currentVersion"`
+	TargetVersion  string `json:"targetVersion,omitempty"`
+	Channel        string `json:"channel,omitempty"`
+	Message        string `json:"message,omitempty"`
 }
 
 // TailscaleKeyInfo warns when a Tailscale node key is approaching expiry.

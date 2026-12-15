@@ -608,6 +608,7 @@ function createSessionForWorkspaceTests(
     appVersion?: string | null;
     serverId?: string;
     onMessage?: (message: SessionOutboundMessage) => void;
+    onMessageToSource?: SessionOptions["onMessageToSource"];
     onWorkspaceRecovered?: SessionOptions["onWorkspaceRecovered"];
     workspaceRuntimeStore?: WorkspaceRuntimeStore;
     workspaceGitService?: ReturnType<typeof createNoopWorkspaceGitService>;
@@ -641,6 +642,7 @@ function createSessionForWorkspaceTests(
     options.liveAgentManager ??
     asAgentManager({
       subscribe: () => () => {},
+      onAgentMoved: () => () => {},
       listAgents: () => [],
       listProviderSubagentActivity: () => [],
       listProviderSubagents: () => [],
@@ -717,6 +719,7 @@ function createSessionForWorkspaceTests(
       permissions: OWNER_PERMISSIONS,
       appVersion: options.appVersion ?? null,
       onMessage: options.onMessage ?? vi.fn(),
+      onMessageToSource: options.onMessageToSource,
       onWorkspaceRecovered: options.onWorkspaceRecovered,
       logger: asSessionLogger(logger),
       downloadTokenStore: asDownloadTokenStore(),
@@ -1700,6 +1703,122 @@ test("agent_update placement does not refresh git snapshots", async () => {
   });
 });
 
+// An older client can resend a label the agent already has. That write is neither persisted nor
+// broadcast; only the connection that sent it, whose view must be stale, gets the agent back. Two
+// tabs of one browser share a session, so the sender's other tab gets nothing either. The agent
+// directory's sequence is shared by both tabs, so the sender's copy takes no sequence number: one
+// only the sender saw would leave a gap the other tab's sync cursor skips over.
+test("a label write that changes nothing updates only its sending connection and is not persisted", async () => {
+  const workdir = mkdtempSync(path.join(tmpdir(), "paseo-noop-label-write-"));
+  const logger = asSessionLogger(createTestLogger());
+  const storage = new AgentStorage(path.join(workdir, "agents"), logger);
+  const manager = new AgentManager({
+    clients: { codex: new CreateAgentTestClient() },
+    registry: storage,
+    logger,
+  });
+  const project = createPersistedProjectRecord({
+    projectId: "proj-repo-running",
+    rootPath: REPO_CWD,
+    kind: "non_git",
+    displayName: "repo",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const tabA = {};
+  const tabB = {};
+  const sharedMessages = new Map<object, SessionOutboundMessage[]>([
+    [tabA, []],
+    [tabB, []],
+  ]);
+  const otherMessages: SessionOutboundMessage[] = [];
+  const shared = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    agentStorage: { get: (id: string) => storage.get(id) },
+    onMessageToSource: (source, message) => {
+      sharedMessages.get(source)?.push(message);
+    },
+  });
+  const other = createSessionForWorkspaceTests({
+    liveAgentManager: manager,
+    agentStorage: { get: (id: string) => storage.get(id) },
+    onMessage: (message) => otherMessages.push(message),
+  });
+  for (const session of [shared, other]) {
+    session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+  }
+  const agentUpdates = (messages: SessionOutboundMessage[]) =>
+    messages.flatMap((message) => (message.type === "agent_update" ? [message.payload] : []));
+  const subscribe = (source?: object) =>
+    (source ? shared : other).handleMessage(
+      {
+        type: "fetch_agents_request",
+        requestId: "sub-agents",
+        scope: "active",
+        subscribe: { subscriptionId: "sub-agents" },
+        sync: {},
+      },
+      source,
+    );
+  const lastSeq = (messages: SessionOutboundMessage[]) => {
+    const update = agentUpdates(messages).at(-1) as { seq?: number } | undefined;
+    return update?.seq;
+  };
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: "ws-repo-running",
+    });
+    await Promise.all([subscribe(tabA), subscribe(tabB), subscribe()]);
+    const write = (requestId: string) =>
+      shared.handleMessage(
+        { type: "update_agent_request", requestId, agentId: agent.id, labels: { team: "infra" } },
+        tabA,
+      );
+    await write("first");
+    await manager.flush();
+    await vi.waitFor(() => expect(agentUpdates(otherMessages)).not.toHaveLength(0));
+    await vi.waitFor(() => expect(agentUpdates(sharedMessages.get(tabB)!)).not.toHaveLength(0));
+
+    const tabBSeq = lastSeq(sharedMessages.get(tabB)!);
+    expect(tabBSeq).toEqual(expect.any(Number));
+    for (const messages of [...sharedMessages.values(), otherMessages]) messages.length = 0;
+    // Streaming advances the live agent's activity time without a save or broadcast.
+    const live = (manager as unknown as { agents: Map<string, { updatedAt: Date }> }).agents.get(
+      agent.id,
+    )!;
+    live.updatedAt = new Date(live.updatedAt.getTime() + 60_000);
+    const persist = vi.spyOn(storage, "applySnapshot");
+    await write("again");
+    await manager.flush();
+    await vi.waitFor(() => expect(agentUpdates(sharedMessages.get(tabA)!)).not.toHaveLength(0));
+    await waitForImmediate();
+
+    const sender = sharedMessages.get(tabA)!;
+    expect(findByType(sender, "update_agent_response")?.payload).toMatchObject({
+      requestId: "again",
+      accepted: true,
+    });
+    expect(agentUpdates(sender).at(-1)).toMatchObject({
+      kind: "upsert",
+      agent: { id: agent.id, labels: { team: "infra" } },
+    });
+    expect(agentUpdates(sender).at(-1)).not.toHaveProperty("seq");
+    expect(sharedMessages.get(tabB)).toEqual([]);
+    expect(agentUpdates(otherMessages)).toEqual([]);
+    expect(persist).not.toHaveBeenCalled();
+
+    // The next real change reaches the other tab with the next sequence number, leaving no gap.
+    persist.mockRestore();
+    await manager.setLabels(agent.id, { team: "ops" });
+    await vi.waitFor(() => expect(agentUpdates(sharedMessages.get(tabB)!)).not.toHaveLength(0));
+    expect(lastSeq(sharedMessages.get(tabB)!)).toBe(tabBSeq! + 1);
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("agent_update emits remove when the agent has no workspaceId", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const getSnapshot = vi.fn(async () => {
@@ -1785,6 +1904,7 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
         assertAgentArchiveAllowed: async () => {},
@@ -2272,6 +2392,7 @@ test("close_items_request archives agents and kills terminals in one batch", asy
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-1" ? { id: agentId } : null),
         hasInFlightRun: (agentId: string) => agentId === "agent-1",
@@ -2445,6 +2566,7 @@ test("close_items_request archives stored agents that are not currently loaded",
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) => (agentId === "agent-live" ? { id: agentId } : null),
         hasInFlightRun: () => false,
@@ -2609,6 +2731,7 @@ test("close_items_request continues after an archive failure", async () => {
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: (agentId: string) =>
           agentId === "agent-bad" || agentId === "agent-good" ? { id: agentId } : null,
@@ -4724,6 +4847,7 @@ test("workspace update stream keeps persisted workspace visible after agents sto
       paseoHome: "/tmp/paseo-test",
       agentManager: asAgentManager({
         subscribe: () => () => {},
+        onAgentMoved: () => () => {},
         listAgents: () => [],
         getAgent: () => null,
       }),

@@ -1,4 +1,5 @@
 import type {
+  ProviderUsageConfigMap,
   ProviderUsageFetcher,
   ProviderUsageFetcherFactoryOptions,
   ProviderUsageFetcherManifestEntry,
@@ -83,18 +84,34 @@ function createClaudeFetcher(
   });
 }
 
+function mergeExtendedAntigravityEnv(
+  baseEnv: Record<string, string> | undefined,
+  configuredEnv: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!baseEnv) return configuredEnv;
+  const merged: Record<string, string> = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (key !== "HOME") merged[key] = value;
+  }
+  if (configuredEnv) {
+    Object.assign(merged, configuredEnv);
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 function createAntigravityFetcher(
   providerId: string,
   configured: ConfiguredProvider | undefined,
   options: ProviderUsageFetcherFactoryOptions,
 ): ProviderUsageFetcher | null {
   if (configured?.enabled === false || configured?.removed === true) return null;
+  const base = providerId !== "antigravity" ? options.providers?.["antigravity"] : undefined;
   return new AntigravityQuotaProvider({
     logger: options.logger,
     providerId,
     displayName: configured?.label ?? (providerId === "antigravity" ? "Antigravity" : providerId),
-    command: configured?.command,
-    env: configured?.env,
+    command: configured?.command ?? base?.command,
+    env: mergeExtendedAntigravityEnv(base?.env, configured?.env),
   });
 }
 
@@ -120,6 +137,8 @@ function createBuiltinUsageFetcher(
   entry: ProviderUsageFetcherManifestEntry,
   options: ProviderUsageFetcherFactoryOptions,
 ): ProviderUsageFetcher | null {
+  // A provider switched off gets no reader, so nothing reads its account on any schedule.
+  if (options.providers?.[entry.providerId]?.enabled === false) return null;
   if (entry.providerId === "claude") {
     return createClaudeFetcher("claude", options.providers?.claude, false, options);
   }
@@ -162,4 +181,17 @@ export function createProviderUsageFetchers(
     if (fetcher) fetchers.push(fetcher);
   }
   return fetchers;
+}
+
+/**
+ * The reader configuration with every provider out of use switched off, so it gets no reader:
+ * switched off in the config, or a found sign-in nobody chose that is not ready.
+ */
+export function withProvidersOff(
+  providers: ProviderUsageConfigMap | undefined,
+  outOfUse: readonly string[],
+): ProviderUsageConfigMap {
+  const result: ProviderUsageConfigMap = { ...providers };
+  for (const providerId of outOfUse) result[providerId] = { ...result[providerId], enabled: false };
+  return result;
 }

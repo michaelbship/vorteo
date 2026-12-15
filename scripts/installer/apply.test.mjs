@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "vitest";
 import { compareOutputs } from "../compare-typescript-compilers.mjs";
 import { compileTypeScript, VERIFIED_NATIVE } from "../compile-typescript.mjs";
-import { applyPlan, installationStatus, repair, uninstall } from "./apply.mjs";
+import { applyPlan, hostRelease, installationStatus, repair, uninstall } from "./apply.mjs";
 import { fakeContext, fakeRunner } from "./fakes.mjs";
 import {
   AGENT_SCRIPT,
@@ -789,5 +789,28 @@ describe("lifecycle", () => {
     ]);
     expect(existsSync(plan.paths.container)).toBe(false);
     expect(existsSync(plan.paths.projectsFolder)).toBe(true);
+  });
+
+  test("hostRelease succeeds with a notice when writeSystemSource fails on a corrupt system.json", async () => {
+    const { context } = machine({ platform: "linux" });
+    const plan = await planFor(context, { devContainer: false, remote: { mode: "local" } });
+    await apply(plan, context);
+    const revision = "b".repeat(40);
+    const release = path.join(plan.paths.host, "releases", revision);
+    mkdirSync(release, { recursive: true });
+    writeFileSync(
+      path.join(release, ".installer-release.json"),
+      JSON.stringify({ revision, builtAt: new Date().toISOString() }),
+    );
+    mkdirSync(path.join(plan.paths.hostHome, "system"), { recursive: true });
+    writeFileSync(path.join(plan.paths.hostHome, "system", "system.json"), "{not-valid-json");
+    const outcomeFile = path.join(plan.paths.state, "host-release-outcome.json");
+
+    const ok = await hostRelease(context, { revision, outcome: outcomeFile });
+    expect(ok).toBe(true);
+    expect(realpathSync(plan.paths.hostReleaseLink)).toBe(realpathSync(release));
+    const outcome = JSON.parse(readFileSync(outcomeFile, "utf8"));
+    expect(outcome.status).toBe("succeeded");
+    expect(outcome.detail).toMatch(/System project source pointer could not be updated/);
   });
 });

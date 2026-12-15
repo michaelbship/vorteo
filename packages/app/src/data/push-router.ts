@@ -11,6 +11,7 @@ import { shareCheckoutDiff } from "@/git/diff-sharing";
 import { orderCheckoutDiffFiles } from "@/git/diff-order";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
+import { accountOrderStatusQueryKey } from "@/provider-usage/account-order-line";
 import { providerSnapshotCache, type ProviderSnapshotCache } from "@/data/provider-snapshot-cache";
 import {
   PROVIDERS_SNAPSHOT_QUERY_ROOT,
@@ -179,6 +180,37 @@ export function invalidateServerDataQueriesAfterReconnect(input: {
   }
 }
 
+const SAME_SNAPSHOT_FRESHNESS_LAG_MS = 60_000;
+
+/**
+ * A push with the hash already published changes only per-provider `fetchedAt`, which feeds an
+ * "updated ... ago" label. Hosts can send several a second, so it is applied only once the
+ * published freshness has fallen a minute behind.
+ */
+function isPublishedProvidersSnapshot(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  pushed: ProvidersSnapshotUpdateMessage["payload"],
+): boolean {
+  const state = queryClient.getQueryState<{
+    entries: ProviderSnapshotEntry[];
+    snapshotHash?: string;
+  }>(queryKey);
+  const published = state?.data;
+  if (!published || state.status !== "success" || state.isInvalidated) return false;
+  // A fetch in flight is about to publish something else; this push has to supersede it.
+  if (state.fetchStatus !== "idle") return false;
+  if (!pushed.snapshotHash || pushed.snapshotHash !== published.snapshotHash) return false;
+  const publishedAt = new Map(published.entries.map((entry) => [entry.provider, entry.fetchedAt]));
+  return Object.entries(pushed.fetchedAt ?? {}).every(([provider, fetchedAt]) => {
+    const current = publishedAt.get(provider);
+    return (
+      current !== undefined &&
+      Date.parse(fetchedAt) - Date.parse(current) < SAME_SNAPSHOT_FRESHNESS_LAG_MS
+    );
+  });
+}
+
 export async function applyProvidersSnapshotUpdate(input: {
   serverId: string;
   queryClient: QueryClient;
@@ -189,6 +221,14 @@ export async function applyProvidersSnapshotUpdate(input: {
   const snapshot = { ...input.message.payload, requestId: "providers_snapshot_update" };
   const cwd = normalizeProvidersSnapshotCwd(snapshot.cwd);
   const queryKey = providersSnapshotQueryKey(input.serverId, cwd);
+  const pushedHash = input.message.payload.snapshotHash;
+  if (
+    pushedHash &&
+    isPublishedProvidersSnapshot(input.queryClient, queryKey, input.message.payload) &&
+    // A body evicted from the cache is still restored by the fetch below.
+    (await (input.cache ?? providerSnapshotCache).readHash(input.serverId, pushedHash))
+  )
+    return;
   const previous = input.queryClient.getQueryData<{ entries: ProviderSnapshotEntry[] }>(queryKey);
   let announcement: typeof snapshot | undefined = snapshot;
   void input.queryClient.cancelQueries({ queryKey, exact: true });
@@ -276,7 +316,25 @@ export function mountServerDataPushRouter(input: PushRouterInput): () => void {
   const observerEnabled = new WeakMap<object, boolean>();
   const workspaceSnapshotSeq = new Map<string, number>();
 
+  // The providers this host can use (on and ready). When the set changes, from a switch or a
+  // found sign-in signing in or out, usage is read again at once.
+  const homeSnapshotKey = JSON.stringify(providersSnapshotQueryKey(input.serverId));
+  let usableProviders: string | undefined;
+  const trackUsableProviders = (query: Query) => {
+    if (JSON.stringify(query.queryKey) !== homeSnapshotKey) return;
+    const entries = (query.state.data as { entries?: readonly ProviderSnapshotEntry[] })?.entries;
+    if (!entries) return;
+    const usable = entries
+      .filter((entry) => entry.enabled && entry.status === "ready")
+      .map((entry) => entry.provider)
+      .sort()
+      .join("\n");
+    if (usableProviders !== undefined && usable !== usableProviders)
+      refetchUsage(input.queryClient, input.serverId);
+    usableProviders = usable;
+  };
   const unsubscribeQueryCache = input.queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === "updated") trackUsableProviders(event.query);
     if (event.type === "observerAdded") {
       const enabled = isObserverEnabled(event.observer, event.query);
       observerEnabled.set(event.observer, enabled);
@@ -508,15 +566,27 @@ function applyDaemonConfigStatus(input: {
   if (!isDaemonConfigChangedPayload(payload)) {
     return;
   }
+  const previous = input.queryClient.getQueryData<MutableDaemonConfig>(
+    daemonConfigQueryKey(input.serverId),
+  );
   input.queryClient.setQueryData<MutableDaemonConfig>(
     daemonConfigQueryKey(input.serverId),
     payload.config,
   );
+  // A provider switched off leaves every usage list at once, and one switched on returns. The
+  // first config this client receives may follow usage it already holds, so it refetches too.
+  if (!previous || providerSwitchChanged(previous.providers, payload.config.providers))
+    refetchUsage(input.queryClient, input.serverId);
   // A provider may now resolve to a different account. Clear the old display,
   // cancel prior reads and let active observers read the configured account again.
   void input.queryClient.resetQueries({ queryKey: ["providerReset", input.serverId] });
   void input.queryClient.invalidateQueries({
     queryKey: daemonPairingOfferQueryKey(input.serverId),
+  });
+  // The daemon applied new settings, such as the account order switch or an order change, so
+  // what its move rule sees may differ.
+  void input.queryClient.invalidateQueries({
+    queryKey: accountOrderStatusQueryKey(input.serverId),
   });
 }
 
@@ -841,6 +911,23 @@ function hasEnabledObserver(query: Query): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+/** The Quotas snapshot (`providerUsage`) and the host and agent usage reports (`usage`). */
+function refetchUsage(queryClient: QueryClient, serverId: string): void {
+  void queryClient.invalidateQueries({ queryKey: ["providerUsage", serverId] });
+  void queryClient.invalidateQueries({ queryKey: ["usage", serverId] });
+}
+
+function providerSwitchChanged(
+  before: MutableDaemonConfig["providers"] | undefined,
+  after: MutableDaemonConfig["providers"] | undefined,
+): boolean {
+  // Unset, on and off are three states: a found sign-in switched from unset to on becomes
+  // readable for usage even while its check still fails.
+  return [...new Set([...Object.keys(before ?? {}), ...Object.keys(after ?? {})])].some(
+    (id) => before?.[id]?.enabled !== after?.[id]?.enabled,
+  );
 }
 
 function isDaemonConfigChangedPayload(

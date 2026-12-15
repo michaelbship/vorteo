@@ -48,6 +48,11 @@ function failedCarryField(agent: { failedCarrySwitchId?: string }) {
   return agent.failedCarrySwitchId ? { failedCarrySwitchId: agent.failedCarrySwitchId } : {};
 }
 
+/** What the session started by the latest switch may look up, when the host reports it. */
+function historyLookupField(agent: Pick<Agent, "historyLookup">) {
+  return agent.historyLookup ? { historyLookup: agent.historyLookup } : {};
+}
+
 /** The daemon-recorded creator, when the host reports one. */
 function creatorField(agent: {
   createdByAgentId?: string | null;
@@ -89,6 +94,15 @@ function projectAgentNodeFields(
   };
 }
 
+function projectOptionalModelFields(
+  agent: Agent,
+): Pick<AgentSnapshotPayload, "defaultModelId" | "features"> {
+  return {
+    ...(agent.defaultModelId ? { defaultModelId: agent.defaultModelId } : {}),
+    ...(agent.features ? { features: agent.features } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -102,7 +116,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     cwd: agent.cwd,
     ...(agent.workspaceId ? { workspaceId: agent.workspaceId } : {}),
     model: agent.model,
-    ...(agent.features ? { features: agent.features } : {}),
+    ...projectOptionalModelFields(agent),
     thinkingOptionId: agent.thinkingOptionId ?? null,
     createdAt: agent.createdAt.toISOString(),
     updatedAt: agent.updatedAt.toISOString(),
@@ -124,6 +138,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...projectAgentNodeFields(agent),
     ...creatorField(agent),
     ...failedCarryField(agent),
+    ...historyLookupField(agent),
     title: agent.title,
     labels: agent.labels,
     requiresAttention: agent.requiresAttention ?? false,
@@ -182,6 +197,7 @@ export function normalizeAgentSnapshot(
     quotaPausedAt: snapshot.quotaPausedAt,
     usageLimitHold: snapshot.usageLimitHold,
     failedCarrySwitchId: snapshot.failedCarrySwitchId,
+    historyLookup: snapshot.historyLookup,
     hosted: snapshot.hosted,
     createdByAgentId: snapshot.createdByAgentId,
     permissionWatchedByCreator: snapshot.permissionWatchedByCreator,
@@ -193,6 +209,7 @@ export function normalizeAgentSnapshot(
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,
     model: snapshot.model ?? null,
+    ...(snapshot.defaultModelId ? { defaultModelId: snapshot.defaultModelId } : {}),
     features: snapshot.features,
     thinkingOptionId: snapshot.thinkingOptionId ?? null,
     requiresAttention: snapshot.requiresAttention ?? false,

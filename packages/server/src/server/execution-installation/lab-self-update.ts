@@ -93,6 +93,11 @@ export function createLabUpdateJournal(directory: string): LabUpdateJournal {
 export interface LabHostRestartState {
   status: "running" | "succeeded" | "failed" | "cancelled";
   detail: string;
+  /**
+   * The restart failed before anything was restarted, as when its hold on new messages ended
+   * unsettled. The Host still runs the previous release, so no restart is needed to return to it.
+   */
+  unrestarted?: true;
 }
 
 type LabSource = NonNullable<LabUpdate["source"]>;
@@ -154,6 +159,12 @@ export interface LabUpdatePorts {
    * restart makes the supervisor resolve host-current again.
    */
   restartHostService(): Promise<void>;
+  /**
+   * Refreshes installed native Host companions after `hostServiceRestartedAt` is persisted.
+   * Non-blocking and best-effort; returns an optional status sentence for the step detail
+   * and never fails the Host cutover.
+   */
+  refreshHostCompanions?(): Promise<string | void>;
   /** Cancels the tracked Host restart before dispatch; false when it already dispatched. */
   cancelHostRestart(jobId: string): boolean;
   launchCoordinatorSwap(update: LabUpdate, next: string, previous: string): void;
@@ -686,6 +697,13 @@ export class LabSelfUpdates {
           "The Host restart was cancelled before it ran. The previous release is selected again.",
         cancelled: true,
       };
+    // Another restart would hold new messages and stop the same agents a second time, only to
+    // restart the Host onto the release it never left.
+    if (restart.unrestarted)
+      return {
+        status: "rolled-back",
+        detail: `The Host restart did not run (${restart.detail}). The previous release is selected again and the Host was not restarted.`,
+      };
     if (restore && !record.private.rollbackRestartId) {
       // The daemon may have come up on the new release before failing; restart it onto the old.
       const selected = await this.ports.hostRelease();
@@ -748,7 +766,17 @@ export class LabSelfUpdates {
     }
     const current = await this.ports.hostRelease();
     if (current !== target) return this.externalHostFailure(current);
-    return { status: "succeeded", detail: "The Host service restarted on the selected release." };
+    const companionNotice = await this.ports.refreshHostCompanions?.().catch((error: unknown) => {
+      return `Host companions could not be refreshed (${message(error)}).`;
+    });
+    const suffix =
+      typeof companionNotice === "string" && companionNotice.trim()
+        ? ` ${companionNotice.trim()}`
+        : "";
+    return {
+      status: "succeeded",
+      detail: `The Host service restarted on the selected release.${suffix}`,
+    };
   }
 
   private async runCoordinator(input: LabRecord): Promise<StepResult> {

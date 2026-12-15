@@ -6,6 +6,7 @@ import type {
   NodeExecutionProfile,
   NodePairingOffer,
   NodeSummary,
+  NodeUpdateResult,
 } from "@getpaseo/client";
 import {
   withOutput,
@@ -50,6 +51,10 @@ interface NodeCliOptions extends CommandOptions {
   hostEndpoint?: string;
   ttl?: string;
   limit?: string;
+  tag?: string;
+  channel?: "beta" | "stable";
+  dryRun?: boolean;
+  replace?: boolean;
 }
 
 export function createNodeCommand(): Command {
@@ -133,7 +138,8 @@ export function createNodeCommand(): Command {
       .requiredOption("--cert-file <path>", "Path to the Worker's PEM certificate (node.crt)")
       .option("--node-id <id>", "Explicit node ID from `vorteo-worker link` output")
       .option("--profile <profile>", "full-user | scoped-user", "full-user")
-      .option("--direction <dir>", "inbound | outbound | both", "inbound"),
+      .option("--direction <dir>", "inbound | outbound | both", "inbound")
+      .option("--replace", "Explicitly replace an existing registered node's certificate"),
   ).action(
     withOutput(
       async (options: NodeCliOptions, _command: Command): Promise<CommandResult<NodeSummary>> => {
@@ -147,6 +153,7 @@ export function createNodeCommand(): Command {
             nodeCertPem,
             profile: options.profile,
             direction: options.direction,
+            ...(options.replace ? { replaceExisting: true } : {}),
           });
           return { type: "single", data: registered, schema: nodeSchema };
         } finally {
@@ -248,6 +255,49 @@ export function createNodeCommand(): Command {
         try {
           const updated = await client.setNodeDrain(nodeId, false);
           return { type: "single", data: updated, schema: nodeSchema };
+        } finally {
+          await client.close();
+        }
+      },
+    ),
+  );
+
+  addJsonAndDaemonHostOptions(
+    node
+      .command("update")
+      .argument("<nodeId>", "Worker ID")
+      .option("--tag <tag>", "Specific published node-* release tag")
+      .option("--channel <channel>", "Release channel: beta | stable")
+      .option("--dry-run", "Verify signed manifest availability without restarting the Worker")
+      .description("Trigger a signed, drain-safe self-update on a linked Worker"),
+  ).action(
+    withOutput(
+      async (
+        nodeId: string,
+        options: NodeCliOptions,
+        _command: Command,
+      ): Promise<CommandResult<NodeUpdateResult & { nodeId: string }>> => {
+        const client = await connectToDaemon({ target: options.daemonTarget });
+        try {
+          const { result } = await client.updateNode(nodeId, {
+            tag: options.tag,
+            channel: options.channel,
+            dryRun: options.dryRun,
+          });
+          return {
+            type: "single",
+            data: { nodeId, ...result },
+            schema: {
+              idField: "nodeId",
+              columns: [
+                { header: "ID", field: "nodeId" },
+                { header: "STATUS", field: "status" },
+                { header: "CURRENT", field: "currentVersion" },
+                { header: "TARGET", field: (r) => r.targetVersion ?? "-" },
+                { header: "MESSAGE", field: (r) => r.message ?? "-" },
+              ],
+            },
+          };
         } finally {
           await client.close();
         }

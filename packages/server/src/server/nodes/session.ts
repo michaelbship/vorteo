@@ -108,6 +108,20 @@ export class ExecutionNodeSession {
           });
           return;
         }
+
+        case "nodes.update.request": {
+          const req = message as NodeRequest<"nodes.update.request">;
+          const { result, node } = await this.registry.updateNode(req.nodeId, {
+            tag: req.tag,
+            channel: req.channel,
+            dryRun: req.dryRun,
+          });
+          this.emit({
+            type: "nodes.update.response",
+            payload: { requestId: req.requestId, result, node },
+          });
+          return;
+        }
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);

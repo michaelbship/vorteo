@@ -13,6 +13,7 @@ import { MaintenanceNotice } from "./maintenance-notice";
 import { settingsStyles } from "@/styles/settings";
 import { toErrorMessage } from "@/utils/error-messages";
 import { readExecutionInstallation } from "./policy";
+import { startPolling } from "@/runtime/polling";
 
 type Status = z.infer<typeof BootstrapClaimedRepairStatusSchema>;
 /** This setup step admits the exact repair runtime. Recovery approval remains
@@ -52,8 +53,8 @@ export function ClaimedRepairProvisioning({ banner = false }: { banner?: boolean
       );
     };
     read();
-    const timer = setInterval(read, 15_000);
-    return () => clearInterval(timer);
+    // A setup someone may be waiting on keeps its pace without input, and pauses while hidden.
+    return startPolling(read, { activeMs: 15_000, idleMs: 15_000 });
   }, [eligible, refresh]);
   const provision = useCallback(async () => {
     const proposal = status?.provisioning;

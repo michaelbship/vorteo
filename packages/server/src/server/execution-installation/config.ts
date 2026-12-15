@@ -165,7 +165,12 @@ export const InstallationConfigSchema = z.strictObject({
   previewBroker: PreviewBrokerConfigurationSchema.optional(),
   previewBrokerDeployment: PreviewBrokerDeploymentConfigurationSchema.optional(),
   restartApprovalPolicy: z.strictObject({ hostRequestsAfter: z.string().datetime() }).optional(),
-  /** Omission keeps owner attention; automatic restart requires explicit "auto". */
+  /**
+   * Omission keeps owner attention; automatic restart requires explicit "auto". Deprecated for
+   * installations: a source update or Lab update whose daemon can stop turns waits a fixed ten
+   * minutes and then stops them (INSTALL_WIND_DOWN_MS), whatever this and the minutes below say.
+   * Both still govern plain restarts and targets whose daemon cannot stop turns.
+   */
   restartHoldAfterDeadline: z.enum(["auto", "ask"]).optional(),
   /** Minutes a finish-current-turns restart hold waits before its deadline policy. Default 15. */
   restartHoldDeadlineMinutes: z
@@ -401,6 +406,7 @@ export function parseInstallationConfig(text: string): InstallationConfig {
     throw new Error("Host and container daemon credentials must be distinct");
   }
   validateEnvironmentSet(config);
+  validateGateRoute(config);
   validateAccess(config);
   return config;
 }
@@ -418,6 +424,21 @@ function validateEnvironmentSet(config: InstallationConfig): void {
     );
   if (!config.container && (config.containerSourceUpdates || config.deployment?.containerDirectory))
     throw new Error("Dev container settings require a configured Dev container");
+}
+
+/** The gate route's authority never overlaps what the owner interface is served on. */
+function validateGateRoute(config: InstallationConfig): void {
+  const route = config.access?.gateRoute;
+  if (!route) return;
+  const ownerAuthorities = [
+    `127.0.0.1:${config.listenPort}`,
+    `localhost:${config.listenPort}`,
+    new URL(config.public.origin).host,
+    ...(config.recoveryOrigin ? [new URL(config.recoveryOrigin).host] : []),
+    ...(config.redirectOrigins ?? []).map((origin) => new URL(origin).host),
+  ];
+  if (ownerAuthorities.includes(route.authority))
+    throw new Error("The gate route authority must not be an owner authority");
 }
 
 function validateAccess(config: InstallationConfig): void {

@@ -47,11 +47,18 @@ import type { BoundCreateAgentCommand } from "../../agent/create-agent/create.js
 import { computeNextRunAt } from "../../schedule/cron.js";
 import type { ScheduleService } from "../../schedule/service.js";
 import { launchAttempts, type Launch } from "../../system-project/launch-selection.js";
-import { OPTIMIZER_ROLE, SYSTEM_PROJECT_KIND } from "../../system-project/manifest.js";
 import {
-  OPTIMIZER_AGENT_LABEL,
-  OPTIMIZER_SCHEDULE_NAME,
-} from "../../system-project/optimizer-agent.js";
+  BUILDS_ROLE,
+  OPTIMIZER_ROLE,
+  SYSTEM_AGENT_LABEL,
+  SYSTEM_PROJECT_KIND,
+} from "../../system-project/manifest.js";
+import { OPTIMIZER_SCHEDULE_NAME } from "../../system-project/optimizer-agent.js";
+
+const SYSTEM_ROLE_FOR_FACTORY_ROLE: Partial<Record<ProjectFactoryRoleId, string>> = {
+  "factory-mechanic": OPTIMIZER_ROLE,
+  "factory-builds": BUILDS_ROLE,
+};
 import type {
   PersistedProjectRecord,
   PersistedWorkspaceRecord,
@@ -184,7 +191,8 @@ export interface ProjectFactoryServiceInput {
   paseoHome: string;
   serverId: string;
   projects: Pick<ProjectRegistry, "get">;
-  workspaces: Pick<WorkspaceRegistry, "get" | "setProjectFactoryMember">;
+  workspaces: Pick<WorkspaceRegistry, "get" | "setProjectFactoryMember"> &
+    Partial<Pick<WorkspaceRegistry, "list">>;
   agentStorage: Pick<AgentStorage, "list" | "get">;
   createAgent: BoundCreateAgentCommand;
   /** Creates a role workspace with the given ID in the project, at its root. */
@@ -1675,14 +1683,16 @@ export class ProjectFactoryService {
     if (!agent) {
       const agents = await this.input.agentStorage.list();
       agent = this.findByRoleLabel(agents, projectId, role.id, label);
+      const systemRole = isSystemProject(record)
+        ? SYSTEM_ROLE_FOR_FACTORY_ROLE[role.id]
+        : undefined;
       const adopted =
         agent ??
         (adoptId ? await this.input.agentStorage.get(adoptId) : null) ??
-        (role.id === "factory-mechanic" && isSystemProject(record)
+        (systemRole
           ? (agents.find(
               (candidate) =>
-                candidate.labels?.[OPTIMIZER_AGENT_LABEL] === OPTIMIZER_ROLE &&
-                !candidate.archivedAt,
+                candidate.labels?.[SYSTEM_AGENT_LABEL] === systemRole && !candidate.archivedAt,
             ) ?? null)
           : null);
       if (adopted && !agent) {
@@ -1729,6 +1739,21 @@ export class ProjectFactoryService {
   ): Promise<string> {
     const existing = recorded ? await this.input.workspaces.get(recorded) : null;
     if (existing && !existing.archivedAt) return existing.workspaceId;
+    const systemRole = isSystemProject(record) ? SYSTEM_ROLE_FOR_FACTORY_ROLE[role.id] : undefined;
+    if (systemRole && this.input.workspaces.list) {
+      const systemWorkspace = (await this.input.workspaces.list()).find(
+        (candidate) =>
+          candidate.projectId === record.projectId &&
+          candidate.systemMembership?.role === systemRole &&
+          !candidate.archivedAt,
+      );
+      if (systemWorkspace) {
+        await this.recordRole(record.projectId, role.id, {
+          workspaceId: systemWorkspace.workspaceId,
+        });
+        return systemWorkspace.workspaceId;
+      }
+    }
     // Recorded before creation, so a crash between the two reuses this ID instead of a second.
     const workspaceId = recorded && !existing ? recorded : generateWorkspaceId();
     await this.recordRole(record.projectId, role.id, { workspaceId });

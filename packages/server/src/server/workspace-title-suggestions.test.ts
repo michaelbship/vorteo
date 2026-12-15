@@ -37,7 +37,10 @@ function fixture() {
   return { service, source, generate };
 }
 const input = { workspaceId: "workspace", cwd: "/tmp", regenerate: false };
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+});
 
 describe("workspace title suggestions", () => {
   test("returns three titles, shares concurrent requests, caches reopening and explicitly regenerates", async () => {
@@ -94,5 +97,11 @@ describe("workspace title suggestions", () => {
     await expect(service.suggest({ ...input, workspaceId: "third" })).rejects.toThrow("busy");
     release({ titles });
     await Promise.all([first, second]);
+  });
+  test("requests a lean tool-less launch under strict repository isolation", async () => {
+    vi.stubEnv("PASEO_REPOSITORY_ISOLATION", "strict");
+    const { service, generate } = fixture();
+    await service.suggest(input);
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ lean: true }));
   });
 });

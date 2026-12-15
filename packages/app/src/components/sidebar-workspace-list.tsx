@@ -39,6 +39,7 @@ import { useSidebarRowDensity } from "@/components/sidebar/use-sidebar-row-densi
 import { useSidebarActionSize } from "./sidebar/use-sidebar-action-size";
 import { DiffStat } from "@/components/diff-stat";
 import { aggregateProjectTasks, type ProjectTaskSummary } from "./sidebar/project-task-summary";
+import { WorkspaceThreadFoldToggle, WorkspaceThreadLines } from "./sidebar/workspace-thread-rows";
 import { useVortonTouch, VORTON_ACTION_SLOT } from "@/vorton-touch";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import {
@@ -981,6 +982,8 @@ function WorkspaceRowRightGroup({
       ) : null}
       {renderSlot ? (
         <SidebarWorkspaceTrailingActionSlot>
+          {/* Inside the trailing rail, before the resting kebab and right of the narrow overlay, so neither ever covers the count. */}
+          <WorkspaceThreadFoldToggle workspace={workspace} />
           <SidebarWorkspaceTrailingActionBase presentation={trailingPresentation}>
             <SidebarWorkspaceTrailingContent workspace={workspace} trailing={trailing} />
           </SidebarWorkspaceTrailingActionBase>
@@ -1019,7 +1022,9 @@ function WorkspaceRowRightGroup({
             ) : null}
           </SidebarWorkspaceMenuReveal>
         </SidebarWorkspaceTrailingActionSlot>
-      ) : null}
+      ) : (
+        <WorkspaceThreadFoldToggle workspace={workspace} />
+      )}
     </>
   );
 }
@@ -1504,7 +1509,8 @@ function ProjectHeaderRow({
   );
 }
 
-function WorkspaceRowInner({
+/** Exported for production-row Chromium interaction tests. */
+export function WorkspaceRowInner({
   workspace,
   hostBadge,
   leadingProjectName,
@@ -1582,6 +1588,7 @@ function WorkspaceRowInner({
       isDragging={isDragging}
       showPinMarker={showPinMarker}
       indentLevel={indentLevel}
+      showThreadFold
     >
       {({
         contextMenuOpen,
@@ -1852,30 +1859,39 @@ function WorkspaceRowItem({
   }, [onWorkspacePress, workspace.serverId, workspace.workspaceId]);
 
   return (
-    <WorkspaceRow
-      workspaceEntry={workspaceEntry}
-      hostBadge={hostBadge}
-      leadingProjectName={leadingProjectName}
-      leadingProjectIconDataUri={leadingProjectIconDataUri}
-      shortcutNumber={shortcutNumber}
-      showShortcutBadge={showShortcutBadge}
-      canCopyBranchName={canCopyBranchName}
-      canPin={canPin}
-      onToggleWorkspacePin={onToggleWorkspacePin}
-      reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
-      isCreating={isCreating}
-      indentLevel={indentLevel}
-      selected={isWorkspaceSelected({
-        selection: activeWorkspaceSelection,
-        serverId: workspace.serverId,
-        workspaceId: workspace.workspaceId,
-        enabled: selectionEnabled,
-      })}
-      onPress={handlePress}
-      drag={drag}
-      isDragging={isDragging}
-      dragHandleProps={dragHandleProps}
-    />
+    <View>
+      <WorkspaceRow
+        workspaceEntry={workspaceEntry}
+        hostBadge={hostBadge}
+        leadingProjectName={leadingProjectName}
+        leadingProjectIconDataUri={leadingProjectIconDataUri}
+        shortcutNumber={shortcutNumber}
+        showShortcutBadge={showShortcutBadge}
+        canCopyBranchName={canCopyBranchName}
+        canPin={canPin}
+        onToggleWorkspacePin={onToggleWorkspacePin}
+        reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+        isCreating={isCreating}
+        indentLevel={indentLevel}
+        selected={isWorkspaceSelected({
+          selection: activeWorkspaceSelection,
+          serverId: workspace.serverId,
+          workspaceId: workspace.workspaceId,
+          enabled: selectionEnabled,
+        })}
+        onPress={handlePress}
+        drag={drag}
+        isDragging={isDragging}
+        dragHandleProps={dragHandleProps}
+      />
+      {workspaceEntry ? (
+        <WorkspaceThreadLines
+          workspace={workspaceEntry}
+          indentLevel={indentLevel ?? 0}
+          onBeforeNavigate={onWorkspacePress}
+        />
+      ) : null}
+    </View>
   );
 }
 

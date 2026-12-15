@@ -90,11 +90,15 @@ interface AccountPresetMenuProps {
   compact: boolean;
   disabled: boolean;
   currentProvider?: string;
+  /** One short line under the accounts, for a standing pay-per-use choice (a new thread). */
+  accountNote?: string;
   currentModel?: string | null;
   currentThinkingOptionId?: string | null;
   onInspect: (id: string) => void;
   onApply: (id: string, choices?: LaunchChoices) => void;
   onManage: () => void;
+  /** Present when the conversation runs on its own settings: saves them as a new profile. */
+  onSaveOwnSettings?: () => void;
   onRetry: () => void;
   retrying: boolean;
   renderRail: (row: AgentProfilePickerRow) => ReactNode;
@@ -148,6 +152,7 @@ function useStage1NodeSelection({
   // mutate live nodes (e.g. passwordless `open` daemon or `local`-credential session).
   const supportsLiveNodeAttach = Boolean(hostClient?.supportsExecutionNodesLiveAttach());
   const canMutateLiveNodes = Boolean(hostClient?.canMutateExecutionNodesLive());
+  const liveAttachDisabledReason = hostClient?.executionNodesLiveAttachReason() ?? null;
   const isLiveThread = Boolean(
     activeAgentId && activeAgent && serverId === activeServerId && supportsLiveNodeAttach,
   );
@@ -330,6 +335,7 @@ function useStage1NodeSelection({
     hostTelemetrySummary,
     nodeUpdateBusy,
     liveToggleDisabled,
+    liveAttachDisabledReason,
     mismatchedNodeIds,
     includeHost: liveNodeState ? liveNodeState.includeHost : draftNodeSelection.includeHost,
     attachedNodeIds: liveNodeState
@@ -395,6 +401,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         renderBadge={props.renderBadge}
         renderAccountDetails={props.renderAccountDetails}
         isAccountLoading={props.isAccountLoading}
+        note={props.accountNote}
       />
     ),
     [accounts, account, props, inspectAccount],
@@ -443,6 +450,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
     hostTelemetrySummary,
     nodeUpdateBusy,
     liveToggleDisabled,
+    liveAttachDisabledReason,
     mismatchedNodeIds,
     includeHost: effectiveIncludeHost,
     attachedNodeIds: effectiveAttachedNodeIds,
@@ -506,7 +514,9 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         ) : null}
         {liveToggleDisabled ? (
           <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
-            Sign in directly with your daemon password to change Workers on a running thread.
+            {liveAttachDisabledReason === "password_not_configured"
+              ? "Set a daemon password on this Host to change Workers on a running thread."
+              : "Sign in directly with your daemon password to change Workers on a running thread."}
           </Text>
         ) : null}
       </View>
@@ -520,6 +530,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       hostTelemetrySummary,
       nodeUpdateBusy,
       liveToggleDisabled,
+      liveAttachDisabledReason,
       mismatchedNodeIds,
       nodesLoading,
       remoteNodes,
@@ -566,6 +577,21 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
               Manage profiles
             </Button>
           ) : null}
+        </View>
+      ) : null}
+      {props.onSaveOwnSettings && !props.inline ? (
+        <View style={styles.ownSettings} testID="preset-own-settings">
+          <Text style={styles.ownSettingsText}>
+            This conversation runs on its own settings, not a saved profile.
+          </Text>
+          <Button
+            variant="ghost"
+            size={headerSize}
+            onPress={props.onSaveOwnSettings}
+            testID="preset-save-own-settings"
+          >
+            Save these settings as a profile
+          </Button>
         </View>
       ) : null}
       {compact ? (
@@ -621,7 +647,9 @@ function AccountList({
   renderBadge,
   renderAccountDetails,
   isAccountLoading,
+  note,
 }: {
+  note?: string;
   singleLine?: boolean;
   accounts: AccountPresets[];
   account: AccountPresets | undefined;
@@ -654,6 +682,11 @@ function AccountList({
           />
         </ChooserReveal>
       ))}
+      {note ? (
+        <Text style={styles.summary} testID="preset-account-note">
+          {note}
+        </Text>
+      ) : null}
       {loading ? <ProfileLoading label="Loading accounts" /> : null}
       {error ? (
         <Text style={styles.empty} accessibilityRole="alert">
@@ -990,7 +1023,7 @@ function AccountButton({
       singleLine={singleLine}
       leading={icon}
       badge={group.rows[0] ? renderBadge(group.rows[0]) : undefined}
-      subtitle={group.rows[0] ? renderAccountDetails(group.rows[0]) : "No available profiles"}
+      subtitle={group.rows[0] ? renderAccountDetails(group.rows[0]) : "Account defaults"}
       label={group.label}
       selected={active}
       onPress={select}
@@ -1194,7 +1227,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
                 {`This conversation uses ${profileLaunchSummary({ entry, profile: current })}. The saved profile uses ${profileLaunchSummary({ entry, profile: definition })}.`}
               </Text>
             ) : null}
-            {props.compact && inspected ? props.renderRail(inspected) : null}
+            {inspected ? props.renderRail(inspected) : null}
             <View onLayout={measureList} style={[styles.profileList, grid && styles.profileGrid]}>
               {rows.map((row, index) => (
                 <ChooserReveal
@@ -1220,6 +1253,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
               inspected={inspected}
               definition={definition}
               empty={rows.length === 0}
+              accountProvider={account.provider}
             />
           </View>
         </DetailScrollView>
@@ -1239,21 +1273,44 @@ function ProfileSummary(
     inspected: AgentProfilePickerRow | undefined;
     definition: AgentProfile | undefined;
     empty: boolean;
+    accountProvider: string;
   },
 ) {
+  const { onAccountDefaults, accountProvider } = props;
+  const useDefaults = useCallback(
+    () => onAccountDefaults?.(accountProvider),
+    [onAccountDefaults, accountProvider],
+  );
   return (
     <ChooserReveal
       key={`${props.serverId}:${props.inspected?.id}`}
       sweep
       style={styles.profileDetails}
     >
-      {props.empty ? (
+      {props.empty && onAccountDefaults ? (
+        // A new thread: pressing the account already started it on the account's defaults.
+        <View style={styles.choices}>
+          <Text style={styles.summary} testID="preset-no-compatible-profiles">
+            No saved profiles match this account’s available models and reasoning levels, so the
+            thread starts with the account default model and settings. Manage profiles to review
+            their requirements.
+          </Text>
+          <Button
+            variant="outline"
+            disabled={props.disabled}
+            onPress={useDefaults}
+            testID="preset-account-defaults"
+          >
+            Use account defaults
+          </Button>
+        </View>
+      ) : null}
+      {props.empty && !onAccountDefaults ? (
         <Text style={styles.summary} testID="preset-no-compatible-profiles">
           No saved profiles match this account’s available models and reasoning levels. Manage
           profiles to review their requirements.
         </Text>
       ) : null}
-      {props.inspected?.localEndpoint ? props.renderRail(props.inspected) : null}
       {!props.inline && props.definition ? (
         <ProfileDetailsView serverId={props.serverId} profile={props.definition} compact />
       ) : null}
@@ -1355,6 +1412,19 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
+  },
+  ownSettings: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingLeft: theme.spacing[6],
+  },
+  ownSettingsText: {
+    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   split: {
     flex: 1,

@@ -23,7 +23,7 @@ const ScopeSchema = z.strictObject({
  * The complete set of coordinator-managed secrets for one local provider. Names the daemon
  * managed before and that are absent here are withdrawn. An empty set withdraws everything.
  */
-export const ProviderSecretsDeliverySchema = ScopeSchema.extend({
+const EnvironmentProviderSecretsDeliverySchema = ScopeSchema.extend({
   revision: RevisionSchema,
   policyRevision: RevisionSchema,
   values: z.record(
@@ -47,8 +47,37 @@ export const ProviderSecretsDeliverySchema = ScopeSchema.extend({
             .success,
       )),
 );
+export type EnvironmentProviderSecretsDelivery = z.infer<
+  typeof EnvironmentProviderSecretsDeliverySchema
+>;
+
+const GatewayKeyValuesSchema = z.strictObject({
+  address: z.string().min(1).max(2048),
+  key: z
+    .string()
+    .min(1)
+    .max(16 * 1024)
+    .regex(/^[\x21-\x7e]+$/),
+});
+const GatewayKeyWithdrawalSchema = z.strictObject({
+  address: z.never().optional(),
+  key: z.never().optional(),
+});
+export const GatewayKeyDeliverySchema = ScopeSchema.extend({
+  kind: z.literal("gateway"),
+  revision: RevisionSchema,
+  policyRevision: RevisionSchema,
+  values: z.union([GatewayKeyValuesSchema, GatewayKeyWithdrawalSchema]),
+  overwrite: z.tuple([]),
+});
+export type GatewayKeyDelivery = z.infer<typeof GatewayKeyDeliverySchema>;
+export const ProviderSecretsDeliverySchema = z.union([
+  EnvironmentProviderSecretsDeliverySchema,
+  GatewayKeyDeliverySchema,
+]);
 export type ProviderSecretsDelivery = z.infer<typeof ProviderSecretsDeliverySchema>;
 export const ProviderSecretsReceiptSchema = ScopeSchema.extend({
+  kind: z.enum(["speech", "gateway"]).optional(),
   revision: RevisionSchema,
   policyRevision: RevisionSchema,
   digest: DigestSchema,
@@ -86,9 +115,10 @@ export function providerSecretDigest(value: string): string {
 export function providerSecretsDeliveryDigest(
   delivery: Pick<ProviderSecretsDelivery, "values" | "overwrite">,
 ): string {
-  const values = Object.keys(delivery.values)
+  const fields: Record<string, string | undefined> = delivery.values;
+  const values = Object.keys(fields)
     .sort()
-    .map((name) => [name, delivery.values[name]]);
+    .map((name) => [name, fields[name]]);
   const overwrite = [...new Set(delivery.overwrite)].sort();
   return createHash("sha256").update(JSON.stringify({ values, overwrite })).digest("hex");
 }
@@ -100,7 +130,7 @@ export function providerSecretsDeliveryDigest(
 function mergeProviderSecrets(
   env: Record<string, string>,
   owned: Record<string, string>,
-  delivery: ProviderSecretsDelivery,
+  delivery: EnvironmentProviderSecretsDelivery,
 ) {
   const next = { ...env };
   const managed: Record<string, string> = {};
@@ -142,7 +172,7 @@ export interface ProviderSecretsDeliveryPorts {
   /** A withdrawn speech site stops suppressing standalone environment fallback. */
   release?(): void;
   /** Fresh authority policy must still target this binding and permit this operation. */
-  authorize(delivery: ProviderSecretsDelivery): Promise<void>;
+  authorize(delivery: EnvironmentProviderSecretsDelivery): Promise<void>;
 }
 
 /** One serialized writer per local provider binding. */
@@ -155,7 +185,7 @@ export class ProviderSecretsDeliveryService {
   }
 
   applyWithResult(input: unknown): Promise<ProviderSecretsDeliveryResult> {
-    const parsed = ProviderSecretsDeliverySchema.safeParse(input);
+    const parsed = EnvironmentProviderSecretsDeliverySchema.safeParse(input);
     if (!parsed.success) return Promise.reject(new ProviderSecretsDeliveryError());
     const task = this.queue.then(() => this.deliver(parsed.data));
     this.queue = task.then(
@@ -166,7 +196,7 @@ export class ProviderSecretsDeliveryService {
   }
 
   private async applyValues(
-    delivery: ProviderSecretsDelivery,
+    delivery: EnvironmentProviderSecretsDelivery,
     previous: ProviderSecretsJournal | null,
   ) {
     const owned = previous?.providerId === delivery.providerId ? previous.managed : {};
@@ -203,7 +233,9 @@ export class ProviderSecretsDeliveryService {
     return result;
   }
 
-  private async deliver(delivery: ProviderSecretsDelivery): Promise<ProviderSecretsDeliveryResult> {
+  private async deliver(
+    delivery: EnvironmentProviderSecretsDelivery,
+  ): Promise<ProviderSecretsDeliveryResult> {
     try {
       await this.ports.authorize(delivery);
       const previous = this.ports.read();

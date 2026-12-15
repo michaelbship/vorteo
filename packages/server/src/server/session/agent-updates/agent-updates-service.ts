@@ -48,6 +48,11 @@ export interface AgentUpdatesService {
   hasSubscription(): boolean;
   includesLiveAgent(agent: ManagedAgent, subscriptionIds?: ReadonlySet<string>): Promise<boolean>;
   forwardLiveAgent(agent: ManagedAgent): Promise<void>;
+  /**
+   * Sends a live agent to the given subscriptions only, without workspace updates and without a
+   * directory sequence number.
+   */
+  refreshLiveAgent(agent: ManagedAgent, subscriptionIds: ReadonlySet<string>): Promise<void>;
   emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload>;
   removeAgent(agentId: string): Promise<void>;
   dispose(): void;
@@ -348,6 +353,38 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return enqueueAgentUpdate(payload.id, () => emitLiveAgentUpdate(payload));
   }
 
+  function refreshLiveAgent(
+    agent: ManagedAgent,
+    subscriptionIds: ReadonlySet<string>,
+  ): Promise<void> {
+    if (subscriptionIds.size === 0) return Promise.resolve();
+    const payload = toAgentPayload(agent);
+    return enqueueAgentUpdate(payload.id, async () => {
+      try {
+        const enriched = await deps.enrichAgentPayload(payload);
+        const project = enriched.workspaceId
+          ? await deps.buildProjectPlacementForWorkspaceId(enriched.workspaceId)
+          : null;
+        if (!project) return;
+        for (const sub of subscriptions.values()) {
+          if (!subscriptionIds.has(sub.subscriptionId)) continue;
+          const matches =
+            ((await deps.includesWorkspace?.(enriched, sub.filter?.includeBackground)) ?? true) &&
+            matchesAgentUpdatesFilter({ agent: enriched, project, filter: sub.filter });
+          if (!matches) continue;
+          // Not sequenced: the agent directory is shared with every subscription, and a sequence
+          // number only these subscriptions saw would let another one's sync cursor skip over it.
+          // Clients apply an update without a sequence and leave their cursor where it is.
+          const projected =
+            sub.projection === "summary" ? projectAgentSnapshotSummary(enriched) : enriched;
+          bufferOrEmit(sub, { kind: "upsert", agent: projected, project });
+        }
+      } catch (error) {
+        deps.logger.error({ err: error }, "Failed to refresh agent");
+      }
+    });
+  }
+
   function removeAgent(agentId: string): Promise<void> {
     return enqueueAgentUpdate(agentId, () => {
       for (const sub of subscriptions.values()) {
@@ -367,6 +404,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     hasSubscription,
     includesLiveAgent,
     forwardLiveAgent,
+    refreshLiveAgent,
     emitStoredRecord,
     removeAgent,
     dispose,

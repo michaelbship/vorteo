@@ -5,7 +5,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createJiti } from "jiti";
 import type { z } from "zod";
 import { describe, expect, it } from "vitest";
-import { PluginRpcInvokeResponseSchema, WSOutboundMessageSchema } from "../../src/messages.js";
+import {
+  PluginRpcInvokeResponseSchema,
+  WSInboundMessageSchema,
+  WSOutboundMessageSchema,
+} from "../../src/messages.js";
+import { UsageLimitHoldSchema } from "../../src/usage-limit.js";
 import { validateWSOutboundMessage } from "../../src/validation/ws-outbound.js";
 
 interface GeneratedSchema {
@@ -138,6 +143,36 @@ const SourceSchema = z.object({
     expect(validateWSOutboundMessage({ type: "not_a_message" }).success).toBe(false);
   });
 
+  it("preserves correlated gateway Test results through generated validation", () => {
+    const envelope = (payload: unknown) => ({
+      type: "session",
+      message: { type: "provider.gateway.test.response", payload },
+    });
+    const requestId = "fixture-gateway-request";
+    for (const payload of [
+      { requestId, outcome: "ok", models: ["model-a"] },
+      { requestId, outcome: "refused" },
+    ]) {
+      const message = envelope(payload);
+      expect(validateWSOutboundMessage(message)).toEqual({ success: true, data: message });
+    }
+    expect(validateWSOutboundMessage(envelope({ requestId, outcome: "ok" })).success).toBe(false);
+  });
+
+  it("rejects oversized fields on a correlated gateway Test request", () => {
+    const draft = {
+      type: "provider.gateway.test.request",
+      requestId: "fixture-gateway-request",
+      address: "https://gateway.example.test",
+      key: "fixture-key",
+    };
+    const valid = (message: typeof draft) =>
+      WSInboundMessageSchema.safeParse({ type: "session", message }).success;
+    expect(valid(draft)).toBe(true);
+    expect(valid({ ...draft, address: "a".repeat(2_049) })).toBe(false);
+    expect(valid({ ...draft, key: "k".repeat(4_097) })).toBe(false);
+  });
+
   it("accepts project config responses with and without setup commit status", () => {
     const payload = {
       requestId: "project-config-read",
@@ -163,6 +198,27 @@ const SourceSchema = z.object({
       validateWSOutboundMessage(envelope({ ...payload, hasUncommittedWorktreeSetupChanges: true }))
         .success,
     ).toBe(true);
+  });
+
+  it("a usage-limit hold accepts older, known, and future model-family fields", () => {
+    const hold = { stoppedAt: "2026-12-07T20:00:00.000Z", attempts: 0 };
+    const olderSchema = UsageLimitHoldSchema.omit({ claudeModelFamily: true });
+    for (const storedHold of [
+      hold,
+      { ...hold, claudeModelFamily: "fable" },
+      { ...hold, claudeModelFamily: "saga" },
+    ]) {
+      expect(UsageLimitHoldSchema.parse(storedHold)).toEqual(storedHold);
+      expect(olderSchema.parse(storedHold)).toEqual(hold);
+      const wire = {
+        type: "session",
+        message: {
+          type: "agent.usage_limit.set_resume.response",
+          payload: { agentId: "agent-1", requestId: "request-1", hold: storedHold, error: null },
+        },
+      };
+      expect(validateWSOutboundMessage(wire)).toEqual({ success: true, data: wire });
+    }
   });
 
   it("accepts a compact provider snapshot envelope", () => {

@@ -54,6 +54,8 @@ export interface AgentProfileSeed {
   provider: string;
   modelId?: string;
   name?: string;
+  thinkingOptionId?: string;
+  modeId?: string;
 }
 
 export interface AgentProfileFormSnapshot {
@@ -621,6 +623,14 @@ function sharedModelWarnings(input: SharedModelWarningsInput): string[] {
     }
   }
   return warnings;
+}
+
+/**
+ * What an edit page saves for this profile when the owner changes nothing: the page's own
+ * starting value. A save compares against it, so a field the owner did not touch is not written.
+ */
+export function unchangedSubmitValue(profile: AgentProfile): AgentProfileValue | null {
+  return buildSubmitValue(buildInitialState({ mode: "edit", profile }));
 }
 
 export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentProfileFormModel {

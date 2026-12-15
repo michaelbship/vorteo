@@ -375,7 +375,9 @@ export async function discover(
       home: scope.env.HOME || scope.env.USERPROFILE || homedir(),
     };
   const candidates =
-    scope.kind === "global" ? await globalRoutes(lookup) : await sessionRoutes(scope, lookup);
+    scope.kind === "global"
+      ? await globalRoutes(lookup, new Set(scope.switchedOff))
+      : await sessionRoutes(scope, lookup);
   const accounts: UsageAccount[] = [];
   for (const input of candidates) {
     const credentials = await resolveClaudeCredentials(input, lookup);
@@ -425,11 +427,17 @@ async function claudeRoute(lookup: ClaudeCredentialLookup): Promise<UsageInput> 
     : { route: { store: "claude", path: claudeCredentialPath(lookup) } };
 }
 
-async function globalRoutes(lookup: ClaudeCredentialLookup): Promise<UsageInput[]> {
+/** Logins of every harness this source covers, except those of providers switched off. */
+async function globalRoutes(
+  lookup: ClaudeCredentialLookup,
+  switchedOff: ReadonlySet<string>,
+): Promise<UsageInput[]> {
   return [
-    await claudeRoute(lookup),
-    { route: { store: "pi", path: piAuthPath(lookup) } },
-    ...discoverOmp(lookup).map((route) => ({ route })),
+    ...(switchedOff.has("claude") ? [] : [await claudeRoute(lookup)]),
+    ...(switchedOff.has("pi")
+      ? []
+      : [{ route: { store: "pi" as const, path: piAuthPath(lookup) } }]),
+    ...(switchedOff.has("omp") ? [] : discoverOmp(lookup).map((route) => ({ route }))),
   ];
 }
 

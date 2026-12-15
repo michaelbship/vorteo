@@ -115,14 +115,14 @@ function splitsPair(text: string, at: number): boolean {
  * A lone surrogate can make a provider reject the prompt, so each cut moves off a pair's middle,
  * dropping that character rather than keeping more than `keep`.
  */
-function cutMiddle(text: string, keep: number): string {
+export function cutMiddle(text: string, keep: number, joiner = BODY_CUT_JOINER): string {
   if (text.length <= keep) return text;
   const headTarget = Math.floor((keep * CUT_HEAD_PARTS) / (CUT_HEAD_PARTS + CUT_TAIL_PARTS));
   const head = splitsPair(text, headTarget) ? headTarget - 1 : headTarget;
   const tailTarget = text.length - (keep - headTarget);
   const tailStart = splitsPair(text, tailTarget) ? tailTarget + 1 : tailTarget;
   const note = cutNote(tailStart - head);
-  return `${text.slice(0, head)}${BODY_CUT_JOINER}${note}${BODY_CUT_JOINER}${text.slice(tailStart)}`;
+  return `${text.slice(0, head)}${joiner}${note}${joiner}${text.slice(tailStart)}`;
 }
 
 /** Recorded text with every line break made a plain one and every line indented. */
@@ -133,8 +133,8 @@ function indentBody(text: string): string {
     .join("\n");
 }
 
-/** Recorded text on one line, for a sender label. */
-function oneLine(text: string): string {
+/** Recorded text on one line, for a sender label or a tool call. */
+export function oneLine(text: string): string {
   return text.replace(/[\s\u0085]+/g, " ").trim();
 }
 
@@ -447,6 +447,7 @@ export function formatSwitchInstructions({
   const intro =
     `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
     `Tool results, attachments and provider-private state from the earlier session were not carried over. ` +
+    `The get_thread_history tool looks up earlier tool results where the owner allows it, and says when a lookup is not allowed. ` +
     `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
     `Review the working tree before changing anything, and ask for missing context when necessary.`;
   if (intro.includes(boundary) || context.includes(boundary)) return null;

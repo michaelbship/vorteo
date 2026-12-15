@@ -43,6 +43,8 @@ import { effectiveConfigModule, installedDevParticipation } from "./dev-particip
 import { InstallerError, privateWrite, writeJson } from "./primitives.mjs";
 import { STEPS, pointLink } from "./steps.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
+import { refreshInstalledCompanions } from "../lib/refresh-installed-companions.mjs";
+import { excludeFromTimeMachine } from "../lib/time-machine-exclusions.mjs";
 import { compareVersions as compareCalendarVersions, parseTag } from "../vorteo-version.mjs";
 
 export const UPGRADE_JOURNAL = path.join("state", "upgrade.json");
@@ -924,6 +926,7 @@ async function releaseStep(s) {
       }),
   });
   writeJson(marker, { revision: plan.to.revision, builtAt: context.now().toISOString() });
+  excludeFromTimeMachine([plan.release], { platform: context.platform });
   return { message: `Built ${label(plan.to)} in ${plan.release}.${unrecorded ?? ""}` };
 }
 
@@ -1156,7 +1159,18 @@ async function hostStep(s) {
     env: s.context.env,
     platform: s.context.platform,
   });
-  return { message: `The Host daemon runs ${label(s.plan.to)}. ${commandMessage}` };
+  const companions = refreshInstalledCompanions({
+    release: s.plan.release,
+    home: s.context.home,
+    installRoot: s.context.root,
+    hostRoot: s.install.plan.paths.host,
+    hostHome: s.install.plan.paths.hostHome,
+    hostReleaseLink: s.install.plan.paths.hostReleaseLink,
+    node: s.install.plan.executables.node,
+    coordinatorConfig: current,
+  });
+  const suffix = companions.summary ? ` ${companions.summary}` : "";
+  return { message: `The Host daemon runs ${label(s.plan.to)}. ${commandMessage}${suffix}` };
 }
 
 async function coordinatorHealth(s, port) {

@@ -347,6 +347,20 @@ it("persists one restart continuation and respects a manually paused queue", asy
     await service.queueRestartContinuation("thread", "restart");
     await service.pause("paused-thread");
     await service.queueRestartContinuation("paused-thread", "restart");
+    // A turn an installation stopped: its continuation is reworded, twice without conflict; an
+    // agent with other queued work gets one at the front; a paused queue promises nothing.
+    const stopped = () => service.queueStoppedRestartContinuation("thread", "restart");
+    expect([await stopped(), await stopped()]).toEqual(["queued", "queued"]);
+    await service.queueOwnerMessage("busy-thread", "earlier", "Earlier work");
+    expect(await service.queueStoppedRestartContinuation("busy-thread", "restart")).toBe("queued");
+    expect((await service.read("busy-thread")).items.map((item) => item.id)).toEqual([
+      "restart-restart-busy-thread",
+      "earlier",
+    ]);
+    expect(await service.queueStoppedRestartContinuation("paused-thread", "restart")).toBe(
+      "paused",
+    );
+    expect((await service.read("thread")).items[0]?.text).toContain("stopped for an installation");
     service.close();
     const recovered = new MessageQueueService(
       new MessageQueueStore(root),

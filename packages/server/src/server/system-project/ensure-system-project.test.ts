@@ -139,7 +139,7 @@ describe("startup seeding", () => {
     const [left, right] = await Promise.all([ensure(), ensure()]);
     expect(left.projectId).toBe(right.projectId);
     expect(await projects.list()).toHaveLength(1);
-    expect((await workspaces.list()).filter((w) => w.systemMembership)).toHaveLength(1);
+    expect((await workspaces.list()).filter((w) => w.systemMembership)).toHaveLength(2);
   });
 
   test("the Dev container gets the project but no Host-only runner", async () => {
@@ -188,7 +188,8 @@ describe("startup seeding", () => {
     const member = await runner();
     open();
     const result = await ensure("container");
-    expect(result.retired).toEqual([member.workspaceId]);
+    expect(result.retired).toContain(member.workspaceId);
+    expect(result.retired).toHaveLength(2);
     const retired = await workspaces.get(member.workspaceId);
     expect(retired).toMatchObject({ standing: false, protected: false });
     expect(retired?.archivedAt).toEqual(expect.any(String));
@@ -239,7 +240,8 @@ describe("adoption", () => {
   test("moves the named workspace into the project and keeps its ID", async () => {
     const original = await existingRunner();
     const result = await ensure();
-    expect(result).toMatchObject({ adopted: [original.workspaceId], created: [] });
+    expect(result.adopted).toEqual([original.workspaceId]);
+    expect(result.created).toHaveLength(1);
     expect(await workspaces.get(original.workspaceId)).toMatchObject({
       projectId: result.projectId,
       projectMembership: null,
@@ -253,14 +255,14 @@ describe("adoption", () => {
       standing: true,
       protected: true,
     });
-    expect(await workspaces.list()).toHaveLength(1);
+    expect(await workspaces.list()).toHaveLength(2);
   });
 
   test("refuses archived or Factory workspaces and creates a fresh runner instead", async () => {
     const original = await existingRunner({ archivedAt: T0, protected: false });
     const result = await ensure();
     expect(result.adopted).toEqual([]);
-    expect(result.created).toHaveLength(1);
+    expect(result.created).toHaveLength(2);
     expect(await workspaces.get(original.workspaceId)).toMatchObject({
       projectId: "prj_vorteo",
       archivedAt: T0,
@@ -598,5 +600,161 @@ describe("installation-managed startup", () => {
     expect(isInstallationManaged({ VORTEO_INSTALLATION_CLIENT_CONFIG: "/client.json" })).toBe(true);
     expect(isInstallationManaged({ PASEO_INSTALLATION_PENDING: "1" })).toBe(true);
     expect(isInstallationManaged({ PASEO_INSTALLATION_PENDING: "0" })).toBe(false);
+  });
+});
+
+describe("Vorteo :: Builds standing role", () => {
+  async function buildsWorkspace(): Promise<PersistedWorkspaceRecord> {
+    const member = (await workspaces.list()).find(
+      (workspace) => workspace.systemMembership?.role === "builds-runner",
+    );
+    if (!member) throw new Error("builds workspace missing");
+    return member;
+  }
+
+  test("creates a standing, protected Vorteo :: Builds workspace alongside Vorteo :: Mechanic with fallback cwd", async () => {
+    const result = await ensure("host");
+    const builds = await buildsWorkspace();
+    expect(builds).toMatchObject({
+      projectId: result.projectId,
+      kind: "directory",
+      cwd: systemPaths(home).runner("builds-runner"),
+      title: "Vorteo :: Builds",
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+    expect(existsSync(systemPaths(home).runner("builds-runner"))).toBe(true);
+    await expect(workspaces.archive(builds.workspaceId, T0)).rejects.toThrow(
+      "managed by Vorteo System",
+    );
+    await expect(
+      workspaces.update(builds.workspaceId, (current) => ({ ...current, title: "Renamed" })),
+    ).rejects.toThrow("managed by Vorteo System");
+  });
+
+  test("uses configured source.checkout as Builds cwd and follows updates on restart", async () => {
+    const checkoutA = path.join(home, "checkout-a");
+    mkdirSync(path.join(checkoutA, ".git"), { recursive: true });
+    writeConfig({ source: { checkout: checkoutA } });
+
+    await ensure("host");
+    expect((await buildsWorkspace()).cwd).toBe(checkoutA);
+    expect((await runner()).cwd).toBe(systemPaths(home).runner("optimization-runner"));
+
+    const checkoutB = path.join(home, "checkout-b");
+    mkdirSync(path.join(checkoutB, ".git"), { recursive: true });
+    writeConfig({ source: { checkout: checkoutB } });
+    open();
+    await ensure("host");
+    expect((await buildsWorkspace()).cwd).toBe(checkoutB);
+  });
+
+  test("adopts an existing workspace into Vorteo :: Builds via system.json", async () => {
+    await projects.upsert(
+      createPersistedProjectRecord({
+        projectId: "prj_existing",
+        rootPath: path.join(home, "vorteo-repo"),
+        kind: "git",
+        displayName: "vorteo",
+        createdAt: T0,
+        updatedAt: T0,
+      }),
+    );
+    const existing = createPersistedWorkspaceRecord({
+      workspaceId: "wks_b01d5b01d5b01d50",
+      projectId: "prj_existing",
+      cwd: path.join(home, "vorteo-repo"),
+      kind: "local_checkout",
+      displayName: "main",
+      title: "Old Builds",
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    await workspaces.upsert(existing);
+    writeConfig({ adopt: { "builds-runner": existing.workspaceId } });
+
+    const result = await ensure("host");
+    expect(result.adopted).toContain(existing.workspaceId);
+    expect(await workspaces.get(existing.workspaceId)).toMatchObject({
+      workspaceId: existing.workspaceId,
+      projectId: result.projectId,
+      title: "Vorteo :: Builds",
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+  });
+
+  test("refuses duplicate adopt IDs across roles so Builds never clobbers Mechanic", async () => {
+    await projects.upsert(
+      createPersistedProjectRecord({
+        projectId: "prj_existing",
+        rootPath: path.join(home, "vorteo-repo"),
+        kind: "git",
+        displayName: "vorteo",
+        createdAt: T0,
+        updatedAt: T0,
+      }),
+    );
+    const shared = createPersistedWorkspaceRecord({
+      workspaceId: "wks_deadbeef00000001",
+      projectId: "prj_existing",
+      cwd: path.join(home, "vorteo-repo"),
+      kind: "local_checkout",
+      displayName: "main",
+      title: "Shared",
+      createdAt: T0,
+      updatedAt: T0,
+    });
+    await workspaces.upsert(shared);
+    writeConfig({
+      adopt: {
+        "optimization-runner": shared.workspaceId,
+        "builds-runner": shared.workspaceId,
+      },
+    });
+
+    const result = await ensure("host");
+    expect(result.adopted).toEqual([shared.workspaceId]);
+    expect(result.created).toHaveLength(1);
+    const mechanic = await runner();
+    const builds = await buildsWorkspace();
+    expect(mechanic.workspaceId).toBe(shared.workspaceId);
+    expect(builds.workspaceId).not.toBe(shared.workspaceId);
+    expect(builds.workspaceId).toBe(result.created[0]);
+  });
+
+  test("automatically adopts an existing Vorteo :: Builds workspace in the System project on upgrade", async () => {
+    const checkout = path.join(home, "vorteo-source");
+    mkdirSync(path.join(checkout, ".git"), { recursive: true });
+    writeConfig({ source: { checkout } });
+    // Simulate an existing Host whose System project already has a non-system-role Builds workspace.
+    const first = await ensure("host");
+    const existingBuilds = await buildsWorkspace();
+    const { systemMembership: _dropped, ...preUpgrade } = existingBuilds;
+    await workspaces.writeSystemWorkspace({
+      ...preUpgrade,
+      standing: false,
+      protected: false,
+      title: "Vorteo :: Builds",
+    });
+
+    open();
+    const upgraded = await ensure("host");
+    expect(upgraded.adopted).toEqual([existingBuilds.workspaceId]);
+    expect(upgraded.created).toEqual([]);
+    const adopted = await workspaces.get(existingBuilds.workspaceId);
+    expect(adopted).toMatchObject({
+      workspaceId: existingBuilds.workspaceId,
+      projectId: first.projectId,
+      title: "Vorteo :: Builds",
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+    expect(
+      (await workspaces.list()).filter((w) => w.title === "Vorteo :: Builds" && !w.archivedAt),
+    ).toHaveLength(1);
   });
 });

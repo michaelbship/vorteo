@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { InstallationProfilesAdmissionSchema } from "@getpaseo/protocol/execution-installation";
 import type { MutableDaemonConfig, SharedProviderPreferences } from "@getpaseo/protocol/messages";
+import type { ProfileLibrary } from "@getpaseo/protocol/agent-profile";
 import { installationClientOriginAllowed } from "../client-origin.js";
 
 const ClientConfigSchema = z.object({
@@ -12,8 +13,22 @@ const ClientConfigSchema = z.object({
 type InstallationBinding = NonNullable<SharedProviderPreferences["installation"]>;
 
 export interface InstallationProfileReader {
-  read(binding: InstallationBinding): Promise<SharedProviderPreferences>;
+  read(binding: InstallationBinding): Promise<AdmittedProfiles>;
 }
+
+/** Admission as read; `profileLibrary` is absent from coordinators that predate it. */
+export type AdmittedProfiles = SharedProviderPreferences & { profileLibrary?: ProfileLibrary };
+
+/**
+ * Daemon settings for one launch. COMPAT(profileLibrary): `profileLibrary` is held in memory
+ * only. Never write it to the daemon config file: an older daemon refuses unknown keys there.
+ */
+// KNOWN-LIMITATION(daemon-library-in-memory): the daemon fetches the list with admission on each
+// launch and keeps it only for that launch, and daemons outside an installation have no list;
+// accepted because an older daemon refuses unknown keys in config.json, so a rollback must never
+// find one there; to close: once rollback past this release is unsupported, cache it in a separate
+// file the daemon owns.
+export type AdmittedProfileConfig = MutableDaemonConfig & { profileLibrary?: ProfileLibrary };
 
 export class InstallationProfileAdmissionError extends Error {
   constructor(message: string) {
@@ -45,7 +60,9 @@ export function createInstallationProfileReader(
         throw new InstallationProfileAdmissionError(
           "Installation profile environment does not match the daemon launcher.",
         );
-      const response = await fetch(new URL("/api/installation/profiles/admission", config.origin), {
+      const url = new URL("/api/installation/profiles/admission", config.origin);
+      url.searchParams.set("profileLibrary", "1");
+      const response = await fetch(url, {
         headers: { Authorization: `Bearer ${config.token}` },
         cache: "no-store",
         redirect: "error",
@@ -71,6 +88,7 @@ export function createInstallationProfileReader(
       return {
         ...admission.preferences,
         installation: { ...binding, revision: admission.preferences.revision },
+        ...(admission.profileLibrary ? { profileLibrary: admission.profileLibrary } : {}),
       };
     },
   };
@@ -81,7 +99,7 @@ let defaultReader: InstallationProfileReader | undefined;
 export async function readInstallationProfileConfig(
   settings: MutableDaemonConfig,
   reader?: InstallationProfileReader,
-): Promise<MutableDaemonConfig> {
+): Promise<AdmittedProfileConfig> {
   const binding = settings.sharedProviderPreferences?.installation;
   if (!binding) {
     if (process.env.VORTEO_INSTALLATION_CLIENT_CONFIG)
@@ -94,6 +112,10 @@ export async function readInstallationProfileConfig(
     );
     reader = defaultReader;
   }
-  const preferences = await reader.read(binding);
-  return { ...settings, sharedProviderPreferences: preferences };
+  const { profileLibrary, ...preferences } = await reader.read(binding);
+  return {
+    ...settings,
+    sharedProviderPreferences: preferences,
+    ...(profileLibrary ? { profileLibrary } : {}),
+  };
 }

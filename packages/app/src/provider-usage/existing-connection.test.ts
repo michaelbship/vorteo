@@ -40,3 +40,21 @@ test("a default connection that is neither signed in nor detected is not listed"
     }),
   ).toEqual([]);
 });
+
+test("generic providers resolve existing catalog and installation connections", () => {
+  const connections = existingConnections({
+    provider: "antigravity",
+    providerLabel: "Antigravity",
+    definitions: undefined,
+    serverId: "local",
+    usage: [],
+    entries: [
+      { provider: "antigravity", status: "ready", label: "Antigravity" },
+      { provider: "antigravity-account-1", status: "loading", label: "Work" },
+    ],
+  });
+  expect(connections.map((entry) => describeExistingConnection(entry, "host"))).toEqual([
+    "host CLI, sign-in not confirmed",
+    "Work",
+  ]);
+});

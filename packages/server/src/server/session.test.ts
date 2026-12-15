@@ -7611,8 +7611,8 @@ test("update_agent_request execution node mutations require server-side owner ad
       },
     });
     if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
-    if (opts.routed) session.setRouted(true);
-    if (opts.hostLinked) session.setSourceHostLink(source, "srv_remote");
+    if (opts.routed) session.setSourceRouted(source, true);
+    if (opts.hostLinked) session.setSourceHostLink(source, { producerServerId: "srv_remote" });
 
     await session.handleMessage(
       {
@@ -7695,6 +7695,22 @@ test("update_agent_request execution node mutations require server-side owner ad
       primaryNodeId: "node_m5",
     }),
   );
+
+  // N1: A routed resumed socket on the same session does not revoke a direct socket's mutation ability
+  const directSocket = {};
+  const routedSocket = {};
+  const sharedSession = createSessionForTest({
+    messages: [],
+    principalId: "owner",
+    clientType: "browser",
+    executionNodes,
+  });
+  sharedSession.setSourceCredential(directSocket, "password");
+  sharedSession.setSourceRouted(directSocket, false);
+  sharedSession.setSourceCredential(routedSocket, "password");
+  sharedSession.setSourceRouted(routedSocket, true);
+  expect(sharedSession.canMutateExecutionNodes(directSocket)).toBe(true);
+  expect(sharedSession.canMutateExecutionNodes(routedSocket)).toBe(false);
 });
 
 test("create_agent_request rejects unknown node IDs and pins registered fingerprints (S-a)", async () => {
@@ -7732,7 +7748,11 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
     principalId: "owner",
     clientType: "browser",
     executionNodes,
-    agentManager: { createAgent },
+    agentManager: {
+      createAgent,
+      getAgent: () => null,
+      getRegisteredProviderIds: () => ["codex"],
+    },
     workspaceRegistry: {
       get: vi.fn(async () => ({
         id: "ws-1",
@@ -7778,10 +7798,73 @@ test("create_agent_request rejects unknown node IDs and pins registered fingerpr
     },
     source,
   );
+  expect(
+    messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
+  ).toBeUndefined();
   expect(createAgent).toHaveBeenCalledWith(
     expect.objectContaining({
       attachedNodeIds: ["node_m5"],
       attachedNodeFingerprints: { node_m5: "fp_m5_create_pin" },
+    }),
+    undefined,
+    expect.anything(),
+  );
+
+  // F3: Child inheriting a parent that holds a removed Worker drops the removed ID instead of failing
+  createAgent.mockClear();
+  const childSession = createSessionForTest({
+    messages: [],
+    principalId: "owner",
+    clientType: "browser",
+    executionNodes,
+    agentManager: {
+      createAgent,
+      getRegisteredProviderIds: () => ["codex"],
+      getAgent: (id: string) =>
+        id === "parent-1"
+          ? {
+              id: "parent-1",
+              config: {
+                attachedNodeIds: ["node_m5", "node_removed"],
+                attachedNodeFingerprints: {
+                  node_m5: "fp_parent_pinned",
+                  node_removed: "fp_removed",
+                },
+                primaryNodeId: "node_removed",
+              },
+            }
+          : null,
+    },
+    workspaceRegistry: {
+      get: vi.fn(async () => ({
+        id: "ws-1",
+        projectId: "proj-1",
+        cwd,
+        name: "work",
+      })),
+      list: vi.fn(async () => []),
+    },
+  });
+  const childSource = {};
+  childSession.setSourceCredential(childSource, "password");
+  await childSession.handleMessage(
+    {
+      type: "create_agent_request",
+      requestId: "req-child-inherit",
+      workspaceId: "ws-1",
+      callerAgentId: "parent-1",
+      config: { provider: "codex", cwd },
+      labels: {},
+    },
+    childSource,
+  );
+  expect(
+    messages.find((m) => m.type === "status" && m.payload.status === "agent_create_failed"),
+  ).toBeUndefined();
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_parent_pinned" },
     }),
     undefined,
     expect.anything(),

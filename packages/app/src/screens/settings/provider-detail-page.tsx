@@ -26,6 +26,7 @@ import { useMutation } from "@tanstack/react-query";
 import { MoreHorizontal } from "lucide-react-native";
 import { AGENT_PROVIDER_DEFINITIONS } from "@getpaseo/protocol/provider-manifest";
 import type { InstallationProvider } from "@getpaseo/protocol/installation-provider";
+import type { ProviderAccountMetadata } from "@getpaseo/protocol/provider-login";
 import type { InstallationEnvironment } from "@getpaseo/protocol/execution-installation";
 import type {
   InstallationSettings,
@@ -61,6 +62,8 @@ import {
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { ProviderReconnectControl } from "@/provider-usage/reconnect-control";
+import { ProviderLoginPanel } from "@/provider-usage/login-panel";
+import { snapshotAccounts } from "@/provider-usage/existing-connection";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { ProviderUsageWindowBar } from "@/provider-usage/window-bar";
 import { useHostFeature } from "@/runtime/host-features";
@@ -73,6 +76,8 @@ import {
 import type { ProviderSecretsStatus } from "@getpaseo/protocol/provider-secrets";
 import { SettingsInput } from "@/components/settings";
 import { settingsStyles } from "@/styles/settings";
+import { AccountOrderSettings } from "./account-order-settings";
+import { inSettingsOrder } from "./account-order-model";
 import { hoverStyle } from "@/styles/hover";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
@@ -155,6 +160,7 @@ function useEnvironmentState(
   provider: InstallationProvider,
   environment: InstallationEnvironment | undefined,
   settings: InstallationSettings,
+  on: boolean,
 ): EnvironmentState | null {
   const serverId = environment?.serverId ?? null;
   const localId = serverId ? provider.bindings[serverId] : undefined;
@@ -176,6 +182,7 @@ function useEnvironmentState(
     usageSupported: Boolean(localId && usageSupported),
     usageFailed: view.kind === "error" || (view.kind === "ready" && Boolean(view.refreshError)),
     ...classifyEnvironment({
+      on,
       bound: Boolean(localId),
       excluded: isExcluded(settings, environment.serverId, provider.id),
       connected,
@@ -210,7 +217,7 @@ export function ProviderDetail({ providerType }: { providerType: string }) {
   const detection = useProviderDetection(environments);
   const family = useMemo(
     () =>
-      groupInstallationProviders(definitions ?? [], "active", detection).find(
+      groupInstallationProviders(inSettingsOrder(definitions ?? []), "active", detection).find(
         (entry) => entry.id === providerType,
       ),
     [definitions, providerType, detection],
@@ -424,6 +431,13 @@ function ConnectionsSection({
           </View>
         </AdaptiveModalSheet>
       ) : null}
+      <AccountOrderSettings
+        family={family}
+        snapshot={snapshot}
+        hostId={environments.find((environment) => environment.kind === "host")?.serverId ?? null}
+        busy={busy}
+        save={save}
+      />
       <AddConnectionSheet visible={adding} environments={environments} onClose={closeAdd} />
       {currentDetails ? (
         <EnvironmentAccessSheet
@@ -497,10 +511,13 @@ function useConnectionState(
   const provider = primaryDefinition(account, environments);
   const host = environments.find((environment) => environment.kind === "host");
   const dev = environments.find((environment) => environment.kind === "container");
-  const hostState = useEnvironmentState(provider, host, settings);
-  const devState = useEnvironmentState(provider, dev, settings);
+  const hostState = useEnvironmentState(provider, host, settings, account.enabled);
+  const devState = useEnvironmentState(provider, dev, settings, account.enabled);
   const states = [hostState, devState].filter((state): state is EnvironmentState => !!state);
-  const usageState = states.find((state) => state.kind !== "none" && state.kind !== "excluded");
+  // An off connection shows no usage, so none is read for its row.
+  const usageState = states.find(
+    (state) => state.kind !== "none" && state.kind !== "excluded" && state.kind !== "off",
+  );
   const usageServerId = usageState?.environment.serverId;
   const { usage } = useRetainedUsage({
     identity: JSON.stringify([
@@ -518,7 +535,7 @@ function useConnectionState(
     host && provider.bindings[host.serverId] ? host : states[0]?.environment;
   return {
     states,
-    status: describeConnectionStatus(states),
+    status: describeConnectionStatus(states, account.enabled),
     attention: needsAttention(states),
     error: states.find((state) => state.error)?.error ?? null,
     windows: usage?.windows ?? [],
@@ -526,6 +543,39 @@ function useConnectionState(
     signInEnvironment,
     signInId: signInEnvironment ? provider.bindings[signInEnvironment.serverId] : undefined,
     signInUsage: states.find((state) => state.environment === signInEnvironment)?.usage,
+    signInCatchingUp: Boolean(
+      states.find((state) => state.environment === signInEnvironment)?.catchingUp,
+    ),
+  };
+}
+
+function resolveInteractiveGenericLogin({
+  baseProviderType,
+  entries,
+  signInEnvironment,
+  signInId,
+  name,
+}: {
+  baseProviderType: string;
+  entries: ReturnType<typeof useProvidersSnapshot>["entries"];
+  signInEnvironment: InstallationEnvironment | undefined;
+  signInId: string | undefined;
+  name: string;
+}): ConnectionDetailContent["login"] {
+  if (baseProviderType === "claude" || baseProviderType === "codex") return null;
+  if (!signInEnvironment || !signInId || signInId === baseProviderType) return null;
+  const baseSnapshotEntry =
+    entries?.find((entry) => entry.provider === baseProviderType) ??
+    entries?.find((entry) => entry.provider === signInId);
+  const baseAccounts = snapshotAccounts(baseSnapshotEntry);
+  if (!baseAccounts || baseAccounts.loginMode === "none") return null;
+  return {
+    serverId: signInEnvironment.serverId,
+    providerId: signInId,
+    name,
+    provider: baseProviderType,
+    providerLabel: baseSnapshotEntry?.label,
+    accounts: baseAccounts,
   };
 }
 
@@ -569,6 +619,15 @@ function ConnectionRow({
   const toggleOpen = useCallback(() => setOpen((value) => !value), []);
   const connection = useConnectionState(account, environments, snapshot.settings);
   const { states, name, signInEnvironment, signInId } = connection;
+  const baseProviderType = primaryDefinition(account, environments).providerType;
+  const signInCatalog = useProvidersSnapshot(signInEnvironment?.serverId ?? null);
+  const interactiveGenericLogin = resolveInteractiveGenericLogin({
+    baseProviderType,
+    entries: signInCatalog.entries,
+    signInEnvironment,
+    signInId,
+    name,
+  });
   const openModels = useProviderSettingsStore((state) => state.open);
   const showModels = useCallback(() => {
     if (signInEnvironment && signInId)
@@ -603,17 +662,25 @@ function ConnectionRow({
     [account, snapshot, save, primary, name, automaticSupported],
   );
   const summary = usageSummary(connection.windows);
-  // Errors, undelivered keys and pending sign-ins ask something of the owner, so they always show.
-  const notices = {
-    error: connection.error,
-    delivery: describeSecretDelivery(secrets),
-    signIns: pendingSignIns(secrets, states),
-  };
+  // Errors, undelivered keys and pending sign-ins ask something of the owner, so they always show,
+  // except on a connection the owner has switched off: it asks for nothing until switched on.
+  const notices = account.enabled
+    ? {
+        error: connection.error,
+        delivery: describeSecretDelivery(secrets),
+        signIns: pendingSignIns(secrets, states),
+      }
+    : { error: null, delivery: null, signIns: [] };
+  let cliLoginProvider: string | null = null;
+  if (account.id === "default/claude") cliLoginProvider = "Claude";
+  else if (account.id === "default/antigravity") cliLoginProvider = "Antigravity";
   // Only passive detail waits behind the disclosure.
-  const detail = {
-    cliLogin: account.id === "default/claude",
+  // An off connection has nothing to disclose; the switch and menu stay.
+  const detail: ConnectionDetailContent = {
+    cliLogin: account.enabled ? cliLoginProvider : null,
     // The usage bars, which also carry the summary the compact layout leaves off the line.
     windows: connection.windows,
+    login: account.enabled ? interactiveGenericLogin : null,
   };
   const hasDetails = connectionHasDetails(detail);
   return (
@@ -643,7 +710,7 @@ function ConnectionRow({
           </Text>
         ) : null}
         <View style={styles.controls}>
-          {signInEnvironment && signInId ? (
+          {account.enabled && signInEnvironment && signInId && !connection.signInCatchingUp ? (
             <ProviderReconnectControl
               serverId={signInEnvironment.serverId}
               providerId={signInId}
@@ -675,13 +742,21 @@ function ConnectionRow({
 }
 
 interface ConnectionDetailContent {
-  cliLogin: boolean;
+  cliLogin: string | null;
   windows: readonly ProviderUsageWindow[];
+  login?: {
+    serverId: string;
+    providerId: string;
+    name: string;
+    provider: string;
+    providerLabel?: string;
+    accounts: ProviderAccountMetadata;
+  } | null;
 }
 
 /** Only offer the disclosure when there is something under it. */
 function connectionHasDetails(detail: ConnectionDetailContent): boolean {
-  return Boolean(detail.cliLogin || detail.windows.length);
+  return Boolean(detail.cliLogin || detail.windows.length || detail.login);
 }
 
 /** The name and status, which open the row's details when it has any. */
@@ -783,11 +858,22 @@ function ConnectionDetails({
   accountId,
   cliLogin,
   windows,
+  login,
 }: ConnectionDetailContent & { accountId: string }) {
   return (
     <View style={styles.connectionDetails} testID={`provider-connection-details-${accountId}`}>
       {cliLogin ? (
-        <Text style={settingsStyles.rowHint}>Uses the existing Claude CLI login.</Text>
+        <Text style={settingsStyles.rowHint}>{`Uses the existing ${cliLogin} CLI login.`}</Text>
+      ) : null}
+      {login ? (
+        <ProviderLoginPanel
+          serverId={login.serverId}
+          providerId={login.providerId}
+          name={login.name}
+          provider={login.provider}
+          providerLabel={login.providerLabel}
+          accounts={login.accounts}
+        />
       ) : null}
       {windows.length ? (
         <View style={styles.usage} testID={`provider-connection-usage-${accountId}`}>
@@ -1150,6 +1236,7 @@ function EnvironmentAccessSheet({
             key={environment.serverId}
             provider={provider}
             environment={environment}
+            on={account.enabled}
             snapshot={snapshot}
             first={index === 0}
             busy={busy}
@@ -1212,6 +1299,7 @@ function EnvironmentRepairRow({
 function EnvironmentAccessRow({
   provider,
   environment,
+  on,
   snapshot,
   first,
   busy,
@@ -1219,12 +1307,14 @@ function EnvironmentAccessRow({
 }: {
   provider: InstallationProvider;
   environment: InstallationEnvironment;
+  /** Whether the connection's own switch reads on. */
+  on: boolean;
   snapshot: InstallationSettingsSnapshot & { settings: InstallationSettings };
   first: boolean;
   busy: boolean;
   save(update: InstallationSettingsUpdate): void;
 }) {
-  const state = useEnvironmentState(provider, environment, snapshot.settings);
+  const state = useEnvironmentState(provider, environment, snapshot.settings, on);
   const localId = provider.bindings[environment.serverId];
   const excluded = isExcluded(snapshot.settings, environment.serverId, provider.id);
   const location = environmentLabel(environment);
@@ -1260,7 +1350,10 @@ function EnvironmentAccessRow({
       <View style={styles.connectionHeading}>
         <View style={settingsStyles.rowContent}>
           <Text style={settingsStyles.rowTitle}>{location}</Text>
-          <Text style={settingsStyles.rowHint}>{state?.label ?? "Checking"}</Text>
+          {/* A connection switched off has no per-environment status; its row says "Off". */}
+          {state?.kind === "off" ? null : (
+            <Text style={settingsStyles.rowHint}>{state?.label ?? "Checking"}</Text>
+          )}
           <SettingsStatusLine message={!excluded ? state?.error : null} />
         </View>
         <View style={styles.controls}>
@@ -1428,7 +1521,14 @@ function ProviderProfiles({
       },
     ]).get(providerType) ?? (hostId ? { serverId: hostId, provider: providerType } : null);
   if (!target) return null;
-  return <SharedProviderSection serverId={target.serverId} provider={target.provider} embedded />;
+  return (
+    <SharedProviderSection
+      serverId={target.serverId}
+      provider={target.provider}
+      listProviderType={providerType}
+      embedded
+    />
+  );
 }
 
 function RemoveProviderRow({
@@ -1454,7 +1554,7 @@ function RemoveProviderRow({
       expectedRevision: snapshot.revision,
       settings: {
         providerDefinitions: snapshot.settings.providerDefinitions?.map((entry) =>
-          entry.providerType === family.id
+          entry.providerType === family.id && entry.accountSetup?.provider !== "gateway"
             ? {
                 ...entry,
                 removed: true,

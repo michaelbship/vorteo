@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import type { ProviderUsageReaderId } from "@getpaseo/protocol/provider-manifest";
 import type { ProviderUsage } from "../../server/messages.js";
 import type { ClaudeLimitObservationReader } from "../../server/agent/providers/claude/limit-observation.js";
 
@@ -37,6 +38,7 @@ export interface ProviderUsageFetcherFactoryOptions {
 }
 
 export interface ProviderUsageFetcherManifestEntry {
-  readonly providerId: string;
+  /** A new built-in reader adds its provider to PROVIDER_USAGE_READER_IDS in the protocol. */
+  readonly providerId: ProviderUsageReaderId;
   create(options: ProviderUsageFetcherFactoryOptions): ProviderUsageFetcher;
 }

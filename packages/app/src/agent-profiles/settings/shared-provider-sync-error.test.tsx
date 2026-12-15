@@ -41,6 +41,11 @@ vi.mock("@/components/ui/button", () => ({
   Button: ({ children }: { children: ReactNode }) => <button type="button">{children}</button>,
 }));
 vi.mock("./agent-profile-row", () => ({ AgentProfileRow: () => null }));
+// No shared profile list here: the per-provider editor path, as on an older coordinator.
+vi.mock("@/execution-installation/profile-library", () => ({
+  useProfileLibrary: () => ({ library: undefined }),
+}));
+vi.mock("./provider-profiles-read-only", () => ({ ProviderProfilesReadOnly: () => null }));
 vi.mock("@/components/adaptive-modal-sheet", () => ({ AdaptiveModalSheet: () => null }));
 vi.mock("@/components/settings/settings-expansion", () => ({
   SettingsExpansionHeader: () => null,

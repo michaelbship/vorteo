@@ -177,6 +177,10 @@ export function renderPlannedPlist(plan: SessionHostPlan): string {
   });
 }
 
+function hostCurrentReleaseLink(config: InstallationConfig): string | undefined {
+  return config.sourceUpdates?.currentReleaseLink ?? config.deployment?.hostReleaseLink;
+}
+
 /**
  * Computes the exact plan for an operation from the coordinator's own configuration. Approval
  * binds its hash, and dispatch computes it again and refuses any difference.
@@ -187,10 +191,7 @@ export async function deriveSessionHostPlan(input: {
   ports: SessionHostPorts;
 }): Promise<SessionHostPlan> {
   const { config, operation, ports } = input;
-  const current = requireConfigured(
-    config.sourceUpdates?.currentReleaseLink,
-    "source updates through the current release link",
-  );
+  const current = requireConfigured(hostCurrentReleaseLink(config), "a Host current release link");
   const validation = requireConfigured(config.host.startupValidation, "Host startup validation");
   const service = hostService(config);
   if (service.uid !== ports.uid)
@@ -642,7 +643,7 @@ export async function inspectSessionHost(input: {
   detail: boolean;
 }): Promise<SessionHostStatus> {
   const { config, ports } = input;
-  const current = config.sourceUpdates?.currentReleaseLink;
+  const current = hostCurrentReleaseLink(config);
   const supported = current
     ? await ports.exists(path.join(current, SESSION_HOST_ENTRYPOINT))
     : false;

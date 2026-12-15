@@ -178,6 +178,7 @@ const settings = createInstallationSettings(
   config,
   assertRegistrationReadiness,
   daemonConnections.connect,
+  (message) => logger.warn(message),
 );
 let stopProfileSynchronization: (() => void) | undefined;
 let stopSettingsReconciliation: (() => void) | undefined;
@@ -254,7 +255,15 @@ const claudeSetupTimer = setInterval(() => {
 }, 5000);
 claudeSetupTimer.unref();
 // Static provider secrets (API keys and tokens) are stored here once and delivered everywhere.
-const providerSecrets = createProviderSecretsRuntime(config, settings, assertRegistrationReadiness);
+const providerSecrets = createProviderSecretsRuntime(
+  config,
+  settings,
+  assertRegistrationReadiness,
+  {
+    connect: daemonConnections.connect,
+    warn: (message) => logger.warn(message),
+  },
+);
 const providerSecretsTimer = setInterval(() => {
   if (!synchronizing) return;
   void providerSecrets

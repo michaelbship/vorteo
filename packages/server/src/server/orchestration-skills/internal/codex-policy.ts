@@ -17,24 +17,25 @@ export interface NativeSkill {
  */
 export async function codexSkillFilter(snapshot: SkillSnapshot, catalog: NativeSkill[]) {
   const paths = new Set<string>();
+  const pathsBySkill = new Map<SkillSnapshot["skills"][number], string>();
   for (const skill of snapshot.skills) {
     const exact = path.join(skill.path, "SKILL.md");
-    if (catalog.some((entry) => entry.path === exact)) {
-      paths.add(exact);
-      continue;
-    }
-    const copies = await equivalentCopies(skill, catalog);
+    const copies = catalog.some((entry) => entry.path === exact)
+      ? [exact]
+      : await equivalentCodexSkillPaths(skill, catalog);
     if (!copies.length)
       throw new SkillLibraryError(
         "undiscovered_skill",
         `Provider did not discover selected skill ${skill.name}`,
       );
     for (const copy of copies) paths.add(copy);
+    pathsBySkill.set(skill, JSON.stringify([...new Set(copies)].sort()));
   }
-  return catalog.map((entry) => ({ path: entry.path, enabled: paths.has(entry.path) }));
+  const filter = catalog.map((entry) => ({ path: entry.path, enabled: paths.has(entry.path) }));
+  return { filter, pathsBySkill };
 }
 
-async function equivalentCopies(
+export async function equivalentCodexSkillPaths(
   skill: SkillSnapshot["skills"][number],
   catalog: NativeSkill[],
 ): Promise<string[]> {

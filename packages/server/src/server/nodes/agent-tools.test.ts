@@ -9,6 +9,7 @@ import type { ExecutionNodeRegistry } from "./registry.js";
 import { createPaseoToolCatalog } from "../agent/tools/paseo-tools.js";
 import type { PaseoToolConfig, PaseoToolResult } from "../agent/tools/types.js";
 import { executionNodesGuidance } from "../agent/system-prompt.js";
+import { applyRepinnedFingerprintsToConfig } from "../agent/agent-manager.js";
 import { resolveThreadExecutionNodeBinding } from "../session.js";
 
 const tempDirs: string[] = [];
@@ -649,6 +650,31 @@ describe("registerExecutionNodeTools", () => {
       attachedNodeIds: ["node_m5"],
       nodes: [],
     });
+  });
+
+  it("propagates re-pinned certificate fingerprints to descendants holding the old pin without widening (F6)", () => {
+    const childConfig: {
+      provider: "codex";
+      cwd: string;
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+    } = {
+      provider: "codex",
+      cwd: "/tmp",
+      attachedNodeIds: ["node_a"],
+      attachedNodeFingerprints: { node_a: "fp_a_old" },
+    };
+    const updated = applyRepinnedFingerprintsToConfig(childConfig, ["node_a", "node_b"], {
+      node_a: "fp_a_new",
+      node_b: "fp_b_new",
+    });
+    expect(updated).toEqual(["node_a"]);
+    expect(childConfig.attachedNodeIds).toEqual(["node_a"]);
+    expect(childConfig.attachedNodeFingerprints).toEqual({ node_a: "fp_a_new" });
+    // Second pass is a no-op once already matching
+    expect(
+      applyRepinnedFingerprintsToConfig(childConfig, ["node_a"], { node_a: "fp_a_new" }),
+    ).toEqual([]);
   });
 
   it("emits primary and attached node guidance only when nodes are configured", () => {

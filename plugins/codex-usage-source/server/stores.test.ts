@@ -260,3 +260,20 @@ test("OMP fetch re-reads its row after rotation and skips a newly disabled login
     ),
   ).rejects.toThrow("login store no longer exists");
 });
+
+test("leaves out a switched-off provider's own login and keeps the other harnesses' logins", async () => {
+  await json(join(home, ".codex", "auth.json"), {
+    tokens: { access_token: "fixture-base", account_id: "base-account" },
+  });
+  await json(join(home, ".pi", "agent", "auth.json"), {
+    "openai-codex": { type: "oauth", access: "fixture-pi", accountId: "pi-account" },
+  });
+  const stores = async (switchedOff: string[]) =>
+    (await discover({ kind: "global", switchedOff }, lookup()))
+      .map((account) => (account.input as Parameters<typeof fetchUsage>[0]).route.store)
+      .sort();
+  expect(await stores([])).toEqual(["codex", "pi"]);
+  // Base Codex switched off: its login is never read, Pi's OpenAI login still is.
+  expect(await stores(["codex"])).toEqual(["pi"]);
+  expect(await stores(["pi"])).toEqual(["codex"]);
+});

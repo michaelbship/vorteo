@@ -22,40 +22,43 @@ import (
 // LocalStatusResponse is served over the private 0600 Unix domain control socket
 // (<stateDir>/control.sock) for local companions such as the macOS menu bar app.
 type LocalStatusResponse struct {
-	OK               bool                      `json:"ok"`
-	NodeID           string                    `json:"nodeId"`
-	Name             string                    `json:"name"`
-	Version          string                    `json:"version"`
-	Profile          protocol.ExecutionProfile `json:"profile"`
-	Fingerprint      string                    `json:"fingerprint"`
-	ListenAddr       string                    `json:"listenAddr"`
-	Endpoint         string                    `json:"endpoint,omitempty"`
-	StateDir         string                    `json:"stateDir"`
-	PID              int                       `json:"pid"`
-	ActivePeers      int                       `json:"activePeers"`
+	OK                   bool                      `json:"ok"`
+	NodeID               string                    `json:"nodeId"`
+	Name                 string                    `json:"name"`
+	Version              string                    `json:"version"`
+	Profile              protocol.ExecutionProfile `json:"profile"`
+	Fingerprint          string                    `json:"fingerprint"`
+	ListenAddr           string                    `json:"listenAddr"`
+	Endpoint             string                    `json:"endpoint,omitempty"`
+	StateDir             string                    `json:"stateDir"`
+	PID                  int                       `json:"pid"`
+	ActivePeers          int                       `json:"activePeers"`
 	Draining             bool                      `json:"draining"`
 	LocalPaused          bool                      `json:"localPaused"`
 	BatteryPaused        bool                      `json:"batteryPaused"`
 	PauseOnBattery       bool                      `json:"pauseOnBattery"`
 	KeepAwakeOnAC        bool                      `json:"keepAwakeOnAC"`
 	AwakeAssertionActive bool                      `json:"awakeAssertionActive"`
+	AllowHostUpdates     bool                      `json:"allowHostUpdates"`
+	UpdateState          string                    `json:"updateState,omitempty"`
+	UpdateError          string                    `json:"updateError,omitempty"`
 	Power                sys.PowerStatus           `json:"power"`
-	ActiveJobs       int                       `json:"activeJobs"`
-	QueuedJobs       int                       `json:"queuedJobs"`
-	PausedJobs       int                       `json:"pausedJobs"`
-	WorkerRSSMiB     int64                     `json:"workerRssMiB"`
-	CPUCores         int                       `json:"cpuCores"`
-	Load1            float64                   `json:"load1"`
-	Load5            float64                   `json:"load5"`
-	TotalMemoryMiB   int64                     `json:"totalMemoryMiB"`
-	FreeMemoryMiB    int64                     `json:"freeMemoryMiB"`
-	DiskFreeBytes    int64                     `json:"diskFreeBytes"`
-	MinFreeDiskBytes int64                     `json:"minFreeDiskBytes"`
-	Pressure         protocol.PressureLevel    `json:"pressure"`
-	LadderRung       int                       `json:"ladderRung"`
-	Governor         string                    `json:"governor"`
-	Jobs             []sched.LocalJobSummary   `json:"jobs"`
-	ObservedAt       int64                     `json:"observedAt"`
+	ActiveJobs           int                       `json:"activeJobs"`
+	QueuedJobs           int                       `json:"queuedJobs"`
+	PausedJobs           int                       `json:"pausedJobs"`
+	WorkerRSSMiB         int64                     `json:"workerRssMiB"`
+	CPUCores             int                       `json:"cpuCores"`
+	Load1                float64                   `json:"load1"`
+	Load5                float64                   `json:"load5"`
+	TotalMemoryMiB       int64                     `json:"totalMemoryMiB"`
+	FreeMemoryMiB        int64                     `json:"freeMemoryMiB"`
+	DiskFreeBytes        int64                     `json:"diskFreeBytes"`
+	MinFreeDiskBytes     int64                     `json:"minFreeDiskBytes"`
+	Pressure             protocol.PressureLevel    `json:"pressure"`
+	LadderRung           int                       `json:"ladderRung"`
+	Governor             string                    `json:"governor"`
+	Jobs                 []sched.LocalJobSummary   `json:"jobs"`
+	ObservedAt           int64                     `json:"observedAt"`
 }
 
 // LocalControlSocketPath returns the default private Unix domain socket path for a state dir.
@@ -88,6 +91,7 @@ func (d *NodeDaemon) StartLocalControl(ctx context.Context, sockPath string) err
 	mux.HandleFunc("GET /local/status", d.handleLocalStatus)
 	mux.HandleFunc("POST /local/pause", d.handleLocalPause)
 	mux.HandleFunc("POST /local/preferences", d.handleLocalPreferences)
+	mux.HandleFunc("POST /local/update", d.handleLocalUpdate)
 
 	srv := &http.Server{
 		Handler:           mux,
@@ -122,41 +126,45 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 	if sharedFree := d.Scheduler.GovernorSharedDiskFree(); sharedFree > 0 && (tel.DiskFreeBytes == 0 || sharedFree < tel.DiskFreeBytes) {
 		tel.DiskFreeBytes = sharedFree
 	}
+	updateState, updateErr := d.updater.snapshot()
 	return LocalStatusResponse{
-		OK:               true,
-		NodeID:           cfg.NodeID,
-		Name:             cfg.Name,
-		Version:          BuildVersion,
-		Profile:          cfg.Profile,
-		Fingerprint:      d.Store.FP,
-		ListenAddr:       cfg.ListenAddr,
-		Endpoint:         sys.ResolveReachableEndpoint(cfg.ListenAddr),
-		StateDir:         d.Store.Root,
-		PID:              os.Getpid(),
-		ActivePeers:      len(d.Store.ActivePeers()),
+		OK:                   true,
+		NodeID:               cfg.NodeID,
+		Name:                 cfg.Name,
+		Version:              BuildVersion,
+		Profile:              cfg.Profile,
+		Fingerprint:          d.Store.FP,
+		ListenAddr:           cfg.ListenAddr,
+		Endpoint:             sys.ResolveReachableEndpoint(cfg.ListenAddr),
+		StateDir:             d.Store.Root,
+		PID:                  os.Getpid(),
+		ActivePeers:          len(d.Store.ActivePeers()),
 		Draining:             ps.Draining,
 		LocalPaused:          ps.LocalPaused,
 		BatteryPaused:        batteryPaused,
 		PauseOnBattery:       cfg.PauseOnBattery,
 		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
 		AwakeAssertionActive: ps.AwakeAssertionActive,
+		AllowHostUpdates:     cfg.HostUpdatesAllowed(),
+		UpdateState:          updateState,
+		UpdateError:          updateErr,
 		Power:                power,
-		ActiveJobs:       ps.ActiveJobs,
-		QueuedJobs:       ps.QueuedJobs,
-		PausedJobs:       ps.PausedJobs,
-		WorkerRSSMiB:     ps.WorkerRSSMiB,
-		CPUCores:         tel.CPUCores,
-		Load1:            tel.Load1,
-		Load5:            tel.Load5,
-		TotalMemoryMiB:   tel.TotalMemoryMiB,
-		FreeMemoryMiB:    tel.FreeMemoryMiB,
-		DiskFreeBytes:    tel.DiskFreeBytes,
-		MinFreeDiskBytes: cfg.MinFreeDiskBytes,
-		Pressure:         ps.Level,
-		LadderRung:       ps.LadderRung,
-		Governor:         govName,
-		Jobs:             d.Scheduler.LocalJobs(),
-		ObservedAt:       time.Now().Unix(),
+		ActiveJobs:           ps.ActiveJobs,
+		QueuedJobs:           ps.QueuedJobs,
+		PausedJobs:           ps.PausedJobs,
+		WorkerRSSMiB:         ps.WorkerRSSMiB,
+		CPUCores:             tel.CPUCores,
+		Load1:                tel.Load1,
+		Load5:                tel.Load5,
+		TotalMemoryMiB:       tel.TotalMemoryMiB,
+		FreeMemoryMiB:        tel.FreeMemoryMiB,
+		DiskFreeBytes:        tel.DiskFreeBytes,
+		MinFreeDiskBytes:     cfg.MinFreeDiskBytes,
+		Pressure:             ps.Level,
+		LadderRung:           ps.LadderRung,
+		Governor:             govName,
+		Jobs:                 d.Scheduler.LocalJobs(),
+		ObservedAt:           time.Now().Unix(),
 	}
 }
 

@@ -40,22 +40,29 @@ interface StoredNodeRecord {
   lastError?: string | null;
 }
 
+function buildStatusOptionalFields(st: NodeWireStatus): Partial<NodeSummary> {
+  const fields: Partial<NodeSummary> = {};
+  if (st.toolchains) fields.toolchains = st.toolchains;
+  if (st.telemetry) fields.telemetry = st.telemetry;
+  if (st.fairShare) fields.fairShare = st.fairShare;
+  if (st.updateState) fields.updateState = st.updateState;
+  if (st.updateError) fields.updateError = st.updateError;
+  if (st.tailscaleKey?.warning) fields.tailscaleWarning = st.tailscaleKey.warning;
+  return fields;
+}
+
 function buildOptionalNodeFields(
   rec: StoredNodeRecord,
   st: NodeWireStatus | undefined,
   head: WitnessHead,
 ): Partial<NodeSummary> {
-  const extra: Partial<NodeSummary> = {};
+  const extra: Partial<NodeSummary> = st ? buildStatusOptionalFields(st) : {};
   const allowedRoots = st?.allowedRoots ?? rec.allowedRoots;
   const defaultRoot = st?.defaultRoot ?? rec.defaultRoot;
   const auditHeadId = head.id || st?.auditHeadId;
   if (allowedRoots) extra.allowedRoots = allowedRoots;
   if (defaultRoot) extra.defaultRoot = defaultRoot;
-  if (st?.toolchains) extra.toolchains = st.toolchains;
-  if (st?.telemetry) extra.telemetry = st.telemetry;
-  if (st?.fairShare) extra.fairShare = st.fairShare;
   if (auditHeadId) extra.auditHeadId = auditHeadId;
-  if (st?.tailscaleKey?.warning) extra.tailscaleWarning = st.tailscaleKey.warning;
   return extra;
 }
 
@@ -114,6 +121,7 @@ export class ExecutionNodeRegistry {
   constructor(
     private readonly paseoHome: string,
     private readonly hostInfo: { serverId: string; label: string; defaultEndpoint?: string },
+    private readonly logger?: { warn(obj: Record<string, unknown>, msg: string): void },
   ) {
     this.nodesFile = path.join(paseoHome, "nodes.json");
     this.witness = new NodeAuditWitness(paseoHome);
@@ -189,6 +197,22 @@ export class ExecutionNodeRegistry {
     if (!NODE_ID_REGEX.test(nodeId)) {
       throw new Error(
         `Invalid nodeId "${nodeId}": must start with an alphanumeric character and contain only letters, digits, '.', '_', or '-' (max 96 chars)`,
+      );
+    }
+    const existing = this.records.get(nodeId);
+    if (existing && existing.fingerprint !== fingerprint) {
+      if (!input.replaceExisting) {
+        throw new Error(
+          `Execution node "${nodeId}" is already registered with a different certificate fingerprint (${existing.fingerprint.slice(0, 12)} vs ${fingerprint.slice(0, 12)}). Remove the existing node first or pass replaceExisting to replace its certificate.`,
+        );
+      }
+      this.logger?.warn(
+        {
+          nodeId,
+          previousFingerprintPrefix: existing.fingerprint.slice(0, 12),
+          newFingerprintPrefix: fingerprint.slice(0, 12),
+        },
+        "execution-nodes: replacing existing node certificate fingerprint",
       );
     }
     const record: StoredNodeRecord = {
@@ -273,6 +297,31 @@ export class ExecutionNodeRegistry {
     await this.refreshOne(nodeId);
     const updated = this.requireRecord(nodeId);
     return buildNodeSummary(updated, this.witness.getCachedHead(nodeId, updated.fingerprint));
+  }
+
+  async updateNode(
+    nodeId: string,
+    options?: { tag?: string; channel?: "beta" | "stable"; dryRun?: boolean },
+  ): Promise<{
+    result: {
+      accepted: boolean;
+      status: string;
+      currentVersion: string;
+      targetVersion?: string;
+      channel?: string;
+      message?: string;
+    };
+    node: NodeSummary;
+  }> {
+    await this.ensureReady();
+    const rec = this.requireRecord(nodeId);
+    const result = await this.client.requestUpdate(this.targetFor(rec), options);
+    await this.refreshOne(nodeId);
+    const updated = this.requireRecord(nodeId);
+    return {
+      result,
+      node: buildNodeSummary(updated, this.witness.getCachedHead(nodeId, updated.fingerprint)),
+    };
   }
 
   async syncAndListAudit(

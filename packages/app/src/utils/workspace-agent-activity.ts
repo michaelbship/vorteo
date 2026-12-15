@@ -1,6 +1,13 @@
 import type { Agent, WorkspaceDescriptor } from "@/stores/session-store";
 import { isWorkspaceRootAgent } from "@/subagents/policies";
-import { deriveSidebarStateBucket } from "./sidebar-agent-state";
+import { openQuestionCount } from "@/open-questions/model";
+import { showsReviewWait } from "@/task-checklist/review-wait";
+import {
+  STATUS_KEY_ORDER,
+  deriveSidebarStateBucket,
+  type SidebarStateBucket,
+  type SidebarStatusKeyState,
+} from "./sidebar-agent-state";
 
 export interface WorkspaceAgentActivity {
   agentId: string;
@@ -47,6 +54,171 @@ function workspaceAgentStatus(agent: Agent): Agent["status"] {
   return agent.status === "running" ? "idle" : agent.status;
 }
 
+/**
+ * The state one thread is shown in by itself: its tab, and its line when a workspace's threads are
+ * folded out in the sidebar. The base per-thread rule lives here so the two start from the same state;
+ * the line adds its own sub-agent and review overlays (`threadRow`).
+ */
+export function deriveThreadStateBucket(agent: Agent): SidebarStateBucket {
+  return deriveSidebarStateBucket({
+    status: workspaceAgentStatus(agent),
+    pendingPermissionCount: agent.pendingPermissions.length,
+    requiresAttention: agent.requiresAttention,
+    attentionReason: agent.attentionReason,
+  });
+}
+
+/** One of a workspace's threads, as a line under its sidebar row. */
+export interface WorkspaceThreadRow {
+  agentId: string;
+  title: string | null;
+  state: SidebarStatusKeyState;
+  openQuestions: number;
+  /** When it entered its state, as far as the app knows: newest first within a state. */
+  enteredAt: Date;
+}
+
+const NO_PENDING_ARCHIVE: ReadonlySet<string> = new Set();
+const NO_THREAD_ROWS: readonly WorkspaceThreadRow[] = [];
+
+/** A sub-agent whose turn is live: it counts as work for the thread that started it. */
+function isSubagentWorking(agent: Agent): boolean {
+  const bucket = deriveThreadStateBucket(agent);
+  return bucket === "running" || bucket === "needs_input";
+}
+
+/**
+ * The thread a working sub-agent works for: the root of its chain inside its own workspace, at any
+ * depth. The daemon counts such work as Working for the workspace's own mark, so the thread that
+ * started it shows Working too. Parents are looked up in the whole host map: a parent can live in
+ * another workspace, which is what makes its child a thread of its own.
+ */
+function threadWorkedForBy(subagent: Agent, agents: ReadonlyMap<string, Agent>): Agent | null {
+  const seen = new Set<string>([subagent.id]);
+  let current = subagent;
+  while (current.parentAgentId) {
+    const parent = agents.get(current.parentAgentId);
+    if (!parent || parent.archivedAt || seen.has(parent.id)) break;
+    if (isWorkspaceRootAgent(current, parent)) break;
+    seen.add(parent.id);
+    current = parent;
+  }
+  const currentParent = current.parentAgentId ? agents.get(current.parentAgentId) : undefined;
+  return current !== subagent && isWorkspaceRootAgent(current, currentParent) ? current : null;
+}
+
+function threadRow(agent: Agent, hasWorkingSubagent: boolean): WorkspaceThreadRow {
+  const own = deriveThreadStateBucket(agent);
+  const bucket = hasWorkingSubagent && (own === "attention" || own === "done") ? "running" : own;
+  const reviewSteps = (agent.tasks ?? []).filter(
+    (task) => task.status === "review" && !task.completed,
+  ).length;
+  return {
+    agentId: agent.id,
+    title: agent.title ?? null,
+    state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
+    openQuestions: openQuestionCount(agent.questions),
+    enteredAt: agent.attentionTimestamp ?? agent.updatedAt,
+  };
+}
+
+function compareThreadRows(left: WorkspaceThreadRow, right: WorkspaceThreadRow): number {
+  return (
+    STATUS_KEY_ORDER.indexOf(left.state) - STATUS_KEY_ORDER.indexOf(right.state) ||
+    right.enteredAt.getTime() - left.enteredAt.getTime() ||
+    left.agentId.localeCompare(right.agentId)
+  );
+}
+
+type ThreadRowsByWorkspace = ReadonlyMap<string, readonly WorkspaceThreadRow[]>;
+
+const threadRowIndexes = new WeakMap<ReadonlyMap<string, Agent>, ThreadRowsByWorkspace>();
+
+/*
+ * Every workspace row in the sidebar asks for its threads: the count on the row, the lines under
+ * it and the hover card. Building rows per workspace walked the host's whole agent map once per
+ * asker whenever any agent changed, so a title edit cost one walk for each of them. Walk the
+ * map once and keep every workspace's rows until the store replaces the map; the weak key drops
+ * a replaced host's rows with its map.
+ *
+ * Pending archives are left out of the index on purpose. Each asker holds its own pending set,
+ * so keying on it would rebuild the index per asker; `buildWorkspaceThreadRows` filters instead.
+ */
+function threadRowsByWorkspace(agents: ReadonlyMap<string, Agent>): ThreadRowsByWorkspace {
+  const cached = threadRowIndexes.get(agents);
+  if (cached) return cached;
+  const threads = new Map<string, Agent[]>();
+  const workingSubagents: Agent[] = [];
+  for (const agent of agents.values()) {
+    if (agent.archivedAt || !agent.workspaceId) continue;
+    const parentAgent = agent.parentAgentId ? agents.get(agent.parentAgentId) : undefined;
+    if (isWorkspaceRootAgent(agent, parentAgent)) {
+      const workspaceThreads = threads.get(agent.workspaceId);
+      if (workspaceThreads) workspaceThreads.push(agent);
+      else threads.set(agent.workspaceId, [agent]);
+    }
+    if (agent.parentAgentId && isSubagentWorking(agent)) workingSubagents.push(agent);
+  }
+  const withWorkingSubagents = new Set<string>();
+  for (const subagent of workingSubagents) {
+    const thread = threadWorkedForBy(subagent, agents);
+    // Work counts for a thread of the sub-agent's own workspace only.
+    if (thread && thread.workspaceId === subagent.workspaceId) withWorkingSubagents.add(thread.id);
+  }
+  const index = new Map<string, readonly WorkspaceThreadRow[]>();
+  for (const [workspaceId, workspaceThreads] of threads) {
+    index.set(
+      workspaceId,
+      workspaceThreads
+        .map((agent) => threadRow(agent, withWorkingSubagents.has(agent.id)))
+        .sort(compareThreadRows),
+    );
+  }
+  threadRowIndexes.set(agents, index);
+  return index;
+}
+
+/**
+ * A workspace's own threads (unarchived, not subagents of a thread in the same workspace), each in
+ * its own state, or Working while a sub-agent of it in the same workspace works. Need decides the
+ * order (the hover key's order), then the newest first, the same rule every status list follows.
+ * The rows come from one walk of the host's agents shared by every workspace; treat them as
+ * read-only.
+ */
+export function buildWorkspaceThreadRows(
+  agents: ReadonlyMap<string, Agent>,
+  workspaceId: string,
+  pendingArchive: ReadonlySet<string> = NO_PENDING_ARCHIVE,
+): readonly WorkspaceThreadRow[] {
+  const rows = threadRowsByWorkspace(agents).get(workspaceId) ?? NO_THREAD_ROWS;
+  if (pendingArchive.size === 0) return rows;
+  return rows.filter((row) => !pendingArchive.has(row.agentId));
+}
+
+/**
+ * Whether two row lists show the same thing. Rows are rebuilt whenever any agent on the host
+ * changes; a subscriber that keeps its previous list while this holds does not re-render for a
+ * change in another workspace. Dates compare by value: an unchanged thread gets a new row object
+ * but the same instant.
+ */
+export function sameWorkspaceThreadRows(
+  left: readonly WorkspaceThreadRow[],
+  right: readonly WorkspaceThreadRow[],
+): boolean {
+  if (left === right) return true;
+  if (left.length !== right.length) return false;
+  return left.every((row, index) => {
+    const other = right[index];
+    return (
+      row.agentId === other.agentId &&
+      row.title === other.title &&
+      row.state === other.state &&
+      row.openQuestions === other.openQuestions &&
+      row.enteredAt.getTime() === other.enteredAt.getTime()
+    );
+  });
+}
+
 export function buildWorkspaceAgentActivityIndex(
   agents: ReadonlyMap<string, Agent>,
   previous?: ReadonlyMap<string, WorkspaceAgentActivity>,
@@ -68,12 +240,7 @@ export function buildWorkspaceAgentActivityIndex(
     }
     latestActivityAtByWorkspaceId.set(agent.workspaceId, enteredAt);
 
-    const status = deriveSidebarStateBucket({
-      status: workspaceAgentStatus(agent),
-      pendingPermissionCount: agent.pendingPermissions.length,
-      requiresAttention: agent.requiresAttention,
-      attentionReason: agent.attentionReason,
-    });
+    const status = deriveThreadStateBucket(agent);
     const factoryIssue = factoryIssues.get(agent.workspaceId) ?? undefined;
     activityByWorkspaceId.set(agent.workspaceId, {
       agentId: agent.id,

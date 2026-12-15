@@ -4,6 +4,7 @@ import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { MEMORY_POOL_NAME_PATTERN } from "@getpaseo/protocol/provider-config";
+import { gitProcessEnv } from "../../../../utils/git-process-env.js";
 
 const execute = promisify(execFile);
 
@@ -123,7 +124,12 @@ async function configuredCheckout(gitDir: string): Promise<string | null> {
     const { stdout } = await execute(
       "git",
       ["config", "--no-includes", "--file", config, "--null", "--get", "core.worktree"],
-      { timeout: 5_000, maxBuffer: 8192, windowsHide: true },
+      {
+        timeout: 5_000,
+        maxBuffer: 8192,
+        windowsHide: true,
+        env: await gitProcessEnv({ cwd: gitDir }),
+      },
     );
     const worktree = stdout.endsWith("\0") ? stdout.slice(0, -1) : "";
     return worktree ? await realpathIfPresent(path.resolve(gitDir, worktree)) : null;

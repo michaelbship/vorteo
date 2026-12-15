@@ -995,6 +995,70 @@ describe("enable", () => {
     await factory.invoke("factory.project.disable", { projectId: PROJECT });
     expect(schedules.items[0]?.status).toBe("active");
   });
+
+  test("on Vorteo System factory-builds adopts the standing Vorteo :: Builds agent and keeps its system workspace", async () => {
+    await seedSystemProject();
+    await workspaces.writeSystemWorkspace({
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_builds",
+        projectId: PROJECT,
+        cwd: home,
+        kind: "directory",
+        displayName: "builds-runner",
+        title: "Vorteo :: Builds",
+        createdAt: T0,
+        updatedAt: T0,
+      }),
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+    agents.add({
+      id: "system-builds",
+      workspaceId: "wks_builds",
+      labels: { "vorteo.system-agent": "builds-runner" },
+    });
+
+    const factory = service();
+    const state = await enable(factory);
+
+    expect(agents.created).toBe(3);
+    expect(roleAgent(state, "factory-builds")).toBe("system-builds");
+    const buildsWorkspace = await workspaces.get("wks_builds");
+    expect(buildsWorkspace?.factoryMembership).toBeUndefined();
+    expect(buildsWorkspace?.systemMembership).toEqual({ role: "builds-runner" });
+    expect(agents.records.get("system-builds")?.config?.systemPrompt).toContain(
+      "only lifecycle owner",
+    );
+  });
+
+  test("on Vorteo System factory-builds reuses the standing Vorteo :: Builds workspace when no system agent exists yet", async () => {
+    await seedSystemProject();
+    await workspaces.writeSystemWorkspace({
+      ...createPersistedWorkspaceRecord({
+        workspaceId: "wks_builds",
+        projectId: PROJECT,
+        cwd: home,
+        kind: "directory",
+        displayName: "builds-runner",
+        title: "Vorteo :: Builds",
+        createdAt: T0,
+        updatedAt: T0,
+      }),
+      systemMembership: { role: "builds-runner" },
+      standing: true,
+      protected: true,
+    });
+
+    const factory = service();
+    const state = await enable(factory);
+
+    const buildsRole = state.roles.find((entry) => entry.role === "factory-builds");
+    expect(buildsRole?.workspaceId).toBe("wks_builds");
+    const buildsWorkspace = await workspaces.get("wks_builds");
+    expect(buildsWorkspace?.factoryMembership).toBeUndefined();
+    expect(buildsWorkspace?.systemMembership).toEqual({ role: "builds-runner" });
+  });
 });
 
 describe("pause, resume and disable", () => {

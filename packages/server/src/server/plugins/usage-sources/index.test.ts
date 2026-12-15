@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { UsageSourceRegistry } from "./index.js";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -66,6 +66,316 @@ test("#7142: host usage retains distinct Cursor accounts after their individual 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("global discovery tells every source which providers are switched off; an agent's session is asked as before", async () => {
+  const asked: unknown[] = [];
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    {
+      hasAgent: (id) => id === "agent",
+      usageSession: () => ({ provider: "claude-account-1", sessionKey: "agent", env: {} }),
+    },
+    undefined,
+    undefined,
+    () => ["claude"],
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) => {
+      asked.push(scope.kind === "global" ? scope : scope.kind);
+      return scope.kind === "global" ? [] : [{ key: "one", input: {} }];
+    },
+    fetch: async () => ({ status: "available", windows: [] }),
+  });
+  // The source itself leaves switched-off logins alone and keeps other harnesses' logins.
+  await registry.listReports();
+  expect(asked).toEqual([{ kind: "global", switchedOff: ["claude"] }]);
+  // An owner who keeps the base login off still sees usage for agents a connected account runs.
+  expect((await registry.listReports({ agentId: "agent" })).length).toBe(1);
+  expect(asked.at(-1)).toBe("session");
+});
+
+test("a report read by id after its provider is switched off is not fetched", async () => {
+  let off: string[] = [];
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => off,
+  );
+  registry.register({
+    id: "claude",
+    label: "Claude",
+    discover: async (scope) =>
+      scope.kind === "global" && scope.switchedOff?.includes("claude")
+        ? []
+        : [{ key: "one", input: {} }],
+    fetch: async () => {
+      fetches += 1;
+      return { status: "available", windows: [] };
+    },
+  });
+  const [listed] = await registry.listReports();
+  expect(fetches).toBe(1);
+  // A Usage page still open from before the switch asks for this card again.
+  off = ["claude"];
+  expect(await registry.listReports({ reportIds: [listed!.id], forceRefresh: true })).toEqual([]);
+  expect(fetches).toBe(1);
+});
+
+/**
+ * A Codex source that leaves its base login out while "codex" is switched off. Like the real one,
+ * a session names only the harness; a connected account's session differs by its CODEX_HOME.
+ */
+function switchableCodex(options: {
+  fetches: string[];
+  discoveries?: string[];
+  gate?: () => Promise<void>;
+  failing?: () => boolean;
+}) {
+  return {
+    id: "codex",
+    label: "Codex",
+    discover: async (scope: {
+      kind: string;
+      switchedOff?: string[];
+      env?: Record<string, string>;
+    }) => {
+      options.discoveries?.push(scope.kind);
+      if (scope.kind === "session") {
+        const home = scope.env?.CODEX_HOME;
+        return [{ key: home ? "account" : "base", input: home ?? "codex" }];
+      }
+      await options.gate?.();
+      if (options.failing?.()) throw new Error("store unreadable");
+      return scope.switchedOff?.includes("codex") ? [] : [{ key: "base", input: "codex" }];
+    },
+    fetch: async (input: unknown) => {
+      options.fetches.push(String(input));
+      return { status: "available", windows: [] };
+    },
+  };
+}
+
+test("a discovery that started before the switch-off is never published or fetched", async () => {
+  let off: string[] = [];
+  const fetches: string[] = [];
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let first = true;
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => off,
+  );
+  registry.register(
+    switchableCodex({
+      fetches,
+      gate: async () => {
+        if (!first) return;
+        first = false;
+        await held;
+      },
+    }),
+  );
+  const slow = registry.listReports();
+  await Promise.resolve();
+  off = ["codex"];
+  release();
+  expect(await slow).toEqual([]);
+  expect(fetches).toEqual([]);
+});
+
+test("a cached reading is not served once its provider is switched off", async () => {
+  let off: string[] = [];
+  const fetches: string[] = [];
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => off,
+  );
+  registry.register(switchableCodex({ fetches }));
+  const [listed] = await registry.listReports();
+  off = ["codex"];
+  expect(await registry.listReports({ reportIds: [listed!.id] })).toEqual([]);
+  expect(fetches).toEqual(["codex"]);
+});
+
+test("a fetch that finishes after its provider is switched off is neither shown nor kept", async () => {
+  let off: string[] = [];
+  const fetches: string[] = [];
+  let release!: () => void;
+  let held: Promise<void> | null = new Promise<void>((resolve) => (release = resolve));
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => off,
+  );
+  const codex = switchableCodex({ fetches });
+  registry.register({
+    ...codex,
+    fetch: async (input: unknown) => {
+      const gate = held;
+      held = null;
+      if (gate) await gate;
+      return codex.fetch(input);
+    },
+  });
+  const slow = registry.listReports();
+  await vi.waitFor(() => expect(held).toBeNull());
+  off = ["codex"];
+  release();
+  expect(await slow).toEqual([]);
+  // Nothing was cached: switched on again, the login is read afresh.
+  off = [];
+  expect(await registry.listReports()).toHaveLength(1);
+  expect(fetches).toEqual(["codex", "codex"]);
+});
+
+test("logins kept after a failed discovery are not used once their provider is switched off", async () => {
+  let off: string[] = [];
+  let failing = false;
+  const fetches: string[] = [];
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => off,
+  );
+  registry.register(switchableCodex({ fetches, failing: () => failing }));
+  const [listed] = await registry.listReports();
+  expect(fetches).toEqual(["codex"]);
+  off = ["codex"];
+  failing = true;
+  expect(await registry.listReports({ reportIds: [listed!.id], forceRefresh: true })).toEqual([]);
+  expect(await registry.listReports({ forceRefresh: true })).toEqual([]);
+  expect(fetches).toEqual(["codex"]);
+  // With the setting unchanged, a transient failure still keeps the last known login.
+  off = [];
+  failing = false;
+  await registry.listReports();
+  failing = true;
+  expect(await registry.listReports({ forceRefresh: true })).toHaveLength(1);
+});
+
+test("host usage leaves out an agent's login on a provider switched off and keeps a connected account's", async () => {
+  let off: string[] = [];
+  const fetches: string[] = [];
+  // Both sessions name the harness "codex"; only the launch says which account each runs on.
+  const sessions: Record<
+    string,
+    { provider: string; sessionKey: string; env: Record<string, string> }
+  > = {
+    base: { provider: "codex", sessionKey: "base", env: {} },
+    account: { provider: "codex", sessionKey: "account", env: { CODEX_HOME: "/account" } },
+  };
+  const launched: Record<string, string> = { base: "codex", account: "codex-account-1" };
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    {
+      hasAgent: (id) => id in sessions,
+      usageSession: (id) => sessions[id] ?? null,
+      usageAccount: (id) => launched[id] ?? null,
+    },
+    undefined,
+    undefined,
+    () => off,
+  );
+  registry.register(switchableCodex({ fetches }));
+  await registry.listReports({ agentId: "base" });
+  await registry.listReports({ agentId: "account" });
+  off = ["codex"];
+  fetches.length = 0;
+  const host = await registry.listReports({ forceRefresh: true });
+  expect(host.map((entry) => entry.id)).toEqual(["codex:account"]);
+  expect(fetches).toEqual(["/account"]);
+  // Switching off only the connected account leaves the base login's agent reporting.
+  off = ["codex-account-1"];
+  fetches.length = 0;
+  expect((await registry.listReports({ agentId: "base", forceRefresh: true })).length).toBe(1);
+  expect(await registry.listReports({ agentId: "account", forceRefresh: true })).toEqual([]);
+  expect(fetches).toEqual(["codex"]);
+});
+
+test("a switched-off agent's first meter query asks no source and reads nothing", async () => {
+  const fetches: string[] = [];
+  const discoveries: string[] = [];
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    {
+      hasAgent: (id) => id === "agent",
+      usageSession: () => ({ provider: "codex", sessionKey: "agent", env: {} }),
+      usageAccount: () => "codex",
+    },
+    undefined,
+    undefined,
+    () => ["codex"],
+  );
+  registry.register(switchableCodex({ fetches, discoveries }));
+  expect(await registry.listReports({ agentId: "agent" })).toEqual([]);
+  expect(discoveries).toEqual([]);
+  expect(fetches).toEqual([]);
+});
+
+test("a refresh after an unrelated switch still gets a report while an older fetch is pending", async () => {
+  let off: string[] = [];
+  const fetches: string[] = [];
+  let release!: () => void;
+  let held: Promise<void> | null = new Promise<void>((resolve) => (release = resolve));
+  const registry = new UsageSourceRegistry(
+    Date.now,
+    300_000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => off,
+  );
+  const codex = switchableCodex({ fetches });
+  registry.register({
+    ...codex,
+    fetch: async (input: unknown) => {
+      const gate = held;
+      held = null;
+      if (gate) await gate;
+      return codex.fetch(input);
+    },
+  });
+  const older = registry.listReports();
+  await vi.waitFor(() => expect(held).toBeNull());
+  off = ["copilot"];
+  const followUp = registry.listReports();
+  release();
+  // The older fetch ran under the previous setting and is discarded; the follow-up is not.
+  expect(await followUp).toHaveLength(1);
+  expect(await older).toEqual([]);
 });
 
 function source(input: {

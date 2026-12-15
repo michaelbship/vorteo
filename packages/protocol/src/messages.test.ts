@@ -206,6 +206,14 @@ describe("provider usage list message contract", () => {
                 resetsAt: "2026-07-03T00:00:00.000Z",
                 tone: "ok",
               },
+              {
+                id: "weekly",
+                label: "Weekly",
+                usedPct: 60,
+                resetsAt: "2026-06-22T00:00:00.000Z",
+                lengthMs: 604_800_000,
+                forecast: { pctPerHour: 1.25, runsOutAt: "2026-06-20T08:00:00.000Z" },
+              },
             ],
             balances: [
               {
@@ -228,6 +236,12 @@ describe("provider usage list message contract", () => {
     }
     expect(parsed.payload.providers[0]?.providerId).toBe("glm");
     expect(parsed.payload.providers[0]?.windows[0]?.label).toBe("Biweekly");
+    // Daemons that forecast pace send it beside the reading; older ones leave it out.
+    expect(parsed.payload.providers[0]?.windows[0]?.forecast).toBeUndefined();
+    expect(parsed.payload.providers[0]?.windows[1]?.forecast).toEqual({
+      pctPerHour: 1.25,
+      runsOutAt: "2026-06-20T08:00:00.000Z",
+    });
   });
 
   test("keeps protocol numbers strict after API boundary normalization", () => {
@@ -330,6 +344,50 @@ describe("agent detach RPC", () => {
       throw new Error("Expected server info payload to parse");
     }
     expect(parsed.features?.agentDetach).toBe(true);
+  });
+
+  test("parses the move request, a refused response and the agentMove feature gate", () => {
+    const request = SessionInboundMessageSchema.parse({
+      type: "agent.move.request",
+      agentId: "thread-1",
+      workspaceId: "wks_destination",
+      requestId: "req-move",
+    });
+    const onBehalf = SessionInboundMessageSchema.parse({
+      type: "agent.move.request",
+      agentId: "thread-1",
+      workspaceId: "wks_destination",
+      callerAgentId: "thread-that-asked",
+      requestId: "req-move-2",
+    });
+    const response = SessionOutboundMessageSchema.parse({
+      type: "agent.move.response",
+      payload: {
+        requestId: "req-move",
+        agentId: "thread-1",
+        accepted: false,
+        error: "That workspace uses another folder.",
+        refusal: "a-reason-added-by-a-newer-daemon",
+      },
+    });
+    const info = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: { agentMove: true },
+    });
+
+    expect(request).toEqual({
+      type: "agent.move.request",
+      agentId: "thread-1",
+      workspaceId: "wks_destination",
+      requestId: "req-move",
+    });
+    expect(response).toMatchObject({
+      type: "agent.move.response",
+      payload: { accepted: false, refusal: "a-reason-added-by-a-newer-daemon" },
+    });
+    expect(info?.features?.agentMove).toBe(true);
+    expect(onBehalf).toMatchObject({ callerAgentId: "thread-that-asked" });
   });
 
   test("parses the workspace-targeted session import feature gate", () => {

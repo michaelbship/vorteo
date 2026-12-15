@@ -3,7 +3,10 @@ import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
-import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderAccountSupport,
+  ProviderRegistration,
+} from "@getpaseo/plugin/server/provider";
 import {
   PluginIdSchema,
   type PluginLogEntry,
@@ -36,14 +39,17 @@ import { runPluginBuild } from "./preparation.js";
 import { PluginRuntime } from "./runtime.js";
 import type { PluginRuntimeSubscription } from "./runtime-subscription.js";
 import { BuiltinPluginLoader, type BuiltinPlugin } from "./builtin/index.js";
-import type { PluginProviderMetadata } from "./plugin-process-protocol.js";
+import type {
+  PluginProviderAccountsMetadata,
+  PluginProviderMetadata,
+  PluginUsageSourceMetadata,
+} from "./plugin-process-protocol.js";
 import { readPluginProviderIcon } from "./provider-icon.js";
 import {
   type AgentUsageLookup,
   type ListUsageReportsOptions,
   UsageSourceRegistry,
 } from "./usage-sources/index.js";
-import type { PluginUsageSourceMetadata } from "./plugin-process-protocol.js";
 import { ProjectFactoryService } from "../factory/project/service.js";
 import { isLeanFactoryMethod, type LeanHandlers } from "../factory/lean/handlers.js";
 
@@ -79,6 +85,12 @@ interface PluginRuntimePort {
   connectProvider: PluginRuntime["connectProvider"];
   getProviderCatalogCacheKey?: PluginRuntime["getProviderCatalogCacheKey"];
   getProviderStatus?: PluginRuntime["getProviderStatus"];
+  validateProviderAccountOptions?: PluginRuntime["validateProviderAccountOptions"];
+  buildProviderAccountEnv?: PluginRuntime["buildProviderAccountEnv"];
+  validateProviderAccountEnv?: PluginRuntime["validateProviderAccountEnv"];
+  prepareProviderAccountDirectory?: PluginRuntime["prepareProviderAccountDirectory"];
+  signOutProviderAccount?: PluginRuntime["signOutProviderAccount"];
+  openProviderAccountLoginSession?: PluginRuntime["openProviderAccountLoginSession"];
   validatePlugin?(path: string): Promise<void>;
   startPlugin(pluginId: string, path: string, canPublish: () => boolean): Promise<void>;
   startBuiltinPlugin?(plugin: BuiltinPlugin): Promise<void>;
@@ -94,6 +106,11 @@ interface PluginServiceDependencies {
   factoryLean?: LeanHandlers;
   factoryLeanSetupAvailable?(): boolean;
   usageAgents?: AgentUsageLookup;
+  /**
+   * Providers whose logins no usage source may read: switched off, or a found sign-in nobody
+   * chose that is not ready. Defaults to the providers switched off in the daemon's config.
+   */
+  providersOutOfUse?: () => readonly string[];
   /** Keeps each account's last good usage reading across daemon restarts. */
   usageSnapshotPath?: string;
   settingsDirectory?: string;
@@ -147,6 +164,12 @@ export class PluginService {
       dependencies.usageAgents,
       undefined,
       dependencies.usageSnapshotPath,
+      // Every usage listing checks its logins against the providers out of use at that moment.
+      dependencies.providersOutOfUse ??
+        (() =>
+          Object.entries(configStore.get().providers ?? {})
+            .filter(([, provider]) => provider?.enabled === false)
+            .map(([providerId]) => providerId)),
     );
     this.runtime =
       dependencies.runtime ??
@@ -968,6 +991,7 @@ export class PluginService {
           description: provider.description,
           command: provider.command,
           requiresConfiguration: provider.requiresConfiguration,
+          accounts: this.buildProviderAccounts(pluginId, provider.id, provider.accounts),
           status: provider.hasStatus
             ? (request) => {
                 if (!this.runtime.getProviderStatus)
@@ -999,6 +1023,89 @@ export class PluginService {
       this.providerIdsByPlugin.set(pluginId, ids);
       this.notifyProviderRegistrations();
     }
+  }
+
+  private buildProviderAccounts(
+    pluginId: string,
+    providerId: string,
+    metadata: PluginProviderAccountsMetadata | undefined,
+  ): ProviderAccountSupport | undefined {
+    if (!metadata) return undefined;
+    const runtime = this.runtime;
+    const {
+      hasValidateOptions,
+      hasValidateEnv,
+      hasPrepareDirectory,
+      hasOpenLoginSession,
+      hasSignOut,
+      loginMode,
+      fields,
+      signInButtonLabel,
+      codeInputPrompt,
+      startFailureMessage,
+    } = metadata;
+    return {
+      loginMode,
+      ...(fields !== undefined ? { fields } : {}),
+      ...(signInButtonLabel !== undefined ? { signInButtonLabel } : {}),
+      ...(codeInputPrompt !== undefined ? { codeInputPrompt } : {}),
+      ...(startFailureMessage !== undefined ? { startFailureMessage } : {}),
+      buildEnv: async (context: Parameters<ProviderAccountSupport["buildEnv"]>[0]) => {
+        if (!runtime.buildProviderAccountEnv)
+          throw new Error("Plugin runtime cannot build provider account environment");
+        return runtime.buildProviderAccountEnv(pluginId, providerId, context);
+      },
+      ...(hasValidateOptions
+        ? {
+            validateOptions: async (
+              options: Parameters<NonNullable<ProviderAccountSupport["validateOptions"]>>[0],
+            ) => {
+              if (!runtime.validateProviderAccountOptions)
+                throw new Error("Plugin runtime cannot validate provider account options");
+              return runtime.validateProviderAccountOptions(pluginId, providerId, options);
+            },
+          }
+        : {}),
+      ...(hasValidateEnv
+        ? {
+            validateEnv: async (
+              env: Parameters<NonNullable<ProviderAccountSupport["validateEnv"]>>[0],
+              context: Parameters<NonNullable<ProviderAccountSupport["validateEnv"]>>[1],
+            ) => {
+              if (!runtime.validateProviderAccountEnv)
+                throw new Error("Plugin runtime cannot validate provider account environment");
+              return runtime.validateProviderAccountEnv(pluginId, providerId, env, context);
+            },
+          }
+        : {}),
+      ...(hasPrepareDirectory
+        ? {
+            prepareDirectory: async (context) => {
+              if (!runtime.prepareProviderAccountDirectory)
+                throw new Error("Plugin runtime cannot prepare provider account directory");
+              return runtime.prepareProviderAccountDirectory(pluginId, providerId, context);
+            },
+          }
+        : {}),
+      ...(hasOpenLoginSession
+        ? {
+            openLoginSession: async (context) => {
+              if (!runtime.openProviderAccountLoginSession)
+                throw new Error("Plugin runtime cannot open provider account login session");
+              return runtime.openProviderAccountLoginSession(pluginId, providerId, context);
+            },
+          }
+        : {}),
+      ...(hasSignOut
+        ? {
+            signOut: async (context) => {
+              if (!runtime.signOutProviderAccount)
+                throw new Error("Plugin runtime cannot sign out provider account");
+              return runtime.signOutProviderAccount(pluginId, providerId, context);
+            },
+          }
+        : {}),
+    };
   }
 
   private removeProviderRegistrations(pluginId: string): void {
