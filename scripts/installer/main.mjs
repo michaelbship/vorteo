@@ -24,7 +24,7 @@
 //   coordinator-follow [--check]     Restarts the coordinator on the release the Host runs,
 //                                    returning it to its previous release if it fails.
 //                                    --check only reports whether it can.
-//   cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic]
+//   cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic] [--end-host-jobs]
 //                  [--json]          Ends pending, approved or stuck upgrades, source upgrades
 //                                    and Lab updates the coordinator cannot end itself. Only the
 //                                    coordinator restarts, on the release it runs. --check
@@ -52,7 +52,7 @@ import { isMainModule } from "../is-main-module.mjs";
 import { stopRunning } from "./primitives.mjs";
 
 const USAGE =
-  "Usage: main.mjs detect|plan --answers <file>|plan --adopt [--source <dir>]|plan --upgrade --source <dir> --revision <commit> [--release <tag>] [--settings <file>] [--settings-only]|apply --plan <file>|upgrade --plan <file> [--leave-dev]|status|uninstall [--keep-data]|repair|adopt [--source <dir>] [--outcome <file>]|host-release --revision <commit> --outcome <file> [--build-only] [--json] [--root <folder>]|coordinator-follow [--check] [--root <folder>]|cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic] [--json] [--root <folder>]";
+  "Usage: main.mjs detect|plan --answers <file>|plan --adopt [--source <dir>]|plan --upgrade --source <dir> --revision <commit> [--release <tag>] [--settings <file>] [--settings-only]|apply --plan <file>|upgrade --plan <file> [--leave-dev]|status|uninstall [--keep-data]|repair|adopt [--source <dir>] [--outcome <file>]|host-release --revision <commit> --outcome <file> [--build-only] [--json] [--root <folder>]|coordinator-follow [--check] [--root <folder>]|cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic] [--end-host-jobs] [--json] [--root <folder>]";
 
 function readJsonFile(file, label) {
   if (!file) throw Object.assign(new Error(`Pass --${label} <file>.`), { usage: true });
@@ -123,6 +123,7 @@ const COMMANDS = {
           id: values.id,
           by: values.by,
           pauseUpdates: values["pause-updates"] === true,
+          ...(values["end-host-jobs"] === true ? { endHostJobs: true } : {}),
           keepAutomatic: values["keep-automatic"] === true,
         },
       ),
@@ -171,6 +172,7 @@ export async function main(
       id: { type: "string" },
       by: { type: "string" },
       "pause-updates": { type: "boolean" },
+      "end-host-jobs": { type: "boolean" },
       "keep-automatic": { type: "boolean" },
     },
   });
