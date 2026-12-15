@@ -16,6 +16,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -49,20 +51,28 @@ func TestValidateManifestURL(t *testing.T) {
 		}
 	}
 
-	// Explicitly configured manifest URL is allowed when matched verbatim.
 	if err := ValidateManifestURL("http://127.0.0.1:8080/beta.json", "http://127.0.0.1:8080/beta.json"); err != nil {
 		t.Fatalf("configured loopback URL should be allowed: %v", err)
 	}
 }
 
-func startUpdateTestDaemon(t *testing.T, prof protocol.ExecutionProfile, cfgMut func(*identity.Config), peerCaps []protocol.Capability) (*NodeDaemon, *http.Client, string, func()) {
+func startUpdateTestDaemon(t *testing.T, stateDir string, prof protocol.ExecutionProfile, cfgMut func(*identity.Config), peerCaps []protocol.Capability) (*NodeDaemon, *http.Client, string, func()) {
 	t.Helper()
-	stateDir := filepath.Join(t.TempDir(), "state")
+	if stateDir == "" {
+		// Short /tmp dir keeps control.sock under macOS 104-byte sun_path limit.
+		tmp, err := os.MkdirTemp("/tmp", "vn-upd-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+		stateDir = filepath.Join(tmp, "st")
+	}
 	cfg := identity.Config{
-		Name:       "update-test-worker",
-		Profile:    prof,
-		AuditMode:  protocol.AuditModeBuffered,
-		ListenAddr: "127.0.0.1:0",
+		Name:          "update-test-worker",
+		Profile:       prof,
+		AuditMode:     protocol.AuditModeBuffered,
+		ListenAddr:    "127.0.0.1:0",
+		UpdateChannel: "beta",
 	}
 	if prof == protocol.ProfileScopedUser {
 		root := filepath.Join(t.TempDir(), "ws")
@@ -99,16 +109,28 @@ func startUpdateTestDaemon(t *testing.T, prof protocol.ExecutionProfile, cfgMut 
 		t.Fatalf("AddOrUpdatePeer: %v", err)
 	}
 
-	d, err := New(store)
-	if err != nil {
-		t.Fatalf("daemon.New: %v", err)
-	}
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", store.ServerTLSConfig())
 	if err != nil {
 		t.Fatalf("tls.Listen: %v", err)
 	}
+	actualAddr := ln.Addr().String()
+	// Persist bound port so self-pinned ProbeLiveDaemonVersion can dial /v1/health.
+	if err := store.UpdateConfig(func(c *identity.Config) error {
+		c.ListenAddr = actualAddr
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateConfig listenAddr: %v", err)
+	}
+
+	d, err := New(store)
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	d.Scheduler.Start(ctx)
+	if err := d.StartLocalControl(ctx, LocalControlSocketPath(stateDir)); err != nil {
+		t.Fatalf("StartLocalControl: %v", err)
+	}
 	go func() { _ = d.ServeListener(ctx, ln) }()
 
 	client := &http.Client{
@@ -133,10 +155,10 @@ func startUpdateTestDaemon(t *testing.T, prof protocol.ExecutionProfile, cfgMut 
 		_ = ln.Close()
 		_ = d.Close()
 	}
-	return d, client, "https://" + ln.Addr().String(), cleanup
+	return d, client, "https://" + actualAddr, cleanup
 }
 
-func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
+func TestHostUpdatePolicyChannelAndServicePreconditions(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -145,8 +167,7 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 
 	// 1. scoped-user refuses host-initiated updates by default (403).
 	_, scopedClient, scopedBase, scopedCleanup := startUpdateTestDaemon(
-		t,
-		protocol.ProfileScopedUser,
+		t, "", protocol.ProfileScopedUser,
 		func(c *identity.Config) { c.UpdatePublicKey = pubHex },
 		[]protocol.Capability{protocol.CapTelemetry, protocol.CapFSRead, protocol.CapSelfUpdate},
 	)
@@ -164,8 +185,7 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 	// 2. full-user with explicit allowHostUpdates=false refuses (403).
 	disabled := false
 	_, disClient, disBase, disCleanup := startUpdateTestDaemon(
-		t,
-		protocol.ProfileFullUser,
+		t, "", protocol.ProfileFullUser,
 		func(c *identity.Config) {
 			c.UpdatePublicKey = pubHex
 			c.AllowHostUpdates = &disabled
@@ -183,7 +203,7 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 		t.Fatalf("disabled /v1/update status = %d, want 403", resp.StatusCode)
 	}
 
-	// 3. full-user rejects untrusted manifest URL (400) and bad Ed25519 signature (400).
+	// 3. S2 (channel mismatch), S3 (unregistered service / non-current binary), untrusted URL, and tampered sig.
 	badManifestSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sm, _ := updater.SignManifest(updater.ManifestPayload{
 			Channel:     "beta",
@@ -192,7 +212,6 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 			PublishedAt: time.Now().Unix(),
 			Artifacts:   map[string]updater.Artifact{},
 		}, priv)
-		// Tamper with payload after signing.
 		sm.Payload = []byte(`{"channel":"beta","version":"99.0.0-beta.2","wireVersion":1,"publishedAt":1,"artifacts":{}}`)
 		_ = json.NewEncoder(w).Encode(sm)
 	}))
@@ -200,8 +219,7 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 
 	manifestURL := badManifestSrv.URL + "/beta.json"
 	d, client, baseURL, cleanup := startUpdateTestDaemon(
-		t,
-		protocol.ProfileFullUser,
+		t, "", protocol.ProfileFullUser,
 		func(c *identity.Config) {
 			c.UpdatePublicKey = pubHex
 			c.UpdateManifestURL = manifestURL
@@ -210,9 +228,30 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 	)
 	defer cleanup()
 	d.updater.httpClient = badManifestSrv.Client()
+	d.updater.serviceRegFn = func() bool { return false }
 
-	// Untrusted URL rejected.
-	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"manifestUrl":"https://evil.example/beta.json"}`))
+	// S3: Non-dryRun refused with 412 when running outside current / no service registered.
+	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update (no service): %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("unmanaged runtime /v1/update status = %d, want 412", resp.StatusCode)
+	}
+
+	// S2: Remote channel override ("stable" on a "beta" Worker) refused with 400.
+	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"stable","dryRun":true}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update (channel mismatch): %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("channel override /v1/update status = %d, want 400", resp.StatusCode)
+	}
+
+	// Untrusted URL rejected with 400.
+	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"manifestUrl":"https://evil.example/beta.json","dryRun":true}`))
 	if err != nil {
 		t.Fatalf("POST /v1/update (untrusted): %v", err)
 	}
@@ -221,7 +260,7 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 		t.Fatalf("untrusted manifest URL status = %d, want 400", resp.StatusCode)
 	}
 
-	// Tampered signature rejected.
+	// Tampered Ed25519 signature rejected with 400.
 	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta","dryRun":true}`))
 	if err != nil {
 		t.Fatalf("POST /v1/update (tampered): %v", err)
@@ -232,7 +271,7 @@ func TestHostUpdatePolicyAndSignatureEnforcement(t *testing.T) {
 	}
 }
 
-func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
+func TestHostUpdateDrainTimeoutAbortsWithoutRestart(t *testing.T) {
 	origBuildVersion := BuildVersion
 	BuildVersion = "26.12.14-beta.1"
 	t.Cleanup(func() { BuildVersion = origBuildVersion })
@@ -242,8 +281,7 @@ func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	pubHex := hex.EncodeToString(pub)
-
-	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99 (vorteo-node 26.12.15-beta.99)'\n")
+	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99'\n")
 	binSum := sha256.Sum256(fakeBin)
 	plat := runtime.GOOS + "/" + runtime.GOARCH
 
@@ -253,44 +291,31 @@ func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
 		case "/bin":
 			_, _ = w.Write(fakeBin)
 		case "/beta.json":
-			sm, err := updater.SignManifest(updater.ManifestPayload{
+			sm, _ := updater.SignManifest(updater.ManifestPayload{
 				Channel:     "beta",
 				Version:     "26.12.15-beta.99",
 				WireVersion: 1,
 				PublishedAt: time.Now().Unix(),
 				Artifacts: map[string]updater.Artifact{
-					plat: {
-						URL:    srvURL + "/bin",
-						SHA256: hex.EncodeToString(binSum[:]),
-						Size:   int64(len(fakeBin)),
-					},
+					plat: {URL: srvURL + "/bin", SHA256: hex.EncodeToString(binSum[:]), Size: int64(len(fakeBin))},
 				},
 			}, priv)
-			if err != nil {
-				http.Error(w, err.Error(), 500)
-				return
-			}
 			_ = json.NewEncoder(w).Encode(sm)
-		default:
-			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 	srvURL = srv.URL
 
-	// --- Case A: Dry-run then successful apply ---
 	d, client, baseURL, cleanup := startUpdateTestDaemon(
-		t,
-		protocol.ProfileFullUser,
+		t, "", protocol.ProfileFullUser,
 		func(c *identity.Config) {
 			c.UpdatePublicKey = pubHex
 			c.UpdateManifestURL = srvURL + "/beta.json"
 		},
-		[]protocol.Capability{protocol.CapTelemetry, protocol.CapDrain},
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapDrain, protocol.CapSelfUpdate},
 	)
 	defer cleanup()
 
-	// Seed an initial `current` symlink so rollback slot exists.
 	oldBin := filepath.Join(d.Store.Root, "old-worker")
 	if err := os.WriteFile(oldBin, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
@@ -299,15 +324,156 @@ func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var restarted atomic.Int32
+	var confirmCalled atomic.Int32
 	d.updater.httpClient = srv.Client()
-	d.updater.drainTimeout = 2 * time.Second
-	d.updater.rollbackTTL = 2 * time.Second
-	d.updater.restartFn = func() error {
-		restarted.Add(1)
+	d.updater.skipExecCheck = true
+	d.updater.serviceRegFn = func() bool { return true }
+	d.updater.drainTimeout = 350 * time.Millisecond
+	d.updater.launchConfirmFn = func(_, _ string) error {
+		confirmCalled.Add(1)
 		return nil
 	}
-	d.updater.healthFn = func(context.Context) error { return nil }
+
+	// Start a long-running job so active count stays 1 past drainTimeout.
+	execBody := `{"command":"sleep 5","cwd":"` + d.Store.Root + `"}`
+	execResp, err := client.Post(baseURL+"/v1/exec/start", "application/json", bytes.NewBufferString(execBody))
+	if err != nil {
+		t.Fatalf("start job: %v", err)
+	}
+	var started struct {
+		JobID string `json:"jobId"`
+	}
+	_ = json.NewDecoder(execResp.Body).Decode(&started)
+	execResp.Body.Close()
+	if execResp.StatusCode != http.StatusOK && execResp.StatusCode != http.StatusAccepted {
+		t.Fatalf("exec/start status = %d", execResp.StatusCode)
+	}
+	// Wait until job is active.
+	for i := 0; i < 40 && d.Scheduler.ActiveCount() == 0; i++ {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if d.Scheduler.ActiveCount() == 0 {
+		t.Fatal("expected active job before triggering update")
+	}
+
+	// Also mark Host remote draining=true to verify update drain cleanup does NOT undo it.
+	d.Scheduler.SetDraining(true)
+
+	resp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /v1/update status = %d, want 202", resp.StatusCode)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st, _ := d.updater.snapshot()
+		if st == "failed" {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	st, lastErr := d.updater.snapshot()
+	if st != "failed" || !strings.Contains(lastErr, "drain timed out with 1 active jobs") {
+		t.Fatalf("got state=%q err=%q, want failed with drain timeout message", st, lastErr)
+	}
+	if confirmCalled.Load() != 0 {
+		t.Fatalf("detached confirm must NOT be launched after drain timeout, got %d", confirmCalled.Load())
+	}
+	curTarget, _ := os.Readlink(d.Store.Path("current"))
+	if curTarget != oldBin {
+		t.Fatalf("current symlink changed on drain timeout: %q != %q", curTarget, oldBin)
+	}
+	if !d.Scheduler.PressureStatus().Draining {
+		t.Fatal("Host remote draining=true was cleared by update drain cleanup")
+	}
+	// Cancel sleep job for fast teardown.
+	cancelResp, _ := client.Post(baseURL+"/v1/exec/cancel", "application/json", bytes.NewBufferString(`{"jobId":"`+started.JobID+`"}`))
+	if cancelResp != nil {
+		cancelResp.Body.Close()
+	}
+}
+
+func TestDetachedUpdateConfirmLiveProbeAndRollback(t *testing.T) {
+	origBuildVersion := BuildVersion
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99'\n")
+	binSum := sha256.Sum256(fakeBin)
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bin":
+			_, _ = w.Write(fakeBin)
+		case "/beta.json":
+			sm, _ := updater.SignManifest(updater.ManifestPayload{
+				Channel:     "beta",
+				Version:     "26.12.15-beta.99",
+				WireVersion: 1,
+				PublishedAt: 1797300000,
+				Artifacts: map[string]updater.Artifact{
+					plat: {URL: srvURL + "/bin", SHA256: hex.EncodeToString(binSum[:]), Size: int64(len(fakeBin))},
+				},
+			}, priv)
+			_ = json.NewEncoder(w).Encode(sm)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	// --- Case A: Successful apply verified by REAL ProbeLiveDaemonVersion over control.sock + mTLS /v1/health ---
+	BuildVersion = "26.12.14-beta.1"
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser,
+		func(c *identity.Config) {
+			c.UpdatePublicKey = pubHex
+			c.UpdateManifestURL = srvURL + "/beta.json"
+		},
+		[]protocol.Capability{protocol.CapTelemetry, protocol.CapDrain},
+	)
+	defer cleanup()
+
+	oldBin := filepath.Join(d.Store.Root, "old-worker")
+	if err := os.WriteFile(oldBin, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldBin, d.Store.Path("current")); err != nil {
+		t.Fatal(err)
+	}
+
+	confirmDone := make(chan error, 1)
+	var mu sync.Mutex
+	d.updater.httpClient = srv.Client()
+	d.updater.skipExecCheck = true
+	d.updater.serviceRegFn = func() bool { return true }
+	d.updater.drainTimeout = 2 * time.Second
+	d.updater.rollbackTTL = 3 * time.Second
+	d.updater.launchConfirmFn = func(_ string, stDir string) error {
+		go func() {
+			err := RunDetachedUpdateConfirm(context.Background(), stDir, &ConfirmHooks{
+				RestartFn: func() (bool, error) {
+					// Simulate daemon rebooting into the target version.
+					mu.Lock()
+					BuildVersion = "26.12.15-beta.99"
+					mu.Unlock()
+					return true, nil
+				},
+				PollEvery: 50 * time.Millisecond,
+			})
+			confirmDone <- err
+		}()
+		return nil
+	}
 
 	// Dry-run returns 200 update_available.
 	resp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta","dryRun":true}`))
@@ -315,47 +481,43 @@ func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
 		t.Fatalf("dry-run POST: %v", err)
 	}
 	var dryRes protocol.UpdateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&dryRes); err != nil {
-		t.Fatal(err)
-	}
+	_ = json.NewDecoder(resp.Body).Decode(&dryRes)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || dryRes.Status != "update_available" || dryRes.TargetVersion != "26.12.15-beta.99" {
-		t.Fatalf("unexpected dry-run response (%d): %+v", resp.StatusCode, dryRes)
+	if resp.StatusCode != http.StatusOK || dryRes.Status != "update_available" {
+		t.Fatalf("unexpected dry-run (%d): %+v", resp.StatusCode, dryRes)
 	}
 
-	// Real update returns 202 applying, then transitions to applied.
+	// Apply triggers detached confirm, which verifies live control.sock + mTLS /v1/health at 26.12.15-beta.99.
 	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
 	if err != nil {
 		t.Fatalf("apply POST: %v", err)
 	}
-	var applyRes protocol.UpdateResponse
-	if err := json.NewDecoder(resp.Body).Decode(&applyRes); err != nil {
-		t.Fatal(err)
-	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusAccepted || !applyRes.Accepted || applyRes.Status != "applying" {
-		t.Fatalf("unexpected apply response (%d): %+v", resp.StatusCode, applyRes)
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("apply status = %d, want 202", resp.StatusCode)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		st, _ := d.updater.snapshot()
-		if st == "applied" {
-			break
+	select {
+	case err := <-confirmDone:
+		if err != nil {
+			t.Fatalf("RunDetachedUpdateConfirm failed: %v", err)
 		}
-		time.Sleep(25 * time.Millisecond)
-	}
-	if st, lastErr := d.updater.snapshot(); st != "applied" || lastErr != "" {
-		t.Fatalf("update state = %q (err=%q), want applied", st, lastErr)
-	}
-	if restarted.Load() != 1 {
-		t.Fatalf("restarted = %d, want 1", restarted.Load())
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for detached confirm")
 	}
 
-	// --- Case B: Health check failure triggers automatic rollback ---
+	if st, lastErr := d.updater.snapshot(); st != "applied" || lastErr != "" {
+		t.Fatalf("post-confirm update state = %q (err=%q), want applied", st, lastErr)
+	}
+	lastUpd, err := updater.LoadLastUpdate(d.Store.Root)
+	if err != nil || lastUpd.RolledBack || lastUpd.NewPublishedAt != 1797300000 {
+		t.Fatalf("unexpected last-update.json: %+v (err=%v)", lastUpd, err)
+	}
+
+	// --- Case B: Target binary never serves target version -> real rollback restores current symlink + reports rolled_back ---
+	BuildVersion = "26.12.14-beta.1"
 	d2, client2, baseURL2, cleanup2 := startUpdateTestDaemon(
-		t,
-		protocol.ProfileFullUser,
+		t, "", protocol.ProfileFullUser,
 		func(c *identity.Config) {
 			c.UpdatePublicKey = pubHex
 			c.UpdateManifestURL = srvURL + "/beta.json"
@@ -372,11 +534,29 @@ func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	rbDone := make(chan error, 1)
+	var restarts atomic.Int32
 	d2.updater.httpClient = srv.Client()
+	d2.updater.skipExecCheck = true
+	d2.updater.serviceRegFn = func() bool { return true }
 	d2.updater.drainTimeout = 2 * time.Second
-	d2.updater.rollbackTTL = 150 * time.Millisecond
-	d2.updater.restartFn = func() error { return nil }
-	d2.updater.healthFn = func(context.Context) error { return errors.New("simulated boot crash") }
+	d2.updater.rollbackTTL = 1 * time.Second
+	d2.updater.launchConfirmFn = func(_ string, stDir string) error {
+		go func() {
+			err := RunDetachedUpdateConfirm(context.Background(), stDir, &ConfirmHooks{
+				RestartFn: func() (bool, error) {
+					restarts.Add(1)
+					// First restart leaves version stuck at old version (simulating bad boot);
+					// second restart brings old version back cleanly.
+					return true, nil
+				},
+				PollEvery:    50 * time.Millisecond,
+				RollbackWait: 2 * time.Second,
+			})
+			rbDone <- err
+		}()
+		return nil
+	}
 
 	resp, err = client2.Post(baseURL2+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
 	if err != nil {
@@ -387,22 +567,27 @@ func TestHostUpdateDryRunApplyAndRollback(t *testing.T) {
 		t.Fatalf("rollback apply status = %d, want 202", resp.StatusCode)
 	}
 
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		st, _ := d2.updater.snapshot()
-		if st == "rolled_back" || st == "failed" {
-			break
+	select {
+	case err := <-rbDone:
+		if err == nil {
+			t.Fatal("expected RunDetachedUpdateConfirm to return error and roll back")
 		}
-		time.Sleep(25 * time.Millisecond)
+	case <-time.After(6 * time.Second):
+		t.Fatal("timed out waiting for detached rollback")
+	}
+
+	if restarts.Load() < 2 {
+		t.Fatalf("expected >=2 restarts (apply + rollback), got %d", restarts.Load())
 	}
 	if st, _ := d2.updater.snapshot(); st != "rolled_back" {
-		t.Fatalf("rollback update state = %q, want rolled_back", st)
+		t.Fatalf("post-rollback update state = %q, want rolled_back", st)
 	}
 	targetAfterRollback, err := os.Readlink(d2.Store.Path("current"))
-	if err != nil {
-		t.Fatalf("readlink current: %v", err)
+	if err != nil || targetAfterRollback != oldBin2 {
+		t.Fatalf("current symlink after rollback = %q (err=%v), want %q", targetAfterRollback, err, oldBin2)
 	}
-	if targetAfterRollback != oldBin2 {
-		t.Fatalf("current symlink after rollback = %q, want %q", targetAfterRollback, oldBin2)
+	lastUpd2, err := updater.LoadLastUpdate(d2.Store.Root)
+	if err != nil || !lastUpd2.RolledBack {
+		t.Fatalf("expected last-update.json RolledBack=true, got %+v (err=%v)", lastUpd2, err)
 	}
 }

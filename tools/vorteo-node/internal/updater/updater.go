@@ -268,10 +268,10 @@ type ApplyResult struct {
 	Error          string `json:"error,omitempty"`
 }
 
-// ApplyFromManifest verifies a signed manifest, enforces channel, URL, and anti-downgrade rules,
-// downloads and hashes the matching platform binary, atomically swaps CurrentLink, restarts,
-// and auto-rolls back if HealthFn fails within RollbackTTL (default 60s).
-func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, platformKey string) (ApplyResult, error) {
+// StageFromManifest verifies a signed manifest, enforces channel, URL, and anti-downgrade rules,
+// and downloads + SHA-256-verifies the target binary into ReleasesDir without swapping symlinks
+// or restarting the service.
+func (m *Manager) StageFromManifest(ctx context.Context, sm SignedManifest, platformKey string) (ApplyResult, error) {
 	if platformKey == "" {
 		platformKey = runtime.GOOS + "/" + runtime.GOARCH
 	}
@@ -316,12 +316,24 @@ func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, plat
 	}
 
 	prevTarget, _ := os.Readlink(m.CurrentLink)
-	res := ApplyResult{
+	return ApplyResult{
 		PreviousTarget: prevTarget,
 		NewVersion:     payload.Version,
 		NewPublishedAt: payload.PublishedAt,
 		NewTarget:      destBin,
+	}, nil
+}
+
+// ApplyFromManifest verifies a signed manifest, enforces channel, URL, and anti-downgrade rules,
+// downloads and hashes the matching platform binary, atomically swaps CurrentLink, restarts,
+// and auto-rolls back if HealthFn fails within RollbackTTL (default 60s).
+func (m *Manager) ApplyFromManifest(ctx context.Context, sm SignedManifest, platformKey string) (ApplyResult, error) {
+	res, err := m.StageFromManifest(ctx, sm, platformKey)
+	if err != nil {
+		return ApplyResult{}, err
 	}
+	prevTarget := res.PreviousTarget
+	destBin := res.NewTarget
 
 	if prevTarget != "" {
 		_ = atomicSymlink(prevTarget, m.PrevLink)
@@ -448,6 +460,11 @@ func (m *Manager) downloadAndVerify(ctx context.Context, art Artifact, destBin s
 	return os.Rename(tmpName, destBin)
 }
 
+// AtomicSymlink atomically replaces linkPath with a symlink pointing to target.
+func AtomicSymlink(target, linkPath string) error {
+	return atomicSymlink(target, linkPath)
+}
+
 func atomicSymlink(target, linkPath string) error {
 	if err := os.MkdirAll(filepath.Dir(linkPath), 0755); err != nil {
 		return err
@@ -497,6 +514,47 @@ func FetchSignedManifest(ctx context.Context, client *http.Client, rawURL string
 		return SignedManifest{}, err
 	}
 	return sm, nil
+}
+
+// PendingTransition records an in-flight self-update handed off to an external confirm process
+// outside the restarting daemon's service / cgroup.
+type PendingTransition struct {
+	AttemptID         string `json:"attemptId"`
+	PreviousTarget    string `json:"previousTarget"`
+	PreviousVersion   string `json:"previousVersion"`
+	TargetTarget      string `json:"targetTarget"`
+	TargetVersion     string `json:"targetVersion"`
+	TargetPublishedAt int64  `json:"targetPublishedAt"`
+	Channel           string `json:"channel"`
+	HostID            string `json:"hostId"`
+	Tenant            string `json:"tenant"`
+	StartedAt         int64  `json:"startedAt"`
+	DeadlineAt        int64  `json:"deadlineAt"`
+}
+
+func pendingTransitionPath(stateDir string) string {
+	return filepath.Join(stateDir, "pending-update.json")
+}
+
+// SavePendingTransition atomically persists a pending update marker before swapping symlinks.
+func SavePendingTransition(stateDir string, pt PendingTransition) error {
+	return identity.SaveJSON(pendingTransitionPath(stateDir), pt)
+}
+
+// LoadPendingTransition reads the pending update marker if one exists.
+func LoadPendingTransition(stateDir string) (PendingTransition, error) {
+	var pt PendingTransition
+	err := identity.LoadJSON(pendingTransitionPath(stateDir), &pt)
+	return pt, err
+}
+
+// ClearPendingTransition removes the pending update marker after confirmation or rollback.
+func ClearPendingTransition(stateDir string) error {
+	err := os.Remove(pendingTransitionPath(stateDir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // PersistPendingUpdate saves a small marker for operator observability and anti-downgrade tracking.

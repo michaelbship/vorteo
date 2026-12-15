@@ -118,35 +118,35 @@ func (w *cappedLogWriter) Write(p []byte) (int, error) {
 
 // PressureState summarizes the scheduler's current external pressure and ladder rung.
 type PressureState struct {
-	Level           protocol.PressureLevel `json:"level"`
-	LadderRung      int                    `json:"ladderRung"`
-	ReservedMemMiB  int64                  `json:"reservedMemoryMiB"`
-	AvailableMemMiB int64                  `json:"availableMemoryMiB"`
-	TotalBuildMiB   int64                  `json:"totalBuildMemoryMiB"`
-	ActiveJobs      int                    `json:"activeJobs"`
-	QueuedJobs      int                    `json:"queuedJobs"`
-	PausedJobs      int                    `json:"pausedJobs,omitempty"`
-	Draining        bool                   `json:"draining"`
-	LocalPaused     bool                   `json:"localPaused,omitempty"`
+	Level                protocol.PressureLevel `json:"level"`
+	LadderRung           int                    `json:"ladderRung"`
+	ReservedMemMiB       int64                  `json:"reservedMemoryMiB"`
+	AvailableMemMiB      int64                  `json:"availableMemoryMiB"`
+	TotalBuildMiB        int64                  `json:"totalBuildMemoryMiB"`
+	ActiveJobs           int                    `json:"activeJobs"`
+	QueuedJobs           int                    `json:"queuedJobs"`
+	PausedJobs           int                    `json:"pausedJobs,omitempty"`
+	Draining             bool                   `json:"draining"`
+	LocalPaused          bool                   `json:"localPaused,omitempty"`
 	BatteryPaused        bool                   `json:"batteryPaused,omitempty"`
 	PauseOnBattery       bool                   `json:"pauseOnBattery,omitempty"`
 	KeepAwakeOnAC        bool                   `json:"keepAwakeOnAC,omitempty"`
 	AwakeAssertionActive bool                   `json:"awakeAssertionActive,omitempty"`
 	Power                sys.PowerStatus        `json:"power"`
-	WorkerRSSMiB    int64                  `json:"workerRssMiB,omitempty"`
+	WorkerRSSMiB         int64                  `json:"workerRssMiB,omitempty"`
 }
 
 // LocalJobSummary describes an active or queued job for the local menu bar companion.
 type LocalJobSummary struct {
-	JobID      string               `json:"jobId"`
-	State      protocol.JobState    `json:"state"`
+	JobID      string                 `json:"jobId"`
+	State      protocol.JobState      `json:"state"`
 	Priority   protocol.PriorityClass `json:"priority"`
-	Command    string                `json:"command"`
-	HostID     string                `json:"hostId,omitempty"`
-	RSSMiB     int64                 `json:"rssMiB"`
-	CPUTimeSec float64               `json:"cpuTimeSec"`
-	CreatedAt  int64                 `json:"createdAt"`
-	StartedAt  int64                 `json:"startedAt,omitempty"`
+	Command    string                 `json:"command"`
+	HostID     string                 `json:"hostId,omitempty"`
+	RSSMiB     int64                  `json:"rssMiB"`
+	CPUTimeSec float64                `json:"cpuTimeSec"`
+	CreatedAt  int64                  `json:"createdAt"`
+	StartedAt  int64                  `json:"startedAt,omitempty"`
 }
 
 // Scheduler owns job admission, intra-user priority ordering, floor-only QoS,
@@ -187,6 +187,7 @@ type Scheduler struct {
 	lastCalmAt      time.Time
 	draining        bool
 	localPaused     bool
+	updateDraining  bool
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
 	workerRSSMiB    int64
@@ -364,6 +365,17 @@ func (s *Scheduler) SetLocalPaused(paused bool) {
 	}
 }
 
+// SetUpdateDraining temporarily pauses new job admission while a self-update drains
+// active jobs. Kept separate from SetDraining so releasing it never clears a Host drain.
+func (s *Scheduler) SetUpdateDraining(draining bool) {
+	s.mu.Lock()
+	s.updateDraining = draining
+	s.mu.Unlock()
+	if !draining {
+		s.dispatch()
+	}
+}
+
 // ActiveCount returns the number of currently running or paused jobs.
 func (s *Scheduler) ActiveCount() int {
 	s.mu.Lock()
@@ -496,22 +508,22 @@ func (s *Scheduler) PressureStatus() PressureState {
 		rssSum = s.workerRSSMiB
 	}
 	return PressureState{
-		Level:           s.effectivePressureLocked(),
-		LadderRung:      s.ladderRung,
-		ReservedMemMiB:  s.reservedOSMiB + s.extReservedMiB + s.govExtUsedMiB,
-		AvailableMemMiB: s.freeBuildMemLocked(),
-		TotalBuildMiB:   s.buildPoolMemLocked(),
-		ActiveJobs:      len(s.running),
-		QueuedJobs:      len(s.queue),
-		PausedJobs:      pausedJobs,
-		Draining:        s.draining,
-		LocalPaused:     s.localPaused,
+		Level:                s.effectivePressureLocked(),
+		LadderRung:           s.ladderRung,
+		ReservedMemMiB:       s.reservedOSMiB + s.extReservedMiB + s.govExtUsedMiB,
+		AvailableMemMiB:      s.freeBuildMemLocked(),
+		TotalBuildMiB:        s.buildPoolMemLocked(),
+		ActiveJobs:           len(s.running),
+		QueuedJobs:           len(s.queue),
+		PausedJobs:           pausedJobs,
+		Draining:             s.draining,
+		LocalPaused:          s.localPaused,
 		BatteryPaused:        s.batteryPaused,
 		PauseOnBattery:       cfg.PauseOnBattery,
 		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
 		AwakeAssertionActive: s.awake != nil && s.awake.Active(),
 		Power:                s.powerStatus,
-		WorkerRSSMiB:    rssSum,
+		WorkerRSSMiB:         rssSum,
 	}
 }
 
@@ -1052,7 +1064,7 @@ func scheduleGuardedKill(pgid int, delay time.Duration, done <-chan struct{}) {
 func (s *Scheduler) dispatch() {
 	for {
 		s.mu.Lock()
-		if s.draining || s.localPaused || s.batteryPaused || len(s.queue) == 0 || s.ladderRung >= 3 {
+		if s.draining || s.localPaused || s.updateDraining || s.batteryPaused || len(s.queue) == 0 || s.ladderRung >= 3 {
 			s.mu.Unlock()
 			return
 		}

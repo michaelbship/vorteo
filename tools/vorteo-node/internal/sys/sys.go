@@ -96,14 +96,17 @@ func findTailscaleBinary() string {
 
 const (
 	tailscaleCacheTTL    = 60 * time.Second
+	tailscaleNegCacheTTL = 5 * time.Second
 	tailscaleExecTimeout = 1500 * time.Millisecond
 )
 
 var (
 	tailscaleCacheMu   sync.Mutex
-	tailscaleCachedAt  time.Time
+	tailscaleExpiresAt time.Time
 	tailscaleCachedKey *protocol.TailscaleKeyInfo
 	tailscaleCachedIP  string
+	tailscaleProbing   bool
+	tailscaleWaitCh    chan struct{}
 	tailscaleNowFn     = time.Now
 	tailscaleFindBinFn = findTailscaleBinary
 	tailscaleExecFn    = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
@@ -111,23 +114,73 @@ var (
 	}
 )
 
-func refreshTailscaleCacheLocked() {
-	now := tailscaleNowFn()
-	if !tailscaleCachedAt.IsZero() && now.Sub(tailscaleCachedAt) < tailscaleCacheTTL {
-		return
-	}
-	tailscaleCachedAt = now
-	tailscaleCachedKey = nil
-	tailscaleCachedIP = ""
+// getTailscaleCached returns cached Tailscale metadata without holding tailscaleCacheMu
+// across subprocess execution. Failed or timed-out probes use a short negative TTL (5s)
+// so transient errors do not blank the reachable endpoint for a full 60s.
+func getTailscaleCached() (*protocol.TailscaleKeyInfo, string) {
+	for {
+		tailscaleCacheMu.Lock()
+		now := tailscaleNowFn()
+		if !tailscaleExpiresAt.IsZero() && now.Before(tailscaleExpiresAt) {
+			var keyCopy *protocol.TailscaleKeyInfo
+			if tailscaleCachedKey != nil {
+				cp := *tailscaleCachedKey
+				keyCopy = &cp
+			}
+			ip := tailscaleCachedIP
+			tailscaleCacheMu.Unlock()
+			return keyCopy, ip
+		}
+		if tailscaleProbing {
+			ch := tailscaleWaitCh
+			tailscaleCacheMu.Unlock()
+			<-ch
+			continue
+		}
+		tailscaleProbing = true
+		ch := make(chan struct{})
+		tailscaleWaitCh = ch
+		findBin := tailscaleFindBinFn
+		execFn := tailscaleExecFn
+		tailscaleCacheMu.Unlock()
 
-	bin := tailscaleFindBinFn()
-	if bin == "" {
-		return
+		key, ip := probeTailscaleLive(findBin, execFn)
+
+		tailscaleCacheMu.Lock()
+		finishNow := tailscaleNowFn()
+		ttl := tailscaleNegCacheTTL
+		if (key != nil && key.DNSName != "") || ip != "" {
+			ttl = tailscaleCacheTTL
+		}
+		tailscaleCachedKey = key
+		tailscaleCachedIP = ip
+		tailscaleExpiresAt = finishNow.Add(ttl)
+		tailscaleProbing = false
+		close(ch)
+		var keyCopy *protocol.TailscaleKeyInfo
+		if key != nil {
+			cp := *key
+			keyCopy = &cp
+		}
+		tailscaleCacheMu.Unlock()
+		return keyCopy, ip
 	}
+}
+
+func probeTailscaleLive(
+	findBin func() string,
+	execFn func(ctx context.Context, bin string, args ...string) ([]byte, error),
+) (*protocol.TailscaleKeyInfo, string) {
+	bin := findBin()
+	if bin == "" {
+		return nil, ""
+	}
+	var cachedKey *protocol.TailscaleKeyInfo
+	var cachedIP string
 
 	ctx, cancel := context.WithTimeout(context.Background(), tailscaleExecTimeout)
 	defer cancel()
-	if out, err := tailscaleExecFn(ctx, bin, "status", "--json"); err == nil {
+	if out, err := execFn(ctx, bin, "status", "--json"); err == nil {
 		var parsed struct {
 			Self struct {
 				DNSName      string   `json:"DNSName"`
@@ -149,55 +202,48 @@ func refreshTailscaleCacheLocked() {
 					}
 				}
 			}
-			tailscaleCachedKey = info
+			cachedKey = info
 			for _, ip := range parsed.Self.TailscaleIPs {
 				if strings.Contains(ip, ".") {
-					tailscaleCachedIP = strings.TrimSpace(ip)
+					cachedIP = strings.TrimSpace(ip)
 					break
 				}
 			}
 		}
 	}
 
-	if tailscaleCachedIP == "" && (tailscaleCachedKey == nil || tailscaleCachedKey.DNSName == "") {
+	if cachedIP == "" && (cachedKey == nil || cachedKey.DNSName == "") {
 		ipCtx, ipCancel := context.WithTimeout(context.Background(), tailscaleExecTimeout)
 		defer ipCancel()
-		if out, err := tailscaleExecFn(ipCtx, bin, "ip", "-4"); err == nil {
+		if out, err := execFn(ipCtx, bin, "ip", "-4"); err == nil {
 			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 				ip := strings.TrimSpace(line)
 				if ip != "" {
-					tailscaleCachedIP = ip
+					cachedIP = ip
 					break
 				}
 			}
 		}
 	}
+	return cachedKey, cachedIP
 }
 
 // ProbeTailscaleKey inspects `tailscale status --json` (cached 60s with 1.5s timeout)
 // to warn before 180-day key expiry.
 func ProbeTailscaleKey() *protocol.TailscaleKeyInfo {
-	tailscaleCacheMu.Lock()
-	defer tailscaleCacheMu.Unlock()
-	refreshTailscaleCacheLocked()
-	if tailscaleCachedKey == nil {
-		return nil
-	}
-	cp := *tailscaleCachedKey
-	return &cp
+	key, _ := getTailscaleCached()
+	return key
 }
 
 // TailscaleReachableHost returns the machine's Tailscale MagicDNS hostname (preferred)
 // or falls back to its Tailscale IPv4 address when MagicDNS is unavailable.
-// Results are cached for 60s and guarded by a 1.5s subprocess timeout.
+// Results are cached for 60s (5s negative TTL on failure) and guarded by a 1.5s timeout.
 func TailscaleReachableHost() string {
-	tailscaleCacheMu.Lock()
-	defer tailscaleCacheMu.Unlock()
-	refreshTailscaleCacheLocked()
-	if tailscaleCachedKey != nil && tailscaleCachedKey.DNSName != "" {
-		return tailscaleCachedKey.DNSName
+	key, ip := getTailscaleCached()
+	if key != nil && key.DNSName != "" {
+		return key.DNSName
 	}
-	return tailscaleCachedIP
+	return ip
 }
 
 // ResolveReachableEndpoint replaces wildcard bind addresses (0.0.0.0:port or [::]:port)

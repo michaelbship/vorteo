@@ -57,12 +57,13 @@ jobs:
               VER="${DATE_PART}-beta.${GITHUB_RUN_NUMBER}"
             fi
           fi
-          PUB_HEX=""
           KEY_CLEAN="$(printf '%s' "${VORTEO_NODE_RELEASE_KEY:-}" | tr -d '[:space:]')"
-          if [ "${#KEY_CLEAN}" -eq 128 ]; then
-            # In Go crypto/ed25519, the 64-byte private key ends with the 32-byte public key.
-            PUB_HEX="${KEY_CLEAN:64:64}"
+          if [ "${#KEY_CLEAN}" -ne 128 ]; then
+            echo "ERROR: VORTEO_NODE_RELEASE_KEY must be a 128-char hex Ed25519 private key (got length ${#KEY_CLEAN})." >&2
+            exit 1
           fi
+          # In Go crypto/ed25519, the 64-byte private key ends with the 32-byte public key.
+          PUB_HEX="${KEY_CLEAN:64:64}"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "update_pub_key=$PUB_HEX" >> "$GITHUB_OUTPUT"

@@ -2676,6 +2676,8 @@ export class VoiceAssistantWebSocketServer {
         connectedHosts: true,
         hostMultiplexing: true,
         executionNodes: true,
+        // COMPAT(executionNodeUpdate): added 2026-12-15; advertises nodes.update.request support.
+        executionNodeUpdate: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

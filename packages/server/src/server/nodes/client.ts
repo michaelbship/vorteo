@@ -372,7 +372,7 @@ export class NodeMtlsClient {
     channel?: string;
     message?: string;
   }> {
-    return this.requestJson(target, "POST", "/v1/update", options ?? {}, 30_000);
+    return this.requestJson(target, "POST", "/v1/update", options ?? {}, 45_000);
   }
 
   async pushFile(

@@ -92,6 +92,7 @@ func (d *NodeDaemon) StartLocalControl(ctx context.Context, sockPath string) err
 	mux.HandleFunc("POST /local/pause", d.handleLocalPause)
 	mux.HandleFunc("POST /local/preferences", d.handleLocalPreferences)
 	mux.HandleFunc("POST /local/update", d.handleLocalUpdate)
+	mux.HandleFunc("POST /local/update-report", d.handleLocalUpdateReport)
 
 	srv := &http.Server{
 		Handler:           mux,

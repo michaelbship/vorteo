@@ -4759,6 +4759,8 @@ export const ServerInfoStatusPayloadSchema = z
         hostMultiplexing: z.boolean().optional(),
         // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
         executionNodes: z.boolean().optional(),
+        // COMPAT(executionNodeUpdate): added 2026-12-15; advertises nodes.update.request and optional updateState/updateError fields.
+        executionNodeUpdate: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

@@ -163,22 +163,23 @@ Every mutating request accepts an optional `attribution` object stored in the cr
 
 ### Endpoint Summary
 
-| Method & Path                     | Auth                     | Required Capability     | Request Limit | Purpose                                                            |
-| --------------------------------- | ------------------------ | ----------------------- | ------------- | ------------------------------------------------------------------ | -------- |
-| `GET /v1/health`                  | Self-cert or active peer | None                    | —             | Live serving identity probe (`doctor --live`)                      |
-| `GET /v1/status`                  | Active peer              | `telemetry`             | —             | Full telemetry, toolchains, fair-share view, audit head            |
-| `POST /v1/exec/start`             | Active peer              | `exec`                  | 1 MiB         | Submit managed command/job (refused `403` under `scoped-user`)     |
-| `POST /v1/exec/wait`              | Active peer              | `exec`                  | 64 KiB        | Long-poll job progress (`<=50s`) + incremental logs                |
-| `GET /v1/exec/list`               | Active peer              | `exec`                  | —             | List calling tenant's queued/running/recent jobs                   |
-| `POST /v1/exec/cancel`            | Active peer              | `exec`                  | 8 KiB         | Cancel queued job or signal process group (`-pgid`)                |
-| `POST /v1/fs`                     | Active peer              | `fs:read` or `fs:write` | 8 MiB         | Scoped filesystem operations (9 actions)                           |
-| `POST /v1/transfer/init`          | Active peer              | `transfer`              | 64 KiB        | Start or resume a push/pull transfer (up to 256 GiB)               |
-| `PUT /v1/transfer/{id}/chunk`     | Active peer              | `transfer`              | Chunk cap     | Upload a byte range at `?offset=<bytes>`                           |
-| `POST /v1/transfer/{id}/complete` | Active peer              | `transfer`              | —             | Verify byte count + SHA-256 and atomically commit push             |
-| `GET /v1/transfer/{id}/status`    | Active peer              | `transfer`              | —             | Query transfer progress, state, and digest                         |
-| `GET /v1/transfer/{id}/chunk`     | Active peer              | `transfer`              | —             | Download a byte range (`?offset=<n>&length=<n>`)                   |
-| `GET /v1/audit/events`            | Active peer              | Any active peer         | —             | Paginated pull (`?after=<seq>&limit=<n>`) of signed audit receipts |
-| `POST /v1/drain`                  | Active peer              | Any active peer         | 4 KiB         | Enable/disable draining mode (`{"draining": true                   | false}`) |
+| Method & Path                     | Auth                     | Required Capability      | Request Limit | Purpose                                                            |
+| --------------------------------- | ------------------------ | ------------------------ | ------------- | ------------------------------------------------------------------ |
+| `GET /v1/health`                  | Self-cert or active peer | None                     | —             | Live serving identity probe (`doctor --live`)                      |
+| `GET /v1/status`                  | Active peer              | `telemetry`              | —             | Full telemetry, toolchains, fair-share view, audit head            |
+| `POST /v1/exec/start`             | Active peer              | `exec`                   | 1 MiB         | Submit managed command/job (refused `403` under `scoped-user`)     |
+| `POST /v1/exec/wait`              | Active peer              | `exec`                   | 64 KiB        | Long-poll job progress (`<=50s`) + incremental logs                |
+| `GET /v1/exec/list`               | Active peer              | `exec`                   | —             | List calling tenant's queued/running/recent jobs                   |
+| `POST /v1/exec/cancel`            | Active peer              | `exec`                   | 8 KiB         | Cancel queued job or signal process group (`-pgid`)                |
+| `POST /v1/fs`                     | Active peer              | `fs:read` or `fs:write`  | 8 MiB         | Scoped filesystem operations (9 actions)                           |
+| `POST /v1/transfer/init`          | Active peer              | `transfer`               | 64 KiB        | Start or resume a push/pull transfer (up to 256 GiB)               |
+| `PUT /v1/transfer/{id}/chunk`     | Active peer              | `transfer`               | Chunk cap     | Upload a byte range at `?offset=<bytes>`                           |
+| `POST /v1/transfer/{id}/complete` | Active peer              | `transfer`               | —             | Verify byte count + SHA-256 and atomically commit push             |
+| `GET /v1/transfer/{id}/status`    | Active peer              | `transfer`               | —             | Query transfer progress, state, and digest                         |
+| `GET /v1/transfer/{id}/chunk`     | Active peer              | `transfer`               | —             | Download a byte range (`?offset=<n>&length=<n>`)                   |
+| `GET /v1/audit/events`            | Active peer              | Any active peer          | —             | Paginated pull (`?after=<seq>&limit=<n>`) of signed audit receipts |
+| `POST /v1/drain`                  | Active peer              | `drain`                  | 4 KiB         | Enable/disable draining mode (`{"draining": true \| false}`)       |
+| `POST /v1/update`                 | Active peer              | `self_update` or `drain` | 64 KiB        | Trigger Ed25519-signed drain-safe self-update with 60s rollback    |
 
 ---
 
@@ -519,15 +520,16 @@ Every exec submission/completion/cancel, filesystem op, transfer init/commit, pe
 
 Gated by `features.executionNodes` capability advertisement and `operation-permissions.ts`:
 
-| Request Type                | Response Type                | Purpose                                                                             |
-| --------------------------- | ---------------------------- | ----------------------------------------------------------------------------------- |
-| `nodes.list.request`        | `nodes.list.response`        | List all registered Workers (`nodes: NodeSummary[]`)                                |
-| `nodes.pair.create.request` | `nodes.pair.create.response` | Mint a single-use `vnode1.` pairing offer (`ttlMinutes`: 1–120)                     |
-| `nodes.register.request`    | `nodes.register.response`    | Pin a Worker's `nodeCertPem`, `endpoint`, `profile`, and `label`                    |
-| `nodes.remove.request`      | `nodes.remove.response`      | Remove a linked Worker from the Host registry                                       |
-| `nodes.refresh.request`     | `nodes.refresh.response`     | Poll live `GET /v1/status` telemetry from one or all Workers                        |
-| `nodes.audit.list.request`  | `nodes.audit.list.response`  | Sync, cryptographically verify, and return witnessed audit entries (`limit <= 500`) |
-| `nodes.drain.request`       | `nodes.drain.response`       | Toggle remote Worker `draining` state (`POST /v1/drain`)                            |
+| Request Type                | Response Type                | Purpose                                                                                                            |
+| --------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `nodes.list.request`        | `nodes.list.response`        | List all registered Workers (`nodes: NodeSummary[]`)                                                               |
+| `nodes.pair.create.request` | `nodes.pair.create.response` | Mint a single-use `vnode1.` pairing offer (`ttlMinutes`: 1–120)                                                    |
+| `nodes.register.request`    | `nodes.register.response`    | Pin a Worker's `nodeCertPem`, `endpoint`, `profile`, and `label`                                                   |
+| `nodes.remove.request`      | `nodes.remove.response`      | Remove a linked Worker from the Host registry                                                                      |
+| `nodes.refresh.request`     | `nodes.refresh.response`     | Poll live `GET /v1/status` telemetry from one or all Workers                                                       |
+| `nodes.audit.list.request`  | `nodes.audit.list.response`  | Sync, cryptographically verify, and return witnessed audit entries (`limit <= 500`)                                |
+| `nodes.drain.request`       | `nodes.drain.response`       | Toggle remote Worker `draining` state (`POST /v1/drain`)                                                           |
+| `nodes.update.request`      | `nodes.update.response`      | Trigger Ed25519-signed self-update on a linked Worker (`POST /v1/update`, gated on `features.executionNodeUpdate`) |
 
 Optional session config fields (`packages/protocol/src/messages.ts`): `attachedNodeIds?: string[]` and `primaryNodeId?: string`.
 
@@ -552,6 +554,7 @@ vorteo worker refresh [nodeId] [--json]
 vorteo worker audit <nodeId> [--limit 50] [--json]
 vorteo worker drain <nodeId>
 vorteo worker resume <nodeId>
+vorteo worker update <nodeId> [--tag <tag>] [--channel beta|stable] [--dry-run]
 vorteo worker rm <nodeId>
 ```
 
@@ -633,7 +636,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
 ### Independent CI Pipeline and 60-Second Rollback Self-Updater
 
 - **CI Pipeline (`.github/workflows/vorteo-node-release.yml`):** Triggers on `push` to `main` touching `tools/vorteo-node/**` or `scripts/vorteo-node/**`, or via `workflow_dispatch`. Runs `go test -v -race ./...`, cross-compiles all four POSIX targets (`darwin/{arm64,amd64}`, `linux/{arm64,amd64}`), publishes `vorteo-worker-*` (with `vorteo-node-*` compatibility copies) and `install-worker.sh` + `install-node.sh`, generates `SHA256SUMS.txt`, signs the release manifest with Ed25519 using repository secret `VORTEO_NODE_RELEASE_KEY`, and publishes under `node-<version>` with `--latest=false` so Worker releases never displace primary Vorteo's `/releases/latest/download/install.sh`.
-- **Self-Updater (`internal/updater/updater.go`):** Verifies the Ed25519 manifest signature, prevents channel downgrades, checks the binary SHA-256 digest, atomically swaps `<stateDir>/current`, runs a live health check, and automatically rolls back to `<stateDir>/previous` within 60 seconds if health fails.
+- **Self-Updater & Host-Initiated Updates (`internal/updater/updater.go`, `internal/daemon/update.go`):** Release binaries embed the 64-hex Ed25519 public half of `VORTEO_NODE_RELEASE_KEY`. Remote `POST /v1/update` requests honor local Worker policy (`allowHostUpdates` in `config.json`: defaults to `true` for `full-user`, `false` for `scoped-user`), enforce the Worker's configured release channel, require a registered OS service running from `<stateDir>/current`, and drain active jobs via an isolated `updateDraining` flag (failing closed if jobs remain after 60 seconds). Before swapping `<stateDir>/current`, the daemon writes `pending-update.json` and launches the previous known-good binary in a separate `launchd` job (macOS) or `systemd-run` transient unit (Linux) running `update confirm`, which restarts the service, verifies live serving health and exact target version on both `control.sock` and self-pinned mTLS `/v1/health`, reports the result back to the live daemon's audit log, and rolls back automatically if verification fails within 60 seconds.
 
 ---
 

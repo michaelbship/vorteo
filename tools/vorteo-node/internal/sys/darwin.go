@@ -325,6 +325,68 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 	return out.String(), nil
 }
 
+func xmlEscape(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+// IsServiceRegistered reports whether a managed macOS launchd service exists for this Worker.
+func IsServiceRegistered() bool {
+	return launchdTarget() != ""
+}
+
+// LaunchDetachedConfirm schedules the previous known-good binary as a separate launchd job
+// so it survives `launchctl kickstart -k` on the main Worker service and can verify live health
+// or roll back automatically.
+func LaunchDetachedConfirm(prevBin, stateDir string) error {
+	label := launchdLabel() + ".update-confirm"
+	plistPath := filepath.Join(stateDir, "update-confirm.plist")
+	logPath := filepath.Join(stateDir, "update-confirm.log")
+	envBlock := ""
+	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
+		envBlock = fmt.Sprintf("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>VORTEO_NODE_SERVICE_LABEL</key><string>%s</string>\n  </dict>\n", xmlEscape(custom))
+	}
+	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>%s</string>
+%s  <key>ProgramArguments</key>
+  <array>
+    <string>%s</string>
+    <string>update</string>
+    <string>confirm</string>
+    <string>--state</string>
+    <string>%s</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><false/>
+  <key>StandardOutPath</key><string>%s</string>
+  <key>StandardErrorPath</key><string>%s</string>
+</dict>
+</plist>
+`, xmlEscape(label), envBlock, xmlEscape(prevBin), xmlEscape(stateDir), xmlEscape(logPath), xmlEscape(logPath))
+	if err := os.WriteFile(plistPath, []byte(plist), 0600); err != nil {
+		return fmt.Errorf("write confirm plist: %w", err)
+	}
+	domain := fmt.Sprintf("gui/%d", os.Getuid())
+	if os.Geteuid() == 0 {
+		domain = "system"
+	}
+	_ = exec.Command("/bin/launchctl", "bootout", domain+"/"+label).Run()
+	out, err := exec.Command("/bin/launchctl", "bootstrap", domain, plistPath).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("launchctl bootstrap confirm helper: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// CleanupDetachedConfirm removes the transient confirm plist file after confirmation/rollback.
+func CleanupDetachedConfirm(stateDir string) {
+	_ = os.Remove(filepath.Join(stateDir, "update-confirm.plist"))
+}
+
 // RestartRegisteredService restarts the registered macOS launchd service if installed.
 // Returns restarted=false when no launchd service is registered (standalone CLI install).
 func RestartRegisteredService() (restarted bool, err error) {
@@ -356,8 +418,15 @@ func CheckRegisteredServiceRunning(ctx context.Context) error {
 	return nil
 }
 
+func launchdLabel() string {
+	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
+		return custom
+	}
+	return "com.terranlabs.vorteo.node"
+}
+
 func launchdTarget() string {
-	const label = "com.terranlabs.vorteo.node"
+	label := launchdLabel()
 	if os.Geteuid() == 0 {
 		if _, err := os.Stat("/Library/LaunchDaemons/" + label + ".plist"); err == nil {
 			return "system/" + label

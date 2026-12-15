@@ -2150,6 +2150,20 @@ export class DaemonClient {
       });
   }
 
+  supportsExecutionNodeUpdate(): boolean {
+    // COMPAT(executionNodeUpdate): added 2026-12-15; older daemons with executionNodes lack nodes.update.request.
+    return this.lastServerInfoMessage?.features?.executionNodeUpdate === true;
+  }
+
+  requireExecutionNodeUpdate(): void {
+    this.requireExecutionNodes();
+    if (!this.supportsExecutionNodeUpdate())
+      throw Object.assign(
+        new Error("Update the managing daemon to trigger remote Worker updates"),
+        { code: "unsupported_capability" },
+      );
+  }
+
   async listNodes(): Promise<NodeSummary[]> {
     this.requireExecutionNodes();
     return (
@@ -2254,7 +2268,7 @@ export class DaemonClient {
     nodeId: string,
     options?: { tag?: string; channel?: "beta" | "stable"; dryRun?: boolean },
   ): Promise<{ result: NodeUpdateResult; node: NodeSummary }> {
-    this.requireExecutionNodes();
+    this.requireExecutionNodeUpdate();
     const res = await this.sendCorrelatedSessionRequest({
       message: {
         type: "nodes.update.request",

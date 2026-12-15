@@ -14,6 +14,7 @@ import { EditingTextInput } from "@/components/ui/text-input";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { pruneAttachedNodes, removeAttachedNode } from "@/task-environments/attached-nodes-store";
+import { confirmDialog } from "@/utils/confirm-dialog";
 
 interface AuditPanelState {
   verified: boolean;
@@ -348,6 +349,7 @@ function NodeListItem({
   auditOpen,
   auditState,
   confirmingRemove,
+  canUpdate,
   updating,
   updateNotice,
   onToggleAudit,
@@ -362,6 +364,7 @@ function NodeListItem({
   auditOpen: boolean;
   auditState: AuditPanelState | null;
   confirmingRemove: boolean;
+  canUpdate: boolean;
   updating: boolean;
   updateNotice: string | null;
   onToggleAudit: (nodeId: string) => void;
@@ -406,7 +409,7 @@ function NodeListItem({
         {node.error ? <Text style={styles.errorText}>{node.error}</Text> : null}
       </View>
       <View style={styles.rowActions}>
-        {node.profile === "full-user" ? (
+        {canUpdate && node.profile === "full-user" ? (
           <Button
             size="sm"
             variant="ghost"
@@ -654,13 +657,20 @@ export function ExecutionNodesSection({
     (node: NodeSummary) => {
       if (!client) return;
       const epoch = serverEpochRef.current;
-      setError(null);
-      setUpdatingNodeId(node.nodeId);
-      setUpdateNotices((prev) => ({
-        ...prev,
-        [node.nodeId]: "Checking signed release manifest...",
-      }));
       void (async () => {
+        const confirmed = await confirmDialog({
+          title: `Update ${node.label}?`,
+          message:
+            "This asks the Worker to verify the latest signed release on its configured channel, drain active jobs (aborting if jobs remain after 60 seconds), restart its background service, and roll back automatically if live health verification fails.",
+          confirmLabel: "Check & update",
+        });
+        if (!confirmed || serverEpochRef.current !== epoch) return;
+        setError(null);
+        setUpdatingNodeId(node.nodeId);
+        setUpdateNotices((prev) => ({
+          ...prev,
+          [node.nodeId]: "Checking signed release manifest...",
+        }));
         try {
           const { result } = await client.updateNode(node.nodeId);
           if (serverEpochRef.current !== epoch) return;
@@ -819,6 +829,7 @@ export function ExecutionNodesSection({
             auditOpen={auditNodeId === node.nodeId}
             auditState={auditState}
             confirmingRemove={confirmRemoveNodeId === node.nodeId}
+            canUpdate={Boolean(client?.supportsExecutionNodeUpdate())}
             updating={updatingNodeId === node.nodeId}
             updateNotice={updateNotices[node.nodeId] ?? null}
             onToggleAudit={handleViewAudit}

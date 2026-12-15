@@ -783,7 +783,7 @@ func cmdManifest(args []string) error {
 
 func cmdUpdate(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: vorteo-worker update <check|apply> [--state ...] [--manifest-url ...] [--pub ...] [--rollback-ttl 60s]")
+		return errors.New("usage: vorteo-worker update <check|apply|confirm> [--state ...] [--manifest-url ...] [--pub ...] [--rollback-ttl 60s]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
@@ -793,6 +793,9 @@ func cmdUpdate(args []string) error {
 	rollbackTTL := fs.Duration("rollback-ttl", 60*time.Second, "health check timeout before automatic rollback")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
+	}
+	if sub == "confirm" {
+		return daemon.RunDetachedUpdateConfirm(context.Background(), *stateDir, nil)
 	}
 	store, err := identity.Open(*stateDir)
 	if err != nil {
