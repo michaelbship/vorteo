@@ -9,15 +9,21 @@ import type {
 } from "@getpaseo/protocol/dev-environment";
 import { parseInstallationConfig, type InstallationConfig } from "./config.js";
 import { connectInstallationDaemon } from "./daemon.js";
+import type { RunningDevAgents } from "./dev-environment-idle.js";
 import {
+  countRunningContainers,
   devContainerRunning,
   devDockerCommand,
   identifyDevContainer,
+  isDockerDesktopEngine,
   preserveDevLayer,
+  quitDockerDesktop,
   type DevDockerCommand,
+  type DockerQuitResult,
 } from "./dev-environment-docker.js";
 import {
   DevEnvironmentConflict,
+  type DevContainerTarget,
   readDevEnvironmentJournal,
   writeDevEnvironmentRecord,
   type DevEnvironmentRecord,
@@ -53,8 +59,16 @@ interface LifecycleOptions {
   ) => Promise<void>;
   /** Read-only probe for running agent names when the Dev container is still running. */
   inspectRunningAgents?: (config: InstallationConfig) => Promise<string[]>;
+  /**
+   * The same probe with full agent IDs, and with "could not ask" told apart from "no agents".
+   * A confirmed stop is checked against this; `inspectRunningAgents` remains for callers that
+   * only have names.
+   */
+  probeRunningAgents?: (config: InstallationConfig) => Promise<RunningDevAgents>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
+  /** Test hook replacing the macOS request that quits Docker Desktop. */
+  quitDocker?: () => Promise<DockerQuitResult | void>;
   /** Optional override for host OS home in migration tests. */
   hostOsHome?: string;
   /** Optional test hook for dir_fd helper timeout / stalling simulation. */
@@ -66,6 +80,8 @@ interface LifecycleOptions {
   /** Optional retry tuning for live worker health verification in tests. */
   liveRetryCount?: number;
   liveRetryDelayMs?: number;
+  /** Optional test tuning for how long a Host-started container's supervisor is awaited. */
+  supervisorWaitMs?: number;
 }
 
 function withUpdatedMigrationResult(
@@ -162,12 +178,24 @@ function snapshot(options: LifecycleOptions) {
     containerName: record?.target?.containerId.slice(0, 12),
     detail: record?.detail,
     recoveryImageId: record?.recoveryImageId,
-    capabilities: { excludeAllConflicts: true },
+    capabilities: lifecycleCapabilities(state, record),
     ...(record?.migration ? { migration: record.migration } : {}),
   };
   return { config, record, status };
 }
 type Snapshot = ReturnType<typeof snapshot>;
+
+function lifecycleCapabilities(
+  state: DevEnvironmentStatus["state"],
+  record: DevEnvironmentRecord | undefined,
+): NonNullable<DevEnvironmentStatus["capabilities"]> {
+  return {
+    excludeAllConflicts: true,
+    stopContainer: true,
+    // Quitting Docker is offered only once the container is gone and its engine is known.
+    quitDocker: process.platform === "darwin" && state === "removed" && Boolean(record?.target),
+  };
+}
 
 function isPidDead(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -244,12 +272,37 @@ async function verifyResume(config: InstallationConfig, serverId: string) {
   }
 }
 
+/**
+ * A confirmed stop interrupts running Dev agents, so the confirmation is bound to what the owner
+ * was shown. An agent running now whose full ID was not acknowledged refuses the stop, and so
+ * does a Dev daemon that cannot be asked unless the owner confirmed knowing that.
+ */
+function assertRunningAgentsAcknowledged(running: RunningDevAgents, request: DevEnvironmentChange) {
+  if (!running.reachable) {
+    if (request.acknowledgedAgentsUnknown === true) return;
+    throw new DevEnvironmentConflict(
+      "Vorteo could not ask Dev which agents are running. Confirm stopping the Dev container again; any work running in Dev will be interrupted.",
+    );
+  }
+  const seen = new Set(request.acknowledgedRunningAgents ?? []);
+  const unseen = running.agents.filter((agent) => !seen.has(agent.id));
+  if (unseen.length > 0)
+    throw new DevEnvironmentConflict(
+      `Dev has running agent(s) that were not in your confirmation: ${unseen
+        .slice(0, 5)
+        .map((agent) => agent.label)
+        .join(
+          ", ",
+        )}${unseen.length > 5 ? ` (+${unseen.length - 5} more)` : ""}. Confirm stopping the Dev container again.`,
+    );
+}
+
 function formatStoppedContainerRequiredError(runningAgents: string[]): string {
   const agentList =
     runningAgents.length > 0
       ? ` Running agent(s): ${runningAgents.slice(0, 5).join(", ")}${runningAgents.length > 5 ? ` (+${runningAgents.length - 5} more)` : ""}.`
       : "";
-  return `The legacy Dev container is still running.${agentList} Stop the Dev container in Docker so its data cannot change mid-copy, then retry migration.`;
+  return `The legacy Dev container is still running.${agentList} Vorteo must stop it before copying so its data cannot change mid-copy. Confirm stopping the Dev container to continue, or reload Vorteo if it offers no confirmation.`;
 }
 
 class Transition {
@@ -305,7 +358,42 @@ class Transition {
     );
     await this.save({ state: "active", target, detail: undefined });
   }
-  async remove() {
+  /**
+   * Stops the identified Dev container by ID after the owner confirmed it, waiting up to 90
+   * seconds for its daemon to shut down. Running Dev agents are interrupted; the wizard names
+   * them before asking.
+   */
+  private async stopConfirmedContainer(target: DevContainerTarget) {
+    await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
+    if (await devContainerRunning(target, this.run))
+      throw new DevEnvironmentConflict(
+        "Docker did not stop the Dev container. Check Docker and retry.",
+      );
+  }
+  /** Asks the running Dev daemon for its agents; a name-only probe counts as reachable. */
+  private async probeRunningAgents(): Promise<RunningDevAgents> {
+    if (this.options.probeRunningAgents)
+      return this.options
+        .probeRunningAgents(this.input.config)
+        .catch(() => ({ reachable: false, agents: [] }));
+    if (!this.options.inspectRunningAgents) return { reachable: true, agents: [] };
+    try {
+      const labels = await this.options.inspectRunningAgents(this.input.config);
+      return { reachable: true, agents: labels.map((label) => ({ id: label, label })) };
+    } catch {
+      return { reachable: false, agents: [] };
+    }
+  }
+  /** Stops a running container for a confirmed request, bound to the agents the owner saw. */
+  private async stopForConfirmedRequest(request: DevEnvironmentChange) {
+    if (request.confirmStopContainer !== true) return false;
+    const target = await this.identify({ allowComposeReplacement: true });
+    if (!target || !(await devContainerRunning(target, this.run))) return false;
+    assertRunningAgentsAcknowledged(await this.probeRunningAgents(), request);
+    await this.stopConfirmedContainer(target);
+    return true;
+  }
+  async remove(options?: { reverifyAfterStop?: () => Promise<void> }) {
     const target = await this.identify({ allowComposeReplacement: true });
     if (!target) {
       // A successful engine inventory, unlike a failed inspect/connection, proves absence.
@@ -321,6 +409,8 @@ class Transition {
       await this.options.withIdleContainer(this.input.config, target.containerId, async () => {
         await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
       });
+      // Dev could still write while it shut down: check the migration again before removing.
+      await options?.reverifyAfterStop?.();
     }
     const recoveryImageId = await preserveDevLayer(target, this.run);
     await this.save({ recoveryImageId });
@@ -335,6 +425,7 @@ class Transition {
   private async checkRunningContainerState(): Promise<{
     running: boolean;
     runningAgents: string[];
+    probe?: RunningDevAgents;
   }> {
     let target;
     try {
@@ -350,10 +441,8 @@ class Transition {
       return { running: false, runningAgents: [] };
     }
     if (!running) return { running: false, runningAgents: [] };
-    const runningAgents = this.options.inspectRunningAgents
-      ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
-      : [];
-    return { running: true, runningAgents };
+    const probe = await this.probeRunningAgents();
+    return { running: true, runningAgents: probe.agents.map((agent) => agent.label), probe };
   }
   private async resolveMigrationSource() {
     const direct = await resolveDevMigrationSource(this.input.config);
@@ -387,7 +476,10 @@ class Transition {
       inventory.devContainerRunning = true;
       if (containerState.runningAgents.length > 0) {
         inventory.runningAgents = containerState.runningAgents;
+        inventory.runningAgentIds = containerState.probe?.agents.map((agent) => agent.id);
       }
+      if (containerState.probe && !containerState.probe.reachable)
+        inventory.runningAgentsUnknown = true;
     }
     const prevStage = this.record.migration?.stage;
     const stage =
@@ -406,10 +498,15 @@ class Transition {
     // Design Change A + Required #4: Fail closed on identification errors; refuse if container is running.
     const target = await this.identify({ allowComposeReplacement: true });
     if (target && (await devContainerRunning(target, this.run))) {
-      const runningAgents = this.options.inspectRunningAgents
-        ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
-        : [];
-      throw new DevEnvironmentConflict(formatStoppedContainerRequiredError(runningAgents));
+      const running = await this.probeRunningAgents();
+      if (request.confirmStopContainer !== true)
+        throw new DevEnvironmentConflict(
+          formatStoppedContainerRequiredError(running.agents.map((agent) => agent.label)),
+        );
+      assertRunningAgentsAcknowledged(running, request);
+      // Nothing is saved before the copy succeeds: a failed stop or copy must leave the
+      // revision the wizard holds valid, so its next request is not refused as stale.
+      await this.stopConfirmedContainer(target);
     }
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
@@ -435,6 +532,11 @@ class Transition {
       dirFdOptions: this.options.dirFdOptions,
       python3Check: this.options.python3Check,
     });
+    // A restart policy or an engine restart can bring the container back mid-copy.
+    if (target && (await devContainerRunning(target, this.run)))
+      throw new DevEnvironmentConflict(
+        "The Dev container started again while its data was being copied, so the copy may be incomplete. Move data to Host again.",
+      );
     await this.save({
       migration: {
         ...this.record.migration,
@@ -601,9 +703,19 @@ class Transition {
         "No registered Dev container was found in Docker. Start the registered container or remove the legacy Dev environment instead.",
       );
     }
+    // Moving data stops the container, and conversion needs it running again: start it here
+    // instead of sending the owner to Docker. The legacy service is retired by the conversion.
+    const hostStarted = !(await devContainerRunning(target, this.run));
     const nodeProfile = request.nodeProfile ?? "scoped-user";
     try {
+      if (hostStarted) await this.startContainerForConversion(target);
       const converted = await convertLegacyDevToNode({
+        // The migration is verified again once the legacy service is stopped, on every
+        // conversion: whatever that service wrote up to then is caught here instead of being
+        // left behind unmigrated. A Host-started container has it stopped before anything else.
+        stopLegacyServiceFirst: hostStarted,
+        afterLegacyServiceStopped: () => this.assertMigrationReconciledForCutover("convert"),
+        supervisorWaitMs: this.options.supervisorWaitMs,
         config: this.input.config,
         stateDir: this.input.config.stateDir,
         target,
@@ -632,16 +744,72 @@ class Transition {
         },
       });
     } catch (error) {
-      const detail =
+      // A container the Host started goes back to stopped, so a failed conversion never leaves
+      // a legacy Dev daemon running that could take work.
+      let stillRunning = false;
+      if (hostStarted) {
+        await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]).catch(
+          () => "",
+        );
+        // Unknown counts as running: the owner must hear about a container that may be up.
+        stillRunning = await devContainerRunning(target, this.run).catch(() => true);
+      }
+      const cause =
         error instanceof DevEnvironmentConflict
           ? error.message
           : "Container conversion did not complete. Check Docker and Node status and retry.";
+      const detail = stillRunning
+        ? `${cause} Vorteo started the Dev container for this conversion and could not stop it again, so it may still be running.`
+        : cause;
       await this.save({ detail });
       throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
     }
   }
+  /** Starts a stopped container and waits for Docker to report it running. */
+  private async startContainerForConversion(target: DevContainerTarget) {
+    await this.run(target, ["container", "start", target.containerId]);
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      if (await devContainerRunning(target, this.run)) return;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    throw new DevEnvironmentConflict(
+      "Docker did not start the Dev container. Check Docker and retry conversion.",
+    );
+  }
+  /**
+   * Quits Docker Desktop once the Dev container is removed, so the owner is not left to do it.
+   * Refuses while any other container is running, and for engines other than Docker Desktop.
+   */
+  async quitDocker(request: DevEnvironmentChange) {
+    if (request.confirmQuitDocker !== true)
+      throw new DevEnvironmentConflict("Confirm quitting Docker before Vorteo quits it.");
+    if (this.record.state !== "removed" || !this.record.target)
+      throw new DevEnvironmentConflict(
+        "Docker is still needed until the legacy Dev container is removed.",
+      );
+    const engine = this.record.target;
+    if (!(await isDockerDesktopEngine(engine, this.run)))
+      throw new DevEnvironmentConflict(
+        "This Docker engine is not Docker Desktop, so Vorteo left it running.",
+      );
+    const running = await countRunningContainers(engine, this.run);
+    if (running > 0)
+      throw new DevEnvironmentConflict(
+        `Docker is still running ${running} other container(s), so Vorteo left it running.`,
+      );
+    const result = await (this.options.quitDocker ?? (() => quitDockerDesktop(engine)))();
+    // Not settled is neither success nor failure: say so and let the owner look.
+    await this.save({
+      detail:
+        result === "shutting-down"
+          ? "Docker Desktop is still shutting down. Check its menu bar icon in a moment."
+          : undefined,
+    });
+  }
   async apply(request: DevEnvironmentChange) {
     switch (request.action) {
+      case "quit-docker":
+        return this.quitDocker(request);
       case "ignore":
         return this.ignore();
       case "resume":
@@ -658,9 +826,16 @@ class Transition {
         // Required #8: Removal is only defined from active or ignored states.
         if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
+        // Verify, stop, verify again. The first check refuses a request that cannot succeed
+        // before any agent is interrupted. The second runs against a container that can no
+        // longer write, so nothing Dev wrote while shutting down is removed unmigrated.
         await this.assertMigrationReconciledForCutover("remove", {
           confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
         });
+        if (await this.stopForConfirmedRequest(request))
+          await this.assertMigrationReconciledForCutover("remove", {
+            confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
+          });
         await this.save({
           state: "removing",
           detail: undefined,
@@ -670,15 +845,23 @@ class Transition {
         if (this.record.state !== "removing") return;
         const target = await this.identify({ allowComposeReplacement: true });
         if (target) {
-          await this.assertMigrationReconciledForCutover("remove", {
-            confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
-          });
+          const verify = () =>
+            this.assertMigrationReconciledForCutover("remove", {
+              confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
+            });
+          await verify();
+          if (await this.stopForConfirmedRequest(request)) await verify();
         }
         break;
       }
     }
     try {
-      await this.remove();
+      await this.remove({
+        reverifyAfterStop: () =>
+          this.assertMigrationReconciledForCutover("remove", {
+            confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
+          }),
+      });
     } catch (error) {
       await this.save({
         state: "removing",
@@ -719,7 +902,8 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
       }
       // The handoff can terminate this process. All recovery records and Docker results are
       // durable and the installer lock is released before scheduling it.
-      await options.activateConfig();
+      // Quitting Docker changes no topology, so it must not re-dispatch a coordinator handoff.
+      if (request.action !== "quit-docker") await options.activateConfig();
       const updated = snapshot(options);
       return applyLiveMigrationStatus(updated.config, updated.status);
     },
