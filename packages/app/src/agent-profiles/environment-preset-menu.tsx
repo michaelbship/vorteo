@@ -84,17 +84,20 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
   );
   const canChangeEnvironment = supportsEnvironmentSelection(props.profiles);
   const environments = useMemo<PresetEnvironment[]>(() => {
-    if (installation)
+    if (installation) {
+      const hasHost = installation.environments.some((item) => item.kind === "host");
       return [...installation.environments]
+        .filter((item) => !hasHost || item.kind === "host" || item.serverId === props.serverId)
         .filter((item) => isEnvironmentAllowed(projectPolicy, item.kind))
         .filter((item) => canChangeEnvironment || item.serverId === props.serverId)
         .sort((a, b) => Number(b.kind === "host") - Number(a.kind === "host"))
         .map((item) => ({
           serverId: item.serverId,
           label: item.kind === "host" ? "Host" : "Dev container",
-          description: item.kind === "host" ? "Full host access" : "Safer isolated workspace",
+          description: item.kind === "host" ? "Connected" : "Safer isolated workspace",
           available: statuses.get(item.serverId) === "online",
         }));
+    }
     return hosts
       .filter((host) => canChangeEnvironment || host.serverId === props.serverId)
       .map((host) => ({
@@ -369,6 +372,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
     <AccountPresetMenu
       inline={props.inline}
       serverId={serverId}
+      activeAgentId={props.profiles.activeAgentId}
       environments={environments}
       onEnvironment={selectEnvironment}
       accounts={accounts}

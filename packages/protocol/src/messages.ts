@@ -1307,6 +1307,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   // COMPAT(executionNodes): added 2026-12-13; older daemons omit attached/primary execution nodes.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
+  // COMPAT(executionNodesLiveAttach): added 2026-12-15; true when Host execution is explicitly deselected for a thread.
+  hostExcluded: z.boolean().optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -1408,6 +1410,10 @@ export const UpdateAgentRequestMessageSchema = z.object({
   agentId: z.string(),
   name: z.string().optional(),
   labels: z.record(z.string(), z.string()).optional(),
+  // COMPAT(executionNodesLiveAttach): added 2026-12-15; live node attachment updates on active threads.
+  attachedNodeIds: z.array(z.string()).optional(),
+  primaryNodeId: z.string().nullable().optional(),
+  hostExcluded: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -2597,6 +2603,8 @@ export const CreateAgentRequestMessageSchema = z.object({
   // COMPAT(executionNodes): added 2026-12-13; attaches execution nodes to a thread/workspace.
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
+  // COMPAT(executionNodesLiveAttach): added 2026-12-15; true when Host execution is explicitly deselected for a thread.
+  hostExcluded: z.boolean().optional(),
   labels: z.record(z.string(), z.string()).default({}),
   requestId: z.string(),
 });
@@ -4756,6 +4764,8 @@ export const ServerInfoStatusPayloadSchema = z
         hostMultiplexing: z.boolean().optional(),
         // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
         executionNodes: z.boolean().optional(),
+        // COMPAT(executionNodesLiveAttach): added 2026-12-15; advertises live node updates on active threads and Host telemetry.
+        executionNodesLiveAttach: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

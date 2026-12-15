@@ -323,8 +323,20 @@ describe("agent lifecycle commands", () => {
       updateAgentCommand({ agentManager: manager }, { agentId: "agent-1", name: "   " }),
     ).resolves.toEqual({
       accepted: false,
-      error: "Nothing to update (provide name and/or labels)",
+      error: "Nothing to update (provide name, labels, or execution node settings)",
     });
+
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager },
+        {
+          agentId: "agent-1",
+          attachedNodeIds: ["node_m5", "node_m5", "node_studio"],
+          primaryNodeId: "node_gpu",
+          hostExcluded: true,
+        },
+      ),
+    ).resolves.toEqual({ accepted: true, error: null });
 
     expect(storage.upserts).toHaveLength(0);
     expect(manager.metadataUpdates).toEqual([
@@ -333,6 +345,14 @@ describe("agent lifecycle commands", () => {
         updates: {
           title: "Renamed agent",
           labels: { team: "infra" },
+        },
+      },
+      {
+        agentId: "agent-1",
+        updates: {
+          attachedNodeIds: ["node_gpu", "node_m5", "node_studio"],
+          primaryNodeId: "node_gpu",
+          hostExcluded: true,
         },
       },
     ]);

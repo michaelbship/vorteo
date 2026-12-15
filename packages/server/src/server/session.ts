@@ -962,6 +962,7 @@ interface ClientActivity {
 
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
+  private readonly executionNodes?: ExecutionNodeRegistry;
   private readonly executionNodeSession: ExecutionNodeSession | null;
   private routed = false;
   isRouted(): boolean {
@@ -1240,6 +1241,7 @@ export class Session {
     this.sessionId = uuidv4();
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
+    this.executionNodes = options.executionNodes;
     this.executionNodeSession = createExecutionNodeSession(options.executionNodes, (message) =>
       this.publish(message),
     );
@@ -3809,7 +3811,11 @@ export class Session {
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
       case "update_agent_request":
-        return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId);
+        return this.handleUpdateAgentRequest(msg.agentId, msg.name, msg.labels, msg.requestId, {
+          attachedNodeIds: msg.attachedNodeIds,
+          primaryNodeId: msg.primaryNodeId,
+          hostExcluded: msg.hostExcluded,
+        });
       case "project.rename.request":
         return this.handleProjectRenameRequest(msg.projectId, msg.customName, msg.requestId);
       case "project.icon.set.request":
@@ -4936,15 +4942,34 @@ export class Session {
     name: string | undefined,
     labels: Record<string, string> | undefined,
     requestId: string,
+    nodeUpdates?: {
+      attachedNodeIds?: string[];
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+    },
   ): Promise<void> {
     // Only daemon code sets reserved labels; a CLI or other non-app client cannot (#360).
     if (!isOwnerAppClient(this.clientType)) assertNoReservedLabels(labels);
+    const cleanedNodeUpdates = extractDefinedNodeUpdates(nodeUpdates);
+    if (cleanedNodeUpdates && !isOwnerAppClient(this.clientType)) {
+      this.emit({
+        type: "update_agent_response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: "Only an owner app session can change a thread's execution nodes.",
+        },
+      });
+      return;
+    }
     this.sessionLogger.info(
       {
         agentId,
         requestId,
         hasName: typeof name === "string",
         labelCount: labels ? Object.keys(labels).length : 0,
+        hasNodeUpdates: cleanedNodeUpdates !== null,
       },
       "session: update_agent_request",
     );
@@ -4952,7 +4977,7 @@ export class Session {
     try {
       const result = await updateAgentCommand(
         { agentManager: this.agentManager },
-        { agentId, name, labels },
+        { agentId, name, labels, ...cleanedNodeUpdates },
       );
 
       if (!result.accepted) {
@@ -6657,12 +6682,29 @@ export class Session {
       }),
     });
     config = { ...config, cwd: intent.cwd };
-    const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
+    let nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
+    // New root threads default to all registered nodes (online or offline) unless the caller
+    // explicitly specified attachedNodeIds (including [] when nodes are manually disabled).
+    // Subagents keep fail-closed parent inheritance via resolveThreadExecutionNodeBinding.
+    if (
+      !callerAgent &&
+      request.attachedNodeIds === undefined &&
+      !request.primaryNodeId &&
+      this.executionNodes
+    ) {
+      const registered = await this.executionNodes.listNodes();
+      if (registered.length > 0) {
+        nodeBinding = { attachedNodeIds: registered.map((node) => node.nodeId) };
+      }
+    }
     if (nodeBinding.attachedNodeIds !== undefined) {
       config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
     }
     if (nodeBinding.primaryNodeId) {
       config = { ...config, primaryNodeId: nodeBinding.primaryNodeId };
+    }
+    if (request.hostExcluded) {
+      config = { ...config, hostExcluded: true };
     }
 
     return {
@@ -12284,6 +12326,37 @@ function createExecutionNodeSession(
   emit: (message: SessionOutboundMessage) => void,
 ): ExecutionNodeSession | null {
   return registry ? new ExecutionNodeSession(registry, emit) : null;
+}
+
+function extractDefinedNodeUpdates(nodeUpdates?: {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+}): {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+} | null {
+  if (!nodeUpdates) return null;
+  const out: {
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+    hostExcluded?: boolean;
+  } = {};
+  let hasAny = false;
+  if (nodeUpdates.attachedNodeIds !== undefined) {
+    out.attachedNodeIds = nodeUpdates.attachedNodeIds;
+    hasAny = true;
+  }
+  if (nodeUpdates.primaryNodeId !== undefined) {
+    out.primaryNodeId = nodeUpdates.primaryNodeId;
+    hasAny = true;
+  }
+  if (nodeUpdates.hostExcluded !== undefined) {
+    out.hostExcluded = nodeUpdates.hostExcluded;
+    hasAny = true;
+  }
+  return hasAny ? out : null;
 }
 
 function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: string): string[] {

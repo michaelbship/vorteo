@@ -19,7 +19,7 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import {
   clearAttachedNodes,
-  getAttachedNodesSelection,
+  resolveDraftNodeCreationPayload,
 } from "@/task-environments/attached-nodes-store";
 import {
   readExecutionInstallation,
@@ -1026,12 +1026,9 @@ async function transferNewWorkspaceFiles(
 function buildAttachedNodeOptions(serverId: string): {
   attachedNodeIds?: string[];
   primaryNodeId?: string;
+  hostExcluded?: boolean;
 } {
-  const { attachedNodeIds, primaryNodeId } = getAttachedNodesSelection(serverId);
-  return {
-    ...(attachedNodeIds.length > 0 ? { attachedNodeIds: [...attachedNodeIds] } : {}),
-    ...(primaryNodeId ? { primaryNodeId } : {}),
-  };
+  return resolveDraftNodeCreationPayload(serverId);
 }
 
 async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<SubmitOutcome> {

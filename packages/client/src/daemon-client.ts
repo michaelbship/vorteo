@@ -42,6 +42,7 @@ import {
 import { messageTooLargeError } from "./daemon-client-transport-utils.js";
 import type { HostAdd, HostUpdate, HostDirectory } from "@getpaseo/protocol/hosts";
 import type {
+  HostTelemetry,
   NodeAuditEntry,
   NodeDirection,
   NodePairingOffer,
@@ -609,6 +610,7 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   background?: CreateAgentRequestMessage["background"];
   attachedNodeIds?: CreateAgentRequestMessage["attachedNodeIds"];
   primaryNodeId?: CreateAgentRequestMessage["primaryNodeId"];
+  hostExcluded?: CreateAgentRequestMessage["hostExcluded"];
   /** @deprecated Prefer createWorkspace({ source, agent, idempotencyKey }). */
   worktreeName?: string;
   requestId?: string;
@@ -2149,14 +2151,20 @@ export class DaemonClient {
       });
   }
 
-  async listNodes(): Promise<NodeSummary[]> {
+  async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {
     this.requireExecutionNodes();
-    return (
-      await this.sendCorrelatedSessionRequest({
-        message: { type: "nodes.list.request" },
-        responseType: "nodes.list.response",
-      })
-    ).nodes;
+    const res = await this.sendCorrelatedSessionRequest({
+      message: { type: "nodes.list.request" },
+      responseType: "nodes.list.response",
+    });
+    return {
+      nodes: res.nodes,
+      ...(res.hostTelemetry ? { hostTelemetry: res.hostTelemetry } : {}),
+    };
+  }
+
+  async listNodes(): Promise<NodeSummary[]> {
+    return (await this.listNodesSnapshot()).nodes;
   }
 
   async createNodePairingOffer(options?: {
@@ -3969,8 +3977,24 @@ export class DaemonClient {
 
   async updateAgent(
     agentId: string,
-    updates: { name?: string; labels?: Record<string, string> },
+    updates: {
+      name?: string;
+      labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
+    },
   ): Promise<void> {
+    const hasNodeUpdates =
+      updates.attachedNodeIds !== undefined ||
+      updates.primaryNodeId !== undefined ||
+      updates.hostExcluded !== undefined;
+    if (hasNodeUpdates && this.lastServerInfoMessage?.features?.executionNodesLiveAttach !== true) {
+      throw Object.assign(
+        new Error("Update this Host daemon to toggle execution nodes on an active thread."),
+        { code: "unsupported_capability" },
+      );
+    }
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "update_agent_request",
@@ -3979,6 +4003,11 @@ export class DaemonClient {
       ...(updates.labels && Object.keys(updates.labels).length > 0
         ? { labels: updates.labels }
         : {}),
+      ...(updates.attachedNodeIds !== undefined
+        ? { attachedNodeIds: updates.attachedNodeIds }
+        : {}),
+      ...(updates.primaryNodeId !== undefined ? { primaryNodeId: updates.primaryNodeId } : {}),
+      ...(updates.hostExcluded !== undefined ? { hostExcluded: updates.hostExcluded } : {}),
       requestId,
     });
     const payload = await this.sendRequest({
@@ -9735,8 +9764,9 @@ export class DaemonClient {
 
 function extractNodeAttachmentFields(options: CreateAgentRequestOptions) {
   return {
-    ...(options.attachedNodeIds?.length ? { attachedNodeIds: options.attachedNodeIds } : {}),
+    ...(options.attachedNodeIds !== undefined ? { attachedNodeIds: options.attachedNodeIds } : {}),
     ...(options.primaryNodeId ? { primaryNodeId: options.primaryNodeId } : {}),
+    ...(options.hostExcluded ? { hostExcluded: true } : {}),
   };
 }
 
@@ -9789,6 +9819,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     background: _background,
     attachedNodeIds: _attachedNodeIds,
     primaryNodeId: _primaryNodeId,
+    hostExcluded: _hostExcluded,
     env: _env,
     workspaceId: _workspaceId,
     initialPrompt: _initialPrompt,

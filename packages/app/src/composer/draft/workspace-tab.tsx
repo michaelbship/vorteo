@@ -1,6 +1,6 @@
 import {
   clearAttachedNodes,
-  getAttachedNodesSelection,
+  resolveDraftNodeCreationPayload,
 } from "@/task-environments/attached-nodes-store";
 import { transferTaskAttachments } from "@/task-environments/attachments";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -142,11 +142,7 @@ function resolveLaunchProfile(
 }
 
 function buildAttachedNodeOptions(serverId: string) {
-  const attached = getAttachedNodesSelection(serverId);
-  return {
-    ...(attached.attachedNodeIds.length > 0 ? { attachedNodeIds: attached.attachedNodeIds } : {}),
-    ...(attached.primaryNodeId ? { primaryNodeId: attached.primaryNodeId } : {}),
-  };
+  return resolveDraftNodeCreationPayload(serverId);
 }
 
 async function submitDraftCreateRequest(input: {

@@ -5,7 +5,7 @@ import { encodeImages } from "@/utils/encode-images";
 import type { UserMessageImageAttachment } from "@/types/stream";
 import {
   clearAttachedNodes,
-  getAttachedNodesSelection,
+  resolveDraftNodeCreationPayload,
 } from "@/task-environments/attached-nodes-store";
 
 export interface WorkspaceDraftAgentRequest {
@@ -17,6 +17,7 @@ export interface WorkspaceDraftAgentRequest {
   attachments?: CreateAgentRequestMessage["attachments"];
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
+  hostExcluded?: boolean;
 }
 
 /**
@@ -29,9 +30,10 @@ export async function requestWorkspaceDraftAgent(
 ): Promise<AgentSnapshotPayload> {
   const images = await encodeImages(request.images);
   const serverId = client.getLastServerInfoMessage()?.serverId ?? null;
-  const fallbackNodes = getAttachedNodesSelection(serverId);
+  const fallbackNodes = resolveDraftNodeCreationPayload(serverId);
   const attachedNodeIds = request.attachedNodeIds ?? fallbackNodes.attachedNodeIds;
   const primaryNodeId = request.primaryNodeId ?? fallbackNodes.primaryNodeId;
+  const hostExcluded = request.hostExcluded ?? fallbackNodes.hostExcluded;
   const created = await client.createAgent({
     config: request.config,
     workspaceId: request.workspaceId,
@@ -41,8 +43,9 @@ export async function requestWorkspaceDraftAgent(
     ...(request.attachments && request.attachments.length > 0
       ? { attachments: request.attachments }
       : {}),
-    ...(attachedNodeIds.length > 0 ? { attachedNodeIds } : {}),
+    ...(attachedNodeIds !== undefined ? { attachedNodeIds } : {}),
     ...(primaryNodeId ? { primaryNodeId } : {}),
+    ...(hostExcluded ? { hostExcluded: true } : {}),
   });
   if (serverId) {
     clearAttachedNodes(serverId);

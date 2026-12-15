@@ -169,27 +169,66 @@ export interface UpdateAgentResult {
   error: string | null;
 }
 
+function normalizeNodeUpdateFields(input: {
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+}): {
+  hasNodeUpdates: boolean;
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+} {
+  const hasNodeUpdates =
+    input.attachedNodeIds !== undefined ||
+    input.primaryNodeId !== undefined ||
+    input.hostExcluded !== undefined;
+  if (!hasNodeUpdates) return { hasNodeUpdates: false };
+
+  let attachedNodeIds = input.attachedNodeIds
+    ? Array.from(new Set(input.attachedNodeIds.map((id) => id.trim()).filter(Boolean)))
+    : undefined;
+  const primaryNodeId =
+    input.primaryNodeId === undefined ? undefined : input.primaryNodeId?.trim() || null;
+
+  if (primaryNodeId && attachedNodeIds && !attachedNodeIds.includes(primaryNodeId)) {
+    attachedNodeIds = [primaryNodeId, ...attachedNodeIds];
+  }
+  return {
+    hasNodeUpdates: true,
+    ...(attachedNodeIds !== undefined ? { attachedNodeIds } : {}),
+    ...(primaryNodeId !== undefined ? { primaryNodeId } : {}),
+    ...(input.hostExcluded !== undefined ? { hostExcluded: input.hostExcluded } : {}),
+  };
+}
+
 export async function updateAgentCommand(
   dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager">,
   input: {
     agentId: string;
     name?: string;
     labels?: Record<string, string>;
+    attachedNodeIds?: string[];
+    primaryNodeId?: string | null;
+    hostExcluded?: boolean;
   },
 ): Promise<UpdateAgentResult> {
   const title = input.name?.trim();
   const labels = input.labels && Object.keys(input.labels).length > 0 ? input.labels : undefined;
+  const nodeFields = normalizeNodeUpdateFields(input);
 
-  if (!title && !labels) {
+  if (!title && !labels && !nodeFields.hasNodeUpdates) {
     return {
       accepted: false,
-      error: "Nothing to update (provide name and/or labels)",
+      error: "Nothing to update (provide name, labels, or execution node settings)",
     };
   }
 
+  const { hasNodeUpdates: _hasNodeUpdates, ...nodeUpdates } = nodeFields;
   await dependencies.agentManager.updateAgentMetadata(input.agentId, {
     ...(title ? { title } : {}),
     ...(labels ? { labels } : {}),
+    ...nodeUpdates,
   });
 
   return {

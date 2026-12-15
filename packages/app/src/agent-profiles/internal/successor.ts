@@ -5,6 +5,7 @@ import {
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentProfile, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import { resolveDraftNodeCreationPayload } from "@/task-environments/attached-nodes-store";
 
 type HandoffClient = Pick<
   DaemonClient,
@@ -45,6 +46,11 @@ export async function createProfileSuccessor(
     },
     workspaceId: source.workspaceId,
     labels: { "paseo:continued-from": source.id },
+    ...(source.attachedNodeIds !== undefined
+      ? { attachedNodeIds: [...source.attachedNodeIds] }
+      : {}),
+    ...(source.primaryNodeId ? { primaryNodeId: source.primaryNodeId } : {}),
+    ...(source.hostExcluded ? { hostExcluded: true } : {}),
     initialPrompt:
       `Continue task ${source.id} using the selected preset. Review the working tree before changing anything. ` +
       `The following is user-reviewed handoff context, initially drawn from at most 30 recent text messages. ` +
@@ -94,6 +100,12 @@ export async function createEnvironmentProfileSuccessor(input: {
   if (!workspace)
     throw new Error("The destination workspace is no longer available. Select another workspace.");
   const cwd = workspace.workspaceDirectory ?? workspace.projectRootPath;
+  const destinationServerId =
+    "getLastServerInfoMessage" in input.destinationClient &&
+    typeof input.destinationClient.getLastServerInfoMessage === "function"
+      ? (input.destinationClient.getLastServerInfoMessage()?.serverId ?? null)
+      : null;
+  const destinationNodes = resolveDraftNodeCreationPayload(destinationServerId);
   return input.destinationClient.createAgent({
     idempotencyKey: input.idempotencyKey,
     config: {
@@ -109,6 +121,7 @@ export async function createEnvironmentProfileSuccessor(input: {
       "paseo:continued-from": input.source.id,
       "paseo:continued-from-server": input.sourceServerId,
     },
+    ...destinationNodes,
     initialPrompt: `Continue task ${input.source.id} from another execution environment using the selected preset. Review the destination working tree before changing anything. Files, attachments, tool results and provider state were not transferred. The previous working directory was ${input.source.cwd}. Verify paths and ask for missing context when necessary.\n\n<recorded-context>\n${input.reviewedContext}\n</recorded-context>`,
   });
 }

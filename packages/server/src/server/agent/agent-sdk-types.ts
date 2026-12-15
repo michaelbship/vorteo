@@ -785,6 +785,8 @@ export interface AgentSessionConfig {
   attachedNodeIds?: string[];
   /** Optional primary remote Execution Node ID for remote-first workspace framing. */
   primaryNodeId?: string;
+  /** True when Host execution is explicitly deselected for this thread. */
+  hostExcluded?: boolean;
   /**
    * Internal agents are hidden from listings and don't trigger notifications.
    * They are used for ephemeral system tasks like commit/PR generation.

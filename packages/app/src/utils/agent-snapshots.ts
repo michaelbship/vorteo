@@ -75,6 +75,16 @@ export function derivePendingPermissionKey(
   return `${agentId}:${fallbackId}`;
 }
 
+function projectAgentNodeFields(
+  agent: Pick<Agent, "attachedNodeIds" | "primaryNodeId" | "hostExcluded">,
+): Pick<AgentSnapshotPayload, "attachedNodeIds" | "primaryNodeId" | "hostExcluded"> {
+  return {
+    ...(agent.attachedNodeIds !== undefined ? { attachedNodeIds: [...agent.attachedNodeIds] } : {}),
+    ...(agent.primaryNodeId ? { primaryNodeId: agent.primaryNodeId } : {}),
+    ...(agent.hostExcluded ? { hostExcluded: true } : {}),
+  };
+}
+
 export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
   return {
     id: agent.id,
@@ -107,6 +117,7 @@ export function projectAgentSnapshot(agent: Agent): AgentSnapshotPayload {
     ...(agent.quotaPausedAt ? { quotaPausedAt: agent.quotaPausedAt } : {}),
     ...(agent.usageLimitHold ? { usageLimitHold: agent.usageLimitHold } : {}),
     ...(agent.hosted ? { hosted: true } : {}),
+    ...projectAgentNodeFields(agent),
     ...creatorField(agent),
     ...failedCarryField(agent),
     title: agent.title,
@@ -170,6 +181,9 @@ export function normalizeAgentSnapshot(
     hosted: snapshot.hosted,
     createdByAgentId: snapshot.createdByAgentId,
     permissionWatchedByCreator: snapshot.permissionWatchedByCreator,
+    attachedNodeIds: snapshot.attachedNodeIds,
+    primaryNodeId: snapshot.primaryNodeId,
+    hostExcluded: snapshot.hostExcluded,
     title: snapshot.title ?? null,
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,

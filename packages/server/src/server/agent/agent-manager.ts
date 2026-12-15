@@ -573,6 +573,9 @@ function restoreNodeBinding(
   if (stored.primaryNodeId) {
     config.primaryNodeId = stored.primaryNodeId;
   }
+  if (stored.hostExcluded) {
+    config.hostExcluded = true;
+  }
 }
 
 /** A history loader may have read the record before re-import refreshed its settings. */
@@ -1105,6 +1108,34 @@ interface WriteLabelsResult {
 interface AgentMetadataPatch {
   title?: string;
   labels?: AgentLabelPatch;
+  attachedNodeIds?: string[];
+  primaryNodeId?: string | null;
+  hostExcluded?: boolean;
+}
+
+function applyStoredNodeBindingPatch(
+  existing: StoredAgentRecord["config"],
+  patch: AgentMetadataPatch,
+): NonNullable<StoredAgentRecord["config"]> {
+  const next: NonNullable<StoredAgentRecord["config"]> = existing ? { ...existing } : {};
+  if (patch.attachedNodeIds !== undefined) {
+    next.attachedNodeIds = [...patch.attachedNodeIds];
+  }
+  if (patch.primaryNodeId !== undefined) {
+    if (patch.primaryNodeId) {
+      next.primaryNodeId = patch.primaryNodeId;
+    } else {
+      delete next.primaryNodeId;
+    }
+  }
+  if (patch.hostExcluded !== undefined) {
+    if (patch.hostExcluded) {
+      next.hostExcluded = true;
+    } else {
+      delete next.hostExcluded;
+    }
+  }
+  return next;
 }
 
 const SYSTEM_ERROR_PREFIX = "[System Error]";
@@ -7557,10 +7588,19 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
 
+    const hasNodeUpdates =
+      patch.attachedNodeIds !== undefined ||
+      patch.primaryNodeId !== undefined ||
+      patch.hostExcluded !== undefined;
+    const nextConfig = hasNodeUpdates
+      ? applyStoredNodeBindingPatch(record.config, patch)
+      : record.config;
+
     const nextRecord = {
       ...record,
       ...(patch.title ? { title: patch.title } : {}),
       ...(patch.labels ? { labels: applyLabelPatch(record.labels, patch.labels) } : {}),
+      ...(hasNodeUpdates ? { config: nextConfig } : {}),
       updatedAt: this.nextStoredUpdatedAt(record),
     };
     await registry.upsert(nextRecord);
@@ -7981,6 +8021,9 @@ export class AgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
     },
   ): Promise<void> {
     await this.runLifecycleMutation(agentId, () =>
@@ -8016,6 +8059,9 @@ export class AgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      attachedNodeIds?: string[];
+      primaryNodeId?: string | null;
+      hostExcluded?: boolean;
     },
   ): Promise<void> {
     const liveAgent = this.getAgent(agentId);
@@ -8025,6 +8071,31 @@ export class AgentManager {
       }
       if (updates.labels) {
         await this.writeLabels(agentId, updates.labels);
+      }
+      const hasNodeUpdates =
+        updates.attachedNodeIds !== undefined ||
+        updates.primaryNodeId !== undefined ||
+        updates.hostExcluded !== undefined;
+      if (hasNodeUpdates) {
+        if (updates.attachedNodeIds !== undefined) {
+          liveAgent.config.attachedNodeIds = [...updates.attachedNodeIds];
+        }
+        if (updates.primaryNodeId !== undefined) {
+          if (updates.primaryNodeId) {
+            liveAgent.config.primaryNodeId = updates.primaryNodeId;
+          } else {
+            delete liveAgent.config.primaryNodeId;
+          }
+        }
+        if (updates.hostExcluded !== undefined) {
+          if (updates.hostExcluded) {
+            liveAgent.config.hostExcluded = true;
+          } else {
+            delete liveAgent.config.hostExcluded;
+          }
+        }
+        await this.persistSnapshot(liveAgent);
+        this.emitState(liveAgent);
       }
       return;
     }

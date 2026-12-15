@@ -1332,8 +1332,8 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
     if (message.type === "session") {
-      for (const connection of new Set(this.sessions.values())) {
-        connection.session.publish(message.message);
+      for (const session of this.listSessions()) {
+        session.publish(message.message);
       }
       return;
     }
@@ -2676,6 +2676,7 @@ export class VoiceAssistantWebSocketServer {
         connectedHosts: true,
         hostMultiplexing: true,
         executionNodes: true,
+        executionNodesLiveAttach: true,
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

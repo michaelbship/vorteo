@@ -42,6 +42,17 @@ export const NodeTelemetrySchema = z.object({
 });
 export type NodeTelemetry = z.infer<typeof NodeTelemetrySchema>;
 
+// COMPAT(hostTelemetry): added 2026-12-15; live Host RAM/disk/CPU telemetry on nodes.list.response.
+export const HostTelemetrySchema = z.object({
+  cpuCores: z.number(),
+  load1: z.number(),
+  load5: z.number(),
+  totalMemoryMiB: z.number(),
+  availableMemoryMiB: z.number(),
+  diskFreeBytes: z.number(),
+});
+export type HostTelemetry = z.infer<typeof HostTelemetrySchema>;
+
 export const NodeQueueStatsSchema = z.object({
   completed1h: z.number(),
   memGiBCompleted1h: z.number(),
@@ -200,6 +211,8 @@ export const NodesListResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     nodes: z.array(NodeSummarySchema),
+    // COMPAT(hostTelemetry): added 2026-12-15; older daemons omit live Host telemetry.
+    hostTelemetry: HostTelemetrySchema.optional(),
   }),
 });
 
@@ -232,6 +245,8 @@ export const NodesRefreshResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     nodes: z.array(NodeSummarySchema),
+    // COMPAT(hostTelemetry): added 2026-12-15; older daemons omit live Host telemetry.
+    hostTelemetry: HostTelemetrySchema.optional(),
   }),
 });
 

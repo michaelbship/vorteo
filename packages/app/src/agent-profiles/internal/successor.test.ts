@@ -73,6 +73,24 @@ describe("explicit preset handoff", () => {
     );
     expect(api.createAgent).not.toHaveBeenCalled();
   });
+  it("preserves attached execution nodes, primary node, and hostExcluded across handoffs", async () => {
+    const api = client();
+    const nodeSource = {
+      ...source,
+      attachedNodeIds: ["node_m5", "node_studio"],
+      primaryNodeId: "node_m5",
+      hostExcluded: true,
+    } as AgentSnapshotPayload;
+    api.fetchAgent.mockResolvedValue({ agent: nodeSource });
+    await createProfileSuccessor(api, nodeSource, profile, "context");
+    expect(api.createAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachedNodeIds: ["node_m5", "node_studio"],
+        primaryNodeId: "node_m5",
+        hostExcluded: true,
+      }),
+    );
+  });
 });
 
 it("cross-environment handoff uses the reviewed destination workspace instead of the source path", async () => {

@@ -33,6 +33,7 @@ export function ProfileSelectorTile({
   singleLine = false,
   subtitle,
   leading,
+  trailing,
   badge,
   selected,
   disabled,
@@ -44,6 +45,7 @@ export function ProfileSelectorTile({
   singleLine?: boolean;
   subtitle: ReactNode;
   leading?: ReactNode;
+  trailing?: ReactNode;
   badge?: ReactNode;
   selected?: boolean;
   disabled?: boolean;
@@ -146,6 +148,9 @@ export function ProfileSelectorTile({
         </View>
       ) : null}
       <View style={[profileTileStyles.contentSlot, profileTileStyles.boxNone]}>{labelContent}</View>
+      {trailing ? (
+        <View style={[profileTileStyles.trailingSlot, profileTileStyles.boxNone]}>{trailing}</View>
+      ) : null}
     </View>
   );
 }
@@ -172,6 +177,12 @@ export const profileTileStyles = StyleSheet.create((theme) => ({
     width: 16,
     alignItems: "center",
     justifyContent: "center",
+  },
+  trailingSlot: {
+    marginRight: theme.spacing[1.5],
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
   },
   contentSlot: {
     flex: 1,

@@ -80,6 +80,8 @@ export interface AgentProfilePickerRow {
 }
 
 export interface AgentProfilePicker {
+  /** Active thread ID when opened on an existing conversation (enables live node toggling). */
+  activeAgentId?: string;
   selectEnvironment?: (serverId: string) => void;
   applyAccountDefaults?: (provider: string) => void;
   /** The folder the task runs in, so project exclusions can hide unavailable choices. */
@@ -598,6 +600,7 @@ export function useAgentProfilePicker(
     () =>
       isSupported && profiles !== null
         ? {
+            activeAgentId: target.kind === "agent" ? target.agentId : undefined,
             rows,
             projectPath,
             selectEnvironment:
