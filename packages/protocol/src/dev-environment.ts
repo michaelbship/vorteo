@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const DevMigrationInventorySchema = z.object({
   sourceKind: z.enum(["bind-mount", "docker-cp", "unavailable"]),
+  unavailableReason: z.enum(["container-absent", "no-bind-mount"]).optional(),
   sourceDigest: z.string().optional(),
   conversations: z.number().int().nonnegative(),
   newConversations: z.number().int().nonnegative(),
@@ -29,6 +30,8 @@ export const DevMigrationResultSchema = z.object({
   uploadsMigrated: z.number().int().nonnegative(),
   creationsMigrated: z.number().int().nonnegative(),
   projectsMigrated: z.number().int().nonnegative(),
+  workspacesMigrated: z.number().int().nonnegative().optional(),
+  labelsMigrated: z.number().int().nonnegative().optional(),
   schedulesMigrated: z.number().int().nonnegative(),
   providerFilesMigrated: z.number().int().nonnegative(),
   filesCopied: z.number().int().nonnegative(),
@@ -43,9 +46,11 @@ export const DevMigrationResultSchema = z.object({
   unremappedPathsCount: z.number().int().nonnegative().optional(),
   projectsMatchedExisting: z.number().int().nonnegative().optional(),
   workspacesSkippedExisting: z.number().int().nonnegative().optional(),
+  workspacesDuplicateCwd: z.number().int().nonnegative().optional(),
   labelsSkippedExisting: z.number().int().nonnegative().optional(),
   systemEntriesSkipped: z.number().int().nonnegative().optional(),
   registryImportPending: z.boolean().optional(),
+  registryImportError: z.string().optional(),
 });
 export type DevMigrationResult = z.infer<typeof DevMigrationResultSchema>;
 
@@ -99,9 +104,16 @@ export const DevEnvironmentChangeSchema = z
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
   })
-  .refine((input) => input.confirmWithoutDataMigration !== true || input.action === "remove", {
-    message: "Skip-unavailable acknowledgement is only valid when removing the Dev environment.",
-  })
+  .refine(
+    (input) =>
+      input.confirmWithoutDataMigration !== true ||
+      input.action === "remove" ||
+      input.action === "retry",
+    {
+      message:
+        "Skip-unavailable acknowledgement is only valid when removing or retrying removal of the Dev environment.",
+    },
+  )
   .refine((input) => (input.action === "convert-to-node") === (input.confirmConvert === true), {
     message: "Confirm conversion only when converting the Dev container to an Execution Node.",
   });

@@ -176,7 +176,7 @@ import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { migrateMovedPaths } from "./migrations/moved-paths.migration.js";
-import { applyPendingDevRegistryImport } from "./migrations/dev-registry-import.migration.js";
+import { applyPendingDevRegistryImportOnHostStartup } from "./migrations/dev-registry-import.migration.js";
 import { reconcileQuotaReserveStartup } from "./agent/quota-reserve/reconcile-startup.js";
 import { QuotaReservePolling } from "./agent/quota-reserve/polling.js";
 import { ProviderUsageService } from "../services/quota-fetcher/service.js";
@@ -1287,9 +1287,11 @@ export async function createPaseoDaemon(
   const agentStorage = new AgentStorage(config.agentStoragePath, logger);
   // Before any registry parses a path, so alias paths load and store in logical form.
   setActiveProjectsFolder(config.projectsFolder);
-  await applyPendingDevRegistryImport(config.paseoHome, logger).catch((error: unknown) => {
-    logger.error({ err: error }, "Failed to apply staged Dev migration registry import");
-  });
+  await applyPendingDevRegistryImportOnHostStartup(config.paseoHome, logger).catch(
+    (error: unknown) => {
+      logger.error({ err: error }, "Failed to apply staged Dev migration registry import");
+    },
+  );
   // The same Projects folder rule the add project request applies to agent-registered projects.
   const newProjectPolicy = projectsFolderPolicyFor(config.projectsFolder);
   const projectRegistry = new FileBackedProjectRegistry(

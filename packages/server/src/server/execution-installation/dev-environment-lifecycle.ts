@@ -31,6 +31,7 @@ import {
   resolveHostPaseoHome,
   verifyMigrationReceiptAndBackup,
 } from "./dev-migration.js";
+import { readDevRegistryImportStatus } from "../migrations/dev-registry-import.migration.js";
 export { DevEnvironmentConflict } from "./dev-environment-state.js";
 
 interface LifecycleOptions {
@@ -56,6 +57,48 @@ interface LifecycleOptions {
   /** Optional retry tuning for live worker health verification in tests. */
   liveRetryCount?: number;
   liveRetryDelayMs?: number;
+}
+
+async function applyLiveMigrationStatus(
+  config: InstallationConfig,
+  status: DevEnvironmentStatus,
+): Promise<DevEnvironmentStatus> {
+  const migration = status.migration;
+  if (!migration?.result?.registryImportPending) return status;
+  const hostPaseoHome = config.deployment?.hostHome ?? config.host.startupValidation?.home;
+  if (!hostPaseoHome) return status;
+  const importStatus = await readDevRegistryImportStatus(hostPaseoHome);
+  if (importStatus.pendingFileExists) return status;
+  if (
+    importStatus.receipt?.status === "applied" &&
+    importStatus.receipt.sourceDigest === migration.sourceDigest
+  ) {
+    return {
+      ...status,
+      migration: {
+        ...migration,
+        result: {
+          ...migration.result,
+          registryImportPending: false,
+          registryImportError: undefined,
+        },
+      },
+    };
+  }
+  if (importStatus.receipt?.status === "failed") {
+    return {
+      ...status,
+      migration: {
+        ...migration,
+        result: {
+          ...migration.result,
+          registryImportPending: false,
+          registryImportError: importStatus.receipt.error,
+        },
+      },
+    };
+  }
+  return status;
 }
 
 function snapshot(options: LifecycleOptions) {
@@ -217,7 +260,8 @@ class Transition {
       return direct;
     }
     const target = await this.identify({ allowComposeReplacement: true });
-    if (!target) return direct;
+    if (!target)
+      return { kind: "unavailable" as const, unavailableReason: "container-absent" as const };
     return resolveDevMigrationSourceFromContainer({
       target,
       run: this.run,
@@ -247,6 +291,9 @@ class Transition {
     const backupBaseDir = this.input.config.deployment
       ? path.join(this.input.config.deployment.installRoot, "state", "dev-migrations")
       : path.join(this.input.config.stateDir, "dev-migrations");
+    const hostServerId = this.input.config.public.environments.find(
+      (entry) => entry.kind === "host",
+    )?.serverId;
     const migrated = await migrateLegacyDevData({
       source,
       hostPaseoHome,
@@ -254,6 +301,8 @@ class Transition {
       stateDir: this.input.config.stateDir,
       backupBaseDir,
       hostProjectsRoot: request.hostProjectsRoot,
+      devServerId: this.record.environmentId,
+      hostServerId,
     });
     await this.save({
       migration: {
@@ -313,7 +362,15 @@ class Transition {
     const source = await this.resolveMigrationSource();
     if (source.kind === "unavailable") {
       if (mode === "remove" && options?.confirmWithoutDataMigration === true) {
-        return;
+        if (
+          source.unavailableReason === "container-absent" ||
+          source.unavailableReason === "no-bind-mount"
+        ) {
+          return;
+        }
+        throw new DevEnvironmentConflict(
+          "Configured Dev data directory is missing on this Host (for example, an unmounted disk). Restore access and rescan before removing.",
+        );
       }
       if (
         mode === "convert" ||
@@ -437,7 +494,6 @@ class Transition {
         await this.save({
           state: "removing",
           detail: undefined,
-          skipUnavailableMigration: request.confirmWithoutDataMigration === true ? true : undefined,
         });
         break;
       case "retry": {
@@ -445,7 +501,7 @@ class Transition {
         const target = await this.identify({ allowComposeReplacement: true });
         if (target) {
           await this.assertMigrationReconciledForCutover("remove", {
-            confirmWithoutDataMigration: this.record.skipUnavailableMigration === true,
+            confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
           });
         }
         break;
@@ -468,6 +524,10 @@ class Transition {
 export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
   return {
     status: () => snapshot(options).status,
+    async liveStatus() {
+      const current = snapshot(options);
+      return applyLiveMigrationStatus(current.config, current.status);
+    },
     async transition(request: DevEnvironmentChange) {
       const lock = await acquireTransitionLock(snapshot(options).config);
       try {
@@ -490,7 +550,8 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
       // The handoff can terminate this process. All recovery records and Docker results are
       // durable and the installer lock is released before scheduling it.
       await options.activateConfig();
-      return snapshot(options).status;
+      const updated = snapshot(options);
+      return applyLiveMigrationStatus(updated.config, updated.status);
     },
   };
 }

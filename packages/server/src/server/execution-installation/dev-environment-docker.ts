@@ -65,7 +65,15 @@ function isComposeOneOff(labels: Record<string, string>): boolean {
   return labels["com.docker.compose.oneoff"]?.toLowerCase() === "true";
 }
 
-async function containerMatchesExpectedServerId(input: {
+function safeParseReplacementInspect(raw: string) {
+  try {
+    return replacementInspectSchema.safeParse(JSON.parse(raw));
+  } catch {
+    return { success: false as const };
+  }
+}
+
+async function containerMatchesAdoptedReplacement(input: {
   engine: Engine;
   candidateId: string;
   expectedServerId: string;
@@ -83,10 +91,11 @@ async function containerMatchesExpectedServerId(input: {
   } catch {
     return false;
   }
-  const parsed = replacementInspectSchema.safeParse(JSON.parse(rawInspect));
+  const parsed = safeParseReplacementInspect(rawInspect);
   if (!parsed.success || parsed.data.Id !== input.candidateId) return false;
   const labels = parsed.data.Labels ?? {};
   if (isComposeOneOff(labels)) return false;
+  let sawReadableServerId = false;
   for (const mount of parsed.data.Mounts ?? []) {
     if (mount.Type !== "bind" || !mount.Source) continue;
     if (mount.Destination !== "/home/paseo" && mount.Destination !== "/home/paseo/.paseo") continue;
@@ -96,34 +105,28 @@ async function containerMatchesExpectedServerId(input: {
       mount.Destination === "/home/paseo/.paseo"
         ? path.join(hostPath, "server-id")
         : path.join(hostPath, ".paseo", "server-id");
-    if ((await readRegularFileTrimmed(serverIdPath)) === input.expectedServerId) {
-      return true;
-    }
+    const diskServerId = await readRegularFileTrimmed(serverIdPath);
+    if (!diskServerId) continue;
+    sawReadableServerId = true;
+    if (diskServerId === input.expectedServerId) return true;
   }
-  return false;
+  // Fail closed if a Compose `paseo` service container still exists without a readable server-id
+  // proving it belongs to a different installation (e.g., named-volume adopted replacement).
+  return !sawReadableServerId && labels["com.docker.compose.service"] === "paseo";
 }
 
 async function assertNoAdoptedReplacementPresent(input: {
   config: InstallationConfig;
   engine: Engine;
+  candidates: readonly string[];
   run: DevDockerCommand;
 }): Promise<void> {
   const expectedServerId = input.config.public.environments.find(
     (environment) => environment.kind === "container",
   )?.serverId;
   if (!expectedServerId) return;
-  const paseoCandidates = validIdList(
-    await input.run(input.engine, [
-      "container",
-      "ls",
-      "-aq",
-      "--no-trunc",
-      "--filter",
-      "label=com.docker.compose.service=paseo",
-    ]),
-  );
-  for (const candidateId of paseoCandidates) {
-    const matches = await containerMatchesExpectedServerId({
+  for (const candidateId of input.candidates) {
+    const matches = await containerMatchesAdoptedReplacement({
       engine: input.engine,
       candidateId,
       expectedServerId,
@@ -190,7 +193,7 @@ async function isVerifiedComposeReplacement(input: {
     '{"Id":{{json .Id}},"Labels":{{json .Config.Labels}},"Mounts":{{json .Mounts}}}',
     input.candidateId,
   ]);
-  const parsed = replacementInspectSchema.safeParse(JSON.parse(rawInspect));
+  const parsed = safeParseReplacementInspect(rawInspect);
   if (!parsed.success || parsed.data.Id !== input.candidateId) return false;
   const labels = parsed.data.Labels ?? {};
   const labelsMatch =
@@ -396,13 +399,8 @@ async function resolvePinnedComposeMatch(input: {
       containerId: input.candidateId,
     };
   }
-  const canReplaceSaved =
-    !input.saved ||
-    (input.engine.containerId !== undefined &&
-      input.saved.containerId === input.engine.containerId);
   const verified =
     input.allowComposeReplacement &&
-    canReplaceSaved &&
     input.dir !== undefined &&
     (await isVerifiedComposeReplacement({
       config: input.config,
@@ -455,7 +453,7 @@ export async function identifyDevContainer(
   );
   if (pin && !dir) {
     if (list.includes(pin)) return { docker, socket, containerId: pin };
-    await assertNoAdoptedReplacementPresent({ config, engine, run });
+    await assertNoAdoptedReplacementPresent({ config, engine, candidates: list, run });
     return null;
   }
   if (list.length > 1) {

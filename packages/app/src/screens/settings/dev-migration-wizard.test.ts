@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canRetireWithoutDataMigration,
   canSkipDataMigration,
   formatMigrationBytes,
   formatMigrationReconciliationNote,
@@ -35,11 +36,12 @@ describe("DevMigrationWizard model", () => {
       formatMigrationReconciliationNote({
         ...base,
         projectsMatchedExisting: 2,
+        workspacesDuplicateCwd: 1,
         systemEntriesSkipped: 1,
         unremappedPathsCount: 3,
       }),
     ).toBe(
-      "2 project(s) matched existing Host projects · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
+      "2 project(s) matched existing Host projects · 1 workspace(s) share a folder already tracked on Host · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
     );
   });
 
@@ -68,6 +70,24 @@ describe("DevMigrationWizard model", () => {
     expect(canSkipDataMigration({ ...empty, sourceKind: "unavailable" })).toBe(false);
     expect(canSkipDataMigration({ ...empty, unreadableEntries: 1 })).toBe(false);
     expect(canSkipDataMigration(undefined)).toBe(false);
+
+    // Capability-gated unavailable-source exit: only when coordinator explicitly proves container-absent or no-bind-mount
+    expect(canRetireWithoutDataMigration(empty)).toBe(false);
+    expect(canRetireWithoutDataMigration({ ...empty, sourceKind: "unavailable" })).toBe(false);
+    expect(
+      canRetireWithoutDataMigration({
+        ...empty,
+        sourceKind: "unavailable",
+        unavailableReason: "container-absent",
+      }),
+    ).toBe(true);
+    expect(
+      canRetireWithoutDataMigration({
+        ...empty,
+        sourceKind: "unavailable",
+        unavailableReason: "no-bind-mount",
+      }),
+    ).toBe(true);
   });
 
   it("starts at inspect for active or ignored Dev environments before data move", () => {

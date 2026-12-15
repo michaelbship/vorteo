@@ -1,6 +1,7 @@
 import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
 import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
-import { lstat, mkdir, readFile, rm } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { mkdir, open, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -13,86 +14,198 @@ import {
 } from "../workspace-registry.js";
 
 export const DEV_REGISTRY_IMPORT_FILENAME = "dev-migration-import.json";
+export const DEV_REGISTRY_IMPORT_RECEIPT_FILENAME = "dev-migration-import.receipt.json";
+const MAX_IMPORT_BYTES = 16 * 1024 * 1024;
+const MAX_RECEIPT_BYTES = 4 * 1024 * 1024;
 
 export const DevRegistryImportSchema = z.object({
   version: z.literal(1),
-  importId: z.string().min(1),
+  importId: z.uuid(),
   sourceDigest: z.string().min(1),
-  backupDir: z.string().optional(),
   projects: z.array(PersistedProjectRecordSchema),
   workspaces: z.array(PersistedWorkspaceRecordSchema),
   labels: z.array(WorkspaceLabelDefinitionSchema),
 });
 export type DevRegistryImportPayload = z.infer<typeof DevRegistryImportSchema>;
 
+export const DevRegistryImportReceiptSchema = z.discriminatedUnion("status", [
+  z.object({
+    version: z.literal(1),
+    status: z.literal("applied"),
+    importId: z.uuid(),
+    sourceDigest: z.string().min(1),
+    appliedAt: z.string(),
+    projectIdMap: z.record(z.string(), z.string()),
+    projectsAdded: z.number().int().nonnegative(),
+    workspacesAdded: z.number().int().nonnegative(),
+    labelsAdded: z.number().int().nonnegative(),
+  }),
+  z.object({
+    version: z.literal(1),
+    status: z.literal("failed"),
+    importId: z.string().optional(),
+    sourceDigest: z.string().optional(),
+    failedAt: z.string(),
+    error: z.string(),
+    quarantinedFile: z.string().optional(),
+  }),
+]);
+export type DevRegistryImportReceipt = z.infer<typeof DevRegistryImportReceiptSchema>;
+
 export interface DevRegistryImportResult {
   applied: boolean;
   projectsAdded: number;
   workspacesAdded: number;
   labelsAdded: number;
+  error?: string;
 }
 
-async function readRegularFileIfExists(filePath: string): Promise<string | undefined> {
-  let st;
+export interface DevRegistryImportStatus {
+  pendingFileExists: boolean;
+  receipt?: DevRegistryImportReceipt;
+}
+
+export interface ProjectIndex {
+  byId: Map<string, PersistedProjectRecord>;
+  activeByKey: Map<string, PersistedProjectRecord>;
+  activeByRoot: Map<string, PersistedProjectRecord>;
+  archivedByKey: Map<string, PersistedProjectRecord>;
+  archivedByRoot: Map<string, PersistedProjectRecord>;
+}
+
+export function addProjectToIndex(index: ProjectIndex, item: PersistedProjectRecord): void {
+  if (!index.byId.has(item.projectId)) {
+    index.byId.set(item.projectId, item);
+  }
+  if (item.archivedAt === null) {
+    if (item.projectKey && !index.activeByKey.has(item.projectKey)) {
+      index.activeByKey.set(item.projectKey, item);
+    }
+    if (!index.activeByRoot.has(item.rootPath)) {
+      index.activeByRoot.set(item.rootPath, item);
+    }
+    return;
+  }
+  if (item.projectKey && !index.archivedByKey.has(item.projectKey)) {
+    index.archivedByKey.set(item.projectKey, item);
+  }
+  if (!index.archivedByRoot.has(item.rootPath)) {
+    index.archivedByRoot.set(item.rootPath, item);
+  }
+}
+
+export function indexProjects(items: readonly PersistedProjectRecord[]): ProjectIndex {
+  const index: ProjectIndex = {
+    byId: new Map(),
+    activeByKey: new Map(),
+    activeByRoot: new Map(),
+    archivedByKey: new Map(),
+    archivedByRoot: new Map(),
+  };
+  for (const item of items) {
+    addProjectToIndex(index, item);
+  }
+  return index;
+}
+
+export function findMatchingProject(
+  index: ProjectIndex,
+  candidate: PersistedProjectRecord,
+): PersistedProjectRecord | undefined {
+  const byId = index.byId.get(candidate.projectId);
+  if (byId) return byId;
+  const activeMatch =
+    (candidate.projectKey ? index.activeByKey.get(candidate.projectKey) : undefined) ??
+    index.activeByRoot.get(candidate.rootPath);
+  if (activeMatch) return activeMatch;
+  if (candidate.archivedAt === null) return undefined;
+  return (
+    (candidate.projectKey ? index.archivedByKey.get(candidate.projectKey) : undefined) ??
+    index.archivedByRoot.get(candidate.rootPath)
+  );
+}
+
+type CappedReadResult =
+  | { kind: "ok"; content: string }
+  | { kind: "missing" }
+  | { kind: "symlink" }
+  | { kind: "non-regular" }
+  | { kind: "too-large" };
+
+async function readRegularFileCapped(
+  filePath: string,
+  maxBytes: number,
+): Promise<CappedReadResult> {
+  let fh;
   try {
-    st = await lstat(filePath);
+    fh = await open(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { kind: "missing" };
+    if (code === "ELOOP") return { kind: "symlink" };
     throw error;
   }
-  if (!st.isFile() || st.isSymbolicLink()) {
-    throw new Error(`Refusing non-regular registry file: ${filePath}`);
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) return { kind: "non-regular" };
+    if (st.size > maxBytes) return { kind: "too-large" };
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkBuf = Buffer.allocUnsafe(65_536);
+    while (true) {
+      const { bytesRead } = await fh.read(chunkBuf, 0, chunkBuf.length, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > maxBytes) return { kind: "too-large" };
+      chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
+    }
+    return { kind: "ok", content: Buffer.concat(chunks, total).toString("utf8") };
+  } finally {
+    await fh.close().catch(() => {});
   }
-  return readFile(filePath, "utf8");
+}
+
+async function readExistingRegistryOrThrow(filePath: string): Promise<string | undefined> {
+  const res = await readRegularFileCapped(filePath, MAX_IMPORT_BYTES);
+  if (res.kind === "missing") return undefined;
+  if (res.kind !== "ok") {
+    throw new Error(`Refusing ${res.kind} Host registry file: ${path.basename(filePath)}`);
+  }
+  return res.content;
 }
 
 async function backupHostRegistryFile(input: {
   paseoHome: string;
+  importId: string;
   fileName: string;
   rawContent: string;
-  backupDir?: string;
 }): Promise<void> {
-  const targetDir = input.backupDir
-    ? path.join(input.backupDir, "host-pre-merge", "paseo", "projects")
-    : path.join(input.paseoHome, "projects", "backups");
+  const targetDir = path.join(input.paseoHome, "projects", "dev-import-backups", input.importId);
   await mkdir(targetDir, { recursive: true, mode: 0o700 });
-  const backupPath = input.backupDir
-    ? path.join(targetDir, input.fileName)
-    : path.join(targetDir, `${input.fileName}.before-dev-import-${Date.now()}`);
+  const backupPath = path.join(targetDir, input.fileName);
   await writeJsonFileAtomic(backupPath, JSON.parse(input.rawContent));
 }
 
 async function mergeImportedProjects(input: {
   paseoHome: string;
+  importId: string;
   incoming: readonly PersistedProjectRecord[];
-  backupDir?: string;
 }): Promise<{ added: number; projectIdRemap: Map<string, string> }> {
   const projectIdRemap = new Map<string, string>();
   if (input.incoming.length === 0) return { added: 0, projectIdRemap };
 
   const projectsFile = path.join(input.paseoHome, "projects", "projects.json");
-  const existingRaw = await readRegularFileIfExists(projectsFile);
+  const existingRaw = await readExistingRegistryOrThrow(projectsFile);
   const existing = existingRaw
     ? z.array(PersistedProjectRecordSchema).parse(JSON.parse(existingRaw))
     : [];
 
-  const byId = new Map<string, PersistedProjectRecord>();
-  const byKey = new Map<string, PersistedProjectRecord>();
-  const byRoot = new Map<string, PersistedProjectRecord>();
-  for (const item of existing) {
-    byId.set(item.projectId, item);
-    if (item.projectKey) byKey.set(item.projectKey, item);
-    byRoot.set(item.rootPath, item);
-  }
-
+  const index = indexProjects(existing);
   const merged = [...existing];
   let added = 0;
   for (const candidate of input.incoming) {
     if (candidate.systemProject != null) continue;
-    const matched =
-      byId.get(candidate.projectId) ??
-      (candidate.projectKey ? byKey.get(candidate.projectKey) : undefined) ??
-      byRoot.get(candidate.rootPath);
+    const matched = findMatchingProject(index, candidate);
     if (matched) {
       if (matched.projectId !== candidate.projectId) {
         projectIdRemap.set(candidate.projectId, matched.projectId);
@@ -100,9 +213,7 @@ async function mergeImportedProjects(input: {
       continue;
     }
     merged.push(candidate);
-    byId.set(candidate.projectId, candidate);
-    if (candidate.projectKey) byKey.set(candidate.projectKey, candidate);
-    byRoot.set(candidate.rootPath, candidate);
+    addProjectToIndex(index, candidate);
     added += 1;
   }
 
@@ -110,9 +221,9 @@ async function mergeImportedProjects(input: {
     if (existingRaw !== undefined) {
       await backupHostRegistryFile({
         paseoHome: input.paseoHome,
+        importId: input.importId,
         fileName: "projects.json",
         rawContent: existingRaw,
-        backupDir: input.backupDir,
       });
     }
     await writeJsonFileAtomic(projectsFile, merged);
@@ -122,14 +233,14 @@ async function mergeImportedProjects(input: {
 
 async function mergeImportedWorkspaces(input: {
   paseoHome: string;
+  importId: string;
   incoming: readonly PersistedWorkspaceRecord[];
   projectIdRemap: ReadonlyMap<string, string>;
-  backupDir?: string;
 }): Promise<number> {
   if (input.incoming.length === 0) return 0;
 
   const workspacesFile = path.join(input.paseoHome, "projects", "workspaces.json");
-  const existingRaw = await readRegularFileIfExists(workspacesFile);
+  const existingRaw = await readExistingRegistryOrThrow(workspacesFile);
   const existing = existingRaw
     ? z.array(PersistedWorkspaceRecordSchema).parse(JSON.parse(existingRaw))
     : [];
@@ -151,9 +262,9 @@ async function mergeImportedWorkspaces(input: {
     if (existingRaw !== undefined) {
       await backupHostRegistryFile({
         paseoHome: input.paseoHome,
+        importId: input.importId,
         fileName: "workspaces.json",
         rawContent: existingRaw,
-        backupDir: input.backupDir,
       });
     }
     await writeJsonFileAtomic(workspacesFile, merged);
@@ -163,13 +274,13 @@ async function mergeImportedWorkspaces(input: {
 
 async function mergeImportedLabels(input: {
   paseoHome: string;
+  importId: string;
   incoming: readonly WorkspaceLabelDefinition[];
-  backupDir?: string;
 }): Promise<number> {
   if (input.incoming.length === 0) return 0;
 
   const labelsFile = path.join(input.paseoHome, "projects", "workspace-labels.json");
-  const existingRaw = await readRegularFileIfExists(labelsFile);
+  const existingRaw = await readExistingRegistryOrThrow(labelsFile);
   const existing = existingRaw
     ? z.array(WorkspaceLabelDefinitionSchema).parse(JSON.parse(existingRaw))
     : [];
@@ -188,9 +299,9 @@ async function mergeImportedLabels(input: {
     if (existingRaw !== undefined) {
       await backupHostRegistryFile({
         paseoHome: input.paseoHome,
+        importId: input.importId,
         fileName: "workspace-labels.json",
         rawContent: existingRaw,
-        backupDir: input.backupDir,
       });
     }
     await writeJsonFileAtomic(labelsFile, merged);
@@ -198,42 +309,174 @@ async function mergeImportedLabels(input: {
   return added;
 }
 
+async function quarantineRejectedImport(input: {
+  projectsDir: string;
+  importPath: string;
+  unlinkOnly: boolean;
+  error: string;
+  importId?: string;
+  sourceDigest?: string;
+  logger?: Logger;
+}): Promise<DevRegistryImportResult> {
+  let quarantinedFile: string | undefined;
+  if (input.unlinkOnly) {
+    await rm(input.importPath, { force: true }).catch(() => {});
+  } else {
+    const rejectedName = `dev-migration-import.rejected-${Date.now()}.json`;
+    try {
+      await rename(input.importPath, path.join(input.projectsDir, rejectedName));
+      quarantinedFile = rejectedName;
+    } catch {
+      await rm(input.importPath, { force: true }).catch(() => {});
+    }
+  }
+  const receipt: DevRegistryImportReceipt = {
+    version: 1,
+    status: "failed",
+    ...(input.importId ? { importId: input.importId } : {}),
+    ...(input.sourceDigest ? { sourceDigest: input.sourceDigest } : {}),
+    failedAt: new Date().toISOString(),
+    error: input.error,
+    ...(quarantinedFile ? { quarantinedFile } : {}),
+  };
+  await writeJsonFileAtomic(
+    path.join(input.projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME),
+    receipt,
+  ).catch(() => {});
+  input.logger?.error(
+    { err: input.error, importId: input.importId, quarantinedFile },
+    "Quarantined rejected staged Dev migration registry import",
+  );
+  return {
+    applied: false,
+    projectsAdded: 0,
+    workspacesAdded: 0,
+    labelsAdded: 0,
+    error: input.error,
+  };
+}
+
+export async function readDevRegistryImportStatus(
+  paseoHome: string,
+): Promise<DevRegistryImportStatus> {
+  const projectsDir = path.join(paseoHome, "projects");
+  const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
+  const receiptPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME);
+  const importCheck = await readRegularFileCapped(importPath, 1).catch(() => ({
+    kind: "missing" as const,
+  }));
+  const pendingFileExists = importCheck.kind !== "missing";
+  const receiptRes = await readRegularFileCapped(receiptPath, MAX_RECEIPT_BYTES).catch(() => ({
+    kind: "missing" as const,
+  }));
+  if (receiptRes.kind !== "ok") {
+    return { pendingFileExists };
+  }
+  try {
+    const parsed = DevRegistryImportReceiptSchema.safeParse(JSON.parse(receiptRes.content));
+    return { pendingFileExists, ...(parsed.success ? { receipt: parsed.data } : {}) };
+  } catch {
+    return { pendingFileExists };
+  }
+}
+
 /**
  * Applies any validated Dev-container registry import staged by the installation coordinator
  * before the Host daemon loads its in-memory project, workspace, and label caches.
+ * Never throws so a malformed or rejected import file can never prevent Host startup.
  */
 export async function applyPendingDevRegistryImport(
   paseoHome: string,
   logger?: Logger,
 ): Promise<DevRegistryImportResult> {
-  const importPath = path.join(paseoHome, "projects", DEV_REGISTRY_IMPORT_FILENAME);
-  const raw = await readRegularFileIfExists(importPath);
-  if (raw === undefined) {
+  const projectsDir = path.join(paseoHome, "projects");
+  const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
+  const readRes = await readRegularFileCapped(importPath, MAX_IMPORT_BYTES);
+  if (readRes.kind === "missing") {
     return { applied: false, projectsAdded: 0, workspacesAdded: 0, labelsAdded: 0 };
   }
+  if (readRes.kind !== "ok") {
+    return quarantineRejectedImport({
+      projectsDir,
+      importPath,
+      unlinkOnly: readRes.kind === "symlink",
+      error: `Refused ${readRes.kind} staged Dev registry import file.`,
+      logger,
+    });
+  }
 
-  const payload = DevRegistryImportSchema.parse(JSON.parse(raw));
-  const { added: projectsAdded, projectIdRemap } = await mergeImportedProjects({
-    paseoHome,
-    incoming: payload.projects,
-    backupDir: payload.backupDir,
-  });
-  const workspacesAdded = await mergeImportedWorkspaces({
-    paseoHome,
-    incoming: payload.workspaces,
-    projectIdRemap,
-    backupDir: payload.backupDir,
-  });
-  const labelsAdded = await mergeImportedLabels({
-    paseoHome,
-    incoming: payload.labels,
-    backupDir: payload.backupDir,
-  });
+  let parsedImportId: string | undefined;
+  let parsedSourceDigest: string | undefined;
+  try {
+    const rawJson = JSON.parse(readRes.content) as Record<string, unknown> | null;
+    if (rawJson && typeof rawJson === "object") {
+      if (typeof rawJson.importId === "string") parsedImportId = rawJson.importId;
+      if (typeof rawJson.sourceDigest === "string") parsedSourceDigest = rawJson.sourceDigest;
+    }
+    const payload = DevRegistryImportSchema.parse(rawJson);
+    const { added: projectsAdded, projectIdRemap } = await mergeImportedProjects({
+      paseoHome,
+      importId: payload.importId,
+      incoming: payload.projects,
+    });
+    const workspacesAdded = await mergeImportedWorkspaces({
+      paseoHome,
+      importId: payload.importId,
+      incoming: payload.workspaces,
+      projectIdRemap,
+    });
+    const labelsAdded = await mergeImportedLabels({
+      paseoHome,
+      importId: payload.importId,
+      incoming: payload.labels,
+    });
 
-  await rm(importPath, { force: true });
-  logger?.info(
-    { importId: payload.importId, projectsAdded, workspacesAdded, labelsAdded },
-    "Applied staged Dev migration registry import on Host startup",
-  );
-  return { applied: true, projectsAdded, workspacesAdded, labelsAdded };
+    const appliedReceipt: DevRegistryImportReceipt = {
+      version: 1,
+      status: "applied",
+      importId: payload.importId,
+      sourceDigest: payload.sourceDigest,
+      appliedAt: new Date().toISOString(),
+      projectIdMap: Object.fromEntries(projectIdRemap),
+      projectsAdded,
+      workspacesAdded,
+      labelsAdded,
+    };
+    await writeJsonFileAtomic(
+      path.join(projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME),
+      appliedReceipt,
+    );
+    await rm(importPath, { force: true });
+    logger?.info(
+      { importId: payload.importId, projectsAdded, workspacesAdded, labelsAdded },
+      "Applied staged Dev migration registry import on Host startup",
+    );
+    return { applied: true, projectsAdded, workspacesAdded, labelsAdded };
+  } catch (error) {
+    return quarantineRejectedImport({
+      projectsDir,
+      importPath,
+      unlinkOnly: false,
+      error: error instanceof Error ? error.message : String(error),
+      importId: parsedImportId,
+      sourceDigest: parsedSourceDigest,
+      logger,
+    });
+  }
+}
+
+export function isHostDaemonEligibleForDevRegistryImport(paseoHome: string): boolean {
+  if (process.env.PASEO_NETWORK_MODE) return false;
+  const resolved = path.resolve(paseoHome);
+  return resolved !== "/home/paseo/.paseo" && !resolved.startsWith("/home/paseo/");
+}
+
+export async function applyPendingDevRegistryImportOnHostStartup(
+  paseoHome: string,
+  logger?: Logger,
+): Promise<DevRegistryImportResult> {
+  if (!isHostDaemonEligibleForDevRegistryImport(paseoHome)) {
+    return { applied: false, projectsAdded: 0, workspacesAdded: 0, labelsAdded: 0 };
+  }
+  return applyPendingDevRegistryImport(paseoHome, logger);
 }

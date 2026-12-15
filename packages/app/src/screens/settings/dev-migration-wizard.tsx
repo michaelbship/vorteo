@@ -14,6 +14,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   activeWizardAlert,
+  canRetireWithoutDataMigration,
   canSkipDataMigration,
   formatMigrationBytes as formatBytes,
   formatMigrationReconciliationNote,
@@ -26,15 +27,22 @@ import {
 const SNAP_POINTS = ["90%"];
 const HEADER = { title: "Migrate legacy Dev container" };
 
+function unavailableDescription(reason?: DevMigrationInventory["unavailableReason"]): string {
+  if (reason === "container-absent") {
+    return "The registered legacy Dev container is already absent in Docker and no host bind mount is configured. If you retire without copying data, Dev conversations will not appear on the Host; any Docker volumes remain intact for manual recovery.";
+  }
+  if (reason === "no-bind-mount") {
+    return "This legacy Dev container has no host-readable /home/paseo bind mount (its data lives in a Docker volume or container layer). If you retire without copying data, Dev conversations will not appear on the Host; you can recover /home/paseo/.paseo later from the Docker volume or the local vorteo-dev-recovery Docker image.";
+  }
+  return "Legacy Dev data could not be located on this Host. Verify Docker is running and the configured Dev data directory or disk is mounted and accessible, then rescan before continuing.";
+}
+
 function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
   if (inventory.sourceKind === "unavailable") {
     return (
       <View style={styles.card}>
         <Text style={styles.cardTitle}>Dev data directory not found</Text>
-        <Text style={styles.hint}>
-          Legacy Dev data could not be located on this Host. Verify Docker is running and the Dev
-          container data mount is accessible, then rescan before continuing.
-        </Text>
+        <Text style={styles.hint}>{unavailableDescription(inventory.unavailableReason)}</Text>
       </View>
     );
   }
@@ -93,6 +101,11 @@ function MigrationReceipt({
         </Text>
       ) : null}
       {reconciliationNote ? <Text style={styles.hint}>{reconciliationNote}</Text> : null}
+      {result.registryImportError ? (
+        <Text style={styles.errorText}>
+          {`Host startup could not import staged Dev registries (${result.registryImportError}). Re-run data migration before removing or converting the Dev container.`}
+        </Text>
+      ) : null}
       {result.registryImportPending ? (
         <Text style={styles.errorText}>
           New Dev projects, workspaces, or labels are staged for Host import. Restart the Host
@@ -157,6 +170,7 @@ function InspectStep({
 }) {
   const canSkip = canSkipDataMigration(inventory);
   const isUnavailable = inventory?.sourceKind === "unavailable";
+  const canRetireWithoutData = canRetireWithoutDataMigration(inventory);
   return (
     <View style={styles.section}>
       <Text style={styles.lead}>
@@ -172,7 +186,7 @@ function InspectStep({
         <Button variant="secondary" size="sm" onPress={onInspect} disabled={busy}>
           {busy ? "Scanning…" : "Rescan Dev data"}
         </Button>
-        {isUnavailable ? (
+        {canRetireWithoutData ? (
           <Button
             variant="outline"
             size="sm"
@@ -283,8 +297,10 @@ function DisposeStep({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Retiring without copying Dev data</Text>
           <Text style={styles.hint}>
-            No host-readable Dev data directory was migrated. Docker volumes remain untouched and a
-            local recovery image is saved before container removal.
+            Dev conversations will not appear on the Host. Docker volumes are not deleted by
+            removal, and Vorteo saves the container writable layer in a local
+            vorteo-dev-recovery:&lt;id&gt; Docker image so you can copy /home/paseo/.paseo out of
+            that image or volume later.
           </Text>
         </View>
       ) : null}
@@ -580,7 +596,7 @@ export function DevMigrationWizard({
           ? "Delete Dev container without copying data?"
           : "Delete legacy Dev container?",
         message: withoutDataMigration
-          ? "No host-readable Dev data directory was copied. Vorteo stops the container, saves its writable layer in a local Docker recovery image, keeps any Docker volumes intact, and removes the container."
+          ? "Dev conversations will NOT appear on the Host. Vorteo stops the container, saves its writable layer in a local vorteo-dev-recovery Docker image, leaves any Docker volumes intact for manual recovery, and removes the container."
           : "Vorteo stops the container, saves its writable layer in a local Docker recovery image, removes the container, and runs Host-only from this point forward.",
         confirmLabel: "Delete Dev container",
         destructive: true,
@@ -604,10 +620,11 @@ export function DevMigrationWizard({
         await client.changeDevEnvironment({
           action: "retry",
           revision: status.revision,
+          ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, runAction]);
+  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, runAction]);
 
   const handleConvertToNode = useCallback(() => {
     if (!client || !status || busy) return;

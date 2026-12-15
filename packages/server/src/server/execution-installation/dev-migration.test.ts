@@ -25,9 +25,13 @@ import {
   remapContainerCwd,
   resolveHostPinnedVersion,
 } from "./dev-migration.js";
+import { AgentStorage } from "../agent/agent-storage.js";
+import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "../workspace-registry.js";
 import {
   applyPendingDevRegistryImport,
+  applyPendingDevRegistryImportOnHostStartup,
   DEV_REGISTRY_IMPORT_FILENAME,
+  DEV_REGISTRY_IMPORT_RECEIPT_FILENAME,
 } from "../migrations/dev-registry-import.migration.js";
 
 const tempDirs: string[] = [];
@@ -36,6 +40,35 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), prefix)));
   tempDirs.push(dir);
   return dir;
+}
+
+function createSilentLogger(): never {
+  const logger = {
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+    trace: vi.fn(),
+    fatal: vi.fn(),
+    child: () => logger,
+  };
+  return logger as never;
+}
+
+async function mutateAgentViaStorage(input: {
+  hostHome: string;
+  agentId: string;
+  expectedCwd?: string;
+  nextTitle: string;
+  nextCwd: string;
+}): Promise<void> {
+  const storage = new AgentStorage(path.join(input.hostHome, "agents"), createSilentLogger());
+  await storage.initialize();
+  const record = await storage.get(input.agentId);
+  expect(record).not.toBeNull();
+  if (input.expectedCwd) expect(record!.cwd).toBe(input.expectedCwd);
+  await mkdir(input.nextCwd, { recursive: true });
+  await storage.upsert({ ...record!, title: input.nextTitle, cwd: input.nextCwd });
 }
 
 function makeStoredAgent(id: string, cwd: string, title: string) {
@@ -1069,20 +1102,25 @@ describe("Legacy Dev container migration", () => {
       action: "inspect-migration",
       revision: lifecycle.status().revision,
     });
-    expect(inspected.migration?.inventory?.sourceKind).toBe("bind-mount");
-    expect(inspected.migration?.inventory?.conversations).toBe(1);
-    expect(inspected.migration?.inventory?.projects).toBe(3);
+    const inv = inspected.migration!.inventory!;
+    expect(inv.sourceKind).toBe("bind-mount");
+    expect(inv.conversations).toBe(1);
+    expect(inv.projects).toBe(3);
 
     const migrated = await lifecycle.transition({
       action: "migrate-data",
       revision: inspected.revision,
     });
-    expect(migrated.migration?.result?.conflictsCount).toBe(0);
-    expect(migrated.migration?.result?.conversationsMigrated).toBe(1);
-    expect(migrated.migration?.result?.registryImportPending).toBe(true);
-    expect(migrated.migration?.result?.projectsMatchedExisting).toBe(1);
-    expect(migrated.migration?.result?.systemEntriesSkipped).toBe(2);
-    expect(migrated.migration?.result?.labelsSkippedExisting).toBe(1);
+    const res = migrated.migration!.result!;
+    expect(res.conflictsCount).toBe(0);
+    expect(res.conversationsMigrated).toBe(1);
+    expect(res.projectsMigrated).toBe(1);
+    expect(res.workspacesMigrated).toBe(1);
+    expect(res.labelsMigrated).toBe(1);
+    expect(res.registryImportPending).toBe(true);
+    expect(res.projectsMatchedExisting).toBe(1);
+    expect(res.systemEntriesSkipped).toBe(2);
+    expect(res.labelsSkippedExisting).toBe(1);
 
     // Live Host projects.json MUST NOT be overwritten while Host is running; Host pre-merge backup exists
     const liveProjectsBeforeRestart = JSON.parse(
@@ -1124,22 +1162,34 @@ describe("Legacy Dev container migration", () => {
     await expect(
       stat(path.join(hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
     ).rejects.toThrow();
+    await expect(
+      stat(path.join(hostHome, "projects", DEV_REGISTRY_IMPORT_RECEIPT_FILENAME)),
+    ).resolves.toBeDefined();
 
-    const mergedProjects = JSON.parse(
-      await readFile(path.join(hostHome, "projects", "projects.json"), "utf8"),
-    ) as Array<{ projectId: string; rootPath: string }>;
-    expect(mergedProjects.map((p) => p.projectId)).toEqual([
+    // Live status MUST clear the stale "Restart the Host daemon" notice once consumed!
+    expect((await lifecycle.liveStatus()).migration?.result?.registryImportPending).toBe(false);
+
+    // Load startup import output through real FileBackedProjectRegistry & FileBackedWorkspaceRegistry
+    const silentLogger = createSilentLogger();
+    const hostProjectRegistry = new FileBackedProjectRegistry(
+      path.join(hostHome, "projects", "projects.json"),
+      silentLogger,
+    );
+    const hostWorkspaceRegistry = new FileBackedWorkspaceRegistry(
+      path.join(hostHome, "projects", "workspaces.json"),
+      silentLogger,
+    );
+    const loadedProjects = await hostProjectRegistry.list();
+    expect(loadedProjects.map((p) => p.projectId)).toEqual([
       "prj_host_sys",
       "prj_host_mira",
       "prj_dev_extra",
     ]);
-    expect(mergedProjects[2]?.rootPath).toBe(path.join(hostProjects, "extra-app"));
+    expect(loadedProjects[2]!.rootPath).toBe(path.join(hostProjects, "extra-app"));
 
-    const mergedWorkspaces = JSON.parse(
-      await readFile(path.join(hostHome, "projects", "workspaces.json"), "utf8"),
-    ) as Array<{ workspaceId: string; projectId: string; cwd: string }>;
-    expect(mergedWorkspaces).toHaveLength(2);
-    expect(mergedWorkspaces[1]).toMatchObject({
+    const loadedWorkspaces = await hostWorkspaceRegistry.list();
+    expect(loadedWorkspaces).toHaveLength(2);
+    expect(loadedWorkspaces[1]).toMatchObject({
       workspaceId: "wks_dev_mira",
       projectId: "prj_host_mira",
       cwd: path.join(hostProjects, "mira", "branch-a"),
@@ -1150,33 +1200,22 @@ describe("Legacy Dev container migration", () => {
     ) as Array<{ name: string }>;
     expect(mergedLabels.map((l) => l.name)).toEqual(["Factory", "Migration"]);
 
-    // Subsequent Host mutation to workspaces.json MUST NOT invalidate containment verification
-    mergedWorkspaces.push({
-      workspaceId: "wks_host_live_new",
-      projectId: "prj_host_mira",
-      cwd: path.join(hostProjects, "mira", "live-work"),
-      kind: "directory",
-      displayName: "live-work",
-      worktreeRoot: null,
-      mainRepoRoot: null,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      archivedAt: null,
-    } as never);
-    await writeFile(
-      path.join(hostHome, "projects", "workspaces.json"),
-      JSON.stringify(mergedWorkspaces, null, 2),
-    );
+    // Subsequent Host mutations — including deleting an imported workspace AND mutating/moving a
+    // migrated agent via real AgentStorage — MUST NOT trap cutover!
+    await hostWorkspaceRegistry.remove("wks_dev_mira");
+    await mutateAgentViaStorage({
+      hostHome,
+      agentId: "adopted-1",
+      expectedCwd: path.join(hostProjects, "extra-app"),
+      nextTitle: "Renamed After Host Restart",
+      nextCwd: path.join(hostProjects, "extra-app-renamed"),
+    });
+    await expect(stat(path.join(hostHome, "agents", "adopted-1.json"))).rejects.toThrow();
 
-    const migratedAgent = JSON.parse(
-      await readFile(path.join(hostHome, "agents", "adopted-1.json"), "utf8"),
-    ) as { cwd: string };
-    expect(migratedAgent.cwd).toBe(path.join(hostProjects, "extra-app"));
-
-    // Cutover removal succeeds cleanly after Host imported the staged registries
+    // Cutover removal succeeds cleanly via applied receipt + Host agent ID presence!
     const removed = await lifecycle.transition({
       action: "remove",
-      revision: migrated.revision,
+      revision: lifecycle.status().revision,
       confirmRemoval: true,
     });
     expect(removed.state).toBe("removed");
@@ -1424,11 +1463,13 @@ describe("Legacy Dev container migration", () => {
     ).rejects.toThrow(/changed after migration/i);
     expect(presentId).toBe(recreatedId);
 
-    // Re-migrate the new thread, then retry succeeds!
+    // Re-migrate the new thread, then simulate a SECOND Compose recreation before retry -> succeeds!
     const remigrated = await lifecycle.transition({
       action: "migrate-data",
       revision: lifecycle.status().revision,
     });
+    const secondRecreatedId = "8".repeat(64);
+    presentId = secondRecreatedId;
     const completed = await lifecycle.transition({
       action: "retry",
       revision: remigrated.revision,
@@ -1437,13 +1478,298 @@ describe("Legacy Dev container migration", () => {
     expect(completed.recoveryImageId).toBe(f.recoveryDigest);
   });
 
-  it("allows explicit unavailable-source removal exit when confirmWithoutDataMigration is set", async () => {
+  it("blocks guest-planted projects/ import or transaction files, quarantines corrupt startup imports, re-keys Dev project keys, and keeps active Dev projects out of archived Host projects", async () => {
+    const f = await setupLifecycleFixture();
+    const nowIso = "2026-12-10T10:00:00.000Z";
+    const hostProjects = path.join(f.root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+    await mkdir(path.join(f.hostHome, "projects"), { recursive: true });
+    await mkdir(path.join(f.devPaseo, "projects"), { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+
+    // Guest-planted untrusted files in Dev projects/ MUST NEVER reach Host!
+    const evilBackupDir = path.join(f.root, "evil-arbitrary-dir");
+    await writeFile(
+      path.join(f.devPaseo, "projects", DEV_REGISTRY_IMPORT_FILENAME),
+      JSON.stringify({
+        version: 1,
+        importId: "00000000-0000-4000-8000-000000000999",
+        sourceDigest: "spoofed",
+        backupDir: evilBackupDir,
+        projects: [],
+        workspaces: [],
+        labels: [{ name: "Injected", color: "rose" }],
+      }),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "projects", "workspace-labels.transaction.json"),
+      JSON.stringify({ phase: "prepared", beforeLabels: [] }),
+    );
+
+    // Host has an ARCHIVED project at demo; Dev has an ACTIVE project at /workspace/demo with host:srv_dev key
+    await writeFile(
+      path.join(f.hostHome, "projects", "projects.json"),
+      JSON.stringify([
+        {
+          projectId: "prj_host_archived",
+          rootPath: path.join(hostProjects, "demo"),
+          kind: "non_git",
+          displayName: "demo",
+          projectKey: `host:srv_host:${path.join(hostProjects, "demo")}`,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: nowIso,
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(f.hostHome, "projects", "workspaces.json"),
+      JSON.stringify([
+        {
+          workspaceId: "wks_host_dup_cwd",
+          projectId: "prj_host_archived",
+          cwd: path.join(hostProjects, "demo"),
+          kind: "directory",
+          displayName: "demo",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "projects", "projects.json"),
+      JSON.stringify([
+        {
+          projectId: "prj_dev_active",
+          rootPath: "/workspace/demo",
+          kind: "non_git",
+          displayName: "demo",
+          projectKey: "host:srv_dev:/workspace/demo",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "projects", "workspaces.json"),
+      JSON.stringify([
+        {
+          workspaceId: "wks_dev_demo",
+          projectId: "prj_dev_active",
+          projectMembership: { key: "host:srv_dev:/workspace/demo", name: "demo" },
+          cwd: "/workspace/demo",
+          kind: "directory",
+          displayName: "demo",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+    // Also place a corrupt Dev agent JSON to verify it is recorded as a conflict, not an uncaught throw
+    await writeFile(path.join(f.devPaseo, "agents", "broken-agent.json"), "{not-valid-json");
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: vi.fn(async () => ""),
+    });
+
+    const inspected = await lifecycle.transition({
+      action: "inspect-migration",
+      revision: lifecycle.status().revision,
+    });
+    // Both guest-planted files in projects/ MUST be skipped as non-inert
+    const inv = inspected.migration!.inventory!;
+    expect(inv.nonInertSkipped).toBeGreaterThanOrEqual(2);
+    expect(inv.projects).toBe(2);
+
+    const withCorrupt = await lifecycle.transition({
+      action: "migrate-data",
+      revision: inspected.revision,
+    });
+    const corruptRes = withCorrupt.migration!.result!;
+    expect(corruptRes.conflictsCount).toBe(1);
+    expect(corruptRes.conflictPaths).toContain("agents/broken-agent.json: invalid Dev agent JSON");
+    // Neither guest-planted file reached Host!
+    await expect(
+      stat(path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
+    ).rejects.toThrow();
+    await expect(
+      stat(path.join(f.hostHome, "projects", "workspace-labels.transaction.json")),
+    ).rejects.toThrow();
+    await expect(stat(evilBackupDir)).rejects.toThrow();
+
+    // Remove the corrupt agent and migrate cleanly
+    await rm(path.join(f.devPaseo, "agents", "broken-agent.json"));
+    const clean = await lifecycle.transition({
+      action: "migrate-data",
+      revision: withCorrupt.revision,
+    });
+    const cleanRes = clean.migration!.result!;
+    expect(cleanRes.conflictsCount).toBe(0);
+    expect(cleanRes.projectsMigrated).toBe(1);
+    expect(cleanRes.workspacesSkippedExisting).toBe(0);
+    expect(cleanRes.workspacesDuplicateCwd).toBe(1);
+    expect(cleanRes.registryImportPending).toBe(true);
+
+    // Host-only gate MUST skip startup import when running inside a Dev container (PASEO_NETWORK_MODE)
+    const prevNetworkMode = process.env.PASEO_NETWORK_MODE;
+    process.env.PASEO_NETWORK_MODE = "bridge";
+    try {
+      const skippedInDev = await applyPendingDevRegistryImportOnHostStartup(f.hostHome);
+      expect(skippedInDev.applied).toBe(false);
+    } finally {
+      if (prevNetworkMode === undefined) delete process.env.PASEO_NETWORK_MODE;
+      else process.env.PASEO_NETWORK_MODE = prevNetworkMode;
+    }
+
+    // Apply on Host startup and verify active Dev project was NOT folded into archived Host project
+    // AND Dev host:srv_dev: keys were re-keyed to host:srv_host:
+    const applied = await applyPendingDevRegistryImportOnHostStartup(f.hostHome);
+    expect(applied).toEqual({
+      applied: true,
+      projectsAdded: 1,
+      workspacesAdded: 1,
+      labelsAdded: 0,
+    });
+    await expect(stat(evilBackupDir)).rejects.toThrow();
+
+    const silentLogger = createSilentLogger();
+    const projects = await new FileBackedProjectRegistry(
+      path.join(f.hostHome, "projects", "projects.json"),
+      silentLogger,
+    ).list();
+    const addedProject = projects.find((p) => p.projectId === "prj_dev_active")!;
+    expect(addedProject).toBeDefined();
+    expect(addedProject.archivedAt).toBeNull();
+    expect(addedProject.projectKey).toBe(`host:srv_host:${path.join(hostProjects, "demo")}`);
+    expect(addedProject.previousProjectKeys).toContain("host:srv_dev:/workspace/demo");
+
+    const workspaces = await new FileBackedWorkspaceRegistry(
+      path.join(f.hostHome, "projects", "workspaces.json"),
+      silentLogger,
+    ).list();
+    const addedWorkspace = workspaces.find((w) => w.workspaceId === "wks_dev_demo")!;
+    expect(addedWorkspace.projectId).toBe("prj_dev_active");
+    expect(addedWorkspace.projectMembership!.key).toBe(
+      `host:srv_host:${path.join(hostProjects, "demo")}`,
+    );
+
+    // Rerunning migrate-data after Host renamed/moved conv-1 via AgentStorage MUST produce 0 conflicts
+    // and NOT create a stale duplicate file at agents/conv-1.json!
+    await mutateAgentViaStorage({
+      hostHome: f.hostHome,
+      agentId: "conv-1",
+      nextTitle: "Edited on Host",
+      nextCwd: path.join(hostProjects, "moved-app"),
+    });
+    await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
+
+    const rerun = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const rerunRes = rerun.migration!.result!;
+    expect(rerunRes.conflictsCount).toBe(0);
+    expect(rerunRes.conversationsMigrated).toBe(0);
+    await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
+
+    // Corrupt staged import file MUST fail open (never throw), quarantine the file, and surface error
+    await writeFile(
+      path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME),
+      "{corrupt-import",
+    );
+    const failedImport = await applyPendingDevRegistryImport(f.hostHome);
+    expect(failedImport.applied).toBe(false);
+    expect(failedImport.error).toBeDefined();
+    await expect(
+      stat(path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
+    ).rejects.toThrow();
+    const failedReceipt = JSON.parse(
+      await readFile(
+        path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_RECEIPT_FILENAME),
+        "utf8",
+      ),
+    ) as { status: string; quarantinedFile?: string };
+    expect(failedReceipt.status).toBe("failed");
+    expect(failedReceipt.quarantinedFile).toMatch(/^dev-migration-import\.rejected-/);
+  });
+
+  it("restricts confirmWithoutDataMigration strictly to positively absent containers or containers with no bind mount, failing closed on missing configured containerHome or inspect errors", async () => {
     const f = await setupLifecycleFixture();
     await rm(f.devHome, { recursive: true, force: true });
-    let containerPresent = true;
-    const dockerCommand: DevDockerCommand = async (_engine, args) => {
-      if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
+    const dockerBase: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return f.containerId;
       if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      return "";
+    };
+
+    // 1. Configured containerHome missing on disk -> unavailableReason is undefined AND flag is REFUSED!
+    const configuredLc = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: dockerBase,
+    });
+    const missingConfigured = await configuredLc.transition({
+      action: "inspect-migration",
+      revision: configuredLc.status().revision,
+    });
+    expect(missingConfigured.migration?.inventory?.sourceKind).toBe("unavailable");
+    expect(missingConfigured.migration?.inventory?.unavailableReason).toBeUndefined();
+    await expect(
+      configuredLc.transition({
+        action: "remove",
+        revision: missingConfigured.revision,
+        confirmRemoval: true,
+        confirmWithoutDataMigration: true,
+      }),
+    ).rejects.toThrow(/missing on this Host/i);
+
+    // 2. Adopted install (no containerHome/containerDirectory): inspect failure & unresolvable bind mount FAIL CLOSED!
+    const adoptedConfig = JSON.parse(await readFile(f.configFile, "utf8")) as {
+      deployment: Record<string, string | undefined>;
+    };
+    delete adoptedConfig.deployment.containerHome;
+    await writeFile(f.configFile, JSON.stringify(adoptedConfig), { mode: 0o600 });
+    await rm(path.join(f.stateDir, "dev-environment.json"), { force: true });
+
+    let mountMode: "inspect-error" | "unresolvable-bind" | "named-volume" | "absent" =
+      "inspect-error";
+    let containerPresent = true;
+    const adoptedDocker: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") {
+        return mountMode === "absent" || !containerPresent ? "" : f.containerId;
+      }
+      if (args[0] === "container" && args[1] === "inspect") {
+        if (args[3] === "{{json .Mounts}}") {
+          if (mountMode === "inspect-error") throw new Error("docker daemon error");
+          if (mountMode === "unresolvable-bind") {
+            return JSON.stringify([
+              { Type: "bind", Source: "/nonexistent/unmounted-disk", Destination: "/home/paseo" },
+            ]);
+          }
+          return JSON.stringify([
+            { Type: "volume", Name: "paseo_home", Destination: "/home/paseo" },
+          ]);
+        }
         return JSON.stringify({ Id: f.containerId, State: { Running: false } });
       }
       if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
@@ -1454,35 +1780,72 @@ describe("Legacy Dev container migration", () => {
       return "";
     };
 
-    const lifecycle = createDevEnvironmentLifecycle({
+    const adoptedLc = createDevEnvironmentLifecycle({
       configFile: f.configFile,
       setupFile: f.setupFile,
       hostOsHome: f.hostOsHome,
       assertIdle: vi.fn().mockResolvedValue(undefined),
       activateConfig: vi.fn().mockResolvedValue(undefined),
-      dockerCommand,
+      dockerCommand: adoptedDocker,
     });
-
-    const inspected = await lifecycle.transition({
-      action: "inspect-migration",
-      revision: lifecycle.status().revision,
-    });
-    expect(inspected.migration?.inventory?.sourceKind).toBe("unavailable");
-
     await expect(
-      lifecycle.transition({
+      adoptedLc.transition({
+        action: "inspect-migration",
+        revision: adoptedLc.status().revision,
+      }),
+    ).rejects.toThrow(/Could not inspect the Dev container's mounts/i);
+
+    mountMode = "unresolvable-bind";
+    await expect(
+      adoptedLc.transition({
+        action: "inspect-migration",
+        revision: adoptedLc.status().revision,
+      }),
+    ).rejects.toThrow(/bind mount whose Host directory is not currently accessible/i);
+
+    // 3. Container with named volume (no bind mount) -> unavailableReason === "no-bind-mount", flag ACCEPTED!
+    mountMode = "named-volume";
+    const noBind = await adoptedLc.transition({
+      action: "inspect-migration",
+      revision: adoptedLc.status().revision,
+    });
+    expect(noBind.migration?.inventory?.sourceKind).toBe("unavailable");
+    expect(noBind.migration?.inventory?.unavailableReason).toBe("no-bind-mount");
+    await expect(
+      adoptedLc.transition({
         action: "remove",
-        revision: inspected.revision,
+        revision: noBind.revision,
         confirmRemoval: true,
       }),
     ).rejects.toThrow(/could not be located on this Host/i);
 
-    const removed = await lifecycle.transition({
+    const removedNoBind = await adoptedLc.transition({
       action: "remove",
-      revision: inspected.revision,
+      revision: noBind.revision,
       confirmRemoval: true,
       confirmWithoutDataMigration: true,
     });
-    expect(removed.state).toBe("removed");
+    expect(removedNoBind.state).toBe("removed");
+    // Verify no rollback-breaking strict-record field was persisted
+    const persistedRaw = JSON.parse(
+      await readFile(path.join(f.stateDir, "dev-environment.json"), "utf8"),
+    ) as Record<string, unknown>;
+    expect(persistedRaw).not.toHaveProperty("skipUnavailableMigration");
+
+    // 4. Positively absent container -> unavailableReason === "container-absent", flag ACCEPTED!
+    await rm(path.join(f.stateDir, "dev-environment.json"), { force: true });
+    mountMode = "absent";
+    const absentInspected = await adoptedLc.transition({
+      action: "inspect-migration",
+      revision: adoptedLc.status().revision,
+    });
+    expect(absentInspected.migration?.inventory?.unavailableReason).toBe("container-absent");
+    const removedAbsent = await adoptedLc.transition({
+      action: "remove",
+      revision: absentInspected.revision,
+      confirmRemoval: true,
+      confirmWithoutDataMigration: true,
+    });
+    expect(removedAbsent.state).toBe("removed");
   });
 });

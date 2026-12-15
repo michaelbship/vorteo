@@ -4,12 +4,16 @@ import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labe
 import path from "node:path";
 import { z } from "zod";
 import {
+  addProjectToIndex,
+  findMatchingProject,
+  indexProjects,
+} from "../migrations/dev-registry-import.migration.js";
+import {
   PersistedProjectRecordSchema,
   PersistedWorkspaceRecordSchema,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
-import { DevEnvironmentConflict } from "./dev-environment-state.js";
 
 export const MERGEABLE_PROJECT_REGISTRIES = new Set([
   "projects/projects.json",
@@ -24,6 +28,7 @@ export interface StagedRegistryImportState {
   workspaces: PersistedWorkspaceRecord[];
   labels: WorkspaceLabelDefinition[];
   projectIdRemap: Map<string, string>;
+  projectKeyRemap: Map<string, string>;
 }
 
 export function createStagedRegistryImportState(): StagedRegistryImportState {
@@ -32,6 +37,7 @@ export function createStagedRegistryImportState(): StagedRegistryImportState {
     workspaces: [],
     labels: [],
     projectIdRemap: new Map(),
+    projectKeyRemap: new Map(),
   };
 }
 
@@ -47,50 +53,90 @@ function isRecordObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-interface ProjectIndex {
-  byId: Map<string, PersistedProjectRecord>;
-  byKey: Map<string, PersistedProjectRecord>;
-  byRoot: Map<string, PersistedProjectRecord>;
-}
-
-function indexProjects(items: readonly PersistedProjectRecord[]): ProjectIndex {
-  const index: ProjectIndex = { byId: new Map(), byKey: new Map(), byRoot: new Map() };
-  for (const item of items) {
-    index.byId.set(item.projectId, item);
-    if (item.projectKey) index.byKey.set(item.projectKey, item);
-    index.byRoot.set(item.rootPath, item);
+export function rekeyDevHostProjectKey(input: {
+  key: string;
+  devServerId?: string;
+  hostServerId?: string;
+  projectsRoot?: string;
+  remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
+}): { key: string; changed: boolean } {
+  if (!input.hostServerId || !input.key.startsWith("host:")) {
+    return { key: input.key, changed: false };
   }
-  return index;
+  const sep = input.key.indexOf(":", 5);
+  if (sep === -1) return { key: input.key, changed: false };
+  const keyServerId = input.key.slice(5, sep);
+  const keyPath = input.key.slice(sep + 1);
+  if (input.devServerId && keyServerId !== input.devServerId) {
+    return { key: input.key, changed: false };
+  }
+  if (keyServerId === input.hostServerId) {
+    return { key: input.key, changed: false };
+  }
+  const mappedPath = input.remapPath(keyPath, input.projectsRoot).cwd;
+  return { key: `host:${input.hostServerId}:${mappedPath}`, changed: true };
 }
 
-function findMatchingProject(
-  index: ProjectIndex,
-  candidate: PersistedProjectRecord,
-): PersistedProjectRecord | undefined {
-  return (
-    index.byId.get(candidate.projectId) ??
-    (candidate.projectKey ? index.byKey.get(candidate.projectKey) : undefined) ??
-    index.byRoot.get(candidate.rootPath)
-  );
+function appendPreviousKey(existing: unknown, oldKey: string): string[] {
+  const list = Array.isArray(existing)
+    ? existing.filter((item): item is string => typeof item === "string")
+    : [];
+  return list.includes(oldKey) ? list : [...list, oldKey];
 }
 
-function addProjectToIndex(index: ProjectIndex, item: PersistedProjectRecord): void {
-  index.byId.set(item.projectId, item);
-  if (item.projectKey) index.byKey.set(item.projectKey, item);
-  index.byRoot.set(item.rootPath, item);
+function prepareProjectCandidate(input: {
+  raw: unknown;
+  projectsRoot?: string;
+  devServerId?: string;
+  hostServerId?: string;
+  remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
+  result: DevMigrationResult;
+}): { candidateObj: unknown; didRemap: boolean; originalKey?: string } {
+  if (!isRecordObject(input.raw)) return { candidateObj: input.raw, didRemap: false };
+  let next: Record<string, unknown> = input.raw;
+  let didRemap = false;
+  if (typeof input.raw.rootPath === "string") {
+    const mapped = input.remapPath(input.raw.rootPath, input.projectsRoot);
+    if (mapped.remapped) {
+      didRemap = true;
+      next = { ...next, rootPath: mapped.cwd };
+    } else if (isContainerLocalPath(input.raw.rootPath)) {
+      input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
+    }
+  }
+  let originalKey: string | undefined;
+  if (typeof input.raw.projectKey === "string") {
+    originalKey = input.raw.projectKey;
+    const rekeyed = rekeyDevHostProjectKey({
+      key: input.raw.projectKey,
+      devServerId: input.devServerId,
+      hostServerId: input.hostServerId,
+      projectsRoot: input.projectsRoot,
+      remapPath: input.remapPath,
+    });
+    if (rekeyed.changed) {
+      next = {
+        ...next,
+        projectKey: rekeyed.key,
+        previousProjectKeys: appendPreviousKey(next.previousProjectKeys, input.raw.projectKey),
+      };
+    }
+  }
+  return { candidateObj: next, didRemap, originalKey };
 }
 
 function planProjectsRegistry(input: {
   devItems: unknown[];
   hostItems: PersistedProjectRecord[];
   projectsRoot?: string;
+  devServerId?: string;
+  hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   staged: StagedRegistryImportState;
   result: DevMigrationResult;
   recordConflict: (detail: string) => void;
-}): { requiredIds: string[]; added: number; hadConflicts: boolean } {
+}): { added: number; hadConflicts: boolean } {
   const index = indexProjects(input.hostItems);
-  const requiredIds: string[] = [];
   let added = 0;
   let hadConflicts = false;
 
@@ -100,18 +146,15 @@ function planProjectsRegistry(input: {
       input.result.systemEntriesSkipped = (input.result.systemEntriesSkipped ?? 0) + 1;
       continue;
     }
-    let candidateObj: unknown = raw;
-    let didRemap = false;
-    if (isRecordObject(raw) && typeof raw.rootPath === "string") {
-      const mapped = input.remapPath(raw.rootPath, input.projectsRoot);
-      if (mapped.remapped) {
-        didRemap = true;
-        candidateObj = { ...raw, rootPath: mapped.cwd };
-      } else if (isContainerLocalPath(raw.rootPath)) {
-        input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
-      }
-    }
-    const parsed = PersistedProjectRecordSchema.safeParse(candidateObj);
+    const prepared = prepareProjectCandidate({
+      raw,
+      projectsRoot: input.projectsRoot,
+      devServerId: input.devServerId,
+      hostServerId: input.hostServerId,
+      remapPath: input.remapPath,
+      result: input.result,
+    });
+    const parsed = PersistedProjectRecordSchema.safeParse(prepared.candidateObj);
     if (!parsed.success) {
       hadConflicts = true;
       input.recordConflict(`projects/projects.json[${i}]: invalid project record`);
@@ -124,31 +167,91 @@ function planProjectsRegistry(input: {
       if (matched.projectId !== record.projectId) {
         input.staged.projectIdRemap.set(record.projectId, matched.projectId);
       }
-      requiredIds.push(matched.projectId);
+      if (
+        prepared.originalKey &&
+        matched.projectKey &&
+        matched.projectKey !== prepared.originalKey
+      ) {
+        input.staged.projectKeyRemap.set(prepared.originalKey, matched.projectKey);
+      }
       continue;
     }
-    if (didRemap) input.result.cwdRemapped += 1;
+    if (prepared.originalKey && record.projectKey && record.projectKey !== prepared.originalKey) {
+      input.staged.projectKeyRemap.set(prepared.originalKey, record.projectKey);
+    }
+    if (prepared.didRemap) input.result.cwdRemapped += 1;
     input.staged.projects.push(record);
     addProjectToIndex(index, record);
-    requiredIds.push(record.projectId);
     added += 1;
   }
 
-  return { requiredIds, added, hadConflicts };
+  return { added, hadConflicts };
+}
+
+function prepareWorkspaceCandidate(input: {
+  raw: unknown;
+  projectsRoot?: string;
+  devServerId?: string;
+  hostServerId?: string;
+  remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
+  staged: StagedRegistryImportState;
+  result: DevMigrationResult;
+}): { candidateObj: unknown; didRemap: boolean } {
+  if (!isRecordObject(input.raw)) return { candidateObj: input.raw, didRemap: false };
+  let next: Record<string, unknown> = input.raw;
+  let didRemap = false;
+  if (typeof input.raw.cwd === "string") {
+    const mapped = input.remapPath(input.raw.cwd, input.projectsRoot);
+    if (mapped.remapped) {
+      didRemap = true;
+      next = { ...next, cwd: mapped.cwd };
+    } else if (isContainerLocalPath(input.raw.cwd)) {
+      input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
+    }
+  }
+  if (typeof input.raw.projectId === "string") {
+    const mappedProjectId = input.staged.projectIdRemap.get(input.raw.projectId);
+    if (mappedProjectId) {
+      next = { ...next, projectId: mappedProjectId };
+    }
+  }
+  if (
+    isRecordObject(input.raw.projectMembership) &&
+    typeof input.raw.projectMembership.key === "string"
+  ) {
+    const oldKey = input.raw.projectMembership.key;
+    const mappedKey =
+      input.staged.projectKeyRemap.get(oldKey) ??
+      rekeyDevHostProjectKey({
+        key: oldKey,
+        devServerId: input.devServerId,
+        hostServerId: input.hostServerId,
+        projectsRoot: input.projectsRoot,
+        remapPath: input.remapPath,
+      }).key;
+    if (mappedKey !== oldKey) {
+      next = {
+        ...next,
+        projectMembership: { ...input.raw.projectMembership, key: mappedKey },
+      };
+    }
+  }
+  return { candidateObj: next, didRemap };
 }
 
 function planWorkspacesRegistry(input: {
   devItems: unknown[];
   hostItems: PersistedWorkspaceRecord[];
   projectsRoot?: string;
+  devServerId?: string;
+  hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   staged: StagedRegistryImportState;
   result: DevMigrationResult;
   recordConflict: (detail: string) => void;
-}): { requiredIds: string[]; added: number; hadConflicts: boolean } {
+}): { added: number; hadConflicts: boolean } {
   const hostIds = new Set(input.hostItems.map((item) => item.workspaceId));
   const hostCwds = new Set(input.hostItems.map((item) => item.cwd));
-  const requiredIds: string[] = [];
   let added = 0;
   let hadConflicts = false;
 
@@ -158,28 +261,16 @@ function planWorkspacesRegistry(input: {
       input.result.systemEntriesSkipped = (input.result.systemEntriesSkipped ?? 0) + 1;
       continue;
     }
-    let candidateObj: unknown = raw;
-    let didRemap = false;
-    if (isRecordObject(raw)) {
-      let next: Record<string, unknown> = raw;
-      if (typeof raw.cwd === "string") {
-        const mapped = input.remapPath(raw.cwd, input.projectsRoot);
-        if (mapped.remapped) {
-          didRemap = true;
-          next = { ...next, cwd: mapped.cwd };
-        } else if (isContainerLocalPath(raw.cwd)) {
-          input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
-        }
-      }
-      if (typeof raw.projectId === "string") {
-        const mappedProjectId = input.staged.projectIdRemap.get(raw.projectId);
-        if (mappedProjectId) {
-          next = { ...next, projectId: mappedProjectId };
-        }
-      }
-      candidateObj = next;
-    }
-    const parsed = PersistedWorkspaceRecordSchema.safeParse(candidateObj);
+    const prepared = prepareWorkspaceCandidate({
+      raw,
+      projectsRoot: input.projectsRoot,
+      devServerId: input.devServerId,
+      hostServerId: input.hostServerId,
+      remapPath: input.remapPath,
+      staged: input.staged,
+      result: input.result,
+    });
+    const parsed = PersistedWorkspaceRecordSchema.safeParse(prepared.candidateObj);
     if (!parsed.success) {
       hadConflicts = true;
       input.recordConflict(`projects/workspaces.json[${i}]: invalid workspace record`);
@@ -188,21 +279,19 @@ function planWorkspacesRegistry(input: {
     const record = parsed.data;
     if (hostIds.has(record.workspaceId)) {
       input.result.workspacesSkippedExisting = (input.result.workspacesSkippedExisting ?? 0) + 1;
-      requiredIds.push(record.workspaceId);
       continue;
     }
     if (hostCwds.has(record.cwd)) {
-      input.result.workspacesSkippedExisting = (input.result.workspacesSkippedExisting ?? 0) + 1;
+      input.result.workspacesDuplicateCwd = (input.result.workspacesDuplicateCwd ?? 0) + 1;
     }
-    if (didRemap) input.result.cwdRemapped += 1;
+    if (prepared.didRemap) input.result.cwdRemapped += 1;
     input.staged.workspaces.push(record);
     hostIds.add(record.workspaceId);
     hostCwds.add(record.cwd);
-    requiredIds.push(record.workspaceId);
     added += 1;
   }
 
-  return { requiredIds, added, hadConflicts };
+  return { added, hadConflicts };
 }
 
 function planLabelsRegistry(input: {
@@ -211,9 +300,8 @@ function planLabelsRegistry(input: {
   staged: StagedRegistryImportState;
   result: DevMigrationResult;
   recordConflict: (detail: string) => void;
-}): { requiredIds: string[]; added: number; hadConflicts: boolean } {
+}): { added: number; hadConflicts: boolean } {
   const existingNames = new Set(input.hostItems.map((item) => item.name));
-  const requiredIds: string[] = [];
   let added = 0;
   let hadConflicts = false;
 
@@ -227,20 +315,17 @@ function planLabelsRegistry(input: {
     const record = parsed.data;
     if (existingNames.has(record.name)) {
       input.result.labelsSkippedExisting = (input.result.labelsSkippedExisting ?? 0) + 1;
-      requiredIds.push(record.name);
       continue;
     }
     input.staged.labels.push(record);
     existingNames.add(record.name);
-    requiredIds.push(record.name);
     added += 1;
   }
 
-  return { requiredIds, added, hadConflicts };
+  return { added, hadConflicts };
 }
 
 export interface PlannedRegistryMigration {
-  requiredIds: string[];
   added: number;
   hadConflicts: boolean;
 }
@@ -250,6 +335,8 @@ export function planProjectRegistryMigration(input: {
   devRawBytes: Buffer;
   hostRawBytes?: Buffer;
   projectsRoot?: string;
+  devServerId?: string;
+  hostServerId?: string;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   staged: StagedRegistryImportState;
   result: DevMigrationResult;
@@ -260,11 +347,11 @@ export function planProjectRegistryMigration(input: {
     devItems = JSON.parse(input.devRawBytes.toString("utf8"));
   } catch {
     input.recordConflict(`${input.relPath}: invalid JSON in Dev registry`);
-    return { requiredIds: [], added: 0, hadConflicts: true };
+    return { added: 0, hadConflicts: true };
   }
   if (!Array.isArray(devItems)) {
     input.recordConflict(`${input.relPath}: expected JSON array in Dev registry`);
-    return { requiredIds: [], added: 0, hadConflicts: true };
+    return { added: 0, hadConflicts: true };
   }
 
   let parsedHostRaw: unknown = [];
@@ -273,7 +360,7 @@ export function planProjectRegistryMigration(input: {
       parsedHostRaw = JSON.parse(input.hostRawBytes.toString("utf8"));
     } catch {
       input.recordConflict(`${input.relPath}: existing Host registry is not valid JSON`);
-      return { requiredIds: [], added: 0, hadConflicts: true };
+      return { added: 0, hadConflicts: true };
     }
   }
 
@@ -281,12 +368,14 @@ export function planProjectRegistryMigration(input: {
     const hostParsed = z.array(PersistedProjectRecordSchema).safeParse(parsedHostRaw);
     if (!hostParsed.success) {
       input.recordConflict(`${input.relPath}: existing Host registry failed schema validation`);
-      return { requiredIds: [], added: 0, hadConflicts: true };
+      return { added: 0, hadConflicts: true };
     }
     return planProjectsRegistry({
       devItems,
       hostItems: hostParsed.data,
       projectsRoot: input.projectsRoot,
+      devServerId: input.devServerId,
+      hostServerId: input.hostServerId,
       remapPath: input.remapPath,
       staged: input.staged,
       result: input.result,
@@ -298,12 +387,14 @@ export function planProjectRegistryMigration(input: {
     const hostParsed = z.array(PersistedWorkspaceRecordSchema).safeParse(parsedHostRaw);
     if (!hostParsed.success) {
       input.recordConflict(`${input.relPath}: existing Host registry failed schema validation`);
-      return { requiredIds: [], added: 0, hadConflicts: true };
+      return { added: 0, hadConflicts: true };
     }
     return planWorkspacesRegistry({
       devItems,
       hostItems: hostParsed.data,
       projectsRoot: input.projectsRoot,
+      devServerId: input.devServerId,
+      hostServerId: input.hostServerId,
       remapPath: input.remapPath,
       staged: input.staged,
       result: input.result,
@@ -314,7 +405,7 @@ export function planProjectRegistryMigration(input: {
   const hostParsed = z.array(WorkspaceLabelDefinitionSchema).safeParse(parsedHostRaw);
   if (!hostParsed.success) {
     input.recordConflict(`${input.relPath}: existing Host registry failed schema validation`);
-    return { requiredIds: [], added: 0, hadConflicts: true };
+    return { added: 0, hadConflicts: true };
   }
   return planLabelsRegistry({
     devItems,
@@ -323,68 +414,4 @@ export function planProjectRegistryMigration(input: {
     result: input.result,
     recordConflict: input.recordConflict,
   });
-}
-
-export function verifyHostRegistryContainment(input: {
-  relPath: string;
-  requiredIds: readonly string[];
-  hostBytes: Buffer;
-}): void {
-  if (input.requiredIds.length === 0) return;
-  let parsedJson: unknown;
-  try {
-    parsedJson = JSON.parse(input.hostBytes.toString("utf8"));
-  } catch {
-    throw new DevEnvironmentConflict(
-      `Host registry ${input.relPath} is corrupt; reconcile and re-run migration before cutover.`,
-    );
-  }
-
-  if (input.relPath === "projects/projects.json") {
-    const host = z.array(PersistedProjectRecordSchema).safeParse(parsedJson);
-    if (!host.success) {
-      throw new DevEnvironmentConflict(
-        `Host registry ${input.relPath} failed schema validation; reconcile before cutover.`,
-      );
-    }
-    const ids = new Set(host.data.map((item) => item.projectId));
-    const missing = input.requiredIds.filter((id) => !ids.has(id));
-    if (missing.length > 0) {
-      throw new DevEnvironmentConflict(
-        `Host registry ${input.relPath} is missing migrated project(s) (${missing.slice(0, 5).join(", ")}); restart Host or re-run migration before cutover.`,
-      );
-    }
-    return;
-  }
-
-  if (input.relPath === "projects/workspaces.json") {
-    const host = z.array(PersistedWorkspaceRecordSchema).safeParse(parsedJson);
-    if (!host.success) {
-      throw new DevEnvironmentConflict(
-        `Host registry ${input.relPath} failed schema validation; reconcile before cutover.`,
-      );
-    }
-    const ids = new Set(host.data.map((item) => item.workspaceId));
-    const missing = input.requiredIds.filter((id) => !ids.has(id));
-    if (missing.length > 0) {
-      throw new DevEnvironmentConflict(
-        `Host registry ${input.relPath} is missing migrated workspace(s) (${missing.slice(0, 5).join(", ")}); restart Host or re-run migration before cutover.`,
-      );
-    }
-    return;
-  }
-
-  const host = z.array(WorkspaceLabelDefinitionSchema).safeParse(parsedJson);
-  if (!host.success) {
-    throw new DevEnvironmentConflict(
-      `Host registry ${input.relPath} failed schema validation; reconcile before cutover.`,
-    );
-  }
-  const names = new Set(host.data.map((item) => item.name));
-  const missing = input.requiredIds.filter((name) => !names.has(name));
-  if (missing.length > 0) {
-    throw new DevEnvironmentConflict(
-      `Host registry ${input.relPath} is missing migrated label(s) (${missing.slice(0, 5).join(", ")}); restart Host or re-run migration before cutover.`,
-    );
-  }
 }

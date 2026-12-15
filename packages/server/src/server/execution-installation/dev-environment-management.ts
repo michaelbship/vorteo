@@ -47,8 +47,8 @@ export function createDevEnvironmentManagement(input: {
     },
   });
 
-  function status(): DevEnvironmentStatus {
-    const saved = lifecycle.status();
+  async function status(): Promise<DevEnvironmentStatus> {
+    const saved = await lifecycle.liveStatus();
     const activationPending = (saved.state === "active") !== runningDev;
     return {
       ...saved,

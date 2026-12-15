@@ -34,6 +34,14 @@ export function canSkipDataMigration(inventory?: DevMigrationInventory): boolean
   return inventoryFileCount(inventory) === 0;
 }
 
+export function canRetireWithoutDataMigration(inventory?: DevMigrationInventory): boolean {
+  return (
+    inventory?.sourceKind === "unavailable" &&
+    (inventory.unavailableReason === "container-absent" ||
+      inventory.unavailableReason === "no-bind-mount")
+  );
+}
+
 export function formatMigrationReconciliationNote(result: DevMigrationResult): string | null {
   const parts: string[] = [];
   if ((result.projectsMatchedExisting ?? 0) > 0) {
@@ -41,6 +49,11 @@ export function formatMigrationReconciliationNote(result: DevMigrationResult): s
   }
   if ((result.workspacesSkippedExisting ?? 0) > 0) {
     parts.push(`${result.workspacesSkippedExisting} workspace(s) matched existing Host entries`);
+  }
+  if ((result.workspacesDuplicateCwd ?? 0) > 0) {
+    parts.push(
+      `${result.workspacesDuplicateCwd} workspace(s) share a folder already tracked on Host`,
+    );
   }
   if ((result.labelsSkippedExisting ?? 0) > 0) {
     parts.push(`${result.labelsSkippedExisting} label(s) already existed on Host`);
