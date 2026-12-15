@@ -1,5 +1,18 @@
 # Vorteo changelog
 
+## 26.12.1503 - 2026-12-15
+
+The terminal installer now converts an installation that has release seals on and a session host job installed: it turns the seals off and removes the job itself, inside the same recorded and reversible step, and the look-only run lists every remaining refusal at once.
+
+- Known limitation: durable sessions end on a converted installation.
+
+### Fixes
+
+- The installer's conversion from Host source updates now handles an installation with release seals on and a session host job installed, instead of refusing it with a fix the owner could not carry out. It turns release seals off in both service files and the configuration, and removes the session host job and the durable sessions setting once the Host has stopped, which is where running agent sessions end. Each is journaled, kept in the attempt's backups and put back exactly if the Host or the coordinator does not become ready.
+- The plan lists these as steps: move the Host to the standard link, remove the managed launcher settings, turn release seals off, remove the session host job. It also says that durable sessions end.
+- `install.sh --plan-only` now prints every refusal that applies, not only the first.
+- Refusals no longer point at Installation controls for something that cannot be done there.
+
 ## 26.12.1502 - 2026-12-15
 
 The installer's look-only run, `--plan-only`, now works; in 26.12.1500 and 26.12.1501 it stopped with an undefined function before printing anything.
