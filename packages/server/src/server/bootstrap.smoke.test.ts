@@ -1,6 +1,6 @@
 import { resolveDaemonVersion } from "./daemon-version.js";
 import os from "node:os";
-import { randomUUID } from "node:crypto";
+import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import type { Query } from "@anthropic-ai/claude-agent-sdk";
@@ -1547,3 +1547,76 @@ else if (command === "stalled-process") {
   },
   30_000,
 );
+
+test("a new question is pushed once to the owner's subscribed browsers, except one on screen", async () => {
+  const posted: string[] = [];
+  const realFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = String(input);
+    if (!url.startsWith("https://fcm.googleapis.com/")) return realFetch(input, init);
+    posted.push(url);
+    return new Response(null, { status: 201 });
+  });
+  onTestFinished(() => vi.unstubAllGlobals());
+  const password = "browser-push";
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients(),
+    auth: { password: hashDaemonPassword(password) },
+    mcpEnabled: false,
+  });
+  const url = `ws://127.0.0.1:${daemon.port}/ws`;
+  const connect = (clientId: string) =>
+    new DaemonClient({ url, appVersion: "0.7.2", clientType: "browser", clientId, password });
+  const phone = connect("clid_phone");
+  const laptop = connect("clid_laptop");
+  onTestFinished(async () => {
+    await phone.close();
+    await laptop.close();
+    await daemon.close();
+  });
+  await phone.connect();
+  await laptop.connect();
+
+  const subscribe = (client: DaemonClient, device: string) => {
+    const keys = createECDH("prime256v1");
+    return client.subscribeWebPush({
+      endpoint: `https://fcm.googleapis.com/fcm/send/${device}`,
+      keys: {
+        p256dh: keys.generateKeys().toString("base64url"),
+        auth: randomBytes(16).toString("base64url"),
+      },
+    });
+  };
+  expect(await subscribe(phone, "phone")).toBeNull();
+  expect(await subscribe(laptop, "laptop")).toBeNull();
+  laptop.sendHeartbeat({
+    deviceType: "web",
+    focusedAgentId: null,
+    lastActivityAt: new Date().toISOString(),
+    appVisible: true,
+  });
+  await laptop.ping();
+
+  await phone.fetchAgents({ subscribe: {} });
+  const agent = await phone.createAgent({ config: { provider: "codex", cwd: daemon.paseoHome } });
+  const ask = {
+    operation: "ask" as const,
+    id: randomUUID(),
+    question: "Ship it?",
+    why: "The release waits.",
+    recommendedDefault: "Yes",
+  };
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, ask);
+  await expect.poll(() => posted).toEqual(["https://fcm.googleapis.com/fcm/send/phone"]);
+
+  // A retried ask and an edit announce nothing.
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, ask);
+  await daemon.daemon.agentManager.mutateQuestions(agent.id, {
+    operation: "update",
+    id: ask.id,
+    question: "Ship it today?",
+  });
+  await phone.ping();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(posted).toHaveLength(1);
+}, 30000);
