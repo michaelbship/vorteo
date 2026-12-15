@@ -4,7 +4,7 @@
   - Keep going: every account whose paid usage Vorteo can read may go on (OpenAI credits above 0, Claude extra usage on). One line says: "Includes Claude extra usage, which is billed."
   - Wait: no account goes past its plan by itself (the rule before this change).
   - Per account: each account whose paid usage is readable now shows its own choice, "Use credits" or "Use extra usage" against "Only if I pick". Google, Copilot, accounts with no balance and model gateways show nothing.
-- Default, on upgrade and for a new install: Per account, OpenAI accounts on "Use credits", Claude accounts on "Only if I pick". An account added later follows its kind until the owner sets it.
+- Default, on upgrade and for a new install: Wait, so no account goes past its plan by itself. In Per account mode, every account (OpenAI and Claude alike) defaults to "Only if I pick" until the owner opts it in.
 - Only the owner's own tap in the app (with the owner-routing opt-in) counts as the owner's pick of an account. An account the owner picks for a new thread may go past its plan under every choice, Wait included, while its paid usage is readable; its later queued turns and wakes count the same pick while the daemon runs and the thread stays on that account.
 - An unreadable or later-version `paid-usage.json` sidecar fails closed to Wait (never the default) and logs a warning:
   - Coordinator: latches Wait for the coordinator's lifetime, leaves the damaged file byte-identical through unrelated saves, and moves it aside (`paid-usage.json.unreadable-<time>`) when the owner saves a new choice.
@@ -17,7 +17,6 @@
 
 ### Known limitations
 
-- `paid-usage-default-per-account`: the default is Per account with OpenAI on "Use credits" and Claude on "Only if I pick"; an install that never opens the setting lets OpenAI accounts spend credits above 0 by themselves.
 - `paid-usage-mover-plan-only`: automatic moves of running threads judge plan windows only and ignore the setting.
 - `paid-usage-owner-pick-in-memory`: the owner's own pick of a thread's account is kept in daemon memory; after a daemon restart the thread's later turns follow the setting like Vorteo's own pick.
 - `paid-usage-backups`: settings backups never hold the setting, as for "Move in order", so restoring a backup keeps the current choice.

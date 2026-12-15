@@ -84,7 +84,22 @@ describe("mayGoPastPlan", () => {
       }),
     ).toBe(false);
   });
-  test("no setting stored: OpenAI follows its default, Use credits", () => {
-    expect(mayGoPastPlan({ ...base, paidUsage: undefined, ownerPicked: false })).toBe(true);
+  test("no setting stored: OpenAI waits by default like Claude, unless picked by the owner or explicitly opted in", () => {
+    expect(mayGoPastPlan({ ...base, paidUsage: undefined, ownerPicked: false })).toBe(false);
+    expect(mayGoPastPlan({ ...base, paidUsage: undefined, ownerPicked: true })).toBe(true);
+    expect(
+      mayGoPastPlan({
+        ...base,
+        paidUsage: { mode: "per-account", accounts: {} },
+        ownerPicked: false,
+      }),
+    ).toBe(false);
+    expect(
+      mayGoPastPlan({
+        ...base,
+        paidUsage: { mode: "per-account", accounts: { "openai-1": "use" } },
+        ownerPicked: false,
+      }),
+    ).toBe(true);
   });
 });

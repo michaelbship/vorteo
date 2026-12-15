@@ -274,8 +274,8 @@ export const UNSET_ACCOUNT_ORDER_MOVES: InstallationAccountOrderMoves = {
  * Claude extra usage (its reading says Enabled). Gateways never take part; an account the owner
  * picks himself for a thread may go past its plan under every choice.
  * - `keep-going`: every such account may.
- * - `wait`: none may (the rule before this setting).
- * - `per-account`: each account's own choice in `accounts`, else its kind's default.
+ * - `wait`: none may (the default, and the rule before this setting).
+ * - `per-account`: each account's own choice in `accounts`, else `pick` ("Only if I pick").
  */
 export const PAID_USAGE_MODES = ["keep-going", "wait", "per-account"] as const;
 export type PaidUsageMode = (typeof PAID_USAGE_MODES)[number];
@@ -287,17 +287,14 @@ export const InstallationPaidUsageSchema = z.strictObject({
   accounts: z.record(z.string().min(1), z.enum(PAID_USAGE_ACCOUNT_CHOICES)),
 });
 export type InstallationPaidUsage = z.infer<typeof InstallationPaidUsageSchema>;
-// KNOWN-LIMITATION(paid-usage-default-per-account): with nothing saved (an upgrade or a new
-// install) the choice is "per-account", and an account with no choice of its own follows its
-// kind: OpenAI (Codex) accounts use their credits, Claude accounts only if the owner picks them;
-// accepted because it is what the owner asked for on 11 December (use the credits, Claude
-// unchanged) and it spends no billed money he has not chosen; to close: ask on first open of
-// Settings › Accounts, or keep this default if he is content with it.
-export const UNSET_PAID_USAGE: InstallationPaidUsage = { mode: "per-account", accounts: {} };
+// Owner decision (14 December, superseding 11 December): with nothing saved (a fresh install
+// or an upgrade), default to "wait" so no account spends prepaid credits or billed extra usage
+// past its plan unless the owner explicitly opts in.
+export const UNSET_PAID_USAGE: InstallationPaidUsage = { mode: "wait", accounts: {} };
 
-/** An account kind's own choice when the owner has made none ("per-account" mode). */
-export function defaultPaidUsageChoice(providerType: string): PaidUsageAccountChoice {
-  return providerType === "codex" ? "use" : "pick";
+/** An account's own choice when the owner has made none ("per-account" mode). */
+export function defaultPaidUsageChoice(_providerType: string): PaidUsageAccountChoice {
+  return "pick";
 }
 
 /** A daemon's copy: the same choice, with the per-account choices by its local account ids. */

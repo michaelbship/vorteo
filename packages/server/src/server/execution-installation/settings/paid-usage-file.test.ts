@@ -65,14 +65,17 @@ test("a restarted coordinator reads the setting back from its own file", async (
   expect(restarted.snapshot()).toEqual(service.snapshot());
 });
 
-test("an installation that never sets it gets no extra file", async () => {
+test("an installation that never sets it gets no extra file and reconciles a staging daemon copy back to Wait", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "installation-settings-paid-"));
   directories.push(directory);
-  const service = new InstallationSettingsService(createSettingsJournal(directory), [
-    new SettingsEnvironmentFake("host"),
-  ]);
+  const host = new SettingsEnvironmentFake("host");
+  // Simulate an installation that ran the earlier staging build where UNSET_PAID_USAGE projected per-account.
+  host.config.paidUsage = { mode: "per-account", accounts: {} };
+  const service = new InstallationSettingsService(createSettingsJournal(directory), [host]);
   await service.reconcile();
   expect(existsSync(path.join(directory, PAID_USAGE_SETTINGS_FILE))).toBe(false);
+  expect(service.snapshot().settings?.paidUsage).toBeUndefined();
+  expect(host.config.paidUsage).toEqual({ mode: "wait", accounts: {} });
 });
 
 test("rollback, an older coordinator's own edit, then re-upgrade: both edits survive", async () => {

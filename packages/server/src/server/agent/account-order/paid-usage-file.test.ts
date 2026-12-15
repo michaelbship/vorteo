@@ -38,9 +38,9 @@ function tempHome(): string {
 
 const CHOSEN = { mode: "per-account", accounts: { "claude-home": "use" } } as const;
 
-test("a daemon always reports the setting, the default until the coordinator projects it", () => {
+test("a daemon always reports the setting, Wait by default until the coordinator projects it", () => {
   const store = new DaemonConfigStore(tempHome(), initial());
-  expect(store.get().paidUsage).toEqual({ mode: "per-account", accounts: {} });
+  expect(store.get().paidUsage).toEqual({ mode: "wait", accounts: {} });
 });
 
 test("the projected setting lives in its own file and never in config.json", async () => {
@@ -69,8 +69,8 @@ test("the projected setting lives in its own file and never in config.json", asy
   expect(restarted.get().paidUsage).toEqual(CHOSEN);
 });
 
-test("a missing file is the default", async () => {
-  expect(await readPaidUsageFile(tempHome())).toEqual({ mode: "per-account", accounts: {} });
+test("a missing file is the default (Wait)", async () => {
+  expect(await readPaidUsageFile(tempHome())).toEqual({ mode: "wait", accounts: {} });
 });
 
 for (const [kind, text] of [
@@ -137,7 +137,7 @@ test("a daemon under a coordinator starts on Wait until the coordinator projects
   expect(startupPaidUsage(CHOSEN, true)).toEqual({ mode: "wait", accounts: {} });
   expect(startupPaidUsage(CHOSEN, false)).toEqual(CHOSEN);
   expect(await readStartupPaidUsage(paseoHome, managed)).toEqual({ mode: "wait", accounts: {} });
-  expect(await readStartupPaidUsage(paseoHome, {})).toEqual({ mode: "per-account", accounts: {} });
+  expect(await readStartupPaidUsage(paseoHome, {})).toEqual({ mode: "wait", accounts: {} });
 
   // Even without initial.paidUsage, a coordinator-managed DaemonConfigStore fails closed to Wait
   // so an older coordinator that omits paidUsage never enables automatic credit spending.

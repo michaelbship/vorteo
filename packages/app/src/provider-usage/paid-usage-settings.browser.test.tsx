@@ -284,7 +284,7 @@ function fakeOwnerRoutes(realFetch: typeof fetch): typeof fetch {
         revision++;
       }
       const sent = { ...settings };
-      if (coordinatorKnowsPaidUsage) sent.paidUsage ??= { mode: "per-account", accounts: {} };
+      if (coordinatorKnowsPaidUsage) sent.paidUsage ??= { mode: "wait", accounts: {} };
       else delete sent.paidUsage;
       return Response.json({ version: 1, revision, settings: sent, sources: {} });
     }
@@ -321,7 +321,7 @@ async function mount() {
   };
 }
 
-test("When a plan runs out: Per account by default, then Keep going, Wait and a per-account choice", async () => {
+test("When a plan runs out: Wait by default, then Keep going, Per account and explicit account choices", async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("fetch", fakeOwnerRoutes(fetch));
   settings = BASE;
@@ -332,24 +332,17 @@ test("When a plan runs out: Per account by default, then Keep going, Wait and a 
   await page.viewport(390, 844);
   const unmount = await mount();
   try {
-    // 1. Nothing chosen yet: Per account. Only accounts whose paid usage Vorteo can read show a
-    // choice: OpenAI 1 (credits 12) on Use credits, Anthropic 1 (extra usage on) on Only if I
-    // pick. OpenAI 2 (credits 0), Anthropic 2 (extra usage off), Google 1 and LiteLLM show none.
+    // 1. Nothing chosen yet: Wait (no account spends credits or extra usage by itself).
     await expect.element(page.getByTestId("settings-paid-usage")).toBeVisible();
-    await expect.element(page.getByTestId(rowOf(OPENAI_1))).toBeVisible();
-    expect(query(rowOf(ANTHROPIC_1))).not.toBeNull();
-    for (const none of [OPENAI_2, ANTHROPIC_2, GOOGLE_1, LITELLM])
-      expect(query(rowOf(none))).toBeNull();
-    expect(query(`settings-paid-usage-use-${OPENAI_1.id}`)?.textContent).toBe("Use credits");
-    expect(query(`settings-paid-usage-use-${ANTHROPIC_1.id}`)?.textContent).toBe("Use extra usage");
-    expect(query(`settings-paid-usage-use-${OPENAI_1.id}`)?.getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(query(`settings-paid-usage-pick-${ANTHROPIC_1.id}`)?.getAttribute("aria-checked")).toBe(
-      "true",
-    );
-    expect(query("settings-paid-usage-hint")).toBeNull();
-    await page.screenshot({ path: `${captures}/1-per-account-default.png` });
+    await expect
+      .element(page.getByTestId("settings-paid-usage-hint"))
+      .toHaveTextContent(
+        "Default: accounts wait for their plan to reset unless you pick one yourself.",
+      );
+    expect(query("settings-paid-usage-wait")?.getAttribute("aria-checked")).toBe("true");
+    for (const entry of [OPENAI_1, ANTHROPIC_1, OPENAI_2, ANTHROPIC_2, GOOGLE_1, LITELLM])
+      expect(query(rowOf(entry))).toBeNull();
+    await page.screenshot({ path: `${captures}/1-wait-default.png` });
 
     // 2. Keep going: one line says Claude extra usage is billed; no per-account choices.
     await page.getByTestId("settings-paid-usage-keep-going").click();
@@ -362,21 +355,32 @@ test("When a plan runs out: Per account by default, then Keep going, Wait and a 
     expect(query(rowOf(ANTHROPIC_1))).toBeNull();
     await page.screenshot({ path: `${captures}/2-keep-going.png` });
 
-    // 3. Wait: no line, no choices.
-    await page.getByTestId("settings-paid-usage-wait").click();
-    await expect.poll(() => writes.length).toBe(2);
-    expect(writes[1]!.settings.paidUsage).toEqual({ mode: "wait", accounts: {} });
-    await expect.poll(() => query("settings-paid-usage-hint")).toBeNull();
-    expect(query(rowOf(OPENAI_1))).toBeNull();
-    await page.screenshot({ path: `${captures}/3-wait.png` });
-
-    // 4. Per account again, then Anthropic 1 set to Use extra usage: saved under its definition id.
+    // 3. Per account: only readable accounts show a choice, and BOTH OpenAI 1 and Anthropic 1
+    // default to "Only if I pick" until the owner explicitly opts an account in.
     await page.getByTestId("settings-paid-usage-per-account").click();
-    await expect.poll(() => writes.length).toBe(3);
-    await expect.element(page.getByTestId(rowOf(ANTHROPIC_1))).toBeVisible();
+    await expect.poll(() => writes.length).toBe(2);
+    expect(writes[1]!.settings.paidUsage).toEqual({ mode: "per-account", accounts: {} });
+    await expect.element(page.getByTestId(rowOf(OPENAI_1))).toBeVisible();
+    expect(query(rowOf(ANTHROPIC_1))).not.toBeNull();
+    for (const none of [OPENAI_2, ANTHROPIC_2, GOOGLE_1, LITELLM])
+      expect(query(rowOf(none))).toBeNull();
+    expect(query(`settings-paid-usage-use-${OPENAI_1.id}`)?.textContent).toBe("Use credits");
+    expect(query(`settings-paid-usage-use-${ANTHROPIC_1.id}`)?.textContent).toBe("Use extra usage");
+    expect(query(`settings-paid-usage-pick-${OPENAI_1.id}`)?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    expect(query(`settings-paid-usage-pick-${ANTHROPIC_1.id}`)?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
+    await expect
+      .element(page.getByTestId("settings-paid-usage-hint"))
+      .toHaveTextContent("Accounts default to Only if I pick until you allow spending.");
+    await page.screenshot({ path: `${captures}/3-per-account-default-pick.png` });
+
+    // 4. Opting Anthropic 1 into Use extra usage saves under its definition id.
     await page.getByTestId(`settings-paid-usage-use-${ANTHROPIC_1.id}`).click();
-    await expect.poll(() => writes.length).toBe(4);
-    expect(writes[3]!.settings.paidUsage).toEqual({
+    await expect.poll(() => writes.length).toBe(3);
+    expect(writes[2]!.settings.paidUsage).toEqual({
       mode: "per-account",
       accounts: { [ANTHROPIC_1.id]: "use" },
     });
@@ -384,6 +388,12 @@ test("When a plan runs out: Per account by default, then Keep going, Wait and a 
       .poll(() => query(`settings-paid-usage-use-${ANTHROPIC_1.id}`)?.getAttribute("aria-checked"))
       .toBe("true");
     await page.screenshot({ path: `${captures}/4-per-account-chosen.png` });
+
+    // 5. Switching back to Wait preserves accounts map / clears active spending.
+    await page.getByTestId("settings-paid-usage-wait").click();
+    await expect.poll(() => writes.length).toBe(4);
+    expect(writes[3]!.settings.paidUsage?.mode).toBe("wait");
+    await expect.poll(() => query(rowOf(OPENAI_1))).toBeNull();
   } finally {
     unmount();
     vi.unstubAllGlobals();

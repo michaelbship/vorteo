@@ -66,13 +66,31 @@ const ALLOWED = { allowed: true };
 describe("launch quota gate: paid usage past the plan", () => {
   it.each([
     [
-      "OpenAI, credits above 0, plan used up, default (Per account, Use credits): allowed",
+      "OpenAI, credits above 0, plan used up, Per account without explicit choice: blocked",
       { usage: exhausted("codex", credits(12)), providerType: "codex", paidUsage: PER_ACCOUNT },
+      BLOCKED,
+    ],
+    [
+      "OpenAI, no setting stored yet (unset default Wait): blocked",
+      { usage: exhausted("codex", credits(12)), providerType: "codex" },
+      BLOCKED,
+    ],
+    [
+      "OpenAI, credits above 0, Per account on Use credits: allowed",
+      {
+        usage: exhausted("codex", credits(12)),
+        providerType: "codex",
+        paidUsage: { mode: "per-account", accounts: { codex: "use" } },
+      },
       ALLOWED,
     ],
     [
-      "OpenAI, no setting stored yet (default): allowed",
-      { usage: exhausted("codex", credits(12)), providerType: "codex" },
+      "OpenAI, credits above 0, Keep going: allowed",
+      {
+        usage: exhausted("codex", credits(12)),
+        providerType: "codex",
+        paidUsage: { mode: "keep-going", accounts: {} },
+      },
       ALLOWED,
     ],
     [
@@ -172,7 +190,11 @@ describe("launch quota gate: paid usage past the plan", () => {
   });
 
   it("a live stop still blocks an account with credits (the provider itself refused)", async () => {
-    const g = gate({ usage: exhausted("codex", credits(12)), providerType: "codex" });
+    const g = gate({
+      usage: exhausted("codex", credits(12)),
+      providerType: "codex",
+      paidUsage: { mode: "keep-going", accounts: {} },
+    });
     g.recordLiveStop("codex", { usageLimit: { resetsAt: RESET } });
     expect(await g.check("codex")).toEqual({
       allowed: false,

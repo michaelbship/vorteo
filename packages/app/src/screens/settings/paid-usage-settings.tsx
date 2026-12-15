@@ -30,8 +30,8 @@ const MODE_OPTIONS = [
 
 const MODE_HINT: Record<PaidUsageMode, string | null> = {
   "keep-going": "Includes Claude extra usage, which is billed.",
-  wait: null,
-  "per-account": null,
+  wait: "Default: accounts wait for their plan to reset unless you pick one yourself.",
+  "per-account": "Accounts default to Only if I pick until you allow spending.",
 };
 
 /** What going past the plan spends, as each row's choice names it. */

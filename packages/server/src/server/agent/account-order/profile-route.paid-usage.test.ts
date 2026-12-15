@@ -89,7 +89,7 @@ const KINDS = {
 const SETTINGS: Record<PaidUsageMode, DaemonPaidUsage> = {
   "keep-going": { mode: "keep-going", accounts: {} },
   wait: { mode: "wait", accounts: {} },
-  // No per-account choice stored: each account follows its kind's default.
+  // No per-account choice stored: every account defaults to "pick" (Only if I pick).
   "per-account": { mode: "per-account", accounts: {} },
 };
 
@@ -127,7 +127,7 @@ describe("accountVerdict: a used-up plan, by setting and account kind", () => {
   const rows: [Kind, PaidUsageMode, unknown, unknown][] = [
     [KINDS.openaiCredits, "keep-going", PAST_PLAN, ELIGIBLE],
     [KINDS.openaiCredits, "wait", skip("credits"), ELIGIBLE],
-    [KINDS.openaiCredits, "per-account", PAST_PLAN, ELIGIBLE],
+    [KINDS.openaiCredits, "per-account", skip("credits"), ELIGIBLE],
     [KINDS.openaiNoCredits, "keep-going", skip("out"), skip("out")],
     [KINDS.openaiNoCredits, "wait", skip("out"), skip("out")],
     [KINDS.openaiNoCredits, "per-account", skip("out"), skip("out")],
@@ -146,6 +146,32 @@ describe("accountVerdict: a used-up plan, by setting and account kind", () => {
       expect(accountVerdict(input(kind, mode, false))).toEqual(byVorteo);
       expect(accountVerdict(input(kind, mode, true))).toEqual(byOwner);
     });
+
+  test("unset default (undefined): OpenAI waits like Claude unless the owner picks it", () => {
+    const byVorteo = accountVerdict({
+      ...input(KINDS.openaiCredits, "wait", false),
+      pastPlanByItself: paidUsageAllowedByDefault({
+        paidUsage: undefined,
+        account: "acct",
+        providerType: "codex",
+        gateway: false,
+      }),
+    });
+    expect(byVorteo).toEqual(skip("credits"));
+  });
+
+  test("Per account with the owner's choice stored: Use credits lets OpenAI go on", () => {
+    const verdict = accountVerdict({
+      ...input(KINDS.openaiCredits, "per-account", false),
+      pastPlanByItself: paidUsageAllowedByDefault({
+        paidUsage: { mode: "per-account", accounts: { acct: "use" } },
+        account: "acct",
+        providerType: "codex",
+        gateway: false,
+      }),
+    });
+    expect(verdict).toEqual(PAST_PLAN);
+  });
 
   test("Per account with the owner's choice stored: Use extra usage lets Claude go on", () => {
     const verdict = accountVerdict({

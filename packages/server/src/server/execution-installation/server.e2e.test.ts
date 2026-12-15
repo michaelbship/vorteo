@@ -882,8 +882,8 @@ test("shared settings require owner access and persist revisioned writes before 
       primaryConnection: null,
       timeZone: { override: null, reported: null },
       accountOrderMoves: { enabled: false, afterLast: "wait" },
-      // COMPAT(paidUsage): the reader asks for it; nothing stored yet reads as the default.
-      paidUsage: { mode: "per-account", accounts: {} },
+      // COMPAT(paidUsage): the reader asks for it; nothing stored yet reads as Wait (the default).
+      paidUsage: { mode: "wait", accounts: {} },
     },
   });
   guest.offline = true;

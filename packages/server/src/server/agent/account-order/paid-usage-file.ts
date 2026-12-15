@@ -18,9 +18,9 @@ import { writePrivateFileAtomicSync } from "../../private-files.js";
 export const PAID_USAGE_FILE = "paid-usage.json";
 
 /**
- * The stored setting. Missing (a fresh install, an upgrade): the default, per account by kind.
- * Unreadable (damaged, or written by a later version): Wait, so nothing goes past a plan by
- * itself, until the coordinator projects the owner's choice again.
+ * The stored setting. Missing (a fresh install, an upgrade): the default, Wait (no account spends
+ * prepaid credits or extra usage past its plan by itself). Unreadable (damaged, or written by a
+ * later version): Wait, until the coordinator projects the owner's choice again.
  */
 export async function readPaidUsageFile(
   paseoHome: string,
