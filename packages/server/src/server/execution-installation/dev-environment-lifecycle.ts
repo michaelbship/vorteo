@@ -10,14 +10,18 @@ import type {
 import { parseInstallationConfig, type InstallationConfig } from "./config.js";
 import { connectInstallationDaemon } from "./daemon.js";
 import {
+  countRunningContainers,
   devContainerRunning,
   devDockerCommand,
   identifyDevContainer,
+  isDockerDesktopEngine,
   preserveDevLayer,
+  quitDockerDesktop,
   type DevDockerCommand,
 } from "./dev-environment-docker.js";
 import {
   DevEnvironmentConflict,
+  type DevContainerTarget,
   readDevEnvironmentJournal,
   writeDevEnvironmentRecord,
   type DevEnvironmentRecord,
@@ -55,6 +59,8 @@ interface LifecycleOptions {
   inspectRunningAgents?: (config: InstallationConfig) => Promise<string[]>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
+  /** Test hook replacing the macOS request that quits Docker Desktop. */
+  quitDocker?: () => Promise<void>;
   /** Optional override for host OS home in migration tests. */
   hostOsHome?: string;
   /** Optional test hook for dir_fd helper timeout / stalling simulation. */
@@ -162,12 +168,24 @@ function snapshot(options: LifecycleOptions) {
     containerName: record?.target?.containerId.slice(0, 12),
     detail: record?.detail,
     recoveryImageId: record?.recoveryImageId,
-    capabilities: { excludeAllConflicts: true },
+    capabilities: lifecycleCapabilities(state, record),
     ...(record?.migration ? { migration: record.migration } : {}),
   };
   return { config, record, status };
 }
 type Snapshot = ReturnType<typeof snapshot>;
+
+function lifecycleCapabilities(
+  state: DevEnvironmentStatus["state"],
+  record: DevEnvironmentRecord | undefined,
+): NonNullable<DevEnvironmentStatus["capabilities"]> {
+  return {
+    excludeAllConflicts: true,
+    stopContainer: true,
+    // Quitting Docker is offered only once the container is gone and its engine is known.
+    quitDocker: process.platform === "darwin" && state === "removed" && Boolean(record?.target),
+  };
+}
 
 function isPidDead(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -249,7 +267,7 @@ function formatStoppedContainerRequiredError(runningAgents: string[]): string {
     runningAgents.length > 0
       ? ` Running agent(s): ${runningAgents.slice(0, 5).join(", ")}${runningAgents.length > 5 ? ` (+${runningAgents.length - 5} more)` : ""}.`
       : "";
-  return `The legacy Dev container is still running.${agentList} Stop the Dev container in Docker so its data cannot change mid-copy, then retry migration.`;
+  return `The legacy Dev container is still running.${agentList} Vorteo must stop it before copying so its data cannot change mid-copy. Confirm stopping the Dev container to continue.`;
 }
 
 class Transition {
@@ -305,7 +323,19 @@ class Transition {
     );
     await this.save({ state: "active", target, detail: undefined });
   }
-  async remove() {
+  /**
+   * Stops the identified Dev container by ID after the owner confirmed it, waiting up to 90
+   * seconds for its daemon to shut down. Running Dev agents are interrupted; the wizard names
+   * them before asking.
+   */
+  private async stopConfirmedContainer(target: DevContainerTarget) {
+    await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
+    if (await devContainerRunning(target, this.run))
+      throw new DevEnvironmentConflict(
+        "Docker did not stop the Dev container. Check Docker and retry.",
+      );
+  }
+  async remove(options?: { confirmStopContainer?: boolean }) {
     const target = await this.identify({ allowComposeReplacement: true });
     if (!target) {
       // A successful engine inventory, unlike a failed inspect/connection, proves absence.
@@ -314,13 +344,17 @@ class Transition {
     }
     await this.save({ target, detail: undefined });
     if (await devContainerRunning(target, this.run)) {
-      if (!this.options.withIdleContainer)
-        throw new DevEnvironmentConflict(
-          "Stop the managed Dev container when its work is finished, then retry removal.",
-        );
-      await this.options.withIdleContainer(this.input.config, target.containerId, async () => {
-        await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
-      });
+      if (options?.confirmStopContainer === true) {
+        await this.stopConfirmedContainer(target);
+      } else {
+        if (!this.options.withIdleContainer)
+          throw new DevEnvironmentConflict(
+            "Stop the managed Dev container when its work is finished, then retry removal.",
+          );
+        await this.options.withIdleContainer(this.input.config, target.containerId, async () => {
+          await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]);
+        });
+      }
     }
     const recoveryImageId = await preserveDevLayer(target, this.run);
     await this.save({ recoveryImageId });
@@ -409,7 +443,10 @@ class Transition {
       const runningAgents = this.options.inspectRunningAgents
         ? await this.options.inspectRunningAgents(this.input.config).catch(() => [])
         : [];
-      throw new DevEnvironmentConflict(formatStoppedContainerRequiredError(runningAgents));
+      if (request.confirmStopContainer !== true)
+        throw new DevEnvironmentConflict(formatStoppedContainerRequiredError(runningAgents));
+      await this.save({ target });
+      await this.stopConfirmedContainer(target);
     }
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
@@ -601,6 +638,15 @@ class Transition {
         "No registered Dev container was found in Docker. Start the registered container or remove the legacy Dev environment instead.",
       );
     }
+    // Moving data stops the container, and conversion needs it running again: start it here
+    // instead of sending the owner to Docker. The legacy service is retired by the conversion.
+    if (!(await devContainerRunning(target, this.run))) {
+      await this.run(target, ["container", "start", target.containerId]);
+      if (!(await devContainerRunning(target, this.run)))
+        throw new DevEnvironmentConflict(
+          "Docker did not start the Dev container. Check Docker and retry conversion.",
+        );
+    }
     const nodeProfile = request.nodeProfile ?? "scoped-user";
     try {
       const converted = await convertLegacyDevToNode({
@@ -640,8 +686,33 @@ class Transition {
       throw error instanceof DevEnvironmentConflict ? error : new DevEnvironmentConflict(detail);
     }
   }
+  /**
+   * Quits Docker Desktop once the Dev container is removed, so the owner is not left to do it.
+   * Refuses while any other container is running, and for engines other than Docker Desktop.
+   */
+  async quitDocker(request: DevEnvironmentChange) {
+    if (request.confirmQuitDocker !== true)
+      throw new DevEnvironmentConflict("Confirm quitting Docker before Vorteo quits it.");
+    if (this.record.state !== "removed" || !this.record.target)
+      throw new DevEnvironmentConflict(
+        "Docker is still needed until the legacy Dev container is removed.",
+      );
+    const engine = this.record.target;
+    if (!(await isDockerDesktopEngine(engine, this.run)))
+      throw new DevEnvironmentConflict(
+        "This Docker engine is not Docker Desktop, so Vorteo left it running.",
+      );
+    const running = await countRunningContainers(engine, this.run);
+    if (running > 0)
+      throw new DevEnvironmentConflict(
+        `Docker is still running ${running} other container(s), so Vorteo left it running.`,
+      );
+    await (this.options.quitDocker ?? quitDockerDesktop)();
+  }
   async apply(request: DevEnvironmentChange) {
     switch (request.action) {
+      case "quit-docker":
+        return this.quitDocker(request);
       case "ignore":
         return this.ignore();
       case "resume":
@@ -678,7 +749,7 @@ class Transition {
       }
     }
     try {
-      await this.remove();
+      await this.remove({ confirmStopContainer: request.confirmStopContainer === true });
     } catch (error) {
       await this.save({
         state: "removing",

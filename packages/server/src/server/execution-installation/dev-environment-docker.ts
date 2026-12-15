@@ -517,3 +517,38 @@ export async function preserveDevLayer(target: DevContainerTarget, run: DevDocke
     );
   return image;
 }
+
+/** True when the identified local engine is Docker Desktop, the only engine Vorteo will quit. */
+export async function isDockerDesktopEngine(
+  engine: Engine,
+  run: DevDockerCommand,
+): Promise<boolean> {
+  const engineOs = await run(engine, ["info", "--format", "{{.OperatingSystem}}"]);
+  return engineOs.trim() === "Docker Desktop";
+}
+
+/** Number of containers still running on the identified local engine. */
+export async function countRunningContainers(
+  engine: Engine,
+  run: DevDockerCommand,
+): Promise<number> {
+  const ids = await run(engine, ["ps", "--quiet", "--no-trunc"]);
+  return ids.split("\n").filter((line) => line.trim().length > 0).length;
+}
+
+/** Asks Docker Desktop on macOS to quit, the same as choosing Quit from its menu. */
+export async function quitDockerDesktop(): Promise<void> {
+  if (process.platform !== "darwin")
+    throw new DevEnvironmentConflict("Vorteo can only quit Docker Desktop on macOS.");
+  try {
+    await promisify(execFile)(
+      "/usr/bin/osascript",
+      ["-e", 'tell application id "com.docker.docker" to quit'],
+      { timeout: 30_000 },
+    );
+  } catch {
+    throw new DevEnvironmentConflict(
+      "Docker Desktop did not quit. Quit it from its menu bar icon instead.",
+    );
+  }
+}

@@ -104,6 +104,10 @@ export const DevEnvironmentStatusSchema = z.object({
   capabilities: z
     .object({
       excludeAllConflicts: z.boolean().optional(),
+      /** The Host stops and starts the Dev container itself when the owner confirms. */
+      stopContainer: z.boolean().optional(),
+      /** The Host can quit Docker Desktop after the Dev container is removed. */
+      quitDocker: z.boolean().optional(),
     })
     .optional(),
   migration: DevMigrationStateSchema.optional(),
@@ -120,6 +124,8 @@ export const DevEnvironmentChangeSchema = z
       "inspect-migration",
       "migrate-data",
       "convert-to-node",
+      // Send only when status.capabilities.quitDocker is advertised; older Hosts reject it.
+      "quit-docker",
     ]),
     revision: z.string().min(1),
     confirmRemoval: z.literal(true).optional(),
@@ -131,6 +137,13 @@ export const DevEnvironmentChangeSchema = z
     excludeAllConflicts: z.literal(true).optional(),
     clearExcludedPaths: z.array(z.string().min(1)).max(5000).optional(),
     resetExclusions: z.literal(true).optional(),
+    /**
+     * The owner was told the running Dev container will be stopped (interrupting any running Dev
+     * agents) and confirmed. Send only when status.capabilities.stopContainer is advertised.
+     */
+    confirmStopContainer: z.literal(true).optional(),
+    /** The owner confirmed quitting Docker Desktop on the Host. */
+    confirmQuitDocker: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
@@ -145,6 +158,17 @@ export const DevEnvironmentChangeSchema = z
         "Skip-unavailable acknowledgement is only valid when removing or retrying removal of the Dev environment.",
     },
   )
+  .refine(
+    (input) =>
+      input.confirmStopContainer !== true ||
+      input.action === "migrate-data" ||
+      input.action === "remove" ||
+      input.action === "retry",
+    { message: "Stopping the Dev container is only valid when migrating or removing it." },
+  )
+  .refine((input) => (input.action === "quit-docker") === (input.confirmQuitDocker === true), {
+    message: "Confirm quitting Docker only with the quit-docker action.",
+  })
   .refine((input) => (input.action === "convert-to-node") === (input.confirmConvert === true), {
     message: "Confirm conversion only when converting the Dev container to an Execution Node.",
   })

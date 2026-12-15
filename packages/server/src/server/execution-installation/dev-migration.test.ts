@@ -764,6 +764,7 @@ describe("Legacy Dev container migration", () => {
   it("blocks destructive remove and convert on unavailable source, same-size/same-mtime edits, empty backup, corrupt receipt, or tampered host copy", async () => {
     const f = await setupLifecycleFixture();
     let containerPresent = true;
+    let otherContainersRunning = true;
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
       if (args[0] === "container" && args[1] === "inspect") {
@@ -778,9 +779,12 @@ describe("Legacy Dev container migration", () => {
         containerPresent = false;
         return f.containerId;
       }
+      if (args[0] === "info") return "Docker Desktop";
+      if (args[0] === "ps") return otherContainersRunning ? "a".repeat(64) : "";
       return "";
     };
 
+    const quitDocker = vi.fn().mockResolvedValue(undefined);
     const lifecycle = createDevEnvironmentLifecycle({
       configFile: f.configFile,
       setupFile: f.setupFile,
@@ -788,7 +792,17 @@ describe("Legacy Dev container migration", () => {
       assertIdle: vi.fn().mockResolvedValue(undefined),
       activateConfig: vi.fn().mockResolvedValue(undefined),
       dockerCommand,
+      quitDocker,
     });
+
+    // Docker is never quit while the Dev container still exists.
+    await expect(
+      lifecycle.transition({
+        action: "quit-docker",
+        revision: lifecycle.status().revision,
+        confirmQuitDocker: true,
+      }),
+    ).rejects.toThrow(/still needed until the legacy Dev container is removed/i);
 
     // 1. Nonempty readable Dev MUST refuse remove before migration
     await expect(
@@ -911,6 +925,23 @@ describe("Legacy Dev container migration", () => {
     });
     expect(removed.state).toBe("removed");
     expect(removed.recoveryImageId).toBe(f.recoveryDigest);
+
+    // 9. After removal the Host quits Docker itself, but never under another running container.
+    await expect(
+      lifecycle.transition({
+        action: "quit-docker",
+        revision: lifecycle.status().revision,
+        confirmQuitDocker: true,
+      }),
+    ).rejects.toThrow(/still running 1 other container/i);
+    expect(quitDocker).not.toHaveBeenCalled();
+    otherContainersRunning = false;
+    await lifecycle.transition({
+      action: "quit-docker",
+      revision: lifecycle.status().revision,
+      confirmQuitDocker: true,
+    });
+    expect(quitDocker).toHaveBeenCalledTimes(1);
   });
 
   it("discovers adopted Dev mounts via Docker inspect, reads projects-folder root, stages validated registry imports for Host startup, and tolerates stale pre-adoption admission paths when coordinator pins match", async () => {
@@ -2085,10 +2116,15 @@ describe("Legacy Dev container migration", () => {
   it("refuses running Dev containers naming running agents, detects missing python3, recovers stale upgrade.lock, and releases lock on helper stall", async () => {
     const f = await setupLifecycleFixture();
     let containerRunning = true;
+    const stopCalls: string[][] = [];
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       if (args[0] === "container" && args[1] === "ls") return f.containerId;
       if (args[0] === "container" && args[1] === "inspect") {
         return JSON.stringify({ Id: f.containerId, State: { Running: containerRunning } });
+      }
+      if (args[0] === "container" && args[1] === "stop") {
+        stopCalls.push(args);
+        containerRunning = false;
       }
       return "";
     };
@@ -2128,7 +2164,9 @@ describe("Legacy Dev container migration", () => {
         action: "migrate-data",
         revision: runningLc.status().revision,
       }),
-    ).rejects.toThrow(/Release Cut, Schema Audit.*Stop the Dev container in Docker/i);
+    ).rejects.toThrow(/Release Cut, Schema Audit.*Confirm stopping the Dev container/i);
+    // Without the owner's confirmation the Host never stops the container.
+    expect(stopCalls).toEqual([]);
 
     // 3. Stale upgrade.lock left by a dead PID is recovered cleanly
     await mkdir(path.join(f.root, "state"), { recursive: true, mode: 0o700 });
@@ -2137,8 +2175,8 @@ describe("Legacy Dev container migration", () => {
       JSON.stringify({ pid: 999_999_999, kind: "dev-environment" }) + "\n",
     );
 
-    // 4. Stalled dir_fd helper on stopped container rejects promptly and releases upgrade.lock
-    containerRunning = false;
+    // 4. With the owner's confirmation the Host stops the running container itself, by ID, before
+    // copying. A stalled dir_fd helper then rejects promptly and releases upgrade.lock.
     const stallingLifecycle = createDevEnvironmentLifecycle({
       configFile: f.configFile,
       setupFile: f.setupFile,
@@ -2156,8 +2194,11 @@ describe("Legacy Dev container migration", () => {
       stallingLifecycle.transition({
         action: "migrate-data",
         revision: stallingLifecycle.status().revision,
+        confirmStopContainer: true,
       }),
     ).rejects.toThrow(/timed out/i);
+    expect(stopCalls).toEqual([["container", "stop", "--timeout", "90", f.containerId]]);
+    expect(containerRunning).toBe(false);
     await expect(stat(path.join(f.root, "state", "upgrade.lock"))).rejects.toThrow();
 
     const healthy = createDevEnvironmentLifecycle({
