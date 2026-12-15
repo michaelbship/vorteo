@@ -3476,9 +3476,31 @@ export function createInstallationServer(
   app.post("/api/installation/owner/restarts/query", (req, res) => {
     const delegation = requestedDelegation(config.stateDir, req.query.delegatedRequests === "1");
     const operationProgress = req.query.operationProgress === "1";
+    const devHold = devEnvironment?.activeHold();
+    const visibleJobs: RestartJob[] = devHold
+      ? [
+          {
+            id: devHold.id,
+            revision: devHold.id,
+            target: "container-daemon",
+            reason: devHold.reason,
+            requestedBy: "owner",
+            createdAt: devHold.startedAt,
+            expiresAt: new Date(Date.parse(devHold.startedAt) + 3_600_000).toISOString(),
+            approvedAt: devHold.startedAt,
+            startedAt: devHold.startedAt,
+            status: "running",
+            detail: "Holding Dev idle while migrating legacy Dev data to Host.",
+            finishCurrentTurns: true,
+            holdStartedAt: devHold.startedAt,
+            step: "holding-turns",
+            stepStartedAt: devHold.startedAt,
+          },
+          ...restarts.list(),
+        ]
+      : restarts.list();
     res.json(
-      restarts
-        .list()
+      visibleJobs
         .map((job) => ({
           job,
           reply: withDelegation(

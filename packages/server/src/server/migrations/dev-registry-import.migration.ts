@@ -23,6 +23,9 @@ export const DevRegistryImportSchema = z.object({
   importId: z.uuid(),
   sourceDigest: z.string().min(1),
   projects: z.array(PersistedProjectRecordSchema),
+  projectKeyBackfills: z
+    .array(z.object({ projectId: z.string().min(1), previousKey: z.string().min(1) }))
+    .optional(),
   workspaces: z.array(PersistedWorkspaceRecordSchema),
   labels: z.array(WorkspaceLabelDefinitionSchema),
 });
@@ -186,13 +189,35 @@ async function backupHostRegistryFile(input: {
   await writeJsonFileAtomic(backupPath, JSON.parse(input.rawContent));
 }
 
+function applyProjectKeyBackfills(
+  merged: PersistedProjectRecord[],
+  backfills: ReadonlyArray<{ projectId: string; previousKey: string }> | undefined,
+): boolean {
+  if (!backfills?.length) return false;
+  let mutated = false;
+  for (const backfill of backfills) {
+    const idx = merged.findIndex((item) => item.projectId === backfill.projectId);
+    if (idx === -1) continue;
+    const current = merged[idx]!;
+    if (current.projectKey === backfill.previousKey) continue;
+    const prev = current.previousProjectKeys ?? [];
+    if (prev.includes(backfill.previousKey)) continue;
+    merged[idx] = { ...current, previousProjectKeys: [...prev, backfill.previousKey] };
+    mutated = true;
+  }
+  return mutated;
+}
+
 async function mergeImportedProjects(input: {
   paseoHome: string;
   importId: string;
   incoming: readonly PersistedProjectRecord[];
+  projectKeyBackfills?: ReadonlyArray<{ projectId: string; previousKey: string }>;
 }): Promise<{ added: number; projectIdRemap: Map<string, string> }> {
   const projectIdRemap = new Map<string, string>();
-  if (input.incoming.length === 0) return { added: 0, projectIdRemap };
+  if (input.incoming.length === 0 && !input.projectKeyBackfills?.length) {
+    return { added: 0, projectIdRemap };
+  }
 
   const projectsFile = path.join(input.paseoHome, "projects", "projects.json");
   const existingRaw = await readExistingRegistryOrThrow(projectsFile);
@@ -217,7 +242,8 @@ async function mergeImportedProjects(input: {
     added += 1;
   }
 
-  if (added > 0) {
+  const backfilled = applyProjectKeyBackfills(merged, input.projectKeyBackfills);
+  if (added > 0 || backfilled) {
     if (existingRaw !== undefined) {
       await backupHostRegistryFile({
         paseoHome: input.paseoHome,
@@ -418,6 +444,7 @@ export async function applyPendingDevRegistryImport(
       paseoHome,
       importId: payload.importId,
       incoming: payload.projects,
+      projectKeyBackfills: payload.projectKeyBackfills,
     });
     const workspacesAdded = await mergeImportedWorkspaces({
       paseoHome,
@@ -476,6 +503,23 @@ export async function applyPendingDevRegistryImportOnHostStartup(
   logger?: Logger,
 ): Promise<DevRegistryImportResult> {
   if (!isHostDaemonEligibleForDevRegistryImport(paseoHome)) {
+    const projectsDir = path.join(paseoHome, "projects");
+    const importPath = path.join(projectsDir, DEV_REGISTRY_IMPORT_FILENAME);
+    const check = await readRegularFileCapped(importPath, 1).catch(() => ({
+      kind: "missing" as const,
+    }));
+    if (check.kind !== "missing") {
+      const error =
+        "Staged Dev registry import was refused because this daemon is not a Host daemon.";
+      await writeJsonFileAtomic(path.join(projectsDir, DEV_REGISTRY_IMPORT_RECEIPT_FILENAME), {
+        version: 1,
+        status: "failed",
+        failedAt: new Date().toISOString(),
+        error,
+      } satisfies DevRegistryImportReceipt).catch(() => {});
+      logger?.warn({ paseoHome }, error);
+      return { applied: false, projectsAdded: 0, workspacesAdded: 0, labelsAdded: 0, error };
+    }
     return { applied: false, projectsAdded: 0, workspacesAdded: 0, labelsAdded: 0 };
   }
   return applyPendingDevRegistryImport(paseoHome, logger);

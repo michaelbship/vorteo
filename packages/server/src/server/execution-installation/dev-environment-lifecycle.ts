@@ -32,6 +32,9 @@ import {
   verifyMigrationReceiptAndBackup,
 } from "./dev-migration.js";
 import { readDevRegistryImportStatus } from "../migrations/dev-registry-import.migration.js";
+import type { WithIdleDevContainerOptions } from "./dev-environment-idle.js";
+import type { DirFdSessionOptions } from "./dev-migration-dirfd.js";
+import { readOptionalPriorReceipt } from "./dev-migration-verify.js";
 export { DevEnvironmentConflict } from "./dev-environment-state.js";
 
 interface LifecycleOptions {
@@ -46,12 +49,15 @@ interface LifecycleOptions {
   withIdleContainer?: (
     config: InstallationConfig,
     containerId: string,
-    stop: () => Promise<void>,
+    action: () => Promise<void>,
+    options?: WithIdleDevContainerOptions,
   ) => Promise<void>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
   /** Optional override for host OS home in migration tests. */
   hostOsHome?: string;
+  /** Optional test hook for dir_fd helper timeout / stalling simulation. */
+  dirFdOptions?: Pick<DirFdSessionOptions, "timeoutMs" | "helperScriptOverride">;
   /** Optional version-pinned worker payload directory (defaults to Host staged/built payload). */
   workerPayloadDir?: string;
   /** Optional retry tuning for live worker health verification in tests. */
@@ -68,10 +74,26 @@ async function applyLiveMigrationStatus(
   const hostPaseoHome = config.deployment?.hostHome ?? config.host.startupValidation?.home;
   if (!hostPaseoHome) return status;
   const importStatus = await readDevRegistryImportStatus(hostPaseoHome);
-  if (importStatus.pendingFileExists) return status;
+  if (importStatus.pendingFileExists) {
+    if (importStatus.receipt?.status === "failed") {
+      return {
+        ...status,
+        migration: {
+          ...migration,
+          result: {
+            ...migration.result,
+            registryImportError: importStatus.receipt.error,
+          },
+        },
+      };
+    }
+    return status;
+  }
+  const expectedImportId = migration.result.stagedImportId;
   if (
     importStatus.receipt?.status === "applied" &&
-    importStatus.receipt.sourceDigest === migration.sourceDigest
+    importStatus.receipt.sourceDigest === migration.sourceDigest &&
+    (!expectedImportId || importStatus.receipt.importId === expectedImportId)
   ) {
     return {
       ...status,
@@ -271,7 +293,11 @@ class Transition {
   async inspectMigration() {
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
-    const inventory = await inspectLegacyDevData({ source, hostPaseoHome });
+    const inventory = await inspectLegacyDevData({
+      source,
+      hostPaseoHome,
+      dirFdOptions: this.options.dirFdOptions,
+    });
     const prevStage = this.record.migration?.stage;
     const stage =
       prevStage === "migrated" || prevStage === "converted" ? prevStage : ("inspected" as const);
@@ -294,16 +320,37 @@ class Transition {
     const hostServerId = this.input.config.public.environments.find(
       (entry) => entry.kind === "host",
     )?.serverId;
-    const migrated = await migrateLegacyDevData({
-      source,
-      hostPaseoHome,
-      hostOsHome: this.options.hostOsHome,
-      stateDir: this.input.config.stateDir,
-      backupBaseDir,
-      hostProjectsRoot: request.hostProjectsRoot,
-      devServerId: this.record.environmentId,
-      hostServerId,
-    });
+    let migrated: Awaited<ReturnType<typeof migrateLegacyDevData>> | undefined;
+    const runCopy = async () => {
+      migrated = await migrateLegacyDevData({
+        source,
+        hostPaseoHome,
+        hostOsHome: this.options.hostOsHome,
+        stateDir: this.input.config.stateDir,
+        backupBaseDir,
+        hostProjectsRoot: request.hostProjectsRoot,
+        devServerId: this.record.environmentId,
+        hostServerId,
+        excludeConflictPaths: request.excludeConflictPaths,
+        dirFdOptions: this.options.dirFdOptions,
+      });
+    };
+    if (this.options.withIdleContainer) {
+      const target = await this.identify({ allowComposeReplacement: true });
+      if (target && (await devContainerRunning(target, this.run))) {
+        await this.options.withIdleContainer(this.input.config, target.containerId, runCopy, {
+          releaseOnSuccess: true,
+          holdReason: "Migrating legacy Dev container data to Host",
+        });
+      } else {
+        await runCopy();
+      }
+    } else {
+      await runCopy();
+    }
+    if (!migrated) {
+      throw new DevEnvironmentConflict("Dev data migration did not complete.");
+    }
     await this.save({
       migration: {
         ...this.record.migration,
@@ -354,6 +401,48 @@ class Transition {
       expectedFileCount: input.expectedFileCount,
     });
   }
+  private assertUnavailableSourceAllowedForCutover(
+    mode: "convert" | "remove",
+    unavailableReason: "container-absent" | "no-bind-mount" | undefined,
+    confirmWithoutDataMigration?: boolean,
+  ) {
+    if (mode === "remove" && confirmWithoutDataMigration === true) {
+      if (unavailableReason === "container-absent" || unavailableReason === "no-bind-mount") {
+        return;
+      }
+      throw new DevEnvironmentConflict(
+        "Configured Dev data directory is missing on this Host (for example, an unmounted disk). Restore access and rescan before removing.",
+      );
+    }
+    if (
+      mode === "convert" ||
+      Boolean(this.input.config.deployment?.containerHome) ||
+      Boolean(this.record.migration) ||
+      !this.input.config.deployment?.containerDirectory
+    ) {
+      throw new DevEnvironmentConflict(
+        "Legacy Dev data directory could not be located on this Host; readable inventory and verified migration are required before destructive cutover or removal.",
+      );
+    }
+  }
+  private async assertUnreadableEntriesCleared(currentInv: {
+    unreadableEntries?: number;
+    unreadablePaths?: string[];
+  }) {
+    const count = currentInv.unreadableEntries ?? 0;
+    if (count === 0) return;
+    const priorReceipt = this.record.migration?.receiptPath
+      ? await readOptionalPriorReceipt(this.record.migration.receiptPath)
+      : undefined;
+    const excluded = new Set(priorReceipt?.excludedPaths ?? []);
+    const paths = currentInv.unreadablePaths ?? [];
+    const unexcluded = paths.filter((p) => !excluded.has(p));
+    if (unexcluded.length > 0 || paths.length < count) {
+      throw new DevEnvironmentConflict(
+        `Legacy Dev source has ${count} unreadable entry(ies). Fix permissions or leave them out in migration before cutover.`,
+      );
+    }
+  }
   async assertMigrationReconciledForCutover(
     mode: "convert" | "remove",
     options?: { confirmWithoutDataMigration?: boolean },
@@ -361,26 +450,11 @@ class Transition {
     this.assertSavedMigrationClean();
     const source = await this.resolveMigrationSource();
     if (source.kind === "unavailable") {
-      if (mode === "remove" && options?.confirmWithoutDataMigration === true) {
-        if (
-          source.unavailableReason === "container-absent" ||
-          source.unavailableReason === "no-bind-mount"
-        ) {
-          return;
-        }
-        throw new DevEnvironmentConflict(
-          "Configured Dev data directory is missing on this Host (for example, an unmounted disk). Restore access and rescan before removing.",
-        );
-      }
-      if (
-        mode === "convert" ||
-        Boolean(this.input.config.deployment?.containerHome) ||
-        Boolean(this.record.migration)
-      ) {
-        throw new DevEnvironmentConflict(
-          "Legacy Dev data directory could not be located on this Host; readable inventory and verified migration are required before destructive cutover or removal.",
-        );
-      }
+      this.assertUnavailableSourceAllowedForCutover(
+        mode,
+        source.unavailableReason,
+        options?.confirmWithoutDataMigration,
+      );
       return;
     }
     const hostPaseoHome =
@@ -390,12 +464,12 @@ class Transition {
         "Host data directory is not configured; cannot verify Dev migration before destructive cutover or removal.",
       );
     }
-    const currentInv = await inspectLegacyDevData({ source, hostPaseoHome });
-    if ((currentInv.unreadableEntries ?? 0) > 0) {
-      throw new DevEnvironmentConflict(
-        `Legacy Dev source has ${currentInv.unreadableEntries} unreadable entry(ies). Fix permissions and re-run migration before cutover.`,
-      );
-    }
+    const currentInv = await inspectLegacyDevData({
+      source,
+      hostPaseoHome,
+      dirFdOptions: this.options.dirFdOptions,
+    });
+    await this.assertUnreadableEntriesCleared(currentInv);
     const totalFiles =
       currentInv.conversations +
       currentInv.journals +

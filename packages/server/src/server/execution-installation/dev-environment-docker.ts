@@ -88,14 +88,20 @@ async function containerMatchesAdoptedReplacement(input: {
       '{"Id":{{json .Id}},"Labels":{{json .Config.Labels}},"Mounts":{{json .Mounts}}}',
       input.candidateId,
     ]);
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof DevEnvironmentConflict) throw error;
+    throw new DevEnvironmentConflict(
+      "Could not inspect a candidate Docker container to verify Dev container removal. Check Docker and retry.",
+    );
   }
   const parsed = safeParseReplacementInspect(rawInspect);
-  if (!parsed.success || parsed.data.Id !== input.candidateId) return false;
+  if (!parsed.success || parsed.data.Id !== input.candidateId) {
+    throw new DevEnvironmentConflict(
+      "Docker returned unreadable metadata while checking for a replacement Dev container.",
+    );
+  }
   const labels = parsed.data.Labels ?? {};
   if (isComposeOneOff(labels)) return false;
-  let sawReadableServerId = false;
   for (const mount of parsed.data.Mounts ?? []) {
     if (mount.Type !== "bind" || !mount.Source) continue;
     if (mount.Destination !== "/home/paseo" && mount.Destination !== "/home/paseo/.paseo") continue;
@@ -106,13 +112,9 @@ async function containerMatchesAdoptedReplacement(input: {
         ? path.join(hostPath, "server-id")
         : path.join(hostPath, ".paseo", "server-id");
     const diskServerId = await readRegularFileTrimmed(serverIdPath);
-    if (!diskServerId) continue;
-    sawReadableServerId = true;
     if (diskServerId === input.expectedServerId) return true;
   }
-  // Fail closed if a Compose `paseo` service container still exists without a readable server-id
-  // proving it belongs to a different installation (e.g., named-volume adopted replacement).
-  return !sawReadableServerId && labels["com.docker.compose.service"] === "paseo";
+  return false;
 }
 
 async function assertNoAdoptedReplacementPresent(input: {

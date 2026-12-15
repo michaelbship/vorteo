@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canRetireWithoutDataMigration,
   canSkipDataMigration,
+  collectMigrationExcludableItems,
   formatMigrationBytes,
   formatMigrationReconciliationNote,
   initialStepFor,
@@ -35,14 +36,23 @@ describe("DevMigrationWizard model", () => {
     expect(
       formatMigrationReconciliationNote({
         ...base,
+        updatedOnRerunCount: 1,
         projectsMatchedExisting: 2,
         workspacesDuplicateCwd: 1,
         systemEntriesSkipped: 1,
         unremappedPathsCount: 3,
       }),
     ).toBe(
-      "2 project(s) matched existing Host projects · 1 workspace(s) share a folder already tracked on Host · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
+      "1 Host file(s) updated from newer Dev copies · 2 project(s) matched existing Host projects · 1 workspace(s) share a folder already tracked on Host · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
     );
+    expect(
+      collectMigrationExcludableItems({
+        ...base,
+        excludedPaths: ["agents/old.json"],
+        conflictPaths: ["agents/bad.json: invalid", "agents/old.json"],
+        unreadablePaths: ["uploads/locked"],
+      }),
+    ).toEqual(["agents/old.json", "agents/bad.json: invalid", "uploads/locked"]);
   });
 
   it("only allows skipping data migration when the inventory is readable and empty", () => {

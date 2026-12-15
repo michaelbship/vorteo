@@ -14,10 +14,11 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
   activeWizardAlert,
+  buildMigrationReceiptNotices,
   canRetireWithoutDataMigration,
   canSkipDataMigration,
+  collectMigrationExcludableItems,
   formatMigrationBytes as formatBytes,
-  formatMigrationReconciliationNote,
   initialStepFor,
   shouldAutoInspectOnOpen,
   type NodeProfileChoice,
@@ -77,6 +78,13 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
           {`Unreadable: ${inventory.unreadablePaths!.join(", ")}`}
         </Text>
       ) : null}
+      {inventory.homeTranscriptsUnavailable ? (
+        <Text style={styles.hint}>
+          Only /home/paseo/.paseo is bind-mounted on this Host; default-home ~/.claude, ~/.codex,
+          and ~/.pi transcripts outside .paseo are unavailable from this mount (managed-account
+          transcripts inside .paseo are still included).
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -84,44 +92,44 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
 function MigrationReceipt({
   result,
   backupDir,
+  busy,
+  onLeaveOutConflicts,
 }: {
   result: DevMigrationResult;
   backupDir?: string;
+  busy?: boolean;
+  onLeaveOutConflicts?: () => void;
 }) {
-  const reconciliationNote = formatMigrationReconciliationNote(result);
+  const notices = buildMigrationReceiptNotices(result);
+  const hasBlockers = (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
   return (
     <View style={styles.card} testID="dev-migration-receipt">
       <Text style={styles.cardTitle}>Data copied and verified on Host</Text>
       <Text style={styles.hint}>
-        {`${result.conversationsMigrated} new conversations moved (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider session files (${formatBytes(result.bytesCopied)}).`}
+        {`${result.conversationsMigrated} new conversations moved (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
       </Text>
-      {result.cwdRemapped > 0 ? (
-        <Text style={styles.hint}>
-          {`Remapped ${result.cwdRemapped} workspace path${result.cwdRemapped === 1 ? "" : "s"} from container paths to your Host projects directory.`}
+      <Text style={styles.hint}>
+        Conversations arrive as readable Host history. Same-account Claude or Codex threads mapped
+        to an existing Host account can continue on Host; unmapped Dev-only accounts or
+        container-only paths and tools require starting a fresh thread on Host.
+      </Text>
+      {notices.map((notice) => (
+        <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
+          {notice.text}
         </Text>
-      ) : null}
-      {reconciliationNote ? <Text style={styles.hint}>{reconciliationNote}</Text> : null}
-      {result.registryImportError ? (
-        <Text style={styles.errorText}>
-          {`Host startup could not import staged Dev registries (${result.registryImportError}). Re-run data migration before removing or converting the Dev container.`}
-        </Text>
-      ) : null}
-      {result.registryImportPending ? (
-        <Text style={styles.errorText}>
-          New Dev projects, workspaces, or labels are staged for Host import. Restart the Host
-          daemon through Installation controls so Host loads them before removing or converting the
-          Dev container.
-        </Text>
-      ) : null}
-      {(result.conflictsCount ?? 0) > 0 ? (
-        <Text style={styles.errorText}>
-          {`${result.conflictsCount} file conflict(s) detected with existing Host files (${result.conflictPaths?.join(", ") ?? ""}). Reconcile them and re-run migration before container cutover.`}
-        </Text>
-      ) : null}
-      {(result.unreadableEntries ?? 0) > 0 ? (
-        <Text style={styles.errorText}>
-          {`${result.unreadableEntries} unreadable Dev entry(ies) (${result.unreadablePaths?.join(", ") ?? ""}). Fix permissions and re-run migration before container cutover.`}
-        </Text>
+      ))}
+      {hasBlockers && onLeaveOutConflicts ? (
+        <View style={styles.actions}>
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={onLeaveOutConflicts}
+            disabled={busy}
+            testID="dev-migration-leave-out-conflicts"
+          >
+            {busy ? "Updating…" : "Leave these items out & continue"}
+          </Button>
+        </View>
       ) : null}
       {backupDir ? (
         <Text style={styles.monoText} selectable>
@@ -233,8 +241,11 @@ function MigrateStep({
     <View style={styles.section}>
       <Text style={styles.lead}>Move conversations and data to your Host</Text>
       <Text style={styles.hint}>
-        Vorteo creates a timestamped pre-migration backup, verifies SHA-256 checksums, never
-        overwrites existing Host conversations, and remaps container workspace paths.
+        Vorteo holds Dev idle while copying, creates a timestamped pre-migration backup, verifies
+        checksums, never overwrites existing Host files, pauses active schedules, and remaps
+        container workspace paths. Conversations arrive as readable Host history; same-account
+        Claude or Codex threads mapped to an existing Host account can continue on Host, while
+        unmapped Dev-only accounts or container-only paths/tools need a fresh thread.
       </Text>
       {inventory ? <InventorySummary inventory={inventory} /> : null}
       <View style={styles.actions}>
@@ -269,6 +280,7 @@ function DisposeStep({
   onDelete,
   onRetryRemove,
   onRerunMigrate,
+  onLeaveOutConflicts,
   onConvert,
 }: {
   migrationResult?: DevMigrationResult;
@@ -282,6 +294,7 @@ function DisposeStep({
   onDelete: () => void;
   onRetryRemove: () => void;
   onRerunMigrate: () => void;
+  onLeaveOutConflicts: () => void;
   onConvert: () => void;
 }) {
   const hasUnresolvedIssues =
@@ -292,7 +305,14 @@ function DisposeStep({
   else if (isRemoving) deleteButtonLabel = "Retry removal";
   return (
     <View style={styles.section}>
-      {migrationResult ? <MigrationReceipt result={migrationResult} backupDir={backupDir} /> : null}
+      {migrationResult ? (
+        <MigrationReceipt
+          result={migrationResult}
+          backupDir={backupDir}
+          busy={busy}
+          onLeaveOutConflicts={onLeaveOutConflicts}
+        />
+      ) : null}
       {withoutDataMigration ? (
         <View style={styles.card}>
           <Text style={styles.cardTitle}>Retiring without copying Dev data</Text>
@@ -437,6 +457,7 @@ function WizardStepBody({
   onSelectFull,
   onDelete,
   onRetryRemove,
+  onLeaveOutConflicts,
   onConvert,
   onClose,
 }: {
@@ -454,6 +475,7 @@ function WizardStepBody({
   onSelectFull: () => void;
   onDelete: () => void;
   onRetryRemove: () => void;
+  onLeaveOutConflicts: () => void;
   onConvert: () => void;
   onClose: () => void;
 }) {
@@ -493,6 +515,7 @@ function WizardStepBody({
         onDelete={onDelete}
         onRetryRemove={onRetryRemove}
         onRerunMigrate={onNextMigrate}
+        onLeaveOutConflicts={onLeaveOutConflicts}
         onConvert={onConvert}
       />
     );
@@ -535,6 +558,12 @@ export function DevMigrationWizard({
       const current = await client.devEnvironment();
       setStatus(current);
       if (!current) return;
+      if (
+        current.state === "removing" &&
+        canRetireWithoutDataMigration(current.migration?.inventory)
+      ) {
+        setWithoutDataMigration(true);
+      }
       const nextStep = initialStepFor(current);
       if (shouldAutoInspectOnOpen(current, nextStep)) {
         const inspected = await client.changeDevEnvironment({
@@ -569,6 +598,21 @@ export function DevMigrationWizard({
       const next = await client.changeDevEnvironment({
         action: "migrate-data",
         revision: status.revision,
+      });
+      setStatus(next);
+      setStep("dispose");
+    });
+  }, [client, status, busy, runAction]);
+
+  const handleLeaveOutConflicts = useCallback(() => {
+    if (!client || !status || busy) return;
+    const excludeConflictPaths = collectMigrationExcludableItems(status.migration?.result);
+    if (excludeConflictPaths.length === 0) return;
+    void runAction(async () => {
+      const next = await client.changeDevEnvironment({
+        action: "migrate-data",
+        revision: status.revision,
+        excludeConflictPaths,
       });
       setStatus(next);
       setStep("dispose");
@@ -705,6 +749,7 @@ export function DevMigrationWizard({
             onSelectFull={selectFull}
             onDelete={handleDeleteContainer}
             onRetryRemove={handleRetryRemoval}
+            onLeaveOutConflicts={handleLeaveOutConflicts}
             onConvert={handleConvertToNode}
             onClose={onClose}
           />

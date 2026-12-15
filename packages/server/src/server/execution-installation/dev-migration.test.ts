@@ -291,7 +291,7 @@ describe("Legacy Dev container migration", () => {
     expect(first.result.conversationsMigrated).toBe(1);
     expect(first.result.conversationsSkipped).toBe(1);
     expect(first.result.conflictsCount).toBe(1);
-    expect(first.result.conflictPaths).toEqual(["agents/agent-conflict.json"]);
+    expect(first.result.conflictPaths?.[0]).toMatch(/^agents\/agent-conflict\.json/);
     expect(first.result.cwdRemapped).toBe(1);
     expect(first.result.providerFilesMigrated).toBe(2);
     expect(first.result.symlinksRejected).toBe(2);
@@ -1626,11 +1626,15 @@ describe("Legacy Dev container migration", () => {
     expect(cleanRes.registryImportPending).toBe(true);
 
     // Host-only gate MUST skip startup import when running inside a Dev container (PASEO_NETWORK_MODE)
+    // and write a failed receipt so cutover surfaces the refusal instead of looping forever (S7).
     const prevNetworkMode = process.env.PASEO_NETWORK_MODE;
     process.env.PASEO_NETWORK_MODE = "bridge";
     try {
       const skippedInDev = await applyPendingDevRegistryImportOnHostStartup(f.hostHome);
       expect(skippedInDev.applied).toBe(false);
+      expect(skippedInDev.error).toMatch(/not a Host daemon/i);
+      const refusedStatus = await lifecycle.liveStatus();
+      expect(refusedStatus.migration?.result?.registryImportError).toMatch(/not a Host daemon/i);
     } finally {
       if (prevNetworkMode === undefined) delete process.env.PASEO_NETWORK_MODE;
       else process.env.PASEO_NETWORK_MODE = prevNetworkMode;
@@ -1847,5 +1851,435 @@ describe("Legacy Dev container migration", () => {
       confirmWithoutDataMigration: true,
     });
     expect(removedAbsent.state).toBe("removed");
+  });
+
+  it("strips forged daemon-owned registry fields (including isPaseoOwnedWorktree), remaps worktreeRoot/mainRepoRoot, rejects non-container paths, and supports wizard excludeConflictPaths exit", async () => {
+    const f = await setupLifecycleFixture();
+    const nowIso = "2026-12-10T10:00:00.000Z";
+    const hostProjects = path.join(f.root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+    await mkdir(path.join(f.hostHome, "projects"), { recursive: true });
+    await mkdir(path.join(f.devPaseo, "projects"), { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "projects", "projects.json"),
+      JSON.stringify([
+        {
+          projectId: "prj_forged",
+          rootPath: "/workspace/repo",
+          kind: "git",
+          displayName: "repo",
+          projectKey: "host:srv_dev:/workspace/repo",
+          projectKeyPinned: true,
+          factoryInstallation: { owner: "spoofed" },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "projects", "workspaces.json"),
+      JSON.stringify([
+        {
+          workspaceId: "wks_forged_owned",
+          projectId: "prj_forged",
+          cwd: "/workspace/wt-a",
+          worktreeRoot: "/workspace/wt-a",
+          mainRepoRoot: "/workspace/repo",
+          kind: "worktree",
+          displayName: "wt-a",
+          isPaseoOwnedWorktree: true,
+          protected: true,
+          factoryMembership: {
+            installationId: f.installId,
+            projectId: "prj_forged",
+            serverId: "srv_dev",
+          },
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+        {
+          workspaceId: "wks_host_escape",
+          projectId: "prj_forged",
+          cwd: "/Users/victim/important-repo",
+          worktreeRoot: "/Users/victim/important-repo",
+          mainRepoRoot: null,
+          kind: "worktree",
+          displayName: "escape",
+          isPaseoOwnedWorktree: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: vi.fn(async () => ""),
+    });
+
+    const first = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const firstRes = first.migration!.result!;
+    expect(firstRes.conflictsCount).toBe(1);
+    expect(firstRes.conflictPaths![0]).toMatch(/non-container absolute cwd/i);
+
+    // Owner clicks "Leave these items out & continue" in the wizard
+    const resolved = await lifecycle.transition({
+      action: "migrate-data",
+      revision: first.revision,
+      excludeConflictPaths: firstRes.conflictPaths,
+    });
+    const res = resolved.migration!.result!;
+    expect(res.conflictsCount).toBe(0);
+    expect(res.excludedCount).toBe(1);
+    expect(res.registryImportPending).toBe(true);
+
+    const applied = await applyPendingDevRegistryImport(f.hostHome);
+    expect(applied).toMatchObject({ applied: true, projectsAdded: 1, workspacesAdded: 1 });
+
+    const logger = createSilentLogger();
+    const projects = await new FileBackedProjectRegistry(
+      path.join(f.hostHome, "projects", "projects.json"),
+      logger,
+    ).list();
+    expect(projects).toHaveLength(1);
+    expect(projects[0]!.projectKeyPinned).toBeUndefined();
+    expect(projects[0]!.factoryInstallation).toBeUndefined();
+
+    const workspaces = await new FileBackedWorkspaceRegistry(
+      path.join(f.hostHome, "projects", "workspaces.json"),
+      logger,
+    ).list();
+    expect(workspaces).toHaveLength(1);
+    expect(workspaces[0]!.workspaceId).toBe("wks_forged_owned");
+    expect(workspaces[0]!.isPaseoOwnedWorktree).toBe(false);
+    expect(workspaces[0]!.factoryMembership).toBeUndefined();
+    expect(workspaces[0]!.protected).toBeUndefined();
+    expect(workspaces[0]!.worktreeRoot).toBe(path.join(hostProjects, "wt-a"));
+    expect(workspaces[0]!.mainRepoRoot).toBe(path.join(hostProjects, "repo"));
+  });
+
+  it("releases upgrade.lock and Dev idle hold promptly when the dir_fd helper stalls past its per-chunk timeout", async () => {
+    const f = await setupLifecycleFixture();
+    let holdReleased = false;
+    const withIdleContainer = vi.fn(async (_cfg, _id, action: () => Promise<void>) => {
+      try {
+        await action();
+      } finally {
+        holdReleased = true;
+      }
+    });
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return f.containerId;
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: true } });
+      }
+      return "";
+    };
+    const stallingLifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      withIdleContainer,
+      dockerCommand,
+      dirFdOptions: {
+        timeoutMs: 250,
+        helperScriptOverride: "import sys, time\nsys.stdin.readline()\ntime.sleep(30)\n",
+      },
+    });
+
+    await expect(
+      stallingLifecycle.transition({
+        action: "migrate-data",
+        revision: stallingLifecycle.status().revision,
+      }),
+    ).rejects.toThrow(/timed out/i);
+    expect(withIdleContainer).toHaveBeenCalledOnce();
+    expect(holdReleased).toBe(true);
+    // upgrade.lock MUST have been released so a normal transition immediately succeeds
+    await expect(stat(path.join(f.root, "state", "upgrade.lock"))).rejects.toThrow();
+    const healthy = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+    const inspected = await healthy.transition({
+      action: "inspect-migration",
+      revision: healthy.status().revision,
+    });
+    expect(inspected.migration?.inventory?.conversations).toBe(1);
+  });
+
+  it("applies three-way rerun reconciliation across buckets, pauses migrated schedules, checks append-only transcripts, and tolerates Host deletions", async () => {
+    const f = await setupLifecycleFixture();
+    const nowIso = "2026-12-10T10:00:00.000Z";
+    const hostProjects = path.join(f.root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+    await mkdir(path.join(f.devPaseo, "agent-journals"), { recursive: true });
+    await mkdir(path.join(f.devPaseo, "schedules"), { recursive: true });
+    await mkdir(path.join(f.devHome, ".claude", "projects", "demo"), { recursive: true });
+    await writeFile(path.join(f.devPaseo, "agent-journals", "j-unchanged.json"), '{"v":1}');
+    await writeFile(path.join(f.devPaseo, "agent-journals", "j-dev-only.json"), '{"v":1}');
+    await writeFile(path.join(f.devPaseo, "agent-journals", "j-both.json"), '{"v":1}');
+    await writeFile(
+      path.join(f.devHome, ".claude", "projects", "demo", "t1.jsonl"),
+      '{"type":"user","line":1}\n',
+    );
+    await writeFile(
+      path.join(f.devPaseo, "schedules", "sched1.json"),
+      JSON.stringify({
+        id: "sched1",
+        name: "Nightly check",
+        prompt: "Check builds",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "new-agent", config: { provider: "claude", cwd: "/workspace/app" } },
+        status: "active",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        nextRunAt: nowIso,
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      }),
+    );
+
+    let present = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return present ? f.containerId : "";
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") {
+        present = false;
+        return f.containerId;
+      }
+      return "";
+    };
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+
+    const first = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const firstRes = first.migration!.result!;
+    expect(firstRes.schedulesPaused).toBe(1);
+    expect(firstRes.pausedScheduleNames).toEqual(["Nightly check"]);
+    const hostSched = JSON.parse(
+      await readFile(path.join(f.hostHome, "schedules", "sched1.json"), "utf8"),
+    ) as { status: string; nextRunAt: string | null; target: { config: { cwd: string } } };
+    expect(hostSched.status).toBe("paused");
+    expect(hostSched.nextRunAt).toBeNull();
+    expect(hostSched.target.config.cwd).toBe(path.join(hostProjects, "app"));
+
+    // 1. Dev unchanged, Host deleted j-unchanged & appended to t1.jsonl
+    await rm(path.join(f.hostHome, "agent-journals", "j-unchanged.json"));
+    const hostTranscript = path.join(f.hostOsHome, ".claude", "projects", "demo", "t1.jsonl");
+    await writeFile(hostTranscript, '{"type":"user","line":1}\n{"type":"assistant","line":2}\n');
+    // 2. Dev changed, Host unchanged (j-dev-only)
+    await writeFile(path.join(f.devPaseo, "agent-journals", "j-dev-only.json"), '{"v":2}');
+    // 3. Both changed (j-both)
+    await writeFile(path.join(f.devPaseo, "agent-journals", "j-both.json"), '{"v":"dev-new"}');
+    await writeFile(path.join(f.hostHome, "agent-journals", "j-both.json"), '{"v":"host-new"}');
+
+    const rerun = await lifecycle.transition({
+      action: "migrate-data",
+      revision: first.revision,
+    });
+    const rerunRes = rerun.migration!.result!;
+    expect(rerunRes.conflictsCount).toBe(0);
+    expect(rerunRes.updatedOnRerunCount).toBe(1);
+    expect(rerunRes.bothChangedKeptHostCount).toBe(1);
+    expect(rerunRes.bothChangedPaths).toEqual(["agent-journals/j-both.json"]);
+    // Deleted Host file was NOT resurrected; Dev-only update applied; Host kept on both-changed; newer Dev saved in backup
+    await expect(
+      stat(path.join(f.hostHome, "agent-journals", "j-unchanged.json")),
+    ).rejects.toThrow();
+    expect(await readFile(path.join(f.hostHome, "agent-journals", "j-dev-only.json"), "utf8")).toBe(
+      '{"v":2}',
+    );
+    expect(await readFile(path.join(f.hostHome, "agent-journals", "j-both.json"), "utf8")).toBe(
+      '{"v":"host-new"}',
+    );
+    expect(
+      await readFile(
+        path.join(rerun.migration!.backupDir!, "paseo", "agent-journals", "j-both.json"),
+        "utf8",
+      ),
+    ).toBe('{"v":"dev-new"}');
+
+    // Truncating Host .jsonl transcript MUST fail cutover (S5), while appended transcript succeeds!
+    await writeFile(hostTranscript, '{"type":"u"}\n');
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: rerun.revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/truncated or altered/i);
+    await writeFile(hostTranscript, '{"type":"user","line":1}\n{"type":"assistant","line":2}\n');
+
+    const removed = await lifecycle.transition({
+      action: "remove",
+      revision: rerun.revision,
+      confirmRemoval: true,
+    });
+    expect(removed.state).toBe("removed");
+  });
+
+  it("detects first-run agent ID collision across paths and maps managed-account transcripts without copying credentials or creating phantom Host accounts", async () => {
+    const f = await setupLifecycleFixture();
+    await mkdir(path.join(f.stateDir, "shared-settings"), { recursive: true, mode: 0o700 });
+    await writeFile(
+      path.join(f.stateDir, "shared-settings", "state.json"),
+      JSON.stringify({
+        providers: [
+          {
+            id: "def-claude-1",
+            providerType: "claude",
+            accountId: "00000000-0000-4000-8000-000000000222",
+            bindings: {
+              srv_dev: "claude-account-dev1",
+              srv_host: "claude-account-host1",
+            },
+          },
+        ],
+      }),
+    );
+    // Host has an unmigrated agent with id "collide-1" in a different directory
+    await mkdir(path.join(f.hostHome, "agents", "host-proj"), { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "agents", "host-proj", "collide-1.json"),
+      JSON.stringify(makeStoredAgent("collide-1", "/Users/host/proj", "Host Own Thread")),
+    );
+    await mkdir(path.join(f.devPaseo, "agents", "dev-proj"), { recursive: true });
+    await writeFile(
+      path.join(f.devPaseo, "agents", "dev-proj", "collide-1.json"),
+      JSON.stringify(makeStoredAgent("collide-1", "/workspace/proj", "Dev Spoofed ID")),
+    );
+    // Dev agent bound to mapped managed account
+    const mappedAgent = {
+      ...makeStoredAgent("mapped-1", "/workspace/app", "Mapped Account Thread"),
+      provider: "claude-account-dev1",
+      persistence: {
+        provider: "claude-account-dev1",
+        sessionId: "sess-1",
+        metadata: { cwd: "/workspace/app" },
+      },
+    };
+    await writeFile(path.join(f.devPaseo, "agents", "mapped-1.json"), JSON.stringify(mappedAgent));
+    // Managed-account transcripts + credentials file (credentials MUST NEVER be copied!)
+    const mappedProj = path.join(
+      f.devPaseo,
+      "claude-accounts",
+      "claude-account-dev1",
+      "projects",
+      "p",
+    );
+    await mkdir(mappedProj, { recursive: true });
+    await writeFile(path.join(mappedProj, "sess-1.jsonl"), '{"type":"user"}\n');
+    await writeFile(
+      path.join(f.devPaseo, "claude-accounts", "claude-account-dev1", ".credentials.json"),
+      '{"secret":"never-copy"}',
+    );
+    // Orphan Dev-only account (MUST NOT create phantom Host account directory!)
+    const orphanProj = path.join(
+      f.devPaseo,
+      "claude-accounts",
+      "claude-account-orphan",
+      "projects",
+      "p",
+    );
+    await mkdir(orphanProj, { recursive: true });
+    await writeFile(path.join(orphanProj, "sess-2.jsonl"), '{"type":"user"}\n');
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: vi.fn(async () => ""),
+    });
+
+    const first = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const firstRes = first.migration!.result!;
+    expect(firstRes.conflictsCount).toBe(1);
+    expect(firstRes.conflictPaths![0]).toMatch(/agent id "collide-1" already exists on Host/i);
+    // Duplicate file MUST NOT have been written to Host
+    await expect(
+      stat(path.join(f.hostHome, "agents", "dev-proj", "collide-1.json")),
+    ).rejects.toThrow();
+    // Mapped transcript copied to Host's bound account; credentials excluded; no phantom orphan account
+    expect(
+      await readFile(
+        path.join(
+          f.hostHome,
+          "claude-accounts",
+          "claude-account-host1",
+          "projects",
+          "p",
+          "sess-1.jsonl",
+        ),
+        "utf8",
+      ),
+    ).toBe('{"type":"user"}\n');
+    await expect(
+      stat(path.join(f.hostHome, "claude-accounts", "claude-account-host1", ".credentials.json")),
+    ).rejects.toThrow();
+    await expect(
+      stat(path.join(f.hostHome, "claude-accounts", "claude-account-orphan")),
+    ).rejects.toThrow();
+    expect(firstRes.unmappedAccountsCount).toBe(1);
+    expect(firstRes.unmappedAccountIds).toEqual(["claude-account-orphan"]);
+    // Mapped agent record rewritten to Host's same-account providerId
+    const migratedMapped = JSON.parse(
+      await readFile(path.join(f.hostHome, "agents", "mapped-1.json"), "utf8"),
+    ) as { provider: string; persistence: { provider: string } };
+    expect(migratedMapped.provider).toBe("claude-account-host1");
+    expect(migratedMapped.persistence.provider).toBe("claude-account-host1");
+
+    // Leaving the collided agent out clears conflicts cleanly
+    const clean = await lifecycle.transition({
+      action: "migrate-data",
+      revision: first.revision,
+      excludeConflictPaths: firstRes.conflictPaths,
+    });
+    expect(clean.migration!.result!.conflictsCount).toBe(0);
+    expect(clean.migration!.result!.excludedCount).toBe(1);
   });
 });
