@@ -45,6 +45,8 @@ const (
 	companionDownloadTimeout        = 20 * time.Second
 	// A menu bar app can be slow to appear on a busy machine, and nothing waits on it.
 	companionLaunchWait = 30 * time.Second
+	// ...and it must then stay running this long to count as opened.
+	companionLaunchSettle = 3 * time.Second
 )
 
 // CompanionUpdateSupported reports whether an update replaces the companion on this OS.
@@ -469,8 +471,10 @@ type CompanionSwapHooks struct {
 	IsRunning func(exePath string) bool
 	Stop      func(exePath string)
 	Launch    func(livePath string) error
-	// LaunchWait bounds how long a relaunched companion has to appear.
-	LaunchWait time.Duration
+	// LaunchWait bounds how long a relaunched companion has to appear, and LaunchSettle is how
+	// long it must then stay running to count as opened.
+	LaunchWait   time.Duration
+	LaunchSettle time.Duration
 }
 
 // companionProcessPattern matches only a process started from this exact executable path, so a
@@ -507,7 +511,8 @@ func defaultCompanionHooks() CompanionSwapHooks {
 			defer cancel()
 			return exec.CommandContext(ctx, "/usr/bin/open", livePath).Run()
 		},
-		LaunchWait: companionLaunchWait,
+		LaunchWait:   companionLaunchWait,
+		LaunchSettle: companionLaunchSettle,
 	}
 }
 
@@ -586,6 +591,9 @@ func ApplyStagedCompanion(
 		if hooks.LaunchWait > 0 {
 			h.LaunchWait = hooks.LaunchWait
 		}
+		if hooks.LaunchSettle > 0 {
+			h.LaunchSettle = hooks.LaunchSettle
+		}
 	}
 	// Reopened only if it was running, as the same user (this process's).
 	wasRunning := h.IsRunning(exePath)
@@ -637,12 +645,22 @@ func ApplyStagedCompanion(
 	return record("updated", fmt.Sprintf("companion app updated to %s", version))
 }
 
-// waitCompanionRunning gives a relaunched companion time to appear.
+// waitCompanionRunning gives a relaunched companion time to appear, and then requires it to
+// stay up: an app that starts and exits at once is seen running for an instant, which is not
+// the same as having opened.
 func waitCompanionRunning(h CompanionSwapHooks, exePath string) bool {
 	deadline := time.Now().Add(h.LaunchWait)
+	var upSince time.Time
 	for {
 		if h.IsRunning(exePath) {
-			return true
+			if upSince.IsZero() {
+				upSince = time.Now()
+			}
+			if time.Since(upSince) >= h.LaunchSettle {
+				return true
+			}
+		} else {
+			upSince = time.Time{}
 		}
 		if time.Now().After(deadline) {
 			return false

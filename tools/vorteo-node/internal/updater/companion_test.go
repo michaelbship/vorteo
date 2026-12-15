@@ -272,9 +272,10 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 
 	var stopped, launched int
 	hooks := &CompanionSwapHooks{
-		IsRunning: func(string) bool { return true },
-		Stop:      func(string) { stopped++ },
-		Launch:    func(string) error { launched++; return nil },
+		IsRunning:    func(string) bool { return true },
+		Stop:         func(string) { stopped++ },
+		Launch:       func(string) error { launched++; return nil },
+		LaunchSettle: 10 * time.Millisecond,
 	}
 	rec = ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.16", "att-1", hooks)
 	if rec.State != "updated" || stopped != 1 || launched != 1 {
@@ -314,13 +315,21 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 	if staged, note := StageCompanionFromManifest(context.Background(), "darwin", "arm64", stateDir, homeDir, payload3, srv.Client()); staged == "" || note != "" {
 		t.Fatalf("expected clean staging of v3, got staged=%q note=%q", staged, note)
 	}
-	relaunched := 0
+	relaunched, seenAfterLaunch := 0, 0
 	dead := &CompanionSwapHooks{
-		// Running before the swap; after the new app is launched it never appears.
-		IsRunning:  func(string) bool { return relaunched == 0 },
-		Stop:       func(string) {},
-		Launch:     func(string) error { relaunched++; return nil },
-		LaunchWait: 50 * time.Millisecond,
+		// Running before the swap. After the new app is launched it is seen once, for an
+		// instant, and then it is gone: starting and exiting at once is not having opened.
+		IsRunning: func(string) bool {
+			if relaunched == 0 {
+				return true
+			}
+			seenAfterLaunch++
+			return seenAfterLaunch == 1
+		},
+		Stop:         func(string) {},
+		Launch:       func(string) error { relaunched++; return nil },
+		LaunchWait:   700 * time.Millisecond,
+		LaunchSettle: 300 * time.Millisecond,
 	}
 	recDead := ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.18", "att-3", dead)
 	if recDead.State != "failed" || relaunched != 2 {
@@ -333,9 +342,10 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 	// failure was passing; this time the app comes up. A third time is a no-op.
 	retryLaunches := 0
 	alive := &CompanionSwapHooks{
-		IsRunning: func(string) bool { return true },
-		Stop:      func(string) {},
-		Launch:    func(string) error { retryLaunches++; return nil },
+		IsRunning:    func(string) bool { return true },
+		Stop:         func(string) {},
+		Launch:       func(string) error { retryLaunches++; return nil },
+		LaunchSettle: 10 * time.Millisecond,
 	}
 	recRetry := ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.18", "att-3", alive)
 	if recRetry.State != "updated" || !recRetry.Retried || retryLaunches != 1 {
