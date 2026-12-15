@@ -156,6 +156,20 @@ describe("prerequisites", () => {
     });
   });
 
+  test("plan --upgrade --inspect reaches the inspection through the command line", async () => {
+    // The look-only run once failed on a real machine with an undefined function: the engine
+    // had it, the command did not import it. With no installation here it must be refused by
+    // the engine's own error, which proves the command reached it.
+    const context = fakeContext();
+    let output = "";
+    const status = await main(
+      ["plan", "--upgrade", "--inspect", "--source", context.root, "--revision", "a".repeat(40)],
+      { context, write: (text) => (output += text) },
+    );
+    expect(status).toBe(1);
+    expect(output).not.toMatch(/is not defined/);
+  });
+
   test("detect --json prints the contract shape", async () => {
     const context = fakeContext();
     let output = "";
