@@ -420,7 +420,11 @@ export async function removeWorkerBlockFromStoppedContainer(input: {
     const facts = await readConfFacts(target, run, confPath);
     if (!facts) continue;
     const current = await copyOut(target, run, confPath, scratch);
-    if (!current) continue;
+    // The file is there but could not be read: a worker entry may be in it, so nothing starts.
+    if (!current)
+      throw new DevEnvironmentConflict(
+        "The Dev container's supervisor config could not be read to check for a leftover Node worker entry; conversion was not attempted.",
+      );
     const text = current.toString("utf8");
     const stripped = text.replace(/\n?# BEGIN VORTEO-WORKER[\s\S]*?# END VORTEO-WORKER\n?/g, "\n");
     if (stripped === text) return;

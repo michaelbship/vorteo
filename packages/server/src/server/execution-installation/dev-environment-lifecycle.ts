@@ -338,6 +338,20 @@ function mergeKeptFromHost(
   return byPath.size > 0 ? [...byPath.values()] : undefined;
 }
 
+function stillAcknowledged(
+  acknowledged: readonly string[] | undefined,
+  pending: KeptFromHostConversation[] | undefined,
+  latest: KeptFromHostConversation[] | undefined,
+): string[] {
+  const before = new Map((pending ?? []).map((item) => [item.path, item.devSha256] as const));
+  const changed = new Set(
+    (latest ?? [])
+      .filter((item) => !item.devSha256 || before.get(item.path) !== item.devSha256)
+      .map((item) => item.path),
+  );
+  return (acknowledged ?? []).filter((item) => !changed.has(item));
+}
+
 function formatStoppedContainerRequiredError(runningAgents: string[]): string {
   const agentList =
     runningAgents.length > 0
@@ -600,12 +614,12 @@ class Transition {
           this.record.migration?.keptFromHostPending,
           migrated.result.keptFromHostConversations,
         ),
-        // A conversation that changed again is asked about again.
-        keptFromHostAcknowledged: (this.record.migration?.keptFromHostAcknowledged ?? []).filter(
-          (acknowledged) =>
-            !(migrated.result.keptFromHostConversations ?? []).some(
-              (item) => item.path === acknowledged,
-            ),
+        // A conversation that changed again is asked about again. One left out for good is
+        // reported by every move; it is asked about again only when Dev's copy differs.
+        keptFromHostAcknowledged: stillAcknowledged(
+          this.record.migration?.keptFromHostAcknowledged,
+          this.record.migration?.keptFromHostPending,
+          migrated.result.keptFromHostConversations,
         ),
       },
     });
@@ -955,18 +969,21 @@ class Transition {
     if (journal.containerId !== target.containerId) {
       // The record is about another container. If Docker no longer has it, there is nothing
       // to restore into: the record is cleared (its saved original kept) and noted.
-      const stillThere = await this.run(target, [
+      // Only a successful inventory that does not list the ID proves absence; a Docker error
+      // proves nothing, and the record of a container that may still exist is left alone.
+      const provenAbsent = await this.run(target, [
         "container",
-        "inspect",
+        "ls",
+        "--all",
+        "--no-trunc",
         "--format",
-        "{{.Id}}",
-        journal.containerId,
+        "{{.ID}}",
       ]).then(
-        () => true,
+        (listed) => !listed.split(/\s+/).includes(journal.containerId),
         () => false,
       );
-      // Still there: the restore below refuses it and records why, so the owner gets the exit.
-      if (stillThere) return this.restoreSavedSupervisorConfig(target);
+      // Not proven gone: the restore below refuses it and records why, so the owner gets the exit.
+      if (!provenAbsent) return this.restoreSavedSupervisorConfig(target);
       await abandonLegacyAutostartRestore(stateDir);
       await this.save({
         detail:

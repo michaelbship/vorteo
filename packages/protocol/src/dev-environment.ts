@@ -11,6 +11,8 @@ export const KeptFromHostConversationSchema = z.object({
   devUpdatedAt: z.string().optional(),
   sessionId: z.string().optional(),
   cwd: z.string().optional(),
+  /** Hash of Dev's copy when it was reported, so only a later change is asked about again. */
+  devSha256: z.string().optional(),
 });
 export type KeptFromHostConversation = z.infer<typeof KeptFromHostConversationSchema>;
 

@@ -933,9 +933,30 @@ describe("Legacy Dev container migration", () => {
     expect(dockerState.conf).toBe(ORIGINAL_SUPERVISOR_CONF);
     dockerState.confType = "0";
 
-    // 9. Retry: the Host starts the container, stops the legacy service, verifies, installs and
-    // registers the worker, and the live doctor passes -> cleanly converted, container running.
-    const converted = await convert();
+    // 8f. An unfinished conversion whose original cannot be put back, with a worker entry left
+    // in the config. Without the owner's choice conversion is refused; with it the worker entry
+    // is removed before anything starts and the saved original is kept under another name.
+    await disableLegacyAutostart({
+      target: devTarget,
+      run: dockerCommand,
+      archiveIn: dockerArchiveIn,
+      stateDir: f.stateDir,
+    });
+    dockerState.conf += "\n# BEGIN VORTEO-WORKER\n[program:vorteo-worker]\n# END VORTEO-WORKER\n";
+    writeFileSync(savedOriginal, "tampered");
+    dockerCalls.length = 0;
+    await expect(convert()).rejects.toThrow(/saved original changed.*keep the edited/i);
+    expect(issued("container", "start")).toBe(false);
+
+    // 9. Retry keeping the edited config: the Host starts the container, stops the legacy
+    // service, verifies, installs and registers the worker, and the live doctor passes ->
+    // cleanly converted, container running.
+    const converted = await convert({ keepEditedSupervisorConfig: true });
+    expect(
+      readdirSync(path.join(f.stateDir, "dev-conversion")).filter((name) =>
+        name.startsWith("supervisord.conf.original.kept-"),
+      ),
+    ).toHaveLength(1);
     expect(dockerState.running).toBe(true);
     // Afterwards the legacy service no longer starts by itself; other programs are untouched.
     expect(dockerState.conf).toBe(
@@ -1288,6 +1309,7 @@ describe("Legacy Dev container migration", () => {
         devUpdatedAt: "2026-12-15T12:00:00.000Z",
         // The folder is the Host's, where the owner would resume Dev's newer session by hand.
         cwd: path.join(await realpath(hostProjects), "app"),
+        devSha256: expect.any(String),
       },
     ]);
 
@@ -1334,6 +1356,104 @@ describe("Legacy Dev container migration", () => {
       revision: lifecycle.status().revision,
     });
     expect(removed.state).toBe("removed");
+  });
+
+  it("asks about a conversation left out while an earlier import was still pending, before any cutover", async () => {
+    const f = await setupLifecycleFixture();
+    let containerPresent = true;
+    let failRemoval = false;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") {
+        if (failRemoval) throw new Error("docker refused the removal");
+        containerPresent = false;
+      }
+      return "";
+    };
+    const hostProjects = path.join(f.root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+    await rm(path.join(f.devPaseo, "agents", "conv-1.json"));
+    const dir = path.join(f.devPaseo, "agents", "workspace-app");
+    await mkdir(dir, { recursive: true });
+    const x = makeStoredAgent("conv-x", "/workspace/app", "X");
+    await writeFile(path.join(dir, "conv-x.json"), JSON.stringify(x));
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+    const move = (extra: { excludeAllConflicts?: true } = {}) =>
+      lifecycle.transition({
+        action: "migrate-data",
+        revision: lifecycle.status().revision,
+        ...extra,
+      });
+    // The Host imports X.
+    await move();
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
+    // Dev adds Y; that move's import stays pending while X changes in Dev.
+    await writeFile(
+      path.join(dir, "conv-y.json"),
+      JSON.stringify(makeStoredAgent("conv-y", "/workspace/app", "Y")),
+    );
+    await move();
+    await writeFile(
+      path.join(dir, "conv-x.json"),
+      JSON.stringify({ ...x, updatedAt: "2026-12-15T12:00:00.000Z" }),
+    );
+    const conflicted = await move();
+    expect(conflicted.migration?.result?.conflictsCount).toBe(1);
+    // The owner leaves the conflict out; the Host's X stays and Dev's is backup-only.
+    await move({ excludeAllConflicts: true });
+    await applyPendingDevRegistryImport(f.hostHome);
+    await move();
+    expect(lifecycle.status().migration?.keptFromHostPending?.map((item) => item.path)).toEqual([
+      "agents/workspace-app/conv-x.json",
+    ]);
+    const remove = (acknowledgeKeptFromHost?: string[]) =>
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+        ...(acknowledgeKeptFromHost ? { acknowledgeKeptFromHost } : {}),
+      });
+    await expect(remove()).rejects.toThrow(/changed in Dev after the Host imported them/i);
+    expect(containerPresent).toBe(true);
+
+    // Acknowledged, but the removal fails. Another move with Dev unchanged does not ask again;
+    // once Dev's copy changes again, the earlier acknowledgement no longer covers it.
+    failRemoval = true;
+    expect((await remove(["agents/workspace-app/conv-x.json"])).state).toBe("removing");
+    failRemoval = false;
+    await move();
+    expect(lifecycle.status().migration?.keptFromHostAcknowledged).toEqual([
+      "agents/workspace-app/conv-x.json",
+    ]);
+    await writeFile(
+      path.join(dir, "conv-x.json"),
+      JSON.stringify({ ...x, updatedAt: "2026-12-15T13:00:00.000Z" }),
+    );
+    await move();
+    const retry = (acknowledgeKeptFromHost?: string[]) =>
+      lifecycle.transition({
+        action: "retry",
+        revision: lifecycle.status().revision,
+        ...(acknowledgeKeptFromHost ? { acknowledgeKeptFromHost } : {}),
+      });
+    await expect(retry()).rejects.toThrow(/changed in Dev after the Host imported them/i);
+    expect(containerPresent).toBe(true);
+    expect((await retry(["agents/workspace-app/conv-x.json"])).state).toBe("removed");
   });
 
   it("switches off only the legacy service's autostart, by section, and refuses an ambiguous config", () => {

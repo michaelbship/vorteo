@@ -721,6 +721,29 @@ function checkSessionCollisionForAgent(input: {
   return { ok: true, validSessionId: rawSessionId };
 }
 
+/** Names a conversation whose Host copy stays while Dev's differing copy is backup-only. */
+function reportKeptFromHost(input: {
+  relPath: string;
+  sourceSha256: string;
+  parsed: StoredAgentRecord;
+  state: MigrationEngineState;
+}): void {
+  const { relPath, sourceSha256, parsed, state } = input;
+  state.result.keptFromHostConversations = [
+    ...(state.result.keptFromHostConversations ?? []),
+    {
+      path: relPath,
+      ...(typeof parsed.title === "string" ? { title: parsed.title.slice(0, 200) } : {}),
+      ...(typeof parsed.updatedAt === "string" ? { devUpdatedAt: parsed.updatedAt } : {}),
+      ...(typeof parsed.persistence?.sessionId === "string"
+        ? { sessionId: parsed.persistence.sessionId }
+        : {}),
+      cwd: state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd,
+      devSha256: sourceSha256,
+    },
+  ];
+}
+
 function handlePriorAppliedAgent(input: {
   relPath: string;
   sourceSha256: string;
@@ -738,18 +761,7 @@ function handlePriorAppliedAgent(input: {
   if (changedSinceImport) {
     state.result.bothChangedKeptHostCount = (state.result.bothChangedKeptHostCount ?? 0) + 1;
     state.result.bothChangedPaths = [...(state.result.bothChangedPaths ?? []), relPath];
-    state.result.keptFromHostConversations = [
-      ...(state.result.keptFromHostConversations ?? []),
-      {
-        path: relPath,
-        ...(typeof parsed.title === "string" ? { title: parsed.title.slice(0, 200) } : {}),
-        ...(typeof parsed.updatedAt === "string" ? { devUpdatedAt: parsed.updatedAt } : {}),
-        ...(typeof parsed.persistence?.sessionId === "string"
-          ? { sessionId: parsed.persistence.sessionId }
-          : {}),
-        cwd: state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd,
-      },
-    ];
+    reportKeptFromHost({ relPath, sourceSha256, parsed, state });
   }
   state.migratedAgentIds.add(parsed.id);
   const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
@@ -766,6 +778,33 @@ function handlePriorAppliedAgent(input: {
   state.result.conversationsSkipped += 1;
   state.result.filesSkipped += 1;
   state.manifest.push(changedSinceImport ? { ...priorApplied, sourceSha256 } : { ...priorApplied });
+  return true;
+}
+
+/**
+ * A Dev conversation whose ID the Host already has, other than from a move read as applied:
+ * a conflict, or left out when the owner chose that. Returns true when it was handled.
+ */
+function handleAgentAlreadyOnHost(input: {
+  relPath: string;
+  sourceSha256: string;
+  parsed: StoredAgentRecord;
+  state: MigrationEngineState;
+}): boolean {
+  const { relPath, parsed, state } = input;
+  if (!state.hostAgents.allIds.has(parsed.id) || state.prior.appliedAgentIds.has(parsed.id))
+    return false;
+  const leftOut = recordConflictOrExclude({
+    state,
+    bareKey: relPath,
+    detail: `${relPath}: agent id "${parsed.id}" already exists on Host`,
+    countsAsSourceFile: true,
+  });
+  // Left out because the Host already has this conversation: the Host's copy is kept and
+  // Dev's is backup-only, exactly as when the Host imported it from an earlier move (which
+  // this is, whenever that import was not readable as applied, for example while a later
+  // import is still pending). The owner is asked about it before a cutover either way.
+  if (leftOut) reportKeptFromHost(input);
   return true;
 }
 
@@ -828,15 +867,7 @@ export async function migrateAgentFile(input: {
 
   if (handlePriorAppliedAgent({ relPath, sourceSha256, parsed, state })) return;
 
-  if (state.hostAgents.allIds.has(parsed.id) && !state.prior.appliedAgentIds.has(parsed.id)) {
-    recordConflictOrExclude({
-      state,
-      bareKey: relPath,
-      detail: `${relPath}: agent id "${parsed.id}" already exists on Host`,
-      countsAsSourceFile: true,
-    });
-    return;
-  }
+  if (handleAgentAlreadyOnHost({ relPath, sourceSha256, parsed, state })) return;
 
   const cwdCheck = await validateImportedHostPath({
     rawPath: parsed.cwd,
