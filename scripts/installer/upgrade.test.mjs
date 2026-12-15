@@ -1730,6 +1730,18 @@ describe("upgrade", () => {
       { stale: true },
       false,
     ],
+    // The operator's override, for a restart requested while trying to get out of the upgrade.
+    [
+      "told to end Host jobs ends a hung upgrade and another Host restart",
+      "upgrades",
+      { upgrades: [OWNING] },
+      {
+        stale: true,
+        restartJob: { id: "r", target: "host", status: "running" },
+        options: { endHostJobs: true },
+      },
+      true,
+    ],
     [
       "ends a hung upgrade nothing advances",
       "upgrades",
@@ -1745,29 +1757,39 @@ describe("upgrade", () => {
       true,
     ],
     ["ends a pending Lab update", "lab-updates", labUpdate("pending"), {}, true],
-  ])("a cancel %s", async (_name, folder, journal, { stale, pgrep, restartJob, refusal }, ends) => {
-    const { context, state, paths } = machine(pgrep ? { pgrep } : {});
-    const file = path.join(paths.coordinatorState, folder, "journal.json");
-    writeJson(file, { version: 1, ...journal });
-    if (stale) utimesSync(file, STALE, STALE);
-    if (restartJob) writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [restartJob]);
-    const prepared = readFileSync(file, "utf8");
-    const outcome = await cancel(context, { by: "an agent" });
-    expect(outcome.ok).toBe(ends);
-    if (refusal) expect(outcome.error.message).toMatch(refusal);
-    if (!ends) {
-      expect(readFileSync(file, "utf8")).toBe(prepared);
-      expect(coordinatorStarts(context)).toBe(0);
-      return;
-    }
-    const stored = JSON.parse(readFileSync(file, "utf8"));
-    const [record] = stored.upgrades ?? stored.updates;
-    expect(record.status).toBe("cancelled");
-    expect(record.steps.every((step) => ["succeeded", "skipped"].includes(step.status))).toBe(true);
-    // The Lab update journal's schema wants an end time on a finished update.
-    expect(Boolean(record.finishedAt)).toBe(folder === "lab-updates");
-    expect(state.pid).toBe(101);
-  });
+  ])(
+    "a cancel %s",
+    async (_name, folder, journal, { stale, pgrep, restartJob, refusal, options }, ends) => {
+      const { context, state, paths } = machine(pgrep ? { pgrep } : {});
+      const file = path.join(paths.coordinatorState, folder, "journal.json");
+      writeJson(file, { version: 1, ...journal });
+      if (stale) utimesSync(file, STALE, STALE);
+      if (restartJob)
+        writeJson(path.join(paths.coordinatorState, "restart-jobs.json"), [restartJob]);
+      const prepared = readFileSync(file, "utf8");
+      const outcome = await cancel(context, { by: "an agent", ...options });
+      expect(outcome.ok).toBe(ends);
+      if (refusal) expect(outcome.error.message).toMatch(refusal);
+      if (!ends) {
+        expect(readFileSync(file, "utf8")).toBe(prepared);
+        expect(coordinatorStarts(context)).toBe(0);
+        return;
+      }
+      const stored = JSON.parse(readFileSync(file, "utf8"));
+      const [record] = stored.upgrades ?? stored.updates;
+      expect(record.status).toBe("cancelled");
+      expect(record.steps.every((step) => ["succeeded", "skipped"].includes(step.status))).toBe(
+        true,
+      );
+      // The Lab update journal's schema wants an end time on a finished update.
+      expect(Boolean(record.finishedAt)).toBe(folder === "lab-updates");
+      expect(state.pid).toBe(101);
+      if (options?.endHostJobs) {
+        const jobs = path.join(paths.coordinatorState, "restart-jobs.json");
+        expect(JSON.parse(readFileSync(jobs, "utf8"))[0].status).toBe("failed");
+      }
+    },
+  );
 
   test("a cancel ends a stuck upgrade together with its own Host job", async () => {
     const { context, paths } = machine();

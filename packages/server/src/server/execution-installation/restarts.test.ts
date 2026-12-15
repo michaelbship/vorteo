@@ -2071,7 +2071,12 @@ test.each(["missing", "damaged", "original", "other revision", "corrupt observat
     }
   },
 );
-test.each(["build", "readiness"])("a Host %s hang stays bounded without replay", async (phase) => {
+// "shared journal": another writer of the journal file, as service maintenance is, saves a
+// record after dispatch without this queue's snapshot. That once made every deadline path
+// decide the dispatch was no longer its own, so the job ran and held new messages for good.
+const HANG_PHASES = ["build", "readiness", "readiness with a shared journal write"];
+test.each(HANG_PHASES)("a Host %s hang stays bounded without replay", async (name) => {
+  const phase = name.split(" ")[0];
   vi.useFakeTimers();
   try {
     const f = automaticFixture();
@@ -2106,6 +2111,17 @@ test.each(["build", "readiness"])("a Host %s hang stays bounded without replay",
     const job = queue.request({ target: "host", reason: "Upgrade" }, "owner", update);
     queue.decide(job.id, job.revision, "approve", update.sha256);
     const drain = queue.drain();
+    if (name !== phase) {
+      await vi.advanceTimersByTimeAsync(1);
+      expect(f.journal.jobs[0].status).toBe("running");
+      f.journal.jobs.push({
+        ...f.journal.jobs[0],
+        id: randomUUID(),
+        target: "container-daemon",
+        status: "rejected",
+        update: undefined,
+      });
+    }
     await vi.advanceTimersByTimeAsync(51);
     expect(executor.releaseRestartContinuation).toHaveBeenCalledTimes(
       phase === "readiness" ? 1 : 0,

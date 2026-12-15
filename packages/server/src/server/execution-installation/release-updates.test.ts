@@ -135,11 +135,12 @@ test("switching to automatic approves the standing offer to install after curren
   expect(upgrades.active()?.status).toBe("pending");
   await updates.changePolicy({ mode: "automatic" });
   await updates.checkAgain();
-  expect(upgrades.active()).toMatchObject({
-    status: "approved",
-    automatic: true,
-    restart: "after-work",
-  });
+  const approved = upgrades.active()!;
+  expect(approved).toMatchObject({ status: "approved", automatic: true, restart: "after-work" });
+  // Cancelled before any step started, the release is not offered and approved all over again.
+  await upgrades.cancelRunning(approved.id, "the owner");
+  await updates.checkAgain();
+  expect(upgrades.active()).toBeNull();
 });
 
 const RULESET = JSON.stringify({

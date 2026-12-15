@@ -1,5 +1,62 @@
 # Vorteo changelog
 
+## 26.12.1402 - 2026-12-14
+
+Installs can now be cancelled from the interface, and a stuck upgrade can no longer hold new messages without end. Settings and the sidebar gain Cancel install for a running upgrade, the restart queue's deadlines fire even when another writer touches its journal, and `vorteo cancel-upgrade` ends the Host restart jobs that kept it refusing. Workers gain a macOS menu bar monitor with queue pause and power policies.
+
+- Known limitation: an in-app upgrade from 26.12.1401 or earlier is still run by the installed coordinator, so these fixes apply from the following upgrade. Upgrade such an installation from a terminal with the release installer.
+
+### Fixes
+
+- `vorteo cancel-upgrade --end-host-jobs` ends every unfinished Host restart job with the stuck upgrade it cancels. Use it when a restart requested during the stuck upgrade makes the cancel refuse with "A host job is running" and Installation controls cannot cancel that job.
+- Run `Vorteo Worker Release` tests and Darwin cross-builds on `ubuntu-latest` with `CGO_ENABLED=0` so Worker releases do not fail waiting on congested `macos-15` runners.
+- Prefer Tailscale MagicDNS hostname (falling back to Tailscale IPv4) across `vorteo-worker link` JSON (`endpoint`), `vorteo-worker install`, `/local/status`, and the macOS menu bar companion's **Copy Endpoint** action, including standard macOS Tailscale binary paths when running under `launchd`'s minimal `PATH`.
+- Separate local owner queue pause (`localPaused`) from remote Host drain (`draining`) so a linked Host calling `POST /v1/drain` cannot clear a local pause set from the menu bar monitor.
+- Polish `Vorteo Worker.app` with the Vorteo monochrome template logo in the menu bar and full-color logo in the popover header, high-contrast dark-amber/emerald Pause/Resume button, equal-height telemetry grid tiles, right-aligned preference switches, default-on login startup for both daemon and monitor, and a Quit confirmation dialog that shuts down both the monitor and background daemon.
+- Align `vorteo-worker install` next-step output and `README.md` with the UI button label (**Settings > System > Workers > Add worker**).
+- Avoid `SIGPIPE` (`Broken pipe`) under `set -euo pipefail` on macOS bash 3.2 in `scripts/vorteo-node/install-worker.sh` and `scripts/vorteo-node/install-node.sh` by reading GitHub Releases API JSON from a temporary file instead of piping into `awk`/`grep`, and extracting `profile` with `sed` without piping to `head`.
+- Lead the `README.md` Worker install section with the working build-from-source path ahead of tagged `node-*` release downloads, and remove the em dash in the added prose.
+- Move `<DevEnvironmentRow />` (status plus Ignore Dev, Resume Dev, Retry change, and confirmed Remove) into the System -> Workers legacy Dev container migration card (`environments-page.tsx`) so General -> Installation stays clean while active, ignored, or pending legacy Dev installations retain every lifecycle control.
+- Restore web interface updates for installations that already serve either version of the Vorteo PWA manifest. New exports use a URL based on the manifest's final bytes, and existing clients can still request the old URL.
+- `vorteo cancel-upgrade` no longer refuses a stuck release or source upgrade because of the Host restart job that upgrade created itself. It ends that job with the upgrade, rejected if it was still queued or failed if it had been dispatched, so the job neither restarts the Host later nor keeps new messages held. `--check` says the job will be ended. A restart job that belongs to no targeted upgrade still blocks the cancel, as do a record changed in the last 10 minutes and a running Host build or coordinator handoff.
+- A Host update that was dispatched no longer runs and holds new messages without end when another writer of the shared lifecycle journal, such as service maintenance, saves a record meanwhile. The restart queue read any difference between the journal and its own copy as a lost dispatch, so every deadline path returned early. It now reads the journal again and ends ownership only when the job's own revision or status changed.
+- An upgrade stops waiting for a restart-queue Host job that has not finished within the build deadline plus an hour: it ends the job as far as its phase allows, releases the hold on new messages and fails.
+- Cancel install after the new Host release is selected no longer skips interface publication. The Host restart job is left to finish and record its own outcome; the upgrade stops following it, releases the hold and says what state the Host is in.
+- Cancel install answers within five seconds when the Host accepts the connection and then stalls, and the "has not confirmed" sentence is read from the restart job on each reply instead of being stored, so it goes once the hold is released.
+- A release upgrade cancelled after its approval is not offered again by the update check, so an automatic policy no longer approves it a second time.
+- A cancelled upgrade no longer has Dev build keys written back to its record, and a detached Host build that outlives a cancel holds the upgrade queues until it reports or its deadline passes.
+- Known limitation: no single cap yet releases the hold ten minutes after it began in every phase. A hold while turns finish still follows the finish-turns deadline setting, and a dispatched update can hold through three ten-minute phases.
+
+### Features
+
+- Add a native macOS SwiftUI menu bar companion app (`tools/vorteo-node/macos/VorteoWorkerMenuBar`, built into `Vorteo Worker.app` with system `swiftc`) showing live active and queued jobs, Worker memory usage, system load, power status, one-click queue pause/resume, battery pause toggle, and LaunchAgent auto-start preferences.
+- Add a local-only `0600` Unix domain control socket (`<stateDir>/control.sock`) in `vorteo-worker` serving `/local/status`, `/local/pause`, and `/local/preferences` with audit logging and zero network exposure.
+- Add macOS (`pmset`) and Linux (`/sys/class/power_supply`) power-source detection plus persisted `pauseOnBattery` policy in `config.json` that holds queued jobs while on battery power and dispatches automatically when AC power returns.
+- Add a `Keep machine awake on AC power` preference (`keepAwakeOnAC`, default off) to `vorteo-worker` and the macOS menu bar monitor, backed by a daemon-bound `caffeinate -s -w <pid>` assertion that activates only on AC power and releases cleanly on battery or shutdown.
+- Bundle the macOS menu bar companion (`vorteo-worker-menubar-src.tar.gz`) in Worker GitHub Releases and install it by default during `install-worker.sh` on macOS (with interactive `[Y/n]` prompt and `--no-menu-bar` opt-out, auto-enabled at login).
+- Add a **Copy command** button, JSON-first auto-fill for Worker name, reachable Tailscale `endpoint`, and `profile`, and inline profile explanations/tooltips to the **Settings > System > Workers > Add worker** pairing flow, and include reachable `endpoint` and `name` in `vorteo-worker link` JSON output.
+
+### Improvements
+
+- Upload `scripts/vorteo-node/install-worker.sh` alongside `install.sh` on primary GitHub Releases in `scripts/vorteo-release.mjs` so future releases serve `releases/latest/download/install-worker.sh`.
+- Reattach `/dev/tty` in `scripts/vorteo-node/install-worker.sh` when invoked via `curl | bash` on an interactive terminal while keeping non-interactive and agent runs fail-closed.
+- Remove remaining legacy Dev container references from Settings (`Providers -> Primary connection`, `Providers -> Add provider` / connection details, `Agents -> Browser tools`, `General -> Installation`, `General -> Workspace defaults`, and `Plugins`) so the only place a legacy Dev container appears in Settings is the migration assistant when one is still present.
+- Add prominent `vorteo-worker` installation and pairing instructions directly under `## Install` in `README.md` (covering both tagged `node-*` releases with `SHA256SUMS.txt` verification and building directly from source, `--demo` preview, in-place upgrades, and linking to a Home Host) and update the README Workers overview to match the zero-root single-user and optional `--governor steward` architecture.
+- Refine the root `README.md` with positive feature framing, value-ranked Power Tools leading with **Factories for Every Project**, simplified symmetrical Install and Install a Worker one-liners, legacy-only Dev container framing, a refreshed **Your Own Domain, Privately** section with Mermaid diagram, and a single footer Origin note crediting Paseo.
+- Add **Cancel install** to a release or source upgrade that is approved or running: in the Host's System details, in Updates, on the sidebar install row and on a source upgrade's row. One confirmation, then the install stops at whatever step it is in. Finished steps stay, unfinished ones are marked skipped, nothing is rolled back, and the upgrade's detail names who cancelled.
+- The coordinator handles the cancel in its own process (`cancel-running`) and restarts neither itself nor the Host. It ends the upgrade's Host restart job and releases the hold on new messages before it answers. A job that has not dispatched is cancelled like a queued restart. One still validating fails before the release link switches. One whose new Host release is already selected is left to finish its restart and interface publication, and the upgrade's detail says so.
+- At a safe pause the same button replaces **Cancel remaining steps**. Coordinators report `cancelsRunning`; older ones keep the previous button.
+- A Host agent under full maintenance delegation ends a running upgrade the same way with `management-cancel`.
+- Known limitation: Cancel install is refused, with a sentence that says when to try again, while the installer engine replaces the Host of an installation without Host source updates and while the coordinator handoff runs. Neither process can be stopped from the coordinator, and neither holds new messages.
+- Known limitation: a build or a Dev replacement already running when the cancel lands is not interrupted. It runs out and its result is dropped. Awaited work in the coordinator and a detached Host build hold the upgrade queues until they end.
+
+### Maintenance
+
+- Test each change once. Remove the merge queue so a pull request merges when its required checks pass on an up-to-date branch. A merge to `main` reruns only the required checks. The Ubuntu server tests join the heavy suites, which run nightly, on manual runs and on release tags. The Nix and Container workflows run nightly and on demand.
+- The guarded publisher refuses a pull request that is behind `main` when there is no merge queue, and says to merge `main` into the branch.
+- Known limitation: a regression in a heavy suite surfaces in the next nightly run, not before the merge.
+- Keep the publisher's out-of-date check and the light-routing test assertions in their own helpers so both stay under the lint complexity limit.
+
 ## 26.12.1401 - 2026-12-14
 
 Workers now run without root as one process per user, can defer to a Steward resource governor on shared machines, and install through a single `vorteo-worker` installer that refuses to overwrite existing state. Managed Lean Builders require verified isolation.

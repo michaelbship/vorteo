@@ -1105,6 +1105,12 @@ export function createReleaseUpgradeRuntime(input: {
         return { status: "failed", detail: job.detail };
       return { status: "running", detail: job.detail };
     },
+    // The installer engine's own Host release has no job here; Cancel install refuses it.
+    cancelHostUpdate: (jobId) =>
+      jobId.startsWith(DIRECT_JOB_PREFIX) ? "ended" : restarts.cancelForUpgrade(jobId),
+    releaseHostHold: async (jobId) =>
+      jobId.startsWith(DIRECT_JOB_PREFIX) || (await restarts.releaseHoldNow(jobId)),
+    hostHoldPending: (jobId) => !jobId.startsWith(DIRECT_JOB_PREFIX) && restarts.holdPending(jobId),
     hostRelease() {
       const link = config.deployment?.hostReleaseLink;
       if (directHostUpgrades(config) && link) return realpathSync(link);
@@ -1441,6 +1447,7 @@ export function createReleaseUpgradeRuntime(input: {
         detail: sourceBlocker ?? "",
       },
       upgrades: sourceUpgrades?.list() ?? [],
+      cancelsRunning: true,
     };
   }
 
@@ -1559,6 +1566,8 @@ export function createReleaseUpgradeRuntime(input: {
           : {}),
         // Issue #639: `acknowledge` also dismisses a failed upgrade that was not automatic.
         acknowledgesFailures: true,
+        // Cancel install: `cancel-running` ends an approved or running upgrade at any step.
+        cancelsRunning: true,
       };
     },
   };

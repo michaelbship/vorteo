@@ -2558,6 +2558,74 @@ export class InstallationRestarts {
     return { ...next };
   }
 
+  /**
+   * Ends the Host restart of an upgrade that was cancelled, as far as its phase allows.
+   * Synchronous, so the job is settled before anything else runs.
+   * - "queued": not dispatched (waiting, building or holding turns). Rejected, like a cancelled
+   *   queued restart; the dispatch path rechecks the status after every await and starts nothing.
+   * - "stopped": dispatched, but the installer is still validating. Failed; its next phase check
+   *   refuses before the release link switches, so the Host is unchanged.
+   * - "activating": the release link has switched, or this dispatch keeps no phase receipt to
+   *   tell. The job is left alone. Failing it now would only skip interface publication and
+   *   leave a new daemon behind the old interface, so the restart and publication finish on
+   *   their own and this request records how they end.
+   * - "ended": missing or already finished.
+   * Only the caller's own record stops following the job.
+   */
+  cancelForUpgrade(id: string): "queued" | "stopped" | "activating" | "ended" {
+    this.requireActive();
+    const job = this.jobs.find((candidate) => candidate.id === id);
+    if (!job || !["pending", "approved", "running"].includes(job.status)) return "ended";
+    if (job.status !== "running") {
+      this.replace({
+        ...job,
+        status: "rejected",
+        detail: "Cancelled with its upgrade before dispatch. The Host was not restarted.",
+      });
+      this.candidateChecks.get(id)?.abort();
+      return "queued";
+    }
+    if (this.canObserveHostUpdate(job) && this.readPhase(job)?.phase === "validation") {
+      this.replace({
+        ...job,
+        status: "failed",
+        detail:
+          "Cancelled with its upgrade before the new Host release was selected. The Host was not changed.",
+      });
+      return "stopped";
+    }
+    return "activating";
+  }
+
+  /**
+   * Releases a job's hold on new messages now, also for a job still activating whose upgrade
+   * was cancelled. A drain releases a finished job's hold too, but only when it next starts, and
+   * a drain that is still awaiting a dispatch does not start. The wait is bounded so a Host that
+   * accepts the connection and then stalls cannot keep a cancel from answering. False when the
+   * target has not confirmed; `holdPending` then stays true until a later attempt succeeds.
+   */
+  async releaseHoldNow(id: string, limitMs = 5000): Promise<boolean> {
+    const job = this.jobs.find((candidate) => candidate.id === id);
+    if (!job || job.status === "pending" || job.status === "approved") return false;
+    if (!this.holdPending(id)) return true;
+    await withTimeout(this.releaseCompletedHold(job), limitMs, "Hold release timed out.").catch(
+      () => undefined,
+    );
+    return !this.holdPending(id);
+  }
+
+  /** Whether a dispatched or finished job still holds new messages, as far as is confirmed. */
+  holdPending(id: string): boolean {
+    const job = this.jobs.find((candidate) => candidate.id === id);
+    return Boolean(
+      job &&
+      job.status !== "pending" &&
+      job.status !== "approved" &&
+      (job.finishCurrentTurns || job.continuationCaptureRequested) &&
+      !job.holdReleased,
+    );
+  }
+
   private validateOperationDecisions(
     job: RestartJob,
     decision: RestartDecision,
@@ -4055,10 +4123,19 @@ export class InstallationRestarts {
     }
   }
 
+  /**
+   * The job as journaled now, while this dispatch still owns it: same revision and status.
+   * Other writers share the journal file. Service maintenance saves its records without this
+   * queue's snapshot, so a journal that merely differs from the snapshot is read again instead
+   * of ending ownership. Treating any difference as a lost dispatch made every deadline path
+   * return early, which left the job running and new messages held with nothing to end either.
+   */
   private retainedHostDispatch(job: RestartJob): RestartJob | undefined {
+    if (!isDeepStrictEqual(this.journal.read(), this.snapshot)) this.loadState();
     const current = this.jobs.find((item) => item.id === job.id);
-    if (current?.revision !== job.revision || current.status !== job.status) return undefined;
-    return isDeepStrictEqual(this.journal.read(), this.snapshot) ? current : undefined;
+    return current?.revision === job.revision && current.status === job.status
+      ? current
+      : undefined;
   }
 
   private phaseKey(job: RestartJob): string {
