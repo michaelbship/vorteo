@@ -339,15 +339,24 @@ func cmdLink(args []string) error {
 	if err != nil {
 		return err
 	}
+	listenAddr := store.Config().ListenAddr
+	reachableEndpoint := listenAddr
+	if tsIP := detectTailscaleIPv4(); tsIP != "" && (strings.HasPrefix(listenAddr, "0.0.0.0:") || strings.HasPrefix(listenAddr, "[::]:")) {
+		if idx := strings.LastIndex(listenAddr, ":"); idx >= 0 {
+			reachableEndpoint = tsIP + listenAddr[idx:]
+		}
+	}
 	out := map[string]any{
 		"linked":          true,
 		"hostId":          grant.HostID,
 		"hostFingerprint": grant.Fingerprint,
 		"nodeId":          store.Config().NodeID,
+		"name":            store.Config().Name,
 		"nodeFingerprint": store.FP,
 		"nodeCertPem":     string(certPEM),
 		"profile":         store.Config().Profile,
-		"listenAddr":      store.Config().ListenAddr,
+		"listenAddr":      listenAddr,
+		"endpoint":        reachableEndpoint,
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")

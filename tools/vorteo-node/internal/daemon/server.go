@@ -306,7 +306,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		QueueStats:   &qStats,
 		AuditHeadSeq: seq,
 		AuditHeadID:  headID,
-		Draining:     ps.Draining,
+		Draining:     ps.Draining || ps.LocalPaused || ps.BatteryPaused,
 		TailscaleKey: sys.ProbeTailscaleKey(),
 		ObservedAt:   time.Now().Unix(),
 	}

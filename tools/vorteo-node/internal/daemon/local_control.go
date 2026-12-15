@@ -32,10 +32,13 @@ type LocalStatusResponse struct {
 	StateDir         string                    `json:"stateDir"`
 	PID              int                       `json:"pid"`
 	ActivePeers      int                       `json:"activePeers"`
-	Draining         bool                      `json:"draining"`
-	BatteryPaused    bool                      `json:"batteryPaused"`
-	PauseOnBattery   bool                      `json:"pauseOnBattery"`
-	Power            sys.PowerStatus           `json:"power"`
+	Draining             bool                      `json:"draining"`
+	LocalPaused          bool                      `json:"localPaused"`
+	BatteryPaused        bool                      `json:"batteryPaused"`
+	PauseOnBattery       bool                      `json:"pauseOnBattery"`
+	KeepAwakeOnAC        bool                      `json:"keepAwakeOnAC"`
+	AwakeAssertionActive bool                      `json:"awakeAssertionActive"`
+	Power                sys.PowerStatus           `json:"power"`
 	ActiveJobs       int                       `json:"activeJobs"`
 	QueuedJobs       int                       `json:"queuedJobs"`
 	PausedJobs       int                       `json:"pausedJobs"`
@@ -129,10 +132,13 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		StateDir:         d.Store.Root,
 		PID:              os.Getpid(),
 		ActivePeers:      len(d.Store.ActivePeers()),
-		Draining:         ps.Draining,
-		BatteryPaused:    batteryPaused,
-		PauseOnBattery:   cfg.PauseOnBattery,
-		Power:            power,
+		Draining:             ps.Draining,
+		LocalPaused:          ps.LocalPaused,
+		BatteryPaused:        batteryPaused,
+		PauseOnBattery:       cfg.PauseOnBattery,
+		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
+		AwakeAssertionActive: ps.AwakeAssertionActive,
+		Power:                power,
 		ActiveJobs:       ps.ActiveJobs,
 		QueuedJobs:       ps.QueuedJobs,
 		PausedJobs:       ps.PausedJobs,
@@ -164,7 +170,7 @@ func (d *NodeDaemon) handleLocalPause(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	d.Scheduler.SetDraining(req.Paused)
+	d.Scheduler.SetLocalPaused(req.Paused)
 	action := "local.resume"
 	if req.Paused {
 		action = "local.pause"
@@ -181,15 +187,23 @@ func (d *NodeDaemon) handleLocalPause(w http.ResponseWriter, r *http.Request) {
 func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		PauseOnBattery *bool `json:"pauseOnBattery,omitempty"`
+		KeepAwakeOnAC  *bool `json:"keepAwakeOnAC,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if req.PauseOnBattery != nil {
-		nextVal := *req.PauseOnBattery
+	if req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil {
+		meta := map[string]string{}
 		if err := d.Store.UpdateConfig(func(c *identity.Config) error {
-			c.PauseOnBattery = nextVal
+			if req.PauseOnBattery != nil {
+				c.PauseOnBattery = *req.PauseOnBattery
+				meta["pauseOnBattery"] = boolString(*req.PauseOnBattery)
+			}
+			if req.KeepAwakeOnAC != nil {
+				c.KeepAwakeOnAC = *req.KeepAwakeOnAC
+				meta["keepAwakeOnAC"] = boolString(*req.KeepAwakeOnAC)
+			}
 			return nil
 		}); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, err.Error())
@@ -200,9 +214,7 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 			Decision: "allowed",
 			HostID:   "local-companion",
 			Tenant:   "local",
-			Metadata: map[string]string{
-				"pauseOnBattery": boolString(nextVal),
-			},
+			Metadata: meta,
 		})
 	}
 	writeJSON(w, http.StatusOK, d.buildLocalStatus())

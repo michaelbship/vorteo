@@ -53,9 +53,27 @@ struct LaunchAgentController {
         reloadWorkerLaunchAgent(startNow: true)
     }
 
+    /// Stops the background Vorteo Worker LaunchAgent cleanly without KeepAlive respawning it.
+    func stopWorkerDaemon() {
+        let uid = getuid()
+        _ = run("/bin/launchctl", ["bootout", "gui/\(uid)/\(Self.workerLabel)"])
+    }
+
     func menuBarAutoStartEnabled() -> Bool {
         guard let dict = readPlist(at: menuBarPlistPath) else { return false }
         return (dict["RunAtLoad"] as? Bool) ?? false
+    }
+
+    /// Ensures menu bar login auto-start defaults to ON on first launch unless the user
+    /// explicitly opted out previously.
+    func ensureMenuBarDefaultAutoStart() {
+        let defaults = UserDefaults.standard
+        let prefKey = "vorteo.menubar.autoStartInitialized"
+        guard !defaults.bool(forKey: prefKey) else { return }
+        defaults.set(true, forKey: prefKey)
+        if !FileManager.default.fileExists(atPath: menuBarPlistPath) {
+            try? setMenuBarAutoStart(true)
+        }
     }
 
     func setMenuBarAutoStart(_ enabled: Bool) throws {

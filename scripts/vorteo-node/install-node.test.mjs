@@ -565,7 +565,7 @@ fi
         encoding: "utf8",
         env: {
           ...process.env,
-          PATH: `${shimDir}:${process.env.PATH ?? ""}`,
+          PATH: `${shimDir}:/usr/bin:/bin`,
         },
         stdio: "pipe",
       },

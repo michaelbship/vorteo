@@ -116,7 +116,7 @@ Preview the animated setup first with `--demo`:
 curl -fsSL https://github.com/terran-labs/vorteo/releases/download/node-26.12.14-beta.9/install-worker.sh | bash -s -- --demo
 ```
 
-The installer automatically resolves and SHA-256-verifies the latest `vorteo-worker` binary, registers the background service (LaunchAgent or systemd), and detects Steward when present. Once the next stable Vorteo release is promoted, `releases/latest/download/install-worker.sh` works with no version tag. Pair the Worker from **Settings > System > Workers > Link worker** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Workers operations](docs/workers.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
+The installer automatically resolves and SHA-256-verifies the latest `vorteo-worker` binary, registers the background service (LaunchAgent or systemd), and detects Steward when present. Once the next stable Vorteo release is promoted, `releases/latest/download/install-worker.sh` works with no version tag. Pair the Worker from **Settings > System > Workers > Add worker** on your Home Host, and rerun the same command anytime to upgrade in place while keeping its ECDSA identity, linked Hosts, and signed audit chain. See [Workers operations](docs/workers.md#9-installation-operations-and-independent-self-updater) for `scoped-user` directory jails, offline payloads, and source builds.
 
 ### Instructions for installation agents
 

@@ -156,6 +156,13 @@ jobs:
           cp scripts/vorteo-node/install-worker.sh release-artifacts/install-worker.sh
           cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
           chmod +x release-artifacts/install-worker.sh release-artifacts/install-node.sh
+          # Package the lightweight macOS SwiftUI menu bar companion sources + brand icons.
+          MENUBAR_STAGE="$(mktemp -d)"
+          cp -R tools/vorteo-node/macos/VorteoWorkerMenuBar "${MENUBAR_STAGE}/VorteoWorkerMenuBar"
+          mkdir -p "${MENUBAR_STAGE}/VorteoWorkerMenuBar/Assets"
+          cp packages/app/assets/brand/vorteo-color.png packages/app/assets/brand/vorteo-dark.png "${MENUBAR_STAGE}/VorteoWorkerMenuBar/Assets/"
+          tar -czf release-artifacts/vorteo-worker-menubar-src.tar.gz -C "${MENUBAR_STAGE}" VorteoWorkerMenuBar
+          rm -rf "${MENUBAR_STAGE}"
           printf '%s\n' "$VER" > release-artifacts/VERSION
           (cd release-artifacts && sha256sum vorteo-worker-* vorteo-node-* install-worker.sh install-node.sh > SHA256SUMS.txt)
 
