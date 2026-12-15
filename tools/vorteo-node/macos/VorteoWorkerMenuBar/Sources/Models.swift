@@ -38,11 +38,17 @@ struct LocalStatusResponse: Codable, Equatable {
     let pauseOnBattery: Bool
     let keepAwakeOnAC: Bool?
     let awakeAssertionActive: Bool?
+    let allowHostUpdates: Bool?
+    let updateState: String?
+    let updateError: String?
     let power: PowerStatus
 
     var isLocallyPaused: Bool { localPaused ?? false }
     var isKeepAwakeOnAC: Bool { keepAwakeOnAC ?? false }
     var isAwakeAssertionActive: Bool { awakeAssertionActive ?? false }
+    var isUpdating: Bool {
+        updateState == "checking" || updateState == "draining" || updateState == "applying"
+    }
     let activeJobs: Int
     let queuedJobs: Int
     let pausedJobs: Int

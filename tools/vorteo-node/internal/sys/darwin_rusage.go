@@ -26,6 +26,21 @@ static int vorteo_pid_rusage(int pid, uint64_t *rss_bytes, uint64_t *cpu_ns) {
 */
 import "C"
 
+// MeasureProcessGroup sums physical memory footprint and CPU time across all processes in pgid.
+func MeasureProcessGroup(pgid int) ProcessTreeUsage {
+	pids := listGroupPIDs(pgid)
+	var usage ProcessTreeUsage
+	for _, pid := range pids {
+		rss, cpuSec, ok := pidRusage(pid)
+		if ok {
+			usage.RSSBytes += rss
+			usage.CPUTimeSec += cpuSec
+			usage.ProcCount++
+		}
+	}
+	return usage
+}
+
 // pidRusage returns physical memory footprint (bytes) and CPU time (seconds) for pid.
 // Uses mach_timebase_info (125/3 on Apple Silicon) to convert Mach ticks accurately.
 func pidRusage(pid int) (rssBytes int64, cpuSec float64, ok bool) {

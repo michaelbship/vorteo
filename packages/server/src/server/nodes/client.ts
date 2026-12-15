@@ -71,6 +71,8 @@ export interface NodeWireStatus {
   auditHeadSeq: number;
   auditHeadId?: string;
   draining: boolean;
+  updateState?: string;
+  updateError?: string;
   tailscaleKey?: {
     dnsName?: string;
     expiresAt?: number;
@@ -357,6 +359,20 @@ export class NodeMtlsClient {
 
   setDrain(target: NodeTargetConfig, draining: boolean): Promise<unknown> {
     return this.requestJson(target, "POST", "/v1/drain", { draining }, 10_000);
+  }
+
+  requestUpdate(
+    target: NodeTargetConfig,
+    options?: { tag?: string; channel?: "beta" | "stable"; dryRun?: boolean },
+  ): Promise<{
+    accepted: boolean;
+    status: string;
+    currentVersion: string;
+    targetVersion?: string;
+    channel?: string;
+    message?: string;
+  }> {
+    return this.requestJson(target, "POST", "/v1/update", options ?? {}, 45_000);
   }
 
   async pushFile(

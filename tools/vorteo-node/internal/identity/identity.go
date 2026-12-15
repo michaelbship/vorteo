@@ -69,8 +69,18 @@ type Config struct {
 	GovernorWrapMinMiB  int64                     `json:"governorWrapMinMiB,omitempty"`  // minimum job MiB to wrap (default 4096)
 	AllowedRoots        []string                  `json:"allowedRoots,omitempty"`        // default roots for scoped-user
 	DefaultRoot         string                    `json:"defaultRoot,omitempty"`
-	PauseOnBattery      bool                      `json:"pauseOnBattery,omitempty"` // pause admitting queued jobs while on battery power
-	KeepAwakeOnAC       bool                      `json:"keepAwakeOnAC,omitempty"`  // prevent system sleep while on AC power
+	PauseOnBattery      bool                      `json:"pauseOnBattery,omitempty"`   // pause admitting queued jobs while on battery power
+	KeepAwakeOnAC       bool                      `json:"keepAwakeOnAC,omitempty"`    // prevent system sleep while on AC power
+	AllowHostUpdates    *bool                     `json:"allowHostUpdates,omitempty"` // allow linked Hosts to initiate signed self-updates (default true on full-user)
+}
+
+// HostUpdatesAllowed reports whether linked Hosts are permitted to trigger signed
+// self-updates via POST /v1/update. Defaults to true for full-user, false for scoped-user.
+func (c Config) HostUpdatesAllowed() bool {
+	if c.AllowHostUpdates != nil {
+		return *c.AllowHostUpdates
+	}
+	return c.Profile == protocol.ProfileFullUser
 }
 
 type fileMeta struct {

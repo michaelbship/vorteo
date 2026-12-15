@@ -38,9 +38,12 @@ jobs:
     outputs:
       channel: ${{ steps.meta.outputs.channel }}
       version: ${{ steps.meta.outputs.version }}
+      update_pub_key: ${{ steps.meta.outputs.update_pub_key }}
     steps:
-      - name: Compute release version and channel once
+      - name: Compute release version, channel, and public verify key once
         id: meta
+        env:
+          VORTEO_NODE_RELEASE_KEY: ${{ secrets.VORTEO_NODE_RELEASE_KEY }}
         shell: bash
         run: |
           set -euo pipefail
@@ -54,8 +57,16 @@ jobs:
               VER="${DATE_PART}-beta.${GITHUB_RUN_NUMBER}"
             fi
           fi
+          KEY_CLEAN="$(printf '%s' "${VORTEO_NODE_RELEASE_KEY:-}" | tr -d '[:space:]')"
+          if [ "${#KEY_CLEAN}" -ne 128 ]; then
+            echo "ERROR: VORTEO_NODE_RELEASE_KEY must be a 128-char hex Ed25519 private key (got length ${#KEY_CLEAN})." >&2
+            exit 1
+          fi
+          # In Go crypto/ed25519, the 64-byte private key ends with the 32-byte public key.
+          PUB_HEX="${KEY_CLEAN:64:64}"
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "update_pub_key=$PUB_HEX" >> "$GITHUB_OUTPUT"
 
   test:
     runs-on: ubuntu-latest
@@ -88,7 +99,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }}" \
+          go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }} -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.DefaultUpdatePublicKey=${{ needs.prepare.outputs.update_pub_key }}" \
             -o "dist/vorteo-worker-darwin-${{ matrix.goarch }}" ./cmd/vorteo-worker
       - uses: actions/upload-artifact@v4
         with:
@@ -114,7 +125,7 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }}" \
+          go build -trimpath -ldflags "-s -w -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.BuildVersion=${{ needs.prepare.outputs.version }} -X github.com/terran-labs/vorteo/tools/vorteo-node/internal/daemon.DefaultUpdatePublicKey=${{ needs.prepare.outputs.update_pub_key }}" \
             -o "dist/vorteo-worker-linux-${{ matrix.goarch }}" ./cmd/vorteo-worker
       - uses: actions/upload-artifact@v4
         with:

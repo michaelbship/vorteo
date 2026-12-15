@@ -10,11 +10,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
 	"text/template"
+	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 )
@@ -247,28 +249,118 @@ WantedBy={{if .SystemWide}}multi-user.target{{else}}default.target{{end}}
 	return out.String(), nil
 }
 
+const systemctlCommandTimeout = 120 * time.Second
+
+var validSystemdUnitRE = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
+
+func systemdUnitName() (string, error) {
+	custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL"))
+	if custom == "" {
+		return "vorteo-node.service", nil
+	}
+	if !validSystemdUnitRE.MatchString(custom) {
+		return "", fmt.Errorf("invalid VORTEO_NODE_SERVICE_LABEL %q", custom)
+	}
+	if strings.HasSuffix(custom, ".service") {
+		return custom, nil
+	}
+	return custom + ".service", nil
+}
+
+func systemdUnitPath() string {
+	unitName, err := systemdUnitName()
+	if err != nil {
+		return ""
+	}
+	if os.Geteuid() == 0 {
+		sysUnit := "/etc/systemd/system/" + unitName
+		if _, err := os.Stat(sysUnit); err == nil {
+			return sysUnit
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		userUnit := filepath.Join(home, ".config", "systemd", "user", unitName)
+		if _, err := os.Stat(userUnit); err == nil {
+			return userUnit
+		}
+	}
+	return ""
+}
+
+// ServiceExecutablePath parses the registered systemd unit's ExecStart executable path.
+func ServiceExecutablePath() string {
+	unitPath := systemdUnitPath()
+	if unitPath == "" {
+		return ""
+	}
+	b, err := os.ReadFile(unitPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "ExecStart=") {
+			fields := strings.Fields(strings.TrimPrefix(trimmed, "ExecStart="))
+			if len(fields) > 0 {
+				return fields[0]
+			}
+		}
+	}
+	return ""
+}
+
+// IsServiceRegistered reports whether a managed Linux systemd unit exists for this Worker.
+func IsServiceRegistered() bool {
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return false
+	}
+	return systemdUnitPath() != ""
+}
+
+// LaunchDetachedConfirm is intentionally disabled on Linux until verified on a real systemd host (N6).
+func LaunchDetachedConfirm(_, _, _ string) error {
+	return errors.New("host-initiated remote self-updates are not yet supported on linux; run 'vorteo-worker update' locally")
+}
+
+// CleanupDetachedConfirm is a no-op on Linux.
+func CleanupDetachedConfirm(_, _ string) {}
+
+// SweepConfirmPlists is a no-op on Linux.
+func SweepConfirmPlists(_, _ string) {}
+
 // RestartRegisteredService restarts the registered Linux systemd unit if installed.
 func RestartRegisteredService() (restarted bool, err error) {
 	bin, err := exec.LookPath("systemctl")
 	if err != nil {
 		return false, nil
 	}
+	unitName, err := systemdUnitName()
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), systemctlCommandTimeout)
+	defer cancel()
 	if os.Geteuid() == 0 {
-		if _, err := os.Stat("/etc/systemd/system/vorteo-node.service"); err == nil {
-			out, err := exec.Command(bin, "restart", "vorteo-node.service").CombinedOutput()
+		if _, err := os.Stat("/etc/systemd/system/" + unitName); err == nil {
+			cmd := exec.CommandContext(ctx, bin, "restart", unitName)
+			cmd.WaitDelay = 3 * time.Second
+			out, err := cmd.CombinedOutput()
 			if err != nil {
-				return true, fmt.Errorf("systemctl restart vorteo-node.service: %w (%s)", err, strings.TrimSpace(string(out)))
+				return true, fmt.Errorf("systemctl restart %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
 			}
 			return true, nil
 		}
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		unit := filepath.Join(home, ".config", "systemd", "user", "vorteo-node.service")
+		unit := filepath.Join(home, ".config", "systemd", "user", unitName)
 		if _, err := os.Stat(unit); err == nil {
-			out, err := exec.Command(bin, "--user", "restart", "vorteo-node.service").CombinedOutput()
+			cmd := exec.CommandContext(ctx, bin, "--user", "restart", unitName)
+			cmd.WaitDelay = 3 * time.Second
+			out, err := cmd.CombinedOutput()
 			if err != nil {
-				return true, fmt.Errorf("systemctl --user restart vorteo-node.service: %w (%s)", err, strings.TrimSpace(string(out)))
+				return true, fmt.Errorf("systemctl --user restart %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
 			}
 			return true, nil
 		}
@@ -282,22 +374,26 @@ func CheckRegisteredServiceRunning(ctx context.Context) error {
 	if err != nil {
 		return nil
 	}
+	unitName, err := systemdUnitName()
+	if err != nil {
+		return err
+	}
 	if os.Geteuid() == 0 {
-		if _, err := os.Stat("/etc/systemd/system/vorteo-node.service"); err == nil {
-			out, err := exec.CommandContext(ctx, bin, "is-active", "vorteo-node.service").CombinedOutput()
+		if _, err := os.Stat("/etc/systemd/system/" + unitName); err == nil {
+			out, err := exec.CommandContext(ctx, bin, "is-active", unitName).CombinedOutput()
 			if err != nil || strings.TrimSpace(string(out)) != "active" {
-				return fmt.Errorf("systemd vorteo-node.service is not active (%s)", strings.TrimSpace(string(out)))
+				return fmt.Errorf("systemd %s is not active (%s)", unitName, strings.TrimSpace(string(out)))
 			}
 			return nil
 		}
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		unit := filepath.Join(home, ".config", "systemd", "user", "vorteo-node.service")
+		unit := filepath.Join(home, ".config", "systemd", "user", unitName)
 		if _, err := os.Stat(unit); err == nil {
-			out, err := exec.CommandContext(ctx, bin, "--user", "is-active", "vorteo-node.service").CombinedOutput()
+			out, err := exec.CommandContext(ctx, bin, "--user", "is-active", unitName).CombinedOutput()
 			if err != nil || strings.TrimSpace(string(out)) != "active" {
-				return fmt.Errorf("systemd user vorteo-node.service is not active (%s)", strings.TrimSpace(string(out)))
+				return fmt.Errorf("systemd user %s is not active (%s)", unitName, strings.TrimSpace(string(out)))
 			}
 		}
 	}

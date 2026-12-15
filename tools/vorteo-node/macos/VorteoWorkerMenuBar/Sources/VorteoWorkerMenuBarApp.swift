@@ -428,6 +428,7 @@ struct WorkerPopoverView: View {
 
     private var statusColor: Color {
         guard vm.isReachable, let st = vm.status else { return .secondary }
+        if st.isUpdating { return .purple }
         if st.isLocallyPaused || st.draining || st.batteryPaused { return .orange }
         if st.activeJobs > 0 { return .green }
         return .blue
@@ -435,6 +436,7 @@ struct WorkerPopoverView: View {
 
     private var statusLabel: String {
         guard vm.isReachable, let st = vm.status else { return "Stopped" }
+        if st.isUpdating { return "Updating" }
         if st.isLocallyPaused { return "Paused" }
         if st.draining { return "Remote Drain" }
         if st.batteryPaused { return "Battery Pause" }

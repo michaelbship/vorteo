@@ -144,6 +144,7 @@ import {
   NodesRefreshRequestSchema,
   NodesAuditListRequestSchema,
   NodesDrainRequestSchema,
+  NodesUpdateRequestSchema,
   NodesListResponseSchema,
   NodesPairCreateResponseSchema,
   NodesRegisterResponseSchema,
@@ -151,6 +152,7 @@ import {
   NodesRefreshResponseSchema,
   NodesAuditListResponseSchema,
   NodesDrainResponseSchema,
+  NodesUpdateResponseSchema,
 } from "./nodes.js";
 export * from "./nodes.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
@@ -4409,6 +4411,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   NodesRefreshRequestSchema,
   NodesAuditListRequestSchema,
   NodesDrainRequestSchema,
+  NodesUpdateRequestSchema,
 
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
@@ -4912,6 +4915,8 @@ export const ServerInfoStatusPayloadSchema = z
         hostMultiplexing: z.boolean().optional(),
         // COMPAT(executionNodes): added 2026-12-13; advertises vorteo-node execution targets and multi-node workspaces.
         executionNodes: z.boolean().optional(),
+        // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+        executionNodeUpdate: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -9060,6 +9065,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   NodesRefreshResponseSchema,
   NodesAuditListResponseSchema,
   NodesDrainResponseSchema,
+  NodesUpdateResponseSchema,
 
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,
