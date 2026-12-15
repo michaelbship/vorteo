@@ -432,13 +432,18 @@ export class ReleaseUpdates {
     }
     if (!latest) return;
     // One question per release: a release already declined, installed or tried is not offered
-    // again. The owner can still start it from Settings.
+    // again. The owner can still start it from Settings. A cancelled record counts once it was
+    // approved, even with no step started: only a cancel ends an approved upgrade, and offering
+    // it again would let the automatic policy approve what was just cancelled. Offers withdrawn
+    // or refused while pending were never approved and are offered again.
     const seen = this.upgrades
       .list()
       .some(
         (item) =>
           item.release === latest.release &&
-          (item.status !== "cancelled" || item.steps.some((step) => step.startedAt)),
+          (item.status !== "cancelled" ||
+            item.approvedAt !== undefined ||
+            item.steps.some((step) => step.startedAt)),
       );
     if (seen) return;
     // A source upgrade or another coordinator job holds release upgrades off; the next check

@@ -166,11 +166,14 @@ export function CoordinatorFollowCard({ client }: { client: InstallationClient |
   );
 }
 
-/** A pending or running upgrade in Installation controls. Details live in Vorteo updates. */
+/**
+ * The install under way, in the Host's System details beside the Host restart it requested, so
+ * Cancel install is where the owner watches it. A pending upgrade is decided in Updates.
+ */
 export function InstallationUpgradeCard({ client }: { client: InstallationClient | null }) {
   const status = useInstallationUpgradeStatus(client);
   const upgrade = activeUpgrade(status.data);
-  if (!client || !status.data || !upgrade) return null;
+  if (!client || !status.data || !upgrade || upgrade.status === "pending") return null;
   return (
     <View style={[styles.cardBody, settingsStyles.rowBorder]} testID="installation-upgrade-card">
       <InstallationUpgradeDetails client={client} upgrade={upgrade} status={status.data} />
@@ -452,10 +455,29 @@ export function confirmWaitAction(action: "cancel-remaining" | "defer-dev") {
   });
 }
 
+/** The one confirmation before Cancel install, for release and source upgrades alike. */
+export function confirmCancelInstall() {
+  return confirmDialog({
+    title: "Cancel this install?",
+    message:
+      "The install stops now. Steps that already finished stay installed and nothing is rolled back. New messages are no longer held. If the Host has already switched to the new release, its restart and interface update finish on their own. If another step stops part way, check the installation afterwards by running vorteo doctor in a terminal.",
+    confirmLabel: "Cancel install",
+    cancelLabel: "Keep installing",
+    destructive: true,
+  });
+}
+
+/** Decisions that stop an install; never styled as the primary action. */
+const STOPS: ReadonlySet<UpgradeDecision["decision"]> = new Set([
+  "cancel-remaining",
+  "cancel-running",
+]);
+
 const DECISION_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
   "approve-after-work": "Install after current work",
   reject: "Skip this release",
   "cancel-remaining": "Cancel remaining steps",
+  "cancel-running": "Cancel install",
   "defer-dev": "Defer Dev",
   "retry-wait": "Retry",
 };
@@ -486,6 +508,7 @@ export function UpgradeDecisionButtons({
       if (decision === "cancel-remaining" || decision === "defer-dev") {
         if (!(await confirmWaitAction(decision))) return;
       }
+      if (decision === "cancel-running" && !(await confirmCancelInstall())) return;
       if (decision === "approve" && canWait) {
         const confirmed = await confirmDialog({
           title: `Install Vorteo ${releaseVersionLabel(upgrade.release)} now?`,
@@ -520,7 +543,7 @@ export function UpgradeDecisionButtons({
               key={decision}
               decision={decision}
               primary={
-                decision !== "cancel-remaining" &&
+                !STOPS.has(decision) &&
                 (statusButton ? decision === "approve" : decision === decisions[0])
               }
               size={controlSize}

@@ -3643,8 +3643,18 @@ export function createInstallationServer(
       })
       .then((upgrade) => res.status(201).json(upgrade), next);
   });
-  app.post("/api/installation/owner/upgrades/:id/decision", (req, res) => {
+  app.post("/api/installation/owner/upgrades/:id/decision", (req, res, next) => {
     const decision = UpgradeDecisionSchema.parse(req.body);
+    if (decision.decision === "cancel-running") {
+      // Cancel install ends the Host job and releases its hold before it answers.
+      void requireUpgrades()
+        .cancelRunning(req.params.id, "the owner")
+        .then((upgrade) => {
+          void drainRestarts();
+          return res.json(upgrade);
+        }, next);
+      return;
+    }
     res.json(requireUpgrades().decide(req.params.id, decision.revision, decision.decision));
     void drainRestarts();
   });
@@ -3719,6 +3729,8 @@ export function createInstallationServer(
     )
       .then((sourceUpgrades) => {
         if (!sourceUpgrades) throw new RestartRequestError("Source upgrades are unavailable");
+        if (decision.decision === "cancel-running")
+          return sourceUpgrades.cancelRunning(id, "the owner");
         return sourceUpgrades.decide(id, decision.revision, decision.decision);
       })
       .then((upgrade) => {
