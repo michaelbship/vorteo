@@ -1,5 +1,39 @@
 # Vorteo changelog
 
+## 26.12.1500 - 2026-12-15
+
+The terminal installer can now upgrade an installation that still uses the legacy Host source update layout: after one confirmation it converts it to the standard layout, with every change journaled and restored on failure, and a look-only mode shows what it reads before anything changes. An installation's wind-down notice is told once, idle threads are told to check background work a restart stopped, and the legacy Dev migration wizard can stop the container itself.
+
+- Known limitation: the layout conversion has run against a simulated launchd only; run it with `--plan-only` first.
+- Known limitation: do not retire a production Dev container with this build; converting a running container can be refused repeatedly.
+
+### Fixed
+
+- Stop an installation's wind-down from telling the same thread to finish over and over. Some providers deliver the notice as a new turn of their own once the working turn ends; that turn counted as untold, was sent the notice again, and so on until the stop time, which held the restart and filled the conversation with copies. The turn that delivers the notice now counts as told.
+- Stop the waiting update card from overlapping an expanded Open questions or Live previews section in the sidebar. The card's measured height now comes out of the room those sections may take, so they scroll above it instead of running underneath.
+- Keep the sub-agents card's name visible. The labelled **Clear finished (N)** heading button left the heading too little room, so the heading hid its title. The button is now its sweep icon alone, with a tooltip reading "Clear finished (N)".
+- Show one **Advanced** group at the end of the Agents settings section. The terminal agent hooks toggle moved out of its own Advanced group under Terminal profiles and now sits with Metadata generation; search and links to the hooks row open the shared group.
+- The legacy Dev migration wizard no longer sends the owner to Docker to stop the container. With the container running, **Move data to Host** asks for confirmation (naming any Dev agents that will be interrupted), then the Host stops the container by ID and copies its data. Deleting the container stops it the same way, and keeping it as a Node starts it again when it was stopped.
+- After the Dev container is removed, the wizard offers **Quit Docker**. The Host quits Docker Desktop on macOS only after confirmation, only for a Docker Desktop engine, and only when no other container is running. The confirmation says that quitting cuts off any image build in progress.
+
+### Changed
+
+- "System needs attention" in the sidebar is a button again, not a foldable section. It shows the count and a right-facing arrow and opens the System health list. The waiting Vorteo update card returns to its previous place below Open questions, and the "Open System health" link and per-item lines are gone from the sidebar.
+- Draw the working ring smaller where it sits on an icon's corner (project icons, agent icons in tabs and lists): 8pt with its knockout margin, the footprint of the corner dot, instead of the full 12pt ring. Rings that have a slot of their own keep their size.
+
+### Fixes
+
+- A thread that is idle while it waits on a background shell, monitor or subagent is now told to check on that work after an installation restart. The restart ends the work with the provider process, and the thread previously stayed asleep until someone opened it, because only threads with a turn in flight got a continuation.
+- The one-command installer now upgrades an installation that kept Host source updates instead of sending its owner to Settings. The upgrade converts it to the standard installer layout after the same single confirmation: Host releases are selected through `host-current` beside the releases the installer builds, the coordinator configuration loses `sourceUpdates`, the interface is served from the installed release, and the Host launcher stops selecting managed releases. Later upgrades, from the terminal or the interface, take the one path every installation uses.
+- The conversion stops the coordinator and the Host together and journals each change before making it. If either service does not become ready, the configuration, the Host service file and the release links go back and both services must answer again. An installer that was killed part way is recovered by the next run before anything else, so one rerun restores and converts.
+- A configuration saved again while the new coordinator ran is never restored over silently: the saved file is kept, its changes are carried into the previous layout when the previous release accepts them, and the failure message says what happened.
+- Anything the conversion depends on that is not as expected is refused before a change, naming the file and value. Service definitions are read with `plutil` and compared exactly, and a loaded launchd job that differs from its file is refused.
+- `install.sh --plan-only` prints everything an upgrade reads on an existing installation, then the plan or refusal, and changes nothing. No token, hash or other secret is printed.
+- A killed conversion is undone only where the installation is still as that run left it. One the installation has moved on from is set aside untouched. The conversion journal and its backups are synced to disk before each change, a takeover of interface upgrades is journaled with it, and a restore loads both services even when one does not answer.
+- An upgrade lock left by an installer that no longer runs is taken over automatically; the lock now records the process start time.
+- A launchd service that an interrupted installer left unloaded is loaded from its file on the next restart instead of failing.
+- The Host stops a legacy Dev container with `docker container stop -t 90`. Docker 24 and earlier reject the long `--timeout` spelling, so every Host-issued stop failed there with "The local Docker operation did not complete".
+
 ## 26.12.1404 - 2026-12-14
 
 A legacy Dev container can now be retired safely: its conversations move to the Host as closed, clearly marked history, and nothing it contains can act on the Host. Workers are now called Vorteo Nodes, a running thread's Nodes can be changed live, the macOS menu bar monitor is redesigned and reports power state truthfully, and a Lean Factory read failure no longer crashes the Host daemon.

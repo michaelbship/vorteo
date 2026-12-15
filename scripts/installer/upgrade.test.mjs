@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -13,6 +14,7 @@ import {
 } from "node:fs";
 import { devNull } from "node:os";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { InstallationRestarts } from "../../packages/server/src/server/execution-installation/restarts.ts";
 import { readLabInstallerConflict } from "../../packages/server/src/server/execution-installation/lab-installer-conflict.ts";
@@ -21,7 +23,14 @@ import { effectiveConfigModule } from "./dev-participation.mjs";
 import { installationStatus } from "./apply.mjs";
 import { packHostRelease } from "./dev-release.mjs";
 import { fakeContext, fakeRunner } from "./fakes.mjs";
-import { AGENT_SCRIPT, INSTALLATION_SKILL } from "./host-installation.mjs";
+import {
+  AGENT_SCRIPT,
+  COORDINATOR_ENTRYPOINT,
+  INSTALLATION_SKILL,
+  SUPERVISOR_ENTRYPOINT,
+  WEB_DIST,
+} from "./host-installation.mjs";
+import { plist as renderLaunchAgent } from "./launchd.mjs";
 import { pointLink } from "./steps.mjs";
 import {
   UPGRADE_JOURNAL,
@@ -30,6 +39,7 @@ import {
   compareVersions,
   createUpgradePlan,
   describeInstalled,
+  describeUpgradeInspection,
   FOLLOW_KEEP_OPEN,
   FOLLOW_RESTART_NOTICE,
   followHostRelease,
@@ -162,12 +172,126 @@ function oldInstallation(context, { devContainer = false, adoptHost = false, sou
   return paths;
 }
 
+/** A launchd agent definition of the shape launchd.mjs writes, as plutil would read it. */
+function parsePlist(text) {
+  const tokens = text.match(
+    /<(key|string|integer)>[^<]*<\/\1>|<(?:dict|array)>|<\/(?:dict|array)>|<(?:true|false)\/>/g,
+  );
+  let at = 0;
+  const value = () => {
+    const token = tokens[at++];
+    if (token === "<dict>") {
+      const entries = {};
+      while (tokens[at] !== "</dict>") {
+        const key = tokens[at++].replace(/<\/?key>/g, "");
+        entries[key] = value();
+      }
+      at += 1;
+      return entries;
+    }
+    if (token === "<array>") {
+      const items = [];
+      while (tokens[at] !== "</array>") items.push(value());
+      at += 1;
+      return items;
+    }
+    if (token.startsWith("<string>")) return token.slice(8, -9);
+    if (token.startsWith("<integer>")) return Number(token.slice(9, -10));
+    return token === "<true/>";
+  };
+  return value();
+}
+
+function renderPlist(value) {
+  if (typeof value === "string") return `<string>${value}</string>`;
+  if (typeof value === "number") return `<integer>${value}</integer>`;
+  if (typeof value === "boolean") return value ? "<true/>" : "<false/>";
+  if (Array.isArray(value)) return `<array>${value.map(renderPlist).join("")}</array>`;
+  return `<dict>${Object.entries(value)
+    .map(([key, item]) => `<key>${key}</key>${renderPlist(item)}`)
+    .join("")}</dict>`;
+}
+
+/**
+ * launchd and plutil as they behave, for `machine({ launchd: true })`. A label is loaded or
+ * not: `print` and `kickstart` fail on one that is not, `bootstrap` fails on one that is, and a
+ * loaded job keeps the definition it was loaded with until it is booted out. `state.intercept`
+ * sees each launchctl command before it takes effect; returning a promise that never settles
+ * stands for an installer killed at that point.
+ */
+function launchdRules(state, paths) {
+  const labelOf = (target) => path.basename(String(target), ".plist").split("/").at(-1);
+  const launchctl = (verb, effect) => [
+    `launchctl ${verb}`,
+    async (args) => {
+      const hold = state.intercept?.(verb, labelOf(args.at(-1)));
+      if (hold) await hold;
+      return effect(args);
+    },
+  ];
+  const coordinatorStarted = (label) => {
+    const onPrevious = realpathSync(paths().coordinatorReleaseLink).endsWith(OLD);
+    if (label.endsWith(".installation") && (state.coordinatorStarts || onPrevious)) state.pid += 1;
+    state.coordinatorStarted?.(label);
+  };
+  return [
+    launchctl("print", (args) => {
+      const job = state.loaded.get(labelOf(args[1]));
+      if (!job) return new Error("Could not find service");
+      const environment = Object.entries(job.definition.EnvironmentVariables ?? {});
+      return [
+        `${args[1]} = {`,
+        `\tpath = ${job.file}`,
+        "\targuments = {",
+        ...job.definition.ProgramArguments.map((item) => `\t\t${item}`),
+        "\t}",
+        "\tenvironment = {",
+        ...environment.map(([key, item]) => `\t\t${key} => ${item}`),
+        `\t\tXPC_SERVICE_NAME => ${labelOf(args[1])}`,
+        "\t}",
+        "\tpid = 1",
+        "}",
+      ].join("\n");
+    }),
+    launchctl("bootout", (args) =>
+      state.loaded.delete(labelOf(args[1])) ? "" : new Error("No such process"),
+    ),
+    launchctl("bootstrap", (args) => {
+      const label = labelOf(args[2]);
+      if (state.loaded.has(label)) return new Error("Bootstrap failed: 5: Input/output error");
+      state.loaded.set(label, {
+        file: args[2],
+        definition: parsePlist(readFileSync(args[2], "utf8")),
+      });
+      coordinatorStarted(label);
+      return "";
+    }),
+    launchctl("kickstart", (args) => {
+      const label = labelOf(args[2]);
+      if (!state.loaded.has(label)) return new Error("Could not find service");
+      state.restarts.push(args[2]);
+      coordinatorStarted(label);
+      return "";
+    }),
+    ["plutil -convert", (args) => JSON.stringify(parsePlist(readFileSync(args.at(-1), "utf8")))],
+    [
+      "plutil -replace",
+      (args) => {
+        const [, key, , json, file] = args;
+        const definition = { ...parsePlist(readFileSync(file, "utf8")), [key]: JSON.parse(json) };
+        writeFileSync(file, `<plist version="1.0">${renderPlist(definition)}</plist>\n`);
+      },
+    ],
+  ];
+}
+
 /**
  * A machine where the target release builds, every service restarts on request and the
  * coordinator answers health with a new pid after each restart. `policy` makes the new
  * coordinator offer in-app updates.
  */
 function machine({
+  launchd = false,
   devContainer = false,
   targetHasPolicy = true,
   targetUpdatesOfflineDev = true,
@@ -178,11 +302,19 @@ function machine({
   rules = [],
   ...options
 } = {}) {
-  const state = { pid: 100, restarts: [], devImage: "sha256:old", snapshots: 0, coordinatorStarts };
+  const state = {
+    pid: 100,
+    restarts: [],
+    devImage: "sha256:old",
+    snapshots: 0,
+    coordinatorStarts,
+    loaded: new Map(),
+  };
   let paths;
   const context = fakeContext({
     rules: [
       ...rules,
+      ...(launchd ? launchdRules(state, () => paths) : []),
       [
         // The target's coordinator source, read for its offline Dev update.
         (command, args) =>
@@ -203,7 +335,11 @@ function machine({
           const target = args[3];
           if (!target.endsWith(NEW)) return;
           writeJson(path.join(target, "package.json"), { version: "26.11.302" });
-          for (const file of [INSTALLATION_SKILL, AGENT_SCRIPT]) {
+          for (const file of [
+            INSTALLATION_SKILL,
+            AGENT_SCRIPT,
+            path.join(WEB_DIST, "index.html"),
+          ]) {
             mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
             writeFileSync(path.join(target, file), "INSTALLATION_SETTINGS_URL\n");
           }
@@ -459,10 +595,12 @@ describe("upgrade plan", () => {
     expect(result.plan).toBeUndefined();
   });
 
-  test("Host source updates keep the installation on the interface's upgrade path", async () => {
-    const { context } = machine({ sourceUpdates: { currentReleaseLink: "/x" } });
+  test("Host source updates the installer cannot convert are refused with the file and value", async () => {
+    // The Host's release link is not the one adoption recorded for the installer.
+    const { context, paths } = machine({ sourceUpdates: { currentReleaseLink: "/x" } });
     const result = await upgradePlan(context);
-    expect(result.unsupported.fix).toMatch(/Settings/);
+    expect(result.unsupported.reason).toContain(paths.coordinatorConfig);
+    expect(result.unsupported.reason).toContain("/x");
     expect(result.plan).toBeUndefined();
   });
 });
@@ -1275,9 +1413,8 @@ describe("upgrade", () => {
 
   test.each([
     ["a running installer", () => process.ppid, /Another installer/],
-    ["a killed installer", () => 999_999_999, /without releasing .*upgrade\.lock/],
     ["a lock still being written", () => undefined, /without releasing .*upgrade\.lock/],
-  ])("an upgrade lock held by %s is never taken over", async (_name, pid, message) => {
+  ])("an upgrade lock held by %s is not taken over", async (_name, pid, message) => {
     const { context } = machine();
     const { plan } = await upgradePlan(context);
     const lock = path.join(context.root, "state", "upgrade.lock");
@@ -1874,6 +2011,303 @@ describe("upgrade", () => {
       expect(state.pid).toBe(101);
     },
   );
+
+  /**
+   * An installation as adoption leaves one that kept Host source updates, on launchd as it
+   * behaves: the Host runs through the source updates' own link, outside the installer's
+   * releases folder, its launcher accepts only releases inside their root and names no
+   * installation client, and the interface is served from their folder.
+   */
+  function sourceUpdateMachine(options = {}) {
+    const box = machine({ launchd: true, ...options });
+    const { context, paths, state } = box;
+    const releaseRoot = path.join(paths.host, "managed");
+    const oldLink = path.join(releaseRoot, "current");
+    const newLink = paths.hostReleaseLink;
+    mkdirSync(releaseRoot, { recursive: true });
+    rmSync(newLink);
+    symlinkSync(paths.release, oldLink);
+    const journal = JSON.parse(readFileSync(paths.journal, "utf8"));
+    journal.plan.paths.hostReleaseLink = oldLink;
+    writeJson(paths.journal, journal);
+    const base = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+    const config = {
+      ...base,
+      deployment: { ...base.deployment, hostReleaseLink: oldLink },
+      sourceUpdates: {
+        currentReleaseLink: oldLink,
+        releaseRoot,
+        webDirectory: path.join(paths.host, "web"),
+      },
+      host: {
+        startupValidation: { entrypoint: path.join(oldLink, SUPERVISOR_ENTRYPOINT) },
+        launcherUpdate: { candidate: "/candidate.plist" },
+      },
+      webDistDir: path.join(paths.host, "web"),
+      hostAgentTokenHash: createHash("sha256").update("host-token").digest("hex"),
+    };
+    writeJson(paths.coordinatorConfig, config);
+    const agents = path.join(context.home, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    const services = {
+      host: {
+        label: `local.vorteo.${ID}.host`,
+        argv: ["/opt/node/bin/node", path.join(oldLink, SUPERVISOR_ENTRYPOINT)],
+        env: {
+          PASEO_HOME: paths.hostHome,
+          PASEO_MANAGED_RELEASE_LINK: oldLink,
+          PASEO_MANAGED_RELEASE_ROOT: releaseRoot,
+        },
+      },
+      coordinator: {
+        label: `local.vorteo.${ID}.installation`,
+        argv: [
+          "/opt/node/bin/node",
+          path.join(paths.coordinatorReleaseLink, COORDINATOR_ENTRYPOINT),
+          paths.coordinatorConfig,
+        ],
+        env: {},
+      },
+    };
+    const files = {};
+    for (const [role, { label, argv, env }] of Object.entries(services)) {
+      files[role] = path.join(agents, `${label}.plist`);
+      writeFileSync(files[role], renderLaunchAgent(label, argv, env, "/tmp/log"));
+      state.loaded.set(label, {
+        file: files[role],
+        definition: parsePlist(readFileSync(files[role], "utf8")),
+      });
+    }
+    // The target release's reader must accept the converted file before anything stops.
+    context.configReader = (file) => JSON.parse(readFileSync(file, "utf8"));
+    const original = {
+      config: readFileSync(paths.coordinatorConfig, "utf8"),
+      host: readFileSync(files.host, "utf8"),
+    };
+    /** True when the installation is byte for byte, link for link and job for job as it began. */
+    const asBefore = () =>
+      readFileSync(paths.coordinatorConfig, "utf8") === original.config &&
+      readFileSync(files.host, "utf8") === original.host &&
+      !existsSync(newLink) &&
+      realpathSync(oldLink) === realpathSync(paths.release) &&
+      realpathSync(paths.coordinatorReleaseLink) === realpathSync(paths.release) &&
+      state.loaded.get(services.host.label)?.definition.ProgramArguments[1] ===
+        services.host.argv[1] &&
+      state.loaded.has(services.coordinator.label);
+    /** True when both services run the new release on the standard layout. */
+    const converted = () => {
+      if (!existsSync(newLink)) return false;
+      const next = realpathSync(path.join(paths.host, "releases", NEW));
+      const written = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+      const job = state.loaded.get(services.host.label)?.definition;
+      return (
+        realpathSync(newLink) === next &&
+        realpathSync(paths.coordinatorReleaseLink) === next &&
+        written.sourceUpdates === undefined &&
+        written.deployment.hostReleaseLink === newLink &&
+        job?.ProgramArguments[1] === path.join(newLink, SUPERVISOR_ENTRYPOINT) &&
+        !("PASEO_MANAGED_RELEASE_LINK" in job.EnvironmentVariables) &&
+        state.loaded.has(services.coordinator.label)
+      );
+    };
+    /** Stands for `kill -9` as the installer is about to run one launchctl command. */
+    const killAt = (verb, role) => {
+      let reached;
+      const stopped = new Promise((resolve) => (reached = resolve));
+      state.intercept = (command, label) => {
+        if (command !== verb || label !== services[role].label) return null;
+        state.intercept = undefined;
+        reached();
+        return new Promise(() => {});
+      };
+      return async (plan) => {
+        void applyUpgrade(plan, context, () => {});
+        await stopped;
+        // A killed installer leaves its lock, which the owner removes as the installer says.
+        rmSync(path.join(context.root, "state", "upgrade.lock"));
+      };
+    };
+    return { ...box, oldLink, newLink, files, services, original, asBefore, converted, killAt };
+  }
+
+  test("an installation with Host source updates is converted to the standard layout", async () => {
+    const box = sourceUpdateMachine();
+    const { context, paths, state, oldLink, newLink, files, original } = box;
+    let hostStarts = false;
+    const connect = context.upgradeModules.connectInstallationDaemon;
+    context.upgradeModules.connectInstallationDaemon = async (settings, target) => {
+      if (target === "host" && !hostStarts && existsSync(newLink))
+        throw new Error("The Host did not become ready");
+      return connect(settings, target);
+    };
+    // The plan-only report reads everything, names what the installer would do and no secret.
+    const report = (
+      await describeUpgradeInspection(context, {
+        source: path.join(context.root, "source"),
+        revision: NEW,
+        release: "release-26.11.302",
+      })
+    ).join("\n");
+    expect(report).toContain("PASEO_MANAGED_RELEASE_LINK=");
+    expect(report).toContain("The installer would:");
+    expect(report).not.toMatch(/host-token|[0-9a-f]{64}/);
+    expect(box.asBefore()).toBe(true);
+    const { plan } = await upgradePlan(context);
+    expect(plan.steps).toContain("upgrade-convert");
+    expect(plan.steps).not.toContain("upgrade-host");
+
+    // A Host that does not become ready: everything is as it was, and both services run.
+    const failed = await apply(context, plan);
+    expect(failed.failure.step).toBe("upgrade-convert");
+    expect(box.asBefore()).toBe(true);
+
+    hostStarts = true;
+    const { ok, failure } = await apply(context, plan);
+    expect(failure).toBeUndefined();
+    expect(ok).toBe(true);
+    expect(box.converted()).toBe(true);
+    const written = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+    expect(written.webDistDir).toBe(path.join(paths.coordinatorReleaseLink, WEB_DIST));
+    expect(written.host).toEqual({
+      startupValidation: { entrypoint: path.join(newLink, SUPERVISOR_ENTRYPOINT) },
+    });
+    // The standard link sits beside the releases the installer builds; the old one stays.
+    expect(existsSync(path.join(path.dirname(written.deployment.hostReleaseLink), NEW))).toBe(true);
+    expect(realpathSync(oldLink)).toBe(realpathSync(paths.release));
+    // The installer's own record follows, so later runs and the command read the new link.
+    expect(JSON.parse(readFileSync(paths.journal, "utf8")).plan.paths.hostReleaseLink).toBe(
+      newLink,
+    );
+    expect(describeInstalled(context.root).revision).toBe(NEW);
+    // The launcher names the installation client it lacked, and keeps what it had.
+    expect(state.loaded.get(box.services.host.label).definition.EnvironmentVariables).toEqual({
+      PASEO_HOME: paths.hostHome,
+      VORTEO_INSTALLATION_CLIENT_CONFIG: path.join(paths.host, "host-agent.json"),
+    });
+    // Each attempt kept what it replaced, the second as well as the first.
+    const kept = path.join(paths.state, "conversion");
+    for (const attempt of ["attempt-1-", "attempt-2-"]) {
+      const folder = path.join(kept, `${attempt}20261030T120000000Z`);
+      expect(readFileSync(path.join(folder, "coordinator.json"), "utf8")).toBe(original.config);
+      expect(readFileSync(path.join(folder, path.basename(files.host)), "utf8")).toBe(
+        original.host,
+      );
+    }
+  });
+
+  test.each([
+    ["after the Host is booted out", "bootstrap", "host"],
+    ["after the configuration is written", "bootstrap", "coordinator"],
+  ])(
+    "a conversion killed %s is taken back and finished by one rerun",
+    async (_when, verb, role) => {
+      const box = sourceUpdateMachine();
+      const { context } = box;
+      const { plan } = await upgradePlan(context);
+      await box.killAt(verb, role)(plan);
+      expect(box.asBefore()).toBe(false);
+      expect(box.converted()).toBe(false);
+
+      // The plan of the rerun is made from the half-converted installation.
+      const again = await upgradePlan(context);
+      expect(again.plan.conversion.recovers).toBe(true);
+      let restored;
+      const events = [];
+      const ok = await applyUpgrade(again.plan, context, (event) => {
+        events.push(event);
+        // The previous layout is whole again before the conversion starts over.
+        if (event.step) restored ??= box.asBefore();
+      });
+      expect(events.find((event) => event.status === "fail")).toBeUndefined();
+      expect(ok).toBe(true);
+      expect(restored).toBe(true);
+      expect(box.converted()).toBe(true);
+    },
+  );
+
+  test("a coordinator that fails on a configuration saved again goes back with that change", async () => {
+    const box = sourceUpdateMachine({ coordinatorStarts: false });
+    const { context, paths, state } = box;
+    // The new coordinator saves a settings change, then never becomes ready.
+    state.coordinatorStarted = () => {
+      const saved = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+      if (!saved.sourceUpdates)
+        writeJson(paths.coordinatorConfig, {
+          ...saved,
+          recoveryOrigin: "https://recovery.example",
+        });
+    };
+    const { plan } = await upgradePlan(context);
+    const { failure } = await apply(context, plan);
+    expect(failure.step).toBe("upgrade-convert");
+    const restored = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+    const before = JSON.parse(box.original.config);
+    // The previous layout with the saved change, and the saved file named for the owner.
+    expect(restored).toEqual({ ...before, recoveryOrigin: "https://recovery.example" });
+    const kept = /the file as it was saved is (\S+)\./.exec(failure.message)[1];
+    expect(JSON.parse(readFileSync(kept, "utf8")).sourceUpdates).toBeUndefined();
+    writeJson(paths.coordinatorConfig, before);
+    expect(box.asBefore()).toBe(true);
+  });
+
+  test("a Host that never answers after a restore still leaves the coordinator loaded", async () => {
+    const box = sourceUpdateMachine();
+    const { context, state, services } = box;
+    const connect = context.upgradeModules.connectInstallationDaemon;
+    context.upgradeModules.connectInstallationDaemon = async (settings, target) => {
+      if (target === "host") throw new Error("The Host did not become ready");
+      return connect(settings, target);
+    };
+    const { plan } = await upgradePlan(context);
+    const { failure } = await apply(context, plan);
+    expect(failure.step).toBe("upgrade-convert");
+    // The files and links are back, and both jobs are loaded although the Host is unhealthy.
+    expect(box.asBefore()).toBe(true);
+    expect(state.loaded.has(services.host.label)).toBe(true);
+    expect(state.loaded.has(services.coordinator.label)).toBe(true);
+    expect(failure.message).toMatch(/the Host daemon does not answer/);
+  });
+
+  test("a conversion journal the installation has moved on from is set aside, not undone", async () => {
+    const box = sourceUpdateMachine();
+    const { context, paths, state, services, files, newLink } = box;
+    const { plan } = await upgradePlan(context);
+    await box.killAt("bootstrap", "coordinator")(plan);
+    // The coordinator came up after all, and an upgrade from the interface moved both links on.
+    state.loaded.set(services.coordinator.label, {
+      file: files.coordinator,
+      definition: parsePlist(readFileSync(files.coordinator, "utf8")),
+    });
+    const later = release(path.join(paths.host, "releases", "c".repeat(40)), {
+      revision: "c".repeat(40),
+      version: "26.11.301",
+    });
+    pointLink(newLink, later);
+    pointLink(paths.coordinatorReleaseLink, later);
+    const converted = readFileSync(paths.coordinatorConfig, "utf8");
+
+    const events = [];
+    await applyUpgrade((await upgradePlan(context)).plan, context, (event) => events.push(event));
+    // Nothing that run recorded was put back, and its journal is kept under another name.
+    expect(events.find((event) => /Nothing was put back/.test(event.message ?? ""))).toBeDefined();
+    expect(readFileSync(paths.coordinatorConfig, "utf8")).toBe(converted);
+    expect(existsSync(newLink)).toBe(true);
+    expect(realpathSync(paths.coordinatorReleaseLink)).not.toBe(realpathSync(paths.release));
+    const kept = readdirSync(path.join(context.root, "state"));
+    expect(kept.some((name) => name.startsWith("conversion-abandoned-"))).toBe(true);
+    expect(kept).not.toContain("conversion.json");
+  });
+
+  test("a lock left by an installer that no longer runs is taken over", async () => {
+    const { context } = machine();
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeJson(path.join(context.root, "state", "upgrade.lock"), {
+      pid: gone,
+      startedAt: "Mon Jan  1 00:00:00 2024",
+    });
+    const { plan } = await upgradePlan(context);
+    expect((await apply(context, plan)).ok).toBe(true);
+  });
 
   test("a release without update offers upgrades and says so", async () => {
     const { context } = machine({ devContainer: true, targetHasPolicy: false });

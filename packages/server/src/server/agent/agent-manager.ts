@@ -2771,6 +2771,13 @@ export class AgentManager {
   private restartDrainRetryTimer: ReturnType<typeof setInterval> | null = null;
   /** Agents told to stop and save work in the current drain keep their continuation nudge. */
   private readonly restartSteeredAgents = new Set<string>();
+  /**
+   * Agents whose provider accepted the hold's notice, by the request that sent it. A provider
+   * may deliver a steer as a new turn of its own once the turn it was sent to ends. That turn
+   * already carries the notice, so it counts as told: telling it again would start another
+   * turn, and the hold would wait on its own notices until the stop time.
+   */
+  private readonly restartNoticeCarried = new Map<string, string>();
   private readonly restartDrainErrors = new Map<string, string>();
   private readonly getSharedProviderConfig?: () => MutableDaemonConfig;
   private readonly installationSettingsReader?: InstallationSettingsReader;
@@ -3693,6 +3700,7 @@ export class AgentManager {
         this.restartDrainWarnings.clear();
         this.restartDrainPendingSteer.clear();
         this.restartSteeredAgents.clear();
+        this.restartNoticeCarried.clear();
         this.restartDrainErrors.clear();
       }
       for (const agent of this.agents.values()) queue.wake(agent.id);
@@ -3821,6 +3829,7 @@ export class AgentManager {
    */
   private scheduleRestartPreparation(agent: ManagedAgent, requestId: string): void {
     if (!this.needsRestartPreparation(agent)) return;
+    this.carryRestartNoticeToNextTurn(agent, requestId);
     if (this.restartDrainPendingSteer.has(agent.id)) {
       void this.retryPendingRestartSteer(agent.id, requestId, { force: true });
     }
@@ -3848,6 +3857,18 @@ export class AgentManager {
       })
       .finally(() => this.restartDrainTasks.delete(agent.id));
     this.restartDrainTasks.set(agent.id, task);
+  }
+
+  /**
+   * The first new turn after an accepted notice is the notice's own delivery, or begins with it
+   * in the conversation: mark it told without sending another. Later turns are told as usual.
+   */
+  private carryRestartNoticeToNextTurn(agent: ManagedAgent, requestId: string): void {
+    if (this.restartNoticeCarried.get(agent.id) !== requestId) return;
+    const turnKey = this.restartTurnKey(agent);
+    if (!this.hasInFlightRun(agent.id) || this.restartDrainWarnings.has(turnKey)) return;
+    this.restartNoticeCarried.delete(agent.id);
+    this.markRestartTurnTold(requestId, turnKey);
   }
 
   /** Archived history and durably hosted turns need no preparation before a restart. */
@@ -3931,6 +3952,7 @@ export class AgentManager {
     // Steering never replaces or interrupts an actively working turn. Unsupported or busy
     // providers finish normally, and the timeline records when the warning could not be delivered.
     const steerStatus = await this.sendInitialRestartSteer(agent, requestId, turnId, warning);
+    if (steerStatus === "accepted") this.restartNoticeCarried.set(agentId, requestId);
     const sameTurn = (agent.activeForegroundTurnId ?? agent.activeTurnId) === turnId;
     if (
       steerStatus !== "accepted" &&
@@ -4015,6 +4037,8 @@ export class AgentManager {
       { agentId: agent.id, provider: agent.provider },
       "Restart warning delivered to provider on retry",
     );
+    // As for a first delivery: the provider may open a turn of its own to deliver this notice.
+    if (this.restartDrainId === requestId) this.restartNoticeCarried.set(agent.id, requestId);
     const sameTurn = (agent.activeForegroundTurnId ?? agent.activeTurnId) === turnId;
     if (this.restartDrainId === requestId && this.hasInFlightRun(agent.id) && sameTurn) {
       await this.appendTimelineItem(agent.id, {
@@ -4106,6 +4130,7 @@ export class AgentManager {
     this.restartDrainWarnings.clear();
     this.restartDrainPendingSteer.clear();
     this.restartSteeredAgents.clear();
+    this.restartNoticeCarried.clear();
     this.restartDrainErrors.clear();
     for (const agent of this.agents.values()) this.messageQueueControl?.wake(agent.id);
     return true;

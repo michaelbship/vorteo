@@ -9,12 +9,20 @@
 // agents, ports, routes and data stay where they are; the previous release stays in
 // host/releases, so a rollback only repoints a link. The journal at state/upgrade.json
 // lets a rerun resume at the step that failed.
+//
+// An installation adopted from before the installer that kept Host source updates
+// (`sourceUpdates` in the coordinator configuration) is converted to this same layout by
+// its first upgrade here (see "Conversion from Host source updates" below), so every
+// installation upgrades one way afterwards.
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
   linkSync,
   mkdirSync,
   readFileSync,
+  lstatSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -26,9 +34,22 @@ import { pathToFileURL } from "node:url";
 import { createServiceManager, installResult, runSteps } from "./apply.mjs";
 import { installCommand } from "./command.mjs";
 import { hostClientFile } from "./coordinator-config.mjs";
+import {
+  convertedCoordinatorConfig,
+  describeConversionInputs,
+  inspectSourceUpdateConversion,
+  revertedCoordinatorConfig,
+  sha256,
+  writeConvertedHostService,
+} from "./source-update-conversion.mjs";
 import { JOURNAL, readEnvFile } from "./detect.mjs";
 import { releaseRevision } from "./host-adoption.mjs";
-import { buildRelease, loadServerModules, waitForInstallation } from "./host-installation.mjs";
+import {
+  WEB_DIST,
+  buildRelease,
+  loadServerModules,
+  waitForInstallation,
+} from "./host-installation.mjs";
 import {
   buildDevImage,
   buildDevRelease,
@@ -40,7 +61,7 @@ import {
 import { createJournalHandle, readJournal } from "./journal.mjs";
 import { PLAN_VERSION } from "./plan.mjs";
 import { effectiveConfigModule, installedDevParticipation } from "./dev-participation.mjs";
-import { InstallerError, privateWrite, writeJson } from "./primitives.mjs";
+import { InstallerError, durableWrite, privateWrite, writeJson } from "./primitives.mjs";
 import { STEPS, pointLink } from "./steps.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
 import { refreshInstalledCompanions } from "../lib/refresh-installed-companions.mjs";
@@ -49,6 +70,8 @@ import { compareVersions as compareCalendarVersions, parseTag } from "../vorteo-
 
 export const UPGRADE_JOURNAL = path.join("state", "upgrade.json");
 export const FOLLOW_JOURNAL = path.join("state", "coordinator-follow.json");
+/** The conversion from Host source updates under way or last finished (convertStep). */
+export const CONVERSION_JOURNAL = path.join("state", "conversion.json");
 // True because the follow restarts only the coordinator's own service: the Host daemon,
 // session host and Dev run as separate services that keep running.
 export const FOLLOW_RESTART_NOTICE =
@@ -95,6 +118,8 @@ export const UPGRADE_STEP_TITLES = {
   "upgrade-settings": "Saving the installation settings",
   "upgrade-host": "Restarting the Host daemon on the new release",
   "upgrade-coordinator": "Restarting the coordinator on the new release",
+  "upgrade-convert":
+    "Converting to the standard layout and restarting the Host daemon and coordinator on the new release",
   "upgrade-dev-build": "Building Dev's release from the new Host release",
   "upgrade-dev": "Moving Dev to the new release",
   "upgrade-guest-client": "Refreshing the installation client in Dev",
@@ -145,6 +170,15 @@ function loadInstall(root) {
       `No installation journal in ${root}.`,
       "Pass the installation folder with --root.",
     );
+  // A conversion that finished records the Host's standard link here last. A run killed just
+  // before that left the older path, which the finished conversion's own record corrects.
+  const converted = readJson(path.join(root, CONVERSION_JOURNAL));
+  if (
+    converted?.phase === "done" &&
+    converted.installationId === data.installationId &&
+    data.plan.paths.hostReleaseLink === converted.facts.oldLink
+  )
+    data.plan.paths.hostReleaseLink = converted.facts.newLink;
   return { file, data };
 }
 
@@ -182,13 +216,6 @@ function unsupportedReason(install) {
     return {
       reason: "The coordinator configuration has no installer deployment record.",
       fix: "Run the installer with --repair, then rerun it.",
-    };
-  // A Host installation upgraded in place that kept Host source updates moves its Host
-  // through those updates; repointing its link here would desynchronize them.
-  if (config.sourceUpdates)
-    return {
-      reason: "This installation installs Host releases through Host source updates.",
-      fix: "Upgrade it from Settings, Installation, in the Vorteo interface.",
     };
   return null;
 }
@@ -313,7 +340,13 @@ function changedSettings(current, requested = {}) {
   return changes;
 }
 
-export function upgradeSteps({ devContainer, upgrade, settings, restartCoordinator }) {
+export function upgradeSteps({
+  devContainer,
+  upgrade,
+  settings,
+  restartCoordinator,
+  conversion = false,
+}) {
   if (!upgrade)
     return [
       ...(settings ? ["upgrade-settings"] : []),
@@ -327,8 +360,8 @@ export function upgradeSteps({ devContainer, upgrade, settings, restartCoordinat
     ...(devContainer ? ["upgrade-dev-build"] : []),
     "upgrade-snapshot",
     ...(settings ? ["upgrade-settings"] : []),
-    "upgrade-host",
-    "upgrade-coordinator",
+    // A conversion moves both services in one step, so it can take both back together.
+    ...(conversion ? ["upgrade-convert"] : ["upgrade-host", "upgrade-coordinator"]),
     ...(devContainer ? ["upgrade-dev", "upgrade-guest-client"] : []),
     "upgrade-verify",
     "upgrade-finish",
@@ -362,6 +395,7 @@ export function summarizeUpgrade(plan) {
     lines.push(
       "Keep the identity, owner password, homes, agents, Projects folder, ports, routes and data",
     );
+    if (plan.conversion) lines.push(...conversionSummary(plan.conversion));
   }
   const { settings } = plan;
   if (settings.name !== undefined) lines.push(`Rename the installation to "${settings.name}"`);
@@ -374,6 +408,32 @@ export function summarizeUpgrade(plan) {
       "If a step fails, that part returns to the previous release and a rerun resumes the upgrade",
     );
   return lines;
+}
+
+/** What the plan says, before the owner confirms, about leaving Host source updates. */
+function conversionSummary(conversion) {
+  const launcher = [
+    `start the supervisor through ${conversion.newLink}`,
+    ...(conversion.managedLauncher
+      ? ["remove PASEO_MANAGED_RELEASE_LINK and PASEO_MANAGED_RELEASE_ROOT"]
+      : []),
+    ...(conversion.clientConfig
+      ? [`set VORTEO_INSTALLATION_CLIENT_CONFIG to ${conversion.clientConfig}`]
+      : []),
+  ].join(", ");
+  return [
+    ...(conversion.recovers
+      ? [
+          "An earlier run stopped part way through this conversion: first put the configuration, Host service file and release links back as they were, restarting the Host daemon and coordinator",
+        ]
+      : []),
+    "Convert this installation to the standard installer layout: it kept Host source updates from before the installer, and from this upgrade on the installer and the interface upgrade it like any other installation",
+    `Select Host releases through ${conversion.newLink}, beside the releases the installer builds. The old link ${conversion.oldLink} stays in place, unused, as do the releases in ${conversion.releaseRoot}`,
+    `Rewrite ${conversion.hostServiceFile}: ${launcher}`,
+    `Serve the interface from the installed release instead of ${conversion.webDirectory}, which stays on disk. Host source updates and static interface publication into that folder end here`,
+    "Durable provider sessions cannot be turned on afterwards in this release: only a coordinator with Host source updates manages the session host job",
+    `Stop the coordinator and the Host daemon together for the change. Each attempt keeps the configuration and service file it replaces in ${conversion.backups}; if either service does not become ready, both go back to the previous layout and release`,
+  ];
 }
 
 /**
@@ -419,6 +479,69 @@ async function refuseDroppingSourceUpgrade(context, installPlan, installed, targ
   }
 }
 
+/**
+ * What an upgrade's conversion will change, a refusal, or null without Host source updates.
+ * A conversion an earlier run left part way cannot be inspected, since its files are between
+ * two layouts: the plan repeats what that run recorded, and the run restores before it converts.
+ */
+async function plannedConversion(context, installPlan) {
+  // One the machine has moved on from is set aside when the upgrade runs, not recovered.
+  const open = openConversion(context.root, installPlan.installationId);
+  if (open && !conversionDrift(installPlan, open).length) return { ...open.facts, recovers: true };
+  return inspectSourceUpdateConversion({
+    plan: installPlan,
+    manager: createServiceManager(installPlan.services.manager, context),
+    context,
+  });
+}
+
+/**
+ * `plan --upgrade --inspect`: every value the conversion reads, the lock and journal state, and
+ * the plan or refusal that follows, as lines. Reads only; asks nothing and changes nothing.
+ */
+export async function describeUpgradeInspection(context, options) {
+  const { data } = loadInstall(context.root);
+  const lines = await describeConversionInputs({
+    plan: data.plan,
+    manager: createServiceManager(data.plan.services.manager, context),
+    context,
+  });
+  const lockFile = path.join(context.root, "state", "upgrade.lock");
+  const lock = existsSync(lockFile) ? lockState(lockFile) : null;
+  let lockLine = "none";
+  if (lock)
+    lockLine = `process ${lock.pid}, ${lock.held ? "running" : "gone; the next run takes it over"}`;
+  lines.push(`upgrade lock: ${lockLine}`);
+  const journal = readJson(path.join(context.root, CONVERSION_JOURNAL));
+  lines.push(
+    `conversion journal: ${journal ? `attempt ${journal.attempt}, ${journal.phase}, reached "${journal.reached}"` : "none"}`,
+  );
+  let result;
+  try {
+    result = await createUpgradePlan(context, options);
+  } catch (error) {
+    return [
+      ...lines,
+      "",
+      `Planning stopped: ${error.message}`,
+      ...(error.fix ? [`Fix: ${error.fix}`] : []),
+    ];
+  }
+  lines.push(
+    "",
+    `Installed ${label(result.installed)}, target ${label(result.target)}: ${result.comparison}.`,
+  );
+  if (result.unsupported)
+    lines.push(
+      `The installer would refuse: ${result.unsupported.reason}`,
+      `Fix: ${result.unsupported.fix}`,
+    );
+  else if (result.summary)
+    lines.push("The installer would:", ...result.summary.map((line) => `  - ${line}`));
+  else lines.push("Nothing to change.");
+  return lines;
+}
+
 export async function createUpgradePlan(
   context,
   { source, revision, release, settings: requested, settingsOnly = false },
@@ -430,10 +553,14 @@ export async function createUpgradePlan(
   const target = await targetRelease(context, sourceDirectory, revision, release);
   const comparison = compareInstalled(installed, target);
   const current = currentSettings(installPlan, target.updatePolicy);
-  const unsupported = unsupportedReason(install);
   const report = { installed, target, comparison, settings: current };
+  const unsupported = unsupportedReason(install);
   if (unsupported) return { ...report, unsupported };
   const upgrade = !settingsOnly && ["newer", "different", "unfinished"].includes(comparison);
+  // Settings alone restart at most the coordinator, on the release it runs; only an upgrade
+  // converts. Everything the conversion depends on is read here, before the owner is asked.
+  const conversion = upgrade ? await plannedConversion(context, installPlan) : null;
+  if (conversion?.refusal) return { ...report, unsupported: conversion.refusal };
   if (upgrade)
     await refuseDroppingSourceUpgrade(context, installPlan, installed, target, sourceDirectory);
   const settings = changedSettings(current, requested);
@@ -459,6 +586,7 @@ export async function createUpgradePlan(
     to: { version: target.version, revision: target.revision, release: target.release },
     devContainer: dev.enabled,
     ...(dev.revision ? { devLifecycleRevision: dev.revision } : {}),
+    ...(conversion ? { conversion } : {}),
     updatePolicy: target.updatePolicy,
     // Read from the target's own source, so an older tagged release never defers Dev.
     offlineDevUpdate: target.offlineDevUpdate,
@@ -478,6 +606,7 @@ export async function createUpgradePlan(
       upgrade,
       settings: hasSettings,
       restartCoordinator: policyChanged,
+      conversion: Boolean(conversion),
     }),
   };
   return { ...report, plan, summary: summarizeUpgrade(plan) };
@@ -1127,35 +1256,31 @@ function assertSupportedDevParticipation(s) {
     );
 }
 
-async function hostStep(s) {
-  assertSupportedDevParticipation(s);
-  await assertNoInterfaceUpgrade(s);
+/** Waits until the Host daemon answers its status over the pinned connection. */
+async function hostReady(s, current) {
   const { connectInstallationDaemon } = await modules(s);
-  const current = config(s);
-  await switchService(s, {
-    link: s.install.plan.paths.hostReleaseLink,
-    service: s.install.plan.services.host,
-    output: "previousHost",
-    name: "Host daemon",
-    ready: () =>
-      waitFor(
-        s,
-        async () => {
-          const client = await connectInstallationDaemon(current, "host");
-          try {
-            await client.getDaemonStatus({ timeout: 5000 });
-          } finally {
-            await client.close();
-          }
-        },
-        COORDINATOR_READY_MS,
-      ),
-  });
+  return waitFor(
+    s,
+    async () => {
+      const client = await connectInstallationDaemon(current, "host");
+      try {
+        await client.getDaemonStatus({ timeout: 5000 });
+      } finally {
+        await client.close();
+      }
+    },
+    COORDINATOR_READY_MS,
+  );
+}
+
+/** Points the installed `vorteo` command and companions at the Host's release link. */
+function refreshHostCompanions(s, current) {
+  const { paths, executables } = s.install.plan;
   const commandMessage = installCommand({
     home: s.context.home,
     root: s.context.root,
-    source: s.install.plan.paths.hostReleaseLink,
-    node: s.install.plan.executables.node,
+    source: paths.hostReleaseLink,
+    node: executables.node,
     env: s.context.env,
     platform: s.context.platform,
   });
@@ -1163,14 +1288,29 @@ async function hostStep(s) {
     release: s.plan.release,
     home: s.context.home,
     installRoot: s.context.root,
-    hostRoot: s.install.plan.paths.host,
-    hostHome: s.install.plan.paths.hostHome,
-    hostReleaseLink: s.install.plan.paths.hostReleaseLink,
-    node: s.install.plan.executables.node,
+    hostRoot: paths.host,
+    hostHome: paths.hostHome,
+    hostReleaseLink: paths.hostReleaseLink,
+    node: executables.node,
     coordinatorConfig: current,
   });
-  const suffix = companions.summary ? ` ${companions.summary}` : "";
-  return { message: `The Host daemon runs ${label(s.plan.to)}. ${commandMessage}${suffix}` };
+  return `${commandMessage}${companions.summary ? ` ${companions.summary}` : ""}`;
+}
+
+async function hostStep(s) {
+  assertSupportedDevParticipation(s);
+  await assertNoInterfaceUpgrade(s);
+  const current = config(s);
+  await switchService(s, {
+    link: s.install.plan.paths.hostReleaseLink,
+    service: s.install.plan.services.host,
+    output: "previousHost",
+    name: "Host daemon",
+    ready: () => hostReady(s, current),
+  });
+  return {
+    message: `The Host daemon runs ${label(s.plan.to)}. ${refreshHostCompanions(s, current)}`,
+  };
 }
 
 async function coordinatorHealth(s, port) {
@@ -1432,6 +1572,577 @@ async function coordinatorStep(s) {
     ready: () => coordinatorReady(s, port, before),
   });
   return { message: `The coordinator runs ${label(s.plan.to)}.` };
+}
+
+// Conversion from Host source updates ---------------------------------------------------
+//
+// An installation adopted from before the installer could keep `sourceUpdates`: its Host
+// then moved only through the coordinator's Host source updates, which built releases in
+// their own root, published the interface to their own folder and could start the Host
+// through a launcher that accepts only those releases. Its first upgrade here converts it
+// to the layout every other installation has, in one step that moves both services:
+//
+//   1. Inspect again, refuse while the coordinator drives other work, and write both new
+//      files beside their backups in this attempt's folder: the configuration, read with the
+//      target release's own reader, and the Host launcher, read back through plutil.
+//   2. Journal the attempt (state/conversion.json): the hash of each file before and after,
+//      where the links pointed, and each mutation as it is about to start.
+//   3. Stop the coordinator, then the Host. The configuration is written only while no
+//      coordinator runs, since a coordinator reads it when it starts and saves it again for a
+//      settings change; the launcher and the Host's link change only while no supervisor
+//      runs, since a managed supervisor refuses a release outside its root.
+//   4. Write the launcher, select the release through the standard link, start the Host and
+//      wait for it; write the configuration, move the coordinator's link, start the
+//      coordinator and wait for it. The old Host link is never repointed.
+//
+// When either service does not become ready, both stop again and everything goes back
+// (restoreConversion). A run that was killed leaves the journal open, and the next run does
+// the same before any step, from the journal alone: it compares each file and link with what
+// the journal recorded, so it is right wherever the kill landed.
+
+const CONFIG_MODULE = path.join(SERVER_DIST, "execution-installation", "config.js");
+
+/** `release`'s own configuration reader, which its coordinator runs on the file at startup. */
+async function configReader(s, release) {
+  if (s.context.configReader) return s.context.configReader;
+  const module = await import(pathToFileURL(path.join(release, CONFIG_MODULE)));
+  return module.readInstallationConfig;
+}
+
+const conversionFile = (root) => path.join(root, CONVERSION_JOURNAL);
+
+/** The conversion a run started and neither finished nor took back, or null. */
+function openConversion(root, installationId) {
+  const record = readJson(conversionFile(root));
+  return record?.phase === "intent" && record.installationId === installationId ? record : null;
+}
+
+/** Where a symlink points, as written, or null when nothing is there. */
+function linkTarget(link) {
+  try {
+    return lstatSync(link).isSymbolicLink() ? readlinkSync(link) : "";
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+}
+
+function resolvedLink(link) {
+  try {
+    return realpathSync(link);
+  } catch {
+    return null;
+  }
+}
+
+const hashOf = (file) => {
+  const { data } = journalCopy(file);
+  return data ? sha256(data) : null;
+};
+
+/**
+ * Inspects once more, then writes this attempt's backups and both converted files into its own
+ * folder and returns the journal record with the bytes to install. Nothing the installation
+ * runs on has changed when this returns or throws. Each attempt has its own folder, so a
+ * backup is always of what that attempt replaced, and earlier attempts keep theirs.
+ */
+async function prepareConversion(s) {
+  const { plan, install, manager, context } = s;
+  const { paths } = install.plan;
+  const facts = await inspectSourceUpdateConversion({ plan: install.plan, manager, context });
+  if (!facts)
+    throw new InstallerError(
+      `${paths.coordinatorConfig} no longer has the Host source updates this upgrade planned to convert.`,
+      "Rerun the installer to plan the upgrade again.",
+    );
+  if (facts.refusal) throw new InstallerError(facts.refusal.reason, facts.refusal.fix);
+  // Work the coordinator drives, which stopping it would strand.
+  const conflict = await coordinatorLifecycleConflict(s);
+  if (conflict)
+    throw new InstallerError(
+      `${conflict} The installation was not converted.`,
+      "Wait for it to finish or cancel it in Installation controls, then rerun the installer to resume.",
+    );
+  if (!existsSync(path.join(plan.release, WEB_DIST, "index.html")))
+    throw new InstallerError(
+      `${plan.release} has no built interface in ${WEB_DIST}, which the converted installation serves.`,
+      "Report this message; the installation was not changed.",
+    );
+  const attempt = (readJson(conversionFile(context.root))?.attempt ?? 0) + 1;
+  const stamp = context.now().toISOString().replace(/[-:.]/g, "");
+  const folder = path.join(facts.backups, `attempt-${attempt}-${stamp}`);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const keep = (file) => {
+    const bytes = readFileSync(file);
+    const backup = path.join(folder, path.basename(file));
+    // On disk before the journal names it and long before the file it protects changes.
+    durableWrite(backup, bytes);
+    return { path: file, backup, before: sha256(bytes) };
+  };
+  const files = { config: keep(paths.coordinatorConfig), hostService: keep(facts.hostServiceFile) };
+  const candidate = path.join(folder, `converted-${path.basename(paths.coordinatorConfig)}`);
+  writeJson(
+    candidate,
+    convertedCoordinatorConfig(JSON.parse(readFileSync(files.config.backup, "utf8")), {
+      newLink: facts.newLink,
+      coordinatorReleaseLink: paths.coordinatorReleaseLink,
+    }),
+  );
+  try {
+    (await configReader(s, plan.release))(candidate);
+  } catch (error) {
+    throw new InstallerError(
+      `The converted coordinator configuration is invalid for ${label(plan.to)}: ${error.message}`,
+      `Report this message; ${paths.coordinatorConfig} is unchanged.`,
+      { cause: error },
+    );
+  }
+  const nextConfig = readFileSync(candidate);
+  let nextHost;
+  try {
+    nextHost = await writeConvertedHostService(context, facts, {
+      source: files.hostService.backup,
+      target: path.join(folder, `converted-${path.basename(facts.hostServiceFile)}`),
+    });
+  } catch (error) {
+    throw new InstallerError(
+      `The Host service file could not be converted: ${error.message.replace(/\.$/, "")}.`,
+      `Report this message; ${facts.hostServiceFile} is unchanged.`,
+      { cause: error },
+    );
+  }
+  files.config.after = sha256(nextConfig);
+  files.hostService.after = sha256(nextHost);
+  const record = {
+    version: 1,
+    installationId: install.plan.installationId,
+    attempt,
+    phase: "intent",
+    startedAt: context.now().toISOString(),
+    reached: "prepared",
+    release: plan.release,
+    to: plan.to,
+    folder,
+    facts,
+    previous: {
+      host: realpathSync(facts.oldLink),
+      coordinator: realpathSync(paths.coordinatorReleaseLink),
+    },
+    files,
+  };
+  return { record, nextConfig, nextHost };
+}
+
+/** Writes the conversion journal so that a power cut leaves the old one or the new one. */
+function saveConversion(root, record) {
+  durableWrite(conversionFile(root), JSON.stringify(record, null, 2) + "\n");
+}
+
+/** A path in `folder` that no file has yet, so nothing kept there is ever overwritten. */
+function unusedPath(folder, name) {
+  for (let count = 1; ; count += 1) {
+    const candidate = path.join(folder, count === 1 ? name : `${count}-${name}`);
+    if (!existsSync(candidate)) return candidate;
+  }
+}
+
+/**
+ * What is no longer as `record`'s attempt left it, among the things that attempt journaled it
+ * was about to change: each file must be the one it found or the one it wrote, each link must
+ * select what it selected before or the release the attempt installed. Anything else means the
+ * installation moved on after that run died, for example through an upgrade from the
+ * interface, and undoing the attempt now would undo that too.
+ */
+function conversionDrift(installPlan, record) {
+  const { facts, files, previous, mutations = {} } = record;
+  const target = resolvedLink(record.release);
+  const drift = [];
+  for (const key of ["config", "hostService"]) {
+    const now = hashOf(files[key].path);
+    if (mutations[key] && now !== files[key].before && now !== files[key].after)
+      drift.push(`${files[key].path} is neither the file that run found nor the one it wrote`);
+  }
+  const moved = (link, allowed) => {
+    const now = resolvedLink(link);
+    if (!allowed.includes(now)) drift.push(`${link} selects ${now ?? "nothing"}`);
+  };
+  if (mutations.coordinatorLink)
+    moved(installPlan.paths.coordinatorReleaseLink, [previous.coordinator, target]);
+  if (mutations.hostLink)
+    moved(facts.newLink, [target, facts.newLink === facts.oldLink ? previous.host : null]);
+  return drift;
+}
+
+/** Throws, before anything stops, unless every backup a restore would install is intact. */
+function assertBackups(record) {
+  for (const key of ["config", "hostService"]) {
+    const { path: file, backup, before } = record.files[key];
+    if (!record.mutations?.[key] || hashOf(file) === before) continue;
+    if (hashOf(backup) !== before)
+      throw new InstallerError(
+        `${backup}, the copy kept of ${file} from before the conversion, is missing or damaged.`,
+        `Nothing was stopped or changed. Put ${file} back by hand from another copy, or report this message.`,
+      );
+  }
+  for (const copy of (record.takeover ?? []).flatMap((taken) => [taken.before, taken.after]))
+    if (copy && !existsSync(copy))
+      throw new InstallerError(
+        `${copy}, a copy kept of the coordinator's upgrade history, is missing.`,
+        "Nothing was stopped or changed. Report this message.",
+      );
+}
+
+/**
+ * Keeps what a takeover changed in the coordinator's journals (takeOver) in the attempt's
+ * folder and names it in the conversion journal, so a later run can take it back too.
+ */
+function journalTakeover(s, record) {
+  record.takeover = (s.takenOver ?? []).map(({ before, after }, index) => {
+    const keep = (copy, tag) => {
+      if (!copy?.data) return null;
+      const file = path.join(
+        record.folder,
+        `takeover-${tag}-${index}-${path.basename(before.file)}`,
+      );
+      durableWrite(file, copy.data);
+      return file;
+    };
+    return {
+      file: before.file,
+      before: keep(before, "before"),
+      atime: before.atime ?? null,
+      mtime: before.mtime ?? null,
+      after: keep(after, "after"),
+    };
+  });
+}
+
+/** The takeover a journal recorded, in the form undoTakeover reads. */
+function journaledTakeover(record) {
+  return (record.takeover ?? []).map((taken) => {
+    const entry = { before: { file: taken.file } };
+    if (taken.before)
+      Object.assign(entry.before, {
+        data: readFileSync(taken.before),
+        atime: new Date(taken.atime),
+        mtime: new Date(taken.mtime),
+      });
+    if (taken.after) entry.after = { file: taken.file, data: readFileSync(taken.after) };
+    return entry;
+  });
+}
+
+/**
+ * Puts one file back from this attempt's backup and returns what to tell the owner, if
+ * anything. A file that is neither what the attempt found nor what it wrote was changed by
+ * something else meanwhile: it is kept beside the backup under a name of its own, never
+ * overwritten unseen, and `merge` may carry its changes into the restored file.
+ */
+async function restoreKept(record, { path: file, backup, before, after }, merge) {
+  const current = journalCopy(file).data;
+  const now = current ? sha256(current) : null;
+  if (now === before) return [];
+  const original = readFileSync(backup);
+  if (now === after || now === null) {
+    durableWrite(file, original);
+    return [];
+  }
+  const kept = unusedPath(record.folder, `changed-during-conversion-${path.basename(file)}`);
+  durableWrite(kept, current);
+  let merged;
+  try {
+    merged = await merge?.(current, original);
+  } catch (error) {
+    durableWrite(file, original);
+    return [
+      `${file} was saved again during the conversion, and its changes could not be carried into the previous layout (${error.message.replace(/\.$/, "")}). The file from before the conversion was restored; the file as it was saved is ${kept}. Compare the two to make that change again.`,
+    ];
+  }
+  durableWrite(file, merged ?? original);
+  return [
+    merged
+      ? `${file} was saved again during the conversion. Its changes were kept and the Host source update settings put back; the file as it was saved is ${kept}.`
+      : `${file} changed during the conversion. The file from before the conversion was restored; the changed file is ${kept}.`,
+  ];
+}
+
+/**
+ * The configuration to restore when a coordinator saved the converted one again, for a settings
+ * change, before the conversion was taken back. Restoring the backup alone would drop that
+ * change without a word, and leaving the file would start the previous coordinator on a layout
+ * it does not run. So the fields the conversion changed go back onto the saved file, and the
+ * previous release's own reader must accept the result. When it does not, restoreKept installs
+ * the backup, which that release ran on, and says where the saved file is. Stopping instead
+ * would leave the installation without a coordinator until someone repaired it by hand.
+ */
+async function mergedConfiguration(s, record, current, original) {
+  const merged = revertedCoordinatorConfig(
+    JSON.parse(String(current)),
+    JSON.parse(String(original)),
+  );
+  const candidate = unusedPath(record.folder, `merged-${path.basename(record.files.config.path)}`);
+  writeJson(candidate, merged);
+  (await configReader(s, record.previous.coordinator))(candidate);
+  return readFileSync(candidate);
+}
+
+/**
+ * Takes a conversion back. Only what the attempt journaled it was about to change is undone,
+ * and only a service whose files or link were changed is stopped; one the attempt merely
+ * stopped is started again. It reads the installation as it is, so it serves a failed switch
+ * and a run that was killed alike, and is safe to repeat.
+ *
+ * Both services are loaded again whatever the other does: a Host that does not answer on the
+ * previous layout must not leave the installation without its coordinator. Returns what the
+ * owner must be told; throws once both are loaded when either does not answer, leaving the
+ * record open so the next run checks again.
+ */
+async function restoreConversion(s, record) {
+  const { manager } = s;
+  const { paths, services, ports } = s.install.plan;
+  const { facts, previous, mutations = {} } = record;
+  assertBackups(record);
+  const notes = [];
+  if (mutations.config || mutations.coordinatorLink || mutations.takeover)
+    await stopService(s, services.coordinator);
+  if (mutations.hostService || mutations.hostLink) await stopService(s, services.host);
+  if (mutations.takeover) {
+    // In memory for a switch that just failed; from the journal for a run that was killed.
+    s.takenOver ??= journaledTakeover(record);
+    undoTakeover(s);
+  }
+  if (mutations.config)
+    notes.push(
+      ...(await restoreKept(record, record.files.config, (current, original) =>
+        mergedConfiguration(s, record, current, original),
+      )),
+    );
+  if (mutations.hostService) notes.push(...(await restoreKept(record, record.files.hostService)));
+  if (
+    mutations.coordinatorLink &&
+    resolvedLink(paths.coordinatorReleaseLink) !== previous.coordinator
+  )
+    pointLink(paths.coordinatorReleaseLink, previous.coordinator);
+  if (mutations.hostLink) {
+    if (facts.newLink === facts.oldLink) pointLink(facts.oldLink, previous.host);
+    // The standard link did not exist before; the old one was never moved.
+    else if (linkTarget(facts.newLink)) rmSync(facts.newLink, { force: true });
+  }
+  // Everything is back: a rerun after a failure below only loads and checks the services.
+  Object.assign(record, { mutations: {}, takeover: [], reached: "restored the previous layout" });
+  saveConversion(s.context.root, record);
+  const failures = [];
+  const attempt = async (what, work) => {
+    try {
+      await work();
+    } catch (error) {
+      failures.push(`${what} (${error.message.replace(/\.$/, "")})`);
+    }
+  };
+  // Starting is a no-op for a service that is still loaded.
+  await attempt("the Host daemon could not be loaded", () => manager.start(services.host));
+  await attempt("the coordinator could not be loaded", () => manager.start(services.coordinator));
+  await attempt("the Host daemon does not answer", () => hostReady(s, config(s)));
+  await attempt("the coordinator does not answer", () =>
+    coordinatorReady(s, ports.coordinator, null),
+  );
+  if (failures.length)
+    throw new Error(
+      `the configuration, service file and links are as before the conversion, but ${failures.join(" and ")}`,
+    );
+  Object.assign(record, { phase: "restored", restoredAt: s.context.now().toISOString() });
+  saveConversion(s.context.root, record);
+  return notes;
+}
+
+/**
+ * Sets aside the journal of a conversion the installation has moved on from, changing nothing
+ * it describes. When the configuration on disk is the converted one, the installer's own
+ * record of the Host link follows it, since every later step reads that record.
+ */
+function abandonConversion(base, record, drift, emit) {
+  const { context, install } = base;
+  const file = conversionFile(context.root);
+  const aside = unusedPath(
+    path.dirname(file),
+    `conversion-abandoned-${context.now().toISOString().replace(/[-:.]/g, "")}.json`,
+  );
+  Object.assign(record, { phase: "abandoned", drift });
+  durableWrite(aside, JSON.stringify(record, null, 2) + "\n");
+  rmSync(file, { force: true });
+  const current = readJson(install.plan.paths.coordinatorConfig);
+  const converted =
+    !current?.sourceUpdates && current?.deployment?.hostReleaseLink === record.facts.newLink;
+  if (converted && install.plan.paths.hostReleaseLink !== record.facts.newLink) {
+    install.plan.paths.hostReleaseLink = record.facts.newLink;
+    base.installJournal.save();
+  }
+  emit({
+    status: "note",
+    message: `An earlier run stopped while converting this installation (${record.reached}), and the installation has changed since: ${drift.join("; ")}. Nothing was put back. That run's journal is kept as ${aside} and its backups in ${record.folder}. The installation ${converted ? "is on the standard layout" : "still has Host source updates"}; this run continues from what it finds.`,
+  });
+}
+
+/** Restores, before any step, the conversion an earlier run was killed in. */
+async function recoverConversion(base, emit) {
+  const { context, install } = base;
+  const record = openConversion(context.root, install.plan.installationId);
+  if (!record) return;
+  const drift = conversionDrift(install.plan, record);
+  if (drift.length) return abandonConversion(base, record, drift, emit);
+  emit({
+    status: "note",
+    message: `An earlier run stopped while converting this installation (${record.reached}). Putting back what it changed; services it changed or stopped restart.`,
+  });
+  const s = {
+    ...base,
+    // Readiness is checked with the release that attempt built, which exists.
+    plan: { ...base.plan, release: record.release },
+    context: { ...context },
+    outputs: {},
+    manager: createServiceManager(install.plan.services.manager, context),
+  };
+  // A closed terminal waits for both services to be back, as during a service switch.
+  switching += 1;
+  try {
+    for (const message of await restoreConversion(s, record)) emit({ status: "note", message });
+  } catch (error) {
+    if (error instanceof InstallerError) throw error;
+    throw new InstallerError(
+      `The conversion an earlier run left part way was not fully taken back: ${error.message.replace(/\.$/, "")}.`,
+      `Its backups are in ${record.folder} and the service logs in ${install.plan.paths.logs}. Fix the problem, then rerun the installer; it checks again before anything else.`,
+      { cause: error },
+    );
+  } finally {
+    switching -= 1;
+  }
+  emit({ status: "note", message: "The previous layout is back and both services answer." });
+}
+
+/** Records the standard Host link where later runs and commands read it, and reports. */
+async function settleConversion(s, record) {
+  const { install, plan } = s;
+  // The same object the install journal saves (runUpgrade).
+  install.plan.paths.hostReleaseLink = record.facts.newLink;
+  s.installJournal.save();
+  if (s.effectiveConfig) s.effectiveConfig = (await installedDevParticipation(install.plan)).config;
+  const current = config(s);
+  return {
+    message: `The Host daemon and coordinator run ${label(plan.to)} on the standard layout; Host releases are selected through ${record.facts.newLink}. What this replaced is kept in ${record.folder}. ${refreshHostCompanions(s, current)}`,
+  };
+}
+
+/**
+ * The Host and coordinator switch of an upgrade that converts from Host source updates; see
+ * the section comment for the order and why. A failure anywhere takes everything back.
+ */
+async function convertStep(s) {
+  const { plan, install, manager, context } = s;
+  const { paths, services, ports } = install.plan;
+  assertSupportedDevParticipation(s);
+  const file = conversionFile(context.root);
+  if (!readJson(paths.coordinatorConfig)?.sourceUpdates) {
+    // A run killed after the conversion finished and before this step was journaled.
+    const done = readJson(file);
+    const target = realpathSync(plan.release);
+    if (
+      done?.phase === "done" &&
+      resolvedLink(done.facts.newLink) === target &&
+      resolvedLink(paths.coordinatorReleaseLink) === target
+    )
+      return settleConversion(s, done);
+    throw new InstallerError(
+      `${paths.coordinatorConfig} no longer has the Host source updates this upgrade planned to convert.`,
+      "Rerun the installer to plan the upgrade again.",
+    );
+  }
+  await assertNoInterfaceUpgrade(s);
+  if ((await devDeferred(s)) && !s.outputs.devCatchUp)
+    s.journal.output({
+      devCatchUp: context.randomId(),
+      devCatchUpRevision: context.randomId(),
+    });
+  const { record, nextConfig, nextHost } = await prepareConversion(s);
+  const { facts, files, previous } = record;
+  const current = config(s);
+  const before = await coordinatorPid(s);
+  if (!s.outputs.previousHost) s.journal.output({ previousHost: previous.host });
+  if (!s.outputs.previousCoordinator)
+    s.journal.output({ previousCoordinator: previous.coordinator });
+  // Last checks before anything stops, as before any service switch.
+  await s.beforeSwitch?.("coordinator");
+  // Journaled, durably, before each mutation: a later run undoes exactly what is named here.
+  record.mutations = {};
+  const reach = (reached, mutation) => {
+    record.reached = reached;
+    if (mutation) record.mutations[mutation] = true;
+    saveConversion(context.root, record);
+  };
+  const unchanged = ({ path: kept, before: hash }) => {
+    if (hashOf(kept) !== hash) throw new Error(`${kept} changed while its service stopped`);
+  };
+  let failing = "coordinator";
+  switching += 1;
+  try {
+    reach("stopping the coordinator");
+    await stopService(s, services.coordinator);
+    // The coordinator had its last chance to save its configuration as it stopped.
+    unchanged(files.config);
+    if (takesOver(s)) {
+      reach("ending the upgrades this one replaces", "takeover");
+      try {
+        takeOver(s);
+      } finally {
+        journalTakeover(s, record);
+        saveConversion(context.root, record);
+      }
+    }
+    failing = "Host daemon";
+    reach("stopping the Host daemon");
+    await stopService(s, services.host);
+    unchanged(files.hostService);
+    reach("writing the Host service file", "hostService");
+    durableWrite(files.hostService.path, nextHost);
+    // The marker of a managed supervisor, which the Host no longer is. Nothing reads it on a
+    // converted installation; a managed supervisor writes it again if the conversion goes back.
+    const marker = path.join(paths.hostHome, "managed-supervisor.json");
+    if (existsSync(marker)) {
+      durableWrite(unusedPath(record.folder, path.basename(marker)), readFileSync(marker));
+      rmSync(marker, { force: true });
+    }
+    reach("selecting the Host release", "hostLink");
+    pointLink(facts.newLink, plan.release);
+    reach("starting the Host daemon");
+    await manager.start(services.host);
+    await hostReady(s, current);
+    failing = "coordinator";
+    reach("writing the coordinator configuration", "config");
+    durableWrite(files.config.path, nextConfig);
+    reach("selecting the coordinator release", "coordinatorLink");
+    pointLink(paths.coordinatorReleaseLink, plan.release);
+    reach("starting the coordinator");
+    await manager.start(services.coordinator);
+    await coordinatorReady(s, ports.coordinator, before);
+    Object.assign(record, { phase: "done", completedAt: context.now().toISOString() });
+    reach("done");
+  } catch (error) {
+    let restored;
+    try {
+      const notes = await restoreConversion(s, record);
+      restored = ` Everything was put back: the Host daemon runs ${previous.host} and the coordinator ${previous.coordinator} again, on the configuration and service file from before the conversion.${notes.map((note) => ` ${note}`).join("")}`;
+    } catch (restoreError) {
+      restored = ` Taking the conversion back did not finish: ${restoreError.message.replace(/\.$/, "")}. Both services were started where they could be. Rerun the installer: it checks again before anything else. The files this attempt replaced are in ${record.folder}.`;
+    }
+    throw new InstallerError(
+      `The ${failing} did not become ready on ${label(plan.to)} in the standard layout: ${error.message.replace(/\.$/, "")}.${restored}`,
+      error.fix ??
+        `Its logs are in ${paths.logs}. Fix the problem, then rerun the installer to resume the upgrade.`,
+      { cause: error },
+    );
+  } finally {
+    switching -= 1;
+  }
+  return settleConversion(s, record);
 }
 
 function devEnvironment(s) {
@@ -2743,6 +3454,7 @@ export const UPGRADE_STEPS = {
   "upgrade-settings": settingsStep,
   "upgrade-host": hostStep,
   "upgrade-coordinator": coordinatorStep,
+  "upgrade-convert": convertStep,
   "upgrade-dev-build": devBuildStep,
   "upgrade-dev": devStep,
   "upgrade-guest-client": guestClientStep,
@@ -2861,30 +3573,68 @@ export async function applyUpgrade(plan, context, emit, { leaveDev = false } = {
  * that was killed outright is reported with the file to remove. It is released on any exit
  * of this process, including Ctrl-C, which main.mjs turns into process.exit.
  */
+/** When process `pid` started, as `ps` prints it, or null when no such process runs. */
+function processStart(pid) {
+  if (!Number.isInteger(pid) || pid < 1) return null;
+  try {
+    return (
+      execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim() || null
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Who holds the upgrade lock. `held` only while the process that wrote it still runs: the
+ * same process ID started at the same time. A lock from before start times were recorded is
+ * held while any process has its ID.
+ */
+function lockState(file) {
+  const lock = readJson(file);
+  const started = processStart(lock?.pid);
+  return {
+    pid: lock?.pid ?? null,
+    held: started !== null && (!lock.startedAt || lock.startedAt === started),
+  };
+}
+
 function lockUpgrade(root) {
   const file = path.join(root, "state", "upgrade.lock");
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ pid: process.pid }) + "\n", { mode: 0o600 });
+  const started = processStart(process.pid);
+  writeFileSync(
+    temporary,
+    JSON.stringify({ pid: process.pid, ...(started ? { startedAt: started } : {}) }) + "\n",
+    { mode: 0o600 },
+  );
   try {
-    linkSync(temporary, file);
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    const holder = readJson(file)?.pid;
-    let alive = true;
     try {
-      process.kill(holder, 0);
-    } catch {
-      alive = false;
+      linkSync(temporary, file);
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+      const state = lockState(file);
+      // A lock that names no process cannot be shown abandoned, so it is never taken.
+      if (!Number.isInteger(state.pid))
+        throw new InstallerError(
+          `An earlier installer run stopped without releasing ${file}, which names no process.`,
+          `Check that no installer is running, remove ${file}, then rerun the installer to resume.`,
+        );
+      if (state.held)
+        throw new InstallerError(
+          `Another installer (process ${state.pid}) is upgrading ${root}.`,
+          `Wait for it to finish, then rerun the installer. If process ${state.pid} is not an installer, remove ${file}.`,
+        );
+      // Its holder is gone, or that process ID now belongs to a process started at another
+      // time: the run that took the lock was killed. Taken over once; a second run doing the
+      // same at this moment loses the link and is refused above on its next try.
+      rmSync(file, { force: true });
+      linkSync(temporary, file);
     }
-    throw new InstallerError(
-      alive
-        ? `Another installer (process ${holder}) is upgrading ${root}.`
-        : `An earlier installer run${holder ? ` (process ${holder})` : ""} stopped without releasing ${file}.`,
-      alive
-        ? "Wait for it to finish, then rerun the installer."
-        : `Check that no installer is running, remove ${file}, then rerun the installer to resume.`,
-    );
   } finally {
     rmSync(temporary, { force: true });
   }
@@ -2917,6 +3667,8 @@ async function runUpgrade(plan, context, emit, install, installJournal, options)
   }
   const journal = openUpgradeJournal(plan, context, existing);
   if (endedLab) journal.output({ endedLab });
+  // Before any step: a conversion an earlier run was killed in leaves two layouts mixed.
+  await recoverConversion({ ...preflight, installJournal }, emit);
   const state = {
     plan: journal.data.plan,
     install: { plan: install.data.plan, outputs: install.data.outputs },

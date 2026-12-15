@@ -12,6 +12,17 @@ on:
         required: true
         default: main
         type: string
+      macos_runner:
+        description: "Runner label for the macOS jobs; use macos-15-intel when arm64 runners are short"
+        required: false
+        default: macos-latest
+        type: string
+      only:
+        description: "Run all jobs, or only the macOS ones"
+        required: false
+        default: all
+        type: choice
+        options: [all, macos]
 
 permissions:
   contents: read
@@ -25,6 +36,7 @@ env:
 jobs:
   linux:
     name: ubuntu (Dev in gate mode, then a legacy wrap)
+    if: inputs.only != 'macos'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -130,6 +142,7 @@ jobs:
 
   upgrade-linux:
     name: ubuntu upgrade from ${{ matrix.from }} (Dev in gate mode)
+    if: inputs.only != 'macos'
     runs-on: ubuntu-latest
     timeout-minutes: 150
     strategy:
@@ -193,7 +206,7 @@ jobs:
 
   upgrade-macos:
     name: macos upgrade from ${{ matrix.from }} (Host only, launchd)
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -234,10 +247,69 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  convert-macos:
+    name: macos conversion from Host source updates, kill in the ${{ matrix.kill }} switch
+    # Written with the conversion and not yet run; see install-e2e.mjs reshape-source-updates
+    # for what the reshaped installation does not reproduce.
+    runs-on: ${{ inputs.macos_runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        kill: [host, coordinator]
+    env:
+      VORTEO_E2E_STATE: ${{ github.workspace }}/.runtime/vorteo-e2e
+      VORTEO_E2E_OLD_SOURCE: ${{ github.workspace }}/../old-source
+      # The nearest published release to the installations this conversion exists for.
+      CONVERT_FROM: release-26.12.1401-beta
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - name: Check out the old release
+        run: git worktree add --detach "$VORTEO_E2E_OLD_SOURCE" "$CONVERT_FROM"
+      - name: Install the old release with its own installer
+        run: node scripts/release/e2e/install-e2e.mjs install-release "$CONVERT_FROM" host-only
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - name: Reshape it into the Host source updates layout
+        run: node scripts/release/e2e/install-e2e.mjs reshape-source-updates
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - name: A Host that does not start restores the legacy layout
+        run: node scripts/release/e2e/install-e2e.mjs convert-failure host
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - name: A coordinator that does not start restores the legacy layout
+        run: node scripts/release/e2e/install-e2e.mjs convert-failure coordinator
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - name: A killed installer recovers and converts in one rerun
+        run: node scripts/release/e2e/install-e2e.mjs convert-kill "${{ matrix.kill }}"
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - run: node scripts/release/e2e/install-e2e.mjs assert-converted
+      - run: node scripts/release/e2e/install-e2e.mjs assert-access host-only
+      - name: A second upgrade takes the direct path
+        run: node scripts/release/e2e/install-e2e.mjs second-upgrade
+      - run: node scripts/release/e2e/install-e2e.mjs wait-ready host-only
+      - name: Diagnostics
+        if: failure()
+        run: node scripts/release/e2e/install-e2e.mjs diagnose
+      - name: Upload conversion diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: conversion-diagnostics-macos-${{ matrix.kill }}
+          path: ${{ env.VORTEO_E2E_STATE }}/diagnostics
+          retention-days: 7
+          if-no-files-found: warn
+
   macos:
     name: macos (Host only, launchd)
     # GitHub's macOS runners have no Docker, so macOS covers the Host-only path.
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner }}
     timeout-minutes: 60
     env:
       VORTEO_E2E_STATE: ${{ github.workspace }}/.runtime/vorteo-e2e
