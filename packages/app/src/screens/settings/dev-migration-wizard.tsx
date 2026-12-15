@@ -19,6 +19,7 @@ import {
   canSkipDataMigration,
   formatMigrationBytes as formatBytes,
   initialStepFor,
+  keptFromHostLines,
   shouldAutoInspectOnOpen,
   type NodeProfileChoice,
   type WizardStep,
@@ -156,6 +157,7 @@ function MigrationReceipt({
   onClearExclusions?: () => void;
 }) {
   const notices = buildMigrationReceiptNotices(result);
+  const keptFromHost = keptFromHostLines(result);
   const hasBlockers = (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
   const hasExclusions = (result.excludedCount ?? 0) > 0;
   return (
@@ -176,6 +178,11 @@ function MigrationReceipt({
           {notice.text}
         </Text>
       ))}
+      {keptFromHost.length > 0 ? (
+        <Text style={styles.hint} testID="dev-migration-kept-from-host">
+          {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy is only in the backup: ${keptFromHost.join("; ")}. Vorteo asks before deleting or converting.`}
+        </Text>
+      ) : null}
       {(hasBlockers && canExcludeAll && onLeaveOutConflicts) ||
       (hasExclusions && onClearExclusions) ? (
         <View style={styles.actions}>
@@ -830,6 +837,30 @@ export function DevMigrationWizard({
     [client],
   );
 
+  /**
+   * Before a cutover: when the last move kept the Host's copy of conversations that changed in
+   * Dev afterwards, the owner is shown which ones and where Dev's copies are, and must agree.
+   * Returns the field the request carries, or null when the owner declines.
+   */
+  const acknowledgeKeptFromHost = useCallback(
+    async (
+      current: DevEnvironmentStatus,
+      doing: "converting" | "deleting",
+    ): Promise<{ acknowledgeKeptFromHost?: true } | null> => {
+      const lines = keptFromHostLines(current.migration?.result);
+      if (lines.length === 0) return {};
+      const backup = current.migration?.backupDir ?? "the migration backup";
+      const confirmed = await confirmDialog({
+        title: "Keep the Host's copies?",
+        message: `These conversations changed in Dev after the Host imported them. The Host keeps its own copy; Dev's newer copy, and anything said in Dev since, stays only in ${backup}:\n\n${lines.join("\n")}\n\nContinue ${doing} the Dev container?`,
+        confirmLabel: "Keep Host copies and continue",
+        destructive: true,
+      });
+      return confirmed ? { acknowledgeKeptFromHost: true } : null;
+    },
+    [],
+  );
+
   const moveData = useCallback(
     async (options: { excludeAllConflicts?: true; resetExclusions?: true }) => {
       if (!client || !status) return;
@@ -932,11 +963,14 @@ export function DevMigrationWizard({
         ? prepared.status
         : await moveChangesBeforeCutover(prepared, "deleting");
       if (!current) return;
+      const kept = await acknowledgeKeptFromHost(current, "deleting");
+      if (!kept) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "remove",
           revision: current.revision,
           confirmRemoval: true,
+          ...kept,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
           ...prepared.stop,
         }),
@@ -950,6 +984,7 @@ export function DevMigrationWizard({
     withoutDataMigration,
     prepareStop,
     moveChangesBeforeCutover,
+    acknowledgeKeptFromHost,
     runAction,
   ]);
 
@@ -979,7 +1014,7 @@ export function DevMigrationWizard({
       const confirmed = await confirmDialog({
         title: "Keep container as a Node?",
         message:
-          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and installs the lightweight Node daemon. Conversion works on a stopped container: if Dev is running, Vorteo asks before stopping it and moves anything that changed since the last move, then starts the container again to install the Node.",
+          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and installs the lightweight Node daemon. The legacy Dev service is switched off in that container for good: the recovery image Vorteo saves is taken with it already off, and after a successful conversion there is no way back to the legacy daemon in that container. Conversion works on a stopped container: if Dev is running, Vorteo asks before stopping it and moves anything that changed since the last move, then starts the container again to install the Node.",
         confirmLabel: "Convert to Node",
       });
       if (!confirmed) return;
@@ -994,11 +1029,26 @@ export function DevMigrationWizard({
       if (!prepared) return;
       const current = await moveChangesBeforeCutover(prepared, "converting");
       if (!current) return;
+      const kept = await acknowledgeKeptFromHost(current, "converting");
+      if (!kept) return;
+      // An earlier conversion's config change that cannot be undone: the owner chooses.
+      const restoreProblem = current.interruptedConversion?.restoreProblem;
+      if (restoreProblem) {
+        const keep = await confirmDialog({
+          title: "Keep the edited supervisor configuration?",
+          message: `An earlier conversion changed the Dev container's supervisor configuration and Vorteo cannot put the original back (${restoreProblem}). Keeping the edited one means the legacy Dev service will not start by itself in that container. Convert with the edited configuration?`,
+          confirmLabel: "Keep it and convert",
+          destructive: true,
+        });
+        if (!keep) return;
+      }
       const next = await client.changeDevEnvironment({
         action: "convert-to-node",
         revision: current.revision,
         confirmConvert: true,
         nodeProfile: profile,
+        ...kept,
+        ...(restoreProblem ? { keepEditedSupervisorConfig: true as const } : {}),
       });
       setStatus(next);
       setStep("done");
@@ -1012,6 +1062,7 @@ export function DevMigrationWizard({
     onCompleted,
     prepareStop,
     moveChangesBeforeCutover,
+    acknowledgeKeptFromHost,
     runAction,
   ]);
 

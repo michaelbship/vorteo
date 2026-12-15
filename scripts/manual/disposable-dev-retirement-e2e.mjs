@@ -708,7 +708,19 @@ async function runRealDevImageMode(image, nodeBinary) {
         log(
           `re-move after import PASS: ${again.migration?.result?.filesCopied} copied, ${again.migration?.result?.bothChangedKeptHostCount ?? 0} kept from Host, ${again.migration?.result?.systemEntriesSkipped ?? 0} system entries skipped`,
         );
-        const removed = await remove();
+        // The Host kept its copy of a conversation Dev changed: removal waits for the owner.
+        if ((again.migration?.result?.bothChangedKeptHostCount ?? 0) > 0) {
+          await assert.rejects(remove(), /changed in Dev after the Host imported them/i);
+          log(
+            `kept-from-Host gate PASS: removal refused until acknowledged (${JSON.stringify(again.migration?.result?.keptFromHostConversations)})`,
+          );
+        }
+        const removed = await transition({
+          action: "remove",
+          confirmRemoval: true,
+          confirmStopContainer: true,
+          acknowledgeKeptFromHost: true,
+        });
         assert.equal(removed.state, "removed");
         recoveryImageId = removed.recoveryImageId ?? "";
         assert.equal(

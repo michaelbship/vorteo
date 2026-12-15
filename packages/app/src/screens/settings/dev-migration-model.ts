@@ -185,7 +185,9 @@ export function formatMigrationReconciliationNote(result: DevMigrationResult): s
     parts.push(`${result.labelsSkippedExisting} label(s) already existed on Host`);
   }
   if ((result.systemEntriesSkipped ?? 0) > 0) {
-    parts.push(`${result.systemEntriesSkipped} Dev system entry(ies) excluded`);
+    parts.push(
+      `${result.systemEntriesSkipped} Dev system entry(ies) excluded (kept in the backup)`,
+    );
   }
   if ((result.unremappedPathsCount ?? 0) > 0) {
     parts.push(`${result.unremappedPathsCount} container path(s) could not be remapped`);
@@ -218,4 +220,15 @@ export function initialStepFor(status: DevEnvironmentStatus | null): WizardStep 
   if (status.state === "removing") return "dispose";
   if (status.migration?.stage === "migrated") return "dispose";
   return "inspect";
+}
+
+/**
+ * Conversations where the Host's copy was kept over a Dev copy that changed after the Host
+ * imported it, one line each, for the summary and for the question asked before a cutover.
+ */
+export function keptFromHostLines(result?: DevMigrationResult): string[] {
+  return (result?.keptFromHostConversations ?? []).map((item) => {
+    const name = item.title?.trim() || item.path;
+    return item.devUpdatedAt ? `${name} (changed in Dev ${item.devUpdatedAt})` : name;
+  });
 }
