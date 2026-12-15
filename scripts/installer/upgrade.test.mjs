@@ -497,6 +497,21 @@ describe("installed version", () => {
 });
 
 describe("upgrade plan", () => {
+  test("a Dev the installer never deployed is left out of the upgrade", async () => {
+    // An installation adopted from before the installer can have a Dev container whose folder
+    // and Docker the installer's record never held. The Dev steps need both; an upgrade that
+    // planned them stopped on a real machine with an undefined path after building the release.
+    const { context } = machine({ devContainer: true });
+    const file = path.join(context.root, "state", "install.json");
+    const journal = JSON.parse(readFileSync(file, "utf8"));
+    delete journal.plan.paths.container;
+    delete journal.plan.executables.docker;
+    writeJson(file, journal);
+    const result = await upgradePlan(context);
+    expect(result.plan.devContainer).toBe(false);
+    expect(result.plan.steps.filter((step) => step.includes("dev"))).toEqual([]);
+  });
+
   test("a newer release plans the whole upgrade and offers the update settings", async () => {
     const { context } = machine({ devContainer: true });
     const result = await upgradePlan(context);
