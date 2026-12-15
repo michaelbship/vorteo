@@ -1,0 +1,13 @@
+### Features
+
+- Add `vorteo-node-tray`, an optional Linux desktop tray for the local Vorteo Node (StatusNotifierItem over D-Bus, pure Go, no CGO). It shows Host contact, running and queued jobs, load, memory, disk and power, and can pause the queue, toggle pause on battery, manage login start, copy the hostname, and restart or stop the Node service.
+- `install-node.sh` accepts `--tray` and `--no-tray`. It installs the checksum-verified tray from the release after asking on an interactive Linux desktop install, and skips it on headless or non-interactive installs unless `--tray` is passed.
+- The Node release workflow builds `vorteo-node-tray-linux-{amd64,arm64}.tar.gz` in a best-effort job that cannot block a daemon release.
+
+## Maintenance review
+
+- Scope covers `tools/vorteo-node/linux/vorteo-node-tray`, `scripts/vorteo-node/install-node.sh`, `.github/workflows/vorteo-node-release.yml` and `docs/nodes.md`. No daemon, wire protocol, Host or app code changed.
+- The tray uses only existing local control socket routes (`GET /local/status`, `POST /local/pause`, `POST /local/preferences` with `pauseOnBattery`). It offers no keep-awake control because that preference only acts on macOS, and it tolerates daemons that omit the Host connection fields.
+- The release workflow now makes compatibility copies for the four daemon binaries by name instead of by glob, so companion archives get no `vorteo-worker-*` copy.
+- Verified locally: `go vet ./...` and `go test -count=1 -race ./...` in the tray module, and `bash -n` on the installer. Not verified: the tray has not run in a real Linux desktop session.
+- Review round. The tray is opt-in by `--tray` only, with no prompt, until it has run on a real Linux desktop. It is never installed when `--sha256` is given or from a non-https source, because that pin covers only the daemon. Every step that places the tray is guarded: a late failure restores the previous tray and the daemon install still succeeds. Restart and Quit never stop a Node with running jobs unconfirmed: without `zenity` or `kdialog` Restart is unavailable while jobs run and Quit closes only the tray; with one, the dialog names how many jobs would be orphaned. The tray registers again when the tray host appears, exits when the session bus closes, tells the panel to refetch the menu only when it changed, and honors `VORTEO_NODE_SERVICE_LABEL`. Uninstall removes the tray, its login entry and its command link. Tests: the icon-geometry and menu-copy assertions are replaced by behavior tests, an installer case covers the opt-in, the pin rule and a bad checksum, and the Node release workflow now runs the installer tests on Linux (no workflow ran them before).

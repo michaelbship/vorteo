@@ -79,6 +79,9 @@ jobs:
       - name: Run Go race test suite
         working-directory: tools/vorteo-node
         run: go test -v -race ./...
+      # The installer's own tests, on Linux, where its tray step exists.
+      - name: Run installer tests
+        run: node --test scripts/vorteo-node/install-node.test.mjs
 
   build-darwin:
     needs: [prepare, test]
@@ -132,8 +135,79 @@ jobs:
           name: vorteo-node-linux-${{ matrix.goarch }}
           path: tools/vorteo-node/dist/vorteo-node-linux-${{ matrix.goarch }}
 
+  # Optional Linux desktop tray companion. Best-effort: a failure here never blocks a daemon release;
+  # the installer then reports that the tray is not in the release and skips it.
+  build-tray-linux:
+    needs: [prepare, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Test and build Linux tray companion (amd64 + arm64)
+        working-directory: tools/vorteo-node/linux/vorteo-node-tray
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
+          mkdir -p dist
+          for arch in amd64 arm64; do
+            STAGE="$(mktemp -d)"
+            GOOS=linux GOARCH="$arch" CGO_ENABLED=0 go build -trimpath \
+              -ldflags "-s -w -X main.BuildVersion=${{ needs.prepare.outputs.version }}" \
+              -o "${STAGE}/vorteo-node-tray" .
+            chmod 755 "${STAGE}/vorteo-node-tray"
+            tar -czf "dist/vorteo-node-tray-linux-${arch}.tar.gz" -C "${STAGE}" vorteo-node-tray
+            rm -rf "${STAGE}"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vorteo-node-tray-linux
+          path: tools/vorteo-node/linux/vorteo-node-tray/dist/vorteo-node-tray-linux-*.tar.gz
+
+  # Optional prebuilt macOS menu bar app. Best-effort with a timeout: a failed or stuck macOS
+  # runner never holds a daemon release; the installer then builds from source or skips, and a
+  # daemon update leaves the installed app unchanged, each saying so.
+  build-menubar-darwin:
+    needs: [prepare, test]
+    runs-on: macos-14
+    timeout-minutes: 15
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build menu bar app (arm64 + amd64, ad-hoc signed, not notarized)
+        run: |
+          set -euo pipefail
+          mkdir -p tools/vorteo-node/dist-menubar
+          for pair in "arm64:arm64-apple-macos13.0" "amd64:x86_64-apple-macos13.0"; do
+            arch="${pair%%:*}"
+            triple="${pair#*:}"
+            STAGE="$(mktemp -d)"
+            bash tools/vorteo-node/macos/VorteoWorkerMenuBar/build.sh \
+              --output "${STAGE}" \
+              --version "${{ needs.prepare.outputs.version }}" \
+              --target "${triple}"
+            COPYFILE_DISABLE=1 tar -czf "tools/vorteo-node/dist-menubar/vorteo-node-menubar-darwin-${arch}.tar.gz" \
+              -C "${STAGE}" "Vorteo Node.app"
+            rm -rf "${STAGE}"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vorteo-node-menubar-darwin
+          path: tools/vorteo-node/dist-menubar/vorteo-node-menubar-darwin-*.tar.gz
+
   publish:
-    needs: [prepare, build-darwin, build-linux]
+    needs: [prepare, build-darwin, build-linux, build-tray-linux, build-menubar-darwin]
+    # The two companion jobs are optional: publish whenever the daemon builds succeeded. Not
+    # always(): a cancelled run must not sign and publish.
+    if: >-
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.build-darwin.result == 'success' &&
+      needs.build-linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -159,10 +233,12 @@ jobs:
           VER="${{ needs.prepare.outputs.version }}"
           TAG="node-${VER}"
           BASE_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}"
-          chmod +x release-artifacts/vorteo-node-*
-          # Publish compatibility copies under vorteo-worker-* for existing scripts/updaters.
-          for f in release-artifacts/vorteo-node-*; do
-            cp "$f" "${f/vorteo-node-/vorteo-worker-}"
+          # Daemon binaries only: the glob vorteo-node-* would also match the optional
+          # vorteo-node-tray-linux-*.tar.gz companion archives, which get no compatibility copy.
+          for plat in darwin-arm64 darwin-amd64 linux-amd64 linux-arm64; do
+            chmod +x "release-artifacts/vorteo-node-${plat}"
+            # Publish compatibility copies under vorteo-worker-* for existing scripts/updaters.
+            cp "release-artifacts/vorteo-node-${plat}" "release-artifacts/vorteo-worker-${plat}"
           done
           cp scripts/vorteo-node/install-node.sh release-artifacts/install-node.sh
           cp scripts/vorteo-node/install-node.sh release-artifacts/install-worker.sh
@@ -195,12 +271,33 @@ jobs:
               };
             }
             fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
+            // The menu bar app is listed only when its optional build job produced it. The Linux
+            // tray is published but not listed: an update does not replace it yet.
+            const companionFiles = {
+              "darwin/arm64": "vorteo-node-menubar-darwin-arm64.tar.gz",
+              "darwin/amd64": "vorteo-node-menubar-darwin-amd64.tar.gz",
+            };
+            const companions = {};
+            for (const [p, file] of Object.entries(companionFiles)) {
+              const full = "release-artifacts/" + file;
+              if (!fs.existsSync(full)) continue;
+              const data = fs.readFileSync(full);
+              companions[p] = {
+                url: `${base}/${file}`,
+                sha256: crypto.createHash("sha256").update(data).digest("hex"),
+                size: data.length,
+              };
+            }
+            if (Object.keys(companions).length > 0) {
+              fs.writeFileSync("companions.json", JSON.stringify(companions, null, 2));
+            }
           ' "$BASE_URL"
 
-          (cd tools/vorteo-node && go run ./cmd/vorteo-node manifest sign \
-            --channel "$CHANNEL" \
-            --version "$VER" \
-            --artifacts "../../release-artifacts/artifacts.json") > "release-artifacts/${CHANNEL}.json"
+          SIGN_ARGS=(--channel "$CHANNEL" --version "$VER" --artifacts "../../release-artifacts/artifacts.json")
+          if [ -f companions.json ]; then
+            SIGN_ARGS+=(--companions "../../companions.json")
+          fi
+          (cd tools/vorteo-node && go run ./cmd/vorteo-node manifest sign "${SIGN_ARGS[@]}") > "release-artifacts/${CHANNEL}.json"
 
           RELEASE_FLAGS="--latest=false"
           if [ "$CHANNEL" = "beta" ]; then

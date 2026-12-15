@@ -9,6 +9,7 @@ OUT_DIR="${HOME}/Applications"
 VERSION="${VORTEO_NODE_VERSION:-${VORTEO_WORKER_VERSION:-26.12.15}}"
 LAUNCH=0
 REGISTER_LOGIN=0
+SWIFT_TARGET=""
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -16,10 +17,12 @@ while [ "$#" -gt 0 ]; do
     --output=*) OUT_DIR="${1#*=}"; shift ;;
     --version) VERSION="$2"; shift 2 ;;
     --version=*) VERSION="${1#*=}"; shift ;;
+    --target) SWIFT_TARGET="$2"; shift 2 ;;
+    --target=*) SWIFT_TARGET="${1#*=}"; shift ;;
     --launch) LAUNCH=1; shift ;;
     --register-login) REGISTER_LOGIN=1; shift ;;
     -h|--help)
-      echo "Usage: build.sh [--output <dir>] [--version <ver>] [--launch] [--register-login]"
+      echo "Usage: build.sh [--output <dir>] [--version <ver>] [--target <triple>] [--launch] [--register-login]"
       exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
@@ -42,12 +45,12 @@ for img in vorteo-color.png vorteo-dark.png; do
   fi
 done
 
+SWIFTC_ARGS=(-O -parse-as-library -framework SwiftUI -framework AppKit -framework Foundation)
+if [ -n "${SWIFT_TARGET}" ]; then
+  SWIFTC_ARGS+=(-target "${SWIFT_TARGET}")
+fi
 swiftc \
-  -O \
-  -parse-as-library \
-  -framework SwiftUI \
-  -framework AppKit \
-  -framework Foundation \
+  "${SWIFTC_ARGS[@]}" \
   -o "${BIN_PATH}" \
   "${SCRIPT_DIR}/Sources/Models.swift" \
   "${SCRIPT_DIR}/Sources/UnixHTTPClient.swift" \
