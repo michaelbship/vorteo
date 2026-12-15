@@ -1889,6 +1889,7 @@ async function createControlledInterruptFixture(options: {
   agentId: string;
   turnId: string;
   interrupt: (session: ControlledInterruptSession) => Promise<void>;
+  now?: () => number;
 }): Promise<ControlledInterruptFixture> {
   const workdir = mkdtempSync(join(tmpdir(), `agent-manager-${options.name}-`));
   const session = new ControlledInterruptSession(
@@ -1907,6 +1908,7 @@ async function createControlledInterruptFixture(options: {
     logger,
     rescueTimeouts: { interruptSessionMs: 10 },
     idFactory: () => options.agentId,
+    now: options.now,
   });
   const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
     workspaceId: undefined,
@@ -19075,6 +19077,203 @@ test("maintenance interruption preserves restart goal continuation and waits for
     await fixture.cleanup();
   }
 });
+
+test("an installation's hold tells each running turn its stop time once and stops it only after that", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const fixtures = await Promise.all(
+    ["idle", "running"].map((name) =>
+      createControlledInterruptFixture({
+        name: `install-wind-down-${name}`,
+        agentId: randomUUID(),
+        turnId: `turn-${name}`,
+        now: () => now,
+        interrupt: async (session) => {
+          session.pushEvent({
+            type: "turn_completed",
+            provider: session.provider,
+            turnId: `turn-${name}`,
+          });
+        },
+      }),
+    ),
+  );
+  const [idle, running] = fixtures;
+  const steers = fixtures.map((fixture) => {
+    const count = { steers: 0 };
+    Object.defineProperty(fixture.session, "steerActiveTurn", {
+      value: async () => {
+        count.steers += 1;
+        return { status: "accepted" as const };
+      },
+    });
+    return count;
+  });
+  const notices = (fixture: (typeof fixtures)[number]) =>
+    fixture.manager
+      .getTimeline(fixture.agentId)
+      .flatMap((item) => (item.type === "notification" ? [item.message] : []));
+  const settled = (fixture: (typeof fixtures)[number]) =>
+    expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+  try {
+    await running.startForegroundRun();
+    const id = randomUUID();
+    const stopAt = now + 10 * 60_000;
+    for (const fixture of fixtures) {
+      // The coordinator repeats the hold on every poll; the notice still goes out once.
+      fixture.manager.beginRestartDrain(id, stopAt);
+      await settled(fixture);
+      fixture.manager.beginRestartDrain(id, stopAt + 60_000);
+      await settled(fixture);
+    }
+    expect(steers.map((count) => count.steers)).toEqual([0, 1]);
+    expect(notices(idle)).toEqual([]);
+    expect(notices(running)).toEqual([
+      expect.stringContaining(`at ${new Date(stopAt).toISOString()}, about 10 minutes from now`),
+    ]);
+
+    // Before the announced time, and for any hold this daemon does not keep, nothing is stopped.
+    expect(await running.manager.stopRestartDrainTurns(id)).toBe(false);
+    expect(await running.manager.stopRestartDrainTurns(randomUUID())).toBe(false);
+    expect(running.session.interruptCalled).toBe(false);
+
+    // A turn the provider begins on its own late in the hold is told too, with a full minute.
+    // No turn of this daemon had been told a time, so the later announcement replaced the first.
+    now = stopAt + 60_000 - 1000;
+    idle.session.pushEvent({ type: "turn_started", provider: "codex", turnId: "late-turn" });
+    await expect.poll(() => steers[0].steers).toBe(1);
+    await settled(idle);
+    expect(notices(idle)).toEqual([
+      expect.stringContaining(
+        `at ${new Date(now + 60_000).toISOString()}, about a minute from now`,
+      ),
+    ]);
+
+    expect(await running.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(running.session.interruptCalled).toBe(true);
+    expect(running.manager.getAgent(running.agentId)?.lifecycle).toBe("idle");
+    // The hold itself stays until the coordinator releases it after the restart.
+    expect(running.manager.getRestartImpact().restartDrainId).toBe(id);
+    expect(notices(running).at(-1)).toContain("stopped for an installation");
+
+    // The late turn keeps running until its own minute is up.
+    expect(await idle.manager.stopRestartDrainTurns(id)).toBe(false);
+    expect(idle.session.interruptCalled).toBe(false);
+    now += 60_000;
+    expect(await idle.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(idle.session.interruptCalled).toBe(true);
+  } finally {
+    await Promise.all(fixtures.map((fixture) => fixture.cleanup()));
+  }
+});
+
+test("a turn prepared before the hold carried a stop time is told that time and then stopped", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const fixture = await createControlledInterruptFixture({
+    name: "install-wind-down-untold",
+    agentId: randomUUID(),
+    turnId: "turn-early",
+    now: () => now,
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "turn_completed",
+        provider: session.provider,
+        turnId: "turn-early",
+      });
+    },
+  });
+  let steers = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steers += 1;
+      return { status: "accepted" as const };
+    },
+  });
+  const settled = () => expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    // Prepared and warned with no stop time, as a turn is that starts before the first drain
+    // carrying one. It must not stay untold, or it could never be stopped.
+    fixture.manager.beginRestartDrain(id);
+    await settled();
+    const stopAt = now + 10 * 60_000;
+    fixture.manager.beginRestartDrain(id, stopAt);
+    await settled();
+    expect(steers).toBe(2);
+    expect(
+      fixture.manager
+        .getTimeline(fixture.agentId)
+        .flatMap((item) => (item.type === "notification" ? [item.message] : []))
+        .at(-1),
+    ).toContain(`at ${new Date(stopAt).toISOString()}`);
+    now = stopAt;
+    expect(await fixture.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(fixture.session.interruptCalled).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("a turn that never settles after its stop is cancelled by force and does not keep other turns running", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-install-stop-stuck-"));
+  const ids = [randomUUID(), randomUUID()];
+  const sessions = ["stuck", "prompt"].map(
+    (name) =>
+      new ControlledInterruptSession(
+        { provider: "codex", cwd: workdir },
+        `turn-${name}`,
+        async (session) => {
+          // The stuck provider acknowledges the interrupt and never ends its turn.
+          if (name === "prompt")
+            session.pushEvent({
+              type: "turn_completed",
+              provider: session.provider,
+              turnId: `turn-${name}`,
+            });
+        },
+      ),
+  );
+  let created = 0;
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return sessions[created++]!;
+        }
+      })(),
+    },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    rescueTimeouts: { interruptSessionMs: 10 },
+    idFactory: () => ids[created]!,
+    now: () => now,
+  });
+  try {
+    for (const _session of sessions) {
+      const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+        workspaceId: undefined,
+      });
+      const run = manager.streamAgent(agent.id, "work");
+      void (async () => {
+        for await (const _event of run) {
+          // Keep the stream subscribed until the turn settles.
+        }
+      })();
+      await manager.waitForAgentRunStart(agent.id);
+    }
+    const hold = randomUUID();
+    manager.beginRestartDrain(hold, now + 10 * 60_000);
+    await expect.poll(() => manager.getRestartImpact().pendingStarts).toBe(0);
+    now += 10 * 60_000;
+    expect(await manager.stopRestartDrainTurns(hold)).toBe(true);
+    expect(sessions.map((session) => session.interruptCalled)).toEqual([true, true]);
+    expect(ids.map((id) => manager.getAgent(id)?.lifecycle)).toEqual(["idle", "idle"]);
+  } finally {
+    for (const id of ids) await manager.closeAgent(id).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test("beginRestartDrain records a timeline warning when steerActiveTurn returns unavailable", async () => {
   const fixture = await createControlledInterruptFixture({

@@ -87,6 +87,8 @@ export interface MaintenanceOperation {
   stepText: string | null;
   /** New messages to this target are held until the operation finishes. */
   holdsMessages: boolean;
+  /** When an installation's hold stops the turns still running, when the coordinator says. */
+  stopsAt: string | null;
   /** The turn hold passed its deadline; the owner must decide. */
   overdue: boolean;
   /** When the turn hold's deadline falls, when the coordinator reports it. */
@@ -267,6 +269,7 @@ function restartOperation(
     phase,
     stepText: phase === "other" ? (job.step ?? null) : null,
     holdsMessages: holding,
+    stopsAt: holding && job.status === "approved" ? (job.holdStopsAt ?? null) : null,
     overdue: job.holdDeadlineExceeded === true,
     overdueAt: holding ? (job.holdDeadlineAt ?? null) : null,
     requesterNotNotified: job.requesterNotice === "not-notified",
@@ -315,6 +318,7 @@ function serviceOperation(
     phase: reported ?? (job.status === "approved" ? "starting" : "running"),
     stepText: reported === "other" ? (job.step ?? null) : null,
     holdsMessages: false,
+    stopsAt: null,
     overdue: false,
     overdueAt: null,
     requesterNotNotified: false,
@@ -405,7 +409,10 @@ export function operationName(operation: Pick<MaintenanceOperation, "target" | "
 
 export function holdLine(operation: MaintenanceOperation): string | null {
   if (!operation.holdsMessages) return null;
-  return `New messages to ${TARGET_NAMES[operation.target]} are held until it finishes.`;
+  const held = `New messages to ${TARGET_NAMES[operation.target]} are held until it finishes.`;
+  return operation.stopsAt
+    ? `${held} Agents have until ${clockTime(operation.stopsAt)} to finish.`
+    : held;
 }
 
 /** What the operation is doing now, from its tracked step. */

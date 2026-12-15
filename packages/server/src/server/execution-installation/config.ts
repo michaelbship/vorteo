@@ -165,7 +165,12 @@ export const InstallationConfigSchema = z.strictObject({
   previewBroker: PreviewBrokerConfigurationSchema.optional(),
   previewBrokerDeployment: PreviewBrokerDeploymentConfigurationSchema.optional(),
   restartApprovalPolicy: z.strictObject({ hostRequestsAfter: z.string().datetime() }).optional(),
-  /** Omission keeps owner attention; automatic restart requires explicit "auto". */
+  /**
+   * Omission keeps owner attention; automatic restart requires explicit "auto". Deprecated for
+   * installations: a source update or Lab update whose daemon can stop turns waits a fixed ten
+   * minutes and then stops them (INSTALL_WIND_DOWN_MS), whatever this and the minutes below say.
+   * Both still govern plain restarts and targets whose daemon cannot stop turns.
+   */
   restartHoldAfterDeadline: z.enum(["auto", "ask"]).optional(),
   /** Minutes a finish-current-turns restart hold waits before its deadline policy. Default 15. */
   restartHoldDeadlineMinutes: z

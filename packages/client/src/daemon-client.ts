@@ -900,8 +900,10 @@ type RestartRequestedStatusPayload = z.infer<typeof RestartRequestedStatusPayloa
 type ShutdownRequestedStatusPayload = z.infer<typeof ShutdownRequestedStatusPayloadSchema>;
 export interface RestartServerOptions {
   timeout?: number;
-  idleMode?: "inspect" | "restart" | "drain" | "cancel-drain";
+  idleMode?: "inspect" | "restart" | "drain" | "cancel-drain" | "stop-drain";
   restartDrainId?: string;
+  /** With "drain": when turns still running under the hold will be stopped, in epoch ms. */
+  restartDrainStopAt?: number;
   killTerminals?: boolean;
   heldRestart?: HeldRestart;
   restartContinuation?: "capture" | "ready" | "cancelled";
@@ -5844,11 +5846,20 @@ export class DaemonClient {
     ) {
       throw new Error("Update this daemon to support finishing current turns before restart");
     }
+    // COMPAT(restartDrainStop): older daemons reject the mode and would ignore the stop time.
+    if (
+      (restartOptions.idleMode === "stop-drain" ||
+        restartOptions.restartDrainStopAt !== undefined) &&
+      this.lastServerInfoMessage?.features?.restartDrainStop !== true
+    ) {
+      throw new Error("Update this daemon to stop turns at an installation's deadline");
+    }
     const resolvedRequestId = this.createRequestId(requestId);
     const message = SessionInboundMessageSchema.parse({
       type: "restart_server_request",
       heldRestart,
       restartDrainId: restartOptions.restartDrainId,
+      restartDrainStopAt: restartOptions.restartDrainStopAt,
       restartContinuation: restartOptions.restartContinuation,
       idleMode: restartOptions.idleMode,
       ...(reason && reason.trim().length > 0 ? { reason } : {}),

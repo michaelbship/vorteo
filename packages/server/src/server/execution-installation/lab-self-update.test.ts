@@ -672,7 +672,12 @@ test.each(["Host", "coordinator"])(
   },
 );
 
-test("a failed Host restart reselects the previous release and never swaps the coordinator", async () => {
+// A restart that failed before anything restarted, as when its hold on new messages ended
+// unsettled, needs no second restart: that would hold and stop the same agents again.
+test.each([
+  { name: "after restarting, and restarts onto it", unrestarted: undefined, restarts: 2 },
+  { name: "without a second restart when nothing was restarted", unrestarted: true, restarts: 1 },
+] as const)("a failed Host restart reselects the previous release $name", async (failure) => {
   const { ports, calls, state } = fakePorts();
   const updates = new LabSelfUpdates(createLabUpdateJournal(directory), ports);
   const requested = await updates.request({}, "owner");
@@ -680,10 +685,15 @@ test("a failed Host restart reselects the previous release and never swaps the c
   state.finishBuild!("/releases/lab-new");
   await settle();
   await updates.drain();
-  state.restarts[0].state = { status: "failed", detail: "Host did not become ready" };
+  state.restarts[0].state = {
+    status: "failed",
+    detail: "Host did not become ready",
+    ...(failure.unrestarted ? { unrestarted: true } : {}),
+  };
+  await updates.drain();
   await updates.drain();
   expect(state.host).toBe("/releases/old");
-  expect(state.restarts).toHaveLength(2);
+  expect(state.restarts).toHaveLength(failure.restarts);
   const failed = (await updates.get(requested.id))!;
   expect(failed.status).toBe("failed");
   expect(failed.steps.map((step) => step.status)).toEqual(["succeeded", "rolled-back", "skipped"]);
@@ -870,11 +880,14 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
       labUpdates: () => updates,
       sourceUpgrades: () => ({
         list: () => [sourceJob],
-        decide: async (id, revision, decision) => {
-          expect({ id, revision, decision }).toEqual({
+        decide: async () => {
+          throw new Error("unused");
+        },
+        // Running and not paused at a safe wait: it ends the way the owner's Cancel install does.
+        cancelRunning: async (id, by) => {
+          expect({ id, by }).toEqual({
             id: sourceJob.id,
-            revision: sourceJob.revision,
-            decision: "cancel-remaining",
+            by: "a Host agent under maintenance delegation",
           });
           sourceJob = { ...sourceJob, revision: randomUUID(), status: "cancelled" };
           return sourceJob;
@@ -890,6 +903,9 @@ test("installation management lists and cancels stuck Lab updates, source upgrad
           });
           releaseJob = { ...releaseJob, revision: randomUUID(), status: "cancelled" };
           return releaseJob;
+        },
+        cancelRunning: async () => {
+          throw new Error("unused");
         },
       }),
     },

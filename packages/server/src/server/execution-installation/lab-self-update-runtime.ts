@@ -40,7 +40,12 @@ import {
 } from "./lab-self-update.js";
 import { liveDevPaths } from "./live-dev/supervisor.js";
 import { releaseOfEntrypoint } from "./release-upgrade-runtime.js";
-import { RestartRequestError, type InstallationRestarts } from "./restarts.js";
+import {
+  endedUnrestarted,
+  LAB_UPDATE_REQUESTER,
+  RestartRequestError,
+  type InstallationRestarts,
+} from "./restarts.js";
 import { createServiceControl, managedServices } from "./service-control.js";
 import { gitProcessEnv } from "../../utils/git-process-env.js";
 
@@ -695,7 +700,12 @@ export function createLabSelfUpdateRuntime(input: {
     const job = restarts.list().find((item) => item.id === jobId);
     if (!job) return { status: "failed", detail: "The Host restart request disappeared." };
     if (job.status === "succeeded") return { status: "succeeded", detail: job.detail };
-    if (job.status === "failed") return { status: "failed", detail: job.detail };
+    if (job.status === "failed")
+      return {
+        status: "failed",
+        detail: job.detail,
+        ...(endedUnrestarted(job) ? { unrestarted: true as const } : {}),
+      };
     if (job.status === "rejected") return { status: "cancelled", detail: job.detail };
     return { status: "running", detail: job.detail };
   }
@@ -748,7 +758,7 @@ export function createLabSelfUpdateRuntime(input: {
     pointHostLink: async (release) => pointLink(hostLink!, release),
     requestHostRestart(update, reason) {
       const job = restarts.request(
-        { target: "host", reason, requester: "Lab self-update" },
+        { target: "host", reason, requester: LAB_UPDATE_REQUESTER },
         "owner",
       );
       if (job.status !== "pending") return job.id;

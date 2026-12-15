@@ -2820,8 +2820,17 @@ export const CancelAgentRequestMessageSchema = z.object({
 
 export const RestartServerRequestMessageSchema = z.object({
   type: z.literal("restart_server_request"),
-  idleMode: z.enum(["inspect", "restart", "drain", "cancel-drain"]).optional(),
+  // COMPAT(restartDrainStop): "stop-drain" and `restartDrainStopAt` were added 2026-12-14. Send
+  // either only to daemons advertising features.restartDrainStop; older daemons reject the mode
+  // and would ignore the time. Remove the gate after 2027-06-14, once the daemon floor has it.
+  idleMode: z.enum(["inspect", "restart", "drain", "cancel-drain", "stop-drain"]).optional(),
   restartDrainId: z.string().uuid().optional(),
+  /**
+   * With "drain": when turns still running under this hold will be stopped, in epoch
+   * milliseconds. The daemon tells each running agent once, and accepts "stop-drain" for the
+   * same hold only from that time on.
+   */
+  restartDrainStopAt: z.number().int().positive().optional(),
   heldRestart: HeldRestartSchema.optional(),
   restartContinuation: z.enum(["capture", "ready", "cancelled"]).optional(),
   reason: z.string().optional(),
@@ -5056,6 +5065,9 @@ export const ServerInfoStatusPayloadSchema = z
         restartContinuation: z.boolean().optional(),
         // COMPAT(heldIdleRestart): added v574; retain until daemon floor includes v574.
         heldIdleRestart: z.boolean().optional(),
+        // COMPAT(restartDrainStop): added 2026-12-14; the daemon announces a stop time to agents
+        // under a restart hold and stops their turns on "stop-drain". Retain until 2027-06-14.
+        restartDrainStop: z.boolean().optional(),
         // COMPAT(restartImpactTurnStart): added 2026-11-28; restart impact agents carry turnStartedAt.
         restartImpactTurnStart: z.boolean().optional(),
         // COMPAT(projectRemove): added in v0.1.97, drop the gate when floor >= v0.1.97.

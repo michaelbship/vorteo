@@ -3719,7 +3719,7 @@ export class Session {
           msg.restartDrainId,
           msg.heldRestart,
           msg.restartContinuation,
-          { keepTerminals: msg.killTerminals !== true },
+          { keepTerminals: msg.killTerminals !== true, stopAt: msg.restartDrainStopAt },
         );
       case "shutdown_server_request":
         return this.handleShutdownServerRequest(msg.requestId, {
@@ -4707,7 +4707,7 @@ export class Session {
   private async handleRestartContinuation(input: {
     requestId: string;
     restartDrainId?: string;
-    idleMode?: "inspect" | "restart" | "drain" | "cancel-drain";
+    idleMode?: "inspect" | "restart" | "drain" | "cancel-drain" | "stop-drain";
     heldRestart?: HeldRestart;
     restartContinuation: "capture" | "ready" | "cancelled";
   }): Promise<void> {
@@ -4738,11 +4738,11 @@ export class Session {
   private async handleRestartServerRequest(
     requestId: string,
     reason?: string,
-    idleMode?: "inspect" | "restart" | "drain" | "cancel-drain",
+    idleMode?: "inspect" | "restart" | "drain" | "cancel-drain" | "stop-drain",
     restartDrainId?: string,
     heldRestart?: HeldRestart,
     restartContinuation?: "capture" | "ready" | "cancelled",
-    options: { keepTerminals: boolean } = { keepTerminals: true },
+    options: { keepTerminals: boolean; stopAt?: number } = { keepTerminals: true },
   ): Promise<void> {
     if (restartContinuation) {
       await this.handleRestartContinuation({
@@ -4760,12 +4760,16 @@ export class Session {
       await this.handleHeldIdleRestart(requestId, heldRestart);
       return;
     }
-    if (idleMode === "drain" || idleMode === "cancel-drain") {
+    if (idleMode === "drain" || idleMode === "cancel-drain" || idleMode === "stop-drain") {
       if (!restartDrainId) throw new Error("Restart hold requires the approved request identity");
-      const accepted =
-        idleMode === "drain"
-          ? this.agentManager.beginRestartDrain(restartDrainId)
-          : this.agentManager.cancelRestartDrain(restartDrainId);
+      let accepted: boolean;
+      if (idleMode === "drain")
+        accepted = this.agentManager.beginRestartDrain(restartDrainId, options.stopAt);
+      // Not a general interrupt: only the hold this daemon already keeps, announced with a stop
+      // time that has passed, is stopped. Anything else is refused inside.
+      else if (idleMode === "stop-drain")
+        accepted = await this.agentManager.stopRestartDrainTurns(restartDrainId);
+      else accepted = this.agentManager.cancelRestartDrain(restartDrainId);
       this.emit({
         type: "status",
         payload: {

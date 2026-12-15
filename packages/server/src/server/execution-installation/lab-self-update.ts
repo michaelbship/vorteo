@@ -93,6 +93,11 @@ export function createLabUpdateJournal(directory: string): LabUpdateJournal {
 export interface LabHostRestartState {
   status: "running" | "succeeded" | "failed" | "cancelled";
   detail: string;
+  /**
+   * The restart failed before anything was restarted, as when its hold on new messages ended
+   * unsettled. The Host still runs the previous release, so no restart is needed to return to it.
+   */
+  unrestarted?: true;
 }
 
 type LabSource = NonNullable<LabUpdate["source"]>;
@@ -685,6 +690,13 @@ export class LabSelfUpdates {
         detail:
           "The Host restart was cancelled before it ran. The previous release is selected again.",
         cancelled: true,
+      };
+    // Another restart would hold new messages and stop the same agents a second time, only to
+    // restart the Host onto the release it never left.
+    if (restart.unrestarted)
+      return {
+        status: "rolled-back",
+        detail: `The Host restart did not run (${restart.detail}). The previous release is selected again and the Host was not restarted.`,
       };
     if (restore && !record.private.rollbackRestartId) {
       // The daemon may have come up on the new release before failing; restart it onto the old.

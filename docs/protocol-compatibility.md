@@ -519,6 +519,12 @@ The coordinator keeps when each finish-current-turns hold started, and whether i
 
 The optional `restartHoldDeadlineMinutes` installation setting is read by coordinators that include this change. The installation config schema is strict, so a rollback coordinator refuses a config that sets it: remove the setting before rolling back to an earlier coordinator. Leaving it unset keeps the 15-minute default and needs no preparation.
 
+### Installation wind-down
+
+`COMPAT(restartDrainStop)`, added 2026-12-14. Daemons advertise `features.restartDrainStop`. The coordinator then sends an optional `restartDrainStopAt` (epoch milliseconds) with the existing `drain` mode of `restart_server_request`, and the new `stop-drain` mode once that time has passed. The daemon tells each agent with a running turn the stop time once, and accepts `stop-drain` only for the hold it already keeps under the same drain id, only when that hold was announced with a stop time, and only from that time on. Whatever time a caller announces, a turn is stopped only after it was told and at least one minute later, so the mode cannot serve as a general interrupt. A daemon without the flag is never sent either one and holds exactly as before; the coordinator then applies its configured finish-turns deadline. The client refuses both before sending when the flag is absent. The Host daemon that holds turns during an upgrade is the release being replaced, so the first installation after a daemon gains the flag still runs the previous wait.
+
+`COMPAT(holdStopsAt)`, added 2026-12-14. Owner clients whose protocol exports `HOLD_STOPS_AT_REPLY` send `holdStopsAt=1` on restart routes and receive the optional reply-only `holdStopsAt`. It comes from the private hold record, which gains an optional `stops` key; the job schema and the journal are unchanged. A rollback coordinator finds the private hold file unreadable and restarts its deadline, as described above. Remove both gates after 2027-06-14, once the daemon and client floors include them.
+
 ## Operation progress
 
 Owner clients that send `operationProgress=1` on `restarts/query` receive optional reply-only progress fields on each restart job:
