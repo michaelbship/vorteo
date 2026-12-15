@@ -705,15 +705,19 @@ class Transition {
     }
     // Moving data stops the container, and conversion needs it running again: start it here
     // instead of sending the owner to Docker. The legacy service is retired by the conversion.
-    const hostStarted = !(await devContainerRunning(target, this.run));
+    // One path: conversion works on a stopped container whose data is already moved. A legacy
+    // daemon that has run since the move rewrites its own records, so converting a running
+    // container could never pass the migration check; the wizard stops it and moves again first.
+    if (await devContainerRunning(target, this.run))
+      throw new DevEnvironmentConflict(
+        "The Dev container is running. Conversion needs it stopped and its data moved again first: use Move data to Host, which stops Dev after you confirm, then convert.",
+      );
     const nodeProfile = request.nodeProfile ?? "scoped-user";
     try {
-      if (hostStarted) await this.startContainerForConversion(target);
+      await this.startContainerForConversion(target);
       const converted = await convertLegacyDevToNode({
-        // The migration is verified again once the legacy service is stopped, on every
-        // conversion: whatever that service wrote up to then is caught here instead of being
-        // left behind unmigrated. A Host-started container has it stopped before anything else.
-        stopLegacyServiceFirst: hostStarted,
+        // Verified again once the legacy service is stopped: whatever it wrote in the moments
+        // it ran after the start is caught here instead of being left behind unmigrated.
         afterLegacyServiceStopped: () => this.assertMigrationReconciledForCutover("convert"),
         supervisorWaitMs: this.options.supervisorWaitMs,
         config: this.input.config,
@@ -744,16 +748,13 @@ class Transition {
         },
       });
     } catch (error) {
-      // A container the Host started goes back to stopped, so a failed conversion never leaves
-      // a legacy Dev daemon running that could take work.
-      let stillRunning = false;
-      if (hostStarted) {
-        await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]).catch(
-          () => "",
-        );
-        // Unknown counts as running: the owner must hear about a container that may be up.
-        stillRunning = await devContainerRunning(target, this.run).catch(() => true);
-      }
+      // The container goes back to stopped, as it was, so a failed conversion never leaves a
+      // legacy Dev daemon running that could take work.
+      await this.run(target, ["container", "stop", "--timeout", "90", target.containerId]).catch(
+        () => "",
+      );
+      // Unknown counts as running: the owner must hear about a container that may be up.
+      const stillRunning = await devContainerRunning(target, this.run).catch(() => true);
       const cause =
         error instanceof DevEnvironmentConflict
           ? error.message

@@ -2020,59 +2020,6 @@ async function verifySupervisedWorkerLive(input: {
   throw new DevEnvironmentConflict(lastError);
 }
 
-async function restoreLegacyPaseoService(input: {
-  target: DevContainerTarget;
-  run: DevDockerCommand;
-  supervisorConf: string;
-}): Promise<{ restored: boolean; detail: string }> {
-  // The worker and its autostart block go first: a later restart of this container must bring
-  // back only the legacy service.
-  await removeSupervisedWorker(input);
-
-  let startError: string | undefined;
-  try {
-    await input.run(input.target, [
-      "exec",
-      input.target.containerId,
-      "supervisorctl",
-      "-c",
-      input.supervisorConf,
-      "start",
-      "paseo",
-    ]);
-  } catch (err) {
-    startError = err instanceof Error ? err.message : String(err);
-  }
-
-  let statusOut = "";
-  let statusError: string | undefined;
-  try {
-    statusOut = await input.run(input.target, [
-      "exec",
-      input.target.containerId,
-      "supervisorctl",
-      "-c",
-      input.supervisorConf,
-      "status",
-      "paseo",
-    ]);
-  } catch (err) {
-    statusError = err instanceof Error ? err.message : String(err);
-  }
-
-  if (!startError && !statusError && isSupervisorProgramRunning(statusOut, "paseo")) {
-    return { restored: true, detail: statusOut.trim() };
-  }
-  const reasons = [
-    startError ? `start failed: ${startError}` : undefined,
-    statusError ? `status check failed: ${statusError}` : undefined,
-    !statusError && !isSupervisorProgramRunning(statusOut, "paseo")
-      ? `service not RUNNING (${statusOut.trim() || "empty status"})`
-      : undefined,
-  ].filter(Boolean);
-  return { restored: false, detail: reasons.join("; ") || "unknown recovery error" };
-}
-
 /**
  * Stops the legacy Dev service in a container the Host just started, waiting for supervisord to
  * answer first. Fails closed unless supervisord reports the service is no longer running, so a
@@ -2138,14 +2085,8 @@ export async function convertLegacyDevToNode(input: {
   liveRetryCount?: number;
   liveRetryDelayMs?: number;
   /**
-   * Set when the Host itself just started a stopped container: the legacy service is then
-   * stopped before anything else instead of after the worker is staged.
-   */
-  stopLegacyServiceFirst?: boolean;
-  /**
-   * Runs once the legacy service is stopped, early or at the usual point, so the caller can
-   * verify that nothing changed since the data was migrated. If it throws, a legacy service
-   * that was running before the conversion is started again.
+   * Runs once the legacy service is confirmed stopped, before anything is installed, so the
+   * caller can verify that nothing changed since the data was migrated.
    */
   afterLegacyServiceStopped?: () => Promise<void>;
   supervisorWaitMs?: number;
@@ -2160,7 +2101,8 @@ export async function convertLegacyDevToNode(input: {
   const pinnedVersion = await resolveHostPinnedVersion(input.config);
   const nodeBootstrapCommand = buildContainerNodeBootstrapCommand(input.profile, pinnedVersion);
 
-  // 1. Container MUST be online and identifiable before touching legacy service.
+  // 1. Container MUST be online and identifiable before touching legacy service. The lifecycle
+  // starts a stopped container for the conversion and refuses one that was already running.
   if (!(await devContainerRunning(input.target, input.run))) {
     throw new DevEnvironmentConflict(
       "Start the registered Dev container in Docker before converting it to a Node.",
@@ -2177,17 +2119,15 @@ export async function convertLegacyDevToNode(input: {
   const { targetOs, targetArch } = parseContainerPlatform(unameOut);
   const supervision = await detectContainerSupervision(input.target, input.run);
 
-  let legacyServiceStopped = false;
-  if (input.stopLegacyServiceFirst) {
-    await stopLegacyServiceAfterHostStart({
-      target: input.target,
-      run: input.run,
-      supervisorConf: supervision.supervisorConf,
-      waitMs: input.supervisorWaitMs ?? 20_000,
-    });
-    legacyServiceStopped = true;
-    await input.afterLegacyServiceStopped?.();
-  }
+  // The Host started this container for the conversion, so its legacy service comes down before
+  // anything else and stays down: conversion has one path, and it never runs beside a live Dev.
+  await stopLegacyServiceAfterHostStart({
+    target: input.target,
+    run: input.run,
+    supervisorConf: supervision.supervisorConf,
+    waitMs: input.supervisorWaitMs ?? 20_000,
+  });
+  await input.afterLegacyServiceStopped?.();
 
   // 3. Stage & install the version-pinned, SHA-256-verified worker payload inside the container.
   const payload = await resolvePinnedWorkerPayload({
@@ -2212,37 +2152,9 @@ export async function convertLegacyDevToNode(input: {
     await input.onRecoveryImage(recoveryImageId);
   }
 
-  // 5. Stop legacy paseo and verify the migration against it. Only then register the supervised
-  // [program:vorteo-worker] (its autostart starts it on `update`), start it and verify it serves:
-  // the worker never runs before the post-stop check has passed.
-  if (!legacyServiceStopped) {
-    await input.run(input.target, [
-      "exec",
-      input.target.containerId,
-      "supervisorctl",
-      "-c",
-      supervision.supervisorConf,
-      "stop",
-      "paseo",
-    ]);
-    try {
-      await input.afterLegacyServiceStopped?.();
-    } catch (error) {
-      // Dev was running before this conversion: put its service back before refusing.
-      const recovery = await restoreLegacyPaseoService({
-        target: input.target,
-        run: input.run,
-        supervisorConf: supervision.supervisorConf,
-      });
-      const cause = error instanceof Error ? error.message : String(error);
-      throw new DevEnvironmentConflict(
-        recovery.restored
-          ? cause
-          : `${cause} The legacy Dev service could not be restarted (${recovery.detail}).`,
-      );
-    }
-  }
-
+  // 5. Register the supervised [program:vorteo-worker] (its autostart starts it on `update`),
+  // start it and verify it serves. On failure its block is removed again; the caller stops the
+  // container, which is the state it was in before the conversion.
   let doctorReport: LiveWorkerDoctorReport;
   try {
     await configureSupervisedWorker({
@@ -2273,18 +2185,13 @@ export async function convertLegacyDevToNode(input: {
     });
   } catch (err) {
     const failureReason = err instanceof Error ? err.message : String(err);
-    const recovery = await restoreLegacyPaseoService({
+    await removeSupervisedWorker({
       target: input.target,
       run: input.run,
       supervisorConf: supervision.supervisorConf,
     });
-    if (recovery.restored) {
-      throw new DevEnvironmentConflict(
-        `Node live verification failed after stopping legacy Dev (${failureReason}). Legacy Dev service (paseo) was restarted and verified running; recovery image ${recoveryImageId} is preserved. Retry conversion once resolved.`,
-      );
-    }
     throw new DevEnvironmentConflict(
-      `Node live verification failed (${failureReason}), and legacy Dev service recovery FAILED (${recovery.detail}). Legacy Dev is NOT confirmed running; Docker recovery image ${recoveryImageId} is preserved for manual restore.`,
+      `Node live verification failed (${failureReason}). The Node daemon was removed from the container again; recovery image ${recoveryImageId} is preserved. Retry conversion once resolved.`,
     );
   }
 

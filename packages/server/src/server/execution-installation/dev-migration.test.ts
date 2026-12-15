@@ -491,9 +491,8 @@ describe("Legacy Dev container migration", () => {
       failRecoveryImage: false,
       workerRunning: true,
       doctorMode: "ok" as "ok" | "stopped" | "ok-false" | "plain-text",
-      paseoRestoreMode: "ok" as "ok" | "start-throws" | "status-fatal",
       // Whether `supervisorctl stop paseo` takes effect, and whether it has been asked.
-      legacyStopsOnRequest: false,
+      legacyStopsOnRequest: true,
       legacyStopRequested: false,
       // Runs when the legacy service is asked to stop, to model a last write on its way down.
       onLegacyStop: undefined as (() => void) | undefined,
@@ -501,7 +500,7 @@ describe("Legacy Dev container migration", () => {
     const mockSupervisorctl = (args: string[]): string => {
       const action = args[args.length - 2];
       const targetProg = args[args.length - 1];
-      if (action === "stop" && targetProg === "paseo") {
+      if (action === "stop" && targetProg === "paseo" && !dockerState.legacyStopRequested) {
         dockerState.legacyStopRequested = true;
         dockerState.onLegacyStop?.();
       }
@@ -520,17 +519,6 @@ describe("Legacy Dev container migration", () => {
         return dockerState.workerRunning
           ? "vorteo-worker   RUNNING   pid 42, uptime 0:00:05"
           : "vorteo-worker   STOPPED   Not started";
-      }
-      if (action === "start" && targetProg === "paseo") {
-        if (dockerState.paseoRestoreMode === "start-throws") {
-          throw new Error("paseo: ERROR (spawn error)");
-        }
-        return "paseo: started";
-      }
-      if (action === "status" && targetProg === "paseo") {
-        return dockerState.paseoRestoreMode === "status-fatal"
-          ? "paseo   FATAL   Exited too quickly"
-          : "paseo   RUNNING   pid 99, uptime 0:00:02";
       }
       return "";
     };
@@ -597,7 +585,11 @@ describe("Legacy Dev container migration", () => {
           if (dockerState.failRecoveryImage) throw new Error("disk full");
           return f.recoveryDigest;
         }
-        if (args[1] === "start") dockerState.running = true;
+        if (args[1] === "start") {
+          // The container's supervisor autostarts the legacy service.
+          dockerState.running = true;
+          dockerState.legacyStopRequested = false;
+        }
         if (args[1] === "stop") dockerState.running = false;
       }
       if (args[0] !== "exec") return "";
@@ -667,66 +659,55 @@ describe("Legacy Dev container migration", () => {
     });
     expect(remigrated.migration?.result?.conversationsMigrated).toBe(1);
     expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
-    dockerState.running = true;
+    const issued = (...words: string[]) => {
+      for (const call of dockerCalls) {
+        let all = true;
+        for (const word of words) all &&= call.includes(word);
+        if (all) return true;
+      }
+      return false;
+    };
+    const blockScript = (call: string[]) => call.join(" ").includes("base64.b64decode");
+    const convert = () =>
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: lifecycle.status().revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      });
 
     // 4. Refuses conversion when container is missing (identify returns null)
     dockerState.present = false;
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: remigrated.revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/No registered Dev container was found/i);
+    await expect(convert()).rejects.toThrow(/No registered Dev container was found/i);
     expect(lifecycle.status().state).toBe("active");
     dockerState.present = true;
 
-    // 4b. A stopped container is started by the Host. When its legacy service cannot be confirmed
-    // stopped, conversion is refused and the container is stopped again, never left running.
-    dockerState.running = false;
+    // 4a. Conversion has one path, from a stopped container. A running one is refused before
+    // anything is started, stopped or installed.
+    dockerState.running = true;
     dockerCalls.length = 0;
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/could not be confirmed stopped/i);
-    expect(dockerCalls.some((c) => c[0] === "container" && c[1] === "start")).toBe(true);
+    await expect(convert()).rejects.toThrow(/Dev container is running.*Move data to Host/i);
+    expect(issued("container", "start") || issued("container", "stop")).toBe(false);
+    expect(issued("supervisorctl")).toBe(false);
+    dockerState.running = false;
+
+    // 4b. The Host starts the stopped container. When its legacy service cannot be confirmed
+    // stopped, conversion is refused and the container is stopped again, never left running.
+    dockerState.legacyStopsOnRequest = false;
+    dockerCalls.length = 0;
+    await expect(convert()).rejects.toThrow(/could not be confirmed stopped/i);
+    expect(issued("container", "start")).toBe(true);
     expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
-
-    // 4c. When the legacy service does stop, supervisor's exit 3 for a stopped program is read
-    // as stopped and conversion goes on to its next step (here it stops at the missing payload).
     dockerState.legacyStopsOnRequest = true;
-    dockerCalls.length = 0;
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/No version-pinned verifiable worker payload/i);
-    expect(dockerCalls.some((c) => c.includes("supervisorctl") && c.includes("stop"))).toBe(true);
-    expect(dockerState.running).toBe(false);
-    dockerState.legacyStopsOnRequest = false;
-    dockerState.legacyStopRequested = false;
-    dockerState.running = true;
 
-    // 5. Refuses conversion when pinned payload is missing — NEVER stops legacy paseo!
+    // 5. Supervisor's exit 3 for a stopped program is read as stopped, and conversion goes on to
+    // its next step: a missing pinned payload refuses it, and the container is stopped again.
     dockerCalls.length = 0;
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/No version-pinned verifiable worker payload/i);
-    expect(dockerCalls.some((c) => c.includes("supervisorctl") && c.includes("stop"))).toBe(false);
+    await expect(convert()).rejects.toThrow(/No version-pinned verifiable worker payload/i);
+    expect(issued("supervisorctl", "stop", "paseo")).toBe(true);
+    expect(issued("supervisorctl", "start", "vorteo-worker")).toBe(false);
+    expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
 
     // Stage tampered payload first -> MUST fail closed on checksum mismatch!
@@ -738,90 +719,47 @@ describe("Legacy Dev container migration", () => {
       path.join(payloadDir, "SHA256SUMS.txt"),
       `${"0".repeat(64)}  ${assetName}\n${scriptSha}  install-node.sh\n`,
     );
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/checksum mismatch/i);
-
-    // Fix SHA256SUMS.txt to valid digests
+    await expect(convert()).rejects.toThrow(/checksum mismatch/i);
     await writeFile(
       path.join(payloadDir, "SHA256SUMS.txt"),
       `${assetSha}  ${assetName}\n${scriptSha}  install-node.sh\n`,
     );
 
-    // 6. Refuses conversion when recovery image capture fails — NEVER stops legacy paseo!
+    // 6. A failed recovery image refuses conversion before the worker is registered or started.
     dockerCalls.length = 0;
     dockerState.failRecoveryImage = true;
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow();
-    expect(dockerCalls.some((c) => c.includes("supervisorctl") && c.includes("stop"))).toBe(false);
+    await expect(convert()).rejects.toThrow();
+    expect(issued("supervisorctl", "start", "vorteo-worker")).toBe(false);
+    expect(dockerCalls.flat().some((a) => a.includes("base64.b64decode"))).toBe(false);
+    expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
     dockerState.failRecoveryImage = false;
 
-    // 7. Stopped worker / ok:false doctor NEVER marks converted; restores legacy paseo and verifies RUNNING!
+    // 7. A worker that does not serve NEVER marks converted: its supervisor block is removed,
+    // the legacy service is never started again, and the container goes back to stopped.
     dockerCalls.length = 0;
     dockerState.workerRunning = false;
     dockerState.doctorMode = "ok-false";
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/restarted and verified running/i);
+    await expect(convert()).rejects.toThrow(
+      /Node live verification failed.*removed from the container/i,
+    );
     expect(lifecycle.status().state).toBe("active");
     expect(lifecycle.status().recoveryImageId).toBe(f.recoveryDigest);
-    // Recovery image commit MUST precede supervisorctl stop!
+    expect(issued("supervisorctl", "start", "paseo")).toBe(false);
+    expect(dockerState.running).toBe(false);
+    // The recovery image is committed before the worker is registered.
     const commitIdx = dockerCalls.findIndex((c) => c[0] === "container" && c[1] === "commit");
-    const stopIdx = dockerCalls.findIndex((c) => c.includes("supervisorctl") && c.includes("stop"));
+    const registerIdx = dockerCalls.findIndex(blockScript);
     expect(commitIdx).toBeGreaterThanOrEqual(0);
-    expect(stopIdx).toBeGreaterThan(commitIdx);
+    expect(registerIdx).toBeGreaterThan(commitIdx);
+    // After registration the block is stripped again: a config edit without the block payload.
+    const stripIdx = dockerCalls.findLastIndex((c) => c.includes("python3") && !blockScript(c));
+    expect(stripIdx).toBeGreaterThan(registerIdx);
 
-    // 8. Failed legacy restore MUST NOT claim restored and MUST surface recovery failure + recoveryImageId!
-    dockerState.workerRunning = true;
-    dockerState.doctorMode = "stopped";
-    dockerState.paseoRestoreMode = "start-throws";
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/legacy Dev service recovery FAILED/i);
-    expect(lifecycle.status().state).toBe("active");
-    expect(lifecycle.status().detail).toMatch(/recovery FAILED/i);
-    expect(lifecycle.status().detail).not.toMatch(/restarted and verified running/i);
-
-    // Also catches status FATAL even if supervisorctl start did not throw!
-    dockerState.paseoRestoreMode = "status-fatal";
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/service not RUNNING.*FATAL/i);
-    expect(lifecycle.status().state).toBe("active");
-
-    // 8b. On a container that was already running, Dev writes once more as its service stops.
-    // The post-stop check refuses, the legacy service is put back, and the worker was never
-    // registered or started. Removing the late write lets the retry in step 9 go through.
+    // 8. The legacy daemon writes in the moments it runs after the Host's start. The check after
+    // its stop refuses, nothing is installed or registered, and the container is stopped again.
     dockerState.workerRunning = true;
     dockerState.doctorMode = "ok";
-    dockerState.paseoRestoreMode = "ok";
     const lateWrite = path.join(f.devPaseo, "agents", "conv-on-the-way-down.json");
     dockerState.onLegacyStop = () =>
       writeFileSync(
@@ -829,32 +767,19 @@ describe("Legacy Dev container migration", () => {
         JSON.stringify(makeStoredAgent("conv-on-the-way-down", "/workspace/late", "Late")),
       );
     dockerCalls.length = 0;
-    await expect(
-      lifecycle.transition({
-        action: "convert-to-node",
-        revision: lifecycle.status().revision,
-        confirmConvert: true,
-        nodeProfile: "scoped-user",
-      }),
-    ).rejects.toThrow(/changed after migration/i);
+    await expect(convert()).rejects.toThrow(/changed after migration/i);
     expect(lifecycle.status().state).toBe("active");
-    const supervisorCalls = dockerCalls.filter((c) => c.includes("supervisorctl"));
-    expect(supervisorCalls.some((c) => c.includes("start") && c.includes("paseo"))).toBe(true);
-    expect(supervisorCalls.some((c) => c.includes("start") && c.includes("vorteo-worker"))).toBe(
-      false,
-    );
-    // The only supervisor config edit is the one that strips the worker block.
+    expect(issued("container", "commit")).toBe(false);
+    expect(issued("supervisorctl", "start", "vorteo-worker")).toBe(false);
     expect(dockerCalls.flat().some((a) => a.includes("base64.b64decode"))).toBe(false);
+    expect(dockerState.running).toBe(false);
     dockerState.onLegacyStop = undefined;
     await rm(lateWrite);
 
-    // 9. Retry once supervised worker is RUNNING and live doctor passes -> cleanly converted!
-    const converted = await lifecycle.transition({
-      action: "convert-to-node",
-      revision: lifecycle.status().revision,
-      confirmConvert: true,
-      nodeProfile: "scoped-user",
-    });
+    // 9. Retry: the Host starts the container, stops the legacy service, verifies, installs and
+    // registers the worker, and the live doctor passes -> cleanly converted, container running.
+    const converted = await convert();
+    expect(dockerState.running).toBe(true);
     expect(converted.state).toBe("converted");
     expect(converted.recoveryImageId).toBe(f.recoveryDigest);
     expect(converted.migration?.stage).toBe("converted");

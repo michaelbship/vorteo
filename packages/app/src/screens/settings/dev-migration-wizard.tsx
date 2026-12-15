@@ -936,13 +936,37 @@ export function DevMigrationWizard({
       const confirmed = await confirmDialog({
         title: "Keep container as a Node?",
         message:
-          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and prepares the container to run the lightweight Node daemon. If the container is stopped, Vorteo starts it again first.",
+          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and installs the lightweight Node daemon. Conversion works on a stopped container: if Dev is running, Vorteo asks before stopping it and moves anything that changed since the last move, then starts the container again to install the Node.",
         confirmLabel: "Convert to Node",
       });
       if (!confirmed) return;
+      // Conversion has one path, from a stopped container whose data is already on the Host.
+      // A Dev that has run since the move has rewritten its own records, so it is stopped and
+      // moved again here, in the same flow, instead of letting the conversion be refused.
+      const prepared = await prepareStop(status, {
+        title: "Stop the Dev container?",
+        lead: "Dev has been running since its data was moved, so converting it needs it stopped and anything that changed moved again.",
+        confirmLabel: "Stop Dev, move changes and convert",
+      });
+      if (!prepared) return;
+      let current = prepared.status;
+      if (prepared.stop.confirmStopContainer) {
+        current = await client.changeDevEnvironment({
+          action: "migrate-data",
+          revision: current.revision,
+          ...prepared.stop,
+        });
+        setStatus(current);
+        if (hasUnresolvedMigrationIssues(current.migration?.result)) {
+          setError(
+            "Dev is stopped and its changes were moved, but some items need a decision before converting. Resolve them below, then convert again.",
+          );
+          return;
+        }
+      }
       const next = await client.changeDevEnvironment({
         action: "convert-to-node",
-        revision: status.revision,
+        revision: current.revision,
         confirmConvert: true,
         nodeProfile: profile,
       });
@@ -950,7 +974,7 @@ export function DevMigrationWizard({
       setStep("done");
       onCompleted?.(next);
     });
-  }, [client, status, busy, profile, onCompleted, runAction]);
+  }, [client, status, busy, profile, onCompleted, prepareStop, runAction]);
 
   const selectScoped = useCallback(() => setProfile("scoped-user"), []);
   const selectFull = useCallback(() => setProfile("full-user"), []);
