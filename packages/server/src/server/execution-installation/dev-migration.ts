@@ -45,6 +45,7 @@ import {
   computeMigrationSourceDigest,
   createInitialMigrationResult,
   createStagedRegistryImportState,
+  finalizePendingAgents,
   isWriteOrBackupFailureDetail,
   loadPersistedExclusions,
   loadPriorMigrationContext,
@@ -58,6 +59,7 @@ import {
   recordUnreadableOrExclude,
   savePersistedExclusions,
   scanHostAgentIds,
+  sessionCompositeKey,
   stagingDirPath,
   writeStagedImportManifest,
   type MigratedSessionRef,
@@ -761,13 +763,11 @@ async function migratePaseoBucket(input: {
         await migrateAgentFile({
           relPath: file.relPath,
           devSession: input.devSession,
-          stagingSession: input.stagingSession,
           backupSession: input.backupSession,
           state: input.state,
         });
         break;
       case "agent-journals":
-      case "agent-switch-history":
         await migrateSidecarFile({
           bucket: input.dir,
           relPath: file.relPath,
@@ -776,6 +776,19 @@ async function migratePaseoBucket(input: {
           backupSession: input.backupSession,
           state: input.state,
         });
+        break;
+      case "agent-switch-history":
+        // Round 6 #8: profileSwitches are dropped by the sanitizer, so keep switch-history backup-only.
+        await backupOnlyFile({
+          scope: "paseo",
+          relPath: file.relPath,
+          backupSubdir: "paseo",
+          srcSession: input.devSession,
+          backupSession: input.backupSession,
+          state: input.state,
+        });
+        input.state.result.switchHistorySkippedCount =
+          (input.state.result.switchHistorySkippedCount ?? 0) + 1;
         break;
       case "message-queues":
       case "message-queue-attachments":
@@ -921,7 +934,7 @@ async function migrateManagedAccountTranscripts(input: {
       relPath: `${file.accountsDir}/${mappedAccountId}/${file.innerRelPath}`,
       session: matchedSession,
     });
-    await migrateDirectOnDemandFile({
+    const copyOutcome = await migrateDirectOnDemandFile({
       scope: "paseo",
       relPath: file.relPath,
       destRelPath,
@@ -932,6 +945,11 @@ async function migrateManagedAccountTranscripts(input: {
       state: input.state,
       isProviderTranscript: true,
     });
+    if (copyOutcome === "copied" || copyOutcome === "prior-manifest") {
+      input.state.copiedSessions.add(
+        sessionCompositeKey(matchedSession.hostProvider, matchedSession.sessionId),
+      );
+    }
   }
 }
 
@@ -985,7 +1003,7 @@ async function migrateProviderTranscripts(input: {
         relPath: file.relPath,
         session: matchedSession,
       });
-      await migrateDirectOnDemandFile({
+      const copyOutcome = await migrateDirectOnDemandFile({
         scope: "provider",
         relPath: file.relPath,
         destRelPath,
@@ -996,6 +1014,11 @@ async function migrateProviderTranscripts(input: {
         state: input.state,
         isProviderTranscript: true,
       });
+      if (copyOutcome === "copied" || copyOutcome === "prior-manifest") {
+        input.state.copiedSessions.add(
+          sessionCompositeKey(matchedSession.hostProvider, matchedSession.sessionId),
+        );
+      }
     }
   }
 }
@@ -1220,7 +1243,11 @@ export async function migrateLegacyDevData(input: {
       });
     }
 
-    const hostAgents = await scanHostAgentIds(input.hostPaseoHome, hostSession);
+    const hostAgents = await scanHostAgentIds(
+      input.hostPaseoHome,
+      hostSession,
+      prior.appliedAgentIds,
+    );
     const runState: MigrationEngineState = {
       pathContext,
       devServerId: input.devServerId,
@@ -1233,9 +1260,12 @@ export async function migrateLegacyDevData(input: {
       staged,
       stagingImportId,
       stagedConversations: new Map(),
+      pendingAgents: [],
       stagedSchedules: [],
       migratedAgentIds,
       migratedSessions: [],
+      claimedDevSessions: new Set<string>(),
+      copiedSessions: new Set<string>(),
       result,
       conflictPaths,
       unreadablePaths,
@@ -1278,6 +1308,13 @@ export async function migrateLegacyDevData(input: {
         state: runState,
       });
     }
+
+    // Round 6 #1, #3: Stage finalized sanitized agent records AFTER transcript copying so
+    // `persistence` is retained ONLY when the referenced transcript was actually copied.
+    await finalizePendingAgents({
+      stagingSession,
+      state: runState,
+    });
 
     const unmappedList = Array.from(runState.unmappedAccountIds).sort();
     result.unmappedAccountsCount = unmappedList.length;

@@ -1,7 +1,19 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile } from "node:child_process";
 import { devNull } from "node:os";
 import { promisify } from "node:util";
 import { repositoryCommandsAllowed, withoutDaemonSecrets } from "./repository-commands.js";
+
+const hardenedGitEnvStorage = new AsyncLocalStorage<boolean>();
+
+/**
+ * Forces full `gitProcessEnv` repository-program blocking (hooks, fsmonitor, filters, diff/merge
+ * drivers, attributes, sshCommand, credential helpers) for all git commands spawned within
+ * `operation`, even when `PASEO_REPOSITORY_COMMANDS` is left at its default `"run"` mode.
+ */
+export function runWithHardenedGitEnv<T>(operation: () => T): T {
+  return hardenedGitEnvStorage.run(true, operation);
+}
 
 /**
  * The environment for every git command the daemon and its helpers run.
@@ -174,7 +186,7 @@ export async function gitProcessEnv(
   options: GitProcessEnvOptions = {},
 ): Promise<NodeJS.ProcessEnv> {
   const base = withoutDaemonSecrets({ ...(options.env ?? process.env) });
-  if (repositoryCommandsAllowed()) return base;
+  if (!hardenedGitEnvStorage.getStore() && repositoryCommandsAllowed()) return base;
   const fixed = withFixedGitProtections(base);
   // Listing config runs no program; includes are read, and their keys report the including scope.
   const { stdout } = await execFileAsync(

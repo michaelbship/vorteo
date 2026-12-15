@@ -3,6 +3,10 @@ import { WorkspaceLabelDefinitionSchema } from "@getpaseo/protocol/messages";
 import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { z } from "zod";
 import {
+  sanitizeImportedProjectRecord,
+  sanitizeImportedWorkspaceRecord,
+} from "../migrations/dev-import-sanitizers.js";
+import {
   addProjectToIndex,
   findMatchingProject,
   indexProjects,
@@ -234,7 +238,12 @@ async function planProjectsRegistry(input: {
       }
       continue;
     }
-    const record = parsed.data;
+    const record = sanitizeImportedProjectRecord({
+      parsed: parsed.data,
+      rootPath: parsed.data.rootPath,
+      projectKey: parsed.data.projectKey ?? null,
+      previousProjectKeys: parsed.data.previousProjectKeys,
+    });
     const matched = findMatchingProject(index, record);
     if (matched) {
       input.result.projectsMatchedExisting = (input.result.projectsMatchedExisting ?? 0) + 1;
@@ -320,6 +329,21 @@ async function prepareWorkspaceCandidate(input: {
   return { ok: true, candidateObj: next, didRemap, resolvedCwd };
 }
 
+async function indexHostWorkspacesByCwd(
+  hostItems: readonly PersistedWorkspaceRecord[],
+): Promise<Map<string, PersistedWorkspaceRecord>> {
+  const hostByResolvedCwd = new Map<string, PersistedWorkspaceRecord>();
+  for (const hostWs of hostItems) {
+    const resolved = await resolvePathPreservingMissingTail(hostWs.cwd);
+    const existing = hostByResolvedCwd.get(resolved);
+    // Prefer active Host workspace over archived when folding by cwd.
+    if (!existing || (existing.archivedAt !== null && hostWs.archivedAt === null)) {
+      hostByResolvedCwd.set(resolved, hostWs);
+    }
+  }
+  return hostByResolvedCwd;
+}
+
 async function planWorkspacesRegistry(input: {
   devItems: unknown[];
   hostItems: PersistedWorkspaceRecord[];
@@ -334,15 +358,7 @@ async function planWorkspacesRegistry(input: {
   recordConflict: (key: string, detail: string) => void;
 }): Promise<{ added: number; hadConflicts: boolean }> {
   const hostIds = new Set(input.hostItems.map((item) => item.workspaceId));
-  const hostByResolvedCwd = new Map<string, PersistedWorkspaceRecord>();
-  for (const hostWs of input.hostItems) {
-    const resolved = await resolvePathPreservingMissingTail(hostWs.cwd);
-    const existing = hostByResolvedCwd.get(resolved);
-    // Prefer active Host workspace over archived when folding by cwd.
-    if (!existing || (existing.archivedAt !== null && hostWs.archivedAt === null)) {
-      hostByResolvedCwd.set(resolved, hostWs);
-    }
-  }
+  const hostByResolvedCwd = await indexHostWorkspacesByCwd(input.hostItems);
 
   let added = 0;
   let hadConflicts = false;
@@ -384,7 +400,14 @@ async function planWorkspacesRegistry(input: {
       }
       continue;
     }
-    const record = parsed.data;
+    const record = sanitizeImportedWorkspaceRecord({
+      parsed: parsed.data,
+      projectId: parsed.data.projectId,
+      cwd: parsed.data.cwd,
+      worktreeRoot: parsed.data.worktreeRoot ?? null,
+      mainRepoRoot: parsed.data.mainRepoRoot ?? null,
+      projectMembership: parsed.data.projectMembership ?? null,
+    });
     if (hostIds.has(record.workspaceId)) {
       input.staged.validAgentWorkspaceIds.add(record.workspaceId);
       input.result.workspacesSkippedExisting = (input.result.workspacesSkippedExisting ?? 0) + 1;

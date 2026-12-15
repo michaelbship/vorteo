@@ -21,8 +21,11 @@ import {
   type PersistedWorkspaceRecord,
 } from "../workspace-registry.js";
 import {
+  isAllowedBuiltinProvider,
   sanitizeImportedAgentRecord,
+  sanitizeImportedProjectRecord,
   sanitizeImportedScheduleRecord,
+  sanitizeImportedWorkspaceRecord,
 } from "./dev-import-sanitizers.js";
 import { validateAgentSidecar, type StagedSidecarKind } from "./dev-import-sidecar-validation.js";
 
@@ -41,7 +44,7 @@ const MAX_APPLY_DURATION_MS = 15_000;
 const SAFE_DIR_NAME_RE = /^[a-zA-Z0-9._-]+$/;
 
 const StagedSidecarSchema = z.object({
-  kind: z.enum(["journal", "switch-history"]),
+  kind: z.literal("journal"),
   stagedRelPath: z.string().min(1),
   destRelPath: z.string().min(1),
 });
@@ -367,12 +370,12 @@ async function mergeImportedProjects(input: {
       input.skippedItems.push(`project ${candidate.projectId}: ${pathCheck.reason}`);
       continue;
     }
-    const sanitized: PersistedProjectRecord = {
-      ...candidate,
-      projectKeyPinned: undefined,
-      factoryInstallation: undefined,
-      systemProject: undefined,
-    };
+    const sanitized = sanitizeImportedProjectRecord({
+      parsed: candidate,
+      rootPath: pathCheck.value,
+      projectKey: candidate.projectKey ?? null,
+      previousProjectKeys: candidate.previousProjectKeys,
+    });
     const matched = findMatchingProject(index, sanitized);
     if (matched) {
       if (matched.projectId !== sanitized.projectId) {
@@ -429,6 +432,22 @@ async function validateWorkspacePathsAtApply(
   return { ok: true, resolvedCwd: cwdCheck.resolvedPath };
 }
 
+async function indexExistingHostWorkspacesByCwd(
+  existing: readonly PersistedWorkspaceRecord[],
+  deadlineMs: number,
+): Promise<Map<string, PersistedWorkspaceRecord>> {
+  const existingByCwd = new Map<string, PersistedWorkspaceRecord>();
+  for (const ws of existing) {
+    if (Date.now() > deadlineMs) break;
+    const resolved = await resolvePathPreservingMissingTail(ws.cwd);
+    const prev = existingByCwd.get(resolved);
+    if (!prev || (prev.archivedAt !== null && ws.archivedAt === null)) {
+      existingByCwd.set(resolved, ws);
+    }
+  }
+  return existingByCwd;
+}
+
 async function mergeImportedWorkspaces(input: {
   paseoHome: string;
   importId: string;
@@ -454,15 +473,7 @@ async function mergeImportedWorkspaces(input: {
     return { added: 0, workspaceIdRemap, mergedWorkspaceIds: existingIds };
   }
 
-  const existingByCwd = new Map<string, PersistedWorkspaceRecord>();
-  for (const ws of existing) {
-    if (Date.now() > input.budget.deadlineMs) break;
-    const resolved = await resolvePathPreservingMissingTail(ws.cwd);
-    const prev = existingByCwd.get(resolved);
-    if (!prev || (prev.archivedAt !== null && ws.archivedAt === null)) {
-      existingByCwd.set(resolved, ws);
-    }
-  }
+  const existingByCwd = await indexExistingHostWorkspacesByCwd(existing, input.budget.deadlineMs);
   const merged = [...existing];
   let added = 0;
   let processed = 0;
@@ -494,14 +505,14 @@ async function mergeImportedWorkspaces(input: {
       continue;
     }
     const remappedProjectId = input.projectIdRemap.get(candidate.projectId);
-    const next: PersistedWorkspaceRecord = {
-      ...candidate,
+    const next = sanitizeImportedWorkspaceRecord({
+      parsed: candidate,
       projectId: remappedProjectId ?? candidate.projectId,
-      isPaseoOwnedWorktree: false,
-      systemMembership: undefined,
-      factoryMembership: undefined,
-      protected: undefined,
-    };
+      cwd: candidate.cwd,
+      worktreeRoot: candidate.worktreeRoot ?? null,
+      mainRepoRoot: candidate.mainRepoRoot ?? null,
+      projectMembership: candidate.projectMembership ?? null,
+    });
     merged.push(next);
     existingIds.add(next.workspaceId);
     existingByCwd.set(pathCheck.resolvedCwd, next);
@@ -572,17 +583,57 @@ async function mergeImportedLabels(input: {
   return added;
 }
 
+const MANAGED_ACCOUNT_NAME_RE = /^(claude-account-|codex-account-)[a-zA-Z0-9._-]+$/;
+
+async function listHostManagedAccountIds(paseoHome: string): Promise<Set<string>> {
+  const allowed = new Set<string>();
+  for (const [dirName, prefix] of [
+    ["claude-accounts", "claude-account-"],
+    ["codex-accounts", "codex-account-"],
+  ] as const) {
+    let entries;
+    try {
+      entries = await readdir(path.join(paseoHome, dirName), { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (
+        entry.isDirectory() &&
+        !entry.isSymbolicLink() &&
+        entry.name.startsWith(prefix) &&
+        MANAGED_ACCOUNT_NAME_RE.test(entry.name)
+      ) {
+        allowed.add(entry.name);
+      }
+    }
+  }
+  return allowed;
+}
+
+function isAllowedHostProviderAtApply(
+  provider: string,
+  hostManagedAccounts: ReadonlySet<string>,
+): boolean {
+  return isAllowedBuiltinProvider(provider) || hostManagedAccounts.has(provider);
+}
+
+function sessionKey(provider: string, sessionId: string): string {
+  return `${provider}\0${sessionId}`;
+}
+
 async function scanExistingHostAgentIds(
   paseoHome: string,
   deadlineMs: number,
-): Promise<{ ids: Set<string>; truncated: boolean }> {
+): Promise<{ ids: Set<string>; sessions: Set<string>; truncated: boolean }> {
   const ids = new Set<string>();
+  const sessions = new Set<string>();
   let scanned = 0;
   const agentsRoot = path.join(paseoHome, "agents");
   const stack = [agentsRoot];
   while (stack.length > 0) {
     if (Date.now() > deadlineMs || scanned >= MAX_SCAN_HOST_AGENTS) {
-      return { ids, truncated: true };
+      return { ids, sessions, truncated: true };
     }
     const dir = stack.pop()!;
     let entries;
@@ -593,7 +644,7 @@ async function scanExistingHostAgentIds(
     }
     for (const entry of entries) {
       if (Date.now() > deadlineMs || scanned >= MAX_SCAN_HOST_AGENTS) {
-        return { ids, truncated: true };
+        return { ids, sessions, truncated: true };
       }
       if (entry.isSymbolicLink()) continue;
       const full = path.join(dir, entry.name);
@@ -608,16 +659,77 @@ async function scanExistingHostAgentIds(
         if (res.kind !== "ok") continue;
         const parsed = parseStoredAgentRecord(JSON.parse(res.bytes.toString("utf8")) as unknown);
         ids.add(parsed.id);
+        if (parsed.persistence?.sessionId) {
+          sessions.add(sessionKey(parsed.provider, parsed.persistence.sessionId));
+        }
       } catch {
         // Skip unreadable/corrupt existing files without failing startup.
       }
     }
   }
-  return { ids, truncated: false };
+  return { ids, sessions, truncated: false };
 }
 
 function requiredDestPrefixForSidecar(kind: StagedSidecarKind): string {
-  return kind === "journal" ? "agent-journals/" : "agent-switch-history/";
+  switch (kind) {
+    case "journal":
+      return "agent-journals/";
+  }
+}
+
+async function applyConversationSidecars(input: {
+  paseoHome: string;
+  stagingRoot: string;
+  agentId: string;
+  sidecars: readonly StagedSidecarEntry[];
+  budget: ApplyBudget;
+  skippedItems: string[];
+}): Promise<
+  { ok: true; sidecarsAdded: number } | { ok: false; sidecarsAdded: number; skipReason: string }
+> {
+  let sidecarsAdded = 0;
+  for (const sidecar of input.sidecars) {
+    const budgetErr = isBudgetExceeded(input.budget);
+    if (budgetErr) {
+      return { ok: false, sidecarsAdded, skipReason: budgetErr };
+    }
+    const prefix = requiredDestPrefixForSidecar(sidecar.kind);
+    if (
+      !isSafeRelativePath(sidecar.stagedRelPath) ||
+      !isSafeRelativePath(sidecar.destRelPath, prefix)
+    ) {
+      input.skippedItems.push(`${sidecar.destRelPath}: invalid sidecar path`);
+      continue;
+    }
+    const scRes = await readRegularBytesCapped(
+      path.join(input.stagingRoot, sidecar.stagedRelPath),
+      MAX_STAGED_FILE_BYTES,
+    );
+    if (scRes.kind !== "ok") {
+      input.skippedItems.push(`${sidecar.destRelPath}: staged sidecar ${scRes.kind}`);
+      continue;
+    }
+    const valid = validateAgentSidecar(
+      sidecar.kind,
+      sidecar.destRelPath,
+      input.agentId,
+      scRes.bytes,
+    );
+    if (!valid.ok) {
+      input.skippedItems.push(`${sidecar.destRelPath}: ${valid.reason}`);
+      continue;
+    }
+    const scWrite = await writeFileExclusiveNoFollow(
+      path.join(input.paseoHome, sidecar.destRelPath),
+      scRes.bytes,
+    );
+    if (scWrite === "written") {
+      sidecarsAdded += 1;
+      input.budget.filesApplied += 1;
+      input.budget.bytesApplied += scRes.bytes.length;
+    }
+  }
+  return { ok: true, sidecarsAdded };
 }
 
 async function applyStagedConversation(input: {
@@ -625,6 +737,8 @@ async function applyStagedConversation(input: {
   stagingRoot: string;
   conv: StagedConversationEntry;
   existingAgentIds: Set<string>;
+  existingSessions: Set<string>;
+  hostManagedAccounts: ReadonlySet<string>;
   mergedWorkspaceIds: ReadonlySet<string>;
   workspaceIdRemap: ReadonlyMap<string, string>;
   pathContext: ImportedPathValidationContext;
@@ -655,6 +769,14 @@ async function applyStagedConversation(input: {
   if (parsedAgent.id !== conv.agentId) {
     return { applied: false, sidecarsAdded: 0, skipReason: "agent id mismatch" };
   }
+  // Round 6 #4: Provider must be a built-in provider or an existing Host managed account.
+  if (!isAllowedHostProviderAtApply(parsedAgent.provider, input.hostManagedAccounts)) {
+    return {
+      applied: false,
+      sidecarsAdded: 0,
+      skipReason: `provider "${parsedAgent.provider}" is not a verified Host built-in or managed account`,
+    };
+  }
   const cwdCheck = await validateImportedHostPath({
     rawPath: parsedAgent.cwd,
     field: "cwd",
@@ -677,60 +799,49 @@ async function applyStagedConversation(input: {
     resolvedWorkspaceId = mapped;
   }
 
-  // B1: Re-enforce the strict allowlist sanitizer at apply time (never trust staged JSON verbatim).
-  const sanitized = sanitizeImportedAgentRecord({
+  // B1 + Round 6 #1, #3, #4: Re-enforce the strict allowlist sanitizer at apply time.
+  const sanitizedRes = sanitizeImportedAgentRecord({
     parsed: parsedAgent,
     cwd: cwdCheck.value,
     provider: parsedAgent.provider,
     workspaceId: resolvedWorkspaceId,
     remappedCwd: cwdCheck.value,
   });
-  const sanitizedBytes = Buffer.from(`${JSON.stringify(sanitized, null, 2)}\n`, "utf8");
+  const sanitizedPersistence = sanitizedRes.record.persistence as
+    | { provider: string; sessionId: string }
+    | undefined;
+  if (
+    sanitizedPersistence &&
+    input.existingSessions.has(
+      sessionKey(sanitizedPersistence.provider, sanitizedPersistence.sessionId),
+    )
+  ) {
+    return {
+      applied: false,
+      sidecarsAdded: 0,
+      skipReason: `session "${sanitizedPersistence.sessionId}" is already held by another Host agent`,
+    };
+  }
+  const sanitizedBytes = Buffer.from(`${JSON.stringify(sanitizedRes.record, null, 2)}\n`, "utf8");
 
   // Required #2: Write passive sidecars FIRST and the agent record LAST so a crash or budget
   // cut mid-conversation never leaves an agent record that suppresses sidecar retry on next boot.
-  let sidecarsAdded = 0;
-  for (const sidecar of conv.sidecars) {
-    const budgetErr = isBudgetExceeded(input.budget);
-    if (budgetErr) {
-      return { applied: false, sidecarsAdded, skipReason: budgetErr };
-    }
-    const prefix = requiredDestPrefixForSidecar(sidecar.kind);
-    if (
-      !isSafeRelativePath(sidecar.stagedRelPath) ||
-      !isSafeRelativePath(sidecar.destRelPath, prefix)
-    ) {
-      input.skippedItems.push(`${sidecar.destRelPath}: invalid sidecar path`);
-      continue;
-    }
-    const scRes = await readRegularBytesCapped(
-      path.join(input.stagingRoot, sidecar.stagedRelPath),
-      MAX_STAGED_FILE_BYTES,
-    );
-    if (scRes.kind !== "ok") {
-      input.skippedItems.push(`${sidecar.destRelPath}: staged sidecar ${scRes.kind}`);
-      continue;
-    }
-    const valid = validateAgentSidecar(
-      sidecar.kind,
-      sidecar.destRelPath,
-      conv.agentId,
-      scRes.bytes,
-    );
-    if (!valid.ok) {
-      input.skippedItems.push(`${sidecar.destRelPath}: ${valid.reason}`);
-      continue;
-    }
-    const scWrite = await writeFileExclusiveNoFollow(
-      path.join(input.paseoHome, sidecar.destRelPath),
-      scRes.bytes,
-    );
-    if (scWrite === "written") {
-      sidecarsAdded += 1;
-      input.budget.filesApplied += 1;
-      input.budget.bytesApplied += scRes.bytes.length;
-    }
+  const scOutcome = await applyConversationSidecars({
+    paseoHome: input.paseoHome,
+    stagingRoot: input.stagingRoot,
+    agentId: conv.agentId,
+    sidecars: conv.sidecars,
+    budget: input.budget,
+    skippedItems: input.skippedItems,
+  });
+  if (!scOutcome.ok) {
+    return {
+      applied: false,
+      sidecarsAdded: scOutcome.sidecarsAdded,
+      skipReason: scOutcome.skipReason,
+    };
   }
+  const sidecarsAdded = scOutcome.sidecarsAdded;
 
   const destPath = path.join(input.paseoHome, conv.destAgentRelPath);
   const writeOutcome = await writeFileExclusiveNoFollow(destPath, sanitizedBytes);
@@ -738,6 +849,11 @@ async function applyStagedConversation(input: {
     return { applied: false, sidecarsAdded, skipReason: "destination file already exists" };
   }
   input.existingAgentIds.add(conv.agentId);
+  if (sanitizedPersistence) {
+    input.existingSessions.add(
+      sessionKey(sanitizedPersistence.provider, sanitizedPersistence.sessionId),
+    );
+  }
   input.budget.filesApplied += 1;
   input.budget.bytesApplied += sanitizedBytes.length;
 
@@ -749,6 +865,7 @@ async function applyOneStagedSchedule(input: {
   stagingRoot: string;
   sched: StagedScheduleEntry;
   appliedAgentIds: ReadonlySet<string>;
+  hostManagedAccounts: ReadonlySet<string>;
   pathContext: ImportedPathValidationContext;
   budget: ApplyBudget;
   skippedItems: string[];
@@ -790,6 +907,14 @@ async function applyOneStagedSchedule(input: {
     }
     let validatedCwd: string | undefined;
     if (parsed.data.target.type === "new-agent") {
+      if (
+        !isAllowedHostProviderAtApply(parsed.data.target.config.provider, input.hostManagedAccounts)
+      ) {
+        input.skippedItems.push(
+          `schedule ${sched.scheduleId}: provider "${parsed.data.target.config.provider}" is not a verified Host built-in or managed account`,
+        );
+        return false;
+      }
       const cwdCheck = await validateImportedHostPath({
         rawPath: parsed.data.target.config.cwd,
         field: "target.config.cwd",
@@ -834,6 +959,8 @@ async function applyStagedConversationsLoop(input: {
   stagingRoot: string;
   conversations: readonly StagedConversationEntry[];
   existingAgentIds: Set<string>;
+  existingSessions: Set<string>;
+  hostManagedAccounts: ReadonlySet<string>;
   mergedWorkspaceIds: ReadonlySet<string>;
   workspaceIdRemap: ReadonlyMap<string, string>;
   pathContext: ImportedPathValidationContext;
@@ -862,6 +989,8 @@ async function applyStagedConversationsLoop(input: {
         stagingRoot: input.stagingRoot,
         conv,
         existingAgentIds: input.existingAgentIds,
+        existingSessions: input.existingSessions,
+        hostManagedAccounts: input.hostManagedAccounts,
         mergedWorkspaceIds: input.mergedWorkspaceIds,
         workspaceIdRemap: input.workspaceIdRemap,
         pathContext: input.pathContext,
@@ -920,10 +1049,11 @@ async function applyStagedConversationsAndSchedules(input: {
     DEV_IMPORT_STAGING_DIR,
     input.payload.stagingDirName,
   );
+  const hostManagedAccounts = await listHostManagedAccountIds(input.paseoHome);
   const scanned =
     conversations.length > 0
       ? await scanExistingHostAgentIds(input.paseoHome, input.budget.deadlineMs)
-      : { ids: new Set<string>(), truncated: false };
+      : { ids: new Set<string>(), sessions: new Set<string>(), truncated: false };
   if (scanned.truncated) {
     input.skippedItems.push("existing Host agent scan hit startup time/item budget");
     return empty;
@@ -934,6 +1064,8 @@ async function applyStagedConversationsAndSchedules(input: {
     stagingRoot,
     conversations,
     existingAgentIds: scanned.ids,
+    existingSessions: scanned.sessions,
+    hostManagedAccounts,
     mergedWorkspaceIds: input.mergedWorkspaceIds,
     workspaceIdRemap: input.workspaceIdRemap,
     pathContext: input.pathContext,
@@ -950,6 +1082,7 @@ async function applyStagedConversationsAndSchedules(input: {
       stagingRoot,
       sched,
       appliedAgentIds: appliedAgentIdSet,
+      hostManagedAccounts,
       pathContext: input.pathContext,
       budget: input.budget,
       skippedItems: input.skippedItems,

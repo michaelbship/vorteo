@@ -4,7 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import { writeJsonFileAtomic } from "../atomic-file.js";
 
-export const AgentRequestReceiptSchema = z.object({
+const ReceiptSchema = z.object({
   fingerprint: z.string(),
   state: z.enum(["pending", "completed"]),
   agentId: z.string(),
@@ -56,11 +56,9 @@ export class MessageReceipts {
   }
 }
 
-async function readReceipt(
-  file: string,
-): Promise<z.infer<typeof AgentRequestReceiptSchema> | null> {
+async function readReceipt(file: string): Promise<z.infer<typeof ReceiptSchema> | null> {
   try {
-    return AgentRequestReceiptSchema.parse(JSON.parse(await readFile(file, "utf8")));
+    return ReceiptSchema.parse(JSON.parse(await readFile(file, "utf8")));
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return null;
     throw error;

@@ -4,8 +4,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import { lstat, mkdir, open, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
-import { parseStoredAgentRecord } from "../agent/agent-storage.js";
+import { parseStoredAgentRecord, type StoredAgentRecord } from "../agent/agent-storage.js";
 import {
+  isAllowedBuiltinProvider,
+  isValidImportedSessionId,
   sanitizeImportedAgentRecord,
   sanitizeImportedScheduleRecord,
 } from "../migrations/dev-import-sanitizers.js";
@@ -126,17 +128,32 @@ export interface PriorMigrationContext {
   appliedWorkspaceIdRemap: Map<string, string>;
 }
 
-function wasPriorStageApplied(
+function getMatchingAppliedReceipt(
+  prior: Awaited<ReturnType<typeof readOptionalPriorReceipt>>,
+  importStatus: Awaited<ReturnType<typeof readDevRegistryImportStatus>>,
+) {
+  if (!prior || importStatus.pendingFileExists) return undefined;
+  if (
+    prior.stagedImportId &&
+    importStatus.receipt?.status === "applied" &&
+    importStatus.receipt.importId === prior.stagedImportId
+  ) {
+    return importStatus.receipt;
+  }
+  return undefined;
+}
+
+function wasPriorStageFullyApplied(
   prior: Awaited<ReturnType<typeof readOptionalPriorReceipt>>,
   importStatus: Awaited<ReturnType<typeof readDevRegistryImportStatus>>,
 ): boolean {
   if (!prior || importStatus.pendingFileExists) return false;
   if (prior.stagedImportId) {
-    return (
-      importStatus.receipt?.status === "applied" &&
-      importStatus.receipt.importId === prior.stagedImportId &&
-      !(importStatus.receipt.skippedItems?.length ?? 0) &&
-      !(importStatus.receipt.skippedConversations?.length ?? 0)
+    const matched = getMatchingAppliedReceipt(prior, importStatus);
+    return Boolean(
+      matched &&
+      !(matched.skippedItems?.length ?? 0) &&
+      !(matched.skippedConversations?.length ?? 0),
     );
   }
   return (prior.result?.conflictsCount ?? 0) === 0 && (prior.result?.unreadableEntries ?? 0) === 0;
@@ -186,22 +203,13 @@ export async function loadPriorMigrationContext(
     };
   }
   const importStatus = await readDevRegistryImportStatus(hostPaseoHome);
-  const stagedWasApplied = wasPriorStageApplied(prior, importStatus);
+  const matchingAppliedReceipt = getMatchingAppliedReceipt(prior, importStatus);
+  const stagedFullyApplied = wasPriorStageFullyApplied(prior, importStatus);
 
-  for (const entry of prior.manifest) {
-    if (!isValidManifestEntry(entry) || entry.verification === "backup-only") continue;
-    const key = manifestEntryKey(entry.scope, entry.relPath);
-    if (entry.verification === "staged-import" || entry.verification === "registry-import") {
-      if (stagedWasApplied) {
-        appliedStagedByKey.set(key, entry);
-        if (entry.agentId) appliedAgentIds.add(entry.agentId);
-      }
-      continue;
-    }
-    directByKey.set(key, entry);
-  }
-  if (stagedWasApplied) {
-    for (const id of prior.migratedAgentIds ?? []) {
+  // Round 6 #7: Seed appliedAgentIds from a matching applied receipt even when some items were
+  // skipped, so already-imported conversations do not false-conflict on rerun.
+  if (matchingAppliedReceipt) {
+    for (const id of matchingAppliedReceipt.appliedAgentIds ?? []) {
       if (typeof id === "string") appliedAgentIds.add(id);
     }
     collectPriorWorkspaceMappings({
@@ -210,6 +218,26 @@ export async function loadPriorMigrationContext(
       appliedWorkspaceIds,
       appliedWorkspaceIdRemap,
     });
+  }
+  if (stagedFullyApplied) {
+    for (const id of prior.migratedAgentIds ?? []) {
+      if (typeof id === "string") appliedAgentIds.add(id);
+    }
+  }
+
+  for (const entry of prior.manifest) {
+    if (!isValidManifestEntry(entry) || entry.verification === "backup-only") continue;
+    const key = manifestEntryKey(entry.scope, entry.relPath);
+    if (entry.verification === "staged-import" || entry.verification === "registry-import") {
+      const entryApplied =
+        stagedFullyApplied || Boolean(entry.agentId && appliedAgentIds.has(entry.agentId));
+      if (entryApplied) {
+        appliedStagedByKey.set(key, entry);
+        if (entry.agentId) appliedAgentIds.add(entry.agentId);
+      }
+      continue;
+    }
+    directByKey.set(key, entry);
   }
   return {
     priorReceipt: prior,
@@ -221,11 +249,17 @@ export async function loadPriorMigrationContext(
   };
 }
 
+export function sessionCompositeKey(provider: string, sessionId: string): string {
+  return `${provider}\0${sessionId}`;
+}
+
 export async function scanHostAgentIds(
   hostPaseoHome: string,
   hostSession: DirFdSession,
-): Promise<{ allIds: Set<string> }> {
+  appliedAgentIds?: ReadonlySet<string>,
+): Promise<{ allIds: Set<string>; usedSessions: Map<string, string> }> {
   const allIds = new Set<string>();
+  const usedSessions = new Map<string, string>();
   const stack = [path.join(hostPaseoHome, "agents")];
   while (stack.length > 0) {
     const current = stack.pop()!;
@@ -251,12 +285,18 @@ export async function scanHostAgentIds(
         const buf = await hostSession.read(rel);
         const parsed = parseStoredAgentRecord(JSON.parse(buf.toString("utf8")) as unknown);
         allIds.add(parsed.id);
+        if (parsed.persistence?.sessionId && !appliedAgentIds?.has(parsed.id)) {
+          usedSessions.set(
+            sessionCompositeKey(parsed.provider, parsed.persistence.sessionId),
+            parsed.id,
+          );
+        }
       } catch (err) {
         if (err instanceof DirFdHelperFatalError) throw err;
       }
     }
   }
-  return { allIds };
+  return { allIds, usedSessions };
 }
 
 export type TranscriptFamily = "claude" | "codex" | "pi";
@@ -270,21 +310,34 @@ export interface MigratedSessionRef {
   remappedCwd: string;
 }
 
+export interface PendingStagedAgent {
+  relPath: string;
+  sourceSha256: string;
+  parsed: StoredAgentRecord;
+  cwd: string;
+  mappedProvider: string;
+  mappedWorkspaceId?: string;
+  validSessionId?: string;
+}
+
 export interface MigrationEngineState {
   pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
   accountMap: DevAccountMapping;
-  hostAgents: { allIds: Set<string> };
+  hostAgents: { allIds: Set<string>; usedSessions: Map<string, string> };
   prior: PriorMigrationContext;
   persistedExclusions: Set<string>;
   remapPath: (raw: string, root?: string) => { cwd: string; remapped: boolean };
   staged: StagedRegistryImportState;
   stagingImportId: string;
   stagedConversations: Map<string, StagedConversationEntry>;
+  pendingAgents: PendingStagedAgent[];
   stagedSchedules: StagedScheduleEntry[];
   migratedAgentIds: Set<string>;
   migratedSessions: MigratedSessionRef[];
+  claimedDevSessions: Set<string>;
+  copiedSessions: Set<string>;
   result: DevMigrationResult;
   conflictPaths: string[];
   unreadablePaths: string[];
@@ -581,7 +634,17 @@ function resolveAgentProviderMapping(
   accountMap: DevAccountMapping,
 ): { ok: true; mappedProvider: string } | { ok: false; reason: string } {
   const family = managedAccountFamilyForProviderId(providerId);
-  if (!family) return { ok: true, mappedProvider: providerId };
+  if (!family) {
+    // Round 6 #4: Non-managed providers must be a known Host built-in provider; never bind to
+    // an arbitrary guest-named gateway or custom provider.
+    if (isAllowedBuiltinProvider(providerId)) {
+      return { ok: true, mappedProvider: providerId };
+    }
+    return {
+      ok: false,
+      reason: `references unknown or custom provider "${providerId}" not built into Host`,
+    };
+  }
   const mapped = accountMap.resolveManagedAccount(family, providerId);
   if (mapped) return { ok: true, mappedProvider: mapped };
   if (accountMap.hasHostManagedAccount(family, providerId)) {
@@ -607,22 +670,86 @@ function recordSessionRefForAgent(
   remappedCwd: string,
   sessionId?: string,
 ): void {
-  if (!sessionId || !sessionId.trim()) return;
+  if (!sessionId || !isValidImportedSessionId(hostProvider, sessionId)) return;
   const family = transcriptFamilyForProvider(hostProvider);
   if (!family) return;
   state.migratedSessions.push({
     agentId,
     family,
     hostProvider,
-    sessionId: sessionId.trim(),
+    sessionId,
     remappedCwd,
   });
+}
+
+function checkSessionCollisionForAgent(input: {
+  relPath: string;
+  mappedProvider: string;
+  rawSessionId?: string;
+  state: MigrationEngineState;
+}): { ok: true; validSessionId?: string } | { ok: false } {
+  const { rawSessionId, mappedProvider, state, relPath } = input;
+  if (typeof rawSessionId !== "string" || rawSessionId.trim().length === 0) {
+    return { ok: true };
+  }
+  if (!isValidImportedSessionId(mappedProvider, rawSessionId)) {
+    // Round 6 #1: Invalid sessionId drops persistence (reported in historyDroppedCount at finalize).
+    return { ok: true, validSessionId: undefined };
+  }
+  const key = sessionCompositeKey(mappedProvider, rawSessionId);
+  const existingOwner = state.hostAgents.usedSessions.get(key);
+  if (existingOwner) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: session "${rawSessionId}" for provider "${mappedProvider}" is already used by Host agent "${existingOwner}"`,
+      countsAsSourceFile: true,
+    });
+    return { ok: false };
+  }
+  if (state.claimedDevSessions.has(key)) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: duplicate session "${rawSessionId}" for provider "${mappedProvider}" in Dev`,
+      countsAsSourceFile: true,
+    });
+    return { ok: false };
+  }
+  state.claimedDevSessions.add(key);
+  return { ok: true, validSessionId: rawSessionId };
+}
+
+function handlePriorAppliedAgent(input: {
+  relPath: string;
+  sourceSha256: string;
+  parsed: StoredAgentRecord;
+  state: MigrationEngineState;
+}): boolean {
+  const { relPath, sourceSha256, parsed, state } = input;
+  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
+  if (!priorApplied || priorApplied.sourceSha256 !== sourceSha256) return false;
+  state.migratedAgentIds.add(parsed.id);
+  const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
+  const mappedCwd = state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd;
+  if (providerCheck.ok) {
+    recordSessionRefForAgent(
+      state,
+      parsed.id,
+      providerCheck.mappedProvider,
+      mappedCwd,
+      parsed.persistence?.sessionId,
+    );
+  }
+  state.result.conversationsSkipped += 1;
+  state.result.filesSkipped += 1;
+  state.manifest.push({ ...priorApplied });
+  return true;
 }
 
 export async function migrateAgentFile(input: {
   relPath: string;
   devSession: DirFdSession;
-  stagingSession: DirFdSession;
   backupSession: DirFdSession;
   state: MigrationEngineState;
 }): Promise<void> {
@@ -661,25 +788,7 @@ export async function migrateAgentFile(input: {
     return;
   }
 
-  const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
-  if (priorApplied && priorApplied.sourceSha256 === sourceSha256) {
-    state.migratedAgentIds.add(parsed.id);
-    const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
-    const mappedCwd = state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd;
-    if (providerCheck.ok) {
-      recordSessionRefForAgent(
-        state,
-        parsed.id,
-        providerCheck.mappedProvider,
-        mappedCwd,
-        parsed.persistence?.sessionId,
-      );
-    }
-    state.result.conversationsSkipped += 1;
-    state.result.filesSkipped += 1;
-    state.manifest.push({ ...priorApplied });
-    return;
-  }
+  if (handlePriorAppliedAgent({ relPath, sourceSha256, parsed, state })) return;
 
   if (state.hostAgents.allIds.has(parsed.id) && !state.prior.appliedAgentIds.has(parsed.id)) {
     recordConflictOrExclude({
@@ -721,6 +830,14 @@ export async function migrateAgentFile(input: {
     return;
   }
 
+  const sessionCheck = checkSessionCollisionForAgent({
+    relPath,
+    mappedProvider: providerCheck.mappedProvider,
+    rawSessionId: parsed.persistence?.sessionId,
+    state,
+  });
+  if (!sessionCheck.ok) return;
+
   // B1: Reject agents whose workspaceId is neither imported nor folded/matched in this run.
   let mappedWorkspaceId: string | undefined;
   if (parsed.workspaceId) {
@@ -738,94 +855,124 @@ export async function migrateAgentFile(input: {
     mappedWorkspaceId = candidateWsId;
   }
 
-  // B1: Construct staged record strictly from allowlist (closed, resumeOnStartup: false, no active/access fields).
-  const transformed = sanitizeImportedAgentRecord({
-    parsed,
-    cwd: cwdCheck.value,
-    provider: providerCheck.mappedProvider,
-    workspaceId: mappedWorkspaceId,
-    remappedCwd: cwdCheck.value,
-  });
-
   if (cwdCheck.remapped) state.result.cwdRemapped += 1;
 
-  const stagedBytes = Buffer.from(`${JSON.stringify(transformed, null, 2)}\n`, "utf8");
-  const stagedSha = sha256Buffer(stagedBytes);
-  const stageRes = await safeWriteWithSession({
-    session: input.stagingSession,
-    relPath,
-    content: stagedBytes,
-    state,
-    conflictKey: relPath,
-    countsAsSourceFile: true,
-  });
-  if (!stageRes.ok) return;
-
+  // Reserve conversation entry now so journal sidecars attach cleanly; final sanitized JSON is
+  // written in finalizePendingAgents AFTER transcripts run so `persistence` is kept ONLY when
+  // the referenced transcript was actually copied in this migration or a prior manifest (Round 6 #3).
   state.migratedAgentIds.add(parsed.id);
-  recordSessionRefForAgent(
-    state,
-    parsed.id,
-    providerCheck.mappedProvider,
-    cwdCheck.value,
-    parsed.persistence?.sessionId,
-  );
+  if (sessionCheck.validSessionId) {
+    recordSessionRefForAgent(
+      state,
+      parsed.id,
+      providerCheck.mappedProvider,
+      cwdCheck.value,
+      sessionCheck.validSessionId,
+    );
+  }
   state.stagedConversations.set(parsed.id, {
     agentId: parsed.id,
     stagedAgentRelPath: relPath,
     destAgentRelPath: relPath,
     sidecars: [],
   });
-  state.result.conversationsMigrated += 1;
-  state.result.filesCopied += 1;
-  state.result.bytesCopied += stagedBytes.length;
-  state.manifest.push({
-    scope: "paseo",
+  state.pendingAgents.push({
     relPath,
-    destRelPath: relPath,
     sourceSha256,
-    hostSha256: stagedSha,
-    hostByteLength: stagedBytes.length,
-    backupSubdir: "paseo",
-    verification: "staged-import",
-    agentId: parsed.id,
+    parsed,
+    cwd: cwdCheck.value,
+    mappedProvider: providerCheck.mappedProvider,
+    mappedWorkspaceId,
+    validSessionId: sessionCheck.validSessionId,
   });
 }
 
-function extractPassiveSidecarAgentId(
-  bucket: "agent-journals" | "agent-switch-history",
+/**
+ * Stages finalized sanitized agent records after transcript copying has finished, keeping
+ * `persistence` ONLY when the referenced session transcript was actually copied in this run
+ * or recorded by a prior migration manifest (Round 6 #1, #3).
+ */
+export async function finalizePendingAgents(input: {
+  stagingSession: DirFdSession;
+  state: MigrationEngineState;
+}): Promise<void> {
+  const { state } = input;
+  for (const pending of state.pendingAgents) {
+    const allowPersistence = Boolean(
+      pending.validSessionId &&
+      state.copiedSessions.has(sessionCompositeKey(pending.mappedProvider, pending.validSessionId)),
+    );
+    const sanitized = sanitizeImportedAgentRecord({
+      parsed: pending.parsed,
+      cwd: pending.cwd,
+      provider: pending.mappedProvider,
+      workspaceId: pending.mappedWorkspaceId,
+      remappedCwd: pending.cwd,
+      allowPersistence,
+    });
+    if (sanitized.persistenceDroppedReason) {
+      state.result.historyDroppedCount = (state.result.historyDroppedCount ?? 0) + 1;
+    }
+
+    const stagedBytes = Buffer.from(`${JSON.stringify(sanitized.record, null, 2)}\n`, "utf8");
+    const stagedSha = sha256Buffer(stagedBytes);
+    const stageRes = await safeWriteWithSession({
+      session: input.stagingSession,
+      relPath: pending.relPath,
+      content: stagedBytes,
+      state,
+      conflictKey: pending.relPath,
+      countsAsSourceFile: true,
+    });
+    if (!stageRes.ok) {
+      state.stagedConversations.delete(pending.parsed.id);
+      continue;
+    }
+
+    state.result.conversationsMigrated += 1;
+    state.result.filesCopied += 1;
+    state.result.bytesCopied += stagedBytes.length;
+    state.manifest.push({
+      scope: "paseo",
+      relPath: pending.relPath,
+      destRelPath: pending.relPath,
+      sourceSha256: pending.sourceSha256,
+      hostSha256: stagedSha,
+      hostByteLength: stagedBytes.length,
+      backupSubdir: "paseo",
+      verification: "staged-import",
+      agentId: pending.parsed.id,
+    });
+  }
+}
+
+function extractJournalSidecarAgentId(
   relPath: string,
 ): { ok: true; agentId: string } | { ok: false; reason: string } {
-  if (bucket === "agent-journals") {
-    const prefix = "agent-journals/";
-    if (!relPath.startsWith(prefix) || !relPath.endsWith(".json")) {
-      return { ok: false, reason: "invalid agent journal filename" };
-    }
-    const encoded = relPath.slice(prefix.length, -".json".length);
-    if (!encoded || encoded.includes("/")) {
-      return { ok: false, reason: "invalid agent journal path" };
-    }
-    try {
-      return { ok: true, agentId: decodeURIComponent(encoded) };
-    } catch {
-      return { ok: false, reason: "malformed percent-encoding in agent journal filename" };
-    }
+  const prefix = "agent-journals/";
+  if (!relPath.startsWith(prefix) || !relPath.endsWith(".json")) {
+    return { ok: false, reason: "invalid agent journal filename" };
   }
-  const parts = relPath.split("/");
-  if (parts.length !== 3 || !parts[1] || !parts[2]) {
-    return { ok: false, reason: "invalid switch history path" };
+  const encoded = relPath.slice(prefix.length, -".json".length);
+  if (!encoded || encoded.includes("/")) {
+    return { ok: false, reason: "invalid agent journal path" };
   }
-  return { ok: true, agentId: parts[1] };
+  try {
+    return { ok: true, agentId: decodeURIComponent(encoded) };
+  } catch {
+    return { ok: false, reason: "malformed percent-encoding in agent journal filename" };
+  }
 }
 
 export async function migrateSidecarFile(input: {
-  bucket: "agent-journals" | "agent-switch-history";
+  bucket: "agent-journals";
   relPath: string;
   devSession: DirFdSession;
   stagingSession: DirFdSession;
   backupSession: DirFdSession;
   state: MigrationEngineState;
 }): Promise<void> {
-  const { bucket, relPath, state } = input;
+  const { relPath, state } = input;
   const raw = await readSourceBytesOrUnreadable({
     session: input.devSession,
     relPath,
@@ -854,7 +1001,7 @@ export async function migrateSidecarFile(input: {
     return;
   }
 
-  const identity = extractPassiveSidecarAgentId(bucket, relPath);
+  const identity = extractJournalSidecarAgentId(relPath);
   if (!identity.ok) {
     recordConflictOrExclude({
       state,
@@ -865,7 +1012,7 @@ export async function migrateSidecarFile(input: {
     return;
   }
 
-  const kind = bucket === "agent-journals" ? ("journal" as const) : ("switch-history" as const);
+  const kind = "journal" as const;
   const valid = validateAgentSidecar(kind, relPath, identity.agentId, raw);
   if (!valid.ok) {
     recordConflictOrExclude({
@@ -877,7 +1024,7 @@ export async function migrateSidecarFile(input: {
     return;
   }
 
-  // Passive sidecars travel ONLY with conversations migrated in this run.
+  // Passive journal sidecars travel ONLY with conversations migrated in this run.
   const targetConv = state.stagedConversations.get(identity.agentId);
   if (!targetConv) {
     state.result.filesSkipped += 1;
@@ -908,7 +1055,7 @@ export async function migrateSidecarFile(input: {
     stagedRelPath: relPath,
     destRelPath: relPath,
   });
-  if (bucket === "agent-journals") state.result.journalsMigrated += 1;
+  state.result.journalsMigrated += 1;
   state.result.filesCopied += 1;
   state.result.bytesCopied += raw.length;
   state.manifest.push({
@@ -996,7 +1143,22 @@ export async function migrateScheduleFile(input: {
   }
 
   let validatedCwd: string | undefined;
+  let mappedProvider: string | undefined;
   if (parsed.target.type === "new-agent") {
+    const providerCheck = resolveAgentProviderMapping(
+      parsed.target.config.provider,
+      state.accountMap,
+    );
+    if (!providerCheck.ok) {
+      recordConflictOrExclude({
+        state,
+        bareKey: relPath,
+        detail: `${relPath}: ${providerCheck.reason}`,
+        countsAsSourceFile: true,
+      });
+      return;
+    }
+    mappedProvider = providerCheck.mappedProvider;
     const cwdCheck = await validateImportedHostPath({
       rawPath: parsed.target.config.cwd,
       field: "target.config.cwd",
@@ -1030,8 +1192,8 @@ export async function migrateScheduleFile(input: {
   }
 
   const wasActive = parsed.status === "active";
-  // Required #1: Strict allowlist — definition fields only, runs: [], status: "paused", no governor/quota state.
-  const transformed = sanitizeImportedScheduleRecord({ parsed, validatedCwd });
+  // Required #1 + Round 6 #9: Strict allowlist, [Migrated from Dev] prefix, paused, runs: [].
+  const transformed = sanitizeImportedScheduleRecord({ parsed, validatedCwd, mappedProvider });
   const stagedBytes = Buffer.from(`${JSON.stringify(transformed, null, 2)}\n`, "utf8");
   const stagedSha = sha256Buffer(stagedBytes);
 
@@ -1053,7 +1215,7 @@ export async function migrateScheduleFile(input: {
   state.result.schedulesMigrated += 1;
   if (wasActive) {
     state.result.schedulesPaused = (state.result.schedulesPaused ?? 0) + 1;
-    state.pausedScheduleNames.push(parsed.name ?? parsed.id);
+    state.pausedScheduleNames.push(transformed.name ?? parsed.id);
   }
   state.result.filesCopied += 1;
   state.result.bytesCopied += stagedBytes.length;
@@ -1081,7 +1243,7 @@ export async function migrateDirectOnDemandFile(input: {
   state: MigrationEngineState;
   isProviderTranscript?: boolean;
   isUpload?: boolean;
-}): Promise<void> {
+}): Promise<"copied" | "prior-manifest" | "identical" | "skipped"> {
   const { scope, relPath, destRelPath, state } = input;
   let st;
   try {
@@ -1089,11 +1251,11 @@ export async function migrateDirectOnDemandFile(input: {
   } catch (err) {
     if (err instanceof DirFdHelperFatalError) throw err;
     recordUnreadableOrExclude(state, relPath);
-    return;
+    return "skipped";
   }
   if (!st.exists || !st.regular || !st.sha256) {
     recordUnreadableOrExclude(state, relPath);
-    return;
+    return "skipped";
   }
   const sourceSha256 = st.sha256;
   state.digestEntries.push(`${scope}:${relPath}:${sourceSha256}`);
@@ -1108,7 +1270,7 @@ export async function migrateDirectOnDemandFile(input: {
     countsAsSourceFile: true,
     isBackupWrite: true,
   });
-  if (!backupCopy.ok) return;
+  if (!backupCopy.ok) return "skipped";
 
   const prior = state.prior.directByKey.get(manifestEntryKey(scope, relPath));
   if (
@@ -1118,7 +1280,7 @@ export async function migrateDirectOnDemandFile(input: {
   ) {
     state.result.filesSkipped += 1;
     state.manifest.push({ ...prior });
-    return;
+    return "prior-manifest";
   }
 
   const hostCopy = await safeStreamCopy({
@@ -1130,7 +1292,7 @@ export async function migrateDirectOnDemandFile(input: {
     conflictKey: relPath,
     countsAsSourceFile: true,
   });
-  if (!hostCopy.ok) return;
+  if (!hostCopy.ok) return "skipped";
 
   if (hostCopy.outcome === "conflict") {
     recordConflictOrExclude({
@@ -1139,7 +1301,7 @@ export async function migrateDirectOnDemandFile(input: {
       detail: `${relPath}: Host already has a different file at ${destRelPath}`,
       countsAsSourceFile: true,
     });
-    return;
+    return "skipped";
   }
 
   if (hostCopy.outcome === "copied") {
@@ -1161,6 +1323,7 @@ export async function migrateDirectOnDemandFile(input: {
     backupSubdir: input.backupSubdir,
     verification: "sha256",
   });
+  return hostCopy.outcome;
 }
 
 export async function backupOnlyFile(input: {

@@ -43,6 +43,8 @@ export const DevMigrationResultSchema = z.object({
   pausedScheduleNames: z.array(z.string()).optional(),
   providerFilesMigrated: z.number().int().nonnegative(),
   homeTranscriptsUnavailable: z.boolean().optional(),
+  historyDroppedCount: z.number().int().nonnegative().optional(),
+  switchHistorySkippedCount: z.number().int().nonnegative().optional(),
   unmappedAccountsCount: z.number().int().nonnegative().optional(),
   unmappedAccountIds: z.array(z.string()).optional(),
   filesCopied: z.number().int().nonnegative(),

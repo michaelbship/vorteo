@@ -158,4 +158,28 @@ describe("DevMigrationWizard model", () => {
     expect(skippedNotice?.tone).toBe("error");
     expect(skippedNotice?.text).toMatch(/skipped 2 staged/i);
   });
+
+  it("reports dropped transcript history and backup-only switch history in receipt notices", () => {
+    const notices = buildMigrationReceiptNotices({
+      conversationsMigrated: 2,
+      conversationsSkipped: 0,
+      journalsMigrated: 0,
+      uploadsMigrated: 0,
+      creationsMigrated: 0,
+      projectsMigrated: 0,
+      schedulesMigrated: 0,
+      providerFilesMigrated: 0,
+      filesCopied: 2,
+      filesSkipped: 1,
+      symlinksRejected: 0,
+      bytesCopied: 200,
+      cwdRemapped: 0,
+      historyDroppedCount: 1,
+      switchHistorySkippedCount: 2,
+    });
+    expect(notices.find((n) => n.id === "history-dropped")?.text).toMatch(/1 conversation/i);
+    expect(notices.find((n) => n.id === "switch-history-skipped")?.text).toMatch(
+      /before an account switch/i,
+    );
+  });
 });

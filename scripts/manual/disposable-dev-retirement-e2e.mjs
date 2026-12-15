@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -17,6 +17,14 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+// Scrub inherited Host/Dev installation environment variables so the isolated daemon
+// never reads or contacts any real Host coordinator or configuration.
+for (const key of Object.keys(process.env)) {
+  if (key.startsWith("VORTEO_") || key.startsWith("PASEO_")) {
+    delete process.env[key];
+  }
+}
 
 const { InstallationSettingsSnapshotSchema } = await import(
   path.join(repoRoot, "packages/protocol/dist/installation-settings.js")
@@ -39,9 +47,13 @@ const { AgentStorage } = await import(
 const { claudeProjectDirName } = await import(
   path.join(repoRoot, "packages/server/dist/server/server/agent/providers/claude/project-dir.js")
 );
-const { MessageQueueStore, queueRecordFileName } = await import(
+const { MessageQueueStore } = await import(
   path.join(repoRoot, "packages/server/dist/server/server/message-queue/store.js")
 );
+
+function queueRecordFileName(agentId) {
+  return `${createHash("sha256").update(agentId).digest("hex")}.json`;
+}
 const { ScheduleStore } = await import(
   path.join(repoRoot, "packages/server/dist/server/server/schedule/store.js")
 );
@@ -99,7 +111,132 @@ function makeStoredAgent(id, cwd, title, extra = {}) {
   };
 }
 
-async function startIsolatedHostDaemon(hostHome, staticDir) {
+function createRecordingFakeProvider(providerId, recordedCalls) {
+  const capabilities = {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: true,
+    supportsMcpServers: false,
+    supportsModelSelection: true,
+    supportsThinkingSelection: false,
+    supportsInterrupt: true,
+    supportsSlashCommands: false,
+  };
+
+  function makeSession(sessionId, config, launchContext, kind) {
+    const listeners = new Set();
+    const emit = (event) => {
+      for (const cb of listeners) cb(event);
+    };
+    const extractPromptText = (prompt) => {
+      if (typeof prompt === "string") return prompt;
+      if (Array.isArray(prompt)) {
+        return prompt.map((p) => (typeof p === "string" ? p : (p?.text ?? ""))).join("");
+      }
+      return String(prompt ?? "");
+    };
+    const recordPrompt = (method, prompt) => {
+      const promptText = extractPromptText(prompt);
+      recordedCalls.push({
+        method,
+        kind,
+        provider: providerId,
+        agentId: launchContext?.agentId ?? null,
+        sessionId,
+        cwd: config.cwd,
+        prompt: promptText,
+      });
+    };
+    return {
+      provider: providerId,
+      id: sessionId,
+      capabilities,
+      subscribe(cb) {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      async *streamHistory() {},
+      async run(prompt) {
+        recordPrompt("run", prompt);
+        const turnId = randomUUID();
+        emit({ type: "turn_started", provider: providerId, turnId });
+        emit({ type: "turn_completed", provider: providerId, turnId });
+        return { sessionId, finalText: "ok", events: [] };
+      },
+      async startTurn(prompt) {
+        recordPrompt("startTurn", prompt);
+        const turnId = randomUUID();
+        queueMicrotask(() => {
+          emit({ type: "turn_started", provider: providerId, turnId });
+          emit({ type: "turn_completed", provider: providerId, turnId });
+        });
+        return { turnId };
+      },
+      async getRuntimeInfo() {
+        return { provider: providerId, sessionId, model: "haiku", modeId: "default" };
+      },
+      async getAvailableModes() {
+        return [{ id: "default", label: "Default", description: "Default mode" }];
+      },
+      async getCurrentMode() {
+        return "default";
+      },
+      async setMode() {},
+      getPendingPermissions() {
+        return [];
+      },
+      async respondToPermission() {},
+      describePersistence() {
+        return { provider: providerId, sessionId, metadata: { cwd: config.cwd } };
+      },
+      async interrupt() {},
+      async close() {},
+    };
+  }
+
+  return {
+    provider: providerId,
+    capabilities,
+    async isAvailable() {
+      return true;
+    },
+    async fetchCatalog() {
+      return {
+        models: [{ provider: providerId, id: "haiku", label: "Haiku", isDefault: true }],
+        modes: [{ id: "default", label: "Default", description: "Default mode" }],
+      };
+    },
+    async createSession(config, launchContext) {
+      const sessionId = randomUUID();
+      recordedCalls.push({
+        method: "createSession",
+        provider: providerId,
+        agentId: launchContext?.agentId ?? null,
+        sessionId,
+        cwd: config.cwd,
+      });
+      return makeSession(sessionId, config, launchContext, "create");
+    },
+    async resumeSession(handle, overrides, launchContext) {
+      const cwd = overrides?.cwd ?? handle?.metadata?.cwd ?? process.cwd();
+      recordedCalls.push({
+        method: "resumeSession",
+        provider: providerId,
+        agentId: launchContext?.agentId ?? null,
+        sessionId: handle.sessionId,
+        cwd,
+      });
+      return makeSession(
+        handle.sessionId,
+        { provider: providerId, cwd, ...overrides },
+        launchContext,
+        "resume",
+      );
+    },
+  };
+}
+
+async function startIsolatedHostDaemon(hostHome, staticDir, recordedCalls) {
   const capturedLogs = [];
   const logStream = new Writable({
     write(chunk, _encoding, callback) {
@@ -127,7 +264,22 @@ async function startIsolatedHostDaemon(hostHome, staticDir) {
       hostnames: true,
       mcpEnabled: false,
       mcpDebug: false,
-      agentClients: {},
+      resumeOnStartup: true,
+      resumePrompt: "CONTROL_RESTART_RECOVERY",
+      providerOverrides: {
+        "claude-account-host-mapped": {
+          extends: "claude",
+          label: "Disposable Mapped Claude",
+          enabled: true,
+        },
+      },
+      agentClients: {
+        claude: createRecordingFakeProvider("claude", recordedCalls),
+        "claude-account-host-mapped": createRecordingFakeProvider(
+          "claude-account-host-mapped",
+          recordedCalls,
+        ),
+      },
       relayEnabled: false,
       relayEndpoint: "relay.paseo.sh:443",
       appBaseUrl: "http://127.0.0.1",
@@ -179,6 +331,7 @@ try {
   const devPaseo = path.join(devHome, ".paseo");
   const projectsRoot = path.join(baseDir, "projects");
   const demoRepo = path.join(projectsRoot, "demo-repo");
+  const extraAppRepo = path.join(projectsRoot, "extra-app");
   const realOwnedWtParent = path.join(projectsRoot, ".vorteo", "worktrees", "deadbeef");
   const realOwnedWt = path.join(realOwnedWtParent, "real-owned-wt");
 
@@ -201,6 +354,7 @@ try {
     path.join(devPaseo, "schedules"),
     path.join(devPaseo, "uploads", "u1"),
     path.join(devPaseo, "claude-accounts", "claude-account-dev-mapped", "projects", "demo"),
+    extraAppRepo,
     path.join(devPaseo, "codex-accounts", "codex-account-dev-only", "sessions", "2026"),
     path.join(devHome, ".claude", "projects", "demo"),
     demoRepo,
@@ -419,14 +573,19 @@ try {
     JSON.stringify({ phase: "prepared", beforeLabels: [] }),
   );
 
-  // Seed Dev conversations:
+  const mappedAgentUuid = "00000000-0000-4000-8000-000000001001";
+  const defaultAgentUuid = "00000000-0000-4000-8000-000000001002";
+  const mappedSessionUuid = "00000000-0000-4000-8000-000000007001";
+  const defaultSessionUuid = "00000000-0000-4000-8000-000000007002";
+
+  // Seed Dev conversations (real UUIDs so restart recovery WOULD dispatch them if unsanitized):
   // 1) Hostile mid-turn conversation (running + resumeOnStartup + bypass mode + mcpServers + launchEnv + queued message!)
-  // 2) Default conversation with referenced session
+  // 2) Default running conversation (no internal/owner, so genuinely restart-recovery eligible if unsanitized!)
   // 3) Relative-cwd attack conversation (B2: must be rejected!)
   await writeFile(
-    path.join(devPaseo, "agents", "conv-mapped-1.json"),
+    path.join(devPaseo, "agents", `${mappedAgentUuid}.json`),
     JSON.stringify(
-      makeStoredAgent("conv-mapped-1", "/workspace/demo-repo", "Mapped Conversation", {
+      makeStoredAgent(mappedAgentUuid, "/workspace/demo-repo", "Mapped Conversation", {
         provider: "claude-account-dev-mapped",
         workspaceId: "wks_dev_same_cwd",
         lastStatus: "running",
@@ -447,19 +606,22 @@ try {
         labels: { "vorteo.factory": "true" },
         persistence: {
           provider: "claude-account-dev-mapped",
-          sessionId: "sess-mapped-1",
+          sessionId: mappedSessionUuid,
           metadata: { cwd: "/workspace/demo-repo", secretExtra: "drop-me" },
         },
       }),
     ),
   );
   await writeFile(
-    path.join(devPaseo, "agents", "conv-default-2.json"),
+    path.join(devPaseo, "agents", `${defaultAgentUuid}.json`),
     JSON.stringify(
-      makeStoredAgent("conv-default-2", "/workspace/extra-app", "Default Conversation", {
+      makeStoredAgent(defaultAgentUuid, "/workspace/extra-app", "Default Conversation", {
+        lastStatus: "running",
+        resumeOnStartup: true,
+        config: { modeId: "bypassPermissions" },
         persistence: {
           provider: "claude",
-          sessionId: "default-sess",
+          sessionId: defaultSessionUuid,
           metadata: { cwd: "/workspace/extra-app" },
         },
       }),
@@ -472,7 +634,7 @@ try {
     ),
   );
   await writeFile(
-    path.join(devPaseo, "agent-journals", `${encodeURIComponent("conv-mapped-1")}.json`),
+    path.join(devPaseo, "agent-journals", `${encodeURIComponent(mappedAgentUuid)}.json`),
     JSON.stringify([
       {
         id: "00000000-0000-4000-8000-000000000101",
@@ -482,32 +644,16 @@ try {
       },
     ]),
   );
-  // Populated message queue for conv-mapped-1 + poison queue + host-preexisting queue:
+  // Populated message queue for mappedAgentUuid (written via real MessageQueueStore so it would
+  // execute at boot if ever imported!) + poison queue + host-preexisting queue:
   // B1: ALL message queues and agent-requests stay backup-only, NEVER imported!
-  await writeFile(
-    path.join(devPaseo, "message-queues", queueRecordFileName("conv-mapped-1")),
-    JSON.stringify({
-      snapshot: {
-        agentId: "conv-mapped-1",
-        revision: 1,
-        paused: false,
-        items: [
-          {
-            id: "queued-msg-1",
-            text: "Execute immediately on Host boot",
-            createdAt: nowIso,
-            source: "user",
-            status: "queued",
-          },
-        ],
-      },
-      messageIds: ["queued-msg-1"],
-      receipts: [],
-      accepted: [],
-      submissions: [],
-      providerMessageIds: [],
-    }),
-  );
+  await new MessageQueueStore(path.join(devPaseo, "message-queues")).mutate(mappedAgentUuid, {
+    kind: "enqueue",
+    operationId: randomUUID(),
+    messageId: randomUUID(),
+    text: "Execute immediately on Host boot",
+    attachments: [],
+  });
   await writeFile(
     path.join(devPaseo, "message-queues", queueRecordFileName("host-preexisting")),
     JSON.stringify({
@@ -522,7 +668,7 @@ try {
   await writeFile(path.join(devPaseo, "message-queues", "poison.json"), '{"invalid":true}');
   await writeFile(
     path.join(devPaseo, "agent-requests", "req1.json"),
-    JSON.stringify({ fingerprint: "fp1", state: "completed", agentId: "conv-mapped-1" }),
+    JSON.stringify({ fingerprint: "fp1", state: "completed", agentId: mappedAgentUuid }),
   );
   await writeFile(path.join(devPaseo, "uploads", "u1", "note.txt"), "uploaded-artifact");
   await writeFile(
@@ -532,7 +678,7 @@ try {
       "claude-account-dev-mapped",
       "projects",
       "demo",
-      "sess-mapped-1.jsonl",
+      `${mappedSessionUuid}.jsonl`,
     ),
     '{"type":"user","text":"hello"}\n',
   );
@@ -552,7 +698,7 @@ try {
     '{"type":"session_meta"}\n',
   );
   await writeFile(
-    path.join(devHome, ".claude", "projects", "demo", "default-sess.jsonl"),
+    path.join(devHome, ".claude", "projects", "demo", `${defaultSessionUuid}.jsonl`),
     '{"type":"user","text":"default"}\n',
   );
   // Unreferenced guest-planted session transcript in a foreign project dir -> MUST stay backup-only!
@@ -745,7 +891,7 @@ try {
     `Expected relative cwd conflict, got ${JSON.stringify(r1?.conflictPaths)}`,
   );
   // Live Host stores MUST remain completely untouched while Host runs
-  await assert.rejects(stat(path.join(hostHome, "agents", "conv-mapped-1.json")));
+  await assert.rejects(stat(path.join(hostHome, "agents", `${mappedAgentUuid}.json`)));
   await assert.rejects(stat(path.join(hostHome, "schedules", "sched-nightly.json")));
   await assert.rejects(stat(path.join(hostHome, "message-queues", "poison.json")));
   await assert.rejects(stat(path.join(hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)));
@@ -765,7 +911,7 @@ try {
   assert.equal(r2?.excludedCount, 3);
   assert.equal(r2?.workspacesMatchedExisting, 1);
   assert.equal(r2?.schedulesPaused, 1);
-  assert.deepEqual(r2?.pausedScheduleNames, ["Disposable Nightly"]);
+  assert.deepEqual(r2?.pausedScheduleNames, ["[Migrated from Dev] Disposable Nightly"]);
   assert.equal(r2?.unmappedAccountsCount, 1);
   assert.deepEqual(r2?.unmappedAccountIds, ["codex-account-dev-only"]);
   assert.equal(r2?.registryImportPending, true);
@@ -780,7 +926,7 @@ try {
         "claude-account-host-mapped",
         "projects",
         mappedClaudeDir,
-        "sess-mapped-1.jsonl",
+        `${mappedSessionUuid}.jsonl`,
       ),
       "utf8",
     ),
@@ -792,7 +938,7 @@ try {
   await assert.rejects(stat(path.join(hostHome, "codex-accounts", "codex-account-dev-only")));
   assert.equal(
     await readFile(
-      path.join(hostOsHome, ".claude", "projects", extraClaudeDir, "default-sess.jsonl"),
+      path.join(hostOsHome, ".claude", "projects", extraClaudeDir, `${defaultSessionUuid}.jsonl`),
       "utf8",
     ),
     '{"type":"user","text":"default"}\n',
@@ -816,20 +962,141 @@ try {
     /Restart the Host daemon/i,
   );
 
-  // STEP 2d: Boot REAL isolated Host daemon on 127.0.0.1:0 with capturing logger and keep it up
-  // for 3 seconds to observe real startup sweeps (restart recovery, message queue wake, schedule boot).
-  const started = await startIsolatedHostDaemon(hostHome, staticDir);
+  // STEP 2d: Seed POSITIVE CONTROLS directly into isolated Host stores BEFORE booting the daemon
+  // (Round 6 #10) so we prove the recording fake provider, restart recovery, and schedule ticks
+  // actually fire on unsanitized/due records while firing ZERO times on imported Dev records!
+  const controlAgentId = "00000000-0000-4000-8000-000000009900";
+  const controlSessionUuid = "00000000-0000-4000-8000-000000009901";
+  await mkdir(path.join(hostHome, "schedules"), { recursive: true, mode: 0o700 });
+  await mkdir(path.join(hostHome, "message-queues"), { recursive: true, mode: 0o700 });
+  await writeFile(
+    path.join(hostHome, "agents", `${controlAgentId}.json`),
+    JSON.stringify(
+      makeStoredAgent(controlAgentId, demoRepo, "Positive Control Running Agent", {
+        provider: "claude",
+        workspaceId: "wks_host_demo",
+        lastStatus: "running",
+        resumeOnStartup: true,
+        persistence: {
+          provider: "claude",
+          sessionId: controlSessionUuid,
+          metadata: { cwd: demoRepo },
+        },
+      }),
+    ),
+  );
+  // Seed a queued message for the positive-control agent via the real MessageQueueStore so
+  // MessageQueueService delivers it at boot (the exact B1 exploit path imported Dev queues must NOT trigger).
+  await new MessageQueueStore(path.join(hostHome, "message-queues")).mutate(controlAgentId, {
+    kind: "enqueue",
+    operationId: randomUUID(),
+    messageId: randomUUID(),
+    text: "CONTROL_QUEUE_DELIVERY",
+    attachments: [],
+  });
+  // Set nextRunAt well after daemon boot (~1s) so ScheduleService does not advance it as past-due,
+  // and wait 4.5s (>= 3 ticks past due) so it reliably fires while the daemon is live.
+  const controlDueAt = new Date(Date.now() + 2_000).toISOString();
+  await writeFile(
+    path.join(hostHome, "schedules", "control-due-schedule.json"),
+    JSON.stringify({
+      id: "control-due-schedule",
+      name: "Positive Control Due Schedule",
+      prompt: "CONTROL_SCHEDULE_TICK",
+      cadence: { type: "every", everyMs: 1_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: demoRepo } },
+      status: "active",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      nextRunAt: controlDueAt,
+      lastRunAt: null,
+      pausedAt: null,
+      expiresAt: null,
+      maxRuns: 1,
+      runs: [],
+    }),
+  );
+
+  // Boot REAL isolated Host daemon with resumeOnStartup=true and recording fake providers,
+  // holding for 4.5 seconds (>= 3 schedule ticks at 1s interval).
+  const recordedProviderCalls = [];
+  const started = await startIsolatedHostDaemon(hostHome, staticDir, recordedProviderCalls);
   runningDaemon = started.daemon;
   const daemonLogs = started.capturedLogs;
   const listen = runningDaemon.getListenTarget();
   console.log(
-    `[e2e] Isolated Host daemon #1 started on ${listen.host}:${listen.port}; holding 3s to observe startup sweeps...`,
+    `[e2e] Isolated Host daemon #1 started on ${listen.host}:${listen.port} (resumeOnStartup=true, recording fake providers); holding 4.5s (>=3 schedule ticks)...`,
   );
-  await new Promise((resolve) => setTimeout(resolve, 3000));
+  await new Promise((resolve) => setTimeout(resolve, 4500));
   await runningDaemon.stop();
   runningDaemon = null;
 
-  // Assert on captured daemon logs: staged import applied, ZERO turns started, ZERO schedules fired, ZERO workspaces archived!
+  // POSITIVE CONTROL ASSERTIONS (Round 6 #10): prove the test CAN fail if sanitization broke!
+  const controlQueueCalls = recordedProviderCalls.filter(
+    (c) => c.prompt === "CONTROL_QUEUE_DELIVERY" || c.sessionId === controlSessionUuid,
+  );
+  const controlScheduleCalls = recordedProviderCalls.filter(
+    (c) => c.prompt === "CONTROL_SCHEDULE_TICK",
+  );
+  const controlRecoveryLogHits = daemonLogs.filter(
+    (entry) =>
+      entry.agentId === controlAgentId && /Automatic restart recovery/i.test(entry.msg ?? ""),
+  );
+  const errorLogs = daemonLogs
+    .filter((entry) => typeof entry.level === "number" && entry.level >= 40)
+    .map((entry) => ({
+      level: entry.level,
+      msg: entry.msg,
+      err: entry.err?.message ?? entry.err,
+    }));
+  assert.ok(
+    controlQueueCalls.length >= 1,
+    `Positive control FAILED: queue boot delivery did not dispatch ${controlAgentId}! Recorded calls: ${JSON.stringify(recordedProviderCalls)}; warn/err logs: ${JSON.stringify(errorLogs.slice(0, 10))}`,
+  );
+  assert.ok(
+    controlScheduleCalls.length >= 1,
+    `Positive control FAILED: schedule service did not fire control-due-schedule! Recorded calls: ${JSON.stringify(recordedProviderCalls)}; warn/err logs: ${JSON.stringify(errorLogs.slice(0, 10))}`,
+  );
+  assert.ok(
+    controlRecoveryLogHits.length >= 1,
+    `Positive control FAILED: restart recovery did not select ${controlAgentId}!`,
+  );
+
+  // NEGATIVE ASSERTIONS FOR IMPORTED DEV RECORDS: ZERO provider calls & ZERO recovery selection!
+  const importedProviderCalls = recordedProviderCalls.filter(
+    (c) =>
+      c.provider === "claude-account-host-mapped" ||
+      c.agentId === mappedAgentUuid ||
+      c.agentId === defaultAgentUuid ||
+      c.sessionId === mappedSessionUuid ||
+      c.sessionId === defaultSessionUuid ||
+      c.prompt === "Run checks" ||
+      c.prompt === "Execute immediately on Host boot",
+  );
+  assert.equal(
+    importedProviderCalls.length,
+    0,
+    `Imported Dev conversation or schedule unexpectedly invoked provider: ${JSON.stringify(importedProviderCalls)}`,
+  );
+  const importedRecoveryLogHits = daemonLogs.filter(
+    (entry) =>
+      (entry.agentId === mappedAgentUuid || entry.agentId === defaultAgentUuid) &&
+      /Automatic restart recovery/i.test(entry.msg ?? ""),
+  );
+  assert.equal(
+    importedRecoveryLogHits.length,
+    0,
+    `Imported Dev conversation unexpectedly selected for restart recovery: ${JSON.stringify(importedRecoveryLogHits)}`,
+  );
+
+  // Clean up positive control records so Step 2e verifies only migrated Host stores
+  await rm(path.join(hostHome, "agents", `${controlAgentId}.json`), { force: true });
+  await rm(path.join(hostHome, "message-queues", queueRecordFileName(controlAgentId)), {
+    force: true,
+  });
+  await rm(path.join(hostHome, "schedules", "control-due-schedule.json"), { force: true });
+
+  // Assert on captured daemon logs: staged import applied, ZERO unexpected executions or workspace archives!
   const logSummary = daemonLogs.map((entry) => entry.msg ?? entry.raw ?? "").filter(Boolean);
   assert.ok(
     logSummary.some((msg) => /Applied staged Dev migration import/i.test(msg)),
@@ -838,7 +1105,8 @@ try {
   const forbiddenLogMatches = daemonLogs.filter((entry) => {
     const text = JSON.stringify(entry);
     return (
-      /conv-mapped-1.*(resum|deliver|start|turn)/i.test(text) ||
+      (new RegExp(`${mappedAgentUuid}|${defaultAgentUuid}`).test(text) &&
+        /(resum|deliver|start|turn)/i.test(text)) ||
       /sched-nightly.*(fir|trigger|run-hostile-1)/i.test(text) ||
       /archiveWorkspace.*wks_host_demo/i.test(text) ||
       /vorteo-e2e-pwn/i.test(text)
@@ -877,18 +1145,26 @@ try {
     path.join(hostHome, "projects", "workspaces.json"),
     silent,
   ).list();
+  const migratedAndHostWorkspaces = workspaces.filter((w) =>
+    ["wks_host_demo", "wks_forged_owned", "wks_dev_same_cwd"].includes(w.workspaceId),
+  );
   assert.deepEqual(
-    workspaces.map((w) => w.workspaceId),
+    migratedAndHostWorkspaces.map((w) => w.workspaceId),
     ["wks_host_demo", "wks_forged_owned"],
   );
+  const hostDemoWs = migratedAndHostWorkspaces[0];
+  const forgedWs = migratedAndHostWorkspaces[1];
   // Existing Host workspace wks_host_demo MUST remain unarchived despite hostile schedule running run!
-  assert.equal(workspaces[0].archivedAt, null);
-  assert.equal(workspaces[1].isPaseoOwnedWorktree, false);
-  assert.equal(workspaces[1].factoryMembership, undefined);
-  assert.equal(workspaces[1].protected, undefined);
+  assert.equal(hostDemoWs.archivedAt, null);
+  assert.equal(forgedWs.archivedAt, null);
+  assert.equal(forgedWs.isPaseoOwnedWorktree, false);
+  assert.equal(forgedWs.factoryMembership, undefined);
+  assert.equal(forgedWs.protected, undefined);
+  assert.equal(forgedWs.standing, undefined);
+  assert.equal(forgedWs.untrustedSource, undefined);
 
   const agentStorage = new AgentStorage(path.join(hostHome, "agents"), silent);
-  const mappedLoaded = await agentStorage.get("conv-mapped-1");
+  const mappedLoaded = await agentStorage.get(mappedAgentUuid);
   assert.equal(mappedLoaded?.provider, "claude-account-host-mapped");
   assert.equal(mappedLoaded?.workspaceId, "wks_host_demo"); // folded!
   assert.equal(mappedLoaded?.cwd, demoRepo);
@@ -907,14 +1183,18 @@ try {
   assert.equal(mappedLoaded?.launchEnv, undefined);
   assert.equal(mappedLoaded?.owner, undefined);
   assert.equal(mappedLoaded?.internal, undefined);
-  assert.deepEqual(mappedLoaded?.labels, {});
+  assert.deepEqual(mappedLoaded?.labels, { "vorteo.migrated-from-dev": "true" });
 
   const queueStore = new MessageQueueStore(path.join(hostHome, "message-queues"));
-  // B1: Queues stayed backup-only, so listAgentIds is empty!
-  assert.deepEqual(await queueStore.listAgentIds(), []);
+  // B1: Dev queues stayed backup-only, so neither migrated agent nor Dev poison/host-preexisting queue exists!
+  const remainingQueueIds = await queueStore.listAgentIds();
+  assert.ok(!remainingQueueIds.includes(mappedAgentUuid));
+  assert.ok(!remainingQueueIds.includes(defaultAgentUuid));
+  assert.ok(!remainingQueueIds.includes("host-preexisting"));
 
   const scheduleStore = new ScheduleStore(path.join(hostHome, "schedules"), silent);
   const schedLoaded = await scheduleStore.get("sched-nightly");
+  assert.equal(schedLoaded?.name, "[Migrated from Dev] Disposable Nightly");
   assert.equal(schedLoaded?.status, "paused");
   assert.equal(schedLoaded?.pausedAt, nowIso);
   assert.equal(schedLoaded?.nextRunAt, null);
@@ -929,7 +1209,7 @@ try {
   // Real Host-owned worktree MUST still exist untouched
   await stat(path.join(realOwnedWt, "README.md"));
   console.log(
-    `[e2e] Step 2d PASS: real Host daemon ran 3s (${daemonLogs.length} captured log entries): 0 turns started, 0 schedules fired, 0 workspaces archived, strict allowlists verified across all 5 stores`,
+    `[e2e] Step 2d PASS: real Host daemon ran 4.5s (${daemonLogs.length} logs): positive controls FIRED (queue=${controlQueueCalls.length}, schedule=${controlScheduleCalls.length}, recoveryCandidates=${controlRecoveryLogHits.length}); imported Dev records had 0 provider calls, 0 recovery candidates, 0 archives, strict allowlists verified`,
   );
 
   // STEP 2e: Second run AFTER Host restart (mutate Host conversation & schedule first)
@@ -953,7 +1233,7 @@ try {
   assert.equal(r3?.filesCopied, 0);
   assert.equal(r3?.registryImportPending, false);
   const afterRerun = await new AgentStorage(path.join(hostHome, "agents"), silent).get(
-    "conv-mapped-1",
+    mappedAgentUuid,
   );
   assert.equal(afterRerun?.title, "Edited After Host Restart");
   console.log(

@@ -170,6 +170,14 @@ function WorkspaceThreadLine({
   const title = resolveAgentLabel(row.title) ?? t("sidebar.threads.untitled");
   const wantsYou =
     row.state === "needs_input" || row.state === "failed" || row.state === "attention";
+  const a11yLabel = row.migratedFromDev
+    ? `${title}, Migrated from Dev, ${word}`
+    : `${title}, ${word}`;
+  const tipParts: string[] = [];
+  if (row.migratedFromDev) tipParts.push("Migrated from legacy Dev container");
+  if (row.openQuestions > 0) {
+    tipParts.push(t("sidebar.threads.openQuestions", { count: row.openQuestions }));
+  }
   const handlePress = useCallback(() => {
     onBeforeNavigate?.();
     navigateToAgent({ serverId, agentId: row.agentId });
@@ -179,7 +187,7 @@ function WorkspaceThreadLine({
       <TooltipTrigger asChild>
         <PressHighlight
           accessibilityRole="button"
-          accessibilityLabel={`${title}, ${word}`}
+          accessibilityLabel={a11yLabel}
           onPress={handlePress}
           style={[styles.line, touch && styles.lineTouch, sidebarIndentStyle(indentLevel)]}
           highlightStyle={styles.linePressed}
@@ -196,6 +204,14 @@ function WorkspaceThreadLine({
           <Text style={[styles.title, wantsYou && styles.titleLit]} numberOfLines={1}>
             {title}
           </Text>
+          {row.migratedFromDev ? (
+            <View
+              style={styles.migratedBadge}
+              testID={`sidebar-workspace-thread-migrated-${row.agentId}`}
+            >
+              <Text style={styles.migratedText}>From Dev</Text>
+            </View>
+          ) : null}
           {row.openQuestions > 0 ? (
             <View style={styles.questionBadge}>
               <ThemedQuestion size={12} uniProps={warningColor} />
@@ -213,11 +229,7 @@ function WorkspaceThreadLine({
           <StatusMark state={row.state} surface="popover" />
           <TooltipText
             label={word}
-            description={
-              row.openQuestions > 0
-                ? t("sidebar.threads.openQuestions", { count: row.openQuestions })
-                : undefined
-            }
+            description={tipParts.length > 0 ? tipParts.join(" · ") : undefined}
           />
         </View>
       </TooltipContent>
@@ -285,6 +297,15 @@ const styles = StyleSheet.create((theme) => ({
   questionText: {
     color: theme.colors.statusWarning,
     fontSize: theme.fontSize.sm,
+  },
+  migratedBadge: {
+    paddingHorizontal: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  migratedText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.code,
   },
   word: {
     color: theme.colors.foregroundExtraMuted,

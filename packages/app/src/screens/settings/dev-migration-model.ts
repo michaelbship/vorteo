@@ -79,6 +79,20 @@ function buildMigrationReceiptHints(result: DevMigrationResult): ReceiptNotice[]
       text: "Default-home provider transcripts (~/.claude, ~/.codex, ~/.pi) were unavailable because only /home/paseo/.paseo is bind-mounted.",
     });
   }
+  if ((result.historyDroppedCount ?? 0) > 0) {
+    notices.push({
+      id: "history-dropped",
+      tone: "hint",
+      text: `${result.historyDroppedCount} conversation(s) imported without transcript history (referenced transcript missing, not copied, or session id invalid).`,
+    });
+  }
+  if ((result.switchHistorySkippedCount ?? 0) > 0) {
+    notices.push({
+      id: "switch-history-skipped",
+      tone: "hint",
+      text: "History from before an account switch is kept in the backup directory and is not shown on the Host.",
+    });
+  }
   if ((result.unmappedAccountsCount ?? 0) > 0) {
     notices.push({
       id: "unmapped-accounts",

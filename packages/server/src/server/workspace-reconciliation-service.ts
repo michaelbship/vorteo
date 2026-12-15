@@ -10,6 +10,7 @@ import type {
   PersistedWorkspaceRecord,
 } from "./workspace-registry.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { runWithHardenedGitEnv } from "../utils/git-process-env.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
   deriveProjectKind,
@@ -328,12 +329,15 @@ export class WorkspaceReconciliationService {
     });
 
     // 2. Reconcile mutable git metadata without changing identity or membership.
-    //    Projects persist until explicitly removed, even when they currently have
-    //    zero active workspaces, so they still reconcile their own metadata.
-    await this.reconcileGitMetadataForProjects(
-      activeProjects.filter((project) => reachableProjectIds.has(project.projectId)),
-      workspacesByProject,
-      changes,
+    //    Always run read-only background Git inspection under hardened gitProcessEnv
+    //    (hooks/fsmonitor/filters/attributes disabled) so untrusted or imported checkouts
+    //    cannot execute repository-defined programs during boot-time or periodic scans.
+    await runWithHardenedGitEnv(() =>
+      this.reconcileGitMetadataForProjects(
+        activeProjects.filter((project) => reachableProjectIds.has(project.projectId)),
+        workspacesByProject,
+        changes,
+      ),
     );
 
     if (changes.length > 0 && this.onChanges) {

@@ -1,3 +1,4 @@
+import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import type { AgentMode, AgentModelDefinition } from "@getpaseo/protocol/agent-types";
 import { useShallow } from "zustand/shallow";
 import { formatAgentModeLabel } from "@/agent-controls/labels";
@@ -16,18 +17,21 @@ export interface AgentFactsInput {
   currentModeId: string | null | undefined;
   contextWindowUsedTokens: number | null | undefined;
   contextWindowMaxTokens: number | null | undefined;
+  migratedFromDev?: boolean;
 }
 
 /**
  * What the composer's controls and context meter show about a Paseo agent, as one line: model,
  * thinking, mode, and context usage, each resolved exactly as its control resolves it. Null until
- * the agent has a model at all.
+ * the agent has a model at all (or carries a migrated-from-Dev origin badge).
  */
 export function buildAgentFactsLine(input: AgentFactsInput): string | null {
   const hasModel = Boolean(input.runtimeModelId?.trim() || input.configuredModelId?.trim());
-  if (!hasModel) return null;
+  if (!hasModel) return input.migratedFromDev ? "Migrated from Dev" : null;
   const selection = resolveAgentModelSelection(input);
-  const parts = [selection.displayModel];
+  const parts: string[] = [];
+  if (input.migratedFromDev) parts.push("Migrated from Dev");
+  parts.push(selection.displayModel);
   if (selection.selectedThinkingId) parts.push(selection.displayThinking);
   const mode = resolveModeLabel(input.availableModes, input.currentModeId);
   if (mode) parts.push(mode);
@@ -53,6 +57,7 @@ export function useAgentFactsLine(serverId: string, agentId: string): string | n
             currentModeId: current.currentModeId,
             contextWindowUsedTokens: current.lastUsage?.contextWindowUsedTokens ?? null,
             contextWindowMaxTokens: current.lastUsage?.contextWindowMaxTokens ?? null,
+            migratedFromDev: isMigratedFromDevAgent(current),
           }
         : null;
     }),

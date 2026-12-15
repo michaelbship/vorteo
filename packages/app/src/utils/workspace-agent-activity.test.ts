@@ -1,3 +1,4 @@
+import { isMigratedFromDevAgent } from "@getpaseo/protocol/agent-labels";
 import { describe, expect, it } from "vitest";
 import { openQuestionCount } from "@/open-questions/model";
 import type { Agent } from "@/stores/session-store";
@@ -555,6 +556,7 @@ function referenceThreadRow(thread: Agent, working: ReadonlySet<string>): Worksp
     state: showsReviewWait(bucket, reviewSteps) ? "waiting" : bucket,
     openQuestions: openQuestionCount(thread.questions),
     enteredAt: thread.attentionTimestamp ?? thread.updatedAt,
+    migratedFromDev: isMigratedFromDevAgent(thread),
   };
 }
 

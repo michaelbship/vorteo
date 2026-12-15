@@ -1,5 +1,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
+import { runWithHardenedGitEnv } from "../../utils/git-process-env.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
 
 const CONTAINER_LOCAL_PREFIXES = ["/workspace", "/home/paseo/projects", "/home/paseo"] as const;
@@ -182,10 +183,12 @@ export async function validateImportedHostPath(input: {
     return { ok: false, reason: "startup import time budget exceeded" };
   }
   const worktreesRoot = path.join(input.context.projectsRootReal, ".vorteo", "worktrees");
-  const ownership = await isPaseoOwnedWorktreeCwd(candidateReal, {
-    paseoHome: input.context.hostPaseoHome,
-    worktreesRoot,
-  }).catch(() => ({ allowed: false }));
+  const ownership = await runWithHardenedGitEnv(() =>
+    isPaseoOwnedWorktreeCwd(candidateReal, {
+      paseoHome: input.context.hostPaseoHome,
+      worktreesRoot,
+    }),
+  ).catch(() => ({ allowed: false }));
   if (ownership.allowed) {
     return {
       ok: false,

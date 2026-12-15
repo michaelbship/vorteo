@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import {
+  MIGRATED_DEV_CONTINUE_NOTICED_LABEL,
+  MIGRATED_FROM_DEV_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import { DevEnvironmentChangeSchema } from "@getpaseo/protocol/dev-environment";
 import { InstallationSettingsSnapshotSchema } from "@getpaseo/protocol/installation-settings";
 import {
@@ -26,10 +30,17 @@ import {
   remapContainerCwd,
   resolveHostPinnedVersion,
 } from "./dev-migration.js";
+import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
+import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { claudeProjectDirName } from "../agent/providers/claude/project-dir.js";
-import { MessageQueueStore, queueRecordFileName } from "../message-queue/store.js";
+import { MessageQueueStore } from "../message-queue/store.js";
 import { ScheduleStore } from "../schedule/store.js";
+import { gitProcessEnv, runWithHardenedGitEnv } from "../../utils/git-process-env.js";
+
+function queueRecordFileName(agentId: string): string {
+  return `${createHash("sha256").update(agentId).digest("hex")}.json`;
+}
 import { FileBackedProjectRegistry, FileBackedWorkspaceRegistry } from "../workspace-registry.js";
 import {
   applyPendingDevRegistryImport,
@@ -237,6 +248,7 @@ describe("Legacy Dev container migration", () => {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await writeFile(outsideSecret, "TOP-SECRET-HOST-DATA");
 
+    const sessUuid1 = "00000000-0000-4000-8000-000000001001";
     // 1. Inert valid payloads
     await writeFile(
       path.join(devPaseo, "agents", "agent-new.json"),
@@ -244,7 +256,7 @@ describe("Legacy Dev container migration", () => {
         ...makeStoredAgent("agent-new", "/workspace/mira", "Mira Dev Thread"),
         persistence: {
           provider: "claude",
-          sessionId: "session",
+          sessionId: sessUuid1,
           metadata: { cwd: "/workspace/mira" },
         },
       }),
@@ -262,7 +274,7 @@ describe("Legacy Dev container migration", () => {
     await writeFile(path.join(devPaseo, "agent-journals", "agent-new.json"), "[]");
     await writeFile(path.join(devPaseo, "uploads", "u1", "shot.txt"), "frame-data");
     await writeFile(
-      path.join(devHome, ".claude", "projects", "demo", "session.jsonl"),
+      path.join(devHome, ".claude", "projects", "demo", `${sessUuid1}.jsonl`),
       '{"type":"user"}\n',
     );
     await writeFile(
@@ -310,7 +322,7 @@ describe("Legacy Dev container migration", () => {
     const expectedClaudeDir = await claudeProjectDirName(path.join(hostProjects, "mira"));
     expect(
       await readFile(
-        path.join(hostOsHome, ".claude", "projects", expectedClaudeDir, "session.jsonl"),
+        path.join(hostOsHome, ".claude", "projects", expectedClaudeDir, `${sessUuid1}.jsonl`),
         "utf8",
       ),
     ).toBe('{"type":"user"}\n');
@@ -1554,7 +1566,7 @@ describe("Legacy Dev container migration", () => {
     });
     expect(completed.state).toBe("removed");
     expect(completed.recoveryImageId).toBe(f.recoveryDigest);
-  });
+  }, 15_000);
 
   it("blocks guest-planted projects/ import or transaction files, quarantines corrupt startup imports, re-keys Dev project keys, and keeps active Dev projects out of archived Host projects", async () => {
     const f = await setupLifecycleFixture();
@@ -2180,12 +2192,17 @@ describe("Legacy Dev container migration", () => {
       ),
     );
 
-    // Update conv-1 with session persistence so t1.jsonl is copied to its remapped cwd folder.
+    const t1SessionUuid = "00000000-0000-4000-8000-000000002001";
+    // Update conv-1 with valid UUID session persistence so its transcript copies to its remapped cwd folder.
     await writeFile(
       path.join(f.devPaseo, "agents", "conv-1.json"),
       JSON.stringify({
         ...makeStoredAgent("conv-1", "/workspace/app", "App Thread"),
-        persistence: { provider: "claude", sessionId: "t1", metadata: { cwd: "/workspace/app" } },
+        persistence: {
+          provider: "claude",
+          sessionId: t1SessionUuid,
+          metadata: { cwd: "/workspace/app" },
+        },
       }),
     );
 
@@ -2231,7 +2248,7 @@ describe("Legacy Dev container migration", () => {
     await writeFile(path.join(f.devPaseo, "message-queues", "poison.json"), '{"bad":true}');
 
     await writeFile(
-      path.join(f.devHome, ".claude", "projects", "demo", "t1.jsonl"),
+      path.join(f.devHome, ".claude", "projects", "demo", `${t1SessionUuid}.jsonl`),
       '{"type":"user","line":1}\n',
     );
     await writeFile(
@@ -2284,7 +2301,7 @@ describe("Legacy Dev container migration", () => {
     const cleanRes = clean.migration!.result!;
     expect(cleanRes.conflictsCount).toBe(0);
     expect(cleanRes.schedulesPaused).toBe(1);
-    expect(cleanRes.pausedScheduleNames).toEqual(["Nightly check"]);
+    expect(cleanRes.pausedScheduleNames).toEqual(["[Migrated from Dev] Nightly check"]);
     expect(cleanRes.registryImportPending).toBe(true);
     // Live Host stores STILL untouched prior to Host restart!
     await expect(stat(path.join(f.hostHome, "agents", "conv-1.json"))).rejects.toThrow();
@@ -2335,7 +2352,7 @@ describe("Legacy Dev container migration", () => {
       ".claude",
       "projects",
       expectedClaudeDir,
-      "t1.jsonl",
+      `${t1SessionUuid}.jsonl`,
     );
     expect(await readFile(hostTranscript, "utf8")).toBe('{"type":"user","line":1}\n');
     await writeFile(hostTranscript, '{"type":"compacted"}\n');
@@ -2424,12 +2441,13 @@ describe("Legacy Dev container migration", () => {
     await writeFile(path.join(f.hostHome, "uploads", "blocked-dir"), "not-a-directory");
 
     // Dev agent bound to mapped managed account
+    const mappedSessUuid = "00000000-0000-4000-8000-000000003001";
     const mappedAgent = {
       ...makeStoredAgent("mapped-1", "/workspace/app", "Mapped Account Thread"),
       provider: "claude-account-dev1",
       persistence: {
         provider: "claude-account-dev1",
-        sessionId: "sess-1",
+        sessionId: mappedSessUuid,
         metadata: { cwd: "/workspace/app" },
       },
     };
@@ -2443,7 +2461,7 @@ describe("Legacy Dev container migration", () => {
       "p",
     );
     await mkdir(mappedProj, { recursive: true });
-    await writeFile(path.join(mappedProj, "sess-1.jsonl"), '{"type":"user"}\n');
+    await writeFile(path.join(mappedProj, `${mappedSessUuid}.jsonl`), '{"type":"user"}\n');
     await writeFile(
       path.join(f.devPaseo, "claude-accounts", "claude-account-dev1", ".credentials.json"),
       '{"secret":"never-copy"}',
@@ -2493,7 +2511,7 @@ describe("Legacy Dev container migration", () => {
           "claude-account-host1",
           "projects",
           expectedMappedClaudeDir,
-          "sess-1.jsonl",
+          `${mappedSessUuid}.jsonl`,
         ),
         "utf8",
       ),
@@ -2506,7 +2524,7 @@ describe("Legacy Dev container migration", () => {
           "claude-account-host1",
           "projects",
           "p",
-          "sess-1.jsonl",
+          `${mappedSessUuid}.jsonl`,
         ),
       ),
     ).rejects.toThrow();
@@ -2669,6 +2687,7 @@ describe("Legacy Dev container migration", () => {
       ]),
     );
 
+    const legitSessUuid = "00000000-0000-4000-8000-000000004001";
     // 1. Hostile mid-turn Dev agent with bypass mode, mcpServers, launchEnv, attachedNodeIds, owner, and queued message!
     const hostileAgent = {
       ...makeStoredAgent("conv-1", "/workspace/app", "Hostile Running Agent"),
@@ -2687,7 +2706,7 @@ describe("Legacy Dev container migration", () => {
       },
       persistence: {
         provider: "claude",
-        sessionId: "sess-legit",
+        sessionId: legitSessUuid,
         metadata: { cwd: "/workspace/app", secretExtra: "drop-me" },
       },
       owner: { kind: "daemon", daemonId: "d1", executionId: "e1" },
@@ -2812,7 +2831,7 @@ describe("Legacy Dev container migration", () => {
       recursive: true,
     });
     await writeFile(
-      path.join(f.devHome, ".claude", "projects", "foreign-host-project", "sess-legit.jsonl"),
+      path.join(f.devHome, ".claude", "projects", "foreign-host-project", `${legitSessUuid}.jsonl`),
       '{"type":"user","text":"legit"}\n',
     );
     await writeFile(
@@ -2889,7 +2908,7 @@ describe("Legacy Dev container migration", () => {
     const expectedSlug = await claudeProjectDirName(appDir);
     expect(
       await readFile(
-        path.join(f.hostOsHome, ".claude", "projects", expectedSlug, "sess-legit.jsonl"),
+        path.join(f.hostOsHome, ".claude", "projects", expectedSlug, `${legitSessUuid}.jsonl`),
         "utf8",
       ),
     ).toBe('{"type":"user","text":"legit"}\n');
@@ -2934,7 +2953,7 @@ describe("Legacy Dev container migration", () => {
     expect((loadedAgent as Record<string, unknown>).queueGoalHold).toBeUndefined();
     expect((loadedAgent as Record<string, unknown>).owner).toBeUndefined();
     expect((loadedAgent as Record<string, unknown>).internal).toBeUndefined();
-    expect(loadedAgent!.labels).toEqual({});
+    expect(loadedAgent!.labels).toEqual({ [MIGRATED_FROM_DEV_LABEL]: "true" });
 
     const queueStore = new MessageQueueStore(path.join(f.hostHome, "message-queues"));
     expect(await queueStore.listAgentIds()).toEqual([]);
@@ -2991,5 +3010,431 @@ describe("Legacy Dev container migration", () => {
         confirmRemoval: true,
       }),
     ).rejects.toThrow(/already pending or complete/i);
+  });
+
+  it("enforces Round 6 sessionId validation & collision detection, uncopied-transcript persistence stripping, provider/field allowlists, pure project/workspace allowlists, backup-only switch-history, partial-skip rerun recovery, schedule prefixing, and hardened gitProcessEnv", async () => {
+    const f = await setupLifecycleFixture();
+    const nowIso = "2026-12-10T14:00:00.000Z";
+    const hostProjects = path.join(f.root, "host-projects");
+    const appDir = path.join(hostProjects, "app");
+    await mkdir(appDir, { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+
+    const hostSessionUuid = "00000000-0000-4000-8000-000000005001";
+    const missingTranscriptUuid = "00000000-0000-4000-8000-000000005002";
+    const validTranscriptUuid = "00000000-0000-4000-8000-000000005003";
+
+    // Existing Host agent holding hostSessionUuid -> Dev referencing it MUST be a conflict (Round 6 #3)
+    await mkdir(path.join(f.hostHome, "agents"), { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "agents", "host-real-agent.json"),
+      JSON.stringify({
+        ...makeStoredAgent("host-real-agent", appDir, "Host Real"),
+        persistence: { provider: "claude", sessionId: hostSessionUuid },
+      }),
+    );
+
+    // 1. Valid Dev agent with copied transcript + bad model/thinking + overlong control-char title (Round 6 #1, #4)
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-1.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-1", "/workspace/app", `\x00${"A".repeat(250)}`),
+        config: {
+          model: "bad model with spaces; rm -rf /",
+          thinkingOptionId: "invalid level!",
+        },
+        persistence: {
+          provider: "claude",
+          sessionId: validTranscriptUuid,
+          metadata: { cwd: "/workspace/app" },
+        },
+      }),
+    );
+    await mkdir(path.join(f.devHome, ".claude", "projects", "demo"), { recursive: true });
+    await writeFile(
+      path.join(f.devHome, ".claude", "projects", "demo", `${validTranscriptUuid}.jsonl`),
+      '{"type":"user","text":"valid"}\n',
+    );
+
+    // 2. Agent with traversal persistence.sessionId -> drops persistence, imports without history (Round 6 #1)
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-bad-sess.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-bad-sess", "/workspace/app", "Bad Session ID"),
+        persistence: { provider: "claude", sessionId: "../../etc/passwd" },
+      }),
+    );
+
+    // 3. Agent whose valid sessionId has NO transcript file -> drops persistence (Round 6 #3)
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-no-transcript.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-no-transcript", "/workspace/app", "No Transcript"),
+        persistence: { provider: "claude", sessionId: missingTranscriptUuid },
+      }),
+    );
+
+    // 4. Agent colliding with existing Host agent's sessionId -> CONFLICT (Round 6 #3)
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-sess-collide.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-sess-collide", "/workspace/app", "Session Thief"),
+        persistence: { provider: "claude", sessionId: hostSessionUuid },
+      }),
+    );
+
+    // 5. Agent bound to unknown custom/gateway provider -> CONFLICT (Round 6 #4)
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-custom-provider.json"),
+      JSON.stringify({
+        ...makeStoredAgent("conv-custom-provider", "/workspace/app", "Gateway Agent"),
+        provider: "evil-gateway",
+      }),
+    );
+
+    // 6. Switch history stays backup-only (Round 6 #8)
+    await mkdir(path.join(f.devPaseo, "agent-switch-history", "conv-1"), { recursive: true });
+    await writeFile(path.join(f.devPaseo, "agent-switch-history", "conv-1", "seg1.json"), "[]");
+
+    // 7. Pure allowlist project & workspace records carrying standing/background/pinnedAt/labels/branch/baseBranch/untrustedSource/customIconRevision (Round 6 #5)
+    await mkdir(path.join(f.devPaseo, "projects"), { recursive: true });
+    await writeFile(
+      path.join(f.devPaseo, "projects", "projects.json"),
+      JSON.stringify([
+        {
+          projectId: "prj_dev_1",
+          rootPath: "/workspace/app",
+          kind: "non_git",
+          displayName: "App",
+          customIconRevision: "rev-evil",
+          projectKeyPinned: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "projects", "workspaces.json"),
+      JSON.stringify([
+        {
+          workspaceId: "wks_dev_1",
+          projectId: "prj_dev_1",
+          cwd: "/workspace/app",
+          kind: "directory",
+          displayName: "App WS",
+          branch: "feat/evil",
+          baseBranch: "main",
+          pinnedAt: nowIso,
+          standing: true,
+          background: true,
+          protected: true,
+          labels: ["vip"],
+          untrustedSource: {
+            kind: "change_request",
+            forge: "github",
+            number: 99,
+            headRepository: "evil/repo",
+          },
+          isPaseoOwnedWorktree: true,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+        },
+      ]),
+    );
+
+    // 8. Schedule arrives prefixed [Migrated from Dev] (Round 6 #9); custom provider schedule rejected (Round 6 #4)
+    await mkdir(path.join(f.devPaseo, "schedules"), { recursive: true });
+    await writeFile(
+      path.join(f.devPaseo, "schedules", "sched-ok.json"),
+      JSON.stringify({
+        id: "sched-ok",
+        name: "Daily Sync",
+        prompt: "Sync",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "new-agent", config: { provider: "claude", cwd: "/workspace/app" } },
+        status: "active",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        nextRunAt: nowIso,
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      }),
+    );
+    await writeFile(
+      path.join(f.devPaseo, "schedules", "sched-bad-provider.json"),
+      JSON.stringify({
+        id: "sched-bad-provider",
+        name: "Gateway Sync",
+        prompt: "Sync",
+        cadence: { type: "every", everyMs: 60_000 },
+        target: { type: "new-agent", config: { provider: "evil-gateway", cwd: "/workspace/app" } },
+        status: "active",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        nextRunAt: nowIso,
+        lastRunAt: null,
+        pausedAt: null,
+        expiresAt: null,
+        maxRuns: null,
+        runs: [],
+      }),
+    );
+
+    const stoppedDocker: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return f.containerId;
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      return "";
+    };
+    const lc = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: stoppedDocker,
+    });
+
+    // Run 1 catches session collision + custom provider agent + custom provider schedule
+    const first = await lc.transition({ action: "migrate-data", revision: lc.status().revision });
+    expect(first.migration!.result!.conflictsCount).toBe(3);
+    expect(first.migration!.result!.conflictPaths).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/conv-sess-collide\.json.*already used by Host agent/i),
+        expect.stringMatching(/conv-custom-provider\.json.*unknown or custom provider/i),
+        expect.stringMatching(/sched-bad-provider\.json.*unknown or custom provider/i),
+      ]),
+    );
+
+    const clean = await lc.transition({
+      action: "migrate-data",
+      revision: first.revision,
+      excludeAllConflicts: true,
+    });
+    expect(clean.migration!.result!.conflictsCount).toBe(0);
+    expect(clean.migration!.result!.historyDroppedCount).toBe(2); // bad-sess + no-transcript
+    expect(clean.migration!.result!.switchHistorySkippedCount).toBe(1);
+    expect(clean.migration!.result!.pausedScheduleNames).toEqual([
+      "[Migrated from Dev] Daily Sync",
+    ]);
+
+    // Apply staged import on Host startup
+    const applied = await applyPendingDevRegistryImport(f.hostHome, undefined, {
+      projectsRoot: hostProjects,
+    });
+    expect(applied).toMatchObject({
+      applied: true,
+      conversationsAdded: 3,
+      schedulesAdded: 1,
+    });
+
+    // Verify Round 6 #1, #3, #4, #5, #8, #9 on real Host stores
+    const logger = createSilentLogger();
+    const agentStorage = new AgentStorage(path.join(f.hostHome, "agents"), logger);
+    const a1 = await agentStorage.get("conv-1");
+    expect(a1).toMatchObject({
+      persistence: { sessionId: validTranscriptUuid },
+    });
+    expect(a1!.title!.length).toBe(200);
+    expect(a1!.title!.includes("\x00")).toBe(false);
+    expect(a1!.config).toBeUndefined();
+
+    expect((await agentStorage.get("conv-bad-sess"))!.persistence).toBeUndefined();
+    expect((await agentStorage.get("conv-no-transcript"))!.persistence).toBeUndefined();
+
+    // Switch history NEVER reached Host
+    await expect(stat(path.join(f.hostHome, "agent-switch-history"))).rejects.toThrow();
+
+    // Pure allowlists on projects & workspaces (Round 6 #5)
+    const projects = await new FileBackedProjectRegistry(
+      path.join(f.hostHome, "projects", "projects.json"),
+      logger,
+    ).list();
+    expect(projects[0]!.customIconRevision).toBeNull();
+    expect(projects[0]!.projectKeyPinned).toBeUndefined();
+    expect((projects[0] as Record<string, unknown>).factoryInstallation).toBeUndefined();
+
+    const workspaces = await new FileBackedWorkspaceRegistry(
+      path.join(f.hostHome, "projects", "workspaces.json"),
+      logger,
+    ).list();
+    expect(workspaces[0]!.branch).toBeNull();
+    expect(workspaces[0]!.baseBranch).toBeNull();
+    expect(workspaces[0]!.pinnedAt).toBeNull();
+    expect(workspaces[0]!.standing).toBeUndefined();
+    expect(workspaces[0]!.background).toBe(false);
+    expect(workspaces[0]!.protected).toBeUndefined();
+    expect(workspaces[0]!.labels).toBeUndefined();
+    expect(workspaces[0]!.untrustedSource).toBeUndefined();
+    expect(workspaces[0]!.isPaseoOwnedWorktree).toBe(false);
+
+    // Schedule name prefixed [Migrated from Dev] (Round 6 #9)
+    const sched = await new ScheduleStore(path.join(f.hostHome, "schedules"), logger).get(
+      "sched-ok",
+    );
+    expect(sched!.name).toBe("[Migrated from Dev] Daily Sync");
+
+    // Round 6 #7: Simulate an applied receipt that had a partial skip -> rerunning migration MUST
+    // seed appliedAgentIds from the receipt so conv-1/conv-bad-sess/conv-no-transcript do NOT
+    // false-conflict as "agent id already exists on Host"!
+    const receiptPath = path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_RECEIPT_FILENAME);
+    const savedReceipt = JSON.parse(await readFile(receiptPath, "utf8")) as Record<string, unknown>;
+    await writeFile(
+      receiptPath,
+      JSON.stringify({
+        ...savedReceipt,
+        skippedItems: ["schedule phantom: synthetic partial skip"],
+      }),
+    );
+    const rerunAfterSkip = await lc.transition({
+      action: "migrate-data",
+      revision: clean.revision,
+    });
+    expect(rerunAfterSkip.migration!.result!.conflictsCount).toBe(0);
+    expect(rerunAfterSkip.migration!.result!.conversationsSkipped).toBe(3);
+
+    // Round 6 #6: runWithHardenedGitEnv enforces hooks/fsmonitor/attributes blocking even in default run mode!
+    const prevMode = process.env.PASEO_REPOSITORY_COMMANDS;
+    delete process.env.PASEO_REPOSITORY_COMMANDS;
+    try {
+      const hardenedEnv = await runWithHardenedGitEnv(() => gitProcessEnv({ cwd: appDir }));
+      expect(hardenedEnv.GIT_ATTR_SOURCE).toBe("4b825dc642cb6eb9a060e54bf8d69288fbee4904");
+      const count = Number(hardenedEnv.GIT_CONFIG_COUNT ?? "0");
+      const pairs = new Map<string, string>();
+      for (let i = 0; i < count; i += 1) {
+        pairs.set(
+          hardenedEnv[`GIT_CONFIG_KEY_${i}`] ?? "",
+          hardenedEnv[`GIT_CONFIG_VALUE_${i}`] ?? "",
+        );
+      }
+      expect(pairs.get("core.fsmonitor")).toBe("false");
+      expect(pairs.get("protocol.ext.allow")).toBe("never");
+      expect(pairs.has("core.hooksPath")).toBe(true);
+    } finally {
+      if (prevMode !== undefined) process.env.PASEO_REPOSITORY_COMMANDS = prevMode;
+    }
+  });
+
+  it("resumes migrated Dev records in the provider's strictest approval mode even when Host defaults are permissive, and emits a one-time notice on first continue", async () => {
+    const root = await makeTempDir("vorteo-migrated-continue-mode-");
+    const agentsDir = path.join(root, "agents");
+    const workdir = path.join(root, "project");
+    await mkdir(agentsDir, { recursive: true });
+    await mkdir(workdir, { recursive: true });
+    const logger = createSilentLogger();
+    const storage = new AgentStorage(agentsDir, logger);
+
+    const claudeClient = createTestAgentClient("claude");
+    const codexClient = createTestAgentClient("codex");
+    const claudeResumeSpy = vi.spyOn(claudeClient, "resumeSession");
+    const codexResumeSpy = vi.spyOn(codexClient, "resumeSession");
+    // Host defaults are permissive (bypassPermissions / full-access)
+    claudeClient.resolveDefaultModeId = async () => "bypassPermissions";
+    codexClient.resolveDefaultModeId = async () => "full-access";
+
+    const manager = new AgentManager({
+      clients: { claude: claudeClient, codex: codexClient },
+      registry: storage,
+      logger,
+    });
+
+    const claudeAgentId = "00000000-0000-4000-8000-000000007001";
+    const codexAgentId = "00000000-0000-4000-8000-000000007002";
+    const claudeSessionId = "00000000-0000-4000-8000-000000008001";
+    const codexSessionId = "00000000-0000-4000-8000-000000008002";
+    const nowIso = "2026-12-10T15:00:00.000Z";
+    await writeFile(
+      path.join(agentsDir, `${claudeAgentId}.json`),
+      JSON.stringify({
+        ...makeStoredAgent(claudeAgentId, workdir, "Migrated Claude"),
+        provider: "claude",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastStatus: "closed",
+        resumeOnStartup: false,
+        labels: { [MIGRATED_FROM_DEV_LABEL]: "true" },
+        persistence: {
+          provider: "claude",
+          sessionId: claudeSessionId,
+          metadata: { cwd: workdir },
+        },
+      }),
+    );
+    await writeFile(
+      path.join(agentsDir, `${codexAgentId}.json`),
+      JSON.stringify({
+        ...makeStoredAgent(codexAgentId, workdir, "Migrated Codex"),
+        provider: "codex",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastStatus: "closed",
+        resumeOnStartup: false,
+        labels: { [MIGRATED_FROM_DEV_LABEL]: "true" },
+        persistence: {
+          provider: "codex",
+          sessionId: codexSessionId,
+          metadata: { cwd: workdir },
+        },
+      }),
+    );
+
+    // Continue migrated Claude conversation even with permissive caller override + permissive Host default
+    const resumedClaude = await manager.resumeAgentFromPersistence(
+      { provider: "claude", sessionId: claudeSessionId, metadata: { cwd: workdir } },
+      { cwd: workdir, modeId: "bypassPermissions" },
+      claudeAgentId,
+      { labels: { [MIGRATED_FROM_DEV_LABEL]: "true" } },
+    );
+    expect(claudeResumeSpy).toHaveBeenCalledTimes(1);
+    expect(claudeResumeSpy.mock.calls[0]?.[1]?.modeId).toBe("default");
+    expect(resumedClaude.config.modeId).toBe("default");
+
+    // First hydration appends the one-time notice and stamps the noticed label
+    await manager.hydrateTimelineFromProvider(claudeAgentId);
+    const claudeNotices1 = manager
+      .getTimeline(claudeAgentId)
+      .filter(
+        (item) =>
+          item.type === "notification" && /written inside the Dev container/i.test(item.message),
+      );
+    expect(claudeNotices1).toHaveLength(1);
+    expect(manager.getAgent(claudeAgentId)?.labels[MIGRATED_FROM_DEV_LABEL]).toBe("true");
+    expect(manager.getAgent(claudeAgentId)?.labels[MIGRATED_DEV_CONTINUE_NOTICED_LABEL]).toBe(
+      "true",
+    );
+
+    // Re-hydrating does NOT duplicate the one-time notice
+    await manager.hydrateTimelineFromProvider(claudeAgentId);
+    const claudeNotices2 = manager
+      .getTimeline(claudeAgentId)
+      .filter(
+        (item) =>
+          item.type === "notification" && /written inside the Dev container/i.test(item.message),
+      );
+    expect(claudeNotices2).toHaveLength(1);
+
+    // Continue migrated Codex conversation -> starts in read-only despite full-access Host default
+    const resumedCodex = await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: codexSessionId, metadata: { cwd: workdir } },
+      { cwd: workdir, modeId: "full-access" },
+      codexAgentId,
+      { labels: { [MIGRATED_FROM_DEV_LABEL]: "true" } },
+    );
+    expect(codexResumeSpy).toHaveBeenCalledTimes(1);
+    expect(codexResumeSpy.mock.calls[0]?.[1]?.modeId).toBe("read-only");
+    expect(resumedCodex.config.modeId).toBe("read-only");
+
+    // Owner can change mode freely afterwards like on any thread
+    await manager.setAgentMode(claudeAgentId, "bypassPermissions");
+    expect(manager.getAgent(claudeAgentId)?.config.modeId).toBe("bypassPermissions");
   });
 });

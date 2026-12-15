@@ -134,8 +134,11 @@ function MigrationReceipt({
         {`${result.conversationsMigrated} new conversations moved (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
       </Text>
       <Text style={styles.hint}>
-        Migrated conversations arrive closed, as readable history only, with queued messages and
-        running work not carried over. Start a fresh thread on the Host to continue work.
+        Migrated conversations arrive closed and marked as migrated from the legacy Dev container.
+        You can continue them on this Host under your Host account in the provider&apos;s strictest
+        approval mode (and change the mode afterwards). Queued messages and running work are not
+        carried over, and conversations on Dev-only accounts arrive without history (their
+        transcripts stay in the backup).
       </Text>
       {notices.map((notice) => (
         <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
@@ -287,8 +290,10 @@ function MigrateStep({
         Requires the Dev container to be stopped in Docker. Vorteo creates a timestamped
         pre-migration backup, stages closed conversation history, registries, and paused schedules
         for the next Host restart, never overwrites existing Host files, and remaps container
-        workspace paths. Migrated conversations arrive closed, as readable history only, with queued
-        messages and running work not carried over.
+        workspace paths. Migrated conversations arrive closed and marked, can be continued on this
+        Host under your Host account in the strictest approval mode, do not carry over queued
+        messages or running work, and arrive without history for Dev-only accounts (their
+        transcripts stay in the backup).
       </Text>
       {inventory ? <InventorySummary inventory={inventory} /> : null}
       <View style={styles.actions}>

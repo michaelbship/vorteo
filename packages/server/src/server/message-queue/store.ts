@@ -25,7 +25,7 @@ const RestartContinuationSchema = z.object({
   abandoned: z.boolean().optional(),
 });
 
-export const QueueRecordSchema = z.object({
+const RecordSchema = z.object({
   restartContinuation: RestartContinuationSchema.optional(),
   snapshot: SnapshotSchema,
   messageIds: z.array(IdSchema),
@@ -64,11 +64,7 @@ interface Settlement {
   attemptId: string;
   outcome: QueueSettlementOutcome;
 }
-type QueueRecord = z.infer<typeof QueueRecordSchema>;
-
-export function queueRecordFileName(agentId: string): string {
-  return `${createHash("sha256").update(agentId).digest("hex")}.json`;
-}
+type QueueRecord = z.infer<typeof RecordSchema>;
 
 export class QueueStoreError extends Error {
   constructor(
@@ -186,7 +182,7 @@ export class MessageQueueStore {
   }
 
   private path(agentId: string): string {
-    return join(this.root, queueRecordFileName(agentId));
+    return join(this.root, `${createHash("sha256").update(agentId).digest("hex")}.json`);
   }
 
   private async load(agentId: string): Promise<QueueRecord> {
@@ -204,7 +200,7 @@ export class MessageQueueStore {
         providerMessageIds: [],
       };
     }
-    const record = QueueRecordSchema.parse(JSON.parse(text));
+    const record = RecordSchema.parse(JSON.parse(text));
     if (record.snapshot.agentId !== agentId) throw new Error("Queue identity mismatch");
     return record;
   }
@@ -343,9 +339,7 @@ export class MessageQueueStore {
     const ids: string[] = [];
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
-      const record = QueueRecordSchema.parse(
-        JSON.parse(await readFile(join(this.root, file), "utf8")),
-      );
+      const record = RecordSchema.parse(JSON.parse(await readFile(join(this.root, file), "utf8")));
       if (this.path(record.snapshot.agentId) !== join(this.root, file))
         throw new Error("Queue filename does not match its task identity");
       ids.push(record.snapshot.agentId);
