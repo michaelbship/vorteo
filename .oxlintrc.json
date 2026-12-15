@@ -190,7 +190,7 @@
               "server/push/token-store.ts": ["existsSync", "readFileSync"],
               // Startup identity: load or create the installation's Web Push key before accepting connections.
               "server/push/web/vapid.ts": ["existsSync", "readFileSync"],
-              // Startup only: the constructor loads saved browser subscriptions before the first send.
+              // Startup only: the constructor loads saved browser subscriptions before the first send. Writes happen only when a subscription changes.
               "server/push/web/subscriptions.ts": ["existsSync", "readFileSync"],
               // Startup identity: load or create the server id before accepting connections.
               "server/server-id.ts": ["existsSync", "readFileSync"],

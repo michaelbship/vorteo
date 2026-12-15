@@ -6,7 +6,7 @@ import {
   randomBytes,
   verify,
 } from "node:crypto";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
@@ -204,4 +204,22 @@ test("the subscription list is capped, dropping the oldest", async () => {
   await webPush.send(MESSAGE, SEND);
   expect(posted).toHaveLength(MAX_WEB_PUSH_SUBSCRIPTIONS);
   expect(posted.map((item) => item.url)).not.toContain("https://fcm.googleapis.com/fcm/send/0");
+
+  // A message past the push services' size limit is not sent at all.
+  posted.length = 0;
+  await webPush.send({ ...MESSAGE, body: "x".repeat(5000) }, SEND);
+  expect(posted).toEqual([]);
+});
+
+test("a browser re-sending its subscription on reconnect writes nothing", () => {
+  const { webPush, directory } = harness();
+  const file = join(directory, "web-push-subscriptions.json");
+  const browser = createBrowser("https://fcm.googleapis.com/fcm/send/abc");
+  webPush.subscribe({ ...browser, clientId: "phone" });
+  const saved = statSync(file, { bigint: true }).mtimeNs;
+  writeFileSync(file, readFileSync(file));
+  const touched = statSync(file, { bigint: true }).mtimeNs;
+  expect(webPush.subscribe({ ...browser, clientId: "phone" })).toBeNull();
+  expect(statSync(file, { bigint: true }).mtimeNs).toBe(touched);
+  expect(touched).toBeGreaterThanOrEqual(saved);
 });

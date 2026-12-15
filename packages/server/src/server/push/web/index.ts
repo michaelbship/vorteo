@@ -5,6 +5,7 @@ import {
   assertUsablePushKeys,
   encryptPushMessage,
   InvalidPushKeysError,
+  MAX_PUSH_PLAINTEXT_BYTES,
   type PushSubscriptionKeys,
 } from "./encryption.js";
 import {
@@ -24,6 +25,14 @@ export interface WebPushSubscribeInput {
   endpoint: string;
   keys: PushSubscriptionKeys;
   clientId: string;
+}
+
+/** Shortens text for a notification, on a character boundary. */
+export function clipNotificationText(text: string, maxCharacters: number): string {
+  const characters = Array.from(text);
+  return characters.length <= maxCharacters
+    ? text
+    : `${characters.slice(0, maxCharacters - 1).join("")}…`;
 }
 
 /** What the service worker receives. No credential or address travels in it. */
@@ -124,6 +133,10 @@ export function createWebPush(options: {
     },
     async send(message, sendOptions) {
       const plaintext = Buffer.from(JSON.stringify(message));
+      if (plaintext.length > MAX_PUSH_PLAINTEXT_BYTES) {
+        logger.warn({ bytes: plaintext.length }, "Push message is too large to send");
+        return;
+      }
       const targets = store
         .list()
         .filter((target) => !sendOptions.skipClientIds.has(target.clientId));

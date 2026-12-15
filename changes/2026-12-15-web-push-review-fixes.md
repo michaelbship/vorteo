@@ -1,0 +1,8 @@
+### Fixes
+
+- A damaged browser push key file now turns question notifications off with a warning instead of stopping the daemon.
+- Questions from internal agents, which the owner cannot open, no longer notify.
+
+## Maintenance review
+
+Maintenance review (2026-12-15): Review fixes for Web Push before any install. The websocket server loads browser push inside a guard, so an unreadable, malformed or rejected `web-push-vapid.json` logs a warning and leaves the feature unadvertised and unused; the daemon still starts. The agent manager does not announce an internal agent's question. On-screen suppression now counts only sockets that pass the subscription gate, because presence and the client ID are client claims and an agent's local-credential socket could otherwise silence the owner's device. An unchanged subscription re-sent on reconnect writes nothing. The notification title and body are shortened to 120 and 300 characters, and a message over the push size limit is logged as such and not sent. Assessed without change: a failed save in the subscribe handler already reaches the client as an `rpc_error`, now asserted; a repeated lead launch request is refused by storage as a conflict before any announcement, so it cannot notify twice. Tests: the daemon smoke suite gains the internal agent to the trigger case and a boot with a damaged key file; the session gate case gains routed and host-link sockets and the failed save; the Web Push module gains the unchanged re-subscribe and the oversize message. The inventory entry and the compatibility guide now state the presence rule, the damaged key behaviour and the accepted limit that a process running as the daemon's user can append a subscription. README overview and onboarding are unchanged. Not installed.

@@ -3553,7 +3553,9 @@ export class AgentManager {
     question: import("@getpaseo/protocol/agent-questions").AgentQuestion | undefined,
   ): void {
     const notify = this.onQuestionAsked;
-    if (!notify || question?.status !== "open") return;
+    // Clients never list internal agents, so the owner could not open their question.
+    const isInternal = this.agents.get(agentId)?.internal === true;
+    if (!notify || isInternal || question?.status !== "open") return;
     void this.requireRegistry()
       .get(agentId)
       .then((record) => {

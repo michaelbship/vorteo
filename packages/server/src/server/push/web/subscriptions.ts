@@ -57,8 +57,17 @@ export class WebPushSubscriptionStore {
     return this.subscriptions;
   }
 
-  /** Replaces the same endpoint; past the cap the oldest subscription makes room. */
+  /**
+   * Replaces the same endpoint; past the cap the oldest subscription makes room. A browser
+   * re-sends its subscription on every connect, so an unchanged one writes nothing.
+   */
   save(next: WebPushSubscription): void {
+    const current = this.subscriptions.find((item) => item.endpoint === next.endpoint);
+    const isUnchanged =
+      current?.p256dh === next.p256dh &&
+      current.auth === next.auth &&
+      current.clientId === next.clientId;
+    if (isUnchanged) return;
     const others = this.subscriptions.filter((item) => item.endpoint !== next.endpoint);
     this.persist([...others, next].slice(-MAX_WEB_PUSH_SUBSCRIPTIONS));
   }

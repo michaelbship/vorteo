@@ -2991,6 +2991,7 @@ test("only the owner's app, signed in with the password, manages browser push", 
     principalId: string | null;
     clientType: "browser" | "mobile" | "cli";
     credential: "password" | "local" | "service" | "open" | "plugin" | null;
+    via?: "routed" | "hostLink";
   }) {
     const messages: SessionOutboundMessage[] = [];
     const source = {};
@@ -3002,6 +3003,8 @@ test("only the owner's app, signed in with the password, manages browser push", 
       clientType: opts.clientType,
     });
     if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+    if (opts.via === "routed") session.setSourceRouted(source, true);
+    if (opts.via === "hostLink") session.setSourceHostLink(source, { producerServerId: "srv" });
     await session.handleMessage(
       {
         type: "push.web.subscribe.request",
@@ -3039,6 +3042,18 @@ test("only the owner's app, signed in with the password, manages browser push", 
     { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
     { principalId: "owner", clientType: "browser" as const, credential: null },
     { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      via: "routed" as const,
+    },
+    {
+      principalId: "owner",
+      clientType: "browser" as const,
+      credential: "password" as const,
+      via: "hostLink" as const,
+    },
   ]) {
     // A service principal is stopped earlier, by its operation restrictions, with no response.
     const result = await attempt(denied);
@@ -3058,6 +3073,34 @@ test("only the owner's app, signed in with the password, manages browser push", 
   });
   expect(subscribed).toEqual([`phone:${endpoint}`]);
   expect(unsubscribed).toEqual([endpoint]);
+
+  // A failed save reaches the client as an error, never as an accepted subscription.
+  webPush.subscribe = () => {
+    throw new Error("disk full");
+  };
+  const messages: SessionOutboundMessage[] = [];
+  const source = {};
+  const session = createSessionForTest({
+    messages,
+    webPush,
+    principalId: "owner",
+    clientType: "browser",
+  });
+  session.setSourceCredential(source, "password");
+  await session.handleMessage(
+    {
+      type: "push.web.subscribe.request",
+      endpoint,
+      keys: { p256dh: "key", auth: "secret" },
+      requestId: "failed",
+    },
+    source,
+  );
+  expect(findByType(messages, "push.web.subscribe.response")).toBeUndefined();
+  expect(findByType(messages, "rpc_error")?.payload).toMatchObject({
+    requestId: "failed",
+    code: "handler_error",
+  });
 });
 
 test("push token revocation only acknowledges durable removal", async () => {

@@ -1616,7 +1616,41 @@ test("a new question is pushed once to the owner's subscribed browsers, except o
     id: ask.id,
     question: "Ship it today?",
   });
+  // An internal agent's question is one the owner cannot open.
+  const internal = await daemon.daemon.agentManager.createAgent(
+    { provider: "codex", cwd: daemon.paseoHome, internal: true },
+    undefined,
+    { workspaceId: undefined },
+  );
+  await daemon.daemon.agentManager
+    .mutateQuestions(internal.id, { ...ask, id: randomUUID() })
+    .catch(() => undefined);
   await phone.ping();
   await new Promise((resolve) => setTimeout(resolve, 100));
   expect(posted).toHaveLength(1);
+}, 30000);
+
+test("a damaged browser push key file turns the feature off without stopping the daemon", async () => {
+  const paseoHomeRoot = await mkdtemp(path.join(os.tmpdir(), "paseo-web-push-"));
+  await mkdir(path.join(paseoHomeRoot, ".paseo"), { recursive: true });
+  await writeFile(path.join(paseoHomeRoot, ".paseo", "web-push-vapid.json"), "{ not json");
+  const password = "browser-push";
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients(),
+    auth: { password: hashDaemonPassword(password) },
+    mcpEnabled: false,
+    paseoHomeRoot,
+  });
+  const owner = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    appVersion: "0.7.2",
+    clientType: "browser",
+    password,
+  });
+  onTestFinished(async () => {
+    await owner.close();
+    await daemon.close();
+  });
+  await owner.connect();
+  expect(owner.webPushPublicKey()).toBeNull();
 }, 30000);
