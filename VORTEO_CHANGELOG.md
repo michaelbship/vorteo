@@ -1,5 +1,33 @@
 # Vorteo changelog
 
+## 26.12.1501 - 2026-12-15
+
+Open questions can now reach a browser as push notifications, and retiring a legacy Dev container follows one guarded path: the Host stops the container itself after naming the running agents, never lets the legacy daemon start during conversion, and asks before removing a container whose conversations changed after the Host imported them.
+
+- Known limitation: browser push has not been verified on a phone, and the retirement wizard's dialogs and Quit Docker have not been exercised on a real machine.
+
+### Maintenance
+
+- Added a daemon-level test for question push delivery.
+- Merged current `main` into the Web Push branch.
+
+### Fixes
+
+- A damaged browser push key file now turns question notifications off with a warning instead of stopping the daemon.
+- Questions from internal agents, which the owner cannot open, no longer notify.
+- Question notifications can be turned on from a Lab installation's live interface: the live page's push worker is now served from the live checkout.
+- A Lab installation's live interface now serves the web app manifest its page links, so installing Vorteo to a home screen from a Lab uses the current manifest.
+
+### Features
+
+- Question notifications for browsers and installed web apps: a per-device switch under Settings, Interface, Notifications subscribes the browser to Web Push, and the Host pushes each newly asked question even when Vorteo is closed. Tapping the notification opens All open questions on that question.
+- The Host needs outbound internet access to the browser vendors' push services for this. Messages are encrypted for the one browser.
+
+### Fixed
+
+- The legacy Dev migration wizard no longer sends the owner to Docker to stop the container. With the container running, **Move data to Host** asks for confirmation (naming any Dev agents that will be interrupted), then the Host stops the container by ID and copies its data. Deleting the container stops it the same way, and keeping it as a Node starts it again when it was stopped.
+- After the Dev container is removed, the wizard offers **Quit Docker**. The Host quits Docker Desktop on macOS only after confirmation, only for a Docker Desktop engine, and only when no other container is running. The confirmation says that quitting cuts off any image build in progress.
+
 ## 26.12.1500 - 2026-12-15
 
 The terminal installer can now upgrade an installation that still uses the legacy Host source update layout: after one confirmation it converts it to the standard layout, with every change journaled and restored on failure, and a look-only mode shows what it reads before anything changes. An installation's wind-down notice is told once, idle threads are told to check background work a restart stopped, and the legacy Dev migration wizard can stop the container itself.
