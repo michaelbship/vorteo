@@ -44,7 +44,6 @@ vi.mock("@/execution-installation/panel", () => ({
   useInstallationOwnerAccess: () => ({ unlocked: true }),
   useInstallationSystemModel: () => null,
   InstallationRestartBanner: () => null,
-  // The System section (components/sidebar/global-system-card.tsx) now holds the update card.
   SYSTEM_ATTENTION_ICON: null,
   useSystemAttention: () => ({
     items: [],

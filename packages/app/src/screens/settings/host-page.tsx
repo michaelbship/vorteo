@@ -1365,13 +1365,19 @@ export function HostTerminalsPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <TerminalProfilesSection serverId={serverId} />
-      {/* Hooks for terminal agents are set once, so they sit behind Advanced at the end. */}
-      <SettingsAdvancedGroup testID="terminal-agents-advanced">
-        <SettingsSection title="Terminal agents">
-          <EnableTerminalAgentHooksCard serverId={serverId} />
-        </SettingsSection>
-      </SettingsAdvancedGroup>
     </View>
+  );
+}
+
+/**
+ * Hooks for terminal agents are set once, so they render inside the Agents section's single
+ * Advanced group (hosted by the Metadata generation pane) instead of a second group here.
+ */
+export function TerminalAgentHooksSection({ serverId }: { serverId: string }) {
+  return (
+    <SettingsSection title="Terminal agents">
+      <EnableTerminalAgentHooksCard serverId={serverId} />
+    </SettingsSection>
   );
 }
 

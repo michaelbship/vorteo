@@ -8,6 +8,8 @@ import { followRowSurface } from "@/styles/hover";
 import { agentStateMark } from "@/utils/sidebar-agent-state";
 import { statusMarkColor } from "@/utils/status-mark-color";
 import {
+  STATUS_RING_CORNER_FRAME_SIZE,
+  STATUS_RING_CORNER_SIZE,
   STATUS_RING_FRAME_SIZE,
   STATUS_RING_HEAD_OPACITY,
   STATUS_RING_SIZE,
@@ -31,6 +33,8 @@ export interface StatusRingProps {
   // tab dot, the project tile under a sidebar badge. Leave it out where the ring sits on flat
   // background and has nothing to knock out.
   backdrop?: SurfaceBackdrop | null;
+  /** "corner": the smaller ring drawn on an icon's corner. Everywhere else keeps the full size. */
+  size?: "corner";
   testID?: string;
 }
 
@@ -38,13 +42,14 @@ export interface StatusRingProps {
 export function StatusRingFrame({
   backdrop,
   variant = "agent",
+  size,
   testID,
   children,
 }: StatusRingProps & { children: ReactNode }) {
   return (
     <View
       testID={testID ?? (variant === "task" ? "task-running-spinner" : "agent-running-spinner")}
-      style={[styles.frame, getBackdropStyle(backdrop)]}
+      style={[styles.frame, size === "corner" && styles.cornerFrame, getBackdropStyle(backdrop)]}
     >
       {children}
       {variant === "agent" ? <View style={styles.centerDot} /> : null}
@@ -62,13 +67,17 @@ const CalmTaskRadar = withUnistyles(RadarRing, (theme) => ({
   color: theme.colors.foregroundExtraMuted,
 }));
 
-export function StatusRingArc({ variant, tone }: Pick<StatusRingProps, "variant" | "tone">) {
+export function StatusRingArc({
+  variant,
+  tone,
+  size,
+}: Pick<StatusRingProps, "variant" | "tone" | "size">) {
   let Ring = variant === "task" ? TaskRadar : AgentRadar;
   if (variant === "task" && tone === "working") Ring = WorkingTaskRadar;
   if (variant === "task" && tone === "calm") Ring = CalmTaskRadar;
   return (
     <Ring
-      size={STATUS_RING_SIZE}
+      size={size === "corner" ? STATUS_RING_CORNER_SIZE : STATUS_RING_SIZE}
       strokeWidth={STATUS_RING_STROKE}
       trackOpacity={STATUS_RING_TRACK_OPACITY}
       headOpacity={variant === "task" ? 1 : STATUS_RING_HEAD_OPACITY}
@@ -112,6 +121,11 @@ export const rotatorStyles = RNStyleSheet.create({
     width: STATUS_RING_SIZE,
     height: STATUS_RING_SIZE,
   },
+  cornerRotator: {
+    position: "absolute",
+    width: STATUS_RING_CORNER_SIZE,
+    height: STATUS_RING_CORNER_SIZE,
+  },
 });
 
 export const styles = StyleSheet.create((theme) => {
@@ -124,6 +138,10 @@ export const styles = StyleSheet.create((theme) => {
       borderRadius: theme.borderRadius.full,
       alignItems: "center",
       justifyContent: "center",
+    },
+    cornerFrame: {
+      width: STATUS_RING_CORNER_FRAME_SIZE,
+      height: STATUS_RING_CORNER_FRAME_SIZE,
     },
     // On web the halo follows the containing row's published surface (ROW_SURFACE_VAR), so it
     // matches a CSS hover fill; the named backdrop is the fallback outside such rows.

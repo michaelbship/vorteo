@@ -675,3 +675,13 @@ Provider snapshot entries may carry an optional `errorCode` beside `error`, a st
 The password check proves what it proves for preview restart: the caller knew the daemon password. A subscriber receives the text of every new question, so this is a fence, not a wall, until caller identity is bound to authenticated authority (#525): a process running as the daemon's OS user can read the password file. Service principals are refused earlier by their operation restrictions.
 
 The daemon posts only to `https` endpoints, on the default port and without credentials, whose host is `fcm.googleapis.com` or a subdomain of `push.services.mozilla.com`, `push.apple.com` or `notify.windows.com`. It keeps at most 16 subscriptions, never follows a redirect, and forgets a subscription when its push service answers 404 or 410. Only a socket that passes the same gate can mark a device as on screen and so hold back its push; presence claimed by any other socket is ignored. The subscriptions file is owner-only, but a process running as the daemon's user can append to it, the same accepted limit as the password file. Pushes are encrypted for the browser (RFC 8291) and signed with the installation key (RFC 8292). The existing `register_push_token` path for the native app is unchanged.
+
+## Dev migration container control
+
+The Dev environment change request is a strict object, so an older Host rejects a request that carries a field or action it does not know. The Host therefore advertises each addition in `status.capabilities`, and the app sends the addition only when it is advertised:
+
+- `COMPAT(devMigrationExcludeAllConflicts)`, added 2026-12-14: `excludeAllConflicts` on `migrate-data`.
+- `COMPAT(devMigrationStopContainer)`, added 2026-12-15: `confirmStopContainer`, `acknowledgedRunningAgents` (full agent IDs) and `acknowledgedAgentsUnknown` on `migrate-data`, `remove` and `retry`, and the optional inventory fields `runningAgentIds` and `runningAgentsUnknown` that the app reads to build that confirmation. The three later fields have no gate of their own and ride on `stopContainer`: no Host was ever installed from a build that advertised `stopContainer` without them. Against a Host without it the wizard keeps the earlier wording, which tells the owner to stop Dev in Docker. An older app against a newer Host never sends the confirmation and receives the refusal, whose text also tells the owner to reload.
+- `COMPAT(devMigrationQuitDocker)`, added 2026-12-15: the `quit-docker` action with `confirmQuitDocker`. Advertised only on macOS after the Dev container is removed.
+
+Remove each gate after six months (2027-06-14 and 2027-06-15), once the supported Host floor includes it.

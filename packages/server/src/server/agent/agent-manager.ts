@@ -3674,7 +3674,12 @@ export class AgentManager {
         // A durably hosted turn keeps running through the restart: no continuation is needed.
         if (this.isDurablyHosted(agent)) continue;
         const wasRunning = running.has(agent.id) || this.hasInFlightRun(agent.id);
-        if (!wasRunning && agent.session?.goals?.state.goal?.status !== "active") continue;
+        if (
+          !wasRunning &&
+          !this.hasRunningBackgroundWork(agent) &&
+          agent.session?.goals?.state.goal?.status !== "active"
+        )
+          continue;
         await this.retainRestartContinuation(agent.id, requestId, wasRunning);
       }
       this.capturedRestartContinuations.add(requestId);
@@ -3757,14 +3762,31 @@ export class AgentManager {
         "restart",
         requestId,
       );
+    // An idle thread waiting on a background shell, monitor or subagent loses it with the
+    // provider process and gets no other wakeup, so it is told to check after the restart.
+    const losesBackgroundWork =
+      this.hasRunningBackgroundWork(agent) && !this.isDurablyHosted(agent);
     if (
-      wasRunning &&
+      (wasRunning || losesBackgroundWork) &&
       !this.stoppedRestartContinuations.has(agentId) &&
       this.agents.get(agentId) === agent &&
       !this.registry?.getLoadedRecord(agentId)?.archivedAt &&
       !agent.session.goals?.state.goal
     )
-      await this.messageQueueControl?.queueRestartContinuation(agentId, requestId);
+      await this.messageQueueControl?.queueRestartContinuation(
+        agentId,
+        requestId,
+        wasRunning ? "turn" : "background",
+      );
+  }
+
+  /**
+   * Rows the provider last reported as running; they end with its process. Internal agents and
+   * controller-managed executions are never prompted through the queue.
+   */
+  private hasRunningBackgroundWork(agent: ManagedAgent): boolean {
+    if (agent.internal || agent.config.controllerExecutionId) return false;
+    return agent.backgroundWork?.some((item) => item.status === "running") === true;
   }
 
   beginRestartDrain(requestId: string, stopAt?: number): boolean {

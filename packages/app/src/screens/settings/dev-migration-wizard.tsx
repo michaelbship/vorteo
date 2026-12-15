@@ -24,6 +24,13 @@ import {
   type WizardStep,
 } from "./dev-migration-model";
 
+/** What a request carries once the owner confirmed stopping the Dev container. */
+interface StopConfirmation {
+  confirmStopContainer?: true;
+  acknowledgedRunningAgents?: string[];
+  acknowledgedAgentsUnknown?: true;
+}
+
 const SNAP_POINTS = ["90%"];
 const HEADER = { title: "Migrate legacy Dev container" };
 
@@ -37,7 +44,30 @@ function unavailableDescription(reason?: DevMigrationInventory["unavailableReaso
   return "Legacy Dev data could not be located on this Host. Verify Docker is running and the configured Dev data directory or disk is mounted and accessible, then rescan before continuing.";
 }
 
-function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
+/** What the owner is told about a running Dev container, by whether the Host can stop it. */
+export function runningContainerNotice(
+  inventory: Pick<DevMigrationInventory, "runningAgents" | "runningAgentsUnknown">,
+  hostStopsContainer: boolean,
+): string {
+  let agents = "";
+  if (inventory.runningAgents?.length)
+    agents = ` (active agents: ${inventory.runningAgents.join(", ")})`;
+  // "Nobody" is only said when Dev answered; a Dev that could not be asked is named as such.
+  else if (inventory.runningAgentsUnknown)
+    agents = " (Vorteo could not ask Dev which agents are running)";
+  // COMPAT(devMigrationStopContainer): the second wording is for a Host that cannot stop Dev.
+  return hostStopsContainer
+    ? `Dev container is running${agents}. Vorteo asks before stopping it, then moves its data. Stopping interrupts any work still running in Dev.`
+    : `Dev container is still running${agents}. Stop the Dev container in Docker so its data cannot change during migration, then click Rescan Dev data.`;
+}
+
+function InventorySummary({
+  inventory,
+  hostStopsContainer = false,
+}: {
+  inventory: DevMigrationInventory;
+  hostStopsContainer?: boolean;
+}) {
   if (inventory.python3Missing) {
     return (
       <View style={styles.card} testID="dev-migration-python3-missing">
@@ -87,10 +117,11 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
         </View>
       ))}
       {inventory.devContainerRunning ? (
-        <Text style={styles.errorText} testID="dev-migration-container-running">
-          {inventory.runningAgents?.length
-            ? `Dev container is still running (active agents: ${inventory.runningAgents.join(", ")}). Stop the Dev container in Docker after they finish, then click Rescan Dev data.`
-            : "Dev container is still running. Stop the Dev container in Docker so its data cannot change during migration, then click Rescan Dev data."}
+        <Text
+          style={hostStopsContainer ? styles.hint : styles.errorText}
+          testID="dev-migration-container-running"
+        >
+          {runningContainerNotice(inventory, hostStopsContainer)}
         </Text>
       ) : null}
       {(inventory.unreadablePaths?.length ?? 0) > 0 ? (
@@ -204,6 +235,7 @@ function StepBar({ step }: { step: WizardStep }) {
 
 function InspectStep({
   inventory,
+  hostStopsContainer,
   busy,
   onInspect,
   onNextMigrate,
@@ -211,6 +243,7 @@ function InspectStep({
   onRetireWithoutData,
 }: {
   inventory?: DevMigrationInventory;
+  hostStopsContainer: boolean;
   busy: boolean;
   onInspect: () => void;
   onNextMigrate: () => void;
@@ -230,7 +263,9 @@ function InspectStep({
         Step 1 scans your legacy Dev container without modifying anything. Nothing is deleted until
         you confirm in Step 3.
       </Text>
-      {inventory ? <InventorySummary inventory={inventory} /> : null}
+      {inventory ? (
+        <InventorySummary inventory={inventory} hostStopsContainer={hostStopsContainer} />
+      ) : null}
       <View style={styles.actions}>
         <Button variant="secondary" size="sm" onPress={onInspect} disabled={busy}>
           {busy ? "Scanning…" : "Rescan Dev data"}
@@ -260,7 +295,7 @@ function InspectStep({
               busy ||
               !inventory ||
               Boolean(inventory.python3Missing) ||
-              Boolean(inventory.devContainerRunning)
+              (Boolean(inventory.devContainerRunning) && !hostStopsContainer)
             }
             testID="dev-migration-next-migrate"
           >
@@ -274,11 +309,13 @@ function InspectStep({
 
 function MigrateStep({
   inventory,
+  hostStopsContainer,
   busy,
   onMigrate,
   onSkip,
 }: {
   inventory?: DevMigrationInventory;
+  hostStopsContainer: boolean;
   busy: boolean;
   onMigrate: () => void;
   onSkip: () => void;
@@ -287,22 +324,28 @@ function MigrateStep({
     <View style={styles.section}>
       <Text style={styles.lead}>Move conversations and data to your Host</Text>
       <Text style={styles.hint}>
-        Requires the Dev container to be stopped in Docker. Vorteo creates a timestamped
-        pre-migration backup, stages closed conversation history, registries, and paused schedules
-        for the next Host restart, never overwrites existing Host files, and remaps container
-        workspace paths. Migrated conversations arrive closed and marked, can be continued on this
-        Host under your Host account in the strictest approval mode, do not carry over queued
-        messages or running work, and arrive without history for Dev-only accounts (their
-        transcripts stay in the backup).
+        {hostStopsContainer
+          ? "Vorteo stops the Dev container first, after you confirm, so its data cannot change mid-copy. "
+          : "Requires the Dev container to be stopped in Docker. "}
+        Vorteo creates a timestamped pre-migration backup, stages closed conversation history,
+        registries, and paused schedules for the next Host restart, never overwrites existing Host
+        files, and remaps container workspace paths. Migrated conversations arrive closed and
+        marked, can be continued on this Host under your Host account in the strictest approval
+        mode, do not carry over queued messages or running work, and arrive without history for
+        Dev-only accounts (their transcripts stay in the backup).
       </Text>
-      {inventory ? <InventorySummary inventory={inventory} /> : null}
+      {inventory ? (
+        <InventorySummary inventory={inventory} hostStopsContainer={hostStopsContainer} />
+      ) : null}
       <View style={styles.actions}>
         <Button
           variant="default"
           size="sm"
           onPress={onMigrate}
           disabled={
-            busy || Boolean(inventory?.python3Missing) || Boolean(inventory?.devContainerRunning)
+            busy ||
+            Boolean(inventory?.python3Missing) ||
+            (Boolean(inventory?.devContainerRunning) && !hostStopsContainer)
           }
           testID="dev-migration-run-move"
         >
@@ -459,11 +502,22 @@ function DisposeStep({
   );
 }
 
+/** After a quit request: the Host's note when Docker had not settled, else that it quit. */
+function dockerQuitNotice(status: DevEnvironmentStatus | null): string {
+  return status?.state === "removed" && status.detail ? status.detail : "Docker Desktop has quit.";
+}
+
 function DoneStep({
   status,
+  busy,
+  dockerQuit,
+  onQuitDocker,
   onClose,
 }: {
   status: DevEnvironmentStatus | null;
+  busy: boolean;
+  dockerQuit: boolean;
+  onQuitDocker: () => void;
   onClose: () => void;
 }) {
   const migrationResult = status?.migration?.result;
@@ -501,7 +555,20 @@ function DoneStep({
           {`Docker recovery image: ${status.recoveryImageId}`}
         </Text>
       ) : null}
+      {dockerQuit ? <Text style={styles.hint}>{dockerQuitNotice(status)}</Text> : null}
       <View style={styles.actions}>
+        {/* COMPAT(devMigrationQuitDocker): only a Host that advertises it can quit Docker. */}
+        {status?.capabilities?.quitDocker === true && !dockerQuit ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            onPress={onQuitDocker}
+            disabled={busy}
+            testID="dev-migration-quit-docker"
+          >
+            Quit Docker
+          </Button>
+        ) : null}
         <Button variant="default" size="sm" onPress={onClose} testID="dev-migration-close">
           Done
         </Button>
@@ -528,6 +595,8 @@ function WizardStepBody({
   onLeaveOutConflicts,
   onClearExclusions,
   onConvert,
+  dockerQuit,
+  onQuitDocker,
   onClose,
 }: {
   step: WizardStep;
@@ -547,12 +616,15 @@ function WizardStepBody({
   onLeaveOutConflicts: () => void;
   onClearExclusions: () => void;
   onConvert: () => void;
+  dockerQuit: boolean;
+  onQuitDocker: () => void;
   onClose: () => void;
 }) {
   if (step === "inspect") {
     return (
       <InspectStep
         inventory={status?.migration?.inventory}
+        hostStopsContainer={status?.capabilities?.stopContainer === true}
         busy={busy}
         onInspect={onInspect}
         onNextMigrate={onNextMigrate}
@@ -565,6 +637,7 @@ function WizardStepBody({
     return (
       <MigrateStep
         inventory={status?.migration?.inventory}
+        hostStopsContainer={status?.capabilities?.stopContainer === true}
         busy={busy}
         onMigrate={onMigrate}
         onSkip={onNextDispose}
@@ -580,6 +653,7 @@ function WizardStepBody({
         busy={busy}
         isRemoving={status?.state === "removing"}
         withoutDataMigration={withoutDataMigration}
+        // COMPAT(devMigrationExcludeAllConflicts): older Hosts reject the option.
         canExcludeAll={status?.capabilities?.excludeAllConflicts === true}
         onSelectScoped={onSelectScoped}
         onSelectFull={onSelectFull}
@@ -592,7 +666,15 @@ function WizardStepBody({
       />
     );
   }
-  return <DoneStep status={status} onClose={onClose} />;
+  return (
+    <DoneStep
+      status={status}
+      busy={busy}
+      dockerQuit={dockerQuit}
+      onQuitDocker={onQuitDocker}
+      onClose={onClose}
+    />
+  );
 }
 
 export function DevMigrationWizard({
@@ -612,17 +694,24 @@ export function DevMigrationWizard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const runAction = useCallback(async (fn: () => Promise<void>) => {
-    setBusy(true);
-    setError(null);
-    try {
-      await fn();
-    } catch (cause) {
-      setError(toErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  const runAction = useCallback(
+    async (fn: () => Promise<void>) => {
+      setBusy(true);
+      setError(null);
+      try {
+        await fn();
+      } catch (cause) {
+        setError(toErrorMessage(cause));
+        // A request can fail after the Host changed the environment's revision. Read it again,
+        // so the next button is not refused as stale and the owner is never stuck on a step.
+        const current = await client?.devEnvironment().catch(() => null);
+        if (current) setStatus(current);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [client],
+  );
 
   const loadAndInspect = useCallback(async () => {
     if (!client) return;
@@ -664,41 +753,115 @@ export function DevMigrationWizard({
     });
   }, [client, status, busy, runAction]);
 
-  const handleMigrateData = useCallback(() => {
-    if (!client || !status || busy) return;
-    void runAction(async () => {
+  /**
+   * Prepares a request that may stop the Dev container. The Host stops it, never the owner in
+   * Docker, and only after the owner was told: the container is scanned again right before
+   * asking, the dialog names the agents that are running now, and the request carries those
+   * names so the Host refuses if other work started in the meantime.
+   * Returns null when the owner declines.
+   */
+  const prepareStop = useCallback(
+    async (
+      current: DevEnvironmentStatus,
+      dialog: { title: string; lead: string; confirmLabel: string },
+    ): Promise<{ status: DevEnvironmentStatus; stop: StopConfirmation } | null> => {
+      // COMPAT(devMigrationStopContainer): an older Host cannot stop the container; it keeps
+      // its refusal, which tells the owner to stop Dev in Docker.
+      if (!client || current.capabilities?.stopContainer !== true)
+        return { status: current, stop: {} };
+      let fresh = current;
+      try {
+        fresh = await client.changeDevEnvironment({
+          action: "inspect-migration",
+          revision: current.revision,
+        });
+        setStatus(fresh);
+      } catch {
+        // A removal in progress cannot always be rescanned; the last scan is used instead.
+        fresh = (await client.devEnvironment().catch(() => null)) ?? current;
+      }
+      const inventory = fresh.migration?.inventory;
+      if (!inventory?.devContainerRunning) return { status: fresh, stop: {} };
+      const confirmed = await confirmDialog({
+        title: dialog.title,
+        message: `${dialog.lead} ${runningContainerNotice(inventory, true)} Vorteo stops the container in Docker, waiting up to 90 seconds for it to shut down.`,
+        confirmLabel: dialog.confirmLabel,
+        destructive: true,
+      });
+      if (!confirmed) return null;
+      return {
+        status: fresh,
+        stop: {
+          confirmStopContainer: true,
+          acknowledgedRunningAgents: inventory.runningAgentIds ?? [],
+          ...(inventory.runningAgentsUnknown ? { acknowledgedAgentsUnknown: true as const } : {}),
+        },
+      };
+    },
+    [client],
+  );
+
+  const moveData = useCallback(
+    async (options: { excludeAllConflicts?: true; resetExclusions?: true }) => {
+      if (!client || !status) return;
+      const prepared = await prepareStop(status, {
+        title: "Stop the Dev container?",
+        lead: "Moving data needs the Dev container stopped so nothing changes mid-copy.",
+        confirmLabel: "Stop Dev and move data",
+      });
+      if (!prepared) return;
       const next = await client.changeDevEnvironment({
         action: "migrate-data",
-        revision: status.revision,
+        revision: prepared.status.revision,
+        ...options,
+        ...prepared.stop,
       });
       setStatus(next);
       setStep("dispose");
+    },
+    [client, status, prepareStop],
+  );
+
+  const handleMigrateData = useCallback(() => {
+    if (busy) return;
+    void runAction(async () => {
+      await moveData({});
     });
-  }, [client, status, busy, runAction]);
+  }, [busy, moveData, runAction]);
 
   const handleLeaveOutConflicts = useCallback(() => {
-    if (!client || !status || busy) return;
+    if (busy) return;
     void runAction(async () => {
-      const next = await client.changeDevEnvironment({
-        action: "migrate-data",
-        revision: status.revision,
-        excludeAllConflicts: true,
-      });
-      setStatus(next);
-      setStep("dispose");
+      await moveData({ excludeAllConflicts: true });
     });
-  }, [client, status, busy, runAction]);
+  }, [busy, moveData, runAction]);
 
   const handleClearExclusions = useCallback(() => {
+    if (busy) return;
+    void runAction(async () => {
+      await moveData({ resetExclusions: true });
+    });
+  }, [busy, moveData, runAction]);
+
+  const [dockerQuit, setDockerQuit] = useState(false);
+  const handleQuitDocker = useCallback(() => {
     if (!client || !status || busy) return;
     void runAction(async () => {
-      const next = await client.changeDevEnvironment({
-        action: "migrate-data",
-        revision: status.revision,
-        resetExclusions: true,
+      const confirmed = await confirmDialog({
+        title: "Quit Docker?",
+        message:
+          "The Dev container is removed and Vorteo no longer needs Docker. Vorteo quits Docker Desktop on this machine only if no other containers are running. Quitting cuts off any image build still in progress.",
+        confirmLabel: "Quit Docker",
       });
-      setStatus(next);
-      setStep("dispose");
+      if (!confirmed) return;
+      setStatus(
+        await client.changeDevEnvironment({
+          action: "quit-docker",
+          revision: status.revision,
+          confirmQuitDocker: true,
+        }),
+      );
+      setDockerQuit(true);
     });
   }, [client, status, busy, runAction]);
 
@@ -723,35 +886,49 @@ export function DevMigrationWizard({
           ? "Delete Dev container without copying data?"
           : "Delete legacy Dev container?",
         message: withoutDataMigration
-          ? "Dev conversations will NOT appear on the Host. Vorteo stops the container, saves its writable layer in a local vorteo-dev-recovery Docker image, leaves any Docker volumes intact for manual recovery, and removes the container."
-          : "Vorteo stops the container, saves its writable layer in a local Docker recovery image, removes the container, and runs Host-only from this point forward.",
+          ? "Dev conversations will NOT appear on the Host. Vorteo saves the container's writable layer in a local vorteo-dev-recovery Docker image, leaves any Docker volumes intact for manual recovery, and removes the container. If the container is running, Vorteo asks again before stopping it."
+          : "Vorteo saves the container's writable layer in a local Docker recovery image, removes the container, and runs Host-only from this point forward. If the container is running, Vorteo asks again before stopping it.",
         confirmLabel: "Delete Dev container",
         destructive: true,
       });
       if (!confirmed) return;
+      const prepared = await prepareStop(status, {
+        title: "Stop the Dev container?",
+        lead: "Deleting the Dev container stops it first.",
+        confirmLabel: "Stop and delete Dev",
+      });
+      if (!prepared) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "remove",
-          revision: status.revision,
+          revision: prepared.status.revision,
           confirmRemoval: true,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
+          ...prepared.stop,
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, runAction]);
+  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, prepareStop, runAction]);
 
   const handleRetryRemoval = useCallback(() => {
     if (!client || !status || busy) return;
     void runAction(async () => {
+      const prepared = await prepareStop(status, {
+        title: "Stop the Dev container?",
+        lead: "Removal stops the Dev container first.",
+        confirmLabel: "Stop and remove Dev",
+      });
+      if (!prepared) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "retry",
-          revision: status.revision,
+          revision: prepared.status.revision,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
+          ...prepared.stop,
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, runAction]);
+  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, prepareStop, runAction]);
 
   const handleConvertToNode = useCallback(() => {
     if (!client || !status || busy) return;
@@ -759,7 +936,7 @@ export function DevMigrationWizard({
       const confirmed = await confirmDialog({
         title: "Keep container as a Node?",
         message:
-          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and prepares the container to run the lightweight Node daemon.",
+          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and prepares the container to run the lightweight Node daemon. If the container is stopped, Vorteo starts it again first.",
         confirmLabel: "Convert to Node",
       });
       if (!confirmed) return;
@@ -835,6 +1012,8 @@ export function DevMigrationWizard({
             onLeaveOutConflicts={handleLeaveOutConflicts}
             onClearExclusions={handleClearExclusions}
             onConvert={handleConvertToNode}
+            dockerQuit={dockerQuit}
+            onQuitDocker={handleQuitDocker}
             onClose={onClose}
           />
         ) : null}

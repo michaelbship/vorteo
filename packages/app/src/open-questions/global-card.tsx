@@ -1,11 +1,12 @@
 import { ArrowUpRight, Maximize2 } from "lucide-react-native";
-import { useCallback, useMemo, useState } from "react";
-import { Text, View, type GestureResponderEvent } from "react-native";
+import { useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { Text, View, type GestureResponderEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { TaskCardIcon } from "@/agent-stream/task-card-icon";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import {
   GlobalCard,
+  GlobalCardLayoutContext,
   sectionDividerBleedStyle,
   useSectionDividerBleed,
 } from "@/components/sidebar/global-card-shell";
@@ -35,6 +36,7 @@ import {
   type ThreadApproval,
   type ThreadQuestions,
 } from "./global-model";
+import { InstallationUpdateItem, useInstallationUpdate } from "./installation-update";
 
 const HEADING_ICON = <TaskCardIcon kind="question" size={14} />;
 const ThemedMaximize = withUnistyles(Maximize2);
@@ -300,6 +302,18 @@ export function RequestedQuestionModal() {
 export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
   const threads = useThreadQuestions();
   const approvals = useThreadApprovals();
+  const update = useInstallationUpdate();
+  const { setTrailingContentShown, reportTrailingContentHeight } =
+    useContext(GlobalCardLayoutContext);
+  const measureUpdate = useCallback(
+    (event: LayoutChangeEvent) => reportTrailingContentHeight(event.nativeEvent.layout.height),
+    [reportTrailingContentHeight],
+  );
+  const hasUpdate = Boolean(update);
+  useLayoutEffect(() => {
+    setTrailingContentShown(hasUpdate);
+    return () => setTrailingContentShown(false);
+  }, [hasUpdate, setTrailingContentShown]);
   const count = globalOpenQuestionCount(threads, approvals);
   const [modalOpen, setModalOpen] = useState(false);
   const openModal = useCallback(() => setModalOpen(true), []);
@@ -308,46 +322,57 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
     () => <SidebarExpandQuestionsButton onPress={openModal} />,
     [openModal],
   );
-  if (count === 0) return null;
+  if (count === 0 && !update) return null;
   return (
     <>
-      <GlobalCard
-        kind="globalQuestions"
-        title="Open questions"
-        icon={HEADING_ICON}
-        count={count}
-        countLabel={
-          approvals.length > 0
-            ? `${count} open questions and approvals across all threads`
-            : `${count} open ${count === 1 ? "question" : "questions"} across all threads`
-        }
-        actions={headerActions}
-        testID="global-open-questions-card"
-      >
-        {approvals.map((approval, index) => (
-          <ApprovalItem
-            key={approval.key}
-            approval={approval}
-            first={index === 0}
+      {count > 0 ? (
+        <>
+          <GlobalCard
+            kind="globalQuestions"
+            title="Open questions"
+            icon={HEADING_ICON}
+            count={count}
+            countLabel={
+              approvals.length > 0
+                ? `${count} open questions and approvals across all threads`
+                : `${count} open ${count === 1 ? "question" : "questions"} across all threads`
+            }
+            actions={headerActions}
+            testID="global-open-questions-card"
+          >
+            {approvals.map((approval, index) => (
+              <ApprovalItem
+                key={approval.key}
+                approval={approval}
+                first={index === 0}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            ))}
+            {threads.map((thread, index) => (
+              <ThreadQuestionGroup
+                key={thread.key}
+                thread={thread}
+                first={index === 0 && approvals.length === 0}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            ))}
+          </GlobalCard>
+          <GlobalOpenQuestionsModal
+            threads={threads}
+            approvals={approvals}
+            visible={modalOpen}
+            onClose={closeModal}
             onBeforeNavigate={onBeforeNavigate}
           />
-        ))}
-        {threads.map((thread, index) => (
-          <ThreadQuestionGroup
-            key={thread.key}
-            thread={thread}
-            first={index === 0 && approvals.length === 0}
-            onBeforeNavigate={onBeforeNavigate}
-          />
-        ))}
-      </GlobalCard>
-      <GlobalOpenQuestionsModal
-        threads={threads}
-        approvals={approvals}
-        visible={modalOpen}
-        onClose={closeModal}
-        onBeforeNavigate={onBeforeNavigate}
-      />
+        </>
+      ) : null}
+      {update ? (
+        // The card keeps its full height and reports it, so the sections above give up that
+        // room instead of running underneath it.
+        <View style={styles.trailingUpdate} onLayout={measureUpdate}>
+          <InstallationUpdateItem {...update} onBeforeNavigate={onBeforeNavigate} />
+        </View>
+      ) : null}
     </>
   );
 }
@@ -490,6 +515,7 @@ function QuestionContext({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  trailingUpdate: { flexShrink: 0 },
   origin: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
   originText: { flex: 1, minWidth: 0 },
   thread: {
