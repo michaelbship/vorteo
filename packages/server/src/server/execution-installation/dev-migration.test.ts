@@ -21,7 +21,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { DevDockerCommand } from "./dev-environment-docker.js";
+import type { DevDockerArchiveIn, DevDockerCommand } from "./dev-environment-docker.js";
 import { disableLegacyAutostart, disableLegacyAutostartInConf } from "./dev-legacy-autostart.js";
 import { createDevEnvironmentLifecycle } from "./dev-environment-lifecycle.js";
 import { readDevEnvironmentRecord } from "./dev-environment-state.js";
@@ -625,6 +625,14 @@ describe("Legacy Dev container migration", () => {
     };
 
     const dockerCalls: string[][] = [];
+    // The config is written back as a root-owned archive on standard input.
+    const dockerArchiveIn: DevDockerArchiveIn = async (_engine, containerId, dir, archive) => {
+      dockerCalls.push(["cp", "-", `${containerId}:${dir}`]);
+      expect(Number.parseInt(archive.subarray(108, 115).toString(), 8)).toBe(0);
+      expect(Number.parseInt(archive.subarray(116, 123).toString(), 8)).toBe(0);
+      const size = Number.parseInt(archive.subarray(124, 135).toString(), 8);
+      dockerState.conf = archive.subarray(512, 512 + size).toString("utf8");
+    };
     const dockerCommand: DevDockerCommand = async (_engine, args) => {
       dockerCalls.push(args);
       if (args[0] === "cp") return mockCopy(args);
@@ -671,6 +679,7 @@ describe("Legacy Dev container migration", () => {
       assertIdle: vi.fn().mockResolvedValue(undefined),
       activateConfig,
       dockerCommand,
+      dockerArchiveIn,
     });
 
     // 1. Refuses conversion BEFORE verified migration
@@ -766,9 +775,7 @@ describe("Legacy Dev container migration", () => {
     expect(dockerState.running).toBe(false);
     expect(lifecycle.status().state).toBe("active");
     // The config was edited before the start and is back, byte for byte, after the failure.
-    const editIdx = dockerCalls.findIndex(
-      (c) => c[0] === "cp" && c.at(-1) === supervisorConfInContainer,
-    );
+    const editIdx = dockerCalls.findIndex((c) => c[0] === "cp" && c[1] === "-");
     const startIdx = dockerCalls.findIndex((c) => c[0] === "container" && c[1] === "start");
     expect(editIdx).toBeGreaterThanOrEqual(0);
     expect(editIdx).toBeLessThan(startIdx);
@@ -861,7 +868,12 @@ describe("Legacy Dev container migration", () => {
       docker: "/usr/bin/docker",
       socket: "/var/run/docker.sock",
     };
-    await disableLegacyAutostart({ target: devTarget, run: dockerCommand, stateDir: f.stateDir });
+    await disableLegacyAutostart({
+      target: devTarget,
+      run: dockerCommand,
+      archiveIn: dockerArchiveIn,
+      stateDir: f.stateDir,
+    });
     expect(dockerState.conf).not.toBe(ORIGINAL_SUPERVISOR_CONF);
     dockerState.running = true;
     const interrupted = await lifecycle.transition({
@@ -872,7 +884,12 @@ describe("Legacy Dev container migration", () => {
     expect(interrupted.interruptedConversion).toEqual({});
     // A second edit is refused while the first is not undone.
     await expect(
-      disableLegacyAutostart({ target: devTarget, run: dockerCommand, stateDir: f.stateDir }),
+      disableLegacyAutostart({
+        target: devTarget,
+        run: dockerCommand,
+        archiveIn: dockerArchiveIn,
+        stateDir: f.stateDir,
+      }),
     ).rejects.toThrow(/has not been undone yet/i);
     // Once the container is stopped, the next conversion restores the original before editing.
     // If the saved original is gone, conversion refuses and names the way out; inspect still works.

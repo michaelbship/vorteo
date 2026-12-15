@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import type { DevDockerCommand } from "./dev-environment-docker.js";
+import type { DevDockerArchiveIn, DevDockerCommand } from "./dev-environment-docker.js";
 import { DevEnvironmentConflict, type DevContainerTarget } from "./dev-environment-state.js";
 
 /**
@@ -182,23 +182,49 @@ async function copyOut(
   }
 }
 
+/** A tar archive holding one regular file owned by root, with the given permission bits. */
+export function rootOwnedArchive(name: string, bytes: Buffer, mode: number): Buffer {
+  const header = Buffer.alloc(512, 0);
+  const text = (value: string, offset: number, width: number) =>
+    header.write(value.slice(0, width), offset, "utf8");
+  const octal = (value: number, offset: number, width: number) =>
+    text(`${value.toString(8).padStart(width - 1, "0")}\0`, offset, width);
+  text(name, 0, 100);
+  octal(mode & 0o7777, 100, 8);
+  octal(0, 108, 8);
+  octal(0, 116, 8);
+  octal(bytes.length, 124, 12);
+  octal(Math.floor(Date.now() / 1000), 136, 12);
+  header.fill(" ", 148, 156);
+  text("0", 156, 1);
+  text("ustar\0", 257, 6);
+  text("00", 263, 2);
+  text("root", 265, 32);
+  text("root", 297, 32);
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  text(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8);
+  const padding = Buffer.alloc((512 - (bytes.length % 512)) % 512, 0);
+  return Buffer.concat([header, bytes, padding, Buffer.alloc(1024, 0)]);
+}
+
+/**
+ * Writes the config into the container as root with the recorded permission bits. A plain
+ * `docker cp` of a Host file would leave it owned by the Host user's numeric id.
+ */
 async function copyIn(
   target: DevContainerTarget,
-  run: DevDockerCommand,
+  archiveIn: DevDockerArchiveIn,
   confPath: string,
   bytes: Buffer,
-  scratch: string,
   mode: number,
 ): Promise<void> {
-  // `docker cp` into a container writes the file as root with the source's permission bits.
-  // Only root-owned configs are edited, so owner and mode come back as they were.
-  await writeFile(scratch, bytes, { mode });
-  await chmod(scratch, mode);
-  try {
-    await run(target, ["cp", scratch, `${target.containerId}:${confPath}`]);
-  } finally {
-    await rm(scratch, { force: true });
-  }
+  await archiveIn(
+    target,
+    target.containerId,
+    `${path.posix.dirname(confPath)}/`,
+    rootOwnedArchive(path.posix.basename(confPath), bytes, mode),
+  );
 }
 
 /** Refuses a config that lives on a mount: editing it would reach outside the container. */
@@ -235,9 +261,10 @@ async function assertConfNotMounted(
 export async function disableLegacyAutostart(input: {
   target: DevContainerTarget;
   run: DevDockerCommand;
+  archiveIn: DevDockerArchiveIn;
   stateDir: string;
 }): Promise<LegacyAutostartJournal> {
-  const { target, run, stateDir } = input;
+  const { target, run, archiveIn, stateDir } = input;
   await mkdir(workDir(stateDir), { recursive: true, mode: 0o700 });
   const scratch = path.join(workDir(stateDir), "supervisord.conf.scratch");
   // One edit at a time: a journal means an earlier edit was never undone, and editing again
@@ -284,10 +311,10 @@ export async function disableLegacyAutostart(input: {
   // Original and journal are on disk, synced, before the container's file changes.
   await writeDurably(originalPath(stateDir), original);
   await writeDurably(journalPath(stateDir), JSON.stringify(journal));
-  await copyIn(target, run, confPath, edited, scratch, facts.mode);
+  await copyIn(target, archiveIn, confPath, edited, facts.mode);
   const written = await copyOut(target, run, confPath, scratch);
   if (!written || sha256(written) !== journal.editedSha256) {
-    const restored = await restoreLegacyAutostart({ target, run, stateDir });
+    const restored = await restoreLegacyAutostart({ target, run, archiveIn, stateDir });
     throw new DevEnvironmentConflict(
       `The Dev container's supervisor config could not be updated; the container was not started.${restored.ok ? "" : ` ${restored.detail}`}`,
     );
@@ -302,9 +329,10 @@ export async function disableLegacyAutostart(input: {
 export async function restoreLegacyAutostart(input: {
   target: DevContainerTarget;
   run: DevDockerCommand;
+  archiveIn: DevDockerArchiveIn;
   stateDir: string;
 }): Promise<{ ok: boolean; detail: string }> {
-  const { target, run, stateDir } = input;
+  const { target, run, archiveIn, stateDir } = input;
   const journal = await readLegacyAutostartJournal(stateDir);
   const failed = (why: string) => ({
     ok: false,
@@ -321,7 +349,7 @@ export async function restoreLegacyAutostart(input: {
   const original = await readFile(originalPath(stateDir));
   const scratch = path.join(workDir(stateDir), "supervisord.conf.scratch");
   try {
-    await copyIn(target, run, journal.confPath, original, scratch, journal.mode);
+    await copyIn(target, archiveIn, journal.confPath, original, journal.mode);
   } catch {
     return failed("Docker did not accept the copy");
   }

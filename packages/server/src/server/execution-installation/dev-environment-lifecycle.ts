@@ -13,11 +13,13 @@ import type { RunningDevAgents } from "./dev-environment-idle.js";
 import {
   countRunningContainers,
   devContainerRunning,
+  devDockerArchiveIn,
   devDockerCommand,
   identifyDevContainer,
   isDockerDesktopEngine,
   preserveDevLayer,
   quitDockerDesktop,
+  type DevDockerArchiveIn,
   type DevDockerCommand,
   type DockerQuitResult,
 } from "./dev-environment-docker.js";
@@ -74,6 +76,8 @@ interface LifecycleOptions {
   probeRunningAgents?: (config: InstallationConfig) => Promise<RunningDevAgents>;
   inspectResume?: (config: InstallationConfig, serverId: string) => Promise<void>;
   dockerCommand?: DevDockerCommand;
+  /** Test hook for copying an archive into the container (the supervisor config edit). */
+  dockerArchiveIn?: DevDockerArchiveIn;
   /** Test hook replacing the macOS request that quits Docker Desktop. */
   quitDocker?: () => Promise<DockerQuitResult | void>;
   /** Optional override for host OS home in migration tests. */
@@ -332,6 +336,7 @@ function formatStoppedContainerRequiredError(runningAgents: string[]): string {
 class Transition {
   private record: DevEnvironmentRecord;
   private readonly run: DevDockerCommand;
+  private readonly archiveIn: DevDockerArchiveIn;
   constructor(
     private readonly options: LifecycleOptions,
     private readonly input: Snapshot,
@@ -346,6 +351,7 @@ class Transition {
       installationId: input.config.public.installationId,
     };
     this.run = options.dockerCommand ?? devDockerCommand;
+    this.archiveIn = options.dockerArchiveIn ?? devDockerArchiveIn;
   }
   async save(change: Partial<DevEnvironmentRecord>) {
     const next = { ...this.record, ...change, revision: randomUUID() };
@@ -764,7 +770,7 @@ class Transition {
           `${problem} Convert again choosing to keep the edited configuration, or repair it by hand.`,
         );
     }
-    await disableLegacyAutostart({ target, run: this.run, stateDir });
+    await disableLegacyAutostart({ target, run: this.run, archiveIn: this.archiveIn, stateDir });
     try {
       await this.startContainerForConversion(target);
       const converted = await convertLegacyDevToNode({
@@ -808,7 +814,12 @@ class Transition {
       // Unknown counts as running: the owner must hear about a container that may be up.
       const stillRunning = await devContainerRunning(target, this.run).catch(() => true);
       // Put the supervisor config back exactly, so a Dev started later behaves as before.
-      const restored = await restoreLegacyAutostart({ target, run: this.run, stateDir });
+      const restored = await restoreLegacyAutostart({
+        target,
+        run: this.run,
+        archiveIn: this.archiveIn,
+        stateDir,
+      });
       const cause =
         error instanceof DevEnvironmentConflict
           ? error.message
@@ -880,7 +891,12 @@ class Transition {
     if (!journal) return problem;
     if (journal.containerId !== target.containerId) return null;
     if (await devContainerRunning(target, this.run)) return null;
-    const restored = await restoreLegacyAutostart({ target, run: this.run, stateDir });
+    const restored = await restoreLegacyAutostart({
+      target,
+      run: this.run,
+      archiveIn: this.archiveIn,
+      stateDir,
+    });
     return restored.ok ? null : restored.detail;
   }
   async apply(request: DevEnvironmentChange) {
