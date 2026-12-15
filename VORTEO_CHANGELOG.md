@@ -1,5 +1,9 @@
 # Vorteo changelog
 
+## Unreleased - 2026-12-14
+
+- `vorteo cancel-upgrade --end-host-jobs` ends every unfinished Host restart job with the stuck upgrade it cancels. Use it when a restart requested during the stuck upgrade makes the cancel refuse with "A host job is running" and Installation controls cannot cancel that job.
+
 ## 26.12.1401 - 2026-12-14
 
 Workers now run without root as one process per user, can defer to a Steward resource governor on shared machines, and install through a single `vorteo-worker` installer that refuses to overwrite existing state. Managed Lean Builders require verified isolation.

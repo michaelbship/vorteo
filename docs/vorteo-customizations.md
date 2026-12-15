@@ -1,5 +1,7 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-14): `vorteo cancel-upgrade` gains `--end-host-jobs`, an operator override that ends every unfinished Host restart job together with the release or source upgrade it cancels. Without it the command still refuses for any Host job that is not the upgrade's own. One test case covers the override.
+
 Maintenance review (2026-12-14): Release preparation for 26.12.1401 combines the reviewed Worker simplification, Steward governor and installer changes with verified isolation for managed Lean Builders, without altering their behavior. The feature entries below arrived with those changes; this preparation adds the release summary.
 
 Maintenance review (2026-12-14): Documentation-only overhaul with no code or runtime behavior changes. `README.md` preserves all author-created media assets, `docs/README.md` now indexes 100% of top-level `docs/*.md` files with zero broken local links across `docs/`, stale boilerplate READMEs in `packages/app` and `packages/server` are replaced with obvious pointer stubs to their owning docs, and `docs/vorteo-customizations.md` removes one duplicated stale bullet pair while cross-linking to `docs/workers.md`.
