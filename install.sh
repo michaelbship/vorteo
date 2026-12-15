@@ -48,6 +48,8 @@
 #                                   fix (VORTEO_SKIP_PREREQUISITES=1).
 #   --proceed=yes|no                Approve the plan without being asked (VORTEO_PROCEED).
 #   --upgrade=yes|no                Upgrade an existing installation to the fetched release
+#   --plan-only                     Existing installation: print everything an upgrade reads and
+#                                   the plan or refusal that follows, ask nothing, change nothing.
 #                                   (VORTEO_UPGRADE).
 #   --change-settings=yes|no        Change an existing installation's settings
 #                                   (VORTEO_CHANGE_SETTINGS). Passing --name, --update-mode
@@ -998,6 +1000,7 @@ vorteo_install() {
   local minimum_node=24
 
   local demo="" assume_yes="" force_agent="" want_repair="" no_open="" pinned_version="" root=""
+  local plan_only=""
   local interactive="" skip_prerequisites="" platform="" node_bin="" source_dir="" work="" existing_kind=""
   local pending_questions="" pending_plan="" release_tag="" release_commit=""
   local original_args=("$@")
@@ -1069,6 +1072,7 @@ vorteo_install() {
     say "  --skip-prerequisites              Install nothing; report missing prerequisites with their fixes"
     say "  --proceed=yes|no                  Approve the plan without being asked"
     say "  --upgrade=yes|no                  Upgrade an existing installation to the release"
+    say "  --plan-only                       Existing installation: print what an upgrade reads and would do, change nothing"
     say "  --change-settings=yes|no          Change an existing installation's settings"
     say "  --update-mode=manual|automatic    How the installation takes later releases"
     say "  --update-channel=stable|beta      Which releases it follows"
@@ -1241,6 +1245,7 @@ vorteo_install() {
       --non-interactive) force_agent=1 ;;
       --repair) want_repair=1 ;;
       --no-open) no_open=1 ;;
+      --plan-only) plan_only=1 ;;
       --skip-prerequisites) skip_prerequisites=1 ;;
       --dev-container) set_answer dev-container yes ;;
       --no-dev-container) set_answer dev-container no ;;
@@ -1767,6 +1772,14 @@ VORTEO_BANNER
     if [ -n "$(get_answer dev-container)$(get_answer projects-folder)$(get_answer remote)$(get_answer tailscale-auth-key-file)" ]; then
       say "  The Dev container, Projects folder and remote access stay as installed; a fresh"
       say "  installation in another folder changes them."
+    fi
+    if [ -n "$plan_only" ]; then
+      # Reads only. The release fetched to run this inspection is put back afterwards.
+      run_engine plan --upgrade --source "$source_dir" --revision "$release_commit" \
+        ${release_tag:+--release "$release_tag"} --inspect ||
+        problem "The installer engine could not inspect this installation."
+      restore_source
+      return 0
     fi
     if [ -n "$unsupported_reason" ]; then
       restore_source

@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   rmSync,
@@ -38,6 +39,7 @@ import {
   compareVersions,
   createUpgradePlan,
   describeInstalled,
+  describeUpgradeInspection,
   FOLLOW_KEEP_OPEN,
   FOLLOW_RESTART_NOTICE,
   followHostRelease,
@@ -1411,9 +1413,8 @@ describe("upgrade", () => {
 
   test.each([
     ["a running installer", () => process.ppid, /Another installer/],
-    ["a killed installer", () => 999_999_999, /without releasing .*upgrade\.lock/],
     ["a lock still being written", () => undefined, /without releasing .*upgrade\.lock/],
-  ])("an upgrade lock held by %s is never taken over", async (_name, pid, message) => {
+  ])("an upgrade lock held by %s is not taken over", async (_name, pid, message) => {
     const { context } = machine();
     const { plan } = await upgradePlan(context);
     const lock = path.join(context.root, "state", "upgrade.lock");
@@ -2139,6 +2140,18 @@ describe("upgrade", () => {
         throw new Error("The Host did not become ready");
       return connect(settings, target);
     };
+    // The plan-only report reads everything, names what the installer would do and no secret.
+    const report = (
+      await describeUpgradeInspection(context, {
+        source: path.join(context.root, "source"),
+        revision: NEW,
+        release: "release-26.11.302",
+      })
+    ).join("\n");
+    expect(report).toContain("PASEO_MANAGED_RELEASE_LINK=");
+    expect(report).toContain("The installer would:");
+    expect(report).not.toMatch(/host-token|[0-9a-f]{64}/);
+    expect(box.asBefore()).toBe(true);
     const { plan } = await upgradePlan(context);
     expect(plan.steps).toContain("upgrade-convert");
     expect(plan.steps).not.toContain("upgrade-host");
@@ -2235,6 +2248,65 @@ describe("upgrade", () => {
     expect(JSON.parse(readFileSync(kept, "utf8")).sourceUpdates).toBeUndefined();
     writeJson(paths.coordinatorConfig, before);
     expect(box.asBefore()).toBe(true);
+  });
+
+  test("a Host that never answers after a restore still leaves the coordinator loaded", async () => {
+    const box = sourceUpdateMachine();
+    const { context, state, services } = box;
+    const connect = context.upgradeModules.connectInstallationDaemon;
+    context.upgradeModules.connectInstallationDaemon = async (settings, target) => {
+      if (target === "host") throw new Error("The Host did not become ready");
+      return connect(settings, target);
+    };
+    const { plan } = await upgradePlan(context);
+    const { failure } = await apply(context, plan);
+    expect(failure.step).toBe("upgrade-convert");
+    // The files and links are back, and both jobs are loaded although the Host is unhealthy.
+    expect(box.asBefore()).toBe(true);
+    expect(state.loaded.has(services.host.label)).toBe(true);
+    expect(state.loaded.has(services.coordinator.label)).toBe(true);
+    expect(failure.message).toMatch(/the Host daemon does not answer/);
+  });
+
+  test("a conversion journal the installation has moved on from is set aside, not undone", async () => {
+    const box = sourceUpdateMachine();
+    const { context, paths, state, services, files, newLink } = box;
+    const { plan } = await upgradePlan(context);
+    await box.killAt("bootstrap", "coordinator")(plan);
+    // The coordinator came up after all, and an upgrade from the interface moved both links on.
+    state.loaded.set(services.coordinator.label, {
+      file: files.coordinator,
+      definition: parsePlist(readFileSync(files.coordinator, "utf8")),
+    });
+    const later = release(path.join(paths.host, "releases", "c".repeat(40)), {
+      revision: "c".repeat(40),
+      version: "26.11.301",
+    });
+    pointLink(newLink, later);
+    pointLink(paths.coordinatorReleaseLink, later);
+    const converted = readFileSync(paths.coordinatorConfig, "utf8");
+
+    const events = [];
+    await applyUpgrade((await upgradePlan(context)).plan, context, (event) => events.push(event));
+    // Nothing that run recorded was put back, and its journal is kept under another name.
+    expect(events.find((event) => /Nothing was put back/.test(event.message ?? ""))).toBeDefined();
+    expect(readFileSync(paths.coordinatorConfig, "utf8")).toBe(converted);
+    expect(existsSync(newLink)).toBe(true);
+    expect(realpathSync(paths.coordinatorReleaseLink)).not.toBe(realpathSync(paths.release));
+    const kept = readdirSync(path.join(context.root, "state"));
+    expect(kept.some((name) => name.startsWith("conversion-abandoned-"))).toBe(true);
+    expect(kept).not.toContain("conversion.json");
+  });
+
+  test("a lock left by an installer that no longer runs is taken over", async () => {
+    const { context } = machine();
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeJson(path.join(context.root, "state", "upgrade.lock"), {
+      pid: gone,
+      startedAt: "Mon Jan  1 00:00:00 2024",
+    });
+    const { plan } = await upgradePlan(context);
+    expect((await apply(context, plan)).ok).toBe(true);
   });
 
   test("a release without update offers upgrades and says so", async () => {

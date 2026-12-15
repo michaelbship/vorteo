@@ -4,6 +4,9 @@
 - The conversion stops the coordinator and the Host together and journals each change before making it. If either service does not become ready, the configuration, the Host service file and the release links go back and both services must answer again. An installer that was killed part way is recovered by the next run before anything else, so one rerun restores and converts.
 - A configuration saved again while the new coordinator ran is never restored over silently: the saved file is kept, its changes are carried into the previous layout when the previous release accepts them, and the failure message says what happened.
 - Anything the conversion depends on that is not as expected is refused before a change, naming the file and value. Service definitions are read with `plutil` and compared exactly, and a loaded launchd job that differs from its file is refused.
+- `install.sh --plan-only` prints everything an upgrade reads on an existing installation, then the plan or refusal, and changes nothing. No token, hash or other secret is printed.
+- A killed conversion is undone only where the installation is still as that run left it. One the installation has moved on from is set aside untouched. The conversion journal and its backups are synced to disk before each change, a takeover of interface upgrades is journaled with it, and a restore loads both services even when one does not answer.
+- An upgrade lock left by an installer that no longer runs is taken over automatically; the lock now records the process start time.
 - A launchd service that an interrupted installer left unloaded is loaded from its file on the next restart instead of failing.
 
 ## Maintenance review

@@ -52,7 +52,7 @@ import { isMainModule } from "../is-main-module.mjs";
 import { stopRunning } from "./primitives.mjs";
 
 const USAGE =
-  "Usage: main.mjs detect|plan --answers <file>|plan --adopt [--source <dir>]|plan --upgrade --source <dir> --revision <commit> [--release <tag>] [--settings <file>] [--settings-only]|apply --plan <file>|upgrade --plan <file> [--leave-dev]|status|uninstall [--keep-data]|repair|adopt [--source <dir>] [--outcome <file>]|host-release --revision <commit> --outcome <file> [--build-only] [--json] [--root <folder>]|coordinator-follow [--check] [--root <folder>]|cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic] [--end-host-jobs] [--json] [--root <folder>]";
+  "Usage: main.mjs detect|plan --answers <file>|plan --adopt [--source <dir>]|plan --upgrade --source <dir> --revision <commit> [--release <tag>] [--settings <file>] [--settings-only] [--inspect]|apply --plan <file>|upgrade --plan <file> [--leave-dev]|status|uninstall [--keep-data]|repair|adopt [--source <dir>] [--outcome <file>]|host-release --revision <commit> --outcome <file> [--build-only] [--json] [--root <folder>]|coordinator-follow [--check] [--root <folder>]|cancel-upgrade [--check] [--id <id>] [--by <who>] [--pause-updates|--keep-automatic] [--end-host-jobs] [--json] [--root <folder>]";
 
 function readJsonFile(file, label) {
   if (!file) throw Object.assign(new Error(`Pass --${label} <file>.`), { usage: true });
@@ -69,6 +69,15 @@ const COMMANDS = {
   },
   async plan({ context, values, write, pretty }) {
     let result;
+    if (values.upgrade && values.inspect) {
+      const lines = await describeUpgradeInspection(context, {
+        source: values.source,
+        revision: values.revision,
+        release: values.release,
+      });
+      write(lines.join("\n") + "\n");
+      return 0;
+    }
     if (values.upgrade)
       result = await createUpgradePlan(context, {
         source: values.source,
@@ -167,6 +176,7 @@ export async function main(
       release: { type: "string" },
       settings: { type: "string" },
       "settings-only": { type: "boolean" },
+      inspect: { type: "boolean" },
       source: { type: "string" },
       "leave-dev": { type: "boolean" },
       id: { type: "string" },

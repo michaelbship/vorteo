@@ -239,6 +239,23 @@ async function sessionHostRefusal({ config, manager }) {
   ];
 }
 
+/**
+ * The native preview broker's pins (docker/tailscale/install-native-https-broker.py) hold paths
+ * its own deployment workflow reviewed. One that names the old Host link would keep running
+ * the release that link still selects, and the installer does not rewrite reviewed pins.
+ */
+function previewBrokerRefusal({ paths, config, oldLink }) {
+  const key = ["previewBroker", "previewBrokerDeployment"].find((name) =>
+    JSON.stringify(config[name] ?? null).includes(oldLink),
+  );
+  return key
+    ? [
+        `${key} in ${paths.coordinatorConfig} names the old Host release link ${oldLink}.`,
+        "Redeploy the preview broker through Installation controls so it no longer names that link, or report this message.",
+      ]
+    : null;
+}
+
 /** A Host source update still in the restart queue could never install afterwards. */
 function pendingUpdateRefusal({ paths }) {
   const file = path.join(paths.coordinatorState, "restart-jobs.json");
@@ -331,7 +348,10 @@ export async function inspectSourceUpdateConversion({ plan, manager, context }) 
       definition: facts[role],
     });
   refusal ??=
-    (await sessionHostRefusal(facts)) ?? pendingUpdateRefusal(facts) ?? enrollmentRefusal(facts);
+    (await sessionHostRefusal(facts)) ??
+    previewBrokerRefusal(facts) ??
+    pendingUpdateRefusal(facts) ??
+    enrollmentRefusal(facts);
   if (refusal)
     return {
       refusal: {
@@ -349,6 +369,145 @@ export async function inspectSourceUpdateConversion({ plan, manager, context }) 
     ...(facts.clientConfig ? { clientConfig: facts.clientConfig } : {}),
     backups: path.join(paths.state, "conversion"),
   };
+}
+
+/**
+ * Everything the conversion reads, as lines for `plan --upgrade --inspect`: nothing is judged
+ * or changed here, and no secret is printed. Environment variables are listed by name; only
+ * the path variables this conversion acts on show their values.
+ */
+export async function describeConversionInputs({ plan, manager, context }) {
+  const config = readJson(plan.paths.coordinatorConfig);
+  const lines = [];
+  const say = (name, value) => lines.push(`${name}: ${value ?? "(none)"}`);
+  const input = { plan, manager, context, config, say };
+  describeConfiguration(input);
+  await describeServices(input);
+  await describeQueues(input);
+  return lines;
+}
+
+function describeLink(file) {
+  if (!file) return "(none)";
+  try {
+    const target = lstatSync(file).isSymbolicLink() ? readlinkSync(file) : "not a symlink";
+    return `${file} -> ${target}`;
+  } catch {
+    return `${file} (missing)`;
+  }
+}
+
+const presence = (value) => (value ? "present" : "absent");
+
+function describeConfiguration({ plan, config, say }) {
+  const { paths } = plan;
+  const settings = config ?? {};
+  const updates = settings.sourceUpdates ?? {};
+  const deployment = settings.deployment ?? {};
+  const host = settings.host ?? {};
+  say("coordinator configuration", `${paths.coordinatorConfig}${config ? "" : " (unreadable)"}`);
+  say("sourceUpdates", presence(settings.sourceUpdates));
+  for (const key of ["currentReleaseLink", "releaseRoot", "webDirectory", "toolingDirectory"])
+    say(`sourceUpdates.${key}`, updates[key]);
+  say("sourceUpdates.currentReleaseLink selects", describeLink(updates.currentReleaseLink));
+  say("deployment.hostReleaseLink", describeLink(deployment.hostReleaseLink));
+  say(
+    "deployment.coordinator.releaseLink",
+    describeLink((deployment.coordinator ?? {}).releaseLink),
+  );
+  say("installer journal hostReleaseLink", describeLink(paths.hostReleaseLink));
+  say("installer journal coordinatorReleaseLink", describeLink(paths.coordinatorReleaseLink));
+  say(
+    "standard Host link",
+    describeLink(path.join(path.dirname(paths.coordinatorReleaseLink), "host-current")),
+  );
+  say("webDistDir", settings.webDistDir);
+  say("host.startupValidation.entrypoint", (host.startupValidation ?? {}).entrypoint);
+  say("host.launcherUpdate", presence(host.launcherUpdate));
+  say("releaseSeals in configuration", settings.releaseSeals ?? "absent");
+  say("hostAgentTokenHash", presence(settings.hostAgentTokenHash));
+  const client = readJson(hostClientFile(plan)) ?? {};
+  let token = "missing or without a token";
+  if (typeof client.token === "string")
+    token = `token ${sha256(client.token) === settings.hostAgentTokenHash ? "matches" : "does not match"} hostAgentTokenHash`;
+  say(`Host client ${hostClientFile(plan)}`, token);
+}
+
+async function describeServices({ plan, manager, context, say }) {
+  const { services } = plan;
+  const shown = new Set([MANAGED_LINK, MANAGED_ROOT, CLIENT_CONFIG, "PASEO_HOME"]);
+  const environment = (entries) =>
+    Object.entries(entries ?? {})
+      .map(([name, value]) => (shown.has(name) ? `${name}=${value}` : name))
+      .join(", ") || "(none)";
+  say("service manager", manager.kind);
+  for (const role of manager.file ? ["host", "coordinator"] : []) {
+    const file = manager.file(services[role]);
+    const definition = manager.kind === "launchd" ? await plistJson(context, file) : null;
+    say(`${role} service file`, `${file}${definition ? "" : " (not read as a launchd agent)"}`);
+    if (!definition) continue;
+    say(`${role} ProgramArguments`, JSON.stringify(definition.ProgramArguments));
+    say(`${role} EnvironmentVariables`, environment(definition.EnvironmentVariables));
+    const service = manager.service(services[role]);
+    const loaded = await loadedJob(context, service);
+    if (!loaded || loaded.unreadable) {
+      say(
+        `${role} loaded job ${service}`,
+        loaded ? "launchctl print not understood" : "not loaded",
+      );
+      continue;
+    }
+    say(`${role} loaded job file`, loaded.file);
+    say(`${role} loaded job arguments`, JSON.stringify(loaded.arguments));
+    say(`${role} loaded job environment`, environment(loaded.environment));
+    const differs = await loadedJobRefusal(context, { service, file, definition });
+    say(`${role} loaded job matches its file`, differs ? `no: ${differs[0]}` : "yes");
+  }
+}
+
+async function describeQueues({ plan, manager, config, say }) {
+  const { paths } = plan;
+  const sessionHost = `local.vorteo.${config?.public?.installationId}.session-host`;
+  say(
+    `session host job ${sessionHost}`,
+    manager.file &&
+      ((await manager.isRegistered(sessionHost)) || existsSync(manager.file(sessionHost)))
+      ? "installed"
+      : "not installed",
+  );
+  const jobs = readJson(path.join(paths.coordinatorState, "restart-jobs.json"));
+  say(
+    "restart queue",
+    Array.isArray(jobs)
+      ? jobs
+          .filter((job) => ["pending", "approved", "running"].includes(job?.status))
+          .map((job) => `${job.target} ${job.status}${job.update ? " (source update)" : ""}`)
+          .join(", ") || "nothing pending, approved or running"
+      : "no readable restart-jobs.json",
+  );
+  const enrollment = readJson(path.join(paths.coordinatorState, "maintenance-enrollment.json"));
+  say(
+    "maintenance enrollment",
+    enrollment
+      ? `status ${enrollment.status}; Host replacement steps ${JSON.stringify(
+          (enrollment.grant?.manifest?.steps ?? [])
+            .filter((step) => step?.target === "host" && step.operation === "replacement")
+            .map(
+              (step) =>
+                enrollment.activation?.steps?.find((entry) => entry?.id === step.id)?.status ??
+                "unknown",
+            ),
+        )}; continuations ${(enrollment.activation?.hostContinuations ?? []).length}`
+      : "none",
+  );
+  for (const key of ["previewBroker", "previewBrokerDeployment"])
+    say(
+      `${key} names the old Host link`,
+      config?.sourceUpdates &&
+        JSON.stringify(config[key] ?? null).includes(config.sourceUpdates.currentReleaseLink)
+        ? "yes"
+        : "no",
+    );
 }
 
 /**
