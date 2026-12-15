@@ -217,6 +217,31 @@ export const INSTALL_WIND_DOWN_MS = 10 * 60_000;
  */
 export const INSTALL_STOP_GRACE_MS = 3 * 60_000;
 
+/** How long an installation keeps trying a hold its target does not accept before it fails. */
+export const INSTALL_HOLD_ATTEMPT_LIMIT_MS = 15 * 60_000;
+
+/**
+ * How the detail of a job begins when an installation's hold ended it before anything was
+ * restarted. Its requester reads this to restore what it had prepared without asking for
+ * another restart, which would only hold and stop the same agents again.
+ */
+export const HOLD_ENDED_UNRESTARTED = "Nothing was restarted.";
+
+/** Whether an installation's hold ended this job before anything was restarted. */
+export function endedUnrestarted(job: Pick<RestartJob, "status" | "detail">): boolean {
+  return job.status === "failed" && job.detail.startsWith(HOLD_ENDED_UNRESTARTED);
+}
+
+/** What a target still reports when an installation gives up waiting for it. */
+function leftOnTarget(impact: RestartImpact): string {
+  if (impact.error) return `the target could not be inspected (${impact.error})`;
+  const left: string[] = [];
+  if (impact.agents.length)
+    left.push(`${impact.agents.length} turns or sessions were still active`);
+  if (impact.pendingStarts) left.push(`${impact.pendingStarts} operations were still starting`);
+  return left.join(" and ") || "the target was not ready to restart";
+}
+
 /** The requester label of the Host restart a Lab self-update asks for. */
 export const LAB_UPDATE_REQUESTER = "Lab self-update";
 
@@ -552,6 +577,8 @@ export class InstallationRestarts {
   private readonly holdState: RestartStartupOptions["holdState"];
   /** Coordinator-private: when each waiting finish-current-turns hold began. */
   private readonly holds = new Map<string, HoldRecord>();
+  /** When each installation's hold was first tried without the target accepting it. */
+  private readonly holdAttempts = new Map<string, number>();
   /** The last holder set logged per job, so only changes are logged. */
   private readonly loggedHolders = new Map<string, string>();
   private readonly progressState: RestartProgressStore | undefined;
@@ -2988,6 +3015,7 @@ export class InstallationRestarts {
       job.id,
       install ? startedAt + INSTALL_WIND_DOWN_MS : undefined,
     );
+    this.holdAttempts.delete(job.id);
     if (!install || (saved && (saved.stops || stops !== true))) return;
     this.holds.set(job.id, {
       ...(saved ?? { startedAt, exceeded: false, revision: job.revision }),
@@ -3024,25 +3052,27 @@ export class InstallationRestarts {
   }
 
   /**
-   * The target still reports work after the wind-down time and the settle grace: something the
-   * stop cannot end, such as a session still starting or a provider's own child task. The wait
-   * ends here rather than running on. The job fails and its hold is released at once.
+   * An installation's hold that cannot go on: the target still reports work after the wind-down
+   * time and the settle grace, or it never accepted the hold. The wait ends here rather than
+   * running on. The job fails with a detail that starts with HOLD_ENDED_UNRESTARTED, so its
+   * requester knows nothing was restarted, and the hold is released at once.
    *
-   * It does not restart over that work. The target does not report whether what is left has a
-   * saved continuation, and restarting a target that is not idle is the owner's Install now
-   * decision, which stays available on the failed upgrade.
+   * It does not restart over what is left. The target does not report whether that work has a
+   * saved continuation, and restarting a target that is not idle is the owner's decision when
+   * requesting the installation again.
    */
-  private async endUnsettledHold(job: RestartJob): Promise<void> {
-    const minutes = Math.round((INSTALL_WIND_DOWN_MS + INSTALL_STOP_GRACE_MS) / 60_000);
+  private async endInstallHold(job: RestartJob, reason: string): Promise<void> {
     const failed: RestartJob = {
       ...job,
       status: "failed",
-      detail: `Work on the target was still running ${minutes} minutes after new messages were held and could not be stopped. The hold was released and nothing was restarted. Install now restarts without waiting.`,
+      detail: `${HOLD_ENDED_UNRESTARTED} ${reason} The hold on new messages was released. Request the installation again; choosing Install now restarts without waiting for current turns.`,
     };
     this.replace(failed);
-    this.progress("Installation wind-down could not stop all work; hold released", {
+    this.holdAttempts.delete(job.id);
+    this.progress("Installation hold ended without a restart; hold released", {
       job: job.id,
       target: job.target,
+      reason,
     });
     await this.releaseCompletedHold(failed);
   }
@@ -3844,13 +3874,40 @@ export class InstallationRestarts {
     const held = this.holds.get(job.id);
     if (held?.stops) {
       const overdue = this.now() - held.startedAt - INSTALL_WIND_DOWN_MS;
-      if (overdue >= INSTALL_STOP_GRACE_MS) await this.endUnsettledHold(job);
-      else if (held.exceeded) await this.stopHeldTurns(job);
+      if (overdue >= INSTALL_STOP_GRACE_MS) {
+        const minutes = Math.round((INSTALL_WIND_DOWN_MS + INSTALL_STOP_GRACE_MS) / 60_000);
+        await this.endInstallHold(
+          job,
+          `${minutes} minutes after new messages were held, ${leftOnTarget(impact)}.`,
+        );
+      } else if (held.exceeded) await this.stopHeldTurns(job);
+      return false;
+    }
+    if (!held && installHold(job) && this.executor.stopHeldTurns) {
+      await this.boundUnacceptedHold(job, impact);
       return false;
     }
     if (this.afterHoldDeadline === "auto" && held?.exceeded)
       return this.advanceCooperativePreparation(job, impact);
     return false;
+  }
+
+  /**
+   * An installation's hold the target has not accepted has no wind-down clock, so its attempts
+   * get their own bound. The target may already hold new messages from the continuation
+   * capture, with agents told a time, while the acknowledgement keeps failing. Past the bound
+   * the job fails and the hold is released. Counted in this process: a coordinator restart
+   * starts it again.
+   */
+  private async boundUnacceptedHold(job: RestartJob, impact: RestartImpact): Promise<void> {
+    const first = this.holdAttempts.get(job.id) ?? this.now();
+    this.holdAttempts.set(job.id, first);
+    if (this.now() - first < INSTALL_HOLD_ATTEMPT_LIMIT_MS) return;
+    const minutes = Math.round(INSTALL_HOLD_ATTEMPT_LIMIT_MS / 60_000);
+    await this.endInstallHold(
+      job,
+      `The target did not accept the hold on new messages within ${minutes} minutes${impact.error ? ` (${impact.error})` : ""}.`,
+    );
   }
 
   private automaticDeadline(job: RestartJob): boolean {
@@ -4102,6 +4159,7 @@ export class InstallationRestarts {
         changed = true;
       }
     for (const id of this.loggedHolders.keys()) if (!waiting.has(id)) this.loggedHolders.delete(id);
+    for (const id of this.holdAttempts.keys()) if (!waiting.has(id)) this.holdAttempts.delete(id);
     if (changed) this.persistHolds();
   }
 

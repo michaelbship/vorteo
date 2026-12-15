@@ -41,6 +41,7 @@ import {
 import { liveDevPaths } from "./live-dev/supervisor.js";
 import { releaseOfEntrypoint } from "./release-upgrade-runtime.js";
 import {
+  endedUnrestarted,
   LAB_UPDATE_REQUESTER,
   RestartRequestError,
   type InstallationRestarts,
@@ -694,7 +695,12 @@ export function createLabSelfUpdateRuntime(input: {
     const job = restarts.list().find((item) => item.id === jobId);
     if (!job) return { status: "failed", detail: "The Host restart request disappeared." };
     if (job.status === "succeeded") return { status: "succeeded", detail: job.detail };
-    if (job.status === "failed") return { status: "failed", detail: job.detail };
+    if (job.status === "failed")
+      return {
+        status: "failed",
+        detail: job.detail,
+        ...(endedUnrestarted(job) ? { unrestarted: true as const } : {}),
+      };
     if (job.status === "rejected") return { status: "cancelled", detail: job.detail };
     return { status: "running", detail: job.detail };
   }

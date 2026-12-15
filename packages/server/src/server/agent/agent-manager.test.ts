@@ -18183,6 +18183,54 @@ test("an installation's hold tells each running turn its stop time once and stop
   }
 });
 
+test("a turn prepared before the hold carried a stop time is told that time and then stopped", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const fixture = await createControlledInterruptFixture({
+    name: "install-wind-down-untold",
+    agentId: randomUUID(),
+    turnId: "turn-early",
+    now: () => now,
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "turn_completed",
+        provider: session.provider,
+        turnId: "turn-early",
+      });
+    },
+  });
+  let steers = 0;
+  Object.defineProperty(fixture.session, "steerActiveTurn", {
+    value: async () => {
+      steers += 1;
+      return { status: "accepted" as const };
+    },
+  });
+  const settled = () => expect.poll(() => fixture.manager.getRestartImpact().pendingStarts).toBe(0);
+  try {
+    await fixture.startForegroundRun();
+    const id = randomUUID();
+    // Prepared and warned with no stop time, as a turn is that starts before the first drain
+    // carrying one. It must not stay untold, or it could never be stopped.
+    fixture.manager.beginRestartDrain(id);
+    await settled();
+    const stopAt = now + 10 * 60_000;
+    fixture.manager.beginRestartDrain(id, stopAt);
+    await settled();
+    expect(steers).toBe(2);
+    expect(
+      fixture.manager
+        .getTimeline(fixture.agentId)
+        .flatMap((item) => (item.type === "notification" ? [item.message] : []))
+        .at(-1),
+    ).toContain(`at ${new Date(stopAt).toISOString()}`);
+    now = stopAt;
+    expect(await fixture.manager.stopRestartDrainTurns(id)).toBe(true);
+    expect(fixture.session.interruptCalled).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("a turn that never settles after its stop is cancelled by force and does not keep other turns running", async () => {
   let now = Date.parse("2026-12-14T10:00:00.000Z");
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-install-stop-stuck-"));

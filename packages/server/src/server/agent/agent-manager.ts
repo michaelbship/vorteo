@@ -2317,6 +2317,8 @@ export class AgentManager {
    */
   private restartDrainStop: { requestId: string; at: number; told: Map<string, number> } | null =
     null;
+  /** The hold that has begun: captured and acknowledged, not merely fenced for a capture. */
+  private restartDrainBegun: string | null = null;
   private readonly restartWorkerInstanceId = randomUUID();
   private committedRestartDrainId: string | null = null;
   private restartInterruption: { held: HeldRestart; result: Promise<void> } | null = null;
@@ -3266,9 +3268,39 @@ export class AgentManager {
       return false;
     }
     this.restartDrainId = requestId;
+    this.restartDrainBegun = requestId;
     this.ownedRestartContinuations.add(requestId);
     for (const agent of this.agents.values()) this.scheduleRestartPreparation(agent, requestId);
     return true;
+  }
+
+  /** One key per agent and turn, for what was prepared, warned and told under a hold. */
+  private restartTurnKey(
+    agent: Pick<ManagedAgent, "id" | "activeForegroundTurnId" | "activeTurnId">,
+  ) {
+    return `${agent.id}:${agent.activeForegroundTurnId ?? agent.activeTurnId ?? ""}`;
+  }
+
+  /**
+   * Whether this turn is warned now: once per turn, and under an installation's hold once more
+   * for a turn warned before its stop time was known.
+   */
+  private restartTurnNeedsNotice(agent: ManagedAgent, requestId: string): boolean {
+    if (this.restartDrainStop?.requestId === requestId)
+      return this.restartTurnUntold(agent, requestId);
+    return (
+      this.hasInFlightRun(agent.id) && !this.restartDrainWarnings.has(this.restartTurnKey(agent))
+    );
+  }
+
+  /** A running turn that an installation's hold has not yet told its stop time. */
+  private restartTurnUntold(agent: ManagedAgent, requestId: string): boolean {
+    const stop = this.restartDrainStop;
+    return (
+      stop?.requestId === requestId &&
+      this.hasInFlightRun(agent.id) &&
+      !stop.told.has(this.restartTurnKey(agent))
+    );
   }
 
   /**
@@ -3281,17 +3313,23 @@ export class AgentManager {
     if (this.restartDrainPendingSteer.has(agent.id)) {
       void this.retryPendingRestartSteer(agent.id, requestId, { force: true });
     }
-    const prepared = `${agent.id}:${agent.activeForegroundTurnId ?? agent.activeTurnId ?? ""}`;
+    const prepared = this.restartTurnKey(agent);
+    // Prepared once per turn, and again for a turn that was prepared before the hold carried a
+    // stop time, so every running turn is told its time and can be stopped at it.
     if (
       agent.lifecycle === "initializing" ||
       this.restartDrainTasks.has(agent.id) ||
       (this.restartDrainPrepared.has(prepared) &&
-        agent.session?.goals?.state.goal?.status !== "active")
+        agent.session?.goals?.state.goal?.status !== "active" &&
+        !this.restartTurnUntold(agent, requestId))
     )
       return;
     this.restartDrainPrepared.add(prepared);
     const task = this.prepareAgentForRestart(agent.id, requestId)
+      .then(() => void this.restartDrainErrors.delete(agent.id))
       .catch((error: unknown) => {
+        // Tried again on the next poll; the error holds the restart only while it lasts.
+        this.restartDrainPrepared.delete(prepared);
         this.restartDrainErrors.set(
           agent.id,
           error instanceof Error ? error.message : "Could not prepare task for restart",
@@ -3321,6 +3359,24 @@ export class AgentManager {
     return Math.max(stop.at, (told ?? this.now()) + RESTART_STOP_NOTICE_FLOOR_MS);
   }
 
+  /** The timeline line for a warning the provider did not take, true for the hold in force. */
+  private restartSteerUndelivered(requestId: string, turnKey: string): string {
+    const stopAt = this.restartTurnStopAt(requestId, turnKey);
+    return stopAt === null
+      ? "The provider could not receive the restart warning. Its current turn will finish normally before restart."
+      : `The provider could not receive the installation notice. Its current turn is stopped at ${new Date(stopAt).toISOString()} if it is still running.`;
+  }
+
+  /**
+   * One delivery id per request, agent and turn across the first attempt and its retries. The
+   * notice that states a stop time has its own, so it is not taken for a repeat of a plain
+   * warning the same turn got before the stop time was known.
+   */
+  private restartSteerId(requestId: string, agentId: string, turnId: string | null): string {
+    const timed = this.restartDrainStop?.requestId === requestId ? "-timed" : "";
+    return `restart-warning-${requestId}-${agentId}-${turnId ?? "active"}${timed}`;
+  }
+
   private markRestartTurnTold(requestId: string, turnKey: string): void {
     this.restartDrainWarnings.add(turnKey);
     if (this.restartDrainStop?.requestId === requestId)
@@ -3340,8 +3396,8 @@ export class AgentManager {
   private async prepareAgentForRestart(agentId: string, requestId: string): Promise<void> {
     const agent = this.requireSessionAgent(agentId);
     const turnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
-    const turnKey = `${agentId}:${turnId}`;
-    const notify = this.hasInFlightRun(agentId) && !this.restartDrainWarnings.has(turnKey);
+    const turnKey = this.restartTurnKey(agent);
+    const notify = this.restartTurnNeedsNotice(agent, requestId);
     const warning = this.restartWarning(requestId, turnKey);
     await this.retainRestartContinuation(agentId, requestId, this.hasInFlightRun(agentId));
     if (notify) {
@@ -3384,8 +3440,7 @@ export class AgentManager {
       await this.appendTimelineItem(agentId, {
         type: "notification",
         level: "warning",
-        message:
-          "The provider could not receive the restart warning. Its current turn will finish normally before restart.",
+        message: this.restartSteerUndelivered(requestId, turnKey),
       });
     }
     // Steering may change provider goal state. Confirm the hold again before declaring readiness.
@@ -3403,7 +3458,7 @@ export class AgentManager {
     turnId: string | null,
     warning: string,
   ): Promise<"accepted" | "unavailable" | "error"> {
-    const steerMessageId = `restart-warning-${requestId}-${agent.id}-${turnId ?? "active"}`;
+    const steerMessageId = this.restartSteerId(requestId, agent.id, turnId);
     try {
       const steerResult = await this.steerAgentRun(agent.id, warning, {
         clientMessageId: steerMessageId,
@@ -3495,7 +3550,7 @@ export class AgentManager {
       const steerResult = await this.steerAgentRun(
         agentId,
         this.restartWarning(requestId, `${agentId}:${pending.turnId}`),
-        { clientMessageId: `restart-warning-${requestId}-${agentId}-${pending.turnId}` },
+        { clientMessageId: this.restartSteerId(requestId, agentId, pending.turnId) },
       );
       if (steerResult.status !== "accepted") return;
       if (this.restartDrainPendingSteer.get(agentId) !== pending) return;
@@ -3590,25 +3645,26 @@ export class AgentManager {
 
   private async stopRestartDrainTurn(agent: ManagedAgent, requestId: string): Promise<void> {
     if (!agent.session || !this.hasInFlightRun(agent.id) || this.isDurablyHosted(agent)) return;
-    const turnKey = `${agent.id}:${agent.activeForegroundTurnId ?? agent.activeTurnId}`;
-    if (!this.restartDrainStop?.told.has(turnKey)) {
-      // A turn that began since the last poll: tell it first; a later request stops it.
+    const turnKey = this.restartTurnKey(agent);
+    if (this.restartTurnUntold(agent, requestId)) {
+      // Not told yet, such as a turn that began since the last poll: tell it first; a later
+      // request stops it.
       this.scheduleRestartPreparation(agent, requestId);
       return;
     }
     const stopAt = this.restartTurnStopAt(requestId, turnKey);
     if (stopAt === null || this.now() < stopAt) return;
     await this.runForegroundMutation(agent.id, async () => {
-      const current = `${agent.id}:${agent.activeForegroundTurnId ?? agent.activeTurnId}`;
-      if (this.restartDrainId !== requestId || current !== turnKey) return;
+      if (this.restartDrainId !== requestId || this.restartTurnKey(agent) !== turnKey) return;
       if (!this.hasInFlightRun(agent.id)) return;
+      // Said only for a turn that did stop: a provider that refuses the interrupt keeps running.
+      if ((await this.cancelAgentRunNow(agent.id)).status !== "settled") return;
       const resumes = await this.queueStoppedContinuation(agent.id, requestId);
       await this.appendTimelineItem(agent.id, {
         type: "notification",
         level: "warning",
         message: `This turn was stopped for an installation after its wind-down time ended. ${resumes}`,
       }).catch(() => undefined);
-      await this.cancelAgentRunNow(agent.id);
     });
   }
 
@@ -10366,6 +10422,7 @@ export class AgentManager {
   private clearRestartDrain(): void {
     this.restartDrainId = null;
     this.restartDrainStop = null;
+    this.restartDrainBegun = null;
     this.restartDrainPendingSteer.clear();
     this.stopRestartSteerRetryTimer();
     // Each waiter removes itself; deleting the current entry during iteration is safe for a Set.
@@ -11879,9 +11936,10 @@ export class AgentManager {
     agent.attention = { requiresAttention: false };
     agent.lifecycle = "running";
     this.emitState(agent);
-    // A provider began this turn on its own under a restart hold: tell it and save its
-    // continuation now, as for the turns that were running when the hold began.
-    if (this.restartDrainId) this.scheduleRestartPreparation(agent, this.restartDrainId);
+    // A provider began this turn on its own under a restart hold that has begun: tell it and
+    // save its continuation now, as for the turns that were running then. A capture alone,
+    // which an idle-only restart takes briefly, tells no one.
+    if (this.restartDrainBegun) this.scheduleRestartPreparation(agent, this.restartDrainBegun);
   }
 
   private onStreamPermissionRequested(

@@ -48,6 +48,7 @@ import {
   type RestartJob,
 } from "@getpaseo/protocol/execution-installation";
 import {
+  endedUnrestarted,
   InstallationRestarts,
   LAB_UPDATE_REQUESTER,
   RestartRequestError,
@@ -1131,6 +1132,7 @@ test("an installation's hold stops running turns ten minutes after it began, the
   now += 9.5 * 60_000;
   await queue.drain();
   expect(queue.holdStopsAt(onlyJob(queue))).toBeUndefined();
+  expect(onlyJob(queue).status).toBe("approved");
   unreachable = false;
   await queue.drain();
   const stopAt = now + 10 * 60_000;
@@ -1150,6 +1152,43 @@ test("an installation's hold stops running turns ten minutes after it began, the
   expect(restartWhenIdle).toHaveBeenCalledOnce();
   // Every poll named the same stop time, counted from the first hold.
   expect(new Set(held)).toEqual(new Set([stopAt]));
+});
+
+test("an installation whose hold is never accepted fails after its attempt bound and releases", async () => {
+  let now = Date.parse("2026-12-14T10:00:00.000Z");
+  const released = vi.fn(async () => {});
+  const queue = new InstallationRestarts(
+    new MemoryJournal(),
+    {
+      restartContinuationAvailable: async () => false,
+      inspect: async () => idleImpact("host", true),
+      // The target may already hold messages while its acknowledgement keeps failing.
+      holdCurrentTurns: async () => {
+        throw new Error("Host does not answer");
+      },
+      stopHeldTurns: async () => false,
+      releaseCurrentTurns: released,
+      restart: async () => "unexpected force restart",
+      restartWhenIdle: async () => "unexpected restart",
+    },
+    () => now,
+    {},
+    { fenced: false, holdState: memoryState({}) },
+  );
+  const request = queue.request(
+    { target: "host", reason: "Lab update", requester: LAB_UPDATE_REQUESTER },
+    "owner",
+  );
+  queue.decide(request.id, request.revision, "finish-current-turns");
+  await queue.drain();
+  now += 14 * 60_000;
+  await queue.drain();
+  expect(onlyJob(queue).status).toBe("approved");
+  now += 60_000;
+  await queue.drain();
+  expect(onlyJob(queue)).toMatchObject({ status: "failed", holdReleased: true });
+  expect(endedUnrestarted(onlyJob(queue))).toBe(true);
+  expect(released).toHaveBeenCalledOnce();
 });
 
 test("an installation fails and releases its hold when work outlasts the stop, instead of waiting on", async () => {
@@ -1189,6 +1228,8 @@ test("an installation fails and releases its hold when work outlasts the stop, i
   now += 60_000;
   await queue.drain();
   expect(onlyJob(queue)).toMatchObject({ status: "failed", holdReleased: true });
+  // Its requester can tell that nothing was restarted, so it asks for no rollback restart.
+  expect(endedUnrestarted(onlyJob(queue))).toBe(true);
   expect(released).toHaveBeenCalledExactlyOnceWith("host", request.id);
   expect(restartWhenIdle).not.toHaveBeenCalled();
 });
