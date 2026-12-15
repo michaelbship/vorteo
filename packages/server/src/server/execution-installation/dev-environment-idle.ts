@@ -9,7 +9,15 @@ export async function withIdleDevContainer(
   _containerId: string,
   stop: () => Promise<void>,
 ) {
-  const daemon = await connectInstallationDaemon(config, "container");
+  let daemon;
+  try {
+    daemon = await connectInstallationDaemon(config, "container");
+  } catch (error) {
+    if (error instanceof DevEnvironmentConflict) throw error;
+    throw new DevEnvironmentConflict(
+      "The Dev container is running in Docker, but its daemon is unreachable. Stop the Dev container in Docker when its work is finished, then retry removal.",
+    );
+  }
   const restartDrainId = randomUUID();
   let attemptedHold = false;
   let stopped = false;

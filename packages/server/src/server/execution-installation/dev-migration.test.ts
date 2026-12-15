@@ -807,4 +807,353 @@ describe("Legacy Dev container migration", () => {
     expect(removed.state).toBe("removed");
     expect(removed.recoveryImageId).toBe(f.recoveryDigest);
   });
+
+  it("discovers adopted Dev mounts via Docker inspect, reads projects-folder root, merges project registries, and tolerates stale pre-adoption admission paths when coordinator pins match", async () => {
+    const root = await makeTempDir("vorteo-dev-adopted-");
+    const stateDir = path.join(root, "state");
+    const hostHome = path.join(root, "host-home");
+    const hostOsHome = path.join(root, "host-os-home");
+    const hostProjects = path.join(root, "dev-projects");
+    const devHome = path.join(root, "legacy-paseo-experimental", "data", "home");
+    const devPaseo = path.join(devHome, ".paseo");
+    const configFile = path.join(root, "coordinator.json");
+    const runnerFile = path.join(root, "coordinator-bootstrap-runner.json");
+    const preAdoptionAdmission = path.join(root, "pre-adoption-admission.json");
+    const installId = "00000000-0000-4000-8000-000000000101";
+    const containerId = "c".repeat(64);
+    const recoveryDigest = `sha256:${"d".repeat(64)}`;
+
+    await mkdir(stateDir, { recursive: true, mode: 0o700 });
+    await chmod(stateDir, 0o700);
+    await mkdir(path.join(devPaseo, "agents"), { recursive: true });
+    await mkdir(path.join(devPaseo, "projects"), { recursive: true });
+    await mkdir(path.join(hostHome, "projects"), { recursive: true });
+    await mkdir(hostOsHome, { recursive: true });
+    await mkdir(hostProjects, { recursive: true });
+
+    // Host uses the canonical projects-folder.json "root" key
+    await writeFile(
+      path.join(hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+    // Both Host and Dev have projects.json, workspaces.json, and workspace-labels.json
+    await writeFile(
+      path.join(hostHome, "projects", "projects.json"),
+      JSON.stringify([
+        {
+          projectId: "prj_host_sys",
+          rootPath: root,
+          projectKey: "system:srv_host",
+          systemProject: { kind: "vorteo-system" },
+        },
+        {
+          projectId: "prj_host_mira",
+          rootPath: path.join(hostProjects, "mira"),
+          projectKey: "remote:github.com/terran-labs/mira",
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(devPaseo, "projects", "projects.json"),
+      JSON.stringify([
+        {
+          projectId: "prj_dev_sys",
+          rootPath: "/home/paseo/.paseo/system/vorteo",
+          projectKey: "system:srv_dev",
+          systemProject: { kind: "vorteo-system" },
+        },
+        {
+          projectId: "prj_dev_mira",
+          rootPath: "/workspace/mira",
+          projectKey: "remote:github.com/terran-labs/mira",
+        },
+        {
+          projectId: "prj_dev_extra",
+          rootPath: "/workspace/extra-app",
+          projectKey: "remote:github.com/terran-labs/extra-app",
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(hostHome, "projects", "workspaces.json"),
+      JSON.stringify([
+        {
+          workspaceId: "wks_host_1",
+          projectId: "prj_host_mira",
+          cwd: path.join(hostProjects, "mira"),
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(devPaseo, "projects", "workspaces.json"),
+      JSON.stringify([
+        {
+          workspaceId: "wks_dev_sys",
+          projectId: "prj_dev_sys",
+          cwd: "/home/paseo/.paseo/system/vorteo",
+          systemMembership: { role: "mechanic" },
+        },
+        {
+          workspaceId: "wks_dev_mira",
+          projectId: "prj_dev_mira",
+          cwd: "/workspace/mira/branch-a",
+        },
+      ]),
+    );
+    await writeFile(
+      path.join(hostHome, "projects", "workspace-labels.json"),
+      JSON.stringify([{ name: "Factory", color: "sky" }]),
+    );
+    await writeFile(
+      path.join(devPaseo, "projects", "workspace-labels.json"),
+      JSON.stringify([
+        { name: "Factory", color: "sky" },
+        { name: "Migration", color: "amber" },
+      ]),
+    );
+    await writeFile(
+      path.join(devPaseo, "agents", "adopted-1.json"),
+      JSON.stringify(makeStoredAgent("adopted-1", "/workspace/extra-app", "Adopted Thread")),
+    );
+
+    // Adopted coordinator.json: NO containerDirectory / containerHome, but engineRestart pins containerId
+    await writeFile(
+      configFile,
+      JSON.stringify({
+        public: {
+          version: 1,
+          installationId: installId,
+          origin: "https://example.test",
+          environments: [
+            { kind: "host", serverId: "srv_host", endpoint: "localhost:1", useTls: false },
+            { kind: "container", serverId: "srv_dev", endpoint: "localhost:2", useTls: false },
+          ],
+        },
+        webDistDir: "/fixture/web",
+        stateDir,
+        listenPort: 4000,
+        ownerPasswordHash: "$2-fixture",
+        hostAgentTokenHash: "a".repeat(64),
+        containerAgentTokenHash: "b".repeat(64),
+        host: {
+          endpoint: "127.0.0.1:6767",
+          password: "host-secret",
+          launchdService: "gui/501/local.vorteo.fixture.host",
+        },
+        container: {
+          endpoint: "127.0.0.1:6768",
+          password: "dev-secret",
+          engineRestart: {
+            docker: "/usr/bin/docker",
+            socket: "/var/run/docker.sock",
+            containers: {
+              dev: containerId,
+              gatewayTailscale: "e".repeat(64),
+              gatewayCaddy: "f".repeat(64),
+            },
+            factoryVerify: {
+              script: "/fixture/verify.sh",
+              sha256: "0".repeat(64),
+              lockInode: 1,
+              ownerMode: "paused",
+            },
+            deadlineSeconds: 300,
+          },
+        },
+        deployment: {
+          installRoot: root,
+          sourceDirectory: path.join(root, "source"),
+          hostHome,
+        },
+      }),
+      { mode: 0o600 },
+    );
+    // Pre-adoption admission points at old candidate-coordinator.json but matches docker/socket/containerId
+    await writeFile(
+      preAdoptionAdmission,
+      JSON.stringify({
+        configurationFile: path.join(root, "task-artifacts", "candidate-coordinator.json"),
+        docker: "/usr/bin/docker",
+        socket: "/var/run/docker.sock",
+        containerId,
+      }),
+      { mode: 0o600 },
+    );
+    await writeFile(
+      runnerFile,
+      JSON.stringify({ daemonId: "srv_host", admissionSetupFile: preAdoptionAdmission }),
+      { mode: 0o600 },
+    );
+
+    let containerPresent = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return containerPresent ? containerId : "";
+      if (args[0] === "container" && args[1] === "inspect") {
+        if (args[3] === "{{json .Mounts}}") {
+          return JSON.stringify([
+            { Type: "bind", Source: `/host_mnt${devHome}`, Destination: "/home/paseo" },
+          ]);
+        }
+        return JSON.stringify({
+          Id: containerId,
+          State: { Running: false },
+          Config: { Labels: {} },
+        });
+      }
+      if (args[0] === "container" && args[1] === "commit") return recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") {
+        containerPresent = false;
+        return containerId;
+      }
+      return "";
+    };
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile,
+      hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+
+    const inspected = await lifecycle.transition({
+      action: "inspect-migration",
+      revision: lifecycle.status().revision,
+    });
+    expect(inspected.migration?.inventory?.sourceKind).toBe("bind-mount");
+    expect(inspected.migration?.inventory?.conversations).toBe(1);
+    expect(inspected.migration?.inventory?.projects).toBe(3);
+
+    const migrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: inspected.revision,
+    });
+    expect(migrated.migration?.result?.conflictsCount).toBe(0);
+    expect(migrated.migration?.result?.conversationsMigrated).toBe(1);
+
+    const migratedAgent = JSON.parse(
+      await readFile(path.join(hostHome, "agents", "adopted-1.json"), "utf8"),
+    ) as { cwd: string };
+    expect(migratedAgent.cwd).toBe(path.join(hostProjects, "extra-app"));
+
+    const mergedProjects = JSON.parse(
+      await readFile(path.join(hostHome, "projects", "projects.json"), "utf8"),
+    ) as Array<{ projectId: string; rootPath: string }>;
+    expect(mergedProjects.map((p) => p.projectId)).toEqual([
+      "prj_host_sys",
+      "prj_host_mira",
+      "prj_dev_extra",
+    ]);
+    expect(mergedProjects[2]?.rootPath).toBe(path.join(hostProjects, "extra-app"));
+
+    const mergedWorkspaces = JSON.parse(
+      await readFile(path.join(hostHome, "projects", "workspaces.json"), "utf8"),
+    ) as Array<{ workspaceId: string; projectId: string; cwd: string }>;
+    expect(mergedWorkspaces).toHaveLength(2);
+    expect(mergedWorkspaces[1]).toMatchObject({
+      workspaceId: "wks_dev_mira",
+      projectId: "prj_host_mira",
+      cwd: path.join(hostProjects, "mira", "branch-a"),
+    });
+
+    const mergedLabels = JSON.parse(
+      await readFile(path.join(hostHome, "projects", "workspace-labels.json"), "utf8"),
+    ) as Array<{ name: string }>;
+    expect(mergedLabels.map((l) => l.name)).toEqual(["Factory", "Migration"]);
+
+    // Second migration run is idempotent with zero conflicts
+    const migratedAgain = await lifecycle.transition({
+      action: "migrate-data",
+      revision: migrated.revision,
+    });
+    expect(migratedAgain.migration?.result?.conflictsCount).toBe(0);
+    expect(migratedAgain.migration?.result?.filesCopied).toBe(0);
+
+    // Cutover removal succeeds cleanly
+    const removed = await lifecycle.transition({
+      action: "remove",
+      revision: migratedAgain.revision,
+      confirmRemoval: true,
+    });
+    expect(removed.state).toBe("removed");
+    expect(removed.recoveryImageId).toBe(recoveryDigest);
+  });
+
+  it("accepts a Compose-recreated Dev container whose mount and server-id match when the old pinned container no longer exists", async () => {
+    const f = await setupLifecycleFixture();
+    const containerDir = path.join(f.root, "container");
+    const recreatedId = "9".repeat(64);
+    await mkdir(containerDir, { recursive: true });
+    await writeFile(path.join(f.devPaseo, "server-id"), "srv_dev\n");
+
+    const rawConfig = JSON.parse(await readFile(f.configFile, "utf8")) as {
+      deployment: Record<string, string>;
+    };
+    rawConfig.deployment.containerDirectory = containerDir;
+    await writeFile(f.configFile, JSON.stringify(rawConfig), { mode: 0o600 });
+
+    let presentId = recreatedId;
+    let loseRemoveReply = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") {
+        const idFilter = args.find((a) => a.startsWith("id="));
+        if (idFilter) {
+          const wanted = idFilter.slice(3);
+          return wanted === presentId ? presentId : "";
+        }
+        return presentId;
+      }
+      if (args[0] === "container" && args[1] === "inspect") {
+        if (args[3]?.includes("Mounts")) {
+          return JSON.stringify({
+            Id: presentId,
+            Labels: {
+              "com.docker.compose.service": "paseo",
+              "com.docker.compose.project.working_dir": containerDir,
+            },
+            Mounts: [{ Type: "bind", Source: f.devHome, Destination: "/home/paseo" }],
+          });
+        }
+        return JSON.stringify({ Id: presentId, State: { Running: false } });
+      }
+      if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") {
+        expect(args).toEqual(["container", "rm", recreatedId]);
+        presentId = "";
+        if (loseRemoveReply) {
+          loseRemoveReply = false;
+          throw new Error("lost reply");
+        }
+        return recreatedId;
+      }
+      return "";
+    };
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+
+    const migrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const pending = await lifecycle.transition({
+      action: "remove",
+      revision: migrated.revision,
+      confirmRemoval: true,
+    });
+    expect(pending.state).toBe("removing");
+    expect(pending.recoveryImageId).toBe(f.recoveryDigest);
+
+    const retried = await lifecycle.transition({
+      action: "retry",
+      revision: pending.revision,
+    });
+    expect(retried.state).toBe("removed");
+  });
 });

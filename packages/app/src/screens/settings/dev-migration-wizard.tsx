@@ -13,8 +13,11 @@ import { useInstallationOwnerClient } from "@/execution-installation/panel";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import {
+  activeWizardAlert,
+  canSkipDataMigration,
   formatMigrationBytes as formatBytes,
   initialStepFor,
+  shouldAutoInspectOnOpen,
   type NodeProfileChoice,
   type WizardStep,
 } from "./dev-migration-model";
@@ -26,10 +29,10 @@ function InventorySummary({ inventory }: { inventory: DevMigrationInventory }) {
   if (inventory.sourceKind === "unavailable") {
     return (
       <View style={styles.card}>
-        <Text style={styles.cardTitle}>No bind-mounted Dev data found</Text>
+        <Text style={styles.cardTitle}>Dev data directory not found</Text>
         <Text style={styles.hint}>
-          This installation does not have a local Dev data mount to copy. You can safely continue to
-          Step 3 to remove the legacy container or replace it with an Execution Node.
+          Legacy Dev data could not be located on this Host. Verify Docker is running and the Dev
+          container data mount is accessible, then rescan before continuing.
         </Text>
       </View>
     );
@@ -140,6 +143,8 @@ function InspectStep({
   onNextMigrate: () => void;
   onNextDispose: () => void;
 }) {
+  const canSkip = canSkipDataMigration(inventory);
+  const isUnavailable = inventory?.sourceKind === "unavailable";
   return (
     <View style={styles.section}>
       <Text style={styles.lead}>
@@ -155,21 +160,22 @@ function InspectStep({
         <Button variant="secondary" size="sm" onPress={onInspect} disabled={busy}>
           {busy ? "Scanning…" : "Rescan Dev data"}
         </Button>
-        {inventory?.sourceKind === "unavailable" ? (
+        {!isUnavailable && canSkip ? (
           <Button variant="default" size="sm" onPress={onNextDispose} disabled={busy}>
             Continue to container options
           </Button>
-        ) : (
+        ) : null}
+        {!isUnavailable && !canSkip ? (
           <Button
             variant="default"
             size="sm"
             onPress={onNextMigrate}
-            disabled={busy}
+            disabled={busy || !inventory}
             testID="dev-migration-next-migrate"
           >
             Continue to move data
           </Button>
-        )}
+        ) : null}
       </View>
     </View>
   );
@@ -204,9 +210,11 @@ function MigrateStep({
         >
           {busy ? "Moving data to Host…" : "Move data to Host"}
         </Button>
-        <Button variant="ghost" size="sm" onPress={onSkip} disabled={busy}>
-          Skip (no data to move)
-        </Button>
+        {canSkipDataMigration(inventory) ? (
+          <Button variant="ghost" size="sm" onPress={onSkip} disabled={busy}>
+            Skip (no data to move)
+          </Button>
+        ) : null}
       </View>
     </View>
   );
@@ -217,22 +225,29 @@ function DisposeStep({
   backupDir,
   profile,
   busy,
+  isRemoving,
   onSelectScoped,
   onSelectFull,
   onDelete,
+  onRetryRemove,
   onConvert,
 }: {
   migrationResult?: DevMigrationResult;
   backupDir?: string;
   profile: NodeProfileChoice;
   busy: boolean;
+  isRemoving: boolean;
   onSelectScoped: () => void;
   onSelectFull: () => void;
   onDelete: () => void;
+  onRetryRemove: () => void;
   onConvert: () => void;
 }) {
   const hasUnresolvedIssues =
     (migrationResult?.conflictsCount ?? 0) > 0 || (migrationResult?.unreadableEntries ?? 0) > 0;
+  let deleteButtonLabel = "Delete Dev container";
+  if (busy) deleteButtonLabel = "Removing…";
+  else if (isRemoving) deleteButtonLabel = "Retry removal";
   return (
     <View style={styles.section}>
       {migrationResult ? <MigrationReceipt result={migrationResult} backupDir={backupDir} /> : null}
@@ -249,11 +264,11 @@ function DisposeStep({
           <Button
             variant="destructive"
             size="sm"
-            onPress={onDelete}
+            onPress={isRemoving ? onRetryRemove : onDelete}
             disabled={busy || hasUnresolvedIssues}
             testID="dev-migration-delete-container"
           >
-            {busy ? "Removing…" : "Delete Dev container"}
+            {deleteButtonLabel}
           </Button>
         </View>
       </View>
@@ -269,7 +284,7 @@ function DisposeStep({
             variant={profile === "scoped-user" ? "default" : "outline"}
             size="sm"
             onPress={onSelectScoped}
-            disabled={busy || hasUnresolvedIssues}
+            disabled={busy || hasUnresolvedIssues || isRemoving}
           >
             Workspace only (confined folders)
           </Button>
@@ -277,7 +292,7 @@ function DisposeStep({
             variant={profile === "full-user" ? "default" : "outline"}
             size="sm"
             onPress={onSelectFull}
-            disabled={busy || hasUnresolvedIssues}
+            disabled={busy || hasUnresolvedIssues || isRemoving}
           >
             Full access (shell + files)
           </Button>
@@ -287,7 +302,7 @@ function DisposeStep({
             variant="secondary"
             size="sm"
             onPress={onConvert}
-            disabled={busy || hasUnresolvedIssues}
+            disabled={busy || hasUnresolvedIssues || isRemoving}
             testID="dev-migration-convert-node"
           >
             {busy ? "Converting…" : "Replace with Worker"}
@@ -349,6 +364,77 @@ function DoneStep({
   );
 }
 
+function WizardStepBody({
+  step,
+  status,
+  profile,
+  busy,
+  onInspect,
+  onNextMigrate,
+  onNextDispose,
+  onMigrate,
+  onSelectScoped,
+  onSelectFull,
+  onDelete,
+  onRetryRemove,
+  onConvert,
+  onClose,
+}: {
+  step: WizardStep;
+  status: DevEnvironmentStatus | null;
+  profile: NodeProfileChoice;
+  busy: boolean;
+  onInspect: () => void;
+  onNextMigrate: () => void;
+  onNextDispose: () => void;
+  onMigrate: () => void;
+  onSelectScoped: () => void;
+  onSelectFull: () => void;
+  onDelete: () => void;
+  onRetryRemove: () => void;
+  onConvert: () => void;
+  onClose: () => void;
+}) {
+  if (step === "inspect") {
+    return (
+      <InspectStep
+        inventory={status?.migration?.inventory}
+        busy={busy}
+        onInspect={onInspect}
+        onNextMigrate={onNextMigrate}
+        onNextDispose={onNextDispose}
+      />
+    );
+  }
+  if (step === "migrate") {
+    return (
+      <MigrateStep
+        inventory={status?.migration?.inventory}
+        busy={busy}
+        onMigrate={onMigrate}
+        onSkip={onNextDispose}
+      />
+    );
+  }
+  if (step === "dispose") {
+    return (
+      <DisposeStep
+        migrationResult={status?.migration?.result}
+        backupDir={status?.migration?.backupDir}
+        profile={profile}
+        busy={busy}
+        isRemoving={status?.state === "removing"}
+        onSelectScoped={onSelectScoped}
+        onSelectFull={onSelectFull}
+        onDelete={onDelete}
+        onRetryRemove={onRetryRemove}
+        onConvert={onConvert}
+      />
+    );
+  }
+  return <DoneStep status={status} onClose={onClose} />;
+}
+
 export function DevMigrationWizard({
   visible,
   onClose,
@@ -384,11 +470,7 @@ export function DevMigrationWizard({
       setStatus(current);
       if (!current) return;
       const nextStep = initialStepFor(current);
-      if (
-        nextStep === "inspect" &&
-        !current.migration?.inventory &&
-        (current.state === "active" || current.state === "ignored")
-      ) {
+      if (shouldAutoInspectOnOpen(current, nextStep)) {
         const inspected = await client.changeDevEnvironment({
           action: "inspect-migration",
           revision: current.revision,
@@ -427,6 +509,19 @@ export function DevMigrationWizard({
     });
   }, [client, status, busy, runAction]);
 
+  const applyRemovalStatus = useCallback(
+    (next: DevEnvironmentStatus) => {
+      setStatus(next);
+      if (next.state === "removed") {
+        setStep("done");
+        onCompleted?.(next);
+      } else if (next.detail) {
+        setError(next.detail);
+      }
+    },
+    [onCompleted],
+  );
+
   const handleDeleteContainer = useCallback(() => {
     if (!client || !status || busy) return;
     void runAction(async () => {
@@ -438,16 +533,27 @@ export function DevMigrationWizard({
         destructive: true,
       });
       if (!confirmed) return;
-      const next = await client.changeDevEnvironment({
-        action: "remove",
-        revision: status.revision,
-        confirmRemoval: true,
-      });
-      setStatus(next);
-      setStep("done");
-      onCompleted?.(next);
+      applyRemovalStatus(
+        await client.changeDevEnvironment({
+          action: "remove",
+          revision: status.revision,
+          confirmRemoval: true,
+        }),
+      );
     });
-  }, [client, status, busy, onCompleted, runAction]);
+  }, [applyRemovalStatus, client, status, busy, runAction]);
+
+  const handleRetryRemoval = useCallback(() => {
+    if (!client || !status || busy) return;
+    void runAction(async () => {
+      applyRemovalStatus(
+        await client.changeDevEnvironment({
+          action: "retry",
+          revision: status.revision,
+        }),
+      );
+    });
+  }, [applyRemovalStatus, client, status, busy, runAction]);
 
   const handleConvertToNode = useCallback(() => {
     if (!client || !status || busy) return;
@@ -476,6 +582,8 @@ export function DevMigrationWizard({
   const goToMigrate = useCallback(() => setStep("migrate"), []);
   const goToDispose = useCallback(() => setStep("dispose"), []);
 
+  const alertMessage = activeWizardAlert(error, status);
+
   return (
     <AdaptiveModalSheet
       visible={visible}
@@ -495,41 +603,29 @@ export function DevMigrationWizard({
             </Text>
           </View>
         ) : null}
-        {error ? (
+        {alertMessage ? (
           <Text style={styles.errorText} accessibilityRole="alert">
-            {error}
+            {alertMessage}
           </Text>
         ) : null}
-        {client && step === "inspect" ? (
-          <InspectStep
-            inventory={status?.migration?.inventory}
+        {client ? (
+          <WizardStepBody
+            step={step}
+            status={status}
+            profile={profile}
             busy={busy}
             onInspect={handleInspect}
             onNextMigrate={goToMigrate}
             onNextDispose={goToDispose}
-          />
-        ) : null}
-        {client && step === "migrate" ? (
-          <MigrateStep
-            inventory={status?.migration?.inventory}
-            busy={busy}
             onMigrate={handleMigrateData}
-            onSkip={goToDispose}
-          />
-        ) : null}
-        {client && step === "dispose" ? (
-          <DisposeStep
-            migrationResult={status?.migration?.result}
-            backupDir={status?.migration?.backupDir}
-            profile={profile}
-            busy={busy}
             onSelectScoped={selectScoped}
             onSelectFull={selectFull}
             onDelete={handleDeleteContainer}
+            onRetryRemove={handleRetryRemoval}
             onConvert={handleConvertToNode}
+            onClose={onClose}
           />
         ) : null}
-        {client && step === "done" ? <DoneStep status={status} onClose={onClose} /> : null}
       </ScrollView>
     </AdaptiveModalSheet>
   );

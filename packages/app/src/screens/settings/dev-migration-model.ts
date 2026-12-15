@@ -1,4 +1,7 @@
-import type { DevEnvironmentStatus } from "@getpaseo/protocol/dev-environment";
+import type {
+  DevEnvironmentStatus,
+  DevMigrationInventory,
+} from "@getpaseo/protocol/dev-environment";
 
 export type WizardStep = "inspect" | "migrate" | "dispose" | "done";
 export type NodeProfileChoice = "scoped-user" | "full-user";
@@ -10,9 +13,49 @@ export function formatMigrationBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
+export function inventoryFileCount(inventory?: DevMigrationInventory): number {
+  if (!inventory) return 0;
+  return (
+    inventory.conversations +
+    inventory.journals +
+    inventory.requests +
+    inventory.uploads +
+    inventory.creations +
+    inventory.projects +
+    inventory.schedules +
+    inventory.providerFiles
+  );
+}
+
+export function canSkipDataMigration(inventory?: DevMigrationInventory): boolean {
+  if (!inventory || inventory.sourceKind === "unavailable") return false;
+  if ((inventory.unreadableEntries ?? 0) > 0) return false;
+  return inventoryFileCount(inventory) === 0;
+}
+
+export function shouldAutoInspectOnOpen(
+  status: DevEnvironmentStatus,
+  nextStep: WizardStep,
+): boolean {
+  if (nextStep !== "inspect") return false;
+  if (status.state !== "active" && status.state !== "ignored") return false;
+  const inventory = status.migration?.inventory;
+  return !inventory || inventory.sourceKind === "unavailable";
+}
+
+export function activeWizardAlert(
+  error: string | null,
+  status: DevEnvironmentStatus | null,
+): string | null {
+  if (error) return error;
+  if (status?.state === "removing" && status.detail) return status.detail;
+  return null;
+}
+
 export function initialStepFor(status: DevEnvironmentStatus | null): WizardStep {
   if (!status) return "inspect";
   if (status.state === "removed" || status.state === "converted") return "done";
+  if (status.state === "removing") return "dispose";
   if (status.migration?.stage === "migrated") return "dispose";
   return "inspect";
 }

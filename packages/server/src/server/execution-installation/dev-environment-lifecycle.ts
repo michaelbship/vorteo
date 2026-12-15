@@ -27,6 +27,7 @@ import {
   inspectLegacyDevData,
   migrateLegacyDevData,
   resolveDevMigrationSource,
+  resolveDevMigrationSourceFromContainer,
   resolveHostPaseoHome,
   verifyMigrationReceiptAndBackup,
 } from "./dev-migration.js";
@@ -205,8 +206,16 @@ class Transition {
       );
     await this.save({ state: "removed", detail: undefined });
   }
+  private async resolveMigrationSource() {
+    const direct = await resolveDevMigrationSource(this.input.config);
+    if (direct.kind !== "unavailable") return direct;
+    if (this.input.config.deployment?.containerHome) return direct;
+    const target = await this.identify().catch(() => null);
+    if (!target) return direct;
+    return resolveDevMigrationSourceFromContainer({ target, run: this.run });
+  }
   async inspectMigration() {
-    const source = await resolveDevMigrationSource(this.input.config);
+    const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const inventory = await inspectLegacyDevData({ source, hostPaseoHome });
     const prevStage = this.record.migration?.stage;
@@ -223,7 +232,7 @@ class Transition {
     });
   }
   async migrateData(request: DevEnvironmentChange) {
-    const source = await resolveDevMigrationSource(this.input.config);
+    const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const backupBaseDir = this.input.config.deployment
       ? path.join(this.input.config.deployment.installRoot, "state", "dev-migrations")
@@ -288,7 +297,7 @@ class Transition {
   }
   async assertMigrationReconciledForCutover(mode: "convert" | "remove") {
     this.assertSavedMigrationClean();
-    const source = await resolveDevMigrationSource(this.input.config);
+    const source = await this.resolveMigrationSource();
     if (source.kind === "unavailable") {
       if (
         mode === "convert" ||
