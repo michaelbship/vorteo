@@ -1,3 +1,4 @@
+import * as Clipboard from "expo-clipboard";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -27,6 +28,15 @@ const PROFILE_LABELS: Record<NodeExecutionProfile, string> = {
   "full-user": "Full access",
   "scoped-user": "Workspace only",
   "multi-tenant-system": "Legacy shared",
+};
+
+const PROFILE_DESCRIPTIONS: Record<NodeExecutionProfile, string> = {
+  "full-user":
+    "Best for your own Macs and Linux servers. Agents can run shell commands, builds, renders, and file transfers under this Worker's user account.",
+  "scoped-user":
+    "File transfers and inspection only (remote shell commands are disabled). Access is jailed to the exact folder(s) configured with --roots when installing vorteo-worker on that machine.",
+  "multi-tenant-system":
+    "Legacy multi-tenant profile. For shared hardware, run one unprivileged Full access Worker per OS user account.",
 };
 
 const ENDPOINT_EXAMPLE_HINT = "e.g. studio.tailnet.ts.net:9443 or 100.x.y.z:9443";
@@ -71,6 +81,7 @@ function formatTelemetry(node: NodeSummary): string {
 
 function parseLinkPayload(raw: string): {
   nodeId?: string;
+  name?: string;
   nodeCertPem?: string;
   profile?: NodeExecutionProfile;
   endpoint?: string;
@@ -85,11 +96,15 @@ function parseLinkPayload(raw: string): {
       prof === "full-user" || prof === "scoped-user" || prof === "multi-tenant-system"
         ? prof
         : undefined;
+    const rawEndpoint = typeof parsed.endpoint === "string" ? parsed.endpoint.trim() : "";
     const rawListenAddr = typeof parsed.listenAddr === "string" ? parsed.listenAddr.trim() : "";
     const usableEndpoint =
-      rawListenAddr && !isWildcardBindAddress(rawListenAddr) ? rawListenAddr : undefined;
+      (rawEndpoint && !isWildcardBindAddress(rawEndpoint) ? rawEndpoint : undefined) ??
+      (rawListenAddr && !isWildcardBindAddress(rawListenAddr) ? rawListenAddr : undefined);
+    const rawName = typeof parsed.name === "string" ? parsed.name.trim() : "";
     return {
       nodeId: typeof parsed.nodeId === "string" ? parsed.nodeId : undefined,
+      name: rawName || undefined,
       nodeCertPem: parsed.nodeCertPem,
       profile: validProfile,
       endpoint: usableEndpoint,
@@ -114,15 +129,15 @@ function resolveRegistrationInput(input: {
   const parsed = parseLinkPayload(input.certOrJson);
   const nodeCertPem = parsed?.nodeCertPem ?? input.certOrJson.trim();
   const targetEndpoint = input.endpoint.trim() || parsed?.endpoint || "";
-  const trimmedLabel = input.label.trim();
+  const trimmedLabel = input.label.trim() || parsed?.name || "";
   if (!trimmedLabel || !targetEndpoint || !nodeCertPem) {
     throw new Error(
-      `Provide a label, reachable Tailscale host:port endpoint (${ENDPOINT_EXAMPLE_HINT}), and node certificate or link JSON.`,
+      `Provide a worker name, link JSON (or certificate), and reachable Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT}).`,
     );
   }
   if (isWildcardBindAddress(targetEndpoint)) {
     throw new Error(
-      `Endpoint cannot be a wildcard bind address; enter the node's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}).`,
+      `Endpoint cannot be a wildcard bind address; enter the worker's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}).`,
     );
   }
   return {
@@ -145,7 +160,12 @@ function ProfileChoiceButton({
 }) {
   const handlePress = useCallback(() => onSelect(value), [onSelect, value]);
   return (
-    <Button size="sm" variant={selected ? "default" : "outline"} onPress={handlePress}>
+    <Button
+      size="sm"
+      variant={selected ? "default" : "outline"}
+      onPress={handlePress}
+      accessibilityHint={PROFILE_DESCRIPTIONS[value]}
+    >
       {PROFILE_LABELS[value]}
     </Button>
   );
@@ -180,9 +200,59 @@ function RegisterNodePanel({
   onRegister: () => void;
   onCancel: () => void;
 }) {
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const [editingEndpoint, setEditingEndpoint] = useState(false);
+
+  const parsedPayload = parseLinkPayload(certOrJson);
+  const detectedEndpoint = parsedPayload?.endpoint;
+  const effectiveProfile = parsedPayload?.profile ?? profile;
+  const showEndpointInput = editingEndpoint || !detectedEndpoint || Boolean(endpoint.trim());
+
+  const handleCopyCommand = useCallback(() => {
+    void Clipboard.setStringAsync(pairingOffer.command).then((success) => {
+      setCopiedCommand(success);
+      return success;
+    });
+  }, [pairingOffer.command]);
+
+  const handleEditEndpoint = useCallback(() => {
+    setEditingEndpoint(true);
+  }, []);
+
+  useEffect(() => {
+    if (!copiedCommand) return;
+    const timer = setTimeout(() => setCopiedCommand(false), 2000);
+    return () => clearTimeout(timer);
+  }, [copiedCommand]);
+
+  const handleCertOrJsonChange = useCallback(
+    (nextValue: string) => {
+      onChangeCertOrJson(nextValue);
+      const parsed = parseLinkPayload(nextValue);
+      if (parsed?.profile) {
+        onSelectProfile(parsed.profile);
+      }
+      if (parsed?.name && !label.trim()) {
+        onChangeLabel(parsed.name);
+      }
+    },
+    [label, onChangeCertOrJson, onChangeLabel, onSelectProfile],
+  );
+
   return (
     <View style={styles.pairBox} testID="settings-nodes-pair-box">
-      <Text style={styles.pairTitle}>1. Run on the target machine</Text>
+      <View style={styles.stepHeaderRow}>
+        <Text style={styles.pairTitle}>1. Run on the target machine</Text>
+        <Button
+          size="sm"
+          variant="outline"
+          onPress={handleCopyCommand}
+          accessibilityLabel="Copy worker link command"
+          testID="settings-nodes-copy-command-btn"
+        >
+          {copiedCommand ? "Copied" : "Copy command"}
+        </Button>
+      </View>
       <Text selectable style={styles.monoBox}>
         {pairingOffer.command}
       </Text>
@@ -191,48 +261,69 @@ function RegisterNodePanel({
         {pairingOffer.hostFingerprint.slice(0, 12)}
       </Text>
 
-      <Text style={styles.pairTitle}>2. Pin &amp; register this worker</Text>
-      <EditingTextInput
-        key={`label-${formResetKey}`}
-        style={styles.input}
-        placeholder="Worker name (e.g. Studio or Build Box)"
-        initialValue={label}
-        onChangeText={onChangeLabel}
-        testID="settings-nodes-label-input"
-      />
-      <EditingTextInput
-        key={`endpoint-${formResetKey}`}
-        style={styles.input}
-        placeholder={`Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT})`}
-        initialValue={endpoint}
-        onChangeText={onChangeEndpoint}
-        autoCapitalize="none"
-        testID="settings-nodes-endpoint-input"
-      />
-      <Text style={styles.pairHint}>
-        Enter this worker&apos;s reachable Tailscale address ({ENDPOINT_EXAMPLE_HINT}). Wildcard
-        bind addresses like 0.0.0.0:9443 in link JSON are ignored.
-      </Text>
+      <Text style={styles.pairTitle}>2. Paste output &amp; name this worker</Text>
       <EditingTextInput
         key={`cert-${formResetKey}`}
         style={styles.multilineInput}
-        placeholder="Paste output JSON from `vorteo-worker link` or node.crt PEM"
+        placeholder="Paste output JSON from `vorteo-worker link` (auto-fills endpoint & profile)"
         initialValue={certOrJson}
-        onChangeText={onChangeCertOrJson}
+        onChangeText={handleCertOrJsonChange}
         multiline
         autoCapitalize="none"
         testID="settings-nodes-cert-input"
       />
+      <EditingTextInput
+        key={`label-${formResetKey}-${parsedPayload?.name && !label.trim() ? "auto" : "manual"}`}
+        style={styles.input}
+        placeholder={
+          parsedPayload?.name
+            ? `Worker name (default: ${parsedPayload.name})`
+            : "Worker name (e.g. Studio or Build Box)"
+        }
+        initialValue={label || parsedPayload?.name || ""}
+        onChangeText={onChangeLabel}
+        testID="settings-nodes-label-input"
+      />
+      {detectedEndpoint && !showEndpointInput ? (
+        <View style={styles.stepHeaderRow}>
+          <Text style={styles.pairHint}>Detected Tailscale endpoint: {detectedEndpoint}</Text>
+          <Button size="sm" variant="ghost" onPress={handleEditEndpoint}>
+            Edit
+          </Button>
+        </View>
+      ) : (
+        <>
+          <EditingTextInput
+            key={`endpoint-${formResetKey}`}
+            style={styles.input}
+            placeholder={
+              detectedEndpoint
+                ? `Tailscale endpoint (auto: ${detectedEndpoint})`
+                : `Tailscale endpoint (${ENDPOINT_EXAMPLE_HINT})`
+            }
+            initialValue={endpoint}
+            onChangeText={onChangeEndpoint}
+            autoCapitalize="none"
+            testID="settings-nodes-endpoint-input"
+          />
+          <Text style={styles.pairHint}>
+            {detectedEndpoint
+              ? `Leave blank to use ${detectedEndpoint} from the pasted JSON, or enter a custom Tailscale address.`
+              : `Enter this worker's reachable Tailscale address (${ENDPOINT_EXAMPLE_HINT}) if not included in the link JSON.`}
+          </Text>
+        </>
+      )}
       <View style={styles.profileRow}>
         {PROFILES.map((p) => (
           <ProfileChoiceButton
             key={p}
             value={p}
-            selected={profile === p}
+            selected={effectiveProfile === p}
             onSelect={onSelectProfile}
           />
         ))}
       </View>
+      <Text style={styles.pairHint}>{PROFILE_DESCRIPTIONS[effectiveProfile]}</Text>
       <View style={styles.headerActions}>
         <Button
           variant="default"
@@ -718,6 +809,12 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     gap: theme.spacing[2],
     backgroundColor: theme.colors.surface2,
+  },
+  stepHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
   },
   pairTitle: {
     fontSize: theme.fontSize.sm,

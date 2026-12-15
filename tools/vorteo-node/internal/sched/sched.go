@@ -127,9 +127,12 @@ type PressureState struct {
 	QueuedJobs      int                    `json:"queuedJobs"`
 	PausedJobs      int                    `json:"pausedJobs,omitempty"`
 	Draining        bool                   `json:"draining"`
-	BatteryPaused   bool                   `json:"batteryPaused,omitempty"`
-	PauseOnBattery  bool                   `json:"pauseOnBattery,omitempty"`
-	Power           sys.PowerStatus        `json:"power"`
+	LocalPaused     bool                   `json:"localPaused,omitempty"`
+	BatteryPaused        bool                   `json:"batteryPaused,omitempty"`
+	PauseOnBattery       bool                   `json:"pauseOnBattery,omitempty"`
+	KeepAwakeOnAC        bool                   `json:"keepAwakeOnAC,omitempty"`
+	AwakeAssertionActive bool                   `json:"awakeAssertionActive,omitempty"`
+	Power                sys.PowerStatus        `json:"power"`
 	WorkerRSSMiB    int64                  `json:"workerRssMiB,omitempty"`
 }
 
@@ -155,6 +158,7 @@ type Scheduler struct {
 	auditLog    *audit.Logger
 	storage     *StorageGuard
 	gov         governor.HostGovernor
+	awake       *sys.AwakeController
 	sampleTick  time.Duration
 	maxLogBytes int64
 
@@ -182,6 +186,7 @@ type Scheduler struct {
 	ladderRung      int
 	lastCalmAt      time.Time
 	draining        bool
+	localPaused     bool
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
 	workerRSSMiB    int64
@@ -223,6 +228,7 @@ func New(jobsDir string, store *identity.Store, aud *audit.Logger) (*Scheduler, 
 		auditLog:      aud,
 		storage:       NewStorageGuard(store.Root, store, aud),
 		gov:           gov,
+		awake:         sys.NewAwakeController(),
 		sampleTick:    defaultSamplePeriod,
 		maxLogBytes:   defaultMaxJobLogBytes,
 		jobs:          make(map[string]*jobEntry),
@@ -259,6 +265,9 @@ func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	}
 	cfg := s.store.Config()
 	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
+	if s.awake != nil {
+		s.awake.SetActive(cfg.KeepAwakeOnAC && !power.OnBattery)
+	}
 	s.mu.Lock()
 	prev := s.batteryPaused
 	s.powerStatus = power
@@ -321,8 +330,11 @@ func (s *Scheduler) Start(ctx context.Context) {
 	}()
 }
 
-// Stop stops background monitoring loops.
+// Stop stops background monitoring loops and releases any sleep assertion.
 func (s *Scheduler) Stop() {
+	if s.awake != nil {
+		s.awake.SetActive(false)
+	}
 	select {
 	case <-s.stopCh:
 	default:
@@ -331,11 +343,23 @@ func (s *Scheduler) Stop() {
 }
 
 // SetDraining pauses admitting new queued jobs while allowing active jobs to finish.
+// Used by remote Hosts with the drain capability; cannot clear a local owner pause.
 func (s *Scheduler) SetDraining(drain bool) {
 	s.mu.Lock()
 	s.draining = drain
 	s.mu.Unlock()
 	if !drain {
+		s.dispatch()
+	}
+}
+
+// SetLocalPaused toggles a local owner pause from the private control socket.
+// Remote Hosts calling SetDraining cannot clear this flag.
+func (s *Scheduler) SetLocalPaused(paused bool) {
+	s.mu.Lock()
+	s.localPaused = paused
+	s.mu.Unlock()
+	if !paused {
 		s.dispatch()
 	}
 }
@@ -481,9 +505,12 @@ func (s *Scheduler) PressureStatus() PressureState {
 		QueuedJobs:      len(s.queue),
 		PausedJobs:      pausedJobs,
 		Draining:        s.draining,
-		BatteryPaused:   s.batteryPaused,
-		PauseOnBattery:  cfg.PauseOnBattery,
-		Power:           s.powerStatus,
+		LocalPaused:     s.localPaused,
+		BatteryPaused:        s.batteryPaused,
+		PauseOnBattery:       cfg.PauseOnBattery,
+		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
+		AwakeAssertionActive: s.awake != nil && s.awake.Active(),
+		Power:                s.powerStatus,
 		WorkerRSSMiB:    rssSum,
 	}
 }
@@ -1025,7 +1052,7 @@ func scheduleGuardedKill(pgid int, delay time.Duration, done <-chan struct{}) {
 func (s *Scheduler) dispatch() {
 	for {
 		s.mu.Lock()
-		if s.draining || s.batteryPaused || len(s.queue) == 0 || s.ladderRung >= 3 {
+		if s.draining || s.localPaused || s.batteryPaused || len(s.queue) == 0 || s.ladderRung >= 3 {
 			s.mu.Unlock()
 			return
 		}
@@ -1309,6 +1336,9 @@ func (s *Scheduler) sampleAndMaintain() {
 	}
 	cfg := s.store.Config()
 	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
+	if s.awake != nil {
+		s.awake.SetActive(cfg.KeepAwakeOnAC && !power.OnBattery)
+	}
 
 	var ownRSSMiB int64
 	for _, j := range runningCopy {

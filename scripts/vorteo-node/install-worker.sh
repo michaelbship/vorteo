@@ -24,6 +24,7 @@ PINNED_VERSION="${VORTEO_WORKER_VERSION:-${VORTEO_NODE_VERSION:-}}"
 PINNED_SHA256="${VORTEO_WORKER_SHA256:-${VORTEO_NODE_SHA256:-}}"
 LOCAL_BINARY="${VORTEO_WORKER_BINARY:-${VORTEO_NODE_BINARY:-}}"
 REGISTER_SERVICE="${VORTEO_NODE_REGISTER_SERVICE:-1}"
+INSTALL_MENUBAR="${VORTEO_WORKER_MENU_BAR:-auto}"
 
 YES_FLAG=0
 NON_INTERACTIVE=0
@@ -60,6 +61,8 @@ Worker configuration:
   --state <dir>             Private state directory (default: ~/.vorteo-node)
   --bin <path>              Destination binary symlink (default: ~/.local/bin/vorteo-worker)
   --no-service              Skip LaunchAgent / systemd user service registration
+  --menu-bar                Install macOS menu bar status monitor (default on macOS)
+  --no-menu-bar             Skip macOS menu bar status monitor installation
 
 Artifact source:
   --channel <beta|stable>   Release channel (default: beta)
@@ -147,6 +150,8 @@ while [ "$#" -gt 0 ]; do
     --uninstall) UNINSTALL_MODE=1; shift ;;
     --purge) PURGE_MODE=1; shift ;;
     --no-service) REGISTER_SERVICE="0"; shift ;;
+    --menu-bar) INSTALL_MENUBAR="1"; shift ;;
+    --no-menu-bar) INSTALL_MENUBAR="0"; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "Unknown option: $1" >&2
@@ -449,4 +454,75 @@ INSTALL_ARGS=(install --state "$STATE_DIR" --channel "$CHANNEL" --governor "$GOV
 [ "$REPAIR_MODE" = "1" ] && INSTALL_ARGS+=(--repair)
 [ "$REGISTER_SERVICE" = "0" ] && INSTALL_ARGS+=(--no-service)
 
-exec_installer "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"
+install_macos_menubar() {
+  [ "$OS" = "darwin" ] || return 0
+  [ "$REGISTER_SERVICE" = "1" ] || return 0
+  [ "$DEMO_MODE" != "1" ] || return 0
+  [ "$UNINSTALL_MODE" != "1" ] || return 0
+
+  local want="$INSTALL_MENUBAR"
+  if [ "$want" = "auto" ]; then
+    want="1"
+    if [ "$YES_FLAG" != "1" ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
+      { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
+      printf "\nInstall Vorteo Worker menu bar monitor (shows queue/load, pause & battery controls)? [Y/n] "
+      local reply=""
+      IFS= read -r reply </dev/tty || reply=""
+      case "$reply" in
+        [nN]|[nN][oO]) want="0" ;;
+        *) want="1" ;;
+      esac
+    fi
+  fi
+  [ "$want" = "1" ] || return 0
+
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "Note: Xcode Command Line Tools (swiftc) not found; skipping optional macOS menu bar monitor." >&2
+    echo "      Run 'xcode-select --install' and rerun this installer to add the menu bar monitor." >&2
+    return 0
+  fi
+
+  local menubar_src=""
+  local script_dir=""
+  if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -x "${script_dir}/../../tools/vorteo-node/macos/VorteoWorkerMenuBar/build.sh" ]; then
+      menubar_src="${script_dir}/../../tools/vorteo-node/macos/VorteoWorkerMenuBar"
+    fi
+  fi
+
+  if [ -z "$menubar_src" ] && [ -n "${BASE_URL:-}" ] && [ -f "${TMP_DIR}/SHA256SUMS.txt" ]; then
+    local mb_asset="vorteo-worker-menubar-src.tar.gz"
+    if awk -v f="$mb_asset" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt"; then
+      if curl -fsSL "${BASE_URL}/${mb_asset}" -o "${TMP_DIR}/${mb_asset}"; then
+        verify_checksums_file "${TMP_DIR}/SHA256SUMS.txt" "${TMP_DIR}/${mb_asset}" "$mb_asset"
+        mkdir -p "${TMP_DIR}/menubar-extract"
+        tar -xzf "${TMP_DIR}/${mb_asset}" -C "${TMP_DIR}/menubar-extract"
+        if [ -x "${TMP_DIR}/menubar-extract/VorteoWorkerMenuBar/build.sh" ]; then
+          menubar_src="${TMP_DIR}/menubar-extract/VorteoWorkerMenuBar"
+        fi
+      fi
+    fi
+  fi
+
+  if [ -z "$menubar_src" ]; then
+    return 0
+  fi
+
+  echo "Installing Vorteo Worker menu bar monitor to ~/Applications/Vorteo Worker.app..."
+  if bash "${menubar_src}/build.sh" --output "${HOME}/Applications" --version "${VERSION}" --register-login --launch; then
+    echo "Menu bar monitor active (opens automatically at login)."
+  else
+    echo "Warning: menu bar monitor build failed; background Worker daemon remains active." >&2
+  fi
+}
+
+# Run the Worker CLI installer (reattaching /dev/tty when piped), then install the
+# macOS menu bar monitor when enabled.
+if [ ! -t 0 ] && [ "$NON_INTERACTIVE" != "1" ] && [ -z "${CLAUDECODE-}" ] &&
+  { [ -t 1 ] || [ -t 2 ]; } && (exec </dev/tty) 2>/dev/null; then
+  "${STATE_DIR}/current" "${INSTALL_ARGS[@]}" </dev/tty
+else
+  "${STATE_DIR}/current" "${INSTALL_ARGS[@]}"
+fi
+install_macos_menubar
