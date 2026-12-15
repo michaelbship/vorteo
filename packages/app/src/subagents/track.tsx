@@ -321,6 +321,7 @@ function SubagentsGroup({
     expanded && panelActive,
   );
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
+
   // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
   // The same rows the fold names, so a failed worker is never counted as finished.
   const finishedCount = groups.finished.length;
@@ -654,18 +655,19 @@ export function ArchiveFinishedRow({
   if (status.kind === "archiving")
     actionLabel = `Clearing ${status.completedCount}/${status.totalCount}`;
   if (inline) {
+    // In the card heading the action is its icon alone, so the card's name keeps its room. The
+    // tooltip carries the label and count, as the heading's other icon buttons do.
     return (
       <TaskCardAction
+        iconOnly
         onPress={onPress}
         disabled={disabled}
         loading={status.kind === "archiving"}
         testID="subagents-track-archive-finished"
         leftIcon={BrushCleaning}
-        tooltipDescription={`${actionLabel}. Clears finished sub-agents from this track. Running sub-agents remain.`}
-        accessibilityLabel={t("subagents.archiveFinishedAction")}
-      >
-        {actionLabel}
-      </TaskCardAction>
+        accessibilityLabel={actionLabel}
+        tooltipDescription="Clears finished sub-agents from this track. Running sub-agents remain."
+      />
     );
   }
 

@@ -25,6 +25,10 @@ export const DevMigrationInventorySchema = z.object({
   python3Detail: z.string().optional(),
   devContainerRunning: z.boolean().optional(),
   runningAgents: z.array(z.string()).optional(),
+  /** Full IDs of the running Dev agents, in the order of `runningAgents`. */
+  runningAgentIds: z.array(z.string()).optional(),
+  /** The Dev daemon could not be asked, so the running agents are not known. */
+  runningAgentsUnknown: z.boolean().optional(),
 });
 export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
@@ -103,7 +107,19 @@ export const DevEnvironmentStatusSchema = z.object({
   activationPending: z.boolean().optional(),
   capabilities: z
     .object({
+      // COMPAT(devMigrationExcludeAllConflicts): added 2026-12-14; the app sends
+      // excludeAllConflicts only when advertised. Remove the gate after 2027-06-14.
       excludeAllConflicts: z.boolean().optional(),
+      // COMPAT(devMigrationStopContainer): added 2026-12-15. The Host stops and starts the Dev
+      // container itself when the owner confirms; the app sends confirmStopContainer,
+      // acknowledgedRunningAgents and acknowledgedAgentsUnknown only when advertised, and a
+      // Host that advertises it also reports runningAgentIds and runningAgentsUnknown in the
+      // inventory. Remove the gate after 2027-06-15.
+      stopContainer: z.boolean().optional(),
+      // COMPAT(devMigrationQuitDocker): added 2026-12-15. The Host can quit Docker Desktop after
+      // the Dev container is removed; the app sends the quit-docker action only when advertised.
+      // Remove the gate after 2027-06-15.
+      quitDocker: z.boolean().optional(),
     })
     .optional(),
   migration: DevMigrationStateSchema.optional(),
@@ -120,6 +136,8 @@ export const DevEnvironmentChangeSchema = z
       "inspect-migration",
       "migrate-data",
       "convert-to-node",
+      // Send only when status.capabilities.quitDocker is advertised; older Hosts reject it.
+      "quit-docker",
     ]),
     revision: z.string().min(1),
     confirmRemoval: z.literal(true).optional(),
@@ -131,6 +149,24 @@ export const DevEnvironmentChangeSchema = z
     excludeAllConflicts: z.literal(true).optional(),
     clearExcludedPaths: z.array(z.string().min(1)).max(5000).optional(),
     resetExclusions: z.literal(true).optional(),
+    /**
+     * The owner was told the running Dev container will be stopped (interrupting any running Dev
+     * agents) and confirmed. Send only when status.capabilities.stopContainer is advertised.
+     */
+    confirmStopContainer: z.literal(true).optional(),
+    /**
+     * Full IDs of the running Dev agents named in the confirmation the owner accepted. The Host
+     * refuses the stop when an agent is running that is not listed, so new work is never
+     * interrupted unseen.
+     */
+    acknowledgedRunningAgents: z.array(z.string().min(1)).max(200).optional(),
+    /**
+     * The owner was told that Dev could not be asked which agents are running and confirmed
+     * anyway. Without it the Host refuses to stop a Dev daemon it could not ask.
+     */
+    acknowledgedAgentsUnknown: z.literal(true).optional(),
+    /** The owner confirmed quitting Docker Desktop on the Host. */
+    confirmQuitDocker: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
@@ -145,6 +181,24 @@ export const DevEnvironmentChangeSchema = z
         "Skip-unavailable acknowledgement is only valid when removing or retrying removal of the Dev environment.",
     },
   )
+  .refine(
+    (input) =>
+      input.confirmStopContainer !== true ||
+      input.action === "migrate-data" ||
+      input.action === "remove" ||
+      input.action === "retry",
+    { message: "Stopping the Dev container is only valid when migrating or removing it." },
+  )
+  .refine(
+    (input) =>
+      (input.acknowledgedRunningAgents === undefined &&
+        input.acknowledgedAgentsUnknown === undefined) ||
+      input.confirmStopContainer === true,
+    { message: "Acknowledged agents are only valid with a confirmed container stop." },
+  )
+  .refine((input) => (input.action === "quit-docker") === (input.confirmQuitDocker === true), {
+    message: "Confirm quitting Docker only with the quit-docker action.",
+  })
   .refine((input) => (input.action === "convert-to-node") === (input.confirmConvert === true), {
     message: "Confirm conversion only when converting the Dev container to an Execution Node.",
   })

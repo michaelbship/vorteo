@@ -340,7 +340,8 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     requiresHost: true,
   },
   {
-    // Last in Agents: it renders inside the section's collapsed Advanced group.
+    // Last in Agents: it renders inside the section's collapsed Advanced group, together with
+    // the terminal agent hooks row.
     id: "agents.metadata",
     section: "agents",
     label: "Metadata generation",
@@ -910,7 +911,8 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
   },
   {
     id: "terminal.profiles.hooks",
-    pane: "terminal.profiles",
+    // Renders in the Agents section's single Advanced group, which the metadata pane hosts.
+    pane: "agents.metadata",
     label: "Enable terminal agent hooks",
     keywords: ["notifications", "status", "terminal agents"],
     scope: environment,

@@ -20,6 +20,12 @@ export const STATUS_RING_SIZE =
 export const STATUS_RING_HALO_INSET = 1;
 export const STATUS_RING_FRAME_SIZE = STATUS_RING_SIZE + STATUS_RING_HALO_INSET * 2;
 
+// On an icon's corner the ring has no centre dot, so the whole circle reads as the mark and the
+// full-size ring looks nearly as large as a small icon. There it is drawn at the footprint of
+// the corner dot it stands in for (8pt), with the same knockout margin around it.
+export const STATUS_RING_CORNER_SIZE = 8;
+export const STATUS_RING_CORNER_FRAME_SIZE = STATUS_RING_CORNER_SIZE + STATUS_RING_HALO_INSET * 2;
+
 // The track and the sweep riding it are the same color and differ only here. The track is low
 // enough that the sweep is unmistakably the thing moving, high enough that the ring still reads
 // as a ring when the sweep is on the far side of it. The sweep is held off full so the centre
@@ -45,8 +51,9 @@ export function getStatusRingRotation(nowMs: number, periodMs = STATUS_RING_PERI
  *
  * The dots this replaces are pinned to an icon's bottom-right corner rather than centred in a
  * slot, so growing them in place would walk the indicator off the corner. Callers keep their
- * existing dot offset and pass it through here to grow around the same centre point.
+ * existing dot offset and pass it through here to grow around the same centre point. Corner
+ * rings use the smaller corner frame.
  */
 export function getStatusRingOffset(dotOffset: number, dotSize: number): number {
-  return dotOffset - (STATUS_RING_FRAME_SIZE - dotSize) / 2;
+  return dotOffset - (STATUS_RING_CORNER_FRAME_SIZE - dotSize) / 2;
 }

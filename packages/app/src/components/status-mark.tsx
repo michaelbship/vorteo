@@ -104,6 +104,8 @@ export function StatusMark({
           tone={tone === "lit" ? undefined : (tone ?? "working")}
           tempo="calm"
           backdrop={halo && surface !== "popover" ? surface : null}
+          // On an icon's corner the ring takes the corner dot's footprint, not the full size.
+          size={halo ? "corner" : undefined}
         />
       );
     case "hourglass":

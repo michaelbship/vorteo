@@ -49,11 +49,10 @@ interface GlobalCardLayout {
   /** Expanded cards whose body currently overflows and scrolls. */
   scrolling: ReadonlySet<GlobalCardKind>;
   setScrolling: (kind: GlobalCardKind, scrolling: boolean) => void;
-  /**
-   * Trailing non-collapsible update rows rendered inside the global section stack. Nothing sets
-   * it since the update card moved into the System section (11 December); kept, harmless.
-   */
+  /** Trailing non-collapsible update rows rendered inside the global section stack. */
   setTrailingContentShown: (shown: boolean) => void;
+  /** Their measured height, which the sections' shared budget gives up. */
+  reportTrailingContentHeight: (height: number) => void;
   /** A card's own cap as a share of the sidebar height, replacing the default share. */
   reportBodyShare: (kind: GlobalCardKind, share: number | undefined) => void;
   /** Per-card allocated height ceiling and drag limit from the shared sidebar budget. */
@@ -69,6 +68,7 @@ export const GlobalCardLayoutContext = createContext<GlobalCardLayout>({
   scrolling: new Set(),
   setScrolling: () => {},
   setTrailingContentShown: () => {},
+  reportTrailingContentHeight: () => {},
   reportBodyShare: () => {},
   allocations: {},
   reportDraggedHeight: () => {},

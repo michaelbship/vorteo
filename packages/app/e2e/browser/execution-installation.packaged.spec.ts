@@ -4768,7 +4768,8 @@ test("shared policy saves preserve drafts and show retryable errors", async ({ p
       property: "autoArchiveAfterMerge",
     },
     {
-      section: "terminals",
+      // Hooks live in the Agents section's Advanced group, which the metadata pane hosts.
+      section: "metadata",
       card: "host-page-terminal-agent-hooks-card",
       property: "enableTerminalAgentHooks",
     },
