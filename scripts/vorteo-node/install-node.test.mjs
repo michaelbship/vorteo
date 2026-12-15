@@ -761,10 +761,7 @@ test(
         );
         return {
           daemon: existsSync(path.join(stateDir, "config.json")),
-          // Installed and recorded as a release's app, which is what lets updates manage it.
-          tray:
-            existsSync(path.join(stateDir, "tray", "vorteo-node-tray")) &&
-            existsSync(path.join(stateDir, "companion-managed.json")),
+          tray: existsSync(path.join(stateDir, "tray", "vorteo-node-tray")),
         };
       };
 

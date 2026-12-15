@@ -262,7 +262,7 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 		t.Fatalf("a local build was modified: %q", string(got))
 	}
 	// The installer records the app it put there; from then on updates manage it.
-	recordCompanionManaged("darwin", stateDir, liveApp)
+	recordCompanionManaged(stateDir, liveApp)
 
 	staged, note = StageCompanionFromManifest(context.Background(), "darwin", "arm64", stateDir, homeDir, payload, srv.Client())
 	if staged == "" || note != "" {
@@ -273,7 +273,7 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 	hooks := &CompanionSwapHooks{
 		IsRunning: func(string) bool { return true },
 		Stop:      func(string) { stopped++ },
-		Launch:    func(string, string, string) error { launched++; return nil },
+		Launch:    func(string) error { launched++; return nil },
 	}
 	rec = ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.16", "att-1", hooks)
 	if rec.State != "updated" || stopped != 1 || launched != 1 {
@@ -290,11 +290,10 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 		t.Fatalf("expected idempotent replay, got rec=%+v launched=%d", recAgain, launched)
 	}
 
-	// 3. The replaced app is kept beside the live one, and a release with nothing staged
-	// leaves the installed app alone and says so.
-	prev, err := os.ReadFile(filepath.Join(homeDir, "Applications", ".Vorteo Node.app.previous", "Contents", "MacOS", "VorteoNodeMenuBar"))
-	if err != nil || string(prev) != "old-binary-v1" {
-		t.Fatalf("expected the previous app kept, got %q err=%v", string(prev), err)
+	// 3. Once the new app is confirmed running the replaced bundle is removed, and a release
+	// with nothing staged leaves the installed app alone and says so.
+	if _, err := os.Stat(filepath.Join(homeDir, "Applications", ".Vorteo Node.app.previous")); err == nil {
+		t.Fatalf("the replaced app should be removed once the new one is confirmed running")
 	}
 	recNone := ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.17", "att-2", hooks)
 	if recNone.State != "unchanged" || launched != 1 {
@@ -319,7 +318,7 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 		// Running before the swap; after the new app is launched it never appears.
 		IsRunning:  func(string) bool { return relaunched == 0 },
 		Stop:       func(string) {},
-		Launch:     func(string, string, string) error { relaunched++; return nil },
+		Launch:     func(string) error { relaunched++; return nil },
 		LaunchWait: 50 * time.Millisecond,
 	}
 	recDead := ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.18", "att-3", dead)
@@ -328,5 +327,41 @@ func TestStageAndApplyCompanionSkipsWhenNotInstalledAndSwapsOnlyOnce(t *testing.
 	}
 	if got, _ := os.ReadFile(filepath.Join(liveApp, "Contents", "MacOS", "VorteoNodeMenuBar")); string(got) != "new-binary-v2" {
 		t.Fatalf("expected the previous app back in place, got %q", string(got))
+	}
+	// The same attempt coming round again (the next daemon start) tries once more, in case the
+	// failure was passing; this time the app comes up. A third time is a no-op.
+	retryLaunches := 0
+	alive := &CompanionSwapHooks{
+		IsRunning: func(string) bool { return true },
+		Stop:      func(string) {},
+		Launch:    func(string) error { retryLaunches++; return nil },
+	}
+	recRetry := ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.18", "att-3", alive)
+	if recRetry.State != "updated" || !recRetry.Retried || retryLaunches != 1 {
+		t.Fatalf("expected one retry to succeed, got rec=%+v launches=%d", recRetry, retryLaunches)
+	}
+	if got, _ := os.ReadFile(filepath.Join(liveApp, "Contents", "MacOS", "VorteoNodeMenuBar")); string(got) != "new-binary-v3" {
+		t.Fatalf("expected v3 after the retry, got %q", string(got))
+	}
+	if ApplyStagedCompanion("darwin", stateDir, homeDir, "26.12.18", "att-3", alive); retryLaunches != 1 {
+		t.Fatalf("an attempt already handled must not swap again")
+	}
+
+	// 5. The signed size is enforced, and Linux is out of scope for now: nothing staged or
+	// touched there even with an archive in the manifest.
+	wrongSize := payload3
+	wrongSize.Version = "26.12.19"
+	wrongSize.CompanionArtifacts = map[string]Artifact{
+		"darwin/arm64": {URL: srv.URL + "/v3/menubar.tar.gz", SHA256: sum3, Size: int64(len(raw3)) + 1},
+		"linux/arm64":  {URL: srv.URL + "/v3/menubar.tar.gz", SHA256: sum3, Size: int64(len(raw3))},
+	}
+	if staged, note := StageCompanionFromManifest(context.Background(), "darwin", "arm64", stateDir, homeDir, wrongSize, srv.Client()); staged != "" || !strings.Contains(note, "size mismatch") {
+		t.Fatalf("expected a size mismatch to be refused, got staged=%q note=%q", staged, note)
+	}
+	if staged, _ := StageCompanionFromManifest(context.Background(), "linux", "arm64", stateDir, homeDir, wrongSize, srv.Client()); staged != "" {
+		t.Fatalf("Linux companion updates are out of scope, got staged=%q", staged)
+	}
+	if rec := ApplyStagedCompanion("linux", stateDir, homeDir, "26.12.19", "att-linux", nil); rec.State != "skipped" {
+		t.Fatalf("expected Linux to be skipped, got %+v", rec)
 	}
 }

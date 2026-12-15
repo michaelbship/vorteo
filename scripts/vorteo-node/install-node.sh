@@ -268,8 +268,7 @@ sha256_file() {
   fi
 }
 
-# Records which companion app (menu bar or tray) a release put on this machine, by the hash of
-# its executable. Daemon updates replace only an app that still matches this record, so an app
+# Records that a release put the menu bar app on this machine, by the hash of its executable. Daemon updates replace only an app that still matches this record, so an app
 # the owner built locally, or one built from source here, is never overwritten by an update.
 record_companion_managed() {
   local exe="$1"
@@ -751,7 +750,6 @@ install_linux_tray() {
     return 0
   fi
 
-  record_companion_managed "$live_tray"
   if [ "$REGISTER_SERVICE" != "1" ]; then
     echo "Linux tray monitor installed at ${live_tray} (login entry skipped under --no-service)."
     return 0

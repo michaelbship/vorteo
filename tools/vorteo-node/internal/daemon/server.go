@@ -29,6 +29,7 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/transfer"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/updater"
 )
 
 type ctxKeyPeer struct{}
@@ -44,14 +45,16 @@ type NodeDaemon struct {
 	FS        *fsops.Handler
 	Transfers *transfer.Manager
 
-	mux             *http.ServeMux
-	toolchains      map[string]string
-	updater         *updateCoordinator
-	activeTransfers atomic.Int64
-	mu              sync.RWMutex
-	httpServer      *http.Server
-	peerSeenMu      sync.RWMutex
-	peerLastSeen    map[string]time.Time
+	mux        *http.ServeMux
+	toolchains map[string]string
+	updater    *updateCoordinator
+	// companionApplyFn replaces the companion app swap in tests.
+	companionApplyFn func(goos, stateDir, homeDir, version, attemptID string) updater.CompanionSyncRecord
+	activeTransfers  atomic.Int64
+	mu               sync.RWMutex
+	httpServer       *http.Server
+	peerSeenMu       sync.RWMutex
+	peerLastSeen     map[string]time.Time
 }
 
 // New initializes all subsystems from an opened identity.Store.

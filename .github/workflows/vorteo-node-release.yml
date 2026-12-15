@@ -201,9 +201,10 @@ jobs:
 
   publish:
     needs: [prepare, build-darwin, build-linux, build-tray-linux, build-menubar-darwin]
-    # The two companion jobs are optional: publish whenever the daemon builds succeeded.
+    # The two companion jobs are optional: publish whenever the daemon builds succeeded. Not
+    # always(): a cancelled run must not sign and publish.
     if: >-
-      always() &&
+      !cancelled() &&
       needs.prepare.result == 'success' &&
       needs.build-darwin.result == 'success' &&
       needs.build-linux.result == 'success'
@@ -270,12 +271,11 @@ jobs:
               };
             }
             fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
-            // Companion apps are listed only when their optional build job produced them.
+            // The menu bar app is listed only when its optional build job produced it. The Linux
+            // tray is published but not listed: an update does not replace it yet.
             const companionFiles = {
               "darwin/arm64": "vorteo-node-menubar-darwin-arm64.tar.gz",
               "darwin/amd64": "vorteo-node-menubar-darwin-amd64.tar.gz",
-              "linux/amd64": "vorteo-node-tray-linux-amd64.tar.gz",
-              "linux/arm64": "vorteo-node-tray-linux-arm64.tar.gz",
             };
             const companions = {};
             for (const [p, file] of Object.entries(companionFiles)) {

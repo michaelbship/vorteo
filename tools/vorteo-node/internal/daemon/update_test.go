@@ -1568,3 +1568,75 @@ func TestSF2WatchdogLockCapPreventsForeverDrainOnStuckLockHolder(t *testing.T) {
 		t.Fatalf("SF2 audits: applied=%d failed=%d, want 0/1", a, f)
 	}
 }
+
+// The companion app follows a daemon update only once that update is terminal, applied, and for
+// the version now running. Anything else does nothing, and a panic in the swap is contained.
+func TestCompanionSyncGateAndPanicContainment(t *testing.T) {
+	stateDir := t.TempDir()
+	store, err := identity.Init(stateDir, identity.Config{
+		Name:       "companion-gate",
+		Profile:    protocol.ProfileFullUser,
+		AuditMode:  protocol.AuditModeBuffered,
+		ListenAddr: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	calls := 0
+	d.companionApplyFn = func(_, _, _, _, _ string) updater.CompanionSyncRecord {
+		calls++
+		return updater.CompanionSyncRecord{State: "updated"}
+	}
+	applied := updater.ApplyResult{AttemptID: "att-1", NewVersion: BuildVersion, NewTarget: "x"}
+	persist := func(res updater.ApplyResult) {
+		t.Helper()
+		if err := updater.PersistPendingUpdate(stateDir, res); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// No update on record.
+	d.syncCompanionAfterReconcile()
+	// Rolled back, failed, or for another version.
+	rolledBack := applied
+	rolledBack.RolledBack = true
+	persist(rolledBack)
+	d.syncCompanionAfterReconcile()
+	failed := applied
+	failed.Error = "health check failed"
+	persist(failed)
+	d.syncCompanionAfterReconcile()
+	other := applied
+	other.NewVersion = "99.0.0"
+	persist(other)
+	d.syncCompanionAfterReconcile()
+	// Applied for this version, but an update is still pending.
+	persist(applied)
+	if err := updater.SavePendingTransition(stateDir, updater.PendingTransition{AttemptID: "att-2"}); err != nil {
+		t.Fatal(err)
+	}
+	d.syncCompanionAfterReconcile()
+	if calls != 0 {
+		t.Fatalf("the companion app was touched %d time(s) without a confirmed update", calls)
+	}
+	// Terminal and applied for the running version: now it runs.
+	if err := updater.ClearPendingTransition(stateDir); err != nil {
+		t.Fatal(err)
+	}
+	d.syncCompanionAfterReconcile()
+	if calls != 1 {
+		t.Fatalf("expected the companion sync to run once, ran %d", calls)
+	}
+	// A panic in the swap is contained and recorded against the attempt.
+	d.companionApplyFn = func(_, _, _, _, _ string) updater.CompanionSyncRecord { panic("boom") }
+	d.syncCompanionAfterReconcile()
+	rec := updater.LoadCompanionSync(stateDir)
+	if rec == nil || rec.State != "failed" || rec.AttemptID != "att-1" || !rec.Retried {
+		t.Fatalf("expected the panic recorded as a handled failure, got %+v", rec)
+	}
+}

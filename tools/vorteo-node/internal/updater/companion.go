@@ -14,26 +14,51 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 )
+
+// The companion is the macOS menu bar app. A Node update brings it along, under these rules:
+//
+//   - It is staged before the daemon swap (bounded, best effort) and installed only after the
+//     daemon update is confirmed. Until then the installed app is untouched, so a daemon
+//     rollback has nothing to restore.
+//   - Nothing here returns an error to the update path. A companion problem is recorded in
+//     last-companion-sync.json and the daemon update stands.
+//   - Only an app a release put there is replaced (see CompanionManaged), and a machine with no
+//     app never gets one.
+//
+// Linux has a tray, but an update does not replace it yet: restarting it needs the desktop
+// session's environment, which the daemon's user service does not have. Rerun the installer
+// with --tray to update it.
 
 const (
 	maxCompanionArchiveBytes  int64 = 64 << 20  // 64 MiB download cap
 	maxCompanionUnpackedBytes int64 = 128 << 20 // 128 MiB unpacked cap
 	maxCompanionFileCount     int   = 256       // tar bomb file cap
 	companionDownloadTimeout        = 20 * time.Second
+	// A menu bar app can be slow to appear on a busy machine, and nothing waits on it.
+	companionLaunchWait = 30 * time.Second
 )
 
-// CompanionSyncRecord persists the latest non-fatal companion sync attempt (macOS menu bar / Linux tray).
+// CompanionUpdateSupported reports whether an update replaces the companion on this OS.
+func CompanionUpdateSupported(goos string) bool { return goos == "darwin" }
+
+// CompanionSyncRecord persists the latest companion sync attempt.
 type CompanionSyncRecord struct {
 	AttemptID     string `json:"attemptId,omitempty"`
 	TargetVersion string `json:"targetVersion,omitempty"`
-	State         string `json:"state"` // "updated" | "restored" | "skipped" | "unchanged" | "failed"
+	State         string `json:"state"` // "updated" | "skipped" | "unchanged" | "failed"
 	Note          string `json:"note,omitempty"`
-	UpdatedAt     int64  `json:"updatedAt"`
+	// Retried is set once a failed swap has been tried again on a later start.
+	Retried   bool  `json:"retried,omitempty"`
+	UpdatedAt int64 `json:"updatedAt"`
 }
 
 func companionSyncPath(stateDir string) string {
@@ -67,32 +92,33 @@ func SaveCompanionSync(stateDir string, rec CompanionSyncRecord) error {
 	return os.Rename(tmp, companionSyncPath(stateDir))
 }
 
-// CompanionLivePaths returns (livePath, previousPath, expectedTopEntry, processName) for the given OS.
-func CompanionLivePaths(goos, stateDir, homeDir string) (livePath, prevPath, topEntry, procName string) {
-	switch goos {
-	case "darwin":
-		appsDir := filepath.Join(homeDir, "Applications")
-		return filepath.Join(appsDir, "Vorteo Node.app"),
-			filepath.Join(appsDir, ".Vorteo Node.app.previous"),
-			"Vorteo Node.app",
-			"VorteoNodeMenuBar"
-	case "linux":
-		trayDir := filepath.Join(stateDir, "tray")
-		return filepath.Join(trayDir, "vorteo-node-tray"),
-			filepath.Join(trayDir, ".vorteo-node-tray.previous"),
-			"vorteo-node-tray",
-			"vorteo-node-tray"
-	default:
-		return "", "", "", ""
+// CompanionLivePaths returns the installed app's path, where the replaced app is kept, and the
+// single top-level entry its archive must contain. Empty where an update does not manage one.
+func CompanionLivePaths(goos, stateDir, homeDir string) (livePath, prevPath, topEntry string) {
+	if !CompanionUpdateSupported(goos) {
+		return "", "", ""
 	}
+	appsDir := filepath.Join(homeDir, "Applications")
+	return filepath.Join(appsDir, "Vorteo Node.app"),
+		filepath.Join(appsDir, ".Vorteo Node.app.previous"),
+		"Vorteo Node.app"
 }
 
-// companionExecutable is the file whose hash identifies an installed companion build.
-func companionExecutable(goos, livePath string) string {
-	if goos == "darwin" {
-		return filepath.Join(livePath, "Contents", "MacOS", "VorteoNodeMenuBar")
+// companionExecutable is the file whose hash identifies an installed companion build, and whose
+// path identifies its running process.
+func companionExecutable(livePath string) string {
+	return filepath.Join(livePath, "Contents", "MacOS", "VorteoNodeMenuBar")
+}
+
+// StagedCompanionPath is where a release's app waits: beside the installed app, so installing
+// it is a rename within one directory (a state directory on another volume would make a rename
+// from there fail).
+func StagedCompanionPath(goos, stateDir, homeDir, version string) string {
+	livePath, _, topEntry := CompanionLivePaths(goos, stateDir, homeDir)
+	if livePath == "" {
+		return ""
 	}
-	return livePath
+	return filepath.Join(filepath.Dir(livePath), "."+topEntry+".staged-"+version)
 }
 
 func companionManagedPath(stateDir string) string {
@@ -116,11 +142,22 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// CompanionInstalled reports whether a companion app is installed. An update never installs
+// one on a machine that has none (--no-menu-bar, or the app removed).
+func CompanionInstalled(goos, stateDir, homeDir string) bool {
+	livePath, _, _ := CompanionLivePaths(goos, stateDir, homeDir)
+	if livePath == "" {
+		return false
+	}
+	_, err := os.Stat(livePath)
+	return err == nil
+}
+
 // CompanionManaged reports whether the installed companion is the one a release put there: the
 // installer and each update record the hash of its executable. An app the owner built locally,
 // or built from source by the installer, does not match and is never replaced by an update.
 func CompanionManaged(goos, stateDir, homeDir string) bool {
-	livePath, _, _, _ := CompanionLivePaths(goos, stateDir, homeDir)
+	livePath, _, _ := CompanionLivePaths(goos, stateDir, homeDir)
 	if livePath == "" {
 		return false
 	}
@@ -129,15 +166,15 @@ func CompanionManaged(goos, stateDir, homeDir string) bool {
 		return false
 	}
 	var rec companionManagedRecord
-	if json.Unmarshal(raw, &rec) != nil || len(rec.ExecutableSHA256) != 64 {
+	if json.Unmarshal(raw, &rec) != nil || !protocol.DigestRE.MatchString(rec.ExecutableSHA256) {
 		return false
 	}
-	actual, err := fileSHA256(companionExecutable(goos, livePath))
+	actual, err := fileSHA256(companionExecutable(livePath))
 	return err == nil && strings.EqualFold(actual, rec.ExecutableSHA256)
 }
 
-func recordCompanionManaged(goos, stateDir, livePath string) {
-	sum, err := fileSHA256(companionExecutable(goos, livePath))
+func recordCompanionManaged(stateDir, livePath string) {
+	sum, err := fileSHA256(companionExecutable(livePath))
 	if err != nil {
 		return
 	}
@@ -150,52 +187,99 @@ func recordCompanionManaged(goos, stateDir, livePath string) {
 
 const companionNotManagedNote = "the installed companion app did not come from a release (for example a local build)"
 
-// CompanionInstalled reports whether the user has an existing companion app installed.
-// Updates must never install a companion onto a machine that opted out (--no-menu-bar / --no-tray).
-func CompanionInstalled(goos, stateDir, homeDir string) bool {
-	livePath, _, _, _ := CompanionLivePaths(goos, stateDir, homeDir)
+// lockCompanion serializes staging and swapping across the daemon and the CLI: staging reads
+// the installed app, and a swap moves it. It waits up to `wait`, then gives up (nil, false).
+func lockCompanion(stateDir string, wait time.Duration) (*os.File, bool) {
+	f, err := os.OpenFile(filepath.Join(stateDir, "companion.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, false
+	}
+	deadline := time.Now().Add(wait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return f, true
+		}
+		if !errors.Is(err, syscall.EINTR) && time.Now().After(deadline) {
+			_ = f.Close()
+			return nil, false
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func unlockCompanion(f *os.File) {
+	if f != nil {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		_ = f.Close()
+	}
+}
+
+// sweepCompanionLeftovers removes what an interrupted stage left behind, and staged apps for
+// versions other than `keepVersion`.
+func sweepCompanionLeftovers(goos, stateDir, homeDir, keepVersion string) {
+	if matches, err := filepath.Glob(filepath.Join(stateDir, ".companion-archive-*")); err == nil {
+		for _, m := range matches {
+			_ = os.Remove(m)
+		}
+	}
+	livePath, _, topEntry := CompanionLivePaths(goos, stateDir, homeDir)
 	if livePath == "" {
-		return false
+		return
 	}
-	_, err := os.Stat(livePath)
-	return err == nil
+	dir := filepath.Dir(livePath)
+	for _, pattern := range []string{"." + topEntry + ".unpack-*", "." + topEntry + ".staged-*"} {
+		matches, err := filepath.Glob(filepath.Join(dir, pattern))
+		if err != nil {
+			continue
+		}
+		for _, m := range matches {
+			if keepVersion != "" && m == StagedCompanionPath(goos, stateDir, homeDir, keepVersion) {
+				continue
+			}
+			_ = os.RemoveAll(m)
+		}
+	}
 }
 
-// StagedCompanionPath returns where a staged companion for version lives inside stateDir.
-func StagedCompanionPath(goos, stateDir, version string) string {
-	_, _, topEntry, _ := CompanionLivePaths(goos, stateDir, "")
-	if topEntry == "" {
-		return ""
-	}
-	return filepath.Join(stateDir, "releases", version, "companion", topEntry)
-}
-
-// StageCompanionFromManifest downloads, SHA-256 verifies, and defensively unpacks the OS/arch
-// companion archive into <stateDir>/releases/<ver>/companion/.
-// It returns a non-fatal status/warning string and never fails or delays the daemon update beyond
-// companionDownloadTimeout.
+// StageCompanionFromManifest downloads the companion archive named in a verified manifest,
+// checks its size and SHA-256 against the signed values, unpacks it defensively, and leaves it
+// beside the installed app. It returns where it staged it, or a note saying why it did not.
+// It never fails the daemon update and is bounded by companionDownloadTimeout.
 func StageCompanionFromManifest(
 	ctx context.Context,
 	goos, goarch, stateDir, homeDir string,
 	payload ManifestPayload,
 	client *http.Client,
 ) (stagedPath string, note string) {
+	if !CompanionUpdateSupported(goos) {
+		return "", "an update does not replace the companion app on this operating system"
+	}
+	// A short wait: this runs inside a daemon update and must not hold it up.
+	lock, ok := lockCompanion(stateDir, 5*time.Second)
+	if !ok {
+		return "", "another companion update was in progress"
+	}
+	defer unlockCompanion(lock)
+	sweepCompanionLeftovers(goos, stateDir, homeDir, "")
 	if !CompanionInstalled(goos, stateDir, homeDir) {
 		return "", "companion app not installed; skipped"
 	}
 	if !CompanionManaged(goos, stateDir, homeDir) {
 		return "", companionNotManagedNote
 	}
-	platform := goos + "/" + goarch
-	art, ok := payload.CompanionArtifacts[platform]
+	art, ok := payload.CompanionArtifacts[goos+"/"+goarch]
 	if !ok || strings.TrimSpace(art.URL) == "" {
-		return "", "no prebuilt companion bundle in release; existing companion left unchanged"
+		return "", "no prebuilt companion app in this release"
 	}
 	if err := ValidateDownloadURL(art.URL); err != nil {
 		return "", fmt.Sprintf("companion URL rejected: %v", err)
 	}
-	if len(strings.TrimSpace(art.SHA256)) != 64 {
-		return "", "companion manifest missing valid sha256; skipped"
+	if !protocol.DigestRE.MatchString(art.SHA256) {
+		return "", "the manifest's companion sha256 is not valid"
+	}
+	if art.Size < 0 || art.Size > maxCompanionArchiveBytes {
+		return "", "the manifest's companion size is out of range"
 	}
 	if client == nil {
 		client = &http.Client{Timeout: companionDownloadTimeout}
@@ -224,8 +308,7 @@ func StageCompanionFromManifest(
 	defer os.Remove(tmpArchivePath)
 
 	h := sha256.New()
-	limited := io.LimitReader(resp.Body, maxCompanionArchiveBytes+1)
-	written, err := io.Copy(io.MultiWriter(tmpArchive, h), limited)
+	written, err := io.Copy(io.MultiWriter(tmpArchive, h), io.LimitReader(resp.Body, maxCompanionArchiveBytes+1))
 	closeErr := tmpArchive.Close()
 	if err != nil {
 		return "", fmt.Sprintf("companion download read failed: %v", err)
@@ -236,34 +319,28 @@ func StageCompanionFromManifest(
 	if written > maxCompanionArchiveBytes {
 		return "", fmt.Sprintf("companion archive exceeds %d MiB cap", maxCompanionArchiveBytes>>20)
 	}
-	actualHash := hex.EncodeToString(h.Sum(nil))
-	if !strings.EqualFold(actualHash, strings.TrimSpace(art.SHA256)) {
-		return "", fmt.Sprintf("companion sha256 mismatch: expected %s got %s", art.SHA256, actualHash)
+	if art.Size > 0 && written != art.Size {
+		return "", fmt.Sprintf("companion size mismatch: the manifest says %d bytes, received %d", art.Size, written)
+	}
+	if actual := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(actual, art.SHA256) {
+		return "", fmt.Sprintf("companion sha256 mismatch: expected %s got %s", art.SHA256, actual)
 	}
 
-	_, _, expectedTop, _ := CompanionLivePaths(goos, stateDir, homeDir)
-	companionRoot := filepath.Join(stateDir, "releases", payload.Version, "companion")
-	stageTmp, err := os.MkdirTemp(filepath.Dir(companionRoot), ".companion-unpack-*")
+	livePath, _, expectedTop := CompanionLivePaths(goos, stateDir, homeDir)
+	staged := StagedCompanionPath(goos, stateDir, homeDir, payload.Version)
+	unpackDir, err := os.MkdirTemp(filepath.Dir(livePath), "."+expectedTop+".unpack-*")
 	if err != nil {
-		if err := os.MkdirAll(filepath.Dir(companionRoot), 0o700); err != nil {
-			return "", fmt.Sprintf("companion stage mkdir failed: %v", err)
-		}
-		stageTmp, err = os.MkdirTemp(filepath.Dir(companionRoot), ".companion-unpack-*")
-		if err != nil {
-			return "", fmt.Sprintf("companion stage temp failed: %v", err)
-		}
+		return "", fmt.Sprintf("companion stage temp failed: %v", err)
 	}
-	defer os.RemoveAll(stageTmp)
-
-	if err := extractCompanionTarGzDefensively(tmpArchivePath, stageTmp, expectedTop); err != nil {
+	defer os.RemoveAll(unpackDir)
+	if err := extractCompanionTarGzDefensively(tmpArchivePath, unpackDir, expectedTop); err != nil {
 		return "", fmt.Sprintf("companion archive rejected: %v", err)
 	}
-
-	_ = os.RemoveAll(companionRoot)
-	if err := os.Rename(stageTmp, companionRoot); err != nil {
+	_ = os.RemoveAll(staged)
+	if err := os.Rename(filepath.Join(unpackDir, expectedTop), staged); err != nil {
 		return "", fmt.Sprintf("companion stage commit failed: %v", err)
 	}
-	return filepath.Join(companionRoot, expectedTop), ""
+	return staged, ""
 }
 
 // extractCompanionTarGzDefensively unpacks a verified .tar.gz archive while strictly enforcing:
@@ -387,76 +464,53 @@ func extractCompanionTarGzDefensively(archivePath, destDir, expectedTop string) 
 }
 
 // CompanionSwapHooks allows deterministic unit testing of process detection, relaunch, and swap.
+// IsRunning and Stop are given the installed companion's executable path.
 type CompanionSwapHooks struct {
-	IsRunning func(procName string) bool
-	Stop      func(procName string)
-	Launch    func(goos, livePath, stateDir string) error
-	// LaunchWait bounds how long a relaunched companion has to appear (default 5 seconds).
+	IsRunning func(exePath string) bool
+	Stop      func(exePath string)
+	Launch    func(livePath string) error
+	// LaunchWait bounds how long a relaunched companion has to appear.
 	LaunchWait time.Duration
+}
+
+// companionProcessPattern matches only a process started from this exact executable path, so a
+// copy of the app running from anywhere else (a build the owner launched by hand, another
+// install) is neither counted as "running" nor stopped.
+func companionProcessPattern(exePath string) string {
+	return "^" + regexp.QuoteMeta(exePath) + "( |$)"
 }
 
 func defaultCompanionHooks() CompanionSwapHooks {
 	uid := strconv.Itoa(os.Getuid())
 	return CompanionSwapHooks{
-		IsRunning: func(procName string) bool {
-			if procName == "" {
-				return false
-			}
+		IsRunning: func(exePath string) bool {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			return exec.CommandContext(ctx, "pgrep", "-u", uid, "-x", procName).Run() == nil
+			return exec.CommandContext(ctx, "pgrep", "-u", uid, "-f", companionProcessPattern(exePath)).Run() == nil
 		},
-		Stop: func(procName string) {
-			if procName == "" {
-				return
-			}
+		Stop: func(exePath string) {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			_ = exec.CommandContext(ctx, "pkill", "-u", uid, "-x", procName).Run()
+			_ = exec.CommandContext(ctx, "pkill", "-u", uid, "-f", companionProcessPattern(exePath)).Run()
 			time.Sleep(250 * time.Millisecond)
 		},
-		Launch: func(goos, livePath, stateDir string) error {
-			switch goos {
-			case "darwin":
-				return exec.Command("open", livePath).Start()
-			case "linux":
-				return exec.Command(livePath, "--state", stateDir).Start()
-			default:
-				return nil
-			}
+		// `open` hands the bundle to LaunchServices and returns; Run reaps it.
+		Launch: func(livePath string) error {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			return exec.CommandContext(ctx, "/usr/bin/open", livePath).Run()
 		},
+		LaunchWait: companionLaunchWait,
 	}
-}
-
-// atomicSwapPath moves livePath -> prevPath and replacementPath -> livePath.
-// If the second rename fails, it restores prevPath -> livePath.
-func atomicSwapPath(livePath, prevPath, replacementPath string) error {
-	if _, err := os.Stat(replacementPath); err != nil {
-		return err
-	}
-	_ = os.RemoveAll(prevPath)
-	hadLive := false
-	if _, err := os.Stat(livePath); err == nil {
-		if err := os.Rename(livePath, prevPath); err != nil {
-			return fmt.Errorf("preserve previous companion: %w", err)
-		}
-		hadLive = true
-	}
-	if err := os.Rename(replacementPath, livePath); err != nil {
-		if hadLive {
-			_ = os.Rename(prevPath, livePath)
-		}
-		return fmt.Errorf("install replacement companion: %w", err)
-	}
-	return nil
 }
 
 // ApplyStagedCompanion swaps the installed companion app for the one staged with a daemon
 // release. It is called only after that daemon update is confirmed (the CLI's health check
-// passed, or boot reconciliation recorded "applied"), never while an update is pending. Because
-// the app is not touched before that point, a daemon rollback leaves the matching app in place
-// and there is nothing to restore. It never returns an error: a companion problem is recorded
-// and the daemon update stands.
+// passed, or boot reconciliation recorded "applied"), never while an update is pending. It
+// never returns an error: a companion problem is recorded and the daemon update stands.
+//
+// An attempt is handled once. The exception is a swap that failed: it is tried once more when
+// the same attempt comes round again (the next daemon start), in case the failure was passing.
 func ApplyStagedCompanion(
 	goos, stateDir, homeDir, version, attemptID string,
 	hooks *CompanionSwapHooks,
@@ -464,8 +518,12 @@ func ApplyStagedCompanion(
 	if goos == "" {
 		goos = runtime.GOOS
 	}
+	retrying := false
 	if prev := LoadCompanionSync(stateDir); attemptID != "" && prev != nil && prev.AttemptID == attemptID {
-		return *prev
+		if prev.State != "failed" || prev.Retried {
+			return *prev
+		}
+		retrying = true
 	}
 	record := func(state, note string) CompanionSyncRecord {
 		rec := CompanionSyncRecord{
@@ -473,15 +531,23 @@ func ApplyStagedCompanion(
 			TargetVersion: version,
 			State:         state,
 			Note:          note,
+			Retried:       retrying,
 			UpdatedAt:     time.Now().Unix(),
 		}
 		_ = SaveCompanionSync(stateDir, rec)
 		return rec
 	}
-	livePath, prevPath, _, procName := CompanionLivePaths(goos, stateDir, homeDir)
-	if livePath == "" {
-		return record("skipped", "no companion app for this operating system")
+	if !CompanionUpdateSupported(goos) {
+		return record("skipped", "an update does not replace the companion app on this operating system")
 	}
+	lock, ok := lockCompanion(stateDir, time.Minute)
+	if !ok {
+		return record("failed", "another companion update was in progress")
+	}
+	defer unlockCompanion(lock)
+
+	livePath, prevPath, _ := CompanionLivePaths(goos, stateDir, homeDir)
+	exePath := companionExecutable(livePath)
 	// An update never installs a companion on a machine that does not have one.
 	if !CompanionInstalled(goos, stateDir, homeDir) {
 		return record("skipped", "companion app not installed on this machine")
@@ -490,11 +556,11 @@ func ApplyStagedCompanion(
 	if !CompanionManaged(goos, stateDir, homeDir) {
 		return record("skipped", companionNotManagedNote+"; it was left as it was")
 	}
-	staged := StagedCompanionPath(goos, stateDir, version)
+	staged := StagedCompanionPath(goos, stateDir, homeDir, version)
 	if _, err := os.Stat(staged); err != nil {
 		note := readCompanionStageNote(stateDir, version)
 		if note == "" {
-			note = "no prebuilt companion in this release"
+			note = "no prebuilt companion app in this release"
 		}
 		return record("unchanged", note+"; the installed companion app was left as it was")
 	}
@@ -510,55 +576,65 @@ func ApplyStagedCompanion(
 		if hooks.Launch != nil {
 			h.Launch = hooks.Launch
 		}
-		h.LaunchWait = hooks.LaunchWait
+		if hooks.LaunchWait > 0 {
+			h.LaunchWait = hooks.LaunchWait
+		}
 	}
-	// Relaunched only if it was running, as the same user (this process's).
-	wasRunning := h.IsRunning(procName)
+	// Reopened only if it was running, as the same user (this process's).
+	wasRunning := h.IsRunning(exePath)
 	if wasRunning {
-		h.Stop(procName)
+		h.Stop(exePath)
 	}
-	if err := atomicSwapPath(livePath, prevPath, staged); err != nil {
+	// Both renames stay inside the app's own directory.
+	_ = os.RemoveAll(prevPath)
+	if err := os.Rename(livePath, prevPath); err != nil {
 		if wasRunning {
-			_ = h.Launch(goos, livePath, stateDir)
+			_ = h.Launch(livePath)
 		}
 		return record("failed", fmt.Sprintf("companion app could not be replaced (the Node update is unaffected): %v", err))
 	}
-	if wasRunning {
-		// The new app must actually come up. If it does not, the previous bundle goes back and is
-		// reopened, and the record says the app was not updated.
-		launchErr := h.Launch(goos, livePath, stateDir)
-		if launchErr == nil && !waitCompanionRunning(h, procName) {
-			launchErr = errors.New("it did not stay running")
+	if err := os.Rename(staged, livePath); err != nil {
+		_ = os.Rename(prevPath, livePath)
+		if wasRunning {
+			_ = h.Launch(livePath)
 		}
-		if launchErr != nil {
-			h.Stop(procName)
-			failed := livePath + ".failed"
-			_ = os.RemoveAll(failed)
-			restoreErr := os.Rename(livePath, failed)
-			if restoreErr == nil {
-				restoreErr = os.Rename(prevPath, livePath)
-			}
-			if restoreErr != nil {
-				return record("failed", fmt.Sprintf("the new companion app would not open (%v) and the previous one could not be put back: %v", launchErr, restoreErr))
-			}
-			_ = os.RemoveAll(failed)
-			_ = h.Launch(goos, livePath, stateDir)
-			return record("failed", fmt.Sprintf("the new companion app would not open (%v); the previous one was put back (the Node update is unaffected)", launchErr))
-		}
+		return record("failed", fmt.Sprintf("companion app could not be replaced (the Node update is unaffected): %v", err))
 	}
-	recordCompanionManaged(goos, stateDir, livePath)
+	if !wasRunning {
+		// Nothing to judge the new app by, so the replaced one stays beside it for now.
+		recordCompanionManaged(stateDir, livePath)
+		return record("updated", fmt.Sprintf("companion app updated to %s", version))
+	}
+	// The new app must actually come up. If it does not, it goes back to where it was staged
+	// (for one more try on a later start), the previous bundle is put back and reopened, and
+	// the record says the app was not updated.
+	launchErr := h.Launch(livePath)
+	if launchErr == nil && !waitCompanionRunning(h, exePath) {
+		launchErr = fmt.Errorf("it was not running %s after being opened", h.LaunchWait)
+	}
+	if launchErr != nil {
+		h.Stop(exePath)
+		restoreErr := os.Rename(livePath, staged)
+		if restoreErr == nil {
+			restoreErr = os.Rename(prevPath, livePath)
+		}
+		if restoreErr != nil {
+			return record("failed", fmt.Sprintf("the new companion app would not open (%v) and the previous one could not be put back: %v", launchErr, restoreErr))
+		}
+		_ = h.Launch(livePath)
+		return record("failed", fmt.Sprintf("the new companion app would not open (%v); the previous one was put back (the Node update is unaffected)", launchErr))
+	}
+	// Confirmed running: the replaced bundle is no longer needed.
+	_ = os.RemoveAll(prevPath)
+	recordCompanionManaged(stateDir, livePath)
 	return record("updated", fmt.Sprintf("companion app updated to %s", version))
 }
 
-// waitCompanionRunning gives a relaunched companion a few seconds to appear.
-func waitCompanionRunning(h CompanionSwapHooks, procName string) bool {
-	wait := h.LaunchWait
-	if wait <= 0 {
-		wait = 5 * time.Second
-	}
-	deadline := time.Now().Add(wait)
+// waitCompanionRunning gives a relaunched companion time to appear.
+func waitCompanionRunning(h CompanionSwapHooks, exePath string) bool {
+	deadline := time.Now().Add(h.LaunchWait)
 	for {
-		if h.IsRunning(procName) {
+		if h.IsRunning(exePath) {
 			return true
 		}
 		if time.Now().After(deadline) {
@@ -593,6 +669,10 @@ func readCompanionStageNote(stateDir, version string) string {
 // StageCompanionBestEffort stages the companion for a verified manifest and records why when it
 // could not. It cannot fail the daemon update and is bounded by companionDownloadTimeout.
 func StageCompanionBestEffort(ctx context.Context, stateDir string, payload ManifestPayload, client *http.Client) {
+	defer func() { _ = recover() }()
+	if !CompanionUpdateSupported(runtime.GOOS) {
+		return
+	}
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return

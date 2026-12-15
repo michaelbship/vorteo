@@ -1,7 +1,7 @@
 ### Features
 
 - Node releases can carry a prebuilt macOS menu bar app, and the installer uses it without needing Xcode tools, falling back to a source build and saying which happened.
-- A Node update also updates the menu bar app or Linux tray that a release installed, after the Node update itself is confirmed.
+- A Node update also updates the macOS menu bar app that a release installed, after the Node update itself is confirmed. A menu bar app installed before this release stays as it is until the installer is rerun, and the Linux tray is not updated by a Node update yet.
 
 ## Maintenance review
 
@@ -12,3 +12,4 @@
 - The macOS release job and the tray job are optional: `publish` runs whenever the daemon builds succeeded, and the manifest lists only archives that exist.
 - The installer downloads nothing for the menu bar app when `--sha256` is given or the source is not https, matching the tray rule. This also stops a pinned install from failing on the menu bar source archive's checksum.
 - Verified locally: `go vet` for darwin and linux, `go test -race` on `internal/updater`, `internal/daemon` and `internal/cli`, the installer tests (the Linux tray case in a Linux container), `bash -n`. Not verified: the release workflow jobs have not run on GitHub, no published release carries the archives, the menu bar prebuilt install path has no automated test, and no real update has swapped an app.
+- Review round. Companion updates are macOS only for now; the tray is not listed in the manifest and is never touched by an update. The release's publish job uses `!cancelled()`, so a cancelled run cannot publish. The boot-time sync recovers from a panic and records it against the attempt, and its gate (terminal, applied, running version) has a test. The app is matched by its exact executable path, staged beside the installed app (no cross-volume rename), checked against the signed size as well as the hash, given 30 seconds to appear, retried once at the next start after a failed swap, and its replaced bundle is removed once the new one is confirmed running. Staging and swapping are serialized by a lock file, and leftovers from an interrupted stage are swept.
