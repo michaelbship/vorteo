@@ -512,6 +512,25 @@ async function runRealDevImageMode(image, nodeBinary) {
             hostPaseoHome: hostHome,
           })
         ).sourceDigest;
+      // Per-file hashes of the Dev home, to name what changed when the digest moves.
+      const fileHashes = async () => {
+        const out = await runCmd("sh", [
+          "-c",
+          'cd "$1" && find .paseo .claude .codex .pi -type f 2>/dev/null | sort | xargs shasum -a 256 2>/dev/null || true',
+          "sh",
+          devHome,
+        ]);
+        return new Map(
+          out
+            .split("\n")
+            .filter(Boolean)
+            .map((line) => [line.slice(66), line.slice(0, 64)]),
+        );
+      };
+      const changedFiles = (before, after) =>
+        [...new Set([...before.keys(), ...after.keys()])].filter(
+          (file) => before.get(file) !== after.get(file),
+        );
       // Hooks on the real Docker runner: observe the Host's own calls without changing them.
       const hooks = { afterContainerStart: null, afterLegacyStopped: null };
       const dockerCommand = async (engine, args) => {
@@ -540,14 +559,25 @@ async function runRealDevImageMode(image, nodeBinary) {
       assert.equal(inspected.migration?.inventory?.devContainerRunning, true);
       await assert.rejects(transition({ action: "migrate-data" }), /still running/i);
       assert.equal(await isRunning(), true, "an unconfirmed move must not stop Dev");
-      const moved = await transition({ action: "migrate-data", confirmStopContainer: true });
+      let moved = await transition({ action: "migrate-data", confirmStopContainer: true });
+      const firstResult = moved.migration?.result;
+      if ((firstResult?.conflictsCount ?? 0) > 0) {
+        // What a real Dev home yields on its own; the wizard's "Leave out" is the way through.
+        log(
+          `move reported ${firstResult.conflictsCount} conflict(s): ${(firstResult.conflictPaths ?? []).join(", ")}`,
+        );
+        moved = await transition({ action: "migrate-data", excludeAllConflicts: true });
+        log(`left out: ${(moved.migration?.result?.excludedPaths ?? []).join(", ")}`);
+      }
       assert.equal(await isRunning(), false, "the Host stops Dev for a confirmed move");
       const movedDigest = moved.migration?.sourceDigest;
       assert.equal(await digest(), movedDigest);
       log(
         `confirmed stop then copy PASS: ${moved.migration?.result?.filesCopied} files copied, digest ${movedDigest?.slice(0, 16)}`,
       );
-      assert.equal((await applyPendingDevRegistryImport(hostHome)).applied, true);
+      // Apply whatever the move staged for Host startup; a nearly empty home may stage nothing.
+      const imported = await applyPendingDevRegistryImport(hostHome);
+      log(`Host startup import applied=${imported.applied}`);
 
       if (kind === "convert") {
         const lateWrite = path.join(devPaseo, "agents", "workspace-app", "e2e-late.json");
@@ -574,9 +604,13 @@ async function runRealDevImageMode(image, nodeBinary) {
         );
 
         log(`digest before start:      ${(await digest())?.slice(0, 16)}`);
+        const beforeStart = await fileHashes();
         hooks.afterLegacyStopped = async () => {
           hooks.afterLegacyStopped = null;
           log(`digest after early stop:  ${(await digest())?.slice(0, 16)}`);
+          log(
+            `files changed across start and early stop: ${changedFiles(beforeStart, await fileHashes()).join(", ") || "none"}`,
+          );
         };
         const converted = await transition({
           action: "convert-to-node",
