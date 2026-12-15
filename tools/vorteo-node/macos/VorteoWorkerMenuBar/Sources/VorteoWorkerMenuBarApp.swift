@@ -54,6 +54,8 @@ struct VorteoWorkerMenuBarApp: App {
         MenuBarExtra {
             WorkerPopoverView(vm: vm)
                 .frame(width: 352)
+                // launchd state is read when the popover opens, not on the status timer.
+                .onAppear { vm.refreshLaunchdState() }
         } label: {
             HStack(spacing: 3) {
                 if let logo = templateLogo {
@@ -89,20 +91,24 @@ struct WorkerPopoverView: View {
     @ObservedObject var vm: WorkerViewModel
     @State private var isEditingName = false
     @State private var draftName = ""
+    @AppStorage("vorteo.menubar.preferencesExpanded") private var preferencesExpanded = true
     @FocusState private var isNameFieldFocused: Bool
     private let headerLogo = BrandAssets.colorLogo()
+    private static let sectionGap: CGFloat = 20
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        // Section breaks (below the header, above Pause Job Queue, above Preferences and above
+        // the footer) get a wider gap in place of the old horizontal rules; cards within a
+        // section keep a uniform 8pt gap.
+        VStack(alignment: .leading, spacing: Self.sectionGap) {
             headerSection
 
             if let st = vm.status, vm.isReachable {
-                // Uniform 8pt vertical spacing across the Host card, 2x2 telemetry cards,
-                // Pause Job Queue button, and the full-width scrollable Active / Queued card.
                 VStack(alignment: .leading, spacing: 8) {
                     hostConnectionSection(st)
                     telemetryGrid(st)
                     queueControlSection(st)
+                        .padding(.top, Self.sectionGap - 8)
                     activeQueuedCard(st)
                 }
             } else {
@@ -252,29 +258,32 @@ struct WorkerPopoverView: View {
                             ? "Last ping \(WorkerViewModel.formatElapsedPing(peer.lastSeenAgoSec))"
                             : "No ping yet"
 
-                        HStack(spacing: 8) {
+                        // The state badge sits at the card's upper right; the Host name takes the
+                        // remaining width and truncates before the badge does.
+                        HStack(alignment: .top, spacing: 8) {
                             Circle()
                                 .fill(dotColor)
                                 .frame(width: 7, height: 7)
+                                .padding(.top, 4)
                             VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Text(peer.label)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text(stateText)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(dotColor.opacity(0.16))
-                                        .foregroundStyle(dotColor)
-                                        .clipShape(Capsule())
-                                }
+                                Text(peer.label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                                 Text(pingText)
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
+                            Text(stateText)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(dotColor.opacity(0.16))
+                                .foregroundStyle(dotColor)
+                                .clipShape(Capsule())
+                                .fixedSize()
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
@@ -563,10 +572,30 @@ struct WorkerPopoverView: View {
 
     private var preferencesSection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("PREFERENCES")
-                .font(.system(size: 10, weight: .semibold))
+            // A basic accordion: the heading row folds the switches, and the choice is remembered.
+            Button(action: { preferencesExpanded.toggle() }) {
+                HStack(spacing: 5) {
+                    Text("PREFERENCES")
+                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: preferencesExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                    Spacer()
+                }
                 .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(preferencesExpanded ? "Collapse preferences" : "Expand preferences")
 
+            if preferencesExpanded {
+                preferenceRows
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var preferenceRows: some View {
+        Group {
             PreferenceSwitchRow(
                 title: "Pause jobs on battery power",
                 subtitle: "Holds queued jobs when unplugged (running jobs finish)",
@@ -589,9 +618,7 @@ struct WorkerPopoverView: View {
 
             PreferenceSwitchRow(
                 title: "Auto-start & keep Node running",
-                subtitle: vm.workerDisabledInSystemSettings
-                    ? "Disabled in macOS System Settings > Login Items"
-                    : "LaunchAgent RunAtLoad & KeepAlive on login",
+                subtitle: workerAutoStartSubtitle,
                 isOn: Binding(
                     get: { vm.workerAutoStart },
                     set: { vm.setWorkerAutoStart($0) }
@@ -602,7 +629,7 @@ struct WorkerPopoverView: View {
             PreferenceSwitchRow(
                 title: "Open menu bar monitor at login",
                 subtitle: vm.menuBarDisabledInSystemSettings
-                    ? "Disabled in macOS System Settings > Login Items"
+                    ? "Disabled in launchd (launchctl disable)"
                     : "LaunchAgent RunAtLoad on login",
                 isOn: Binding(
                     get: { vm.menuBarAutoStart },
@@ -610,6 +637,18 @@ struct WorkerPopoverView: View {
                 ),
                 disabled: false
             )
+        }
+    }
+
+    private var workerAutoStartSubtitle: String {
+        if vm.workerDisabledInSystemSettings { return "Disabled in launchd (launchctl disable)" }
+        switch vm.workerAutoStartPending {
+        case .turnsOn:
+            return "Takes effect at next login, or after Restart in this menu"
+        case .turnsOff:
+            return "Still kept running until next login, or after Restart in this menu"
+        case .none:
+            return "LaunchAgent RunAtLoad & KeepAlive on login"
         }
     }
 
@@ -628,7 +667,7 @@ struct WorkerPopoverView: View {
                     .lineLimit(2)
             }
 
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 FooterGitHubButton()
 
                 FooterTextButton(title: "Copy hostname", disabled: false) {
@@ -645,7 +684,7 @@ struct WorkerPopoverView: View {
 
                 Spacer()
 
-                FooterTextButton(title: "Quit", disabled: false) {
+                FooterTextButton(title: "Quit", disabled: false, plain: true) {
                     vm.confirmAndQuitAll()
                 }
             }
@@ -789,14 +828,21 @@ private struct PreferenceSwitchRow: View {
 private struct FooterTextButton: View {
     let title: String
     let disabled: Bool
+    /// Text only, without the filled background (used for Quit).
+    var plain: Bool = false
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(isHovered && !disabled ? .primary : .secondary)
+            if plain {
+                label.foregroundStyle(isHovered && !disabled ? .primary : .secondary)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+            } else {
+                label.foregroundStyle(.secondary)
+                    .footerButtonChrome(hovered: isHovered && !disabled)
+            }
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -804,6 +850,26 @@ private struct FooterTextButton: View {
         .onHover { hovering in
             isHovered = hovering
         }
+    }
+
+    private var label: some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+            .fixedSize()
+    }
+}
+
+private extension View {
+    /// Solid muted footer button: the same fill as the telemetry and job cards, slightly
+    /// stronger on hover.
+    func footerButtonChrome(hovered: Bool) -> some View {
+        self
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(Color.primary.opacity(hovered ? 0.10 : 0.05))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 
@@ -815,9 +881,12 @@ private struct FooterGitHubButton: View {
         Button(action: {
             NSWorkspace.shared.open(Self.repoURL)
         }) {
+            // A solid glyph reads darker than text at the same colour, so it is drawn a step
+            // brighter than the muted labels to look equally bright.
             GitHubMarkShape()
-                .fill(isHovered ? Color.primary : Color.secondary)
+                .fill(Color.primary.opacity(0.72))
                 .frame(width: 14, height: 14)
+                .footerButtonChrome(hovered: isHovered)
         }
         .buttonStyle(.plain)
         .help("Open terran-labs/vorteo on GitHub")

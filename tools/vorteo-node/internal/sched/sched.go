@@ -191,6 +191,8 @@ type Scheduler struct {
 	updateDraining  bool
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
+	powerProbedAt   time.Time
+	powerMu         sync.Mutex // see applyPowerPolicy
 	workerRSSMiB    int64
 	stopCh          chan struct{}
 	now             func() time.Time
@@ -252,6 +254,8 @@ func (s *Scheduler) SetPowerSourceFunc(fn func() sys.PowerStatus) {
 	s.mu.Lock()
 	if fn != nil {
 		s.powerFn = fn
+		// The next reading must come from the new source, not the cache.
+		s.powerProbedAt = time.Time{}
 	}
 	s.mu.Unlock()
 }
@@ -264,37 +268,60 @@ func (s *Scheduler) AwakeAssertionPID() int {
 	return s.awake.PID()
 }
 
-// lastKnownPowerIfUnknown returns the previous power reading when a probe failed or timed out,
-// so a slow `pmset` on a loaded laptop never releases a battery pause or starts the AC keep-awake
-// assertion. Before the first successful probe the previous reading is the zero value (AC).
-func (s *Scheduler) lastKnownPowerIfUnknown(probed sys.PowerStatus) sys.PowerStatus {
-	if !probed.Unknown {
-		return probed
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.powerStatus
+// RefreshPowerPolicy probes the power source, re-evaluates battery pause policy immediately and
+// dispatches if unblocked.
+func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
+	return s.applyPowerPolicy(true)
 }
 
-// RefreshPowerPolicy re-evaluates battery pause policy immediately and dispatches if unblocked.
-func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
+// PowerPolicy re-evaluates battery pause policy against the current config using the power
+// reading the maintenance loop already took, so a status poll every two seconds does not spawn a
+// power probe of its own. It probes only when no reading is recent (before the loop starts, or
+// after the power source function was replaced).
+func (s *Scheduler) PowerPolicy() (sys.PowerStatus, bool) {
 	s.mu.Lock()
-	fn := s.powerFn
+	fresh := !s.powerProbedAt.IsZero() && s.now().Sub(s.powerProbedAt) <= 2*s.sampleTick
 	s.mu.Unlock()
-	power := sys.PowerStatus{BatteryPercent: -1}
-	if fn != nil {
-		power = s.lastKnownPowerIfUnknown(fn())
+	return s.applyPowerPolicy(!fresh)
+}
+
+// applyPowerPolicy is the only place the battery pause and the keep-awake assertion are decided.
+// powerMu makes each decision whole: the probe (when asked for), the stored reading, the pause
+// flag and the keep-awake change happen in one order for every caller, so a status poll can
+// never put back an older reading or act on one after a newer reading arrived. Without a probe
+// it only re-applies the config to the reading already stored and never writes that reading.
+//
+// A failed or timed-out probe keeps the previous reading, so a slow `pmset` on a loaded laptop
+// never releases a battery pause or starts keep-awake. Before the first successful probe the
+// previous reading is the zero value (AC).
+func (s *Scheduler) applyPowerPolicy(probe bool) (sys.PowerStatus, bool) {
+	s.powerMu.Lock()
+	if probe {
+		s.mu.Lock()
+		fn := s.powerFn
+		s.mu.Unlock()
+		probed := sys.PowerStatus{BatteryPercent: -1, Unknown: fn == nil}
+		if fn != nil {
+			probed = fn()
+		}
+		s.mu.Lock()
+		if !probed.Unknown {
+			s.powerStatus = probed
+		}
+		s.powerProbedAt = s.now()
+		s.mu.Unlock()
 	}
 	cfg := s.store.Config()
+	s.mu.Lock()
+	power := s.powerStatus
 	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
+	prev := s.batteryPaused
+	s.batteryPaused = nextBatteryPaused
+	s.mu.Unlock()
 	if s.awake != nil {
 		s.awake.SetActive(cfg.KeepAwakeOnAC && !power.OnBattery)
 	}
-	s.mu.Lock()
-	prev := s.batteryPaused
-	s.powerStatus = power
-	s.batteryPaused = nextBatteryPaused
-	s.mu.Unlock()
+	s.powerMu.Unlock()
 	if prev && !nextBatteryPaused {
 		s.dispatch()
 	}
@@ -1364,22 +1391,13 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 }
 
 func (s *Scheduler) sampleAndMaintain() {
+	// The tick's power probe; it also dispatches when a battery pause lifts.
+	s.RefreshPowerPolicy()
 	vmPressure := sys.VMPressure()
 	s.mu.Lock()
 	gov := s.gov
-	powerFn := s.powerFn
 	runningCopy := append([]*jobEntry(nil), s.running...)
 	s.mu.Unlock()
-
-	power := sys.PowerStatus{BatteryPercent: -1}
-	if powerFn != nil {
-		power = s.lastKnownPowerIfUnknown(powerFn())
-	}
-	cfg := s.store.Config()
-	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
-	if s.awake != nil {
-		s.awake.SetActive(cfg.KeepAwakeOnAC && !power.OnBattery)
-	}
 
 	var ownRSSMiB int64
 	for _, j := range runningCopy {
@@ -1397,9 +1415,6 @@ func (s *Scheduler) sampleAndMaintain() {
 	s.mu.Lock()
 	now := s.now()
 	var prioOps []priorityOp
-	prevBatteryPaused := s.batteryPaused
-	s.powerStatus = power
-	s.batteryPaused = nextBatteryPaused
 	s.workerRSSMiB = ownRSSMiB
 	s.vmPressure = vmPressure
 	if hasGov {
@@ -1459,9 +1474,6 @@ func (s *Scheduler) sampleAndMaintain() {
 	s.mu.Unlock()
 
 	applyPriorityOps(prioOps)
-	if prevBatteryPaused && !nextBatteryPaused {
-		s.dispatch()
-	}
 
 	// Emergency OS free-disk floor protection: terminate newest running job if disk plunges below floor.
 	if breached, freeBytes, floorBytes := s.storage.FreeDiskFloorBreached(); breached && len(runningCopy) > 0 {
