@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1504 - 2026-12-15
+
+A terminal upgrade no longer stops after the build on an installation whose Dev container the installer never deployed; that Dev is left as it is.
+
+### Fixes
+
+- An upgrade from a terminal no longer stops after building the release on an installation whose Dev container the installer never deployed. Such an installation's record holds no Dev deployment folder, and the Dev build step failed with "The path argument must be of type string". The upgrade now leaves that Dev exactly as it is, as the coordinator already does.
+
 ## 26.12.1503 - 2026-12-15
 
 The terminal installer now converts an installation that has release seals on and a session host job installed: it turns the seals off and removes the job itself, inside the same recorded and reversible step, and the look-only run lists every remaining refusal at once.
