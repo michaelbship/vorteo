@@ -173,7 +173,7 @@ jobs:
   # daemon update leaves the installed app unchanged, each saying so.
   build-menubar-darwin:
     needs: [prepare, test]
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 15
     continue-on-error: true
     steps:
