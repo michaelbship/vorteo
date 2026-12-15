@@ -84,7 +84,9 @@ func CollectPowerStatus() PowerStatus {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "/usr/bin/pmset", "-g", "batt").Output()
 	if err != nil {
-		return PowerStatus{BatteryPercent: -1}
+		// A slow or failed pmset must not read as "on AC": report unknown so the scheduler
+		// keeps its last known power state instead of releasing a battery pause.
+		return PowerStatus{BatteryPercent: -1, Unknown: true}
 	}
 	return ParseDarwinPMSetBatt(string(out))
 }

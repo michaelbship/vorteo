@@ -56,8 +56,11 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	}
 	defer d.Close()
 
-	var onBattery atomic.Bool
+	var onBattery, probeFails atomic.Bool
 	d.Scheduler.SetPowerSourceFunc(func() sys.PowerStatus {
+		if probeFails.Load() {
+			return sys.PowerStatus{BatteryPercent: -1, Unknown: true}
+		}
 		return sys.PowerStatus{
 			HasBattery:     true,
 			OnBattery:      onBattery.Load(),
@@ -182,6 +185,14 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	if st.QueuedJobs != 1 || st.ActiveJobs != 0 {
 		t.Fatalf("expected job to stay queued while on battery, got active=%d queued=%d", st.ActiveJobs, st.QueuedJobs)
 	}
+
+	// A failed or timed-out power probe must keep the battery pause, not read as AC power.
+	probeFails.Store(true)
+	st = getStatus()
+	if !st.BatteryPaused || !st.Power.OnBattery || st.QueuedJobs != 1 || st.ActiveJobs != 0 {
+		t.Fatalf("failed power probe released the battery pause: %+v", st)
+	}
+	probeFails.Store(false)
 
 	// Plug back into AC power: RefreshPowerPolicy dispatches the queued job automatically!
 	onBattery.Store(false)

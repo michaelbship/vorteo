@@ -632,7 +632,7 @@ struct WorkerPopoverView: View {
                 FooterGitHubButton()
 
                 FooterTextButton(title: "Copy hostname", disabled: false) {
-                    vm.copyEndpoint()
+                    vm.copyHostname()
                 }
 
                 FooterTextButton(title: "Log", disabled: false) {
@@ -640,7 +640,7 @@ struct WorkerPopoverView: View {
                 }
 
                 FooterTextButton(title: "Restart", disabled: vm.isBusy) {
-                    vm.startOrRestartWorker()
+                    vm.confirmAndRestartWorker()
                 }
 
                 Spacer()
@@ -686,30 +686,44 @@ struct WorkerPopoverView: View {
         return p.batteryPercent >= 0 ? "AC (\(p.batteryPercent)%)" : "AC Power"
     }
 
+    /// Reasons the Mac would stay awake on AC regardless of this node's own assertion, read from
+    /// `pmset -g`, `pmset -g custom` and `pmset -g assertions` by the daemon.
+    private func otherAwakeReasons(_ pol: SystemPowerPolicy?) -> [String] {
+        guard let pol else { return [] }
+        var reasons: [String] = []
+        if pol.sleepDisabled == true { reasons.append("system sleep disabled") }
+        if pol.acSleepDisabled { reasons.append("AC sleep set to never") }
+        if let n = pol.externalAwakeHolders, n > 0 {
+            let names = (pol.externalAwakeHolderNames ?? []).prefix(2).joined(separator: ", ")
+            let label = n == 1 ? "1 other app preventing sleep" : "\(n) other apps preventing sleep"
+            reasons.append(names.isEmpty ? label : "\(label) (\(names)\(n > 2 ? ", …" : ""))")
+        }
+        return reasons
+    }
+
+    /// States two separate facts: whether this node's own assertion is held and verified in
+    /// `pmset -g assertions`, and whether macOS would stay awake anyway and why.
     private var keepAwakeSubtitle: String {
         guard let st = vm.status else {
-            return "Hold PreventSystemSleep assertion on AC power"
+            return "Holds a PreventSystemSleep assertion while on AC power"
         }
-        let osAcOff = st.systemPowerPolicy?.acSleepDisabled == true
         let verified = st.systemPowerPolicy?.assertionVerified == true
+        let others = otherAwakeReasons(st.systemPowerPolicy)
+        let anyway = others.isEmpty ? "" : " Stays awake anyway: \(others.joined(separator: "; "))."
+        let lidNote = " Does not survive closing the lid without an external display."
         if st.isKeepAwakeOnAC {
             if st.power.onBattery {
-                return "Released on battery; re-engages on AC power"
+                return "Released on battery; re-engages on AC power."
             }
             if verified {
-                return osAcOff
-                    ? "Holding PreventSystemSleep (macOS AC sleep already off)"
-                    : "Verified: holding PreventSystemSleep on AC"
+                return "This node's assertion is held (verified)." + anyway + lidNote
             }
-            if st.isAwakeAssertionActive {
-                return "Starting PreventSystemSleep assertion on AC"
-            }
-            return "Assertion requested on AC power"
+            return "This node's assertion is not verified yet." + anyway
         }
-        if osAcOff {
-            return "macOS AC sleep is already disabled (sleep 0)"
+        if !others.isEmpty {
+            return "Off. This Mac stays awake on AC anyway: \(others.joined(separator: "; "))."
         }
-        return "Hold PreventSystemSleep on AC (lid open / clamshell)"
+        return "Off. Turn on to hold PreventSystemSleep on AC." + lidNote
     }
 
     private func powerDetail(_ st: LocalStatusResponse) -> String {
@@ -759,7 +773,8 @@ private struct PreferenceSwitchRow: View {
                 Text(subtitle)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .lineLimit(4)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             Toggle("", isOn: $isOn)

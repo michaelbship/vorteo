@@ -37,12 +37,23 @@ Listed by owning process:
    pid 553(coreaudiod): [0x000bcc15000197db] 00:21:19 PreventUserIdleSystemSleep named: "audio"
    pid 888(backupd): [0x000bcc15000197dc] 00:02:00 PreventSystemSleep named: "backup"
 `
+	// Our caffeinate child is excluded; backupd (PreventSystemSleep) and coreaudiod
+	// (PreventUserIdleSystemSleep) both count as other holders.
 	verified, ext := ParseDarwinPMSetAssertions(sample, 11971)
-	if !verified || ext != 1 {
-		t.Fatalf("got verified=%v ext=%d, want true/1", verified, ext)
+	if !verified || len(ext) != 2 || ext[0] != "coreaudiod" || ext[1] != "backupd" {
+		t.Fatalf("got verified=%v ext=%v, want true/[coreaudiod backupd]", verified, ext)
 	}
 	verified2, ext2 := ParseDarwinPMSetAssertions(sample, 99999)
-	if verified2 || ext2 != 2 {
-		t.Fatalf("got verified=%v ext=%d, want false/2", verified2, ext2)
+	if verified2 || len(ext2) != 3 {
+		t.Fatalf("got verified=%v ext=%v, want false and 3 holders", verified2, ext2)
+	}
+}
+
+func TestParseDarwinPMSetSleepDisabled(t *testing.T) {
+	if ParseDarwinPMSetSleepDisabled("System-wide power settings:\n SleepDisabled\t\t0\nCurrently in use:\n sleep 0\n") {
+		t.Fatal("SleepDisabled 0 parsed as disabled")
+	}
+	if !ParseDarwinPMSetSleepDisabled("System-wide power settings:\n SleepDisabled\t\t1\n") {
+		t.Fatal("SleepDisabled 1 not detected")
 	}
 }

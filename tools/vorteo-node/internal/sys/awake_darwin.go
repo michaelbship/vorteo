@@ -118,8 +118,9 @@ func InvalidateSystemPowerPolicyCache() {
 	powerPolicyMu.Unlock()
 }
 
-// CollectSystemPowerPolicy reads real macOS power settings (`pmset -g custom`) and kernel
-// sleep assertions (`pmset -g assertions`) with a 2-second timeout and 10-second cache.
+// CollectSystemPowerPolicy reads real macOS power settings (`pmset -g custom`), the live
+// SleepDisabled flag (`pmset -g`), and kernel sleep assertions (`pmset -g assertions`), each
+// with a 2-second timeout, behind a 10-second cache.
 func CollectSystemPowerPolicy(ourCaffeinatePID int) SystemPowerPolicy {
 	powerPolicyMu.Lock()
 	if time.Now().Before(powerPolicyExpiresAt) && powerPolicyCachedPID == ourCaffeinatePID {
@@ -141,9 +142,18 @@ func CollectSystemPowerPolicy(ourCaffeinatePID int) SystemPowerPolicy {
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel2()
 	if out, err := exec.CommandContext(ctx2, "/usr/bin/pmset", "-g", "assertions").Output(); err == nil {
-		verified, external := ParseDarwinPMSetAssertions(string(out), ourCaffeinatePID)
+		verified, holders := ParseDarwinPMSetAssertions(string(out), ourCaffeinatePID)
 		pol.AssertionVerified = verified
-		pol.ExternalAwakeHolders = external
+		pol.ExternalAwakeHolders = len(holders)
+		if len(holders) > 5 {
+			holders = holders[:5]
+		}
+		pol.ExternalAwakeHolderNames = holders
+	}
+	ctx3, cancel3 := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel3()
+	if out, err := exec.CommandContext(ctx3, "/usr/bin/pmset", "-g").Output(); err == nil {
+		pol.SleepDisabled = ParseDarwinPMSetSleepDisabled(string(out))
 	}
 
 	powerPolicyMu.Lock()
@@ -185,15 +195,19 @@ func ParseDarwinPMSetCustom(raw string) (acSleepMinutes int, acSleepDisabled boo
 	return acSleepMinutes, acSleepDisabled, powerNapOnAC
 }
 
-var darwinAssertionPidRE = regexp.MustCompile(`^\s*pid\s+(\d+)\(([^)]+)\):.*\bPreventSystemSleep\b`)
+// darwinAssertionPidRE matches per-process rows for the two assertion types that keep a Mac
+// from sleeping: PreventSystemSleep (caffeinate -s, backups) and PreventUserIdleSystemSleep
+// (caffeinate -i, audio, screen sharing, most keep-awake utilities).
+var darwinAssertionPidRE = regexp.MustCompile(`^\s*pid\s+(\d+)\(([^)]+)\):.*\b(PreventSystemSleep|PreventUserIdleSystemSleep)\b`)
 
-// ParseDarwinPMSetAssertions checks `pmset -g assertions` for whether ourCaffeinatePID holds
-// a live PreventSystemSleep assertion and counts any other processes holding PreventSystemSleep.
-func ParseDarwinPMSetAssertions(raw string, ourCaffeinatePID int) (verified bool, externalHolders int) {
+// ParseDarwinPMSetAssertions checks `pmset -g assertions` for whether ourCaffeinatePID holds a
+// live PreventSystemSleep assertion, and returns the names of other processes (one entry per
+// PID, in listing order) holding PreventSystemSleep or PreventUserIdleSystemSleep.
+func ParseDarwinPMSetAssertions(raw string, ourCaffeinatePID int) (verified bool, externalHolders []string) {
 	seenExternal := map[int]bool{}
 	for _, line := range strings.Split(raw, "\n") {
 		m := darwinAssertionPidRE.FindStringSubmatch(line)
-		if len(m) < 3 {
+		if len(m) < 4 {
 			continue
 		}
 		pid, err := strconv.Atoi(m[1])
@@ -201,11 +215,27 @@ func ParseDarwinPMSetAssertions(raw string, ourCaffeinatePID int) (verified bool
 			continue
 		}
 		if ourCaffeinatePID > 0 && pid == ourCaffeinatePID {
-			verified = true
-		} else if !seenExternal[pid] {
+			if m[3] == "PreventSystemSleep" {
+				verified = true
+			}
+			continue
+		}
+		if !seenExternal[pid] {
 			seenExternal[pid] = true
-			externalHolders++
+			externalHolders = append(externalHolders, m[2])
 		}
 	}
 	return verified, externalHolders
+}
+
+// ParseDarwinPMSetSleepDisabled reports whether `pmset -g` shows SleepDisabled 1, the
+// system-wide switch set by `pmset disablesleep 1` that blocks all sleep including lid close.
+func ParseDarwinPMSetSleepDisabled(raw string) bool {
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "SleepDisabled" {
+			return fields[1] == "1"
+		}
+	}
+	return false
 }

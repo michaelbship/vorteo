@@ -11,6 +11,8 @@ struct SystemPowerPolicy: Codable, Equatable {
     let acSleepMinutes: Int
     let powerNapOnAC: Bool?
     let externalAwakeHolders: Int?
+    let externalAwakeHolderNames: [String]?
+    let sleepDisabled: Bool?
     let assertionVerified: Bool
 }
 

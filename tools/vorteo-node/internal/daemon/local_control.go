@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
@@ -225,13 +226,14 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 	var cleanedName string
 	if req.Name != nil {
 		cleanedName = strings.TrimSpace(*req.Name)
-		if len(cleanedName) == 0 || len(cleanedName) > 64 {
+		if n := utf8.RuneCountInString(cleanedName); n == 0 || n > 64 {
 			writeJSONError(w, http.StatusBadRequest, "name must be 1 to 64 characters")
 			return
 		}
 		for _, ch := range cleanedName {
-			if unicode.IsControl(ch) {
-				writeJSONError(w, http.StatusBadRequest, "name must not contain control characters")
+			// Cf covers bidi overrides and zero-width characters that could disguise a name.
+			if unicode.IsControl(ch) || unicode.Is(unicode.Cf, ch) {
+				writeJSONError(w, http.StatusBadRequest, "name must not contain control or invisible formatting characters")
 				return
 			}
 		}

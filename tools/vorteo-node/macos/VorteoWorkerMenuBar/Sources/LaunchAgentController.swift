@@ -1,5 +1,16 @@
 import Foundation
 
+enum LaunchAgentError: LocalizedError {
+    case disabledByOwner
+
+    var errorDescription: String? {
+        switch self {
+        case .disabledByOwner:
+            return "Vorteo Node is disabled in launchd. Turn on \"Auto-start & keep Node running\" to enable it."
+        }
+    }
+}
+
 /// Manages macOS LaunchAgent plists for both the background `vorteo-node` daemon
 /// and this menu bar companion app.
 struct LaunchAgentController {
@@ -89,8 +100,11 @@ struct LaunchAgentController {
         if !FileManager.default.fileExists(atPath: workerPlistPath) {
             try writePlist(defaultWorkerPlist(), to: workerPlistPath)
         }
-        let uid = getuid()
-        _ = run("/bin/launchctl", ["enable", "gui/\(uid)/\(Self.workerLabel)"])
+        // Start and Restart never re-enable a service the owner disabled; only the explicit
+        // Auto-start toggle runs `launchctl enable`.
+        if isDisabledInLaunchd(label: Self.workerLabel) {
+            throw LaunchAgentError.disabledByOwner
+        }
         reloadWorkerLaunchAgent(startNow: true)
     }
 
@@ -229,11 +243,13 @@ struct LaunchAgentController {
         proc.arguments = args
         let pipe = Pipe()
         proc.standardOutput = pipe
-        proc.standardError = Pipe()
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            proc.waitUntilExit()
+            // Drain stdout before waiting: a child that writes more than the 64 KB pipe buffer
+            // (for example `tailscale status --json` on a large tailnet) would otherwise block forever.
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
             return (proc.terminationStatus, String(data: data, encoding: .utf8) ?? "")
         } catch {
             return (-1, "")

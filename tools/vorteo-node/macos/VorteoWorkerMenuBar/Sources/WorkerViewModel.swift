@@ -98,7 +98,8 @@ final class WorkerViewModel: ObservableObject {
 
     func setNodeName(_ name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 64 else {
+        // Matches the daemon's limit, which counts Unicode code points.
+        guard !trimmed.isEmpty, trimmed.unicodeScalars.count <= 64 else {
             lastError = "Nickname must be 1 to 64 characters."
             return
         }
@@ -198,6 +199,24 @@ final class WorkerViewModel: ObservableObject {
         }
     }
 
+    /// Restarting replaces the daemon process. Running jobs are not stopped: they keep running in
+    /// their own process groups without supervision, and their results never reach the Host.
+    func confirmAndRestartWorker() {
+        if let st = status, isReachable, st.activeJobs > 0 {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            let noun = st.activeJobs == 1 ? "job is" : "jobs are"
+            alert.messageText = "Restart Vorteo Node while \(st.activeJobs) \(noun) running?"
+            alert.informativeText = "Restarting does not wait for running jobs. Their processes keep running without supervision, their output and results are not reported to the Host, and queued jobs are dropped. Pause the queue and let them finish first to avoid this."
+            alert.addButton(withTitle: "Restart Anyway")
+            alert.addButton(withTitle: "Cancel")
+            alert.buttons.first?.hasDestructiveAction = true
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+        }
+        startOrRestartWorker()
+    }
+
     func startOrRestartWorker() {
         isBusy = true
         let launchAgent = self.launchAgent
@@ -219,11 +238,45 @@ final class WorkerViewModel: ObservableObject {
         }
     }
 
-    func copyEndpoint() {
-        let endpoint = displayEndpoint
+    func copyHostname() {
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(endpoint, forType: .string)
+        NSPasteboard.general.setString(copyableHostname, forType: .string)
         showToast("Copied hostname")
+    }
+
+    /// Hostname without a port, preferring a DNS name (the daemon's reachable endpoint is the
+    /// Tailscale MagicDNS name when Tailscale is up) over an IP address or loopback.
+    var copyableHostname: String {
+        let candidates = [status?.endpoint, tailscaleHost, status?.listenAddr]
+            .compactMap { $0 }
+            .map(Self.stripPort)
+            .filter { !$0.isEmpty && !Self.isWildcardOrLoopback($0) }
+        if let named = candidates.first(where: { !Self.isIPAddress($0) }) {
+            return named
+        }
+        return candidates.first ?? ProcessInfo.processInfo.hostName
+    }
+
+    static func stripPort(_ endpoint: String) -> String {
+        let trimmed = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("["), let close = trimmed.firstIndex(of: "]") {
+            return String(trimmed[trimmed.index(after: trimmed.startIndex)..<close])
+        }
+        // A bare IPv6 address has several colons and no port to strip.
+        if trimmed.filter({ $0 == ":" }).count == 1, let colon = trimmed.lastIndex(of: ":") {
+            return String(trimmed[..<colon])
+        }
+        return trimmed
+    }
+
+    static func isIPAddress(_ host: String) -> Bool {
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        return inet_pton(AF_INET, host, &v4) == 1 || inet_pton(AF_INET6, host, &v6) == 1
+    }
+
+    static func isWildcardOrLoopback(_ host: String) -> Bool {
+        ["0.0.0.0", "::", "localhost", "127.0.0.1", "::1", "none"].contains(host.lowercased())
     }
 
     func openDaemonLog() {
