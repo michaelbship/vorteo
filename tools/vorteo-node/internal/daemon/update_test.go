@@ -316,7 +316,10 @@ func TestHostUpdateDrainTimeoutAbortsWithoutRestart(t *testing.T) {
 	)
 	defer cleanup()
 
-	oldBin := filepath.Join(d.Store.Root, "old-worker")
+	oldBin := filepath.Join(d.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	if err := os.MkdirAll(filepath.Dir(oldBin), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(oldBin, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +332,7 @@ func TestHostUpdateDrainTimeoutAbortsWithoutRestart(t *testing.T) {
 	d.updater.skipExecCheck = true
 	d.updater.serviceRegFn = func() bool { return true }
 	d.updater.drainTimeout = 350 * time.Millisecond
-	d.updater.launchConfirmFn = func(_, _ string) error {
+	d.updater.launchConfirmFn = func(_, _, _ string) error {
 		confirmCalled.Add(1)
 		return nil
 	}
@@ -443,7 +446,10 @@ func TestDetachedUpdateConfirmLiveProbeAndRollback(t *testing.T) {
 	)
 	defer cleanup()
 
-	oldBin := filepath.Join(d.Store.Root, "old-worker")
+	oldBin := filepath.Join(d.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	if err := os.MkdirAll(filepath.Dir(oldBin), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(oldBin, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -458,21 +464,35 @@ func TestDetachedUpdateConfirmLiveProbeAndRollback(t *testing.T) {
 	d.updater.serviceRegFn = func() bool { return true }
 	d.updater.drainTimeout = 2 * time.Second
 	d.updater.rollbackTTL = 3 * time.Second
-	d.updater.launchConfirmFn = func(_ string, stDir string) error {
+	d.updater.watchdogGrace = 10 * time.Second
+	d.updater.cleanupFn = func(_, _ string) {}
+	d.updater.launchConfirmFn = func(_ string, stDir, _ string) error {
 		go func() {
 			err := RunDetachedUpdateConfirm(context.Background(), stDir, &ConfirmHooks{
 				RestartFn: func() (bool, error) {
-					// Simulate daemon rebooting into the target version.
+					// Simulate new daemon process booting into target version and reconciling on boot.
 					mu.Lock()
 					BuildVersion = "26.12.15-beta.99"
 					mu.Unlock()
+					go d.reconcilePendingUpdateOnBoot(context.Background())
 					return true, nil
 				},
-				PollEvery: 50 * time.Millisecond,
+				CleanupFn:     func(_, _ string) {},
+				PollEvery:     50 * time.Millisecond,
+				ReconcileWait: 2 * time.Second,
 			})
 			confirmDone <- err
 		}()
 		return nil
+	}
+
+	// SF3: Verify /local/update-report endpoint is removed (must return 404).
+	localClient := unixHTTPClient(LocalControlSocketPath(d.Store.Root))
+	if rResp, rErr := localClient.Post("http://unix/local/update-report", "application/json", bytes.NewBufferString(`{"outcome":"applied"}`)); rErr == nil {
+		rResp.Body.Close()
+		if rResp.StatusCode != http.StatusNotFound {
+			t.Fatalf("POST /local/update-report status = %d, want 404 (removed)", rResp.StatusCode)
+		}
 	}
 
 	// Dry-run returns 200 update_available.
@@ -526,7 +546,10 @@ func TestDetachedUpdateConfirmLiveProbeAndRollback(t *testing.T) {
 	)
 	defer cleanup2()
 
-	oldBin2 := filepath.Join(d2.Store.Root, "old-worker-2")
+	oldBin2 := filepath.Join(d2.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	if err := os.MkdirAll(filepath.Dir(oldBin2), 0755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(oldBin2, []byte("old2"), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -541,17 +564,24 @@ func TestDetachedUpdateConfirmLiveProbeAndRollback(t *testing.T) {
 	d2.updater.serviceRegFn = func() bool { return true }
 	d2.updater.drainTimeout = 2 * time.Second
 	d2.updater.rollbackTTL = 1 * time.Second
-	d2.updater.launchConfirmFn = func(_ string, stDir string) error {
+	d2.updater.watchdogGrace = 10 * time.Second
+	d2.updater.cleanupFn = func(_, _ string) {}
+	d2.updater.launchConfirmFn = func(_ string, stDir, _ string) error {
 		go func() {
 			err := RunDetachedUpdateConfirm(context.Background(), stDir, &ConfirmHooks{
 				RestartFn: func() (bool, error) {
-					restarts.Add(1)
+					n := restarts.Add(1)
 					// First restart leaves version stuck at old version (simulating bad boot);
-					// second restart brings old version back cleanly.
+					// second restart brings old version back and triggers boot reconciliation.
+					if n >= 2 {
+						go d2.reconcilePendingUpdateOnBoot(context.Background())
+					}
 					return true, nil
 				},
-				PollEvery:    50 * time.Millisecond,
-				RollbackWait: 2 * time.Second,
+				CleanupFn:     func(_, _ string) {},
+				PollEvery:     50 * time.Millisecond,
+				RollbackWait:  2 * time.Second,
+				ReconcileWait: 2 * time.Second,
 			})
 			rbDone <- err
 		}()
@@ -589,5 +619,325 @@ func TestDetachedUpdateConfirmLiveProbeAndRollback(t *testing.T) {
 	lastUpd2, err := updater.LoadLastUpdate(d2.Store.Root)
 	if err != nil || !lastUpd2.RolledBack {
 		t.Fatalf("expected last-update.json RolledBack=true, got %+v (err=%v)", lastUpd2, err)
+	}
+
+	// N8: Immediate retry of the same recently rolled-back version must be refused with HTTP 409.
+	resp, err = client2.Post(baseURL2+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("backoff retry POST: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("immediate retry after rollback status = %d, want 409", resp.StatusCode)
+	}
+}
+
+func TestUpdateDrainRejectsNewJobsAndStaysClosedUntilRestart(t *testing.T) {
+	origBuildVersion := BuildVersion
+	BuildVersion = "26.12.14-beta.1"
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99'\n")
+	binSum := sha256.Sum256(fakeBin)
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bin":
+			_, _ = w.Write(fakeBin)
+		case "/beta.json":
+			sm, _ := updater.SignManifest(updater.ManifestPayload{
+				Channel:     "beta",
+				Version:     "26.12.15-beta.99",
+				WireVersion: 1,
+				PublishedAt: time.Now().Unix(),
+				Artifacts: map[string]updater.Artifact{
+					plat: {URL: srvURL + "/bin", SHA256: hex.EncodeToString(binSum[:]), Size: int64(len(fakeBin))},
+				},
+			}, priv)
+			_ = json.NewEncoder(w).Encode(sm)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser,
+		func(c *identity.Config) {
+			c.UpdatePublicKey = pubHex
+			c.UpdateManifestURL = srvURL + "/beta.json"
+		},
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapSelfUpdate},
+	)
+	defer cleanup()
+
+	oldBin := filepath.Join(d.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	if err := os.MkdirAll(filepath.Dir(oldBin), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldBin, []byte("old"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldBin, d.Store.Path("current")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a dead/killed confirm helper: launchConfirmFn returns nil without restarting!
+	// This tests BOTH BL1 (updateDraining stays true after launchConfirmFn returns) AND SF1
+	// (watchdog recovers current symlink, clears marker, and restores admission after deadline+grace).
+	helperLaunched := make(chan struct{}, 1)
+	d.updater.httpClient = srv.Client()
+	d.updater.skipExecCheck = true
+	d.updater.serviceRegFn = func() bool { return true }
+	d.updater.drainTimeout = 2 * time.Second
+	d.updater.rollbackTTL = 1 * time.Second
+	d.updater.watchdogGrace = 350 * time.Millisecond
+	d.updater.cleanupFn = func(_, _ string) {}
+	d.updater.launchConfirmFn = func(_, _, _ string) error {
+		helperLaunched <- struct{}{}
+		return nil
+	}
+
+	resp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /v1/update status = %d, want 202", resp.StatusCode)
+	}
+
+	select {
+	case <-helperLaunched:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for helper launch")
+	}
+	// Give applySignedUpdateAsync time to return and run its defers.
+	time.Sleep(80 * time.Millisecond)
+
+	// BL1: updateDraining MUST still be true (never released before restart), /v1/status must report
+	// draining=true, and new job submissions must be rejected!
+	if !d.Scheduler.IsUpdateDraining() {
+		t.Fatal("BL1 violated: updateDraining was released after launchConfirmFn returned")
+	}
+	stResp, err := client.Get(baseURL + "/v1/status")
+	if err != nil {
+		t.Fatalf("GET /v1/status: %v", err)
+	}
+	var stInfo protocol.NodeInfo
+	_ = json.NewDecoder(stResp.Body).Decode(&stInfo)
+	stResp.Body.Close()
+	if !stInfo.Draining {
+		t.Fatal("BL1: /v1/status must report draining=true while updateDraining is active")
+	}
+	execResp, err := client.Post(baseURL+"/v1/exec/start", "application/json", bytes.NewBufferString(`{"command":"echo should-reject","cwd":"`+d.Store.Root+`"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/exec/start during drain: %v", err)
+	}
+	execResp.Body.Close()
+	if execResp.StatusCode == http.StatusOK || execResp.StatusCode == http.StatusAccepted {
+		t.Fatalf("BL1: job submission during update drain must be rejected, got HTTP %d", execResp.StatusCode)
+	}
+
+	// SF1: Wait for daemon-side watchdog to recover after rollbackTTL + watchdogGrace.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		st, _ := d.updater.snapshot()
+		if st == "rolled_back" {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	st, lastErr := d.updater.snapshot()
+	if st != "rolled_back" || !strings.Contains(lastErr, "did not restart daemon") {
+		t.Fatalf("SF1 watchdog state=%q err=%q, want rolled_back from dead helper", st, lastErr)
+	}
+	if d.Scheduler.IsUpdateDraining() {
+		t.Fatal("SF1 watchdog did not release updateDraining after recovery")
+	}
+	curTarget, _ := os.Readlink(d.Store.Path("current"))
+	if curTarget != oldBin {
+		t.Fatalf("SF1 watchdog did not restore current: got %q want %q", curTarget, oldBin)
+	}
+	if _, err := updater.LoadPendingTransition(d.Store.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SF1 watchdog did not clear pending-update.json: err=%v", err)
+	}
+}
+
+func TestStalePendingUpdateMarkerIgnoredWithoutRestart(t *testing.T) {
+	tmp, err := os.MkdirTemp("/tmp", "vn-stale-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+
+	stateDir := filepath.Join(tmp, "st")
+	store, err := identity.Init(stateDir, identity.Config{
+		Name:       "stale-test",
+		Profile:    protocol.ProfileFullUser,
+		AuditMode:  protocol.AuditModeBuffered,
+		ListenAddr: "none",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Bin := filepath.Join(stateDir, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2Bin := filepath.Join(stateDir, "releases", "26.12.15-beta.2", "vorteo-worker")
+	v3Bin := filepath.Join(stateDir, "releases", "26.12.15-beta.3", "vorteo-worker")
+	for _, p := range []string{v1Bin, v2Bin, v3Bin} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	// Operator manually installed v3, leaving behind a stale marker for v1 -> v2.
+	if err := updater.AtomicSymlink(v3Bin, store.Path("current")); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		pt   updater.PendingTransition
+	}{
+		{
+			name: "current-moved-to-v3",
+			pt: updater.PendingTransition{
+				AttemptID:       "upd-stale-1",
+				PreviousTarget:  v1Bin,
+				PreviousVersion: "26.12.14-beta.1",
+				TargetTarget:    v2Bin,
+				TargetVersion:   "26.12.15-beta.2",
+				StartedAt:       time.Now().Unix(),
+				DeadlineAt:      time.Now().Add(time.Minute).Unix(),
+			},
+		},
+		{
+			name: "expired-deadline",
+			pt: updater.PendingTransition{
+				AttemptID:       "upd-stale-2",
+				PreviousTarget:  v1Bin,
+				PreviousVersion: "26.12.14-beta.1",
+				TargetTarget:    v3Bin,
+				TargetVersion:   "26.12.15-beta.3",
+				StartedAt:       time.Now().Add(-10 * time.Minute).Unix(),
+				DeadlineAt:      time.Now().Add(-5 * time.Minute).Unix(),
+			},
+		},
+		{
+			name: "path-outside-releases",
+			pt: updater.PendingTransition{
+				AttemptID:       "upd-stale-3",
+				PreviousTarget:  "/tmp/evil-bin",
+				PreviousVersion: "26.12.14-beta.1",
+				TargetTarget:    v3Bin,
+				TargetVersion:   "26.12.15-beta.3",
+				StartedAt:       time.Now().Unix(),
+				DeadlineAt:      time.Now().Add(time.Minute).Unix(),
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := updater.SavePendingTransition(stateDir, tc.pt); err != nil {
+				t.Fatal(err)
+			}
+			var restarts atomic.Int32
+			err := RunDetachedUpdateConfirm(context.Background(), stateDir, &ConfirmHooks{
+				RestartFn: func() (bool, error) {
+					restarts.Add(1)
+					return true, nil
+				},
+				CleanupFn: func(_, _ string) {},
+			})
+			if err != nil {
+				t.Fatalf("expected nil on stale marker, got %v", err)
+			}
+			if restarts.Load() != 0 {
+				t.Fatalf("SF2 violated: stale marker triggered %d restarts", restarts.Load())
+			}
+			cur, _ := os.Readlink(store.Path("current"))
+			if cur != v3Bin {
+				t.Fatalf("SF2 violated: stale marker altered current symlink to %q", cur)
+			}
+			if _, err := updater.LoadPendingTransition(stateDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("SF2: stale marker was not cleared (err=%v)", err)
+			}
+		})
+	}
+}
+
+func TestFailedRollbackDoesNotReportRolledBackAndLinuxRefused(t *testing.T) {
+	tmp, err := os.MkdirTemp("/tmp", "vn-sf6-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+
+	stateDir := filepath.Join(tmp, "st")
+	store, err := identity.Init(stateDir, identity.Config{
+		Name:          "sf6-test",
+		Profile:       protocol.ProfileFullUser,
+		AuditMode:     protocol.AuditModeBuffered,
+		ListenAddr:    "none",
+		UpdateChannel: "", // Also exercises N5: empty channel defaults to beta
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := New(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+
+	// N5: Empty UpdateChannel defaults to beta and rejects remote stable override.
+	if _, _, err := d.resolveManifestURL(context.Background(), protocol.UpdateRequest{Channel: "stable"}, true); err == nil {
+		t.Fatal("N5: expected remote stable channel override to fail when cfg.UpdateChannel is empty")
+	}
+	// Linux remote self-update refusal.
+	if err := d.verifySelfUpdateRuntimeForOS("linux"); err == nil || !strings.Contains(err.Error(), "not yet supported on linux") {
+		t.Fatalf("expected Linux self-update refusal, got %v", err)
+	}
+
+	// SF6: If previous version fails health probe after rollback, last-update.json must record RolledBack=false.
+	v1Bin := filepath.Join(stateDir, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2Bin := filepath.Join(stateDir, "releases", "26.12.15-beta.2", "vorteo-worker")
+	for _, p := range []string{v1Bin, v2Bin} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	_ = updater.AtomicSymlink(v2Bin, store.Path("current"))
+	_ = updater.SavePendingTransition(stateDir, updater.PendingTransition{
+		AttemptID:       "upd-sf6",
+		PreviousTarget:  v1Bin,
+		PreviousVersion: "26.12.14-beta.1",
+		TargetTarget:    v2Bin,
+		TargetVersion:   "26.12.15-beta.2",
+		StartedAt:       time.Now().Unix(),
+		DeadlineAt:      time.Now().Add(300 * time.Millisecond).Unix(),
+	})
+
+	err = RunDetachedUpdateConfirm(context.Background(), stateDir, &ConfirmHooks{
+		RestartFn: func() (bool, error) { return true, nil },
+		ProbeFn: func(_ context.Context, _ *identity.Store, _ string) error {
+			return errors.New("daemon unreachable")
+		},
+		CleanupFn:    func(_, _ string) {},
+		PollEvery:    50 * time.Millisecond,
+		RollbackWait: 250 * time.Millisecond,
+	})
+	if err == nil || !strings.Contains(err.Error(), "rollback failed") {
+		t.Fatalf("SF6: expected rollback failure error, got %v", err)
+	}
+	last, loadErr := updater.LoadLastUpdate(stateDir)
+	if loadErr != nil {
+		t.Fatalf("LoadLastUpdate: %v", loadErr)
+	}
+	if last.RolledBack {
+		t.Fatalf("SF6 violated: RolledBack=true persisted when previous version never recovered: %+v", last)
 	}
 }

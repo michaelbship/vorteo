@@ -1,13 +1,13 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"os"
@@ -44,18 +44,25 @@ type updateCoordinator struct {
 	targetVer       string
 	inFlight        bool
 	httpClient      *http.Client
-	launchConfirmFn func(prevBin, stateDir string) error
+	launchConfirmFn func(prevBin, stateDir, attemptID string) error
+	cleanupFn       func(stateDir, attemptID string)
 	skipExecCheck   bool
 	serviceRegFn    func() bool
+	serviceExeFn    func() string
 	drainTimeout    time.Duration
 	rollbackTTL     time.Duration
+	watchdogGrace   time.Duration
+	rollbackBackoff time.Duration
+	probeFn         func(ctx context.Context, store *identity.Store, expectedVersion string) error
 }
 
 func newUpdateCoordinator() *updateCoordinator {
 	return &updateCoordinator{
-		state:        "idle",
-		drainTimeout: 60 * time.Second,
-		rollbackTTL:  60 * time.Second,
+		state:           "idle",
+		drainTimeout:    60 * time.Second,
+		rollbackTTL:     60 * time.Second,
+		watchdogGrace:   10 * time.Second,
+		rollbackBackoff: 10 * time.Minute,
 	}
 }
 
@@ -106,19 +113,19 @@ func (d *NodeDaemon) resolveUpdatePublicKey() (ed25519.PublicKey, error) {
 func (d *NodeDaemon) resolveManifestURL(ctx context.Context, req protocol.UpdateRequest, isRemote bool) (manifestURL, channel string, err error) {
 	cfg := d.Store.Config()
 	cfgChannel := strings.TrimSpace(cfg.UpdateChannel)
+	if cfgChannel == "" {
+		cfgChannel = "beta"
+	}
 	reqChannel := strings.TrimSpace(req.Channel)
 
-	// S2: A remote Host cannot switch the Worker to a different update channel than configured locally.
-	if isRemote && reqChannel != "" && cfgChannel != "" && reqChannel != cfgChannel {
+	// S2/N5: A remote Host cannot switch the Worker to a different update channel than configured locally.
+	if isRemote && reqChannel != "" && reqChannel != cfgChannel {
 		return "", "", fmt.Errorf("requested channel %q does not match Worker's configured channel %q", reqChannel, cfgChannel)
 	}
 
 	channel = reqChannel
 	if channel == "" {
 		channel = cfgChannel
-	}
-	if channel == "" {
-		channel = "beta"
 	}
 	if channel != "beta" && channel != "stable" {
 		return "", "", fmt.Errorf("invalid update channel %q: must be beta or stable", channel)
@@ -203,11 +210,20 @@ func (d *NodeDaemon) discoverLatestNodeTag(ctx context.Context, channel string) 
 	return "", fmt.Errorf("no published node-* release found for channel %q", channel)
 }
 
-// verifySelfUpdateRuntime checks S3 preconditions: the running binary resolves through
-// <stateDir>/current and a managed background service (launchd / systemd) is registered.
+// verifySelfUpdateRuntime checks S3/N2/platform preconditions:
+// - Host-initiated remote self-updates currently require macOS (Linux is refused cleanly until proven on a real systemd host).
+// - The running binary resolves through <stateDir>/current.
+// - A managed background service is registered AND its plist/unit launches <stateDir>/current.
 func (d *NodeDaemon) verifySelfUpdateRuntime() error {
+	return d.verifySelfUpdateRuntimeForOS(runtime.GOOS)
+}
+
+func (d *NodeDaemon) verifySelfUpdateRuntimeForOS(goos string) error {
 	if !d.updater.skipExecCheck {
-		currentLink := d.Store.Path("current")
+		if goos != "darwin" {
+			return fmt.Errorf("host-initiated remote self-updates are not yet supported on %s; update this host locally with 'vorteo-worker update'", goos)
+		}
+		currentLink := filepath.Clean(d.Store.Path("current"))
 		curTarget, err := filepath.EvalSymlinks(currentLink)
 		if err != nil {
 			return fmt.Errorf("cannot self-update: %s symlink missing or broken (%v)", currentLink, err)
@@ -223,6 +239,18 @@ func (d *NodeDaemon) verifySelfUpdateRuntime() error {
 		if curTarget != exeResolved {
 			return fmt.Errorf("cannot self-update: running executable (%s) does not match %s (%s)", exeResolved, currentLink, curTarget)
 		}
+
+		serviceExeFn := d.updater.serviceExeFn
+		if serviceExeFn == nil {
+			serviceExeFn = sys.ServiceExecutablePath
+		}
+		svcBin := filepath.Clean(serviceExeFn())
+		if svcBin == "" || svcBin == "." {
+			return errors.New("cannot self-update: registered service executable path could not be read")
+		}
+		if svcBin != currentLink {
+			return fmt.Errorf("cannot self-update: registered service executes %s instead of %s", svcBin, currentLink)
+		}
 	}
 
 	serviceCheck := d.updater.serviceRegFn
@@ -230,7 +258,7 @@ func (d *NodeDaemon) verifySelfUpdateRuntime() error {
 		serviceCheck = sys.IsServiceRegistered
 	}
 	if !serviceCheck() {
-		return errors.New("cannot self-update: no registered launchd/systemd service found for this Worker")
+		return errors.New("cannot self-update: no registered launchd service found for this Worker")
 	}
 	return nil
 }
@@ -277,54 +305,6 @@ func (d *NodeDaemon) handleLocalUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.executeUpdateRequest(w, r.Context(), req, "local-companion", "local", false)
-}
-
-type localUpdateReport struct {
-	Outcome     string `json:"outcome"` // "applied" | "rolled_back" | "failed"
-	FromVersion string `json:"fromVersion,omitempty"`
-	ToVersion   string `json:"toVersion,omitempty"`
-	HostID      string `json:"hostId,omitempty"`
-	Tenant      string `json:"tenant,omitempty"`
-	Error       string `json:"error,omitempty"`
-}
-
-func (d *NodeDaemon) handleLocalUpdateReport(w http.ResponseWriter, r *http.Request) {
-	var rep localUpdateReport
-	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&rep); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid update report JSON")
-		return
-	}
-	switch rep.Outcome {
-	case "applied":
-		d.setUpdateResult("applied", "")
-		_, _ = d.Audit.Append(audit.Event{
-			Action:   "update.applied",
-			Decision: "allowed",
-			HostID:   rep.HostID,
-			Tenant:   rep.Tenant,
-			Metadata: map[string]string{
-				"fromVersion": rep.FromVersion,
-				"toVersion":   rep.ToVersion,
-			},
-		})
-	case "rolled_back", "failed":
-		d.setUpdateResult(rep.Outcome, rep.Error)
-		_, _ = d.Audit.Append(audit.Event{
-			Action:   "update.failed",
-			Decision: "denied",
-			Reason:   rep.Error,
-			HostID:   rep.HostID,
-			Tenant:   rep.Tenant,
-			Metadata: map[string]string{
-				"targetVersion": rep.ToVersion,
-				"rolledBack":    boolString(rep.Outcome == "rolled_back"),
-			},
-		})
-	default:
-		writeJSONError(w, http.StatusBadRequest, "unknown update report outcome")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Context, req protocol.UpdateRequest, hostID, tenant string, isRemote bool) {
@@ -431,6 +411,19 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 		return
 	}
 
+	// N8: Back off after a version just rolled back so a broken release is not retried in a tight loop.
+	if backoff := d.updater.rollbackBackoff; backoff > 0 {
+		if last, err := updater.LoadLastUpdate(d.Store.Root); err == nil &&
+			last.RolledBack && last.NewVersion == payload.Version && last.Timestamp > 0 {
+			if remaining := backoff - time.Since(time.Unix(last.Timestamp, 0)); remaining > 0 {
+				msg := fmt.Sprintf("version %s recently rolled back; wait %s before retrying or publish a newer release", payload.Version, remaining.Round(time.Second))
+				d.setUpdateResult("rolled_back", msg)
+				writeJSONError(w, http.StatusConflict, msg)
+				return
+			}
+		}
+	}
+
 	d.updater.mu.Lock()
 	d.updater.state = "draining"
 	d.updater.targetVer = payload.Version
@@ -471,17 +464,26 @@ func (d *NodeDaemon) setUpdateResult(state, errMsg string) {
 }
 
 func (d *NodeDaemon) applySignedUpdateAsync(sm updater.SignedManifest, payload updater.ManifestPayload, pub ed25519.PublicKey, hostID, tenant string) {
-	// Pause only update admission so releasing never clears a Host's remote POST /v1/drain.
+	// BL1: Keep updateDraining set across the restart so no queued job starts and gets killed.
+	// Only release updateDraining on failure paths or if the daemon-side watchdog recovers from a dead helper.
 	d.Scheduler.SetUpdateDraining(true)
-	defer d.Scheduler.SetUpdateDraining(false)
+	keepDraining := false
+	defer func() {
+		if !keepDraining {
+			d.Scheduler.SetUpdateDraining(false)
+		}
+	}()
 
 	drainDeadline := time.Now().Add(d.updater.drainTimeout)
-	for d.Scheduler.ActiveCount() > 0 && time.Now().Before(drainDeadline) {
+	for (d.Scheduler.ActiveCount() > 0 || d.activeTransfers.Load() > 0) && time.Now().Before(drainDeadline) {
 		time.Sleep(250 * time.Millisecond)
 	}
-	// B3: Fail closed if active jobs remain after the drain timeout — never kill running jobs.
-	if active := d.Scheduler.ActiveCount(); active > 0 {
-		errMsg := fmt.Sprintf("drain timed out with %d active jobs", active)
+	// B3/N7: Fail closed if active jobs or in-flight transfers remain after the drain timeout.
+	if activeJobs, activeXfers := d.Scheduler.ActiveCount(), d.activeTransfers.Load(); activeJobs > 0 || activeXfers > 0 {
+		errMsg := fmt.Sprintf("drain timed out with %d active jobs", activeJobs)
+		if activeXfers > 0 {
+			errMsg = fmt.Sprintf("drain timed out with %d active jobs and %d active transfers", activeJobs, activeXfers)
+		}
 		d.setUpdateResult("failed", errMsg)
 		_, _ = d.Audit.Append(audit.Event{
 			Action:   "update.failed",
@@ -542,6 +544,10 @@ func (d *NodeDaemon) applySignedUpdateAsync(sm updater.SignedManifest, payload u
 
 	// Persist PendingTransition BEFORE swapping symlinks so the detached confirm process
 	// has authoritative rollback metadata even if this daemon is killed mid-transition.
+	deadlineSecs := int64((rollbackTTL + time.Second - 1) / time.Second)
+	if deadlineSecs < 1 {
+		deadlineSecs = 1
+	}
 	now := time.Now()
 	pt := updater.PendingTransition{
 		AttemptID:         fmt.Sprintf("upd-%d", now.UnixNano()),
@@ -554,7 +560,7 @@ func (d *NodeDaemon) applySignedUpdateAsync(sm updater.SignedManifest, payload u
 		HostID:            hostID,
 		Tenant:            tenant,
 		StartedAt:         now.Unix(),
-		DeadlineAt:        now.Add(rollbackTTL).Unix(),
+		DeadlineAt:        now.Unix() + deadlineSecs,
 	}
 	if err := updater.SavePendingTransition(d.Store.Root, pt); err != nil {
 		d.recordAsyncFailure(payload.Version, hostID, tenant, false, fmt.Sprintf("save pending update marker: %v", err))
@@ -571,12 +577,165 @@ func (d *NodeDaemon) applySignedUpdateAsync(sm updater.SignedManifest, payload u
 	if launchConfirmFn == nil {
 		launchConfirmFn = sys.LaunchDetachedConfirm
 	}
-	if err := launchConfirmFn(staged.PreviousTarget, d.Store.Root); err != nil {
+	if err := launchConfirmFn(staged.PreviousTarget, d.Store.Root, pt.AttemptID); err != nil {
 		// Restore current immediately because the detached confirm helper never started.
-		_ = updater.AtomicSymlink(staged.PreviousTarget, currentLink)
+		rbErr := updater.AtomicSymlink(staged.PreviousTarget, currentLink)
 		_ = updater.ClearPendingTransition(d.Store.Root)
-		d.recordAsyncFailure(payload.Version, hostID, tenant, true, fmt.Sprintf("launch detached confirm helper: %v", err))
+		d.recordAsyncFailure(payload.Version, hostID, tenant, rbErr == nil, fmt.Sprintf("launch detached confirm helper: %v", err))
 		return
+	}
+
+	// Keep updateDraining active until launchd kills this process, and start the SF1 daemon-side
+	// watchdog in case the helper fails to exec or dies before restarting us.
+	keepDraining = true
+	go d.watchPendingTransition(pt, currentLink, rollbackTTL)
+}
+
+// watchPendingTransition enforces SF1: if the detached helper never ran or crashed before
+// restarting this daemon, recover automatically after rollbackTTL + watchdogGrace so the daemon
+// does not stay stuck in "applying" with updateDraining set.
+func (d *NodeDaemon) watchPendingTransition(pt updater.PendingTransition, currentLink string, rollbackTTL time.Duration) {
+	d.updater.mu.Lock()
+	grace := d.updater.watchdogGrace
+	cleanupFn := d.updater.cleanupFn
+	d.updater.mu.Unlock()
+	if grace <= 0 {
+		grace = 10 * time.Second
+	}
+	if cleanupFn == nil {
+		cleanupFn = sys.CleanupDetachedConfirm
+	}
+
+	waitDur := rollbackTTL + grace
+	if fromDeadline := time.Until(time.Unix(pt.DeadlineAt, 0).Add(grace)); fromDeadline > waitDur {
+		waitDur = fromDeadline
+	}
+	if waitDur > 0 {
+		timer := time.NewTimer(waitDur)
+		defer timer.Stop()
+		<-timer.C
+	}
+
+	cur, err := updater.LoadPendingTransition(d.Store.Root)
+	if err != nil || cur.AttemptID != pt.AttemptID {
+		return
+	}
+
+	restored := false
+	if linkTarget, linkErr := os.Readlink(currentLink); linkErr == nil && linkTarget == pt.TargetTarget && pt.PreviousTarget != "" {
+		if rbErr := updater.AtomicSymlink(pt.PreviousTarget, currentLink); rbErr == nil {
+			restored = true
+		}
+	} else if linkTarget == pt.PreviousTarget {
+		restored = true
+	}
+
+	errMsg := "detached update confirm helper did not restart daemon before deadline"
+	res := updater.ApplyResult{
+		PreviousTarget: pt.PreviousTarget,
+		NewVersion:     pt.TargetVersion,
+		NewPublishedAt: pt.TargetPublishedAt,
+		NewTarget:      pt.TargetTarget,
+		RolledBack:     restored,
+		Error:          errMsg,
+	}
+	if pErr := updater.PersistPendingUpdate(d.Store.Root, res); pErr != nil {
+		log.Printf("warning: persist watchdog update result: %v", pErr)
+	}
+	_ = updater.ClearPendingTransition(d.Store.Root)
+	cleanupFn(d.Store.Root, pt.AttemptID)
+	d.Scheduler.SetUpdateDraining(false)
+	d.recordAsyncFailure(pt.TargetVersion, pt.HostID, pt.Tenant, restored, errMsg)
+}
+
+// reconcilePendingUpdateOnBoot enforces SF1 & SF3: on daemon startup, derive the authoritative
+// update outcome from pending-update.json and this process's own BuildVersion + live self-probe,
+// removing any need for an unauthenticated local update-report endpoint.
+func (d *NodeDaemon) reconcilePendingUpdateOnBoot(ctx context.Context) {
+	pt, err := updater.LoadPendingTransition(d.Store.Root)
+	if err != nil {
+		return
+	}
+	if err := updater.ValidatePendingTransitionPaths(d.Store.Root, pt); err != nil {
+		log.Printf("warning: clearing invalid pending-update.json on boot: %v", err)
+		_ = updater.ClearPendingTransition(d.Store.Root)
+		return
+	}
+	curTarget, linkErr := os.Readlink(d.Store.Path("current"))
+	if linkErr != nil {
+		return
+	}
+
+	d.updater.mu.Lock()
+	probeFn := d.updater.probeFn
+	d.updater.mu.Unlock()
+	if probeFn == nil {
+		probeFn = ProbeLiveDaemonVersion
+	}
+
+	// Case A: Booted into the target version with current pointing to it -> verify live self-health and confirm.
+	if BuildVersion == pt.TargetVersion && curTarget == pt.TargetTarget && pt.Outcome == "" {
+		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		probeErr := waitForLiveVersion(probeCtx, d.Store, pt.TargetVersion, 150*time.Millisecond, probeFn)
+		cancel()
+		if probeErr != nil {
+			log.Printf("warning: boot self-probe for pending update %s failed: %v", pt.TargetVersion, probeErr)
+			return
+		}
+		res := updater.ApplyResult{
+			PreviousTarget: pt.PreviousTarget,
+			NewVersion:     pt.TargetVersion,
+			NewPublishedAt: pt.TargetPublishedAt,
+			NewTarget:      pt.TargetTarget,
+			RolledBack:     false,
+		}
+		if pErr := updater.PersistPendingUpdate(d.Store.Root, res); pErr != nil {
+			log.Printf("warning: persist confirmed update result: %v", pErr)
+		}
+		d.setUpdateResult("applied", "")
+		_, _ = d.Audit.Append(audit.Event{
+			Action:   "update.applied",
+			Decision: "allowed",
+			HostID:   pt.HostID,
+			Tenant:   pt.Tenant,
+			Metadata: map[string]string{
+				"fromVersion": pt.PreviousVersion,
+				"toVersion":   pt.TargetVersion,
+			},
+		})
+		_ = updater.ClearPendingTransition(d.Store.Root)
+		return
+	}
+
+	// Case B: Detached helper rolled back to PreviousVersion and restarted us -> record authentic failure & rollback.
+	if BuildVersion == pt.PreviousVersion && curTarget == pt.PreviousTarget && pt.Outcome == "rolled_back" {
+		errMsg := pt.Error
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("update to %s failed verification and rolled back", pt.TargetVersion)
+		}
+		res := updater.ApplyResult{
+			PreviousTarget: pt.PreviousTarget,
+			NewVersion:     pt.TargetVersion,
+			NewPublishedAt: pt.TargetPublishedAt,
+			NewTarget:      pt.TargetTarget,
+			RolledBack:     true,
+			Error:          errMsg,
+		}
+		if pErr := updater.PersistPendingUpdate(d.Store.Root, res); pErr != nil {
+			log.Printf("warning: persist rolled-back update result: %v", pErr)
+		}
+		d.recordAsyncFailure(pt.TargetVersion, pt.HostID, pt.Tenant, true, errMsg)
+		_ = updater.ClearPendingTransition(d.Store.Root)
+		return
+	}
+
+	// Case C: Stale/unrelated marker left behind from an older or manually overridden install -> clear cleanly.
+	if pt.DeadlineAt > 0 && time.Now().After(time.Unix(pt.DeadlineAt, 0).Add(2*time.Minute)) {
+		log.Printf("warning: clearing expired pending-update.json on boot (target=%s, running=%s)", pt.TargetVersion, BuildVersion)
+		_ = updater.ClearPendingTransition(d.Store.Root)
+	} else if curTarget != pt.TargetTarget && curTarget != pt.PreviousTarget {
+		log.Printf("warning: clearing mismatched pending-update.json on boot (current=%s)", curTarget)
+		_ = updater.ClearPendingTransition(d.Store.Root)
 	}
 }
 
@@ -604,17 +763,19 @@ func (d *NodeDaemon) recordAsyncFailure(targetVersion, hostID, tenant string, ro
 type ConfirmHooks struct {
 	RestartFn    func() (bool, error)
 	ProbeFn      func(ctx context.Context, store *identity.Store, expectedVersion string) error
+	CleanupFn    func(stateDir, attemptID string)
 	PollEvery    time.Duration
 	RollbackWait time.Duration
+	ReconcileWait time.Duration
 }
 
-// RunDetachedUpdateConfirm executes OUTSIDE the restarting Worker service (launched via
-// launchd transient job on macOS or systemd-run transient unit on Linux using the previous
-// known-good binary). It restarts the service, verifies live serving health and target version
+const stalePendingGrace = 2 * time.Minute
+
+// RunDetachedUpdateConfirm executes OUTSIDE the restarting Worker service (launched via a
+// per-attempt launchd job using the previous known-good binary). It validates pending-update.json
+// before acting (SF2), restarts the service, verifies live serving health and target version
 // on both control.sock and mTLS /v1/health, and atomically rolls back if verification fails.
 func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *ConfirmHooks) error {
-	defer sys.CleanupDetachedConfirm(stateDir)
-
 	pt, err := updater.LoadPendingTransition(stateDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -622,15 +783,48 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		}
 		return fmt.Errorf("load pending update: %w", err)
 	}
+
+	cleanupFn := sys.CleanupDetachedConfirm
+	if hooks != nil && hooks.CleanupFn != nil {
+		cleanupFn = hooks.CleanupFn
+	}
+	defer cleanupFn(stateDir, pt.AttemptID)
+
 	store, err := identity.Open(stateDir)
 	if err != nil {
 		return fmt.Errorf("open worker state: %w", err)
+	}
+
+	// SF2: Refuse to act on stale, expired, already-handled, or out-of-releases markers so a
+	// leftover pending-update.json can never restart the service or roll back an operator upgrade.
+	currentLink := store.Path("current")
+	curTarget, linkErr := os.Readlink(currentLink)
+	if pathErr := updater.ValidatePendingTransitionPaths(stateDir, pt); pathErr != nil {
+		log.Printf("ignoring invalid pending update marker: %v", pathErr)
+		_ = updater.ClearPendingTransition(stateDir)
+		return nil
+	}
+	if pt.Outcome != "" {
+		log.Printf("ignoring already-handled pending update marker (outcome=%s)", pt.Outcome)
+		_ = updater.ClearPendingTransition(stateDir)
+		return nil
+	}
+	if linkErr != nil || curTarget != pt.TargetTarget {
+		log.Printf("ignoring stale pending update marker: current=%q != target=%q", curTarget, pt.TargetTarget)
+		_ = updater.ClearPendingTransition(stateDir)
+		return nil
+	}
+	if pt.DeadlineAt <= 0 || time.Now().After(time.Unix(pt.DeadlineAt, 0).Add(stalePendingGrace)) {
+		log.Printf("ignoring expired pending update marker (deadline=%d)", pt.DeadlineAt)
+		_ = updater.ClearPendingTransition(stateDir)
+		return nil
 	}
 
 	restartFn := sys.RestartRegisteredService
 	probeFn := ProbeLiveDaemonVersion
 	pollEvery := 300 * time.Millisecond
 	rollbackWait := 15 * time.Second
+	reconcileWait := 3 * time.Second
 	if hooks != nil {
 		if hooks.RestartFn != nil {
 			restartFn = hooks.RestartFn
@@ -643,6 +837,9 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		}
 		if hooks.RollbackWait > 0 {
 			rollbackWait = hooks.RollbackWait
+		}
+		if hooks.ReconcileWait > 0 {
+			reconcileWait = hooks.ReconcileWait
 		}
 	}
 
@@ -665,36 +862,74 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 	}
 
 	if failureCause == nil {
-		res := updater.ApplyResult{
-			PreviousTarget: pt.PreviousTarget,
-			NewVersion:     pt.TargetVersion,
-			NewPublishedAt: pt.TargetPublishedAt,
-			NewTarget:      pt.TargetTarget,
-			RolledBack:     false,
+		// Wait briefly for the newly booted daemon to reconcile & clear pending-update.json itself
+		// (SF3: daemon writes last-update.json and signed update.applied audit without an unauthenticated endpoint).
+		if !waitForPendingCleared(ctx, stateDir, reconcileWait, pollEvery) {
+			res := updater.ApplyResult{
+				PreviousTarget: pt.PreviousTarget,
+				NewVersion:     pt.TargetVersion,
+				NewPublishedAt: pt.TargetPublishedAt,
+				NewTarget:      pt.TargetTarget,
+				RolledBack:     false,
+			}
+			if pErr := updater.PersistPendingUpdate(stateDir, res); pErr != nil {
+				return fmt.Errorf("persist confirmed update result: %w", pErr)
+			}
+			_ = updater.ClearPendingTransition(stateDir)
 		}
-		_ = updater.PersistPendingUpdate(stateDir, res)
-		_ = postLocalUpdateReport(LocalControlSocketPath(stateDir), localUpdateReport{
-			Outcome:     "applied",
-			FromVersion: pt.PreviousVersion,
-			ToVersion:   pt.TargetVersion,
-			HostID:      pt.HostID,
-			Tenant:      pt.Tenant,
-		})
-		_ = updater.ClearPendingTransition(stateDir)
 		return nil
 	}
 
-	// Verification failed: roll back current symlink to previous known-good binary and restart!
-	currentLink := store.Path("current")
-	rolledBack := false
-	if pt.PreviousTarget != "" {
-		if rbErr := updater.AtomicSymlink(pt.PreviousTarget, currentLink); rbErr == nil {
-			rolledBack = true
-			_, _ = restartFn()
+	// Verification failed: record rollback intent in pending-update.json so the restored previous
+	// daemon writes the authentic audit/status on boot, then restore current and verify recovery!
+	pt.Outcome = "rolled_back"
+	pt.Error = failureCause.Error()
+	if saveErr := updater.SavePendingTransition(stateDir, pt); saveErr != nil {
+		log.Printf("warning: save rollback marker before restore: %v", saveErr)
+	}
+
+	var rollbackErr error
+	if rbErr := updater.AtomicSymlink(pt.PreviousTarget, currentLink); rbErr != nil {
+		rollbackErr = fmt.Errorf("restore current symlink: %w", rbErr)
+	} else {
+		rbRestarted, rbRestartErr := restartFn()
+		if rbRestartErr != nil {
+			rollbackErr = fmt.Errorf("restart previous service: %w", rbRestartErr)
+		} else if !rbRestarted {
+			rollbackErr = errors.New("previous service was not restarted")
+		} else {
 			rbCtx, rbCancel := context.WithTimeout(ctx, rollbackWait)
-			_ = waitForLiveVersion(rbCtx, store, pt.PreviousVersion, pollEvery, probeFn)
+			prevErr := waitForLiveVersion(rbCtx, store, pt.PreviousVersion, pollEvery, probeFn)
 			rbCancel()
+			if prevErr != nil {
+				rollbackErr = fmt.Errorf("previous version %s failed health check after rollback: %w", pt.PreviousVersion, prevErr)
+			}
 		}
+	}
+
+	// SF6: Only claim RolledBack=true when the previous version actually came back healthy.
+	rolledBackVerified := rollbackErr == nil
+	combinedErr := failureCause
+	if rollbackErr != nil {
+		combinedErr = fmt.Errorf("%v; rollback failed: %v", failureCause, rollbackErr)
+	}
+
+	if rolledBackVerified {
+		if !waitForPendingCleared(ctx, stateDir, reconcileWait, pollEvery) {
+			res := updater.ApplyResult{
+				PreviousTarget: pt.PreviousTarget,
+				NewVersion:     pt.TargetVersion,
+				NewPublishedAt: pt.TargetPublishedAt,
+				NewTarget:      pt.TargetTarget,
+				RolledBack:     true,
+				Error:          failureCause.Error(),
+			}
+			if pErr := updater.PersistPendingUpdate(stateDir, res); pErr != nil {
+				log.Printf("warning: persist fallback rolled_back result: %v", pErr)
+			}
+			_ = updater.ClearPendingTransition(stateDir)
+		}
+		return combinedErr
 	}
 
 	res := updater.ApplyResult{
@@ -702,24 +937,34 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		NewVersion:     pt.TargetVersion,
 		NewPublishedAt: pt.TargetPublishedAt,
 		NewTarget:      pt.TargetTarget,
-		RolledBack:     rolledBack,
-		Error:          failureCause.Error(),
+		RolledBack:     false,
+		Error:          combinedErr.Error(),
 	}
-	_ = updater.PersistPendingUpdate(stateDir, res)
-	outcome := "failed"
-	if rolledBack {
-		outcome = "rolled_back"
+	if pErr := updater.PersistPendingUpdate(stateDir, res); pErr != nil {
+		log.Printf("warning: persist failed rollback result: %v", pErr)
 	}
-	_ = postLocalUpdateReport(LocalControlSocketPath(stateDir), localUpdateReport{
-		Outcome:     outcome,
-		FromVersion: pt.PreviousVersion,
-		ToVersion:   pt.TargetVersion,
-		HostID:      pt.HostID,
-		Tenant:      pt.Tenant,
-		Error:       failureCause.Error(),
-	})
 	_ = updater.ClearPendingTransition(stateDir)
-	return failureCause
+	return combinedErr
+}
+
+func waitForPendingCleared(ctx context.Context, stateDir string, maxWait, pollEvery time.Duration) bool {
+	if pollEvery <= 0 {
+		pollEvery = 150 * time.Millisecond
+	}
+	deadline := time.Now().Add(maxWait)
+	for {
+		if _, err := updater.LoadPendingTransition(stateDir); errors.Is(err, os.ErrNotExist) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(pollEvery):
+		}
+	}
 }
 
 func waitForLiveVersion(
@@ -835,27 +1080,5 @@ func ProbeLiveDaemonVersion(ctx context.Context, store *identity.Store, expected
 			return fmt.Errorf("mTLS /v1/health reports version %q, want %q", health.Version, expectedVersion)
 		}
 	}
-	return nil
-}
-
-func postLocalUpdateReport(sockPath string, rep localUpdateReport) error {
-	raw, err := json.Marshal(rep)
-	if err != nil {
-		return err
-	}
-	client := &http.Client{
-		Timeout: 3 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				var d net.Dialer
-				return d.DialContext(ctx, "unix", sockPath)
-			},
-		},
-	}
-	resp, err := client.Post("http://unix/local/update-report", "application/json", bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
 	return nil
 }

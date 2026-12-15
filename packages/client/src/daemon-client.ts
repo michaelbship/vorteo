@@ -2151,7 +2151,7 @@ export class DaemonClient {
   }
 
   supportsExecutionNodeUpdate(): boolean {
-    // COMPAT(executionNodeUpdate): added 2026-12-15; older daemons with executionNodes lack nodes.update.request.
+    // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
     return this.lastServerInfoMessage?.features?.executionNodeUpdate === true;
   }
 

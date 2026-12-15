@@ -248,6 +248,8 @@ WantedBy={{if .SystemWide}}multi-user.target{{else}}default.target{{end}}
 	return out.String(), nil
 }
 
+const systemctlCommandTimeout = 15 * time.Second
+
 func systemdUnitName() string {
 	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
 		if strings.HasSuffix(custom, ".service") {
@@ -258,57 +260,87 @@ func systemdUnitName() string {
 	return "vorteo-node.service"
 }
 
+func systemdUnitPath() string {
+	unitName := systemdUnitName()
+	if os.Geteuid() == 0 {
+		sysUnit := "/etc/systemd/system/" + unitName
+		if _, err := os.Stat(sysUnit); err == nil {
+			return sysUnit
+		}
+	}
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		userUnit := filepath.Join(home, ".config", "systemd", "user", unitName)
+		if _, err := os.Stat(userUnit); err == nil {
+			return userUnit
+		}
+	}
+	return ""
+}
+
+// ServiceExecutablePath parses the registered systemd unit's ExecStart executable path.
+func ServiceExecutablePath() string {
+	unitPath := systemdUnitPath()
+	if unitPath == "" {
+		return ""
+	}
+	b, err := os.ReadFile(unitPath)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "ExecStart=") {
+			fields := strings.Fields(strings.TrimPrefix(trimmed, "ExecStart="))
+			if len(fields) > 0 {
+				return fields[0]
+			}
+		}
+	}
+	return ""
+}
+
 // IsServiceRegistered reports whether a managed Linux systemd unit exists for this Worker.
 func IsServiceRegistered() bool {
 	if _, err := exec.LookPath("systemctl"); err != nil {
 		return false
 	}
-	unitName := systemdUnitName()
-	if os.Geteuid() == 0 {
-		if _, err := os.Stat("/etc/systemd/system/" + unitName); err == nil {
-			return true
-		}
-	}
-	home, _ := os.UserHomeDir()
-	if home != "" {
-		if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", unitName)); err == nil {
-			return true
-		}
-	}
-	return false
+	return systemdUnitPath() != ""
 }
 
 // LaunchDetachedConfirm runs `prevBin update confirm --state <stateDir>` in a transient
 // systemd unit outside the Worker's cgroup so `systemctl restart` cannot kill it.
-func LaunchDetachedConfirm(prevBin, stateDir string) error {
-	unitName := fmt.Sprintf("vorteo-node-confirm-%d", time.Now().UnixNano())
-	if sdRun, err := exec.LookPath("systemd-run"); err == nil {
-		args := []string{}
-		if os.Geteuid() != 0 {
-			args = append(args, "--user")
-		}
-		args = append(args, "--unit="+unitName, "--collect")
-		if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
-			args = append(args, "--setenv=VORTEO_NODE_SERVICE_LABEL="+custom)
-		}
-		args = append(args, "--", prevBin, "update", "confirm", "--state", stateDir)
-		out, runErr := exec.Command(sdRun, args...).CombinedOutput()
-		if runErr != nil {
-			return fmt.Errorf("systemd-run confirm helper: %w (%s)", runErr, strings.TrimSpace(string(out)))
-		}
-		return nil
+// Fails closed if systemd-run is unavailable (never falls back to an in-cgroup Setsid child).
+func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
+	sdRun, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return errors.New("systemd-run is required for detached update confirmation on Linux")
 	}
-	cmd := exec.Command(prevBin, "update", "confirm", "--state", stateDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start detached confirm helper: %w", err)
+	token := strings.TrimSpace(attemptID)
+	if token == "" {
+		token = fmt.Sprintf("%d", time.Now().UnixNano())
 	}
-	_ = cmd.Process.Release()
+	unitName := "vorteo-node-confirm-" + token
+	args := []string{}
+	if os.Geteuid() != 0 {
+		args = append(args, "--user")
+	}
+	args = append(args, "--unit="+unitName, "--collect")
+	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
+		args = append(args, "--setenv=VORTEO_NODE_SERVICE_LABEL="+custom)
+	}
+	args = append(args, "--", prevBin, "update", "confirm", "--state", stateDir)
+	ctx, cancel := context.WithTimeout(context.Background(), systemctlCommandTimeout)
+	defer cancel()
+	out, runErr := exec.CommandContext(ctx, sdRun, args...).CombinedOutput()
+	if runErr != nil {
+		return fmt.Errorf("systemd-run confirm helper: %w (%s)", runErr, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 
 // CleanupDetachedConfirm is a no-op on Linux because systemd --collect cleans up transient units.
-func CleanupDetachedConfirm(_ string) {}
+func CleanupDetachedConfirm(_, _ string) {}
 
 // RestartRegisteredService restarts the registered Linux systemd unit if installed.
 func RestartRegisteredService() (restarted bool, err error) {
@@ -317,9 +349,11 @@ func RestartRegisteredService() (restarted bool, err error) {
 		return false, nil
 	}
 	unitName := systemdUnitName()
+	ctx, cancel := context.WithTimeout(context.Background(), systemctlCommandTimeout)
+	defer cancel()
 	if os.Geteuid() == 0 {
 		if _, err := os.Stat("/etc/systemd/system/" + unitName); err == nil {
-			out, err := exec.Command(bin, "restart", unitName).CombinedOutput()
+			out, err := exec.CommandContext(ctx, bin, "restart", unitName).CombinedOutput()
 			if err != nil {
 				return true, fmt.Errorf("systemctl restart %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
 			}
@@ -330,7 +364,7 @@ func RestartRegisteredService() (restarted bool, err error) {
 	if home != "" {
 		unit := filepath.Join(home, ".config", "systemd", "user", unitName)
 		if _, err := os.Stat(unit); err == nil {
-			out, err := exec.Command(bin, "--user", "restart", unitName).CombinedOutput()
+			out, err := exec.CommandContext(ctx, bin, "--user", "restart", unitName).CombinedOutput()
 			if err != nil {
 				return true, fmt.Errorf("systemctl --user restart %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
 			}

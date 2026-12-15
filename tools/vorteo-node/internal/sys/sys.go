@@ -144,7 +144,23 @@ func getTailscaleCached() (*protocol.TailscaleKeyInfo, string) {
 		execFn := tailscaleExecFn
 		tailscaleCacheMu.Unlock()
 
-		key, ip := probeTailscaleLive(findBin, execFn)
+		var (
+			key       *protocol.TailscaleKeyInfo
+			ip        string
+			completed bool
+		)
+		func() {
+			defer func() {
+				if !completed {
+					tailscaleCacheMu.Lock()
+					tailscaleProbing = false
+					close(ch)
+					tailscaleCacheMu.Unlock()
+				}
+			}()
+			key, ip = probeTailscaleLive(findBin, execFn)
+			completed = true
+		}()
 
 		tailscaleCacheMu.Lock()
 		finishNow := tailscaleNowFn()

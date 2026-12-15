@@ -17,6 +17,7 @@ import (
 	"strings"
 	"syscall"
 	"text/template"
+	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
 )
@@ -331,22 +332,78 @@ func xmlEscape(s string) string {
 	return b.String()
 }
 
+const (
+	launchctlCommandTimeout = 15 * time.Second
+	maxConfirmLogBytes      = 256 << 10 // 256 KiB cap on update-confirm.log
+)
+
+var validServiceLabelRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+var plistFirstArgRE = regexp.MustCompile(`(?s)<key>ProgramArguments</key>\s*<array>\s*<string>([^<]+)</string>`)
+
 // IsServiceRegistered reports whether a managed macOS launchd service exists for this Worker.
 func IsServiceRegistered() bool {
 	return launchdTarget() != ""
 }
 
-// LaunchDetachedConfirm schedules the previous known-good binary as a separate launchd job
-// so it survives `launchctl kickstart -k` on the main Worker service and can verify live health
-// or roll back automatically.
-func LaunchDetachedConfirm(prevBin, stateDir string) error {
-	label := launchdLabel() + ".update-confirm"
-	plistPath := filepath.Join(stateDir, "update-confirm.plist")
-	logPath := filepath.Join(stateDir, "update-confirm.log")
-	envBlock := ""
-	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
-		envBlock = fmt.Sprintf("  <key>EnvironmentVariables</key>\n  <dict>\n    <key>VORTEO_NODE_SERVICE_LABEL</key><string>%s</string>\n  </dict>\n", xmlEscape(custom))
+// ServiceExecutablePath parses the registered launchd plist's first ProgramArguments entry
+// so self-update validation can confirm the service launches through <stateDir>/current.
+func ServiceExecutablePath() string {
+	plistPath := launchdPlistPath()
+	if plistPath == "" {
+		return ""
 	}
+	b, err := os.ReadFile(plistPath)
+	if err != nil {
+		return ""
+	}
+	m := plistFirstArgRE.FindSubmatch(b)
+	if len(m) < 2 {
+		return ""
+	}
+	return strings.TrimSpace(string(m[1]))
+}
+
+func sanitizeAttemptToken(attemptID string) string {
+	clean := strings.TrimSpace(attemptID)
+	if clean == "" || !validServiceLabelRE.MatchString(clean) {
+		return fmt.Sprintf("upd-%d", time.Now().UnixNano())
+	}
+	return clean
+}
+
+func confirmLabelFor(attemptID string) string {
+	return launchdLabel() + ".update-confirm." + sanitizeAttemptToken(attemptID)
+}
+
+func confirmPlistPath(stateDir, attemptID string) string {
+	return filepath.Join(stateDir, "update-confirm-"+sanitizeAttemptToken(attemptID)+".plist")
+}
+
+func rotateConfirmLogIfLarge(logPath string) {
+	info, err := os.Stat(logPath)
+	if err != nil || info.Size() <= maxConfirmLogBytes {
+		return
+	}
+	_ = os.Rename(logPath, logPath+".prev")
+}
+
+// LaunchDetachedConfirm schedules the previous known-good binary as a separate per-attempt
+// launchd job so it survives `launchctl kickstart -k` on the main Worker service, never collides
+// with an earlier attempt in the same login session, and can verify live health or roll back.
+func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
+	safeAttempt := sanitizeAttemptToken(attemptID)
+	label := confirmLabelFor(safeAttempt)
+	plistPath := confirmPlistPath(stateDir, safeAttempt)
+	logPath := filepath.Join(stateDir, "update-confirm.log")
+	rotateConfirmLogIfLarge(logPath)
+
+	var envEntries strings.Builder
+	fmt.Fprintf(&envEntries, "    <key>VORTEO_NODE_CONFIRM_LABEL</key><string>%s</string>\n", xmlEscape(label))
+	if custom := validatedCustomServiceLabel(); custom != "" {
+		fmt.Fprintf(&envEntries, "    <key>VORTEO_NODE_SERVICE_LABEL</key><string>%s</string>\n", xmlEscape(custom))
+	}
+	envBlock := fmt.Sprintf("  <key>EnvironmentVariables</key>\n  <dict>\n%s  </dict>\n", envEntries.String())
+
 	plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -370,21 +427,39 @@ func LaunchDetachedConfirm(prevBin, stateDir string) error {
 	if err := os.WriteFile(plistPath, []byte(plist), 0600); err != nil {
 		return fmt.Errorf("write confirm plist: %w", err)
 	}
-	domain := fmt.Sprintf("gui/%d", os.Getuid())
-	if os.Geteuid() == 0 {
-		domain = "system"
-	}
-	_ = exec.Command("/bin/launchctl", "bootout", domain+"/"+label).Run()
-	out, err := exec.Command("/bin/launchctl", "bootstrap", domain, plistPath).CombinedOutput()
+	domain := launchdDomain()
+	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain, plistPath).CombinedOutput()
 	if err != nil {
+		_ = os.Remove(plistPath)
 		return fmt.Errorf("launchctl bootstrap confirm helper: %w (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
 
-// CleanupDetachedConfirm removes the transient confirm plist file after confirmation/rollback.
-func CleanupDetachedConfirm(stateDir string) {
+// CleanupDetachedConfirm removes the transient confirm plist file and unloads its per-attempt
+// launchd job cleanly so jobs never linger in the login session or race with subsequent updates.
+func CleanupDetachedConfirm(stateDir, attemptID string) {
 	_ = os.Remove(filepath.Join(stateDir, "update-confirm.plist"))
+	if attemptID != "" {
+		_ = os.Remove(confirmPlistPath(stateDir, attemptID))
+	}
+	label := strings.TrimSpace(os.Getenv("VORTEO_NODE_CONFIRM_LABEL"))
+	if label == "" && attemptID != "" {
+		label = confirmLabelFor(attemptID)
+	}
+	if label == "" || !validServiceLabelRE.MatchString(label) {
+		return
+	}
+	target := launchdDomain() + "/" + label
+	// Boot out asynchronously after a brief pause so when called from inside the confirm job
+	// itself, RunDetachedUpdateConfirm finishes returning cleanly before launchd unloads the job.
+	cmd := exec.Command("/bin/sh", "-c", `sleep 1; /bin/launchctl bootout "$1" >/dev/null 2>&1 || true`, "vorteo-confirm-cleanup", target)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err == nil {
+		_ = cmd.Process.Release()
+	}
 }
 
 // RestartRegisteredService restarts the registered macOS launchd service if installed.
@@ -394,7 +469,9 @@ func RestartRegisteredService() (restarted bool, err error) {
 	if target == "" {
 		return false, nil
 	}
-	out, err := exec.Command("/bin/launchctl", "kickstart", "-k", target).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).CombinedOutput()
 	if err != nil {
 		return true, fmt.Errorf("launchctl kickstart %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
 	}
@@ -418,26 +495,54 @@ func CheckRegisteredServiceRunning(ctx context.Context) error {
 	return nil
 }
 
+func validatedCustomServiceLabel() string {
+	custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL"))
+	if custom != "" && validServiceLabelRE.MatchString(custom) {
+		return custom
+	}
+	return ""
+}
+
 func launchdLabel() string {
-	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" {
+	if custom := validatedCustomServiceLabel(); custom != "" {
 		return custom
 	}
 	return "com.terranlabs.vorteo.node"
 }
 
-func launchdTarget() string {
+func launchdDomain() string {
+	if os.Geteuid() == 0 {
+		return "system"
+	}
+	return fmt.Sprintf("gui/%d", os.Getuid())
+}
+
+func launchdPlistPath() string {
 	label := launchdLabel()
 	if os.Geteuid() == 0 {
-		if _, err := os.Stat("/Library/LaunchDaemons/" + label + ".plist"); err == nil {
-			return "system/" + label
+		sysPath := "/Library/LaunchDaemons/" + label + ".plist"
+		if _, err := os.Stat(sysPath); err == nil {
+			return sysPath
 		}
 	}
 	home, _ := os.UserHomeDir()
 	if home != "" {
-		plist := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
-		if _, err := os.Stat(plist); err == nil {
-			return fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
+		userPath := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
+		if _, err := os.Stat(userPath); err == nil {
+			return userPath
 		}
 	}
 	return ""
+}
+
+func launchdTarget() string {
+	plist := launchdPlistPath()
+	if plist == "" {
+		return ""
+	}
+	label := launchdLabel()
+	if strings.HasPrefix(plist, "/Library/LaunchDaemons/") {
+		return "system/" + label
+	}
+	return fmt.Sprintf("gui/%d/%s", os.Getuid(), label)
 }

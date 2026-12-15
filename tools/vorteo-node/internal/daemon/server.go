@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
@@ -42,11 +43,12 @@ type NodeDaemon struct {
 	FS        *fsops.Handler
 	Transfers *transfer.Manager
 
-	mux        *http.ServeMux
-	toolchains map[string]string
-	updater    *updateCoordinator
-	mu         sync.RWMutex
-	httpServer *http.Server
+	mux             *http.ServeMux
+	toolchains      map[string]string
+	updater         *updateCoordinator
+	activeTransfers atomic.Int64
+	mu              sync.RWMutex
+	httpServer      *http.Server
 }
 
 // New initializes all subsystems from an opened identity.Store.
@@ -178,6 +180,7 @@ func (d *NodeDaemon) Serve(ctx context.Context) error {
 	}
 
 	if cfg.ListenAddr == "" || cfg.ListenAddr == "none" {
+		go d.reconcilePendingUpdateOnBoot(ctx)
 		<-ctx.Done()
 		return nil
 	}
@@ -202,6 +205,8 @@ func (d *NodeDaemon) ServeListener(ctx context.Context, ln net.Listener) error {
 	d.mu.Lock()
 	d.httpServer = srv
 	d.mu.Unlock()
+
+	go d.reconcilePendingUpdateOnBoot(ctx)
 
 	go func() {
 		<-ctx.Done()
@@ -310,7 +315,7 @@ func (d *NodeDaemon) handleStatus(w http.ResponseWriter, r *http.Request) {
 		QueueStats:   &qStats,
 		AuditHeadSeq: seq,
 		AuditHeadID:  headID,
-		Draining:     ps.Draining || ps.LocalPaused || ps.BatteryPaused,
+		Draining:     ps.Draining || ps.LocalPaused || ps.BatteryPaused || ps.UpdateDraining,
 		UpdateState:  updState,
 		UpdateError:  updErr,
 		TailscaleKey: sys.ProbeTailscaleKey(),
@@ -435,6 +440,10 @@ func (d *NodeDaemon) handleTransferInit(w http.ResponseWriter, r *http.Request) 
 		writeJSONError(w, http.StatusForbidden, err.Error())
 		return
 	}
+	if d.Scheduler.IsUpdateDraining() {
+		writeJSONError(w, http.StatusServiceUnavailable, "node is draining for maintenance or update")
+		return
+	}
 	var req protocol.TransferInitRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid transfer init JSON")
@@ -470,6 +479,8 @@ func (d *NodeDaemon) handleTransferWriteChunk(w http.ResponseWriter, r *http.Req
 		writeJSONError(w, http.StatusBadRequest, "invalid offset")
 		return
 	}
+	d.activeTransfers.Add(1)
+	defer d.activeTransfers.Add(-1)
 	st, err := d.Transfers.WriteChunk(access.Peer.Tenant, id, offset, r.Body)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -489,6 +500,8 @@ func (d *NodeDaemon) handleTransferComplete(w http.ResponseWriter, r *http.Reque
 		writeJSONError(w, http.StatusNotFound, "unknown transfer route")
 		return
 	}
+	d.activeTransfers.Add(1)
+	defer d.activeTransfers.Add(-1)
 	st, err := d.Transfers.CompletePush(access, id)
 	if err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -521,6 +534,8 @@ func (d *NodeDaemon) handleTransferGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "chunk" {
+		d.activeTransfers.Add(1)
+		defer d.activeTransfers.Add(-1)
 		offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, "invalid offset")

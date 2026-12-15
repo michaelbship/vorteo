@@ -266,6 +266,7 @@ type ApplyResult struct {
 	NewTarget      string `json:"newTarget"`
 	RolledBack     bool   `json:"rolledBack"`
 	Error          string `json:"error,omitempty"`
+	Timestamp      int64  `json:"timestamp,omitempty"`
 }
 
 // StageFromManifest verifies a signed manifest, enforces channel, URL, and anti-downgrade rules,
@@ -530,6 +531,34 @@ type PendingTransition struct {
 	Tenant            string `json:"tenant"`
 	StartedAt         int64  `json:"startedAt"`
 	DeadlineAt        int64  `json:"deadlineAt"`
+	Outcome           string `json:"outcome,omitempty"` // "" while pending; "rolled_back" after rollback
+	Error             string `json:"error,omitempty"`
+}
+
+// ValidatePendingTransitionPaths enforces SF2: both previous and target binary paths must be
+// clean absolute paths strictly inside <stateDir>/releases.
+func ValidatePendingTransitionPaths(stateDir string, pt PendingTransition) error {
+	releasesDir := filepath.Clean(filepath.Join(stateDir, "releases"))
+	if !isPathStrictlyInside(releasesDir, pt.PreviousTarget) {
+		return fmt.Errorf("pending update previousTarget %q is outside %s", pt.PreviousTarget, releasesDir)
+	}
+	if !isPathStrictlyInside(releasesDir, pt.TargetTarget) {
+		return fmt.Errorf("pending update targetTarget %q is outside %s", pt.TargetTarget, releasesDir)
+	}
+	return nil
+}
+
+func isPathStrictlyInside(dir, candidate string) bool {
+	if candidate == "" || !filepath.IsAbs(candidate) {
+		return false
+	}
+	cleanDir := filepath.Clean(dir)
+	cleanCand := filepath.Clean(candidate)
+	rel, err := filepath.Rel(cleanDir, cleanCand)
+	if err != nil || rel == "" || rel == "." {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func pendingTransitionPath(stateDir string) string {
@@ -559,6 +588,9 @@ func ClearPendingTransition(stateDir string) error {
 
 // PersistPendingUpdate saves a small marker for operator observability and anti-downgrade tracking.
 func PersistPendingUpdate(stateDir string, res ApplyResult) error {
+	if res.Timestamp == 0 {
+		res.Timestamp = time.Now().Unix()
+	}
 	return identity.SaveJSON(filepath.Join(stateDir, "last-update.json"), res)
 }
 

@@ -128,6 +128,7 @@ type PressureState struct {
 	PausedJobs           int                    `json:"pausedJobs,omitempty"`
 	Draining             bool                   `json:"draining"`
 	LocalPaused          bool                   `json:"localPaused,omitempty"`
+	UpdateDraining       bool                   `json:"updateDraining,omitempty"`
 	BatteryPaused        bool                   `json:"batteryPaused,omitempty"`
 	PauseOnBattery       bool                   `json:"pauseOnBattery,omitempty"`
 	KeepAwakeOnAC        bool                   `json:"keepAwakeOnAC,omitempty"`
@@ -138,15 +139,15 @@ type PressureState struct {
 
 // LocalJobSummary describes an active or queued job for the local menu bar companion.
 type LocalJobSummary struct {
-	JobID      string                 `json:"jobId"`
-	State      protocol.JobState      `json:"state"`
+	JobID      string               `json:"jobId"`
+	State      protocol.JobState    `json:"state"`
 	Priority   protocol.PriorityClass `json:"priority"`
-	Command    string                 `json:"command"`
-	HostID     string                 `json:"hostId,omitempty"`
-	RSSMiB     int64                  `json:"rssMiB"`
-	CPUTimeSec float64                `json:"cpuTimeSec"`
-	CreatedAt  int64                  `json:"createdAt"`
-	StartedAt  int64                  `json:"startedAt,omitempty"`
+	Command    string                `json:"command"`
+	HostID     string                `json:"hostId,omitempty"`
+	RSSMiB     int64                 `json:"rssMiB"`
+	CPUTimeSec float64               `json:"cpuTimeSec"`
+	CreatedAt  int64                 `json:"createdAt"`
+	StartedAt  int64                 `json:"startedAt,omitempty"`
 }
 
 // Scheduler owns job admission, intra-user priority ordering, floor-only QoS,
@@ -376,6 +377,13 @@ func (s *Scheduler) SetUpdateDraining(draining bool) {
 	}
 }
 
+// IsUpdateDraining reports whether the scheduler is currently draining for a self-update.
+func (s *Scheduler) IsUpdateDraining() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updateDraining
+}
+
 // ActiveCount returns the number of currently running or paused jobs.
 func (s *Scheduler) ActiveCount() int {
 	s.mu.Lock()
@@ -518,6 +526,7 @@ func (s *Scheduler) PressureStatus() PressureState {
 		PausedJobs:           pausedJobs,
 		Draining:             s.draining,
 		LocalPaused:          s.localPaused,
+		UpdateDraining:       s.updateDraining,
 		BatteryPaused:        s.batteryPaused,
 		PauseOnBattery:       cfg.PauseOnBattery,
 		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
@@ -680,7 +689,7 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 				continue
 			}
 		}
-		if s.draining {
+		if s.draining || s.updateDraining {
 			s.mu.Unlock()
 			return protocol.JobSnapshot{}, errors.New("node is draining for maintenance or update")
 		}

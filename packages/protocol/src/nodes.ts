@@ -88,7 +88,7 @@ export const NodeSummarySchema = z.object({
   auditHeadSeq: z.number(),
   auditHeadId: z.string().optional(),
   draining: z.boolean(),
-  // COMPAT(executionNodeUpdate): added 2026-12-15; older daemons omit live self-update state and error.
+  // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
   updateState: z.string().optional(),
   updateError: z.string().optional(),
   tailscaleWarning: z.string().optional(),
