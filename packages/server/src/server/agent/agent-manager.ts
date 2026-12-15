@@ -4037,6 +4037,8 @@ export class AgentManager {
       { agentId: agent.id, provider: agent.provider },
       "Restart warning delivered to provider on retry",
     );
+    // As for a first delivery: the provider may open a turn of its own to deliver this notice.
+    if (this.restartDrainId === requestId) this.restartNoticeCarried.set(agent.id, requestId);
     const sameTurn = (agent.activeForegroundTurnId ?? agent.activeTurnId) === turnId;
     if (this.restartDrainId === requestId && this.hasInFlightRun(agent.id) && sameTurn) {
       await this.appendTimelineItem(agent.id, {

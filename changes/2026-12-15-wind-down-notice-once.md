@@ -5,5 +5,5 @@
 ## Maintenance review
 
 - Scope: `packages/server/src/server/agent/agent-manager.ts` (restart hold preparation) and one case in `agent-manager.test.ts`.
-- After a provider accepts the notice, the next turn that agent begins under the same hold is marked told without another notice; later turns are told as before, and every told turn is still stopped at its time.
+- After a provider accepts the notice, the next turn that agent begins under the same hold is marked told without another notice; the same holds for a notice delivered on a retry; later turns are told as before, and every told turn is still stopped at its time.
 - Verified with the new case, which fails without the change, and the other restart-hold cases in `agent-manager.test.ts`.
