@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { DevDockerCommand } from "./dev-environment-docker.js";
@@ -30,6 +30,8 @@ const JournalSchema = z.object({
   confPath: z.enum(KNOWN_SUPERVISOR_CONFS),
   originalSha256: z.string().regex(/^[a-f0-9]{64}$/),
   editedSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  /** The file's permission bits in the container, reproduced on every copy back. */
+  mode: z.number().int().min(0).max(0o7777),
   at: z.string(),
 });
 export type LegacyAutostartJournal = z.infer<typeof JournalSchema>;
@@ -57,7 +59,8 @@ export function disableLegacyAutostartInConf(conf: string): string {
   const lines = conf.split(/\r?\n/);
   const headers: Array<{ index: number; name: string }> = [];
   lines.forEach((line, index) => {
-    const header = /^\[([^\]]+)\]\s*$/.exec(line.trim());
+    // Supervisor's INI rules: a section header may carry an inline comment after whitespace.
+    const header = /^\[([^\]]+)\](?:\s+[;#].*)?$/.exec(line.trim());
     if (header) headers.push({ index, name: header[1]!.trim() });
   });
   const legacy = headers.filter((header) => header.name === LEGACY_SECTION);
@@ -81,6 +84,26 @@ export function disableLegacyAutostartInConf(conf: string): string {
   return lines.join(newline);
 }
 
+async function journalExists(stateDir: string): Promise<boolean> {
+  return readFile(journalPath(stateDir)).then(
+    () => true,
+    () => false,
+  );
+}
+
+/**
+ * Why the saved original cannot be put back, checked on the Host alone; null when it can, or
+ * when nothing is journaled. Lets the owner be told before any request depends on it.
+ */
+export async function legacyAutostartRestoreProblem(stateDir: string): Promise<string | null> {
+  if (!(await journalExists(stateDir))) return null;
+  const journal = await readLegacyAutostartJournal(stateDir);
+  if (!journal) return "the record of the change is unreadable";
+  const original = await readFile(originalPath(stateDir)).catch(() => null);
+  if (!original) return "the saved original is missing";
+  return sha256(original) === journal.originalSha256 ? null : "the saved original changed";
+}
+
 export async function readLegacyAutostartJournal(
   stateDir: string,
 ): Promise<LegacyAutostartJournal | null> {
@@ -91,6 +114,57 @@ export async function readLegacyAutostartJournal(
   }
 }
 
+/** Durable write: the bytes are on disk under their final name before this returns. */
+async function writeDurably(file: string, bytes: Buffer | string): Promise<void> {
+  const temporary = `${file}.${process.pid}.tmp`;
+  const handle = await open(temporary, "w", 0o600);
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await rename(temporary, file);
+  const directory = await open(path.dirname(file), "r");
+  try {
+    await directory.sync();
+  } finally {
+    await directory.close();
+  }
+}
+
+/**
+ * What the config is inside the stopped container, read from the header of the archive that
+ * `docker cp <container>:<path> -` writes: its type, permission bits and owner. Returns null
+ * when the path does not exist.
+ */
+async function readConfFacts(
+  target: DevContainerTarget,
+  run: DevDockerCommand,
+  confPath: string,
+): Promise<{ regularFile: boolean; mode: number; uid: number; gid: number } | null> {
+  let archive: string;
+  try {
+    archive = await run(target, ["cp", `${target.containerId}:${confPath}`, "-"]);
+  } catch {
+    return null;
+  }
+  // POSIX tar header: mode at 100, uid at 108, gid at 116 (octal text), type flag at 156.
+  const octal = (offset: number) => Number.parseInt(archive.slice(offset, offset + 8), 8);
+  const type = archive.charAt(156);
+  const [mode, uid, gid] = [octal(100), octal(108), octal(116)];
+  if (![mode, uid, gid].every(Number.isFinite))
+    throw new DevEnvironmentConflict(
+      "The Dev container's supervisor config could not be examined; conversion was not attempted.",
+    );
+  return {
+    regularFile: type === "0" || type === "\0" || type === "",
+    mode: mode & 0o7777,
+    uid,
+    gid,
+  };
+}
+
 async function copyOut(
   target: DevContainerTarget,
   run: DevDockerCommand,
@@ -99,8 +173,7 @@ async function copyOut(
 ): Promise<Buffer | null> {
   await rm(dest, { force: true });
   try {
-    // -L: copy the file a symlinked config points at, not the link.
-    await run(target, ["cp", "-L", `${target.containerId}:${confPath}`, dest]);
+    await run(target, ["cp", `${target.containerId}:${confPath}`, dest]);
     return await readFile(dest);
   } catch {
     return null;
@@ -115,11 +188,12 @@ async function copyIn(
   confPath: string,
   bytes: Buffer,
   scratch: string,
+  mode: number,
 ): Promise<void> {
-  // The file lands owned by root with these mode bits, which is how supervisor's own config is
-  // installed and how the conversion's later edit leaves it.
-  await writeFile(scratch, bytes, { mode: 0o644 });
-  await chmod(scratch, 0o644);
+  // `docker cp` into a container writes the file as root with the source's permission bits.
+  // Only root-owned configs are edited, so owner and mode come back as they were.
+  await writeFile(scratch, bytes, { mode });
+  await chmod(scratch, mode);
   try {
     await run(target, ["cp", scratch, `${target.containerId}:${confPath}`]);
   } finally {
@@ -166,19 +240,37 @@ export async function disableLegacyAutostart(input: {
   const { target, run, stateDir } = input;
   await mkdir(workDir(stateDir), { recursive: true, mode: 0o700 });
   const scratch = path.join(workDir(stateDir), "supervisord.conf.scratch");
+  // One edit at a time: a journal means an earlier edit was never undone, and editing again
+  // would save the already-edited file as "the original".
+  if (await journalExists(stateDir))
+    throw new DevEnvironmentConflict(
+      "An earlier conversion's change to the Dev container's supervisor config has not been undone yet; conversion was not attempted.",
+    );
   let confPath: (typeof KNOWN_SUPERVISOR_CONFS)[number] | undefined;
-  let original: Buffer | null = null;
+  let facts: Awaited<ReturnType<typeof readConfFacts>> = null;
   for (const candidate of KNOWN_SUPERVISOR_CONFS) {
-    original = await copyOut(target, run, candidate, scratch);
-    if (original) {
+    facts = await readConfFacts(target, run, candidate);
+    if (facts) {
       confPath = candidate;
       break;
     }
   }
-  if (!confPath || !original)
+  const unreadable = new DevEnvironmentConflict(
+    "Could not read the Dev container's supervisor config; conversion was not attempted and the container was not started.",
+  );
+  if (!confPath || !facts) throw unreadable;
+  // A link could lead onto a mount, and a file not owned by root could not be put back as it
+  // was: both are refused instead of guessed at.
+  if (!facts.regularFile)
     throw new DevEnvironmentConflict(
-      "Could not read the Dev container's supervisor config; conversion was not attempted and the container was not started.",
+      "The Dev container's supervisor config is not a regular file (it may be a link); Vorteo does not edit it. Conversion was not attempted.",
     );
+  if (facts.uid !== 0 || facts.gid !== 0)
+    throw new DevEnvironmentConflict(
+      "The Dev container's supervisor config is not owned by root, so Vorteo could not restore it exactly. Conversion was not attempted.",
+    );
+  const original = await copyOut(target, run, confPath, scratch);
+  if (!original) throw unreadable;
   await assertConfNotMounted(target, run, confPath);
   const edited = Buffer.from(disableLegacyAutostartInConf(original.toString("utf8")), "utf8");
   const journal: LegacyAutostartJournal = {
@@ -186,12 +278,13 @@ export async function disableLegacyAutostart(input: {
     confPath,
     originalSha256: sha256(original),
     editedSha256: sha256(edited),
+    mode: facts.mode,
     at: new Date().toISOString(),
   };
-  // Original and journal are durable before the container's file changes.
-  await writeFile(originalPath(stateDir), original, { mode: 0o600 });
-  await writeFile(journalPath(stateDir), JSON.stringify(journal), { mode: 0o600 });
-  await copyIn(target, run, confPath, edited, scratch);
+  // Original and journal are on disk, synced, before the container's file changes.
+  await writeDurably(originalPath(stateDir), original);
+  await writeDurably(journalPath(stateDir), JSON.stringify(journal));
+  await copyIn(target, run, confPath, edited, scratch, facts.mode);
   const written = await copyOut(target, run, confPath, scratch);
   if (!written || sha256(written) !== journal.editedSha256) {
     const restored = await restoreLegacyAutostart({ target, run, stateDir });
@@ -213,21 +306,22 @@ export async function restoreLegacyAutostart(input: {
 }): Promise<{ ok: boolean; detail: string }> {
   const { target, run, stateDir } = input;
   const journal = await readLegacyAutostartJournal(stateDir);
-  if (!journal || journal.containerId !== target.containerId) return { ok: true, detail: "" };
   const failed = (why: string) => ({
     ok: false,
     detail: `The Dev container's supervisor config could not be restored (${why}): its legacy Dev service will not start by itself until this is repaired.`,
   });
-  let original: Buffer;
-  try {
-    original = await readFile(originalPath(stateDir));
-  } catch {
-    return failed("the saved original is missing");
+  if (!journal) {
+    return (await journalExists(stateDir))
+      ? failed("the record of the change is unreadable")
+      : { ok: true, detail: "" };
   }
-  if (sha256(original) !== journal.originalSha256) return failed("the saved original changed");
+  if (journal.containerId !== target.containerId) return { ok: true, detail: "" };
+  const problem = await legacyAutostartRestoreProblem(stateDir);
+  if (problem) return failed(problem);
+  const original = await readFile(originalPath(stateDir));
   const scratch = path.join(workDir(stateDir), "supervisord.conf.scratch");
   try {
-    await copyIn(target, run, journal.confPath, original, scratch);
+    await copyIn(target, run, journal.confPath, original, scratch, journal.mode);
   } catch {
     return failed("Docker did not accept the copy");
   }

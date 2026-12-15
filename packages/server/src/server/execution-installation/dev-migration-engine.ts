@@ -738,6 +738,14 @@ function handlePriorAppliedAgent(input: {
   if (changedSinceImport) {
     state.result.bothChangedKeptHostCount = (state.result.bothChangedKeptHostCount ?? 0) + 1;
     state.result.bothChangedPaths = [...(state.result.bothChangedPaths ?? []), relPath];
+    state.result.keptFromHostConversations = [
+      ...(state.result.keptFromHostConversations ?? []),
+      {
+        path: relPath,
+        ...(typeof parsed.title === "string" ? { title: parsed.title.slice(0, 200) } : {}),
+        ...(typeof parsed.updatedAt === "string" ? { devUpdatedAt: parsed.updatedAt } : {}),
+      },
+    ];
   }
   state.migratedAgentIds.add(parsed.id);
   const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
@@ -771,8 +779,18 @@ export async function migrateAgentFile(input: {
   });
   if (!raw) return;
 
-  // Dev's own system runner: not the owner's, never imported, and out of the digest.
+  // Dev's own system runner: never imported and out of the digest. Its record is still written
+  // to the backup first, like any other file: a runner can be a thread the owner talked to.
   if (isDevSystemRunnerAgentRecord(relPath, raw)) {
+    await safeWriteWithSession({
+      session: input.backupSession,
+      relPath,
+      content: raw,
+      state,
+      conflictKey: relPath,
+      countsAsSourceFile: false,
+      isBackupWrite: true,
+    });
     state.result.systemEntriesSkipped = (state.result.systemEntriesSkipped ?? 0) + 1;
     return;
   }

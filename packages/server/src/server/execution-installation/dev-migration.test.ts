@@ -194,6 +194,19 @@ afterEach(async () => {
   }
 });
 
+/** The start of a tar archive holding one regular file, as `docker cp ... -` emits it. */
+function tarHeader(mode: string, uid: string, gid: string): string {
+  const field = (value: string, width: number) => value.padEnd(width, "\0");
+  return (
+    field("supervisord.conf", 100) +
+    field(mode, 8) +
+    field(uid.padStart(7, "0"), 8) +
+    field(gid.padStart(7, "0"), 8) +
+    field("", 32) +
+    "0"
+  );
+}
+
 const ORIGINAL_SUPERVISOR_CONF = [
   "[supervisord]",
   "nodaemon=true",
@@ -515,6 +528,8 @@ describe("Legacy Dev container migration", () => {
       onLegacyStop: undefined as (() => void) | undefined,
       // The container's supervisor config, as `docker cp` reads and writes it.
       conf: ORIGINAL_SUPERVISOR_CONF as string,
+      // Mount destinations Docker reports for the container.
+      mounts: [] as string[],
     };
     const mockSupervisorctl = (args: string[]): string => {
       const action = args[args.length - 2];
@@ -599,6 +614,8 @@ describe("Legacy Dev container migration", () => {
     const supervisorConfInContainer = `${f.containerId}:/etc/personal-tailscale/supervisord.conf`;
     const mockCopy = (args: string[]): string => {
       const [from, to] = [args.at(-2)!, args.at(-1)!];
+      // `docker cp <container>:<path> -` writes a tar archive; only its header is read.
+      if (from === supervisorConfInContainer && to === "-") return tarHeader("0000644", "0", "0");
       if (from === supervisorConfInContainer) writeFileSync(to, dockerState.conf);
       else if (to === supervisorConfInContainer) dockerState.conf = readFileSync(from, "utf8");
       // The other known config path does not exist in this image.
@@ -613,7 +630,8 @@ describe("Legacy Dev container migration", () => {
       if (args[0] === "cp") return mockCopy(args);
       if (args[0] === "container") {
         if (args[1] === "ls") return dockerState.present ? f.containerId : "";
-        if (args[1] === "inspect" && args.includes("{{json .Mounts}}")) return "[]";
+        if (args[1] === "inspect" && args.includes("{{json .Mounts}}"))
+          return JSON.stringify(dockerState.mounts.map((Destination) => ({ Destination })));
         if (args[1] === "inspect") {
           return JSON.stringify({
             Id: f.containerId,
@@ -837,24 +855,49 @@ describe("Legacy Dev container migration", () => {
     await rm(lateWrite);
 
     // 8c. A Host restart in the middle of a conversion leaves the container started with its
-    // legacy service switched off. The next request stops it and restores the config first.
-    await disableLegacyAutostart({
-      target: {
-        containerId: f.containerId,
-        docker: "/usr/bin/docker",
-        socket: "/var/run/docker.sock",
-      },
-      run: dockerCommand,
-      stateDir: f.stateDir,
-    });
+    // legacy service switched off. A read-only request reports that and never stops anything.
+    const devTarget = {
+      containerId: f.containerId,
+      docker: "/usr/bin/docker",
+      socket: "/var/run/docker.sock",
+    };
+    await disableLegacyAutostart({ target: devTarget, run: dockerCommand, stateDir: f.stateDir });
     expect(dockerState.conf).not.toBe(ORIGINAL_SUPERVISOR_CONF);
     dockerState.running = true;
-    await lifecycle.transition({
+    const interrupted = await lifecycle.transition({
       action: "inspect-migration",
       revision: lifecycle.status().revision,
     });
-    expect(dockerState.running).toBe(false);
+    expect(dockerState.running).toBe(true);
+    expect(interrupted.interruptedConversion).toEqual({});
+    // A second edit is refused while the first is not undone.
+    await expect(
+      disableLegacyAutostart({ target: devTarget, run: dockerCommand, stateDir: f.stateDir }),
+    ).rejects.toThrow(/has not been undone yet/i);
+    // Once the container is stopped, the next conversion restores the original before editing.
+    // If the saved original is gone, conversion refuses and names the way out; inspect still works.
+    dockerState.running = false;
+    const savedOriginal = path.join(f.stateDir, "dev-conversion", "supervisord.conf.original");
+    const originalBytes = readFileSync(savedOriginal);
+    await rm(savedOriginal);
+    await expect(convert()).rejects.toThrow(
+      /saved original is missing.*keep the edited configuration/i,
+    );
+    const blocked = await lifecycle.transition({
+      action: "inspect-migration",
+      revision: lifecycle.status().revision,
+    });
+    expect(blocked.interruptedConversion?.restoreProblem).toMatch(/saved original is missing/i);
+    writeFileSync(savedOriginal, originalBytes);
+
+    // 8d. A config on a mount is refused before anything starts. (The refused attempt first
+    // restores the original, now that it can.)
+    dockerState.mounts = ["/etc/personal-tailscale"];
+    dockerCalls.length = 0;
+    await expect(convert()).rejects.toThrow(/supervisor config is on a mount/i);
+    expect(issued("container", "start")).toBe(false);
     expect(dockerState.conf).toBe(ORIGINAL_SUPERVISOR_CONF);
+    dockerState.mounts = [];
 
     // 9. Retry: the Host starts the container, stops the legacy service, verifies, installs and
     // registers the worker, and the live doctor passes -> cleanly converted, container running.
@@ -1142,6 +1185,10 @@ describe("Legacy Dev container migration", () => {
     });
     const result = moved.migration!.result!;
     expect(result.systemEntriesSkipped).toBe(1);
+    // Skipped, but kept in the backup like any other file.
+    await expect(
+      stat(path.join(moved.migration!.backupDir!, "paseo", "agents", runnerDir, "sys-runner.json")),
+    ).resolves.toBeTruthy();
     expect(moved.migration!.sourceDigest).toBe(afterOwnerEdit.sourceDigest);
     const conflicts = (result.conflictPaths ?? []).join("\n");
     expect(conflicts).not.toContain("sys-runner");
@@ -1195,11 +1242,29 @@ describe("Legacy Dev container migration", () => {
     const again = await move();
     await applyPendingDevRegistryImport(f.hostHome);
     expect(again.migration?.result?.conflictsCount ?? 0).toBe(0);
+    // The owner is told which conversation kept the Host's older copy.
+    expect(again.migration?.result?.keptFromHostConversations).toEqual([
+      {
+        path: "agents/workspace-app/conv-real.json",
+        title: "Real Layout",
+        devUpdatedAt: "2026-12-15T12:00:00.000Z",
+      },
+    ]);
 
+    // The cutover waits for the owner's acknowledgement of that.
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: lifecycle.status().revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/changed in Dev after the Host imported them/i);
+    expect(containerPresent).toBe(true);
     const removed = await lifecycle.transition({
       action: "remove",
       revision: lifecycle.status().revision,
       confirmRemoval: true,
+      acknowledgeKeptFromHost: true,
     });
     expect(removed.state).toBe("removed");
   });
@@ -1214,6 +1279,14 @@ describe("Legacy Dev container migration", () => {
         "[program:paseo]\nautostart=true\n[program:paseo]\nautostart=true\n",
       ),
     ).toThrow(/more than once/i);
+  });
+
+  it("ends the legacy section at a header that carries an inline comment", () => {
+    expect(
+      disableLegacyAutostartInConf(
+        "[program:paseo] ; legacy\nautostart=true\n[program:next] ; keep\nautostart=true\n",
+      ),
+    ).toBe("[program:paseo] ; legacy\nautostart=false\n[program:next] ; keep\nautostart=true\n");
   });
 
   it("keeps the revision when a move fails after the confirmed stop, so the wizard's next request is not refused as stale", async () => {

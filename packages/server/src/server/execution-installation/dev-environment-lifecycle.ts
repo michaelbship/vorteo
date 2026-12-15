@@ -24,6 +24,7 @@ import {
 import {
   clearLegacyAutostartJournal,
   disableLegacyAutostart,
+  legacyAutostartRestoreProblem,
   readLegacyAutostartJournal,
   restoreLegacyAutostart,
 } from "./dev-legacy-autostart.js";
@@ -119,7 +120,24 @@ function receiptMatchesCurrentStage(
   return !expectedImportId || receipt.importId === expectedImportId;
 }
 
+/** Adds what only the Host's own files know: an unfinished conversion and a pending import. */
 async function applyLiveMigrationStatus(
+  config: InstallationConfig,
+  status: DevEnvironmentStatus,
+): Promise<DevEnvironmentStatus> {
+  const journal = await readLegacyAutostartJournal(config.stateDir);
+  const restoreProblem = await legacyAutostartRestoreProblem(config.stateDir);
+  const withConversion: DevEnvironmentStatus =
+    journal || restoreProblem
+      ? {
+          ...status,
+          interruptedConversion: restoreProblem ? { restoreProblem } : {},
+        }
+      : status;
+  return applyLiveImportStatus(config, withConversion);
+}
+
+async function applyLiveImportStatus(
   config: InstallationConfig,
   status: DevEnvironmentStatus,
 ): Promise<DevEnvironmentStatus> {
@@ -427,6 +445,8 @@ class Transition {
       throw new DevEnvironmentConflict(
         "Docker has not confirmed removal of the managed Dev container.",
       );
+    // The container is gone; nothing is left to restore into.
+    await clearLegacyAutostartJournal(this.input.config.stateDir);
     await this.save({ state: "removed", detail: undefined });
   }
   private async checkRunningContainerState(): Promise<{
@@ -515,6 +535,8 @@ class Transition {
       // revision the wizard holds valid, so its next request is not refused as stale.
       await this.stopConfirmedContainer(target);
     }
+    // Stopped now: undo an unfinished conversion's config edit. A failure never blocks a move.
+    if (target) await this.restoreInterruptedConversion(target).catch(() => null);
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const backupBaseDir = this.input.config.deployment
@@ -556,8 +578,16 @@ class Transition {
       },
     });
   }
+  /** Set from the request: the owner saw the kept-from-Host list and confirmed the cutover. */
+  private acknowledgedKeptFromHost = false;
   private assertSavedMigrationClean() {
     const result = this.record.migration?.result;
+    const kept = result?.bothChangedKeptHostCount ?? 0;
+    if (kept > 0 && !this.acknowledgedKeptFromHost) {
+      throw new DevEnvironmentConflict(
+        `${kept} conversation(s) changed in Dev after the Host imported them. The Host's copies are kept and Dev's newer copies are only in the migration backup. Confirm that before cutover, or reload Vorteo if it offers no confirmation.`,
+      );
+    }
     if ((result?.conflictsCount ?? 0) > 0) {
       throw new DevEnvironmentConflict(
         `Migration reported ${result?.conflictsCount} conflict(s). Leave them out or reconcile them and re-run migration before cutover.`,
@@ -723,6 +753,17 @@ class Transition {
     const stateDir = this.input.config.stateDir;
     // The legacy service is kept from starting at all: its autostart is switched off in the
     // stopped container before the start. A refusal here leaves the container untouched.
+    // An earlier conversion that never finished is undone first, or, when its saved original
+    // cannot be restored, kept as it is on the owner's explicit choice.
+    if (request.keepEditedSupervisorConfig === true) {
+      await clearLegacyAutostartJournal(stateDir);
+    } else {
+      const problem = await this.restoreInterruptedConversion(target);
+      if (problem)
+        throw new DevEnvironmentConflict(
+          `${problem} Convert again choosing to keep the edited configuration, or repair it by hand.`,
+        );
+    }
     await disableLegacyAutostart({ target, run: this.run, stateDir });
     try {
       await this.startContainerForConversion(target);
@@ -827,32 +868,23 @@ class Transition {
     });
   }
   /**
-   * A Host restart in the middle of a conversion leaves the container started by the Host with
-   * its legacy service switched off. Before anything else is done to this environment, stop
-   * that container and put its supervisor config back.
+   * A conversion that did not finish (a Host restart in the middle of one) leaves the Dev
+   * container's supervisor config edited. It is put back only once the container is stopped,
+   * and stopping is never done here: a running container is stopped only by a request that
+   * carries the owner's confirmation. Returns the problem when the original cannot be restored.
    */
-  private async recoverInterruptedConversion() {
-    const journal = await readLegacyAutostartJournal(this.input.config.stateDir);
-    if (!journal) return;
-    // Only the container the journal names, found again by its verified ID.
-    const target = await this.identify({ allowComposeReplacement: true }).catch(() => null);
-    if (!target || journal.containerId !== target.containerId) return;
-    if (this.record.state === "converted") {
-      await clearLegacyAutostartJournal(this.input.config.stateDir);
-      return;
-    }
-    if (await devContainerRunning(target, this.run).catch(() => false))
-      await this.run(target, ["container", "stop", "-t", "90", target.containerId]).catch(() => "");
-    const restored = await restoreLegacyAutostart({
-      target,
-      run: this.run,
-      stateDir: this.input.config.stateDir,
-    });
-    if (!restored.ok) throw new DevEnvironmentConflict(restored.detail);
+  private async restoreInterruptedConversion(target: DevContainerTarget): Promise<string | null> {
+    const stateDir = this.input.config.stateDir;
+    const journal = await readLegacyAutostartJournal(stateDir);
+    const problem = await legacyAutostartRestoreProblem(stateDir);
+    if (!journal) return problem;
+    if (journal.containerId !== target.containerId) return null;
+    if (await devContainerRunning(target, this.run)) return null;
+    const restored = await restoreLegacyAutostart({ target, run: this.run, stateDir });
+    return restored.ok ? null : restored.detail;
   }
   async apply(request: DevEnvironmentChange) {
-    if (request.action !== "ignore" && request.action !== "quit-docker")
-      await this.recoverInterruptedConversion();
+    this.acknowledgedKeptFromHost = request.acknowledgeKeptFromHost === true;
     switch (request.action) {
       case "quit-docker":
         return this.quitDocker(request);

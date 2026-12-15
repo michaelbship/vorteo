@@ -56,6 +56,20 @@ export const DevMigrationResultSchema = z.object({
   updatedOnRerunCount: z.number().int().nonnegative().optional(),
   bothChangedKeptHostCount: z.number().int().nonnegative().optional(),
   bothChangedPaths: z.array(z.string()).optional(),
+  /**
+   * Conversations the Host imported from an earlier move whose Dev copy changed afterwards. The
+   * Host's copy was kept; Dev's is only in this move's backup. Named so the owner can be asked
+   * before a cutover.
+   */
+  keptFromHostConversations: z
+    .array(
+      z.object({
+        path: z.string(),
+        title: z.string().optional(),
+        devUpdatedAt: z.string().optional(),
+      }),
+    )
+    .optional(),
   excludedCount: z.number().int().nonnegative().optional(),
   excludedPaths: z.array(z.string()).optional(),
   conflictsCount: z.number().int().nonnegative().optional(),
@@ -114,7 +128,8 @@ export const DevEnvironmentStatusSchema = z.object({
       // container itself when the owner confirms; the app sends confirmStopContainer,
       // acknowledgedRunningAgents and acknowledgedAgentsUnknown only when advertised, and a
       // Host that advertises it also reports runningAgentIds and runningAgentsUnknown in the
-      // inventory. Remove the gate after 2027-06-15.
+      // inventory, and accepts acknowledgeKeptFromHost and keepEditedSupervisorConfig. Remove the
+      // gate after 2027-06-15.
       stopContainer: z.boolean().optional(),
       // COMPAT(devMigrationQuitDocker): added 2026-12-15. The Host can quit Docker Desktop after
       // the Dev container is removed; the app sends the quit-docker action only when advertised.
@@ -123,6 +138,12 @@ export const DevEnvironmentStatusSchema = z.object({
     })
     .optional(),
   migration: DevMigrationStateSchema.optional(),
+  /**
+   * A conversion that did not finish left the Dev container's supervisor config edited (its
+   * legacy service does not start by itself). `restoreProblem` says why the saved original
+   * cannot be put back, when it cannot.
+   */
+  interruptedConversion: z.object({ restoreProblem: z.string().optional() }).optional(),
 });
 export type DevEnvironmentStatus = z.infer<typeof DevEnvironmentStatusSchema>;
 
@@ -167,6 +188,16 @@ export const DevEnvironmentChangeSchema = z
     acknowledgedAgentsUnknown: z.literal(true).optional(),
     /** The owner confirmed quitting Docker Desktop on the Host. */
     confirmQuitDocker: z.literal(true).optional(),
+    /**
+     * The owner was shown the conversations whose Host copy was kept over a newer Dev copy and
+     * confirmed the cutover anyway. Sent only when status.capabilities.stopContainer is advertised.
+     */
+    acknowledgeKeptFromHost: z.literal(true).optional(),
+    /**
+     * The saved original of the Dev container's supervisor config cannot be restored and the
+     * owner chose to keep the edited one: its legacy service will not start by itself.
+     */
+    keepEditedSupervisorConfig: z.literal(true).optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
@@ -195,6 +226,18 @@ export const DevEnvironmentChangeSchema = z
         input.acknowledgedAgentsUnknown === undefined) ||
       input.confirmStopContainer === true,
     { message: "Acknowledged agents are only valid with a confirmed container stop." },
+  )
+  .refine(
+    (input) =>
+      input.acknowledgeKeptFromHost !== true ||
+      input.action === "remove" ||
+      input.action === "retry" ||
+      input.action === "convert-to-node",
+    { message: "Kept-from-Host acknowledgement is only valid for a cutover." },
+  )
+  .refine(
+    (input) => input.keepEditedSupervisorConfig !== true || input.action === "convert-to-node",
+    { message: "Keeping the edited supervisor config is only valid when converting." },
   )
   .refine((input) => (input.action === "quit-docker") === (input.confirmQuitDocker === true), {
     message: "Confirm quitting Docker only with the quit-docker action.",
