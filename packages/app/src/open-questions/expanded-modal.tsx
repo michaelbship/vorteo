@@ -382,9 +382,13 @@ export function ExpandedOpenQuestionsModal({
   const mainScrollRef = useRef<ScrollView>(null);
   const cardOffsetsRef = useRef<Map<string, number>>(new Map());
 
+  // The requested card is scrolled to once it has been laid out, which can be after the modal
+  // opens: a notification tap can arrive before the questions have loaded.
+  const pendingScrollKeyRef = useRef<string | null>(null);
   useEffect(() => {
     if (visible && initialFocusedKey) {
       setActiveKey(initialFocusedKey);
+      pendingScrollKeyRef.current = initialFocusedKey;
     }
   }, [initialFocusedKey, visible]);
 
@@ -419,6 +423,9 @@ export function ExpandedOpenQuestionsModal({
 
   const handleCardLayout = useCallback((key: string, y: number) => {
     cardOffsetsRef.current.set(key, y);
+    if (pendingScrollKeyRef.current !== key) return;
+    pendingScrollKeyRef.current = null;
+    mainScrollRef.current?.scrollTo({ y: Math.max(0, y - 12), animated: false });
   }, []);
 
   const jumpToEntry = useCallback((key: string) => {

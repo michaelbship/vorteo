@@ -144,6 +144,7 @@ import { buildOpenProjectRoute, parseServerIdFromPathname } from "@/utils/host-r
 
 import { PluginCatalogSync } from "@/plugins";
 import { NotificationOpenRouter } from "@/notification-open/react";
+import { RequestedQuestionModal } from "@/open-questions/global-card";
 import { ensureOsNotificationPermission } from "@/utils/os-notifications";
 
 polyfillCrypto();
@@ -926,6 +927,7 @@ function AppShell() {
       <HorizontalScrollProvider>
         <OpenProjectListener />
         <AgentNavigationListener />
+        <RequestedQuestionModal />
         <AppWithSidebar>
           <WorkspaceRouteNavigationBridge />
           <RootStack />

@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -604,3 +604,52 @@ export async function quitDockerDesktop(
     "Docker Desktop did not quit. Quit it from its menu bar icon instead.",
   );
 }
+
+/** Extracts a tar archive, given on standard input, into a directory of a container. */
+export type DevDockerArchiveIn = (
+  engine: Engine,
+  containerId: string,
+  destinationDir: string,
+  archive: Buffer,
+) => Promise<void>;
+
+/**
+ * `docker cp - <container>:<dir>`. Unlike copying a Host file, which arrives owned by the Host
+ * user's numeric id, an archive keeps the owner and mode its entries declare.
+ */
+export const devDockerArchiveIn: DevDockerArchiveIn = (
+  engine,
+  containerId,
+  destinationDir,
+  archive,
+) => {
+  if (!path.isAbsolute(engine.docker) || !path.isAbsolute(engine.socket))
+    return Promise.reject(
+      new DevEnvironmentConflict("Docker requires an identified local engine."),
+    );
+  return new Promise((resolve, reject) => {
+    const failed = () =>
+      reject(
+        new DevEnvironmentConflict(
+          "The local Docker operation did not complete. Check Docker availability and retry.",
+        ),
+      );
+    const child = spawn(
+      engine.docker,
+      ["--host", "unix://" + engine.socket, "cp", "-", `${containerId}:${destinationDir}`],
+      { env: { PATH: "/usr/bin:/bin", HOME: os.homedir() }, stdio: ["pipe", "ignore", "ignore"] },
+    );
+    const timer = setTimeout(() => child.kill("SIGKILL"), 120_000);
+    child.on("error", () => {
+      clearTimeout(timer);
+      failed();
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else failed();
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(archive);
+  });
+};

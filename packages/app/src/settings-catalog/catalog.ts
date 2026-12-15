@@ -35,6 +35,8 @@ export interface SettingsAvailability {
   hardwareKeyboardOnly?: boolean;
   /** Browser and Electron only. */
   webOnly?: boolean;
+  /** A browser tab or installed web app, not Electron. */
+  browserOnly?: boolean;
   /** iOS and Android only. */
   nativeOnly?: boolean;
   /** Needs at least one connected environment. */
@@ -249,7 +251,8 @@ export const SETTINGS_PANES: readonly SettingsPaneDefinition[] = [
     // The retired Notifications & privacy section's address lands here, in Interface.
     legacySlugs: ["general.notifications", "privacy.dataSaver", "notifications", "privacy"],
     keywords: ["privacy", "alerts"],
-    desktopOnly: true,
+    // Desktop app notifications in Electron; Web Push in a browser or an installed web app.
+    webOnly: true,
   },
   {
     id: "agents.browserData",
@@ -541,6 +544,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     labelKey: "settings.notifications.permission",
     keywords: ["alerts", "allow"],
     scope: device,
+    desktopOnly: true,
   },
   {
     id: "general.notifications.sound",
@@ -549,6 +553,7 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     labelKey: "settings.notifications.playSound",
     keywords: ["audio", "chime", "alert"],
     scope: device,
+    desktopOnly: true,
   },
   {
     id: "general.notifications.test",
@@ -556,6 +561,15 @@ export const SETTINGS_ENTRIES: readonly SettingsEntryDefinition[] = [
     label: "Test notification",
     labelKey: "settings.notifications.test",
     scope: device,
+    desktopOnly: true,
+  },
+  {
+    id: "general.notifications.webPush",
+    pane: "general.notifications",
+    label: "Question notifications",
+    keywords: ["push", "phone", "android", "alerts", "open questions", "pwa"],
+    scope: device,
+    browserOnly: true,
   },
   {
     id: "general.about.version",
@@ -1340,6 +1354,7 @@ export function isAvailable(
   if (item.hardwareKeyboardOnly && !context.hardwareKeyboardPresent) return false;
   if (item.desktopOnly && !context.isDesktopApp) return false;
   if (item.webOnly && !context.isWeb) return false;
+  if (item.browserOnly && (!context.isWeb || context.isDesktopApp)) return false;
   if (item.nativeOnly && !context.isNative) return false;
   if (item.requiresHost && !context.hasHosts) return false;
   if (item.requiresInstallation && !context.hasInstallation) return false;

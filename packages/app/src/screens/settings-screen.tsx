@@ -77,6 +77,7 @@ import { GitHubIcon } from "@/components/icons/github-icon";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopPermissionsSection } from "@/desktop/components/desktop-permissions-section";
+import { WebPushSection } from "@/web-push/section";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
 import { IntegrationsSection } from "@/desktop/components/integrations-section";
@@ -998,7 +999,12 @@ function withReset(group: SettingsResetGroup, pane: ReactNode): ReactNode {
 
 /** Each catalog pane's body. Panes reuse the existing settings components. */
 const PANE_RENDERERS: Record<string, (context: PaneContext) => ReactNode> = {
-  "general.notifications": () => <DesktopNotificationsSection />,
+  "general.notifications": () => (
+    <>
+      <DesktopNotificationsSection />
+      <WebPushSection />
+    </>
+  ),
   "general.installation": () => <InstallationNameSection />,
   "general.about": (context) => (
     <>

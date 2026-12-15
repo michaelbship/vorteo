@@ -19,6 +19,8 @@ import {
   canSkipDataMigration,
   formatMigrationBytes as formatBytes,
   initialStepFor,
+  keptFromHostLines,
+  unacknowledgedKeptFromHost,
   shouldAutoInspectOnOpen,
   type NodeProfileChoice,
   type WizardStep,
@@ -156,6 +158,7 @@ function MigrationReceipt({
   onClearExclusions?: () => void;
 }) {
   const notices = buildMigrationReceiptNotices(result);
+  const keptFromHost = keptFromHostLines(result.keptFromHostConversations);
   const hasBlockers = (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
   const hasExclusions = (result.excludedCount ?? 0) > 0;
   return (
@@ -176,6 +179,11 @@ function MigrationReceipt({
           {notice.text}
         </Text>
       ))}
+      {keptFromHost.length > 0 ? (
+        <Text style={styles.hint} testID="dev-migration-kept-from-host">
+          {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy and newer journal entries are only in the backup: ${keptFromHost.join("; ")}. Dev's newer session transcript is on the Host with no thread pointing at it. Vorteo asks before deleting or converting.`}
+        </Text>
+      ) : null}
       {(hasBlockers && canExcludeAll && onLeaveOutConflicts) ||
       (hasExclusions && onClearExclusions) ? (
         <View style={styles.actions}>
@@ -392,9 +400,11 @@ function DisposeStep({
   onLeaveOutConflicts,
   onClearExclusions,
   onConvert,
+  interruptedConversion,
 }: {
   migrationResult?: DevMigrationResult;
   backupDir?: string;
+  interruptedConversion?: DevEnvironmentStatus["interruptedConversion"];
   profile: NodeProfileChoice;
   busy: boolean;
   isRemoving: boolean;
@@ -423,6 +433,16 @@ function DisposeStep({
           onLeaveOutConflicts={onLeaveOutConflicts}
           onClearExclusions={onClearExclusions}
         />
+      ) : null}
+      {interruptedConversion ? (
+        <View style={styles.card} testID="dev-migration-interrupted-conversion">
+          <Text style={styles.cardTitle}>An earlier conversion did not finish</Text>
+          <Text style={styles.hint}>
+            {interruptedConversion.restoreProblem
+              ? `It changed the Dev container's supervisor configuration, and Vorteo could not put the original back (${interruptedConversion.restoreProblem}). Choose Replace with Node to decide whether to keep the edited configuration.`
+              : "It left the legacy Dev service switched off inside the container. Choose Replace with Node: Vorteo stops the container if it is running, puts the original configuration back, moves anything that changed and converts again."}
+          </Text>
+        </View>
       ) : null}
       {withoutDataMigration ? (
         <View style={styles.card}>
@@ -649,6 +669,7 @@ function WizardStepBody({
       <DisposeStep
         migrationResult={status?.migration?.result}
         backupDir={status?.migration?.backupDir}
+        interruptedConversion={status?.interruptedConversion}
         profile={profile}
         busy={busy}
         isRemoving={status?.state === "removing"}
@@ -801,6 +822,63 @@ export function DevMigrationWizard({
     [client],
   );
 
+  /**
+   * Moves anything that changed since the last move, right before a cutover. A Dev that ran, or
+   * a stopped one whose files changed, would otherwise have the cutover refused for changed
+   * data; a repeat move copies only what differs. Stops Dev first when the owner confirmed it.
+   * Returns null, with the reason shown, when the move leaves items that need a decision.
+   */
+  const moveChangesBeforeCutover = useCallback(
+    async (
+      prepared: { status: DevEnvironmentStatus; stop: StopConfirmation },
+      doing: "converting" | "deleting",
+    ): Promise<DevEnvironmentStatus | null> => {
+      // COMPAT(devMigrationStopContainer): an older Host is left to its own refusals.
+      if (!client || prepared.status.capabilities?.stopContainer !== true) return prepared.status;
+      if (prepared.status.migration?.stage !== "migrated") return prepared.status;
+      const moved = await client.changeDevEnvironment({
+        action: "migrate-data",
+        revision: prepared.status.revision,
+        ...prepared.stop,
+      });
+      setStatus(moved);
+      if (!hasUnresolvedMigrationIssues(moved.migration?.result)) return moved;
+      setError(
+        `Dev's changes were moved, but some items need a decision before ${doing}. Resolve them below, then try again.`,
+      );
+      return null;
+    },
+    [client],
+  );
+
+  /**
+   * Before a cutover: when the last move kept the Host's copy of conversations that changed in
+   * Dev afterwards, the owner is shown which ones and where Dev's copies are, and must agree.
+   * Returns the field the request carries, or null when the owner declines.
+   */
+  const acknowledgeKeptFromHost = useCallback(
+    async (
+      current: DevEnvironmentStatus,
+      doing: "converting" | "deleting",
+    ): Promise<{ acknowledgeKeptFromHost?: string[] } | null> => {
+      // The whole set the Host still holds, not only what the last move found; one the owner
+      // already agreed to is recorded on the Host, so a retry is not asked again.
+      const pending = unacknowledgedKeptFromHost(current.migration);
+      const lines = keptFromHostLines(pending);
+      if (lines.length === 0) return {};
+      const backup = current.migration?.backupDir ?? "the migration backup";
+      const confirmed = await confirmDialog({
+        title: "Keep the Host's copies?",
+        message: `These conversations changed in Dev after the Host imported them. The Host keeps its own copy; Dev's newer copy, and its newer journal entries, stay only in ${backup}. Dev's newer session transcript is on the Host, but no thread points at it; resume it by hand with the session and folder shown:\n\n${lines.join("\n")}\n\nContinue ${doing} the Dev container?`,
+        confirmLabel: "Keep Host copies and continue",
+        destructive: true,
+      });
+      // The acknowledgement names what was shown; the Host refuses it if the set has changed.
+      return confirmed ? { acknowledgeKeptFromHost: pending.map((item) => item.path) } : null;
+    },
+    [],
+  );
+
   const moveData = useCallback(
     async (options: { excludeAllConflicts?: true; resetExclusions?: true }) => {
       if (!client || !status) return;
@@ -898,17 +976,35 @@ export function DevMigrationWizard({
         confirmLabel: "Stop and delete Dev",
       });
       if (!prepared) return;
+      // Retiring without data has nothing to move; otherwise pick up what changed first.
+      const current = withoutDataMigration
+        ? prepared.status
+        : await moveChangesBeforeCutover(prepared, "deleting");
+      if (!current) return;
+      const kept = await acknowledgeKeptFromHost(current, "deleting");
+      if (!kept) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "remove",
-          revision: prepared.status.revision,
+          revision: current.revision,
           confirmRemoval: true,
+          ...kept,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
           ...prepared.stop,
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, prepareStop, runAction]);
+  }, [
+    applyRemovalStatus,
+    client,
+    status,
+    busy,
+    withoutDataMigration,
+    prepareStop,
+    moveChangesBeforeCutover,
+    acknowledgeKeptFromHost,
+    runAction,
+  ]);
 
   const handleRetryRemoval = useCallback(() => {
     if (!client || !status || busy) return;
@@ -919,16 +1015,30 @@ export function DevMigrationWizard({
         confirmLabel: "Stop and remove Dev",
       });
       if (!prepared) return;
+      // Already agreed to on the first attempt: the Host recorded it, so nothing is asked.
+      // Anything the Host has listed since is shown here.
+      const kept = await acknowledgeKeptFromHost(prepared.status, "deleting");
+      if (!kept) return;
       applyRemovalStatus(
         await client.changeDevEnvironment({
           action: "retry",
           revision: prepared.status.revision,
+          ...kept,
           ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
           ...prepared.stop,
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, prepareStop, runAction]);
+  }, [
+    applyRemovalStatus,
+    client,
+    status,
+    busy,
+    withoutDataMigration,
+    prepareStop,
+    acknowledgeKeptFromHost,
+    runAction,
+  ]);
 
   const handleConvertToNode = useCallback(() => {
     if (!client || !status || busy) return;
@@ -936,21 +1046,57 @@ export function DevMigrationWizard({
       const confirmed = await confirmDialog({
         title: "Keep container as a Node?",
         message:
-          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and prepares the container to run the lightweight Node daemon. If the container is stopped, Vorteo starts it again first.",
+          "Vorteo retires the legacy Dev server inside this container, keeps all primary conversations on Home, and installs the lightweight Node daemon. The legacy Dev service is switched off in that container for good: the recovery image Vorteo saves is taken with it already off, and after a successful conversion there is no way back to the legacy daemon in that container. Conversion works on a stopped container: if Dev is running, Vorteo asks before stopping it and moves anything that changed since the last move, then starts the container again to install the Node.",
         confirmLabel: "Convert to Node",
       });
       if (!confirmed) return;
+      // Conversion has one path, from a stopped container whose data is already on the Host.
+      // A Dev that has run since the move has rewritten its own records, so it is stopped and
+      // moved again here, in the same flow, instead of letting the conversion be refused.
+      const prepared = await prepareStop(status, {
+        title: "Stop the Dev container?",
+        lead: "Dev has been running since its data was moved, so converting it needs it stopped and anything that changed moved again.",
+        confirmLabel: "Stop Dev, move changes and convert",
+      });
+      if (!prepared) return;
+      const current = await moveChangesBeforeCutover(prepared, "converting");
+      if (!current) return;
+      const kept = await acknowledgeKeptFromHost(current, "converting");
+      if (!kept) return;
+      // An earlier conversion's config change that cannot be undone: the owner chooses.
+      const restoreProblem = current.interruptedConversion?.restoreProblem;
+      if (restoreProblem) {
+        const keep = await confirmDialog({
+          title: "Keep the edited supervisor configuration?",
+          message: `An earlier conversion changed the Dev container's supervisor configuration and Vorteo cannot put the original back (${restoreProblem}). Keeping the edited one means the legacy Dev service will not start by itself in that container. Convert with the edited configuration?`,
+          confirmLabel: "Keep it and convert",
+          destructive: true,
+        });
+        if (!keep) return;
+      }
       const next = await client.changeDevEnvironment({
         action: "convert-to-node",
-        revision: status.revision,
+        revision: current.revision,
         confirmConvert: true,
         nodeProfile: profile,
+        ...kept,
+        ...(restoreProblem ? { keepEditedSupervisorConfig: true as const } : {}),
       });
       setStatus(next);
       setStep("done");
       onCompleted?.(next);
     });
-  }, [client, status, busy, profile, onCompleted, runAction]);
+  }, [
+    client,
+    status,
+    busy,
+    profile,
+    onCompleted,
+    prepareStop,
+    moveChangesBeforeCutover,
+    acknowledgeKeptFromHost,
+    runAction,
+  ]);
 
   const selectScoped = useCallback(() => setProfile("scoped-user"), []);
   const selectFull = useCallback(() => setProfile("full-user"), []);

@@ -2,6 +2,7 @@ import { realpath } from "node:fs/promises";
 import path from "node:path";
 import { runWithHardenedGitEnv } from "../../utils/git-process-env.js";
 import { isPaseoOwnedWorktreeCwd } from "../../utils/worktree.js";
+import { projectDirNameFromCwd } from "../agent/agent-storage.js";
 
 const CONTAINER_LOCAL_PREFIXES = ["/workspace", "/home/paseo/projects", "/home/paseo"] as const;
 
@@ -210,4 +211,44 @@ export async function validateImportedHostPath(input: {
     resolvedPath: candidateReal,
     remapped: mapped.remapped,
   };
+}
+
+/** Where a legacy Dev daemon keeps its own system runners' working directories. */
+const DEV_SYSTEM_RUNNERS_ROOT = "/home/paseo/.paseo/system/runners";
+/** Storage directories those working directories map to, to avoid reading every agent record. */
+const DEV_SYSTEM_RUNNER_STORAGE_PREFIX = `${projectDirNameFromCwd(DEV_SYSTEM_RUNNERS_ROOT)}-`;
+
+/** True when an agents-bucket path could hold a Dev system runner's record and is worth reading. */
+export function mayBeDevSystemRunnerAgentRecord(relPath: string): boolean {
+  const parts = relPath.split("/");
+  return (
+    parts.length === 3 &&
+    parts[0] === "agents" &&
+    parts[1]!.startsWith(DEV_SYSTEM_RUNNER_STORAGE_PREFIX)
+  );
+}
+
+/**
+ * Whether an agents-bucket record belongs to the legacy Dev daemon's own system runner. Such a
+ * record is never the owner's conversation and is never imported, and the daemon rewrites it
+ * moments after every start, so the move skips it and the source digest leaves it out.
+ *
+ * Decided by the record itself, not by a path that only looks alike: its working directory must
+ * be strictly inside the container's system runners directory, and the record must be stored in
+ * the directory that working directory maps to. A conversation of the owner's whose path merely
+ * resembles that one fails either test, stays in the digest and is handled like any other. The
+ * one predicate serves the scan, the move and the cutover count, so they cannot disagree.
+ */
+export function isDevSystemRunnerAgentRecord(relPath: string, raw: Buffer): boolean {
+  if (!mayBeDevSystemRunnerAgentRecord(relPath)) return false;
+  let cwd: unknown;
+  try {
+    cwd = (JSON.parse(raw.toString("utf8")) as { cwd?: unknown }).cwd;
+  } catch {
+    return false;
+  }
+  if (typeof cwd !== "string" || !cwd.startsWith("/")) return false;
+  const normalized = path.posix.normalize(cwd).replace(/\/+$/, "");
+  if (!normalized.startsWith(`${DEV_SYSTEM_RUNNERS_ROOT}/`)) return false;
+  return relPath.split("/")[1] === projectDirNameFromCwd(normalized);
 }

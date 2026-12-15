@@ -2,6 +2,7 @@ import type {
   DevEnvironmentStatus,
   DevMigrationInventory,
   DevMigrationResult,
+  KeptFromHostConversation,
 } from "@getpaseo/protocol/dev-environment";
 
 export type WizardStep = "inspect" | "migrate" | "dispose" | "done";
@@ -185,7 +186,9 @@ export function formatMigrationReconciliationNote(result: DevMigrationResult): s
     parts.push(`${result.labelsSkippedExisting} label(s) already existed on Host`);
   }
   if ((result.systemEntriesSkipped ?? 0) > 0) {
-    parts.push(`${result.systemEntriesSkipped} Dev system entry(ies) excluded`);
+    parts.push(
+      `${result.systemEntriesSkipped} Dev system entry(ies) excluded (kept in the backup)`,
+    );
   }
   if ((result.unremappedPathsCount ?? 0) > 0) {
     parts.push(`${result.unremappedPathsCount} container path(s) could not be remapped`);
@@ -218,4 +221,30 @@ export function initialStepFor(status: DevEnvironmentStatus | null): WizardStep 
   if (status.state === "removing") return "dispose";
   if (status.migration?.stage === "migrated") return "dispose";
   return "inspect";
+}
+
+/**
+ * Conversations where the Host's copy was kept over a Dev copy that changed after the Host
+ * imported it, one line each, for the summary and for the question asked before a cutover.
+ */
+export function keptFromHostLines(items?: readonly KeptFromHostConversation[]): string[] {
+  return (items ?? []).map((item) => {
+    const name = item.title?.trim() || item.path;
+    // The session and folder let the owner resume Dev's newer session on the Host by hand:
+    // its transcript is copied, but no Host thread points at it.
+    const facts = [
+      item.devUpdatedAt ? `changed in Dev ${item.devUpdatedAt}` : null,
+      item.sessionId ? `session ${item.sessionId}` : null,
+      item.cwd ? `folder ${item.cwd}` : null,
+    ].filter((fact): fact is string => fact !== null);
+    return facts.length > 0 ? `${name} (${facts.join(", ")})` : name;
+  });
+}
+
+/** The kept-from-Host conversations a cutover still needs the owner to acknowledge. */
+export function unacknowledgedKeptFromHost(
+  migration?: DevEnvironmentStatus["migration"],
+): KeptFromHostConversation[] {
+  const acknowledged = new Set(migration?.keptFromHostAcknowledged ?? []);
+  return (migration?.keptFromHostPending ?? []).filter((item) => !acknowledged.has(item.path));
 }

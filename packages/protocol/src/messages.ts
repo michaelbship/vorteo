@@ -4091,6 +4091,43 @@ export const PushUnregisterResponseSchema = z.object({
   }),
 });
 
+// COMPAT(webPush): added 2026-12-15. Clients send these only when `features.webPush` is true.
+export const PushWebSubscribeRequestSchema = z.object({
+  type: z.literal("push.web.subscribe.request"),
+  /** The browser's PushSubscription endpoint. The daemon accepts known push services only. */
+  endpoint: z.string().min(1).max(2048),
+  keys: z.object({
+    p256dh: z.string().min(1).max(256),
+    auth: z.string().min(1).max(256),
+  }),
+  requestId: z.string(),
+});
+
+export const PushWebSubscribeResponseSchema = z.object({
+  type: z.literal("push.web.subscribe.response"),
+  payload: z.object({
+    requestId: z.string(),
+    accepted: z.boolean(),
+    /** An open string such as `owner_app_only`, `endpoint_not_allowed` or `invalid_keys`. */
+    refusalCode: z.string().optional(),
+  }),
+});
+
+export const PushWebUnsubscribeRequestSchema = z.object({
+  type: z.literal("push.web.unsubscribe.request"),
+  endpoint: z.string().min(1).max(2048),
+  requestId: z.string(),
+});
+
+export const PushWebUnsubscribeResponseSchema = z.object({
+  type: z.literal("push.web.unsubscribe.response"),
+  payload: z.object({
+    requestId: z.string(),
+    accepted: z.boolean(),
+    refusalCode: z.string().optional(),
+  }),
+});
+
 // ============================================================================
 // Terminal Messages
 // ============================================================================
@@ -4671,6 +4708,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ListCommandsRequestSchema,
   RegisterPushTokenMessageSchema,
   PushUnregisterRequestSchema,
+  PushWebSubscribeRequestSchema,
+  PushWebUnsubscribeRequestSchema,
   ListTerminalsRequestSchema,
   SubscribeTerminalsRequestSchema,
   UnsubscribeTerminalsRequestSchema,
@@ -4937,6 +4976,11 @@ export const ServerInfoStatusPayloadSchema = z
           .optional(),
         // COMPAT(executionNodeUpdate): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodeUpdate: z.boolean().optional(),
+        // COMPAT(webPush): added 2026-12-15, remove gate after 2027-06-15. Per-session: true only for
+        // a socket the daemon would accept a browser push subscription from.
+        webPush: z.boolean().optional(),
+        // COMPAT(webPush): the installation's VAPID public key (base64url), sent beside webPush.
+        webPushPublicKey: z.string().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.
@@ -9137,6 +9181,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   StatusMessageSchema,
   PongMessageSchema,
   PushUnregisterResponseSchema,
+  PushWebSubscribeResponseSchema,
+  PushWebUnsubscribeResponseSchema,
   RpcErrorMessageSchema,
   ArtifactMessageSchema,
   AgentUpdateMessageSchema,

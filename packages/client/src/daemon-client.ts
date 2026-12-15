@@ -3013,6 +3013,50 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * The installation's Web Push public key when this connection may subscribe a browser, else
+   * null: an older daemon, or a connection that is not the owner's app signed in directly.
+   */
+  webPushPublicKey(): string | null {
+    // COMPAT(webPush): added 2026-12-15, remove gate after 2027-06-15.
+    const features = this.lastServerInfoMessage?.features;
+    return features?.webPush === true ? (features.webPushPublicKey ?? null) : null;
+  }
+
+  /** Resolves with the daemon's refusal code, or null once the subscription is saved. */
+  async subscribeWebPush(subscription: {
+    endpoint: string;
+    keys: { p256dh: string; auth: string };
+  }): Promise<string | null> {
+    this.requireWebPush();
+    const requestId = this.createRequestId();
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "push.web.subscribe.request", ...subscription, requestId },
+      responseType: "push.web.subscribe.response",
+      timeout: 10_000,
+    });
+    return payload.accepted ? null : (payload.refusalCode ?? "refused");
+  }
+
+  async unsubscribeWebPush(endpoint: string): Promise<string | null> {
+    this.requireWebPush();
+    const requestId = this.createRequestId();
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "push.web.unsubscribe.request", endpoint, requestId },
+      responseType: "push.web.unsubscribe.response",
+      timeout: 10_000,
+    });
+    return payload.accepted ? null : (payload.refusalCode ?? "refused");
+  }
+
+  // An older daemon's strict request schema rejects these message types.
+  private requireWebPush(): void {
+    if (this.webPushPublicKey() === null)
+      throw new Error("This host does not offer browser push to this connection.");
+  }
+
   async ping(params?: { requestId?: string; timeoutMs?: number }): Promise<{
     requestId: string;
     clientSentAt: number;
