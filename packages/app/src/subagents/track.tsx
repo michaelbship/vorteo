@@ -17,7 +17,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { taskCardStyles } from "@/agent-stream/task-card-styles";
 import { useVortonTouch } from "@/vorton-touch";
 import { useCallback, useMemo, useState, type ReactNode, type ReactElement } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import type { AgentAddress } from "@getpaseo/protocol/addresses";
 
 import { useTranslation } from "react-i18next";
@@ -321,6 +321,11 @@ function SubagentsGroup({
     expanded && panelActive,
   );
   const toggleFinished = useCallback(() => setFinishedOpen((value) => !value), []);
+  const [groupWidth, setGroupWidth] = useState(0);
+  const measureGroup = useCallback(
+    (event: LayoutChangeEvent) => setGroupWidth(Math.round(event.nativeEvent.layout.width)),
+    [],
+  );
   // Finished over total, the way the Tasks card counts: a bare total cannot say how many are live.
   // The same rows the fold names, so a failed worker is never counted as finished.
   const finishedCount = groups.finished.length;
@@ -351,6 +356,10 @@ function SubagentsGroup({
   });
   if (!shows) return null;
   const canClear = kind === "provider" || Boolean(onArchiveFinished);
+  // The heading hides its title when the title's side of the row gets too narrow. In a narrow
+  // card the labelled Clear finished button is what squeezes it, so there the button shows its
+  // icon and count without the words, and the card keeps its name.
+  const headingNarrow = groupWidth > 0 && groupWidth < HEADING_LABEL_MIN_WIDTH;
   const header = (
     <>
       <CardDisclosure
@@ -372,6 +381,7 @@ function SubagentsGroup({
         {canClear ? (
           <ArchiveFinishedRow
             inline
+            short={headingNarrow}
             eligibleCount={archiveCount}
             status={status}
             disabled={!canPressClear(archiveFinishedReady, status, archiveCount)}
@@ -425,7 +435,11 @@ function SubagentsGroup({
     </View>
   ) : null;
   return (
-    <View testID={`subagents-group-${kind}`} style={inline && cardGridGroupStyle}>
+    <View
+      testID={`subagents-group-${kind}`}
+      style={inline && cardGridGroupStyle}
+      onLayout={measureGroup}
+    >
       {inline ? (
         <TaskCard flushBody bodyVisible={expanded || Boolean(resultLine)} testID={cardTestID}>
           <TaskCardHeader>{header}</TaskCardHeader>
@@ -609,12 +623,18 @@ function SubagentActivityRing({ count, label }: { count: number; label: string }
  */
 export function ArchiveFinishedRow({
   inline,
+  short = false,
   eligibleCount,
   status,
   disabled,
   onPress,
 }: {
   inline?: boolean;
+  /**
+   * In a card heading too narrow for the label: the icon with just the count, and the full
+   * label in the tooltip.
+   */
+  short?: boolean;
   eligibleCount: number;
   status: ArchiveFinishedStatus;
   disabled: boolean;
@@ -653,19 +673,34 @@ export function ArchiveFinishedRow({
   let actionLabel = `${t("subagents.archiveFinishedAction")} (${eligibleCount})`;
   if (status.kind === "archiving")
     actionLabel = `Clearing ${status.completedCount}/${status.totalCount}`;
+  const shortLabel =
+    status.kind === "archiving"
+      ? `${status.completedCount}/${status.totalCount}`
+      : `(${eligibleCount})`;
   if (inline) {
-    return (
+    const description = `${actionLabel}. Clears finished sub-agents from this track. Running sub-agents remain.`;
+    const action = (
       <TaskCardAction
         onPress={onPress}
         disabled={disabled}
         loading={status.kind === "archiving"}
         testID="subagents-track-archive-finished"
         leftIcon={BrushCleaning}
-        tooltipDescription={`${actionLabel}. Clears finished sub-agents from this track. Running sub-agents remain.`}
+        tooltipDescription={description}
         accessibilityLabel={t("subagents.archiveFinishedAction")}
       >
-        {actionLabel}
+        {short ? shortLabel : actionLabel}
       </TaskCardAction>
+    );
+    if (!short) return action;
+    // Without its words the button explains itself on hover or long press.
+    return (
+      <Tooltip enabledOnDesktop enabledOnMobile>
+        <TooltipTrigger asChild>{action}</TooltipTrigger>
+        <TooltipContent side="top" offset={8}>
+          <TooltipText label={t("subagents.archiveFinishedAction")} description={description} />
+        </TooltipContent>
+      </Tooltip>
     );
   }
 
@@ -1150,6 +1185,8 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const HEADING_ICON = <TaskCardIcon kind="subagents" />;
+/** Below this card width the labelled Clear finished button leaves no room for the title. */
+const HEADING_LABEL_MIN_WIDTH = 460;
 
 /** Read during render, so the colour follows the active theme. */
 function labelStyleFor(group: SubagentRowGroup) {
