@@ -1,0 +1,54 @@
+import Foundation
+
+struct PowerStatus: Codable, Equatable {
+    let hasBattery: Bool
+    let onBattery: Bool
+    let batteryPercent: Int
+}
+
+struct LocalJobSummary: Codable, Equatable, Identifiable {
+    let jobId: String
+    let state: String
+    let priority: String
+    let command: String
+    let hostId: String?
+    let rssMiB: Int64
+    let cpuTimeSec: Double
+    let createdAt: Int64
+    let startedAt: Int64?
+
+    var id: String { jobId }
+}
+
+struct LocalStatusResponse: Codable, Equatable {
+    let ok: Bool
+    let nodeId: String
+    let name: String
+    let version: String
+    let profile: String
+    let fingerprint: String
+    let listenAddr: String
+    let stateDir: String
+    let pid: Int
+    let activePeers: Int
+    let draining: Bool
+    let batteryPaused: Bool
+    let pauseOnBattery: Bool
+    let power: PowerStatus
+    let activeJobs: Int
+    let queuedJobs: Int
+    let pausedJobs: Int
+    let workerRssMiB: Int64
+    let cpuCores: Int
+    let load1: Double
+    let load5: Double
+    let totalMemoryMiB: Int64
+    let freeMemoryMiB: Int64
+    let diskFreeBytes: Int64
+    let minFreeDiskBytes: Int64
+    let pressure: String
+    let ladderRung: Int
+    let governor: String
+    let jobs: [LocalJobSummary]
+    let observedAt: Int64
+}

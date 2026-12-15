@@ -1,0 +1,216 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/protocol"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
+	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
+)
+
+// LocalStatusResponse is served over the private 0600 Unix domain control socket
+// (<stateDir>/control.sock) for local companions such as the macOS menu bar app.
+type LocalStatusResponse struct {
+	OK               bool                      `json:"ok"`
+	NodeID           string                    `json:"nodeId"`
+	Name             string                    `json:"name"`
+	Version          string                    `json:"version"`
+	Profile          protocol.ExecutionProfile `json:"profile"`
+	Fingerprint      string                    `json:"fingerprint"`
+	ListenAddr       string                    `json:"listenAddr"`
+	StateDir         string                    `json:"stateDir"`
+	PID              int                       `json:"pid"`
+	ActivePeers      int                       `json:"activePeers"`
+	Draining         bool                      `json:"draining"`
+	BatteryPaused    bool                      `json:"batteryPaused"`
+	PauseOnBattery   bool                      `json:"pauseOnBattery"`
+	Power            sys.PowerStatus           `json:"power"`
+	ActiveJobs       int                       `json:"activeJobs"`
+	QueuedJobs       int                       `json:"queuedJobs"`
+	PausedJobs       int                       `json:"pausedJobs"`
+	WorkerRSSMiB     int64                     `json:"workerRssMiB"`
+	CPUCores         int                       `json:"cpuCores"`
+	Load1            float64                   `json:"load1"`
+	Load5            float64                   `json:"load5"`
+	TotalMemoryMiB   int64                     `json:"totalMemoryMiB"`
+	FreeMemoryMiB    int64                     `json:"freeMemoryMiB"`
+	DiskFreeBytes    int64                     `json:"diskFreeBytes"`
+	MinFreeDiskBytes int64                     `json:"minFreeDiskBytes"`
+	Pressure         protocol.PressureLevel    `json:"pressure"`
+	LadderRung       int                       `json:"ladderRung"`
+	Governor         string                    `json:"governor"`
+	Jobs             []sched.LocalJobSummary   `json:"jobs"`
+	ObservedAt       int64                     `json:"observedAt"`
+}
+
+// LocalControlSocketPath returns the default private Unix domain socket path for a state dir.
+func LocalControlSocketPath(stateDir string) string {
+	return filepath.Join(stateDir, "control.sock")
+}
+
+// StartLocalControl starts an HTTP server on a private 0600 Unix domain socket inside the
+// Worker's 0700 state directory. Access is restricted by OS filesystem permissions to the
+// local user account; no network port is opened.
+func (d *NodeDaemon) StartLocalControl(ctx context.Context, sockPath string) error {
+	if sockPath == "" {
+		sockPath = LocalControlSocketPath(d.Store.Root)
+	}
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0700); err != nil {
+		return err
+	}
+	_ = os.Remove(sockPath)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(sockPath, 0600); err != nil {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+		return err
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /local/status", d.handleLocalStatus)
+	mux.HandleFunc("POST /local/pause", d.handleLocalPause)
+	mux.HandleFunc("POST /local/preferences", d.handleLocalPreferences)
+
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	go func() {
+		<-ctx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		_ = os.Remove(sockPath)
+	}()
+
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("warning: local control socket error: %v", err)
+		}
+	}()
+	return nil
+}
+
+func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
+	cfg := d.Store.Config()
+	tel := sys.CollectTelemetry(d.Store.Root)
+	power, batteryPaused := d.Scheduler.RefreshPowerPolicy()
+	ps := d.Scheduler.PressureStatus()
+	govName := d.Scheduler.GovernorName()
+	if govName == "" {
+		govName = "none"
+	}
+	if sharedFree := d.Scheduler.GovernorSharedDiskFree(); sharedFree > 0 && (tel.DiskFreeBytes == 0 || sharedFree < tel.DiskFreeBytes) {
+		tel.DiskFreeBytes = sharedFree
+	}
+	return LocalStatusResponse{
+		OK:               true,
+		NodeID:           cfg.NodeID,
+		Name:             cfg.Name,
+		Version:          BuildVersion,
+		Profile:          cfg.Profile,
+		Fingerprint:      d.Store.FP,
+		ListenAddr:       cfg.ListenAddr,
+		StateDir:         d.Store.Root,
+		PID:              os.Getpid(),
+		ActivePeers:      len(d.Store.ActivePeers()),
+		Draining:         ps.Draining,
+		BatteryPaused:    batteryPaused,
+		PauseOnBattery:   cfg.PauseOnBattery,
+		Power:            power,
+		ActiveJobs:       ps.ActiveJobs,
+		QueuedJobs:       ps.QueuedJobs,
+		PausedJobs:       ps.PausedJobs,
+		WorkerRSSMiB:     ps.WorkerRSSMiB,
+		CPUCores:         tel.CPUCores,
+		Load1:            tel.Load1,
+		Load5:            tel.Load5,
+		TotalMemoryMiB:   tel.TotalMemoryMiB,
+		FreeMemoryMiB:    tel.FreeMemoryMiB,
+		DiskFreeBytes:    tel.DiskFreeBytes,
+		MinFreeDiskBytes: cfg.MinFreeDiskBytes,
+		Pressure:         ps.Level,
+		LadderRung:       ps.LadderRung,
+		Governor:         govName,
+		Jobs:             d.Scheduler.LocalJobs(),
+		ObservedAt:       time.Now().Unix(),
+	}
+}
+
+func (d *NodeDaemon) handleLocalStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, d.buildLocalStatus())
+}
+
+func (d *NodeDaemon) handleLocalPause(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paused bool `json:"paused"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	d.Scheduler.SetDraining(req.Paused)
+	action := "local.resume"
+	if req.Paused {
+		action = "local.pause"
+	}
+	_, _ = d.Audit.Append(audit.Event{
+		Action:   action,
+		Decision: "allowed",
+		HostID:   "local-companion",
+		Tenant:   "local",
+	})
+	writeJSON(w, http.StatusOK, d.buildLocalStatus())
+}
+
+func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PauseOnBattery *bool `json:"pauseOnBattery,omitempty"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.PauseOnBattery != nil {
+		nextVal := *req.PauseOnBattery
+		if err := d.Store.UpdateConfig(func(c *identity.Config) error {
+			c.PauseOnBattery = nextVal
+			return nil
+		}); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_, _ = d.Audit.Append(audit.Event{
+			Action:   "local.preferences",
+			Decision: "allowed",
+			HostID:   "local-companion",
+			Tenant:   "local",
+			Metadata: map[string]string{
+				"pauseOnBattery": boolString(nextVal),
+			},
+		})
+	}
+	writeJSON(w, http.StatusOK, d.buildLocalStatus())
+}
+
+func boolString(v bool) string {
+	if v {
+		return "true"
+	}
+	return "false"
+}

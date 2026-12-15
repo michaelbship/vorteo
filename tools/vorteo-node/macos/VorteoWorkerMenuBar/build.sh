@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Builds the native macOS SwiftUI Menu Bar companion app (Vorteo Worker.app)
+# using Apple's system swiftc (zero Xcode project or third-party dependencies).
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
+OUT_DIR="${HOME}/Applications"
+VERSION="${VORTEO_WORKER_VERSION:-26.12.14}"
+LAUNCH=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --output) OUT_DIR="$2"; shift 2 ;;
+    --output=*) OUT_DIR="${1#*=}"; shift ;;
+    --version) VERSION="$2"; shift 2 ;;
+    --version=*) VERSION="${1#*=}"; shift ;;
+    --launch) LAUNCH=1; shift ;;
+    -h|--help)
+      echo "Usage: build.sh [--output <dir>] [--version <ver>] [--launch]"
+      exit 0 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+APP_BUNDLE="${OUT_DIR}/Vorteo Worker.app"
+CONTENTS="${APP_BUNDLE}/Contents"
+MACOS_DIR="${CONTENTS}/MacOS"
+RES_DIR="${CONTENTS}/Resources"
+BIN_PATH="${MACOS_DIR}/VorteoWorkerMenuBar"
+
+mkdir -p "${MACOS_DIR}" "${RES_DIR}"
+
+swiftc \
+  -O \
+  -parse-as-library \
+  -framework SwiftUI \
+  -framework AppKit \
+  -framework Foundation \
+  -o "${BIN_PATH}" \
+  "${SCRIPT_DIR}/Sources/Models.swift" \
+  "${SCRIPT_DIR}/Sources/UnixHTTPClient.swift" \
+  "${SCRIPT_DIR}/Sources/LaunchAgentController.swift" \
+  "${SCRIPT_DIR}/Sources/WorkerViewModel.swift" \
+  "${SCRIPT_DIR}/Sources/VorteoWorkerMenuBarApp.swift"
+
+cat > "${CONTENTS}/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleExecutable</key><string>VorteoWorkerMenuBar</string>
+  <key>CFBundleIdentifier</key><string>com.terranlabs.vorteo.worker-menubar</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>Vorteo Worker</string>
+  <key>CFBundleDisplayName</key><string>Vorteo Worker</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+EOF
+
+# Ad-hoc sign so macOS permits LaunchAgent startup cleanly on Apple Silicon.
+codesign --force --deep --sign - "${APP_BUNDLE}" >/dev/null 2>&1 || true
+
+echo "Built ${APP_BUNDLE}"
+
+if [ "$LAUNCH" = "1" ]; then
+  pkill -x VorteoWorkerMenuBar 2>/dev/null || true
+  sleep 0.2
+  open "${APP_BUNDLE}"
+  echo "Launched ${APP_BUNDLE}"
+fi

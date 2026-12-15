@@ -125,7 +125,25 @@ type PressureState struct {
 	TotalBuildMiB   int64                  `json:"totalBuildMemoryMiB"`
 	ActiveJobs      int                    `json:"activeJobs"`
 	QueuedJobs      int                    `json:"queuedJobs"`
+	PausedJobs      int                    `json:"pausedJobs,omitempty"`
 	Draining        bool                   `json:"draining"`
+	BatteryPaused   bool                   `json:"batteryPaused,omitempty"`
+	PauseOnBattery  bool                   `json:"pauseOnBattery,omitempty"`
+	Power           sys.PowerStatus        `json:"power"`
+	WorkerRSSMiB    int64                  `json:"workerRssMiB,omitempty"`
+}
+
+// LocalJobSummary describes an active or queued job for the local menu bar companion.
+type LocalJobSummary struct {
+	JobID      string               `json:"jobId"`
+	State      protocol.JobState    `json:"state"`
+	Priority   protocol.PriorityClass `json:"priority"`
+	Command    string                `json:"command"`
+	HostID     string                `json:"hostId,omitempty"`
+	RSSMiB     int64                 `json:"rssMiB"`
+	CPUTimeSec float64               `json:"cpuTimeSec"`
+	CreatedAt  int64                 `json:"createdAt"`
+	StartedAt  int64                 `json:"startedAt,omitempty"`
 }
 
 // Scheduler owns job admission, intra-user priority ordering, floor-only QoS,
@@ -164,8 +182,12 @@ type Scheduler struct {
 	ladderRung      int
 	lastCalmAt      time.Time
 	draining        bool
+	batteryPaused   bool
+	powerStatus     sys.PowerStatus
+	workerRSSMiB    int64
 	stopCh          chan struct{}
 	now             func() time.Time
+	powerFn         func() sys.PowerStatus
 }
 
 // New constructs a Scheduler backed by store, audit logger, and configured HostGovernor.
@@ -213,7 +235,39 @@ func New(jobsDir string, store *identity.Store, aud *audit.Logger) (*Scheduler, 
 		lastCalmAt:    time.Now(),
 		stopCh:        make(chan struct{}),
 		now:           time.Now,
+		powerFn:       sys.CollectPowerStatus,
 	}, nil
+}
+
+// SetPowerSourceFunc overrides power-source detection (primarily for testing).
+func (s *Scheduler) SetPowerSourceFunc(fn func() sys.PowerStatus) {
+	s.mu.Lock()
+	if fn != nil {
+		s.powerFn = fn
+	}
+	s.mu.Unlock()
+}
+
+// RefreshPowerPolicy re-evaluates battery pause policy immediately and dispatches if unblocked.
+func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
+	s.mu.Lock()
+	fn := s.powerFn
+	s.mu.Unlock()
+	power := sys.PowerStatus{BatteryPercent: -1}
+	if fn != nil {
+		power = fn()
+	}
+	cfg := s.store.Config()
+	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
+	s.mu.Lock()
+	prev := s.batteryPaused
+	s.powerStatus = power
+	s.batteryPaused = nextBatteryPaused
+	s.mu.Unlock()
+	if prev && !nextBatteryPaused {
+		s.dispatch()
+	}
+	return power, nextBatteryPaused
 }
 
 // SetGovernor overrides the active HostGovernor (primarily for testing).
@@ -250,6 +304,7 @@ func (s *Scheduler) Storage() *StorageGuard {
 
 // Start launches the background 5-second resource sampler and ladder step-down loop.
 func (s *Scheduler) Start(ctx context.Context) {
+	s.RefreshPowerPolicy()
 	go func() {
 		ticker := time.NewTicker(s.sampleTick)
 		defer ticker.Stop()
@@ -400,8 +455,22 @@ func (s *Scheduler) effectivePressureLocked() protocol.PressureLevel {
 
 // PressureStatus returns current reservation, pressure level, ladder rung, and queue depth.
 func (s *Scheduler) PressureStatus() PressureState {
+	cfg := s.store.Config()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	pausedJobs := 0
+	var rssSum int64
+	for _, j := range s.running {
+		j.mu.Lock()
+		if j.snap.State == protocol.JobPaused {
+			pausedJobs++
+		}
+		rssSum += j.snap.MeasuredRSSMiB
+		j.mu.Unlock()
+	}
+	if rssSum == 0 {
+		rssSum = s.workerRSSMiB
+	}
 	return PressureState{
 		Level:           s.effectivePressureLocked(),
 		LadderRung:      s.ladderRung,
@@ -410,8 +479,50 @@ func (s *Scheduler) PressureStatus() PressureState {
 		TotalBuildMiB:   s.buildPoolMemLocked(),
 		ActiveJobs:      len(s.running),
 		QueuedJobs:      len(s.queue),
+		PausedJobs:      pausedJobs,
 		Draining:        s.draining,
+		BatteryPaused:   s.batteryPaused,
+		PauseOnBattery:  cfg.PauseOnBattery,
+		Power:           s.powerStatus,
+		WorkerRSSMiB:    rssSum,
 	}
+}
+
+// LocalJobs returns safe summaries of currently active and queued jobs for local inspection.
+func (s *Scheduler) LocalJobs() []LocalJobSummary {
+	s.mu.Lock()
+	runningCopy := append([]*jobEntry(nil), s.running...)
+	queueCopy := append([]*jobEntry(nil), s.queue...)
+	s.mu.Unlock()
+
+	summarize := func(j *jobEntry) LocalJobSummary {
+		j.mu.Lock()
+		snap := j.snap
+		cmd := strings.TrimSpace(j.req.Command)
+		j.mu.Unlock()
+		if len(cmd) > 80 {
+			cmd = cmd[:77] + "..."
+		}
+		return LocalJobSummary{
+			JobID:      snap.JobID,
+			State:      snap.State,
+			Priority:   snap.Priority,
+			Command:    cmd,
+			HostID:     snap.HostID,
+			RSSMiB:     snap.MeasuredRSSMiB,
+			CPUTimeSec: snap.CPUTimeSec,
+			CreatedAt:  snap.CreatedAt,
+			StartedAt:  snap.StartedAt,
+		}
+	}
+	out := make([]LocalJobSummary, 0, len(runningCopy)+len(queueCopy))
+	for _, j := range runningCopy {
+		out = append(out, summarize(j))
+	}
+	for _, j := range queueCopy {
+		out = append(out, summarize(j))
+	}
+	return out
 }
 
 // FairShareFor returns live queue posture and storage standing for status reporting.
@@ -914,7 +1025,7 @@ func scheduleGuardedKill(pgid int, delay time.Duration, done <-chan struct{}) {
 func (s *Scheduler) dispatch() {
 	for {
 		s.mu.Lock()
-		if s.draining || len(s.queue) == 0 || s.ladderRung >= 3 {
+		if s.draining || s.batteryPaused || len(s.queue) == 0 || s.ladderRung >= 3 {
 			s.mu.Unlock()
 			return
 		}
@@ -1188,8 +1299,16 @@ func (s *Scheduler) sampleAndMaintain() {
 	vmPressure := sys.VMPressure()
 	s.mu.Lock()
 	gov := s.gov
+	powerFn := s.powerFn
 	runningCopy := append([]*jobEntry(nil), s.running...)
 	s.mu.Unlock()
+
+	power := sys.PowerStatus{BatteryPercent: -1}
+	if powerFn != nil {
+		power = powerFn()
+	}
+	cfg := s.store.Config()
+	nextBatteryPaused := cfg.PauseOnBattery && power.OnBattery
 
 	var ownRSSMiB int64
 	for _, j := range runningCopy {
@@ -1207,6 +1326,10 @@ func (s *Scheduler) sampleAndMaintain() {
 	s.mu.Lock()
 	now := s.now()
 	var prioOps []priorityOp
+	prevBatteryPaused := s.batteryPaused
+	s.powerStatus = power
+	s.batteryPaused = nextBatteryPaused
+	s.workerRSSMiB = ownRSSMiB
 	s.vmPressure = vmPressure
 	if hasGov {
 		// EffectivePoolMiB already excludes Steward's AI reservation; subtract only other users' build RAM
@@ -1265,6 +1388,9 @@ func (s *Scheduler) sampleAndMaintain() {
 	s.mu.Unlock()
 
 	applyPriorityOps(prioOps)
+	if prevBatteryPaused && !nextBatteryPaused {
+		s.dispatch()
+	}
 
 	// Emergency OS free-disk floor protection: terminate newest running job if disk plunges below floor.
 	if breached, freeBytes, floorBytes := s.storage.FreeDiskFloorBreached(); breached && len(runningCopy) > 0 {
