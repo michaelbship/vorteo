@@ -214,12 +214,27 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	if st.BatteryPaused {
 		t.Fatalf("expected batteryPaused=false after AC restored")
 	}
-	waitResp, err := d.Scheduler.Wait(ctx, access.Peer.Tenant, protocol.ExecWaitRequest{
-		JobID:      snap.JobID,
-		TimeoutSec: 5,
-	})
-	if err != nil {
-		t.Fatalf("wait after AC restored: %v", err)
+	// Wait returns as soon as the job has new output, which for `echo` can be a moment before
+	// its exit is recorded, so one call may truthfully answer "running". Keep waiting, from the
+	// offset already read, until the job is over; a job that never finished would fail here.
+	var waitResp protocol.ExecWaitResponse
+	var logOffset int64
+	for deadline := time.Now().Add(15 * time.Second); ; {
+		waitResp, err = d.Scheduler.Wait(ctx, access.Peer.Tenant, protocol.ExecWaitRequest{
+			JobID:      snap.JobID,
+			TimeoutSec: 5,
+			LogOffset:  logOffset,
+		})
+		if err != nil {
+			t.Fatalf("wait after AC restored: %v", err)
+		}
+		logOffset = waitResp.NextLogOffset
+		if state := waitResp.Job.State; state == protocol.JobSucceeded || state == protocol.JobFailed || state == protocol.JobCancelled {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("queued job did not finish after AC restored: still %s", waitResp.Job.State)
+		}
 	}
 	if waitResp.Job.State != protocol.JobSucceeded {
 		t.Fatalf("expected queued job to succeed after AC restored, got %s (%s)", waitResp.Job.State, waitResp.Job.Error)
