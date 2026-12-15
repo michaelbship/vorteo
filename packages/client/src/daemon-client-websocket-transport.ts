@@ -42,6 +42,13 @@ export function nativeWebSocketFactory(
 // React Native leaves bufferedAmount at zero, including while native output is queued.
 nativeWebSocketFactory.supportsDrain = false;
 
+export class TransportNotOpenError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TransportNotOpenError";
+  }
+}
+
 export function createWebSocketTransportFactory(factory: WebSocketFactory): DaemonTransportFactory {
   return ({ url, headers, protocols }) => {
     const ws = factory(url, { headers, protocols });
@@ -56,14 +63,14 @@ export function createWebSocketTransportFactory(factory: WebSocketFactory): Daem
       supportsDrain: factory.supportsDrain !== false,
       send: (data) => {
         if (typeof ws.readyState === "number" && ws.readyState !== 1) {
-          throw new Error(`WebSocket not open (readyState=${ws.readyState})`);
+          throw new TransportNotOpenError(`WebSocket not open (readyState=${ws.readyState})`);
         }
         ws.send(data);
         if ((ws.bufferedAmount ?? 0) > 1024 * 1024) {
           return new Promise<void>((resolve, reject) => {
             const drain = () => {
               if (ws.readyState !== 1) {
-                reject(new Error("WebSocket closed while draining"));
+                reject(new TransportNotOpenError("WebSocket closed while draining"));
                 return;
               }
               if ((ws.bufferedAmount ?? 0) <= 1024 * 1024) {
