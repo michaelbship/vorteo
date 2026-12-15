@@ -396,10 +396,7 @@ func cmdInstall(args []string) error {
 	// Summary & next step
 	fmt.Println()
 	fmt.Printf("%s %s\n", banner.Bright("Vorteo Worker ready.", color), banner.Dim(fmt.Sprintf("v%s (%s/%s)", daemon.BuildVersion, runtime.GOOS, runtime.GOARCH), color))
-	endpoint := store.Config().ListenAddr
-	if tsIP != "" && strings.HasPrefix(endpoint, "0.0.0.0:") {
-		endpoint = tsIP + strings.TrimPrefix(endpoint, "0.0.0.0")
-	}
+	endpoint := sys.ResolveReachableEndpoint(store.Config().ListenAddr)
 	fmt.Printf("  State:       %s\n", store.Root)
 	fmt.Printf("  Fingerprint: %s\n", store.FP)
 	fmt.Printf("  Endpoint:    %s\n", endpoint)

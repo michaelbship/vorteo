@@ -28,6 +28,7 @@ struct LocalStatusResponse: Codable, Equatable {
     let profile: String
     let fingerprint: String
     let listenAddr: String
+    let endpoint: String?
     let stateDir: String
     let pid: Int
     let activePeers: Int

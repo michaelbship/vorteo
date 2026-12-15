@@ -340,12 +340,7 @@ func cmdLink(args []string) error {
 		return err
 	}
 	listenAddr := store.Config().ListenAddr
-	reachableEndpoint := listenAddr
-	if tsIP := detectTailscaleIPv4(); tsIP != "" && (strings.HasPrefix(listenAddr, "0.0.0.0:") || strings.HasPrefix(listenAddr, "[::]:")) {
-		if idx := strings.LastIndex(listenAddr, ":"); idx >= 0 {
-			reachableEndpoint = tsIP + listenAddr[idx:]
-		}
-	}
+	reachableEndpoint := sys.ResolveReachableEndpoint(listenAddr)
 	out := map[string]any{
 		"linked":          true,
 		"hostId":          grant.HostID,
