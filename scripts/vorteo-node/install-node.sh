@@ -268,6 +268,18 @@ sha256_file() {
   fi
 }
 
+# Records which companion app (menu bar or tray) a release put on this machine, by the hash of
+# its executable. Daemon updates replace only an app that still matches this record, so an app
+# the owner built locally, or one built from source here, is never overwritten by an update.
+record_companion_managed() {
+  local exe="$1"
+  local sum
+  sum="$(sha256_file "$exe" 2>/dev/null)" || return 0
+  [ "${#sum}" -eq 64 ] || return 0
+  printf '{"executableSha256":"%s"}\n' "$sum" > "${STATE_DIR}/companion-managed.json.tmp" 2>/dev/null &&
+    mv -f "${STATE_DIR}/companion-managed.json.tmp" "${STATE_DIR}/companion-managed.json" 2>/dev/null || true
+}
+
 verify_checksums_file() {
   local sums_file="$1"
   local target_file="$2"
@@ -463,6 +475,105 @@ INSTALL_ARGS=(install --state "$STATE_DIR" --channel "$CHANNEL" --governor "$GOV
 [ "$REPAIR_MODE" = "1" ] && INSTALL_ARGS+=(--repair)
 [ "$REGISTER_SERVICE" = "0" ] && INSTALL_ARGS+=(--no-service)
 
+# True when every entry of the archive is a plain file or directory under "Vorteo Node.app".
+menubar_archive_is_safe() {
+  local archive="$1"
+  local listing
+  listing="$(tar -tvzf "$archive" 2>/dev/null)" || return 1
+  [ -n "$listing" ] || return 1
+  # First column is the mode string: only regular files (-) and directories (d) are allowed.
+  if printf '%s\n' "$listing" | awk '{ t = substr($1, 1, 1); if (t != "-" && t != "d") bad = 1 } END { exit !bad }'; then
+    return 1
+  fi
+  local names
+  names="$(tar -tzf "$archive" 2>/dev/null)" || return 1
+  printf '%s\n' "$names" | awk '
+    { n = $0; sub(/^\.\//, "", n) }
+    n == "" { next }
+    n ~ /^\// || n ~ /(^|\/)\.\.(\/|$)/ { bad = 1 }
+    n != "Vorteo Node.app" && n != "Vorteo Node.app/" && index(n, "Vorteo Node.app/") != 1 { bad = 1 }
+    END { exit bad }'
+}
+
+# --sha256 pins the daemon binary only. The app's checksum would come from SHA256SUMS.txt, which
+# nothing pins, so with a pin (the only way a plain-http payload is accepted) or a non-https
+# source, nothing for the menu bar app is downloaded: neither the prebuilt app nor its sources.
+menubar_download_is_trusted() {
+  if [ -n "$PINNED_SHA256" ]; then
+    echo "Note: --sha256 pins only the Node daemon, so no menu bar app was downloaded." >&2
+    return 1
+  fi
+  if [ -z "${PAYLOAD_DIR:-}" ] && [ -n "${BASE_URL:-}" ]; then
+    case "$BASE_URL" in
+      https://*) ;;
+      *)
+        echo "Note: the menu bar app is downloaded only from an https release." >&2
+        return 1 ;;
+    esac
+  fi
+  return 0
+}
+
+# Installs the release's prebuilt, checksum-verified menu bar app. Returns non-zero, after
+# saying why, when there is none or it cannot be trusted, so the caller can build from source.
+install_prebuilt_macos_menubar() {
+  menubar_download_is_trusted || return 1
+  local mb_asset="vorteo-node-menubar-darwin-${ARCH}.tar.gz"
+  local mb_archive=""
+  local sums_file=""
+  if [ -n "${PAYLOAD_DIR:-}" ] && [ -f "${PAYLOAD_DIR}/${mb_asset}" ]; then
+    mb_archive="${PAYLOAD_DIR}/${mb_asset}"
+    sums_file="${PAYLOAD_DIR}/SHA256SUMS.txt"
+  elif [ -n "${BASE_URL:-}" ] && [ -f "${TMP_DIR}/SHA256SUMS.txt" ] &&
+    awk -v f="$mb_asset" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt" &&
+    curl -fsSL "${BASE_URL}/${mb_asset}" -o "${TMP_DIR}/${mb_asset}"; then
+    mb_archive="${TMP_DIR}/${mb_asset}"
+    sums_file="${TMP_DIR}/SHA256SUMS.txt"
+  fi
+  if [ -z "$mb_archive" ]; then
+    echo "Note: this release has no prebuilt menu bar app (${mb_asset})." >&2
+    return 1
+  fi
+  # In a subshell: the daemon is already installed, so a bad app archive must not abort.
+  if ! (verify_checksums_file "$sums_file" "$mb_archive" "$mb_asset"); then
+    echo "Warning: the prebuilt menu bar app failed SHA-256 verification and was not installed." >&2
+    return 1
+  fi
+  local extract_dir="${TMP_DIR}/menubar-prebuilt"
+  rm -rf "$extract_dir"
+  mkdir -p "$extract_dir"
+  if ! menubar_archive_is_safe "$mb_archive" ||
+    ! tar -xzf "$mb_archive" -C "$extract_dir" ||
+    [ ! -x "${extract_dir}/Vorteo Node.app/Contents/MacOS/VorteoNodeMenuBar" ]; then
+    echo "Warning: the prebuilt menu bar app archive was malformed and was not installed." >&2
+    return 1
+  fi
+
+  local apps_dir="${HOME}/Applications"
+  local live_app="${apps_dir}/Vorteo Node.app"
+  mkdir -p "$apps_dir"
+  # Retire the legacy login agent and any running copy so only one icon runs.
+  launchctl bootout "gui/$(id -u)/com.terranlabs.vorteo.worker-menubar" 2>/dev/null || true
+  rm -f "${HOME}/Library/LaunchAgents/com.terranlabs.vorteo.worker-menubar.plist"
+  pkill -x VorteoWorkerMenuBar 2>/dev/null || true
+  pkill -x VorteoNodeMenuBar 2>/dev/null || true
+  rm -rf "${apps_dir}/Vorteo Worker.app" 2>/dev/null || true
+  rm -rf "${apps_dir}/.Vorteo Node.app.previous"
+  if [ -e "$live_app" ]; then
+    mv "$live_app" "${apps_dir}/.Vorteo Node.app.previous"
+  fi
+  if ! mv "${extract_dir}/Vorteo Node.app" "$live_app"; then
+    [ -e "${apps_dir}/.Vorteo Node.app.previous" ] && mv "${apps_dir}/.Vorteo Node.app.previous" "$live_app"
+    echo "Warning: the prebuilt menu bar app could not be moved into ~/Applications." >&2
+    return 1
+  fi
+  record_companion_managed "${live_app}/Contents/MacOS/VorteoNodeMenuBar"
+  # The app registers its own login entry on first launch; the owner can turn it off there.
+  open "$live_app" 2>/dev/null || true
+  echo "Installed the prebuilt menu bar monitor at ~/Applications/Vorteo Node.app (ad-hoc signed, not notarized)."
+  return 0
+}
+
 install_macos_menubar() {
   [ "$OS" = "darwin" ] || return 0
   [ "$REGISTER_SERVICE" = "1" ] || return 0
@@ -490,11 +601,18 @@ install_macos_menubar() {
   fi
   [ "$want" = "1" ] || return 0
 
-  if ! command -v swiftc >/dev/null 2>&1; then
-    echo "Note: Xcode Command Line Tools (swiftc) not found; skipping optional macOS menu bar monitor." >&2
-    echo "      Run 'xcode-select --install' and rerun this installer to add the menu bar monitor." >&2
+  # The release's prebuilt app first: it needs no Xcode tools. Building from source is the
+  # fallback, and the output says which happened.
+  if install_prebuilt_macos_menubar; then
     return 0
   fi
+
+  if ! command -v swiftc >/dev/null 2>&1; then
+    echo "Note: no prebuilt menu bar app could be installed and Xcode Command Line Tools (swiftc) are not present, so the optional menu bar monitor was skipped." >&2
+    echo "      Run 'xcode-select --install' and rerun this installer to build it from source." >&2
+    return 0
+  fi
+  echo "Building the menu bar monitor from source (no prebuilt app was installed)."
 
   local menubar_src=""
   local script_dir=""
@@ -505,7 +623,8 @@ install_macos_menubar() {
     fi
   fi
 
-  if [ -z "$menubar_src" ] && [ -n "${BASE_URL:-}" ] && [ -f "${TMP_DIR}/SHA256SUMS.txt" ]; then
+  if [ -z "$menubar_src" ] && [ -n "${BASE_URL:-}" ] && [ -f "${TMP_DIR}/SHA256SUMS.txt" ] &&
+    menubar_download_is_trusted 2>/dev/null; then
     local mb_asset=""
     for candidate in vorteo-node-menubar-src.tar.gz vorteo-worker-menubar-src.tar.gz; do
       if awk -v f="$candidate" '$2 == f || $2 == ("*" f) { found=1; exit } END { exit !found }' "${TMP_DIR}/SHA256SUMS.txt"; then
@@ -529,6 +648,8 @@ install_macos_menubar() {
     return 0
   fi
 
+  # A source build is not a release's app: updates will leave it alone.
+  rm -f "${STATE_DIR}/companion-managed.json"
   echo "Installing Vorteo Node menu bar monitor to ~/Applications/Vorteo Node.app..."
   if bash "${menubar_src}/build.sh" --output "${HOME}/Applications" --version "${VERSION}" --register-login --launch; then
     echo "Menu bar monitor active (opens automatically at login)."
@@ -630,6 +751,7 @@ install_linux_tray() {
     return 0
   fi
 
+  record_companion_managed "$live_tray"
   if [ "$REGISTER_SERVICE" != "1" ]; then
     echo "Linux tray monitor installed at ${live_tray} (login entry skipped under --no-service)."
     return 0

@@ -184,7 +184,7 @@ func (d *NodeDaemon) Serve(ctx context.Context) error {
 	}
 
 	if cfg.ListenAddr == "" || cfg.ListenAddr == "none" {
-		go d.reconcilePendingUpdateOnBoot(ctx)
+		go d.reconcileUpdateThenSyncCompanion(ctx)
 		<-ctx.Done()
 		return nil
 	}
@@ -210,7 +210,7 @@ func (d *NodeDaemon) ServeListener(ctx context.Context, ln net.Listener) error {
 	d.httpServer = srv
 	d.mu.Unlock()
 
-	go d.reconcilePendingUpdateOnBoot(ctx)
+	go d.reconcileUpdateThenSyncCompanion(ctx)
 
 	go func() {
 		<-ctx.Done()
