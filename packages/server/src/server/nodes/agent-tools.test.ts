@@ -549,7 +549,7 @@ describe("registerExecutionNodeTools", () => {
       }),
     ).rejects.toThrow(/no execution nodes attached/i);
 
-    // Cancelling another agent's job is blocked
+    // Cancelling another agent's job is blocked WITHOUT probing execList (S-b)
     await expect(
       handlers.get("node_exec")!.handler({
         nodeId: "node_m5",
@@ -557,6 +557,7 @@ describe("registerExecutionNodeTools", () => {
         jobId: "job_other_2",
       }),
     ).rejects.toThrow(/no execution nodes attached/i);
+    expect(fakeRegistry.execList).not.toHaveBeenCalled();
 
     // Cancelling this agent's own started job still succeeds
     await handlers.get("node_exec")!.handler({
@@ -565,6 +566,33 @@ describe("registerExecutionNodeTools", () => {
       jobId: "job_own_1",
     });
     expect(fakeRegistry.execCancel).toHaveBeenCalledWith("node_m5", "job_own_1");
+  });
+
+  it("narrows an unloaded child's restored nodes against its parent's current attached set (S-e)", async () => {
+    const { intersectChildNodeBindingWithParent } = await import("../agent/agent-manager.js");
+    const childConfig: {
+      attachedNodeIds?: string[];
+      attachedNodeFingerprints?: Record<string, string>;
+      primaryNodeId?: string;
+    } = {
+      attachedNodeIds: ["node_m5", "node_studio"],
+      attachedNodeFingerprints: { node_m5: "fp_m5", node_studio: "fp_studio" },
+      primaryNodeId: "node_studio",
+    };
+
+    const changed = intersectChildNodeBindingWithParent(childConfig, ["node_m5"]);
+    expect(changed).toBe(true);
+    expect(childConfig).toEqual({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_m5" },
+    });
+
+    // Parent detached all nodes -> child restores to [] and clears fingerprints
+    const cleared = intersectChildNodeBindingWithParent(childConfig, []);
+    expect(cleared).toBe(true);
+    expect(childConfig).toEqual({
+      attachedNodeIds: [],
+    });
   });
 
   it("fails closed when a re-registered node reuses a nodeId with a different fingerprint (S7)", async () => {

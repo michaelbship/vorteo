@@ -198,36 +198,6 @@ async function verifyPinnedFingerprint(
   }
 }
 
-async function isJobOwnedByCaller(
-  registry: ExecutionNodeRegistry,
-  nodeId: string,
-  jobId: string,
-  callerAgentId: string | undefined,
-  startedJobsByNode: Map<string, Set<string>>,
-): Promise<boolean> {
-  if (startedJobsByNode.get(nodeId)?.has(jobId)) {
-    return true;
-  }
-  if (!callerAgentId) return false;
-  try {
-    const listed = (await registry.execList(nodeId)) as
-      | { jobs?: Array<{ jobId?: string; agentId?: string; threadId?: string }> }
-      | Array<{ jobId?: string; agentId?: string; threadId?: string }>;
-    let jobs: Array<{ jobId?: string; agentId?: string; threadId?: string }> = [];
-    if (Array.isArray(listed)) {
-      jobs = listed;
-    } else if (Array.isArray(listed?.jobs)) {
-      jobs = listed.jobs;
-    }
-    return jobs.some(
-      (job) =>
-        job.jobId === jobId && (job.agentId === callerAgentId || job.threadId === callerAgentId),
-    );
-  } catch {
-    return false;
-  }
-}
-
 export function registerExecutionNodeTools(
   registerTool: RegisterNodeToolFn,
   registry: ExecutionNodeRegistry,
@@ -384,17 +354,10 @@ export function registerExecutionNodeTools(
         const attached = getAttachedNodeIds();
         if (attached.includes(input.nodeId)) {
           await assertAllowedNode(input.nodeId);
-        } else {
-          const ownsJob = await isJobOwnedByCaller(
-            registry,
-            input.nodeId,
-            input.jobId,
-            scope.callerAgentId,
-            startedJobsByNode,
-          );
-          if (!ownsJob) {
-            await assertAllowedNode(input.nodeId);
-          }
+        } else if (!startedJobsByNode.get(input.nodeId)?.has(input.jobId)) {
+          // Only jobs started in this process registration may be cancelled after detach;
+          // after a daemon restart, a detached node's job must be cancelled by the owner.
+          await assertAllowedNode(input.nodeId);
         }
         const data = await registry.execCancel(input.nodeId, input.jobId);
         return { content: [], structuredContent: ensureValidJson(data) };

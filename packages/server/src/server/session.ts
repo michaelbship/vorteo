@@ -2545,15 +2545,46 @@ export class Session {
     };
   }
 
-  private async enrichAgentPayload(payload: AgentSnapshotPayload): Promise<AgentSnapshotPayload> {
+  private computeMismatchedNodeIds(
+    attachedNodeIds: readonly string[] | undefined,
+    attachedNodeFingerprints: Record<string, string> | undefined,
+  ): string[] | undefined {
+    if (!this.executionNodes || !attachedNodeIds?.length || !attachedNodeFingerprints) {
+      return undefined;
+    }
+    const getFp = this.executionNodes.getFingerprintSync?.bind(this.executionNodes);
+    if (!getFp) return undefined;
+    const mismatched: string[] = [];
+    for (const id of attachedNodeIds) {
+      const pinned = attachedNodeFingerprints[id];
+      if (!pinned) continue;
+      const liveFp = getFp(id);
+      if (liveFp && liveFp !== pinned) {
+        mismatched.push(id);
+      }
+    }
+    return mismatched.length > 0 ? mismatched : undefined;
+  }
+
+  private async enrichAgentPayload(
+    payload: AgentSnapshotPayload,
+    liveFingerprints?: Record<string, string>,
+  ): Promise<AgentSnapshotPayload> {
     const storedRecord = await this.agentStorage.get(payload.id);
     payload.title = storedRecord?.title ?? null;
     payload.archivedAt = storedRecord?.archivedAt ?? null;
+    const mismatched = this.computeMismatchedNodeIds(
+      payload.attachedNodeIds,
+      liveFingerprints ?? storedRecord?.config?.attachedNodeFingerprints,
+    );
+    if (mismatched) {
+      payload.mismatchedNodeIds = mismatched;
+    }
     return payload;
   }
 
   private buildAgentPayload(agent: ManagedAgent): Promise<AgentSnapshotPayload> {
-    return this.enrichAgentPayload(toAgentPayload(agent));
+    return this.enrichAgentPayload(toAgentPayload(agent), agent.config.attachedNodeFingerprints);
   }
 
   private buildStoredAgentPayload(
@@ -2562,7 +2593,15 @@ export class Session {
       this.providerSnapshotManager.listRegisteredProviderIds({ enabledOnly: true }),
     ),
   ): AgentSnapshotPayload {
-    return this.agentManager.projectStoredAgent(record, registeredProviderIds);
+    const payload = this.agentManager.projectStoredAgent(record, registeredProviderIds);
+    const mismatched = this.computeMismatchedNodeIds(
+      payload.attachedNodeIds,
+      record.config?.attachedNodeFingerprints,
+    );
+    if (mismatched) {
+      payload.mismatchedNodeIds = mismatched;
+    }
+    return payload;
   }
 
   private isProviderVisibleToClient(provider: string): boolean {
@@ -3820,6 +3859,7 @@ export class Session {
             attachedNodeIds: msg.attachedNodeIds,
             primaryNodeId: msg.primaryNodeId,
             hostExcluded: msg.hostExcluded,
+            repinNodeIds: msg.repinNodeIds,
           },
           source,
         );
@@ -4945,13 +4985,15 @@ export class Session {
   }
 
   /**
-   * Per-request server-side owner admission check for live execution-node changes.
-   * Requires server-verified admission facts (owner principal, password credential, direct
-   * non-routed, non-host-linked socket, and owner app clientType) so a CLI, MCP, service
-   * principal, routed session, or local process declaring clientType="browser" cannot widen
-   * node access. Remains fence-grade on passwordless daemons until #525 lands.
+   * Per-socket owner gate for live execution-node mutations.
+   * Stops CLI local-credential sockets, service principals, plugin sockets, hub/host-linked
+   * sockets (`hostLinkFor(source) !== null`), and passwordless (`open`) sessions.
+   * Note: `this.routed` comes from the client's `hello` message (only `hostLinkFor(source)` is
+   * server-side), and on a passworded Host a process running as the daemon's OS user can still
+   * read the owner password file and open a `"browser"` socket. This is therefore a fence on a
+   * passworded Host until #525 lands, and refuses live toggling for everyone on passwordless daemons.
    */
-  private canMutateExecutionNodes(source: object | undefined): boolean {
+  canMutateExecutionNodes(source: object | undefined): boolean {
     return (
       isOwnerAppClient(this.clientType) &&
       this.principalId === "owner" &&
@@ -4970,6 +5012,7 @@ export class Session {
       attachedNodeIds?: string[];
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
+      repinNodeIds?: string[];
     },
     source?: object,
   ): Promise<void> {
@@ -5003,7 +5046,11 @@ export class Session {
     try {
       const wasLive = Boolean(this.agentManager.getAgent(agentId));
       const result = await updateAgentCommand(
-        { agentManager: this.agentManager, executionNodes: this.executionNodes },
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          executionNodes: this.executionNodes,
+        },
         { agentId, name, labels, ...cleanedNodeUpdates },
       );
 
@@ -6722,8 +6769,11 @@ export class Session {
     const nodeBinding = resolveThreadExecutionNodeBinding(request, callerAgent?.config);
     if (nodeBinding.attachedNodeIds !== undefined) {
       config = { ...config, attachedNodeIds: nodeBinding.attachedNodeIds };
-      if (nodeBinding.attachedNodeIds.length > 0 && this.executionNodes) {
-        const fingerprints = await resolveNodeFingerprints(
+      if (nodeBinding.attachedNodeIds.length > 0) {
+        if (!this.executionNodes) {
+          throw new Error("Execution node registry is unavailable on this daemon.");
+        }
+        const fingerprints = await validateAndPinCreateNodes(
           nodeBinding.attachedNodeIds,
           this.executionNodes,
           callerAgent?.config.attachedNodeFingerprints,
@@ -12365,16 +12415,19 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
+  repinNodeIds?: string[];
 }): {
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
+  repinNodeIds?: string[];
 } | null {
   if (!nodeUpdates) return null;
   const out: {
     attachedNodeIds?: string[];
     primaryNodeId?: string | null;
     hostExcluded?: boolean;
+    repinNodeIds?: string[];
   } = {};
   let hasAny = false;
   if (nodeUpdates.attachedNodeIds !== undefined) {
@@ -12387,6 +12440,10 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
   }
   if (nodeUpdates.hostExcluded !== undefined) {
     out.hostExcluded = nodeUpdates.hostExcluded;
+    hasAny = true;
+  }
+  if (nodeUpdates.repinNodeIds && nodeUpdates.repinNodeIds.length > 0) {
+    out.repinNodeIds = nodeUpdates.repinNodeIds;
     hasAny = true;
   }
   return hasAny ? out : null;
@@ -12408,15 +12465,21 @@ function normalizeNodeIds(ids: readonly string[] | undefined, primaryNodeId?: st
   return out;
 }
 
-async function resolveNodeFingerprints(
+async function validateAndPinCreateNodes(
   nodeIds: readonly string[],
   registry: Pick<ExecutionNodeRegistry, "listNodes">,
   inheritedFingerprints?: Record<string, string>,
 ): Promise<Record<string, string>> {
   const registered = await registry.listNodes();
   const byId = new Map(registered.map((node) => [node.nodeId, node.fingerprint]));
+  const unknown = nodeIds.filter((id) => !byId.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown execution node(s): ${unknown.join(", ")}`);
+  }
   const fingerprints: Record<string, string> = {};
   for (const id of nodeIds) {
+    // Preserve parent's pinned fingerprint for child threads so a child never silently re-pins
+    // a replaced certificate; root threads capture the live registered fingerprint.
     const fp = inheritedFingerprints?.[id] ?? byId.get(id);
     if (fp) fingerprints[id] = fp;
   }

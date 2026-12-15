@@ -91,8 +91,10 @@ export interface Agent {
   attachedNodeIds?: string[];
   /** Optional primary remote Execution Node ID for this thread. */
   primaryNodeId?: string;
-  /** True when Host execution is explicitly deselected for this thread. */
+  /** Advisory preference: prefer remote nodes (Host tools remain available). */
   hostExcluded?: boolean;
+  /** Attached node IDs whose registered certificate fingerprint changed since pinning. */
+  mismatchedNodeIds?: string[];
   serverId: string;
   id: string;
   provider: AgentProvider;

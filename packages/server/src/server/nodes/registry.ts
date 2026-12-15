@@ -238,6 +238,11 @@ export class ExecutionNodeRegistry {
       : null;
   }
 
+  /** Synchronously returns the registered certificate fingerprint for a nodeId, if loaded. */
+  getFingerprintSync(nodeId: string): string | null {
+    return this.records.get(nodeId)?.fingerprint ?? null;
+  }
+
   async refreshNodes(nodeId?: string): Promise<NodeSummary[]> {
     await this.ensureReady();
     if (nodeId) {

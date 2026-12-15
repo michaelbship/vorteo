@@ -7625,6 +7625,7 @@ test("update_agent_request execution node mutations require server-side owner ad
       source,
     );
     return {
+      canMutate: session.canMutateExecutionNodes(source),
       response: findByType(messages, "update_agent_response"),
       rpcError: findByType(messages, "rpc_error"),
       updateAgentMetadata,
@@ -7664,6 +7665,7 @@ test("update_agent_request execution node mutations require server-side owner ad
     },
   ]) {
     const res = await runAttempt(denied);
+    expect(res.canMutate).toBe(false);
     if (res.response) {
       expect(res.response.payload.accepted).toBe(false);
       expect(res.response.payload.error).toMatch(/owner app session/i);
@@ -7678,6 +7680,7 @@ test("update_agent_request execution node mutations require server-side owner ad
     clientType: "browser",
     credential: "password",
   });
+  expect(allowed.canMutate).toBe(true);
   expect(allowed.response?.payload).toEqual({
     requestId: "req-node-1",
     agentId: "agent-1",
@@ -7691,6 +7694,97 @@ test("update_agent_request execution node mutations require server-side owner ad
       attachedNodeFingerprints: { node_m5: "fp_m5_aaaa" },
       primaryNodeId: "node_m5",
     }),
+  );
+});
+
+test("create_agent_request rejects unknown node IDs and pins registered fingerprints (S-a)", async () => {
+  const cwd = tmpdir();
+  const registeredNodes = [{ nodeId: "node_m5", fingerprint: "fp_m5_create_pin" }];
+  const executionNodes = {
+    listNodes: vi.fn(async () => registeredNodes),
+    getFingerprintSync: (id: string) =>
+      registeredNodes.find((n) => n.nodeId === id)?.fingerprint ?? null,
+  } as unknown as NonNullable<SessionOptions["executionNodes"]>;
+
+  const messages: SessionOutboundMessage[] = [];
+  const createAgent = vi.fn(
+    async (config: { attachedNodeFingerprints?: Record<string, string> }) => ({
+      id: "created-1",
+      provider: "codex",
+      cwd,
+      lifecycle: "idle",
+      config,
+      labels: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      attention: {
+        requiresAttention: false,
+        attentionReason: null,
+        attentionTimestamp: new Date(),
+      },
+    }),
+  );
+  const session = createSessionForTest({
+    messages,
+    principalId: "owner",
+    clientType: "browser",
+    executionNodes,
+    agentManager: { createAgent },
+    workspaceRegistry: {
+      get: vi.fn(async () => ({
+        id: "ws-1",
+        projectId: "proj-1",
+        cwd,
+        name: "work",
+      })),
+      list: vi.fn(async () => []),
+    },
+  });
+  const source = {};
+  session.setSourceCredential(source, "password");
+
+  await session.handleMessage(
+    {
+      type: "create_agent_request",
+      requestId: "req-create-unknown",
+      workspaceId: "ws-1",
+      config: { provider: "codex", cwd },
+      attachedNodeIds: ["node_nonexistent"],
+      labels: {},
+    },
+    source,
+  );
+  const failedStatus = messages.find(
+    (m) => m.type === "status" && m.payload.status === "agent_create_failed",
+  );
+  expect(failedStatus).toBeDefined();
+  if (failedStatus && failedStatus.type === "status" && "error" in failedStatus.payload) {
+    expect(failedStatus.payload.error).toMatch(/Unknown execution node\(s\): node_nonexistent/);
+  }
+  expect(createAgent).not.toHaveBeenCalled();
+
+  messages.length = 0;
+  await session.handleMessage(
+    {
+      type: "create_agent_request",
+      requestId: "req-create-valid",
+      workspaceId: "ws-1",
+      config: { provider: "codex", cwd },
+      attachedNodeIds: ["node_m5"],
+      labels: {},
+    },
+    source,
+  );
+  expect(createAgent).toHaveBeenCalledWith(
+    expect.objectContaining({
+      attachedNodeIds: ["node_m5"],
+      attachedNodeFingerprints: { node_m5: "fp_m5_create_pin" },
+    }),
+    undefined,
+    expect.anything(),
   );
 });
 

@@ -76,12 +76,16 @@ export function derivePendingPermissionKey(
 }
 
 function projectAgentNodeFields(
-  agent: Pick<Agent, "attachedNodeIds" | "primaryNodeId" | "hostExcluded">,
-): Pick<AgentSnapshotPayload, "attachedNodeIds" | "primaryNodeId" | "hostExcluded"> {
+  agent: Pick<Agent, "attachedNodeIds" | "primaryNodeId" | "hostExcluded" | "mismatchedNodeIds">,
+): Pick<
+  AgentSnapshotPayload,
+  "attachedNodeIds" | "primaryNodeId" | "hostExcluded" | "mismatchedNodeIds"
+> {
   return {
     ...(agent.attachedNodeIds !== undefined ? { attachedNodeIds: [...agent.attachedNodeIds] } : {}),
     ...(agent.primaryNodeId ? { primaryNodeId: agent.primaryNodeId } : {}),
     ...(agent.hostExcluded ? { hostExcluded: true } : {}),
+    ...(agent.mismatchedNodeIds?.length ? { mismatchedNodeIds: [...agent.mismatchedNodeIds] } : {}),
   };
 }
 
@@ -184,6 +188,7 @@ export function normalizeAgentSnapshot(
     attachedNodeIds: snapshot.attachedNodeIds,
     primaryNodeId: snapshot.primaryNodeId,
     hostExcluded: snapshot.hostExcluded,
+    mismatchedNodeIds: snapshot.mismatchedNodeIds,
     title: snapshot.title ?? null,
     cwd: snapshot.cwd,
     workspaceId: snapshot.workspaceId,

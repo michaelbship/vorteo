@@ -2679,6 +2679,8 @@ export class VoiceAssistantWebSocketServer {
         executionNodes: true,
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodesLiveAttach: true,
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+        executionNodesLiveAttachAllowed: session.canMutateExecutionNodes(socket),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03.
         servicePrincipals: true,
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

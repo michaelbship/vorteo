@@ -437,6 +437,70 @@ describe("agent lifecycle commands", () => {
     });
   });
 
+  test("toggling one node preserves existing pins on other nodes unless repinNodeIds is explicit (S-d/S-c)", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const existingRecord: StoredAgentRecord = {
+      ...storedAgent("agent-pin"),
+      config: {
+        attachedNodeIds: ["node_a"],
+        attachedNodeFingerprints: { node_a: "fp_a_original" },
+      },
+    };
+    storage.records.set("agent-pin", existingRecord);
+    const manager = new FakeLifecycleAgentManager(storage);
+    const executionNodes = {
+      listNodes: async () => [
+        { nodeId: "node_a", fingerprint: "fp_a_REPLACED" },
+        { nodeId: "node_b", fingerprint: "fp_b_new" },
+      ],
+    };
+
+    // Adding node_b must NOT silently re-pin node_a to fp_a_REPLACED
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, agentStorage: storage, executionNodes },
+        {
+          agentId: "agent-pin",
+          attachedNodeIds: ["node_a", "node_b"],
+        },
+      ),
+    ).resolves.toEqual({ accepted: true, error: null });
+
+    expect(manager.metadataUpdates[0]).toEqual({
+      agentId: "agent-pin",
+      updates: {
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: {
+          node_a: "fp_a_original",
+          node_b: "fp_b_new",
+        },
+      },
+    });
+
+    // Explicit repinNodeIds deliberately re-pins ONLY node_a
+    await expect(
+      updateAgentCommand(
+        { agentManager: manager, agentStorage: storage, executionNodes },
+        {
+          agentId: "agent-pin",
+          attachedNodeIds: ["node_a", "node_b"],
+          repinNodeIds: ["node_a"],
+        },
+      ),
+    ).resolves.toEqual({ accepted: true, error: null });
+
+    expect(manager.metadataUpdates[1]).toEqual({
+      agentId: "agent-pin",
+      updates: {
+        attachedNodeIds: ["node_a", "node_b"],
+        attachedNodeFingerprints: {
+          node_a: "fp_a_REPLACED",
+          node_b: "fp_b_new",
+        },
+      },
+    });
+  });
+
   test("sets an agent mode and returns the accepted mode", async () => {
     const storage = new FakeLifecycleAgentStorage();
     const manager = new FakeLifecycleAgentManager(storage);

@@ -2161,6 +2161,14 @@ export class DaemonClient {
     return this.lastServerInfoMessage?.features?.executionNodesLiveAttach === true;
   }
 
+  canMutateExecutionNodesLive(): boolean {
+    // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
+    return (
+      this.supportsExecutionNodesLiveAttach() &&
+      this.lastServerInfoMessage?.features?.executionNodesLiveAttachAllowed === true
+    );
+  }
+
   async listNodesSnapshot(): Promise<{ nodes: NodeSummary[]; hostTelemetry?: HostTelemetry }> {
     this.requireExecutionNodes();
     const res = await this.sendCorrelatedSessionRequest({
@@ -3996,12 +4004,14 @@ export class DaemonClient {
       attachedNodeIds?: string[];
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
+      repinNodeIds?: string[];
     },
   ): Promise<void> {
     const hasNodeUpdates =
       updates.attachedNodeIds !== undefined ||
       updates.primaryNodeId !== undefined ||
-      updates.hostExcluded !== undefined;
+      updates.hostExcluded !== undefined ||
+      (updates.repinNodeIds !== undefined && updates.repinNodeIds.length > 0);
     if (hasNodeUpdates && !this.supportsExecutionNodesLiveAttach()) {
       throw Object.assign(
         new Error("Update this Host daemon to toggle execution nodes on an active thread."),
@@ -4021,6 +4031,9 @@ export class DaemonClient {
         : {}),
       ...(updates.primaryNodeId !== undefined ? { primaryNodeId: updates.primaryNodeId } : {}),
       ...(updates.hostExcluded !== undefined ? { hostExcluded: updates.hostExcluded } : {}),
+      ...(updates.repinNodeIds && updates.repinNodeIds.length > 0
+        ? { repinNodeIds: updates.repinNodeIds }
+        : {}),
       requestId,
     });
     const payload = await this.sendRequest({

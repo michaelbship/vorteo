@@ -131,7 +131,11 @@ function useStage1NodeSelection({
 }) {
   const hostClient = useHostRuntimeClient(serverId ?? "");
   const reportError = useReportActionError();
-  const { nodes: remoteNodes, hostTelemetry } = useExecutionNodesSnapshot(serverId);
+  const {
+    nodes: remoteNodes,
+    hostTelemetry,
+    loading: nodesLoading,
+  } = useExecutionNodesSnapshot(serverId);
   const draftNodeSelection = useAttachedNodesSelection(serverId);
   const activeAgent = useSessionStore((state) => {
     if (!serverId || !activeAgentId) return undefined;
@@ -140,9 +144,17 @@ function useStage1NodeSelection({
   });
   // S6: Only drive live active-thread node mutations when the daemon advertises
   // executionNodesLiveAttach; against older daemons, fall back to the draft store.
+  // B2: Disable the live toggle with an explanation when this session is not permitted to
+  // mutate live nodes (e.g. passwordless `open` daemon or `local`-credential session).
   const supportsLiveNodeAttach = Boolean(hostClient?.supportsExecutionNodesLiveAttach());
+  const canMutateLiveNodes = Boolean(hostClient?.canMutateExecutionNodesLive());
   const isLiveThread = Boolean(
     activeAgentId && activeAgent && serverId === activeServerId && supportsLiveNodeAttach,
+  );
+  const liveToggleDisabled = isLiveThread && !canMutateLiveNodes;
+  const mismatchedNodeIds = useMemo(
+    () => (isLiveThread ? (activeAgent?.mismatchedNodeIds ?? []) : []),
+    [isLiveThread, activeAgent?.mismatchedNodeIds],
   );
   const [optimisticLiveNodes, setOptimisticLiveNodes] = useState<{
     agentId: string;
@@ -172,8 +184,13 @@ function useStage1NodeSelection({
   }, [isLiveThread, activeAgent, optimisticLiveNodes]);
 
   const commitLiveNodeUpdate = useCallback(
-    (next: { includeHost: boolean; attachedNodeIds: string[]; primaryNodeId: string | null }) => {
-      if (!hostClient || !activeAgentId) return;
+    (next: {
+      includeHost: boolean;
+      attachedNodeIds: string[];
+      primaryNodeId: string | null;
+      repinNodeIds?: string[];
+    }) => {
+      if (!hostClient || !activeAgentId || !canMutateLiveNodes) return;
       const resolvedPrimary = resolveLivePrimaryNodeId(
         next.attachedNodeIds,
         next.includeHost,
@@ -191,6 +208,7 @@ function useStage1NodeSelection({
           attachedNodeIds: next.attachedNodeIds,
           primaryNodeId: resolvedPrimary,
           hostExcluded: !next.includeHost,
+          ...(next.repinNodeIds?.length ? { repinNodeIds: next.repinNodeIds } : {}),
         })
         .catch((error: unknown) => {
           setOptimisticLiveNodes(null);
@@ -201,7 +219,7 @@ function useStage1NodeSelection({
           setOptimisticLiveNodes((cur) => (cur?.agentId === activeAgentId ? null : cur));
         });
     },
-    [hostClient, activeAgentId, reportError],
+    [hostClient, activeAgentId, canMutateLiveNodes, reportError],
   );
 
   const handleEnvironmentPress = useCallback(
@@ -288,6 +306,19 @@ function useStage1NodeSelection({
     [serverId, isLiveThread, liveNodeState, commitLiveNodeUpdate],
   );
 
+  const handleRemoteNodeRepin = useCallback(
+    (nodeId: string) => {
+      if (!isLiveThread || !liveNodeState || !canMutateLiveNodes) return;
+      commitLiveNodeUpdate({
+        includeHost: liveNodeState.includeHost,
+        attachedNodeIds: liveNodeState.attachedNodeIds,
+        primaryNodeId: liveNodeState.primaryNodeId,
+        repinNodeIds: [nodeId],
+      });
+    },
+    [isLiveThread, liveNodeState, canMutateLiveNodes, commitLiveNodeUpdate],
+  );
+
   const hostTelemetrySummary = useMemo(
     () => (hostTelemetry ? formatResourceTelemetry(hostTelemetry) : null),
     [hostTelemetry],
@@ -295,8 +326,11 @@ function useStage1NodeSelection({
 
   return {
     remoteNodes,
+    nodesLoading,
     hostTelemetrySummary,
     nodeUpdateBusy,
+    liveToggleDisabled,
+    mismatchedNodeIds,
     includeHost: liveNodeState ? liveNodeState.includeHost : draftNodeSelection.includeHost,
     attachedNodeIds: liveNodeState
       ? liveNodeState.attachedNodeIds
@@ -306,6 +340,7 @@ function useStage1NodeSelection({
     handleHostMakePrimary,
     handleRemoteNodeToggle,
     handleRemoteNodeMakePrimary,
+    handleRemoteNodeRepin,
   };
 }
 
@@ -404,8 +439,11 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
   );
   const {
     remoteNodes,
+    nodesLoading,
     hostTelemetrySummary,
     nodeUpdateBusy,
+    liveToggleDisabled,
+    mismatchedNodeIds,
     includeHost: effectiveIncludeHost,
     attachedNodeIds: effectiveAttachedNodeIds,
     primaryNodeId: effectivePrimaryNodeId,
@@ -413,6 +451,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
     handleHostMakePrimary,
     handleRemoteNodeToggle,
     handleRemoteNodeMakePrimary,
+    handleRemoteNodeRepin,
   } = useStage1NodeSelection({
     serverId: props.serverId,
     activeAgentId: props.activeAgentId,
@@ -435,6 +474,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
               selected={isSelected}
               isPrimary={isHostPrimary}
               busy={nodeUpdateBusy}
+              toggleDisabled={isActiveEnv && liveToggleDisabled}
               onSelect={handleEnvironmentPress}
               onMakePrimary={handleHostMakePrimary}
             />
@@ -443,6 +483,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         {remoteNodes.map((node) => {
           const attached = effectiveAttachedNodeIds.includes(node.nodeId);
           const isPrimary = attached && effectivePrimaryNodeId === node.nodeId;
+          const mismatched = attached && mismatchedNodeIds.includes(node.nodeId);
           return (
             <RemoteNodeTile
               key={node.nodeId}
@@ -450,11 +491,24 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
               selected={attached}
               isPrimary={isPrimary}
               busy={nodeUpdateBusy}
+              disabled={liveToggleDisabled}
+              mismatched={mismatched}
               onToggle={handleRemoteNodeToggle}
               onMakePrimary={handleRemoteNodeMakePrimary}
+              onRepin={mismatched ? handleRemoteNodeRepin : undefined}
             />
           );
         })}
+        {nodesLoading && remoteNodes.length === 0 ? (
+          <Text style={styles.empty} testID="preset-nodes-loading">
+            Loading linked Workers...
+          </Text>
+        ) : null}
+        {liveToggleDisabled ? (
+          <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
+            Sign in directly with your daemon password to change Workers on a running thread.
+          </Text>
+        ) : null}
       </View>
     ),
     [
@@ -465,11 +519,15 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       effectiveAttachedNodeIds,
       hostTelemetrySummary,
       nodeUpdateBusy,
+      liveToggleDisabled,
+      mismatchedNodeIds,
+      nodesLoading,
       remoteNodes,
       handleEnvironmentPress,
       handleHostMakePrimary,
       handleRemoteNodeToggle,
       handleRemoteNodeMakePrimary,
+      handleRemoteNodeRepin,
     ],
   );
   const environmentSummaryLabel = useMemo(() => {
@@ -793,6 +851,7 @@ function EnvironmentButton({
   selected,
   isPrimary,
   busy,
+  toggleDisabled,
   onSelect,
   onMakePrimary,
 }: {
@@ -801,6 +860,7 @@ function EnvironmentButton({
   selected: boolean;
   isPrimary: boolean;
   busy?: boolean;
+  toggleDisabled?: boolean;
   onSelect: (id: string) => void;
   onMakePrimary: (id: string) => void;
 }) {
@@ -822,12 +882,12 @@ function EnvironmentButton({
         selected={selected}
         isPrimary={isPrimary}
         onMakePrimary={makePrimary}
-        primaryDisabled={busy}
+        primaryDisabled={busy || toggleDisabled}
         primaryTestID={`preset-environment-primary-${environment.serverId}`}
         checkTestID={selected ? `preset-environment-check-${environment.serverId}` : undefined}
       />
     ),
-    [selected, isPrimary, makePrimary, busy, environment.serverId],
+    [selected, isPrimary, makePrimary, busy, toggleDisabled, environment.serverId],
   );
   const hostAccessLabel = environment.description ?? "Full host access";
   let subtitle = hostAccessLabel;
@@ -844,7 +904,7 @@ function EnvironmentButton({
       leading={environmentIcon}
       trailing={trailing}
       selected={selected}
-      disabled={!environment.available}
+      disabled={!environment.available || toggleDisabled}
       subtitle={subtitle}
       onPress={select}
       testID={`preset-environment-${environment.serverId}`}

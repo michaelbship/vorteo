@@ -1309,6 +1309,8 @@ export const AgentSnapshotPayloadSchema = z.object({
   primaryNodeId: z.string().optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
   hostExcluded: z.boolean().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Attached node IDs whose registered certificate fingerprint changed since pinning.
+  mismatchedNodeIds: z.array(z.string()).optional(),
 });
 
 export type AgentSnapshotPayload = z.infer<typeof AgentSnapshotPayloadSchema>;
@@ -1414,6 +1416,8 @@ export const UpdateAgentRequestMessageSchema = z.object({
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().nullable().optional(),
   hostExcluded: z.boolean().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Explicitly re-pin these attached node IDs to their current registry certificate fingerprints.
+  repinNodeIds: z.array(z.string()).optional(),
   requestId: z.string(),
 });
 
@@ -2605,6 +2609,8 @@ export const CreateAgentRequestMessageSchema = z.object({
   primaryNodeId: z.string().optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
   hostExcluded: z.boolean().optional(),
+  // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Attached node IDs whose registered certificate fingerprint changed since pinning.
+  mismatchedNodeIds: z.array(z.string()).optional(),
   labels: z.record(z.string(), z.string()).default({}),
   requestId: z.string(),
 });
@@ -4766,6 +4772,8 @@ export const ServerInfoStatusPayloadSchema = z
         executionNodes: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodesLiveAttach: z.boolean().optional(),
+        // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Per-session indicator of whether this socket may mutate a running thread's nodes.
+        executionNodesLiveAttachAllowed: z.boolean().optional(),
         // COMPAT(servicePrincipals): added 2026-11-03, remove gate after 2027-05-03; older daemons reject serviceCredential hello auth.
         servicePrincipals: z.boolean().optional(),
         // COMPAT(serviceAgentGrants): added 2026-11-03, remove gate after 2027-05-03.

@@ -781,7 +781,6 @@ export interface AgentSessionConfig {
   factoryReviewHead?: string;
   /** Internal macOS Factory policy. No wire input may set it. */
   factoryCodexBoundary?: "checkout-write" | "no-tool-effects";
-  /** Linked Execution Node IDs scoped to this thread. */
   /** Attached Execution Node IDs authorized for this thread. */
   attachedNodeIds?: string[];
   /** Pinned TLS certificate SHA-256 fingerprints captured when each node was attached. */

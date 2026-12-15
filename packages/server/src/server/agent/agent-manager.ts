@@ -581,6 +581,44 @@ function restoreNodeBinding(
   }
 }
 
+/**
+ * S-e: Narrows a child agent's attached nodes to the intersection of its parent's current
+ * attached set so unloaded/stored descendants cannot regain detached nodes on resume.
+ */
+export function intersectChildNodeBindingWithParent(
+  config: Pick<
+    AgentSessionConfig,
+    "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId"
+  >,
+  parentAllowedNodeIds: readonly string[],
+): boolean {
+  if (!config.attachedNodeIds || config.attachedNodeIds.length === 0) {
+    return false;
+  }
+  const allowed = new Set(parentAllowedNodeIds);
+  const narrowed = config.attachedNodeIds.filter((id) => allowed.has(id));
+  if (narrowed.length === config.attachedNodeIds.length) {
+    return false;
+  }
+  config.attachedNodeIds = narrowed;
+  if (config.attachedNodeFingerprints) {
+    const nextFps: Record<string, string> = {};
+    for (const id of narrowed) {
+      const fp = config.attachedNodeFingerprints[id];
+      if (fp) nextFps[id] = fp;
+    }
+    if (Object.keys(nextFps).length > 0) {
+      config.attachedNodeFingerprints = nextFps;
+    } else {
+      delete config.attachedNodeFingerprints;
+    }
+  }
+  if (config.primaryNodeId && !allowed.has(config.primaryNodeId)) {
+    delete config.primaryNodeId;
+  }
+  return true;
+}
+
 /** A history loader may have read the record before re-import refreshed its settings. */
 function reconcileArchivedImportResume(input: {
   config: AgentSessionConfig;
@@ -5285,6 +5323,9 @@ export class AgentManager {
       record,
       requestedPurpose: resumeOptions?.purpose,
     });
+    // S-e: Narrow unloaded/stored child threads against their ancestor chain's current
+    // attachedNodeIds at restore time so detached nodes are never regained on resume.
+    await this.narrowChildNodesAgainstAncestors(resolvedAgentId, mergedConfig, parentId, record);
 
     const launchEnv = record?.launchEnv;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
@@ -8067,6 +8108,48 @@ export class AgentManager {
         updatedAt: this.nextStoredUpdatedAt(record),
       });
     });
+  }
+
+  private async readParentNodeScope(
+    agentId: string,
+  ): Promise<{ attachedNodeIds: string[]; nextParentId: string | null } | null> {
+    const live = this.agents.get(agentId);
+    if (live) {
+      return {
+        attachedNodeIds: live.config.attachedNodeIds ?? [],
+        nextParentId: live.createdByAgentId ?? getParentAgentIdFromLabels(live.labels),
+      };
+    }
+    const stored = await this.registry?.get(agentId);
+    if (!stored?.config) return null;
+    return {
+      attachedNodeIds: stored.config.attachedNodeIds ?? [],
+      nextParentId: stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels),
+    };
+  }
+
+  private async narrowChildNodesAgainstAncestors(
+    agentId: string,
+    config: AgentSessionConfig,
+    parentIdFromOptions: string | undefined,
+    record: StoredAgentRecord | null,
+  ): Promise<void> {
+    const initialParentId =
+      parentIdFromOptions ??
+      record?.createdByAgentId ??
+      (record ? getParentAgentIdFromLabels(record.labels) : null);
+    if (!initialParentId || !config.attachedNodeIds?.length) {
+      return;
+    }
+    const visited = new Set<string>([agentId]);
+    let cursor: string | null = initialParentId;
+    while (cursor && !visited.has(cursor)) {
+      visited.add(cursor);
+      const parent = await this.readParentNodeScope(cursor);
+      if (!parent) break;
+      intersectChildNodeBindingWithParent(config, parent.attachedNodeIds);
+      cursor = parent.nextParentId;
+    }
   }
 
   private async cascadeNarrowAttachedNodesToDescendants(

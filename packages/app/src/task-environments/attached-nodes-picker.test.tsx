@@ -150,4 +150,53 @@ describe("attached-nodes-picker", () => {
     expect(tile?.textContent).toContain("Offline");
     expect(container.querySelector('[data-testid="preset-node-check-node_studio"]')).not.toBeNull();
   });
+
+  it("shows certificate mismatch warning with deliberate Re-pin button and disables toggle when disallowed (B2/S-c)", () => {
+    const onToggle = vi.fn();
+    const onMakePrimary = vi.fn();
+    const onRepin = vi.fn();
+
+    act(() => {
+      root.render(
+        <RemoteNodeTile
+          node={onlineNode}
+          selected
+          isPrimary={false}
+          mismatched
+          onToggle={onToggle}
+          onMakePrimary={onMakePrimary}
+          onRepin={onRepin}
+        />,
+      );
+    });
+
+    const tile = container.querySelector('[data-testid="preset-node-node_m5"]');
+    expect(tile?.textContent).toContain("Certificate changed: re-pin required");
+    const repinBtn = container.querySelector('[data-testid="preset-node-repin-node_m5"]');
+    expect(repinBtn).not.toBeNull();
+    act(() => {
+      repinBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onRepin).toHaveBeenCalledWith("node_m5");
+    expect(onToggle).not.toHaveBeenCalled();
+
+    // When live toggling is disallowed (e.g. passwordless/local session), presses are disabled.
+    act(() => {
+      root.render(
+        <RemoteNodeTile
+          node={onlineNode}
+          selected
+          isPrimary={false}
+          disabled
+          onToggle={onToggle}
+          onMakePrimary={onMakePrimary}
+        />,
+      );
+    });
+    const disabledTileBtn = container.querySelector('[aria-label="M5"]');
+    act(() => {
+      disabledTileBtn?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(onToggle).not.toHaveBeenCalled();
+  });
 });

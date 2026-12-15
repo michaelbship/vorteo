@@ -64,6 +64,9 @@ export function WorkerTileControls({
   primaryDisabled,
   primaryTestID,
   checkTestID,
+  mismatched,
+  onRepin,
+  repinTestID,
 }: {
   selected: boolean;
   isPrimary: boolean;
@@ -71,14 +74,38 @@ export function WorkerTileControls({
   primaryDisabled?: boolean;
   primaryTestID?: string;
   checkTestID?: string;
+  mismatched?: boolean;
+  onRepin?: () => void;
+  repinTestID?: string;
 }) {
   const primaryAccessibilityState = useMemo(
     () => ({ selected: isPrimary, disabled: Boolean(primaryDisabled) }),
     [isPrimary, primaryDisabled],
   );
+  const repinAccessibilityState = useMemo(
+    () => ({ disabled: Boolean(primaryDisabled) }),
+    [primaryDisabled],
+  );
   return (
     <View style={styles.controlsRow}>
-      {selected && onMakePrimary ? (
+      {mismatched && onRepin ? (
+        <View style={styles.interactiveButton}>
+          <PressHighlight
+            disabled={primaryDisabled}
+            onPress={onRepin}
+            accessibilityRole="button"
+            accessibilityLabel="Re-pin changed node certificate"
+            accessibilityState={repinAccessibilityState}
+            style={[styles.primaryPill, styles.repinPill]}
+            testID={repinTestID}
+          >
+            <Text style={[styles.primaryText, styles.repinText]} numberOfLines={1}>
+              Re-pin
+            </Text>
+          </PressHighlight>
+        </View>
+      ) : null}
+      {selected && !mismatched && onMakePrimary ? (
         <View style={styles.interactiveButton}>
           <PressHighlight
             disabled={primaryDisabled}
@@ -118,18 +145,22 @@ export function WorkerTileControls({
 export function useExecutionNodesSnapshot(serverId: string | null): {
   nodes: NodeSummary[];
   hostTelemetry: HostTelemetry | null;
+  loading: boolean;
 } {
   const client = useHostRuntimeClient(serverId ?? "");
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [hostTelemetry, setHostTelemetry] = useState<HostTelemetry | null>(null);
+  const [loading, setLoading] = useState(Boolean(serverId));
 
   useEffect(() => {
     if (!client || !serverId) {
       setNodes([]);
       setHostTelemetry(null);
+      setLoading(false);
       return;
     }
     let cancelled = false;
+    setLoading(true);
     void (async () => {
       try {
         if (typeof client.listNodesSnapshot === "function") {
@@ -158,6 +189,10 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
           setNodes([]);
           setHostTelemetry(null);
         }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
       }
     })();
     return () => {
@@ -165,7 +200,7 @@ export function useExecutionNodesSnapshot(serverId: string | null): {
     };
   }, [client, serverId]);
 
-  return { nodes, hostTelemetry };
+  return { nodes, hostTelemetry, loading };
 }
 
 export function RemoteNodeTile({
@@ -173,15 +208,21 @@ export function RemoteNodeTile({
   selected,
   isPrimary,
   busy,
+  disabled,
+  mismatched,
   onToggle,
   onMakePrimary,
+  onRepin,
 }: {
   node: NodeSummary;
   selected: boolean;
   isPrimary: boolean;
   busy?: boolean;
+  disabled?: boolean;
+  mismatched?: boolean;
   onToggle: (nodeId: string) => void;
   onMakePrimary: (nodeId: string) => void;
+  onRepin?: (nodeId: string) => void;
 }) {
   const isOffline = node.status !== "online";
   const handleToggle = useCallback(() => onToggle(node.nodeId), [onToggle, node.nodeId]);
@@ -189,23 +230,40 @@ export function RemoteNodeTile({
     () => onMakePrimary(node.nodeId),
     [onMakePrimary, node.nodeId],
   );
+  const handleRepin = useCallback(() => onRepin?.(node.nodeId), [onRepin, node.nodeId]);
   const leading = useMemo(
     () => (isOffline ? <ThemedMutedNodeIcon /> : <ThemedNodeIcon />),
     [isOffline],
   );
-  const subtitle = useMemo(() => formatNodeSubtitle(node), [node]);
+  const subtitle = useMemo(
+    () => (mismatched ? "Certificate changed: re-pin required" : formatNodeSubtitle(node)),
+    [mismatched, node],
+  );
   const trailing = useMemo(
     () => (
       <WorkerTileControls
         selected={selected}
         isPrimary={isPrimary}
         onMakePrimary={handleMakePrimary}
-        primaryDisabled={busy}
+        primaryDisabled={busy || disabled}
         primaryTestID={`preset-node-primary-${node.nodeId}`}
         checkTestID={selected ? `preset-node-check-${node.nodeId}` : undefined}
+        mismatched={mismatched}
+        onRepin={onRepin ? handleRepin : undefined}
+        repinTestID={mismatched ? `preset-node-repin-${node.nodeId}` : undefined}
       />
     ),
-    [selected, isPrimary, handleMakePrimary, busy, node.nodeId],
+    [
+      selected,
+      isPrimary,
+      handleMakePrimary,
+      busy,
+      disabled,
+      node.nodeId,
+      mismatched,
+      onRepin,
+      handleRepin,
+    ],
   );
 
   return (
@@ -215,6 +273,7 @@ export function RemoteNodeTile({
       leading={leading}
       trailing={trailing}
       selected={selected}
+      disabled={disabled}
       onPress={handleToggle}
       style={isOffline ? styles.offlineTile : undefined}
       testID={`preset-node-${node.nodeId}`}
@@ -257,6 +316,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   primaryTextInactive: {
     color: theme.colors.foregroundMuted,
+  },
+  repinPill: {
+    backgroundColor: theme.colors.surface2,
+    borderColor: theme.colors.destructive,
+  },
+  repinText: {
+    color: theme.colors.destructive,
   },
   checkBadge: {
     width: 22,
