@@ -38,6 +38,7 @@ import {
   convertedCoordinatorConfig,
   describeConversionInputs,
   inspectSourceUpdateConversion,
+  writeUnsealedService,
   revertedCoordinatorConfig,
   sha256,
   writeConvertedHostService,
@@ -412,27 +413,38 @@ export function summarizeUpgrade(plan) {
 
 /** What the plan says, before the owner confirms, about leaving Host source updates. */
 function conversionSummary(conversion) {
-  const launcher = [
-    `start the supervisor through ${conversion.newLink}`,
-    ...(conversion.managedLauncher
-      ? ["remove PASEO_MANAGED_RELEASE_LINK and PASEO_MANAGED_RELEASE_ROOT"]
-      : []),
-    ...(conversion.clientConfig
-      ? [`set VORTEO_INSTALLATION_CLIENT_CONFIG to ${conversion.clientConfig}`]
-      : []),
-  ].join(", ");
+  const { seals, sessionHost, durableSetting } = conversion;
   return [
     ...(conversion.recovers
       ? [
-          "An earlier run stopped part way through this conversion: first put the configuration, Host service file and release links back as they were, restarting the Host daemon and coordinator",
+          "An earlier run stopped part way through this conversion: first put back what it changed, restarting the services it changed or stopped",
         ]
       : []),
     "Convert this installation to the standard installer layout: it kept Host source updates from before the installer, and from this upgrade on the installer and the interface upgrade it like any other installation",
-    `Select Host releases through ${conversion.newLink}, beside the releases the installer builds. The old link ${conversion.oldLink} stays in place, unused, as do the releases in ${conversion.releaseRoot}`,
-    `Rewrite ${conversion.hostServiceFile}: ${launcher}`,
+    `Move the Host to the standard link: select Host releases through ${conversion.newLink}, beside the releases the installer builds, and start the supervisor through it in ${conversion.hostServiceFile}. The old link ${conversion.oldLink} stays in place, unused, as do the releases in ${conversion.releaseRoot}`,
+    ...(conversion.managedLauncher
+      ? [
+          `Remove the managed launcher settings: PASEO_MANAGED_RELEASE_LINK and PASEO_MANAGED_RELEASE_ROOT leave ${conversion.hostServiceFile}, so the Host starts releases the installer builds`,
+        ]
+      : []),
+    ...(seals
+      ? [
+          `Turn release seals off: VORTEO_RELEASE_SEALS leaves ${[seals.host && conversion.hostServiceFile, seals.coordinator && conversion.coordinatorServiceFile].filter(Boolean).join(" and ") || "no service file"}${seals.configuration ? ", and releaseSeals leaves the coordinator configuration" : ""}. Releases already sealed stay as they are on disk`,
+        ]
+      : []),
+    ...(sessionHost || durableSetting
+      ? [
+          `Remove the session host job (running agent sessions end)${sessionHost ? `: ${sessionHost.label} is stopped and ${sessionHost.file} is kept with the backups` : ""}${durableSetting ? `. The durable sessions setting ${durableSetting} is kept there too, so Host workers do not wait for a session host` : ""}`,
+        ]
+      : []),
+    ...(conversion.clientConfig
+      ? [
+          `Set VORTEO_INSTALLATION_CLIENT_CONFIG to ${conversion.clientConfig} in ${conversion.hostServiceFile}`,
+        ]
+      : []),
     `Serve the interface from the installed release instead of ${conversion.webDirectory}, which stays on disk. Host source updates and static interface publication into that folder end here`,
-    "Durable provider sessions cannot be turned on afterwards in this release: only a coordinator with Host source updates manages the session host job",
-    `Stop the coordinator and the Host daemon together for the change. Each attempt keeps the configuration and service file it replaces in ${conversion.backups}; if either service does not become ready, both go back to the previous layout and release`,
+    "Durable provider sessions end and cannot be turned on afterwards in this release: only a coordinator with Host source updates manages the session host job",
+    `Stop the coordinator and the Host daemon together for the change. Each attempt keeps every file it replaces or removes in ${conversion.backups}; if either service does not become ready, everything goes back to the previous layout and release`,
   ];
 }
 
@@ -532,10 +544,9 @@ export async function describeUpgradeInspection(context, options) {
     `Installed ${label(result.installed)}, target ${label(result.target)}: ${result.comparison}.`,
   );
   if (result.unsupported)
-    lines.push(
-      `The installer would refuse: ${result.unsupported.reason}`,
-      `Fix: ${result.unsupported.fix}`,
-    );
+    // Every refusal, so one run shows all that is left to settle.
+    for (const refusal of result.refusals ?? [result.unsupported])
+      lines.push(`The installer would refuse: ${refusal.reason}`, `Fix: ${refusal.fix}`);
   else if (result.summary)
     lines.push("The installer would:", ...result.summary.map((line) => `  - ${line}`));
   else lines.push("Nothing to change.");
@@ -560,7 +571,8 @@ export async function createUpgradePlan(
   // Settings alone restart at most the coordinator, on the release it runs; only an upgrade
   // converts. Everything the conversion depends on is read here, before the owner is asked.
   const conversion = upgrade ? await plannedConversion(context, installPlan) : null;
-  if (conversion?.refusal) return { ...report, unsupported: conversion.refusal };
+  if (conversion?.refusal)
+    return { ...report, unsupported: conversion.refusal, refusals: conversion.refusals };
   if (upgrade)
     await refuseDroppingSourceUpgrade(context, installPlan, installed, target, sourceDirectory);
   const settings = changedSettings(current, requested);
@@ -1713,6 +1725,27 @@ async function prepareConversion(s) {
   }
   files.config.after = sha256(nextConfig);
   files.hostService.after = sha256(nextHost);
+  let nextCoordinator;
+  if (facts.seals?.coordinator) {
+    files.coordinatorService = keep(facts.coordinatorServiceFile);
+    try {
+      nextCoordinator = await writeUnsealedService(context, {
+        source: files.coordinatorService.backup,
+        target: path.join(folder, `converted-${path.basename(facts.coordinatorServiceFile)}`),
+      });
+    } catch (error) {
+      throw new InstallerError(
+        `The coordinator service file could not be converted: ${error.message.replace(/\.$/, "")}.`,
+        `Report this message; ${facts.coordinatorServiceFile} is unchanged.`,
+        { cause: error },
+      );
+    }
+    files.coordinatorService.after = sha256(nextCoordinator);
+  }
+  // Removed, not rewritten: after the change these files are absent.
+  if (facts.sessionHost)
+    files.sessionHostService = { ...keep(facts.sessionHost.file), after: null };
+  if (facts.durableSetting) files.durableSetting = { ...keep(facts.durableSetting), after: null };
   const record = {
     version: 1,
     installationId: install.plan.installationId,
@@ -1730,7 +1763,7 @@ async function prepareConversion(s) {
     },
     files,
   };
-  return { record, nextConfig, nextHost };
+  return { record, nextConfig, nextHost, nextCoordinator };
 }
 
 /** Writes the conversion journal so that a power cut leaves the old one or the new one. */
@@ -1757,10 +1790,10 @@ function conversionDrift(installPlan, record) {
   const { facts, files, previous, mutations = {} } = record;
   const target = resolvedLink(record.release);
   const drift = [];
-  for (const key of ["config", "hostService"]) {
+  for (const key of Object.keys(files)) {
     const now = hashOf(files[key].path);
-    if (mutations[key] && now !== files[key].before && now !== files[key].after)
-      drift.push(`${files[key].path} is neither the file that run found nor the one it wrote`);
+    if (mutations[key] && now !== files[key].before && now !== (files[key].after ?? null))
+      drift.push(`${files[key].path} is neither the file that run found nor what it left`);
   }
   const moved = (link, allowed) => {
     const now = resolvedLink(link);
@@ -1775,7 +1808,7 @@ function conversionDrift(installPlan, record) {
 
 /** Throws, before anything stops, unless every backup a restore would install is intact. */
 function assertBackups(record) {
-  for (const key of ["config", "hostService"]) {
+  for (const key of Object.keys(record.files)) {
     const { path: file, backup, before } = record.files[key];
     if (!record.mutations?.[key] || hashOf(file) === before) continue;
     if (hashOf(backup) !== before)
@@ -1903,9 +1936,11 @@ async function restoreConversion(s, record) {
   const { facts, previous, mutations = {} } = record;
   assertBackups(record);
   const notes = [];
-  if (mutations.config || mutations.coordinatorLink || mutations.takeover)
+  const touched = (...keys) => keys.some((key) => mutations[key]);
+  if (touched("config", "coordinatorService", "coordinatorLink", "takeover"))
     await stopService(s, services.coordinator);
-  if (mutations.hostService || mutations.hostLink) await stopService(s, services.host);
+  if (touched("hostService", "hostLink", "sessionHostService", "durableSetting"))
+    await stopService(s, services.host);
   if (mutations.takeover) {
     // In memory for a switch that just failed; from the journal for a run that was killed.
     s.takenOver ??= journaledTakeover(record);
@@ -1917,7 +1952,9 @@ async function restoreConversion(s, record) {
         mergedConfiguration(s, record, current, original),
       )),
     );
-  if (mutations.hostService) notes.push(...(await restoreKept(record, record.files.hostService)));
+  for (const key of Object.keys(record.files))
+    if (key !== "config" && mutations[key])
+      notes.push(...(await restoreKept(record, record.files[key])));
   if (
     mutations.coordinatorLink &&
     resolvedLink(paths.coordinatorReleaseLink) !== previous.coordinator
@@ -1939,7 +1976,12 @@ async function restoreConversion(s, record) {
       failures.push(`${what} (${error.message.replace(/\.$/, "")})`);
     }
   };
-  // Starting is a no-op for a service that is still loaded.
+  // Starting is a no-op for a service that is still loaded. The session host comes first, so
+  // the Host's workers find it.
+  if (facts.sessionHost)
+    await attempt("the session host job could not be loaded", () =>
+      manager.start(facts.sessionHost.label),
+    );
   await attempt("the Host daemon could not be loaded", () => manager.start(services.host));
   await attempt("the coordinator could not be loaded", () => manager.start(services.coordinator));
   await attempt("the Host daemon does not answer", () => hostReady(s, config(s)));
@@ -2032,6 +2074,20 @@ async function settleConversion(s, record) {
   };
 }
 
+/** Removes the durable sessions setting and the session host job; their copies are kept. */
+async function endDurableSessions(s, record, reach) {
+  const { files, facts } = record;
+  if (files.durableSetting) {
+    reach("turning durable sessions off", "durableSetting");
+    rmSync(files.durableSetting.path, { force: true });
+  }
+  if (files.sessionHostService) {
+    reach("removing the session host job", "sessionHostService");
+    await stopService(s, facts.sessionHost.label);
+    rmSync(files.sessionHostService.path, { force: true });
+  }
+}
+
 /**
  * The Host and coordinator switch of an upgrade that converts from Host source updates; see
  * the section comment for the order and why. A failure anywhere takes everything back.
@@ -2062,7 +2118,7 @@ async function convertStep(s) {
       devCatchUp: context.randomId(),
       devCatchUpRevision: context.randomId(),
     });
-  const { record, nextConfig, nextHost } = await prepareConversion(s);
+  const { record, nextConfig, nextHost, nextCoordinator } = await prepareConversion(s);
   const { facts, files, previous } = record;
   const current = config(s);
   const before = await coordinatorPid(s);
@@ -2088,6 +2144,7 @@ async function convertStep(s) {
     await stopService(s, services.coordinator);
     // The coordinator had its last chance to save its configuration as it stopped.
     unchanged(files.config);
+    if (files.coordinatorService) unchanged(files.coordinatorService);
     if (takesOver(s)) {
       reach("ending the upgrades this one replaces", "takeover");
       try {
@@ -2101,6 +2158,10 @@ async function convertStep(s) {
     reach("stopping the Host daemon");
     await stopService(s, services.host);
     unchanged(files.hostService);
+    // With the Host stopped, the sessions its workers kept in the session host have no owner:
+    // they end here, where agent turns stop anyway. The setting goes first, so no worker of
+    // either release waits for a session host that is gone.
+    await endDurableSessions(s, record, reach);
     reach("writing the Host service file", "hostService");
     durableWrite(files.hostService.path, nextHost);
     // The marker of a managed supervisor, which the Host no longer is. Nothing reads it on a
@@ -2118,6 +2179,10 @@ async function convertStep(s) {
     failing = "coordinator";
     reach("writing the coordinator configuration", "config");
     durableWrite(files.config.path, nextConfig);
+    if (files.coordinatorService) {
+      reach("writing the coordinator service file", "coordinatorService");
+      durableWrite(files.coordinatorService.path, nextCoordinator);
+    }
     reach("selecting the coordinator release", "coordinatorLink");
     pointLink(paths.coordinatorReleaseLink, plan.release);
     reach("starting the coordinator");
