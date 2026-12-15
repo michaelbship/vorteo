@@ -1000,6 +1000,7 @@ export class VoiceAssistantWebSocketServer {
       { serverId, label: getHostName() },
       this.logger,
     );
+    this.executionNodes.startHeartbeat();
     this.servicePrincipals = new ServicePrincipalStore(paseoHome);
     this.servicePrincipalManagement = {
       list: () => this.servicePrincipals.list(),
@@ -1608,6 +1609,7 @@ export class VoiceAssistantWebSocketServer {
     this.prepareForShutdown();
     await this.closeAgentDeliveries();
     await this.connectedHosts.close();
+    this.executionNodes.close();
     this.unsubscribeSpeechReadiness?.();
     this.unsubscribeSpeechReadiness = null;
     this.unsubscribeBootstrapAvailability?.();

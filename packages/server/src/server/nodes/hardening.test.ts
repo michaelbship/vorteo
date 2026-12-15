@@ -1476,4 +1476,40 @@ describe("Execution Node security hardening", () => {
       }),
     ).rejects.toThrow(/protected \.gemini path/i);
   });
+
+  it("heartbeat tick skips empty home without creating identity and pings registered nodes cleanly", async () => {
+    const emptyHome = await makeTempDir("vorteo-heartbeat-empty-");
+    const emptyReg = new ExecutionNodeRegistry(emptyHome, {
+      serverId: "srv_empty",
+      label: "Empty",
+    });
+    await emptyReg.runHeartbeatTick();
+    emptyReg.close();
+    expect(await readdir(emptyHome)).toEqual([]);
+
+    const nodeKey = generateSelfSignedEcdsaCert("heartbeat-node");
+    const srv = await startPagedAuditServer(nodeKey, [], "");
+    try {
+      const home = await makeTempDir("vorteo-heartbeat-active-");
+      const registry = new ExecutionNodeRegistry(home, {
+        serverId: "srv_home",
+        label: "Home",
+      });
+      await registry.registerNode({
+        nodeId: "heartbeat-node",
+        label: "Heartbeat Node",
+        endpoint: `127.0.0.1:${srv.port}`,
+        nodeCertPem: nodeKey.certPem,
+      });
+      const before = (await registry.getNode("heartbeat-node"))?.lastSeenAt;
+      await new Promise((r) => setTimeout(r, 25));
+      await registry.runHeartbeatTick();
+      const after = (await registry.getNode("heartbeat-node"))?.lastSeenAt;
+      registry.close();
+      expect(after).toBeTruthy();
+      expect(after).not.toBe(before);
+    } finally {
+      await srv.close();
+    }
+  });
 });

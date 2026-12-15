@@ -80,7 +80,9 @@ var darwinBattPercentRe = regexp.MustCompile(`(\d{1,3})%`)
 
 // CollectPowerStatus inspects macOS power source and battery charge via pmset -g batt.
 func CollectPowerStatus() PowerStatus {
-	out, err := exec.Command("/usr/bin/pmset", "-g", "batt").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/pmset", "-g", "batt").Output()
 	if err != nil {
 		return PowerStatus{BatteryPercent: -1}
 	}

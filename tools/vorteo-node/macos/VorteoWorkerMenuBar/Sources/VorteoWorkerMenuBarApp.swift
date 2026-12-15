@@ -38,6 +38,18 @@ struct VorteoWorkerMenuBarApp: App {
     @StateObject private var vm = WorkerViewModel()
     private let templateLogo = BrandAssets.menuBarLogo()
 
+    init() {
+        // Single-instance guard: prevent duplicate menu bar icons if launched again manually or via LaunchAgent.
+        let myPID = ProcessInfo.processInfo.processIdentifier
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != myPID }
+            if !others.isEmpty {
+                exit(0)
+            }
+        }
+    }
+
     var body: some Scene {
         MenuBarExtra {
             WorkerPopoverView(vm: vm)
@@ -75,104 +87,222 @@ struct VorteoWorkerMenuBarApp: App {
 
 struct WorkerPopoverView: View {
     @ObservedObject var vm: WorkerViewModel
+    @State private var isEditingName = false
+    @State private var draftName = ""
+    @FocusState private var isNameFieldFocused: Bool
     private let headerLogo = BrandAssets.colorLogo()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerSection
 
-            Divider()
-
             if let st = vm.status, vm.isReachable {
-                telemetryGrid(st)
-
-                if !st.jobs.isEmpty {
-                    jobsSection(st.jobs)
+                // Uniform 8pt vertical spacing across the Host card, 2x2 telemetry cards,
+                // Pause Job Queue button, and the full-width scrollable Active / Queued card.
+                VStack(alignment: .leading, spacing: 8) {
+                    hostConnectionSection(st)
+                    telemetryGrid(st)
+                    queueControlSection(st)
+                    activeQueuedCard(st)
                 }
-
-                queueControlSection(st)
             } else {
                 offlineSection
             }
 
-            Divider()
-
             preferencesSection
-
-            Divider()
 
             footerSection
         }
         .padding(14)
     }
 
-    // MARK: - Header
+    // MARK: - Header & Configurable Node Nickname
 
     private var headerSection: some View {
-        HStack(spacing: 10) {
-            if let logo = headerLogo {
-                Image(nsImage: logo)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                    .frame(width: 30, height: 30)
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .opacity(vm.isReachable ? 1.0 : 0.5)
-            } else {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(statusColor.opacity(0.16))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                if let logo = headerLogo {
+                    Image(nsImage: logo)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
                         .frame(width: 30, height: 30)
-                    Image(systemName: vm.menuBarIconName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(statusColor)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(vm.status?.name ?? "Vorteo Node")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .lineLimit(1)
-                    if let ver = vm.status?.version {
-                        Text("v\(ver)")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .opacity(vm.isReachable ? 1.0 : 0.5)
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(statusColor.opacity(0.16))
+                            .frame(width: 30, height: 30)
+                        Image(systemName: vm.menuBarIconName)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(statusColor)
                     }
                 }
-                Text(subtitleText)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(vm.status?.name ?? "Vorteo Node")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        if vm.isReachable {
+                            Button(action: {
+                                draftName = vm.status?.name ?? ""
+                                isEditingName.toggle()
+                                if isEditingName {
+                                    NSApp.activate(ignoringOtherApps: true)
+                                    isNameFieldFocused = true
+                                }
+                            }) {
+                                Image(systemName: isEditingName ? "xmark.circle.fill" : "pencil")
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Set a nickname for this machine")
+                        }
+                    }
+                    Text(subtitleText)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
+                Spacer(minLength: 6)
+
+                Text(statusLabel)
+                    .font(.system(size: 11, weight: .semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(statusColor.opacity(0.18))
+                    .foregroundStyle(statusColor)
+                    .clipShape(Capsule())
             }
 
-            Spacer(minLength: 8)
+            if isEditingName && vm.isReachable {
+                HStack(spacing: 6) {
+                    TextField("Nickname for this machine", text: $draftName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                        .focused($isNameFieldFocused)
+                        .onSubmit {
+                            saveDraftName()
+                        }
 
-            Text(statusLabel)
-                .font(.system(size: 11, weight: .semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(statusColor.opacity(0.18))
-                .foregroundStyle(statusColor)
-                .clipShape(Capsule())
+                    Button("Save") {
+                        saveDraftName()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(
+                        vm.isBusy || draftName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    )
+
+                    Button("Cancel") {
+                        isEditingName = false
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
         }
     }
 
-    // MARK: - Telemetry Grid (full vertical alignment per row)
+    private func saveDraftName() {
+        let trimmed = draftName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        vm.setNodeName(trimmed)
+        isEditingName = false
+    }
+
+    // MARK: - Host Connection Status & Last Ping
+
+    private func hostConnectionSection(_ st: LocalStatusResponse) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if st.linkedPeers.isEmpty {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(Color.secondary.opacity(0.5))
+                        .frame(width: 7, height: 7)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("No Host linked")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Pair from Settings > System > Nodes")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                VStack(spacing: 5) {
+                    ForEach(st.linkedPeers) { peer in
+                        let dotColor: Color = peer.connected
+                            ? .green
+                            : (peer.lastSeenAgoSec >= 0 ? .orange : .secondary)
+                        let stateText: String = peer.connected
+                            ? "Connected"
+                            : (peer.lastSeenAgoSec >= 0 ? "Idle" : "Waiting")
+                        let pingText: String = peer.lastSeenAgoSec >= 0
+                            ? "Last ping \(WorkerViewModel.formatElapsedPing(peer.lastSeenAgoSec))"
+                            : "No ping yet"
+
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(dotColor)
+                                .frame(width: 7, height: 7)
+                            VStack(alignment: .leading, spacing: 1) {
+                                HStack(spacing: 5) {
+                                    Text(peer.label)
+                                        .font(.system(size: 11.5, weight: .semibold))
+                                        .lineLimit(1)
+                                    Text(stateText)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(dotColor.opacity(0.16))
+                                        .foregroundStyle(dotColor)
+                                        .clipShape(Capsule())
+                                }
+                                Text(pingText)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 7)
+                        .background(Color.primary.opacity(0.05))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Upper 2x2 Telemetry Cards (Memory / System Load, Disk / Power)
 
     private func telemetryGrid(_ st: LocalStatusResponse) -> some View {
-        VStack(spacing: 8) {
+        let usedMiB = max(0, st.totalMemoryMiB - st.freeMemoryMiB)
+        let memFraction = st.totalMemoryMiB > 0 ? Double(usedMiB) / Double(st.totalMemoryMiB) : 0
+        let loadFraction = st.cpuCores > 0 ? min(1.0, st.load1 / Double(st.cpuCores)) : 0
+
+        return VStack(spacing: 8) {
             HStack(spacing: 8) {
                 MetricTile(
-                    title: "Active / Queued",
-                    value: "\(st.activeJobs) / \(st.queuedJobs)",
-                    detail: st.workerRssMiB > 0
-                        ? "Node RAM \(formatMiB(st.workerRssMiB))"
-                        : "\(st.activePeers) linked \(st.activePeers == 1 ? "Host" : "Hosts")",
-                    accent: st.activeJobs > 0 ? .green : (st.queuedJobs > 0 ? .orange : .secondary)
+                    title: "Memory",
+                    value: "\(formatMiB(st.freeMemoryMiB)) free",
+                    detail: "of \(formatMiB(st.totalMemoryMiB))",
+                    accent: st.pressure == "critical" ? .red : (st.pressure == "degraded" ? .orange : .blue),
+                    progress: memFraction
                 )
 
-                let loadFraction = st.cpuCores > 0 ? min(1.0, st.load1 / Double(st.cpuCores)) : 0
                 MetricTile(
                     title: "System Load",
                     value: String(format: "%.2f", st.load1),
@@ -184,14 +314,13 @@ struct WorkerPopoverView: View {
             .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                let usedMiB = max(0, st.totalMemoryMiB - st.freeMemoryMiB)
-                let memFraction = st.totalMemoryMiB > 0 ? Double(usedMiB) / Double(st.totalMemoryMiB) : 0
                 MetricTile(
-                    title: "Memory & Disk",
-                    value: "\(formatMiB(st.freeMemoryMiB)) free",
-                    detail: "Disk \(formatBytes(st.diskFreeBytes)) free",
-                    accent: st.pressure == "critical" ? .red : (st.pressure == "degraded" ? .orange : .blue),
-                    progress: memFraction
+                    title: "Disk",
+                    value: "\(formatBytes(st.diskFreeBytes)) free",
+                    detail: st.minFreeDiskBytes > 0
+                        ? "Floor \(formatBytes(st.minFreeDiskBytes))"
+                        : "Volume available",
+                    accent: (st.minFreeDiskBytes > 0 && st.diskFreeBytes <= st.minFreeDiskBytes) ? .red : .blue
                 )
 
                 MetricTile(
@@ -205,42 +334,139 @@ struct WorkerPopoverView: View {
         }
     }
 
-    // MARK: - Active & Queued Jobs
+    // MARK: - Full-Width Scrollable Active / Queued Jobs Card
 
-    private func jobsSection(_ jobs: [LocalJobSummary]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("JOBS")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+    private func activeQueuedCard(_ st: LocalStatusResponse) -> some View {
+        let peerLabels = Dictionary(uniqueKeysWithValues: st.linkedPeers.map { ($0.hostId, $0.label) })
+        let nowSec = max(st.observedAt, Int64(Date().timeIntervalSince1970))
+        let countColor: Color = st.activeJobs > 0 ? .green : (st.queuedJobs > 0 ? .orange : .primary)
+        let metaText: String = st.workerRssMiB > 0
+            ? "Node RAM \(formatMiB(st.workerRssMiB)) · \(st.profile)"
+            : st.profile
 
-            VStack(spacing: 5) {
-                ForEach(jobs.prefix(4)) { job in
-                    HStack(spacing: 8) {
-                        Circle()
-                            .fill(job.state == "running" ? Color.green : Color.orange)
-                            .frame(width: 7, height: 7)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(job.command.isEmpty ? job.jobId : job.command)
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                .lineLimit(1)
-                            Text("\(job.state) · \(job.priority)")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if job.rssMiB > 0 {
-                            Text(formatMiB(job.rssMiB))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("Active / Queued")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                Text("\(st.activeJobs) / \(st.queuedJobs)")
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(countColor)
+
+                Spacer(minLength: 6)
+
+                Text(metaText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            if st.jobs.isEmpty {
+                Text("No active or queued jobs")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary.opacity(0.8))
+                    .padding(.vertical, 2)
+            } else {
+                let rowHeightEstimate: CGFloat = 46
+                let listHeight = min(CGFloat(st.jobs.count) * rowHeightEstimate, 138)
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(spacing: 6) {
+                        ForEach(st.jobs) { job in
+                            jobRow(job, nowSec: nowSec, peerLabels: peerLabels)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .padding(.trailing, 2)
                 }
+                .frame(height: listHeight)
             }
         }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func jobRow(
+        _ job: LocalJobSummary,
+        nowSec: Int64,
+        peerLabels: [String: String]
+    ) -> some View {
+        let dotColor: Color = {
+            switch job.state {
+            case "running": return .green
+            case "paused": return .yellow
+            default: return .orange
+            }
+        }()
+        let durationText: String = {
+            if job.state == "running", let started = job.startedAt, started > 0 {
+                return formatJobDuration(max(0, nowSec - started))
+            }
+            if job.createdAt > 0 {
+                return "wait \(formatJobDuration(max(0, nowSec - job.createdAt)))"
+            }
+            return job.state
+        }()
+        let details: String = {
+            var parts: [String] = [job.state.capitalized]
+            if !job.priority.isEmpty && job.priority != "normal" {
+                parts.append(job.priority)
+            }
+            if job.rssMiB > 0 {
+                parts.append(formatMiB(job.rssMiB))
+            }
+            if job.cpuTimeSec >= 0.1 {
+                parts.append(String(format: "%.1fs CPU", job.cpuTimeSec))
+            }
+            if let hostId = job.hostId, let label = peerLabels[hostId], !label.isEmpty {
+                parts.append(label)
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        return HStack(alignment: .center, spacing: 8) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(job.command.isEmpty ? job.jobId : job.command)
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Spacer(minLength: 4)
+
+                    Text(durationText)
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(dotColor)
+                }
+
+                Text(details)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.primary.opacity(0.05))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+    }
+
+    private func formatJobDuration(_ seconds: Int64) -> String {
+        if seconds < 60 { return "\(seconds)s" }
+        let mins = seconds / 60
+        let remSec = seconds % 60
+        if mins < 60 { return "\(mins)m \(remSec)s" }
+        let hours = mins / 60
+        let remMin = mins % 60
+        return "\(hours)h \(remMin)m"
     }
 
     // MARK: - Queue Controls (high-contrast readable action button)
@@ -343,7 +569,7 @@ struct WorkerPopoverView: View {
 
             PreferenceSwitchRow(
                 title: "Pause jobs on battery power",
-                subtitle: "Hold queued jobs when unplugged; resume on AC",
+                subtitle: "Holds queued jobs when unplugged (running jobs finish)",
                 isOn: Binding(
                     get: { vm.status?.pauseOnBattery ?? false },
                     set: { vm.setPauseOnBattery($0) }
@@ -353,9 +579,7 @@ struct WorkerPopoverView: View {
 
             PreferenceSwitchRow(
                 title: "Keep machine awake on AC power",
-                subtitle: vm.status?.isAwakeAssertionActive == true
-                    ? "Active: preventing system sleep while plugged in"
-                    : "Prevent system sleep while plugged into AC power",
+                subtitle: keepAwakeSubtitle,
                 isOn: Binding(
                     get: { vm.status?.isKeepAwakeOnAC ?? false },
                     set: { vm.setKeepAwakeOnAC($0) }
@@ -365,7 +589,9 @@ struct WorkerPopoverView: View {
 
             PreferenceSwitchRow(
                 title: "Auto-start & keep Node running",
-                subtitle: "LaunchAgent RunAtLoad & KeepAlive on startup",
+                subtitle: vm.workerDisabledInSystemSettings
+                    ? "Disabled in macOS System Settings > Login Items"
+                    : "LaunchAgent RunAtLoad & KeepAlive on login",
                 isOn: Binding(
                     get: { vm.workerAutoStart },
                     set: { vm.setWorkerAutoStart($0) }
@@ -375,7 +601,9 @@ struct WorkerPopoverView: View {
 
             PreferenceSwitchRow(
                 title: "Open menu bar monitor at login",
-                subtitle: "Keep this monitor in the menu bar on startup",
+                subtitle: vm.menuBarDisabledInSystemSettings
+                    ? "Disabled in macOS System Settings > Login Items"
+                    : "LaunchAgent RunAtLoad on login",
                 isOn: Binding(
                     get: { vm.menuBarAutoStart },
                     set: { vm.setMenuBarAutoStart($0) }
@@ -400,26 +628,26 @@ struct WorkerPopoverView: View {
                     .lineLimit(2)
             }
 
-            HStack(spacing: 8) {
-                Button("Copy Endpoint") { vm.copyEndpoint() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+            HStack(spacing: 12) {
+                FooterGitHubButton()
 
-                Button("Log") { vm.openDaemonLog() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                FooterTextButton(title: "Copy hostname", disabled: false) {
+                    vm.copyEndpoint()
+                }
 
-                Button("Restart") { vm.startOrRestartWorker() }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(vm.isBusy)
+                FooterTextButton(title: "Log", disabled: false) {
+                    vm.openDaemonLog()
+                }
+
+                FooterTextButton(title: "Restart", disabled: vm.isBusy) {
+                    vm.startOrRestartWorker()
+                }
 
                 Spacer()
 
-                Button("Quit") { vm.confirmAndQuitAll() }
-                    .buttonStyle(.plain)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                FooterTextButton(title: "Quit", disabled: false) {
+                    vm.confirmAndQuitAll()
+                }
             }
         }
     }
@@ -447,7 +675,7 @@ struct WorkerPopoverView: View {
     private var subtitleText: String {
         guard let st = vm.status else { return "Daemon offline" }
         let gov = st.governor != "none" ? " · \(st.governor)" : ""
-        return "\(vm.displayEndpoint) · \(st.profile)\(gov)"
+        return "v\(st.version) · \(vm.displayEndpoint)\(gov)"
     }
 
     private func powerTitle(_ p: PowerStatus) -> String {
@@ -458,10 +686,43 @@ struct WorkerPopoverView: View {
         return p.batteryPercent >= 0 ? "AC (\(p.batteryPercent)%)" : "AC Power"
     }
 
+    private var keepAwakeSubtitle: String {
+        guard let st = vm.status else {
+            return "Hold PreventSystemSleep assertion on AC power"
+        }
+        let osAcOff = st.systemPowerPolicy?.acSleepDisabled == true
+        let verified = st.systemPowerPolicy?.assertionVerified == true
+        if st.isKeepAwakeOnAC {
+            if st.power.onBattery {
+                return "Released on battery; re-engages on AC power"
+            }
+            if verified {
+                return osAcOff
+                    ? "Holding PreventSystemSleep (macOS AC sleep already off)"
+                    : "Verified: holding PreventSystemSleep on AC"
+            }
+            if st.isAwakeAssertionActive {
+                return "Starting PreventSystemSleep assertion on AC"
+            }
+            return "Assertion requested on AC power"
+        }
+        if osAcOff {
+            return "macOS AC sleep is already disabled (sleep 0)"
+        }
+        return "Hold PreventSystemSleep on AC (lid open / clamshell)"
+    }
+
     private func powerDetail(_ st: LocalStatusResponse) -> String {
+        let osAcOff = st.systemPowerPolicy?.acSleepDisabled == true
+        let verified = st.systemPowerPolicy?.assertionVerified == true
         if st.batteryPaused { return "Auto-paused on battery" }
-        if st.isAwakeAssertionActive { return "Staying awake on AC" }
-        if st.pauseOnBattery { return "Pauses when unplugged" }
+        if st.isAwakeAssertionActive && verified {
+            return osAcOff ? "macOS AC sleep off · asserted" : "Awake assertion held"
+        }
+        if !st.power.onBattery && osAcOff {
+            return "macOS AC sleep off"
+        }
+        if st.pauseOnBattery { return "Pauses on battery" }
         return "Runs on battery & AC"
     }
 
@@ -510,6 +771,88 @@ private struct PreferenceSwitchRow: View {
     }
 }
 
+private struct FooterTextButton: View {
+    let title: String
+    let disabled: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(isHovered && !disabled ? .primary : .secondary)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1.0)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+}
+
+private struct FooterGitHubButton: View {
+    private static let repoURL = URL(string: "https://github.com/terran-labs/vorteo")!
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: {
+            NSWorkspace.shared.open(Self.repoURL)
+        }) {
+            GitHubMarkShape()
+                .fill(isHovered ? Color.primary : Color.secondary)
+                .frame(width: 14, height: 14)
+        }
+        .buttonStyle(.plain)
+        .help("Open terran-labs/vorteo on GitHub")
+        .onHover { hovering in
+            isHovered = hovering
+        }
+    }
+}
+
+/// Official GitHub Octocat mark normalized to a 24x24 viewBox.
+private struct GitHubMarkShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let sx = rect.width / 24.0
+        let sy = rect.height / 24.0
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * sx, y: rect.minY + y * sy)
+        }
+
+        var path = Path()
+        path.move(to: pt(12, 0.5))
+        path.addCurve(to: pt(0.5, 12.1), control1: pt(5.6, 0.5), control2: pt(0.5, 5.7))
+        path.addCurve(to: pt(8.4, 23.1), control1: pt(0.5, 17.2), control2: pt(3.8, 21.6))
+        path.addCurve(to: pt(9.2, 22.4), control1: pt(9.0, 23.2), control2: pt(9.2, 22.8))
+        path.addLine(to: pt(9.2, 20.1))
+        path.addCurve(to: pt(5.3, 18.7), control1: pt(6.0, 20.8), control2: pt(5.3, 18.7))
+        path.addCurve(to: pt(3.9, 17.0), control1: pt(4.8, 17.4), control2: pt(4.0, 17.0))
+        path.addCurve(to: pt(4.0, 16.5), control1: pt(2.8, 16.3), control2: pt(4.0, 16.3))
+        path.addCurve(to: pt(5.8, 17.7), control1: pt(5.2, 16.6), control2: pt(5.8, 17.7))
+        path.addCurve(to: pt(9.3, 18.8), control1: pt(6.8, 19.5), control2: pt(8.5, 19.0))
+        path.addCurve(to: pt(10.0, 17.3), control1: pt(9.4, 18.0), control2: pt(9.7, 17.5))
+        path.addCurve(to: pt(5.0, 11.7), control1: pt(7.4, 17.0), control2: pt(5.0, 16.0))
+        path.addCurve(to: pt(6.2, 8.6), control1: pt(5.0, 10.5), control2: pt(5.4, 9.5))
+        path.addCurve(to: pt(6.3, 5.5), control1: pt(6.1, 8.3), control2: pt(5.7, 7.1))
+        path.addCurve(to: pt(9.5, 6.7), control1: pt(6.3, 5.5), control2: pt(7.3, 5.2))
+        path.addCurve(to: pt(12.0, 6.4), control1: pt(10.3, 6.5), control2: pt(11.2, 6.4))
+        path.addCurve(to: pt(14.5, 6.7), control1: pt(12.8, 6.4), control2: pt(13.7, 6.5))
+        path.addCurve(to: pt(17.7, 5.5), control1: pt(16.7, 5.2), control2: pt(17.7, 5.5))
+        path.addCurve(to: pt(17.8, 8.6), control1: pt(18.3, 7.1), control2: pt(17.9, 8.3))
+        path.addCurve(to: pt(19.0, 11.7), control1: pt(18.6, 9.5), control2: pt(19.0, 10.5))
+        path.addCurve(to: pt(14.0, 17.3), control1: pt(19.0, 16.0), control2: pt(16.6, 17.0))
+        path.addCurve(to: pt(14.8, 19.4), control1: pt(14.4, 17.7), control2: pt(14.8, 18.4))
+        path.addLine(to: pt(14.8, 22.4))
+        path.addCurve(to: pt(15.6, 23.1), control1: pt(14.8, 22.8), control2: pt(15.0, 23.2))
+        path.addCurve(to: pt(23.5, 12.1), control1: pt(20.2, 21.6), control2: pt(23.5, 17.2))
+        path.addCurve(to: pt(12, 0.5), control1: pt(23.5, 5.7), control2: pt(18.4, 0.5))
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct MetricTile: View {
     let title: String
     let value: String
@@ -543,7 +886,7 @@ private struct MetricTile: View {
                 .lineLimit(1)
         }
         .padding(9)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(Color.primary.opacity(0.05))
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }

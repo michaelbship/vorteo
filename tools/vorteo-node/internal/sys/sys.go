@@ -30,6 +30,16 @@ type PowerStatus struct {
 	BatteryPercent int  `json:"batteryPercent"` // 0..100 when HasBattery is true, -1 otherwise
 }
 
+// SystemPowerPolicy summarizes host sleep settings and active sleep-prevention assertions
+// (e.g. macOS `pmset -g custom` and `pmset -g assertions`) so companions report real OS state.
+type SystemPowerPolicy struct {
+	ACSleepDisabled      bool `json:"acSleepDisabled"`                // AC Power: sleep == 0 in OS power settings
+	ACSleepMinutes       int  `json:"acSleepMinutes"`                 // -1 unknown, 0 never, >0 minutes
+	PowerNapOnAC         bool `json:"powerNapOnAC,omitempty"`         // AC Power: powernap == 1
+	ExternalAwakeHolders int  `json:"externalAwakeHolders,omitempty"` // other processes holding PreventSystemSleep
+	AssertionVerified    bool `json:"assertionVerified"`              // our caffeinate PID verified in pmset -g assertions
+}
+
 // ServiceSpec parameterizes launchd or systemd unit generation.
 type ServiceSpec struct {
 	BinaryPath string

@@ -256,6 +256,14 @@ func (s *Scheduler) SetPowerSourceFunc(fn func() sys.PowerStatus) {
 	s.mu.Unlock()
 }
 
+// AwakeAssertionPID returns the PID of the active macOS caffeinate helper, or 0 if inactive.
+func (s *Scheduler) AwakeAssertionPID() int {
+	if s.awake == nil {
+		return 0
+	}
+	return s.awake.PID()
+}
+
 // RefreshPowerPolicy re-evaluates battery pause policy immediately and dispatches if unblocked.
 func (s *Scheduler) RefreshPowerPolicy() (sys.PowerStatus, bool) {
 	s.mu.Lock()

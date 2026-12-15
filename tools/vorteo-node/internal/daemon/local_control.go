@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/audit"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/identity"
@@ -18,6 +20,15 @@ import (
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sched"
 	"github.com/terran-labs/vorteo/tools/vorteo-node/internal/sys"
 )
+
+// LocalPeerSummary reports a linked Host's recent connection state for local companions.
+type LocalPeerSummary struct {
+	HostID         string `json:"hostId"`
+	Label          string `json:"label"`
+	Connected      bool   `json:"connected"`
+	LastSeenAt     int64  `json:"lastSeenAt"`
+	LastSeenAgoSec int64  `json:"lastSeenAgoSec"`
+}
 
 // LocalStatusResponse is served over the private 0600 Unix domain control socket
 // (<stateDir>/control.sock) for local companions such as the macOS menu bar app.
@@ -33,12 +44,14 @@ type LocalStatusResponse struct {
 	StateDir             string                    `json:"stateDir"`
 	PID                  int                       `json:"pid"`
 	ActivePeers          int                       `json:"activePeers"`
+	Peers                []LocalPeerSummary        `json:"peers,omitempty"`
 	Draining             bool                      `json:"draining"`
 	LocalPaused          bool                      `json:"localPaused"`
 	BatteryPaused        bool                      `json:"batteryPaused"`
 	PauseOnBattery       bool                      `json:"pauseOnBattery"`
 	KeepAwakeOnAC        bool                      `json:"keepAwakeOnAC"`
 	AwakeAssertionActive bool                      `json:"awakeAssertionActive"`
+	SystemPowerPolicy    *sys.SystemPowerPolicy    `json:"systemPowerPolicy,omitempty"`
 	AllowHostUpdates     bool                      `json:"allowHostUpdates"`
 	UpdateState          string                    `json:"updateState,omitempty"`
 	UpdateError          string                    `json:"updateError,omitempty"`
@@ -127,6 +140,9 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		tel.DiskFreeBytes = sharedFree
 	}
 	updateState, updateErr := d.updater.snapshot()
+	now := time.Now()
+	peers := d.peerConnectionSnapshots(now)
+	sysPolicy := sys.CollectSystemPowerPolicy(d.Scheduler.AwakeAssertionPID())
 	return LocalStatusResponse{
 		OK:                   true,
 		NodeID:               cfg.NodeID,
@@ -138,13 +154,15 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		Endpoint:             sys.ResolveReachableEndpoint(cfg.ListenAddr),
 		StateDir:             d.Store.Root,
 		PID:                  os.Getpid(),
-		ActivePeers:          len(d.Store.ActivePeers()),
+		ActivePeers:          len(peers),
+		Peers:                peers,
 		Draining:             ps.Draining,
 		LocalPaused:          ps.LocalPaused,
 		BatteryPaused:        batteryPaused,
 		PauseOnBattery:       cfg.PauseOnBattery,
 		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
 		AwakeAssertionActive: ps.AwakeAssertionActive,
+		SystemPowerPolicy:    &sysPolicy,
 		AllowHostUpdates:     cfg.HostUpdatesAllowed(),
 		UpdateState:          updateState,
 		UpdateError:          updateErr,
@@ -164,7 +182,7 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		LadderRung:           ps.LadderRung,
 		Governor:             govName,
 		Jobs:                 d.Scheduler.LocalJobs(),
-		ObservedAt:           time.Now().Unix(),
+		ObservedAt:           now.Unix(),
 	}
 }
 
@@ -196,16 +214,35 @@ func (d *NodeDaemon) handleLocalPause(w http.ResponseWriter, r *http.Request) {
 
 func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		PauseOnBattery *bool `json:"pauseOnBattery,omitempty"`
-		KeepAwakeOnAC  *bool `json:"keepAwakeOnAC,omitempty"`
+		Name           *string `json:"name,omitempty"`
+		PauseOnBattery *bool   `json:"pauseOnBattery,omitempty"`
+		KeepAwakeOnAC  *bool   `json:"keepAwakeOnAC,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
 		return
 	}
-	if req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil {
+	var cleanedName string
+	if req.Name != nil {
+		cleanedName = strings.TrimSpace(*req.Name)
+		if len(cleanedName) == 0 || len(cleanedName) > 64 {
+			writeJSONError(w, http.StatusBadRequest, "name must be 1 to 64 characters")
+			return
+		}
+		for _, ch := range cleanedName {
+			if unicode.IsControl(ch) {
+				writeJSONError(w, http.StatusBadRequest, "name must not contain control characters")
+				return
+			}
+		}
+	}
+	if req.Name != nil || req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil {
 		meta := map[string]string{}
 		if err := d.Store.UpdateConfig(func(c *identity.Config) error {
+			if req.Name != nil {
+				c.Name = cleanedName
+				meta["name"] = cleanedName
+			}
 			if req.PauseOnBattery != nil {
 				c.PauseOnBattery = *req.PauseOnBattery
 				meta["pauseOnBattery"] = boolString(*req.PauseOnBattery)
