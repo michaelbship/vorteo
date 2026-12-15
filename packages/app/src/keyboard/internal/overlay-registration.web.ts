@@ -44,11 +44,41 @@ function getFocusableElements(scope: HTMLElement): HTMLElement[] {
   );
 }
 
+/** Controls the owner types or chooses in. A dialog that has one keeps its usual first focus. */
+const ENTRY_SELECTOR = [
+  'input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"])',
+  "textarea",
+  "select",
+  '[contenteditable="true"]',
+  '[role="textbox"]',
+  '[role="combobox"]',
+].join(",");
+
+/**
+ * The action Enter should confirm when a dialog opens: the last enabled action of its footer
+ * outside the leading group, where Cancel and separated destructive actions sit. Null when the
+ * dialog has something to type into, or no such action.
+ */
+export function defaultDialogAction(
+  scope: HTMLElement,
+  focusable: readonly HTMLElement[],
+): HTMLElement | null {
+  if (scope.querySelector(ENTRY_SELECTOR)) return null;
+  const actions = focusable.filter(
+    (element) =>
+      element.closest('[data-action-footer="true"]') !== null &&
+      element.closest('[data-action-footer-leading="true"]') === null &&
+      element.getAttribute("aria-disabled") !== "true",
+  );
+  return actions[actions.length - 1] ?? null;
+}
+
 function focusFirstElement(scope: HTMLElement): void {
   const firstMenuItem = scope.querySelector<HTMLElement>(
     '[data-menu-item="true"]:not([data-menu-disabled="true"])',
   );
-  const first = firstMenuItem ?? getFocusableElements(scope)[0];
+  const focusable = firstMenuItem ? [] : getFocusableElements(scope);
+  const first = firstMenuItem ?? defaultDialogAction(scope, focusable) ?? focusable[0];
   (first ?? scope).focus();
 }
 
