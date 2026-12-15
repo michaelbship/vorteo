@@ -21,6 +21,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { FoundStep, OtherComputer } from "@/components/import-conversations/found-step";
+import { filterImportableConversationHosts } from "@/components/import-conversations/host-filter";
 import { ChooseStep } from "@/components/import-conversations/choose-step";
 import { CheckStep, WhatToKnow } from "@/components/import-conversations/check-step";
 import { RunStep } from "@/components/import-conversations/done-step";
@@ -810,6 +811,7 @@ export function ImportConversationsSheet({
   const handleRetryCheck = useCallback(() => void refetchCheck(), [refetchCheck]);
 
   const hosts = useHosts();
+  const importableHosts = useMemo(() => filterImportableConversationHosts(hosts), [hosts]);
   const hostLabel = useMemo(
     () => hosts.find((host) => host.serverId === serverId)?.label ?? serverId ?? "",
     [hosts, serverId],
@@ -878,7 +880,7 @@ export function ImportConversationsSheet({
             serverId={serverId}
             status={resolveFoundStatus(Boolean(client), connected, found.found)}
             hostLabel={hostLabel}
-            nameHost={hosts.length > 1}
+            nameHost={importableHosts.length > 1}
             programs={found.programs}
             leftOut={found.leftOut}
             errorRows={found.errorRows}

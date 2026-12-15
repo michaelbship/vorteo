@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
+import { isImportableConversationHost } from "@/components/import-conversations/host-filter";
 import { ImportConversationsSheet } from "@/components/import-conversations/sheet";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 import { useOpenProject } from "@/hooks/use-open-project";
@@ -80,7 +81,12 @@ export function useOpenImportConversations(): {
     [openSheet],
   );
   const open = useCallback(
-    () => chooseHost({ title: t("importSession.chooseHostTitle"), onChooseHost: openForHost }),
+    () =>
+      chooseHost({
+        title: t("importSession.chooseHostTitle"),
+        filter: (host) => isImportableConversationHost(host),
+        onChooseHost: openForHost,
+      }),
     [chooseHost, openForHost, t],
   );
   return { open, openForHost };
