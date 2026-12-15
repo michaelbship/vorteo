@@ -51,13 +51,89 @@ export async function resolveDockerHostPath(source: string): Promise<string | un
   return undefined;
 }
 
-async function readRegularFileTrimmed(filePath: string): Promise<string | undefined> {
+export async function readRegularFileTrimmed(filePath: string): Promise<string | undefined> {
   try {
     const st = await lstat(filePath);
     if (!st.isFile() || st.isSymbolicLink()) return undefined;
     return (await readFile(filePath, "utf8")).trim();
   } catch {
     return undefined;
+  }
+}
+
+function isComposeOneOff(labels: Record<string, string>): boolean {
+  return labels["com.docker.compose.oneoff"]?.toLowerCase() === "true";
+}
+
+async function containerMatchesExpectedServerId(input: {
+  engine: Engine;
+  candidateId: string;
+  expectedServerId: string;
+  run: DevDockerCommand;
+}): Promise<boolean> {
+  let rawInspect: string;
+  try {
+    rawInspect = await input.run(input.engine, [
+      "container",
+      "inspect",
+      "--format",
+      '{"Id":{{json .Id}},"Labels":{{json .Config.Labels}},"Mounts":{{json .Mounts}}}',
+      input.candidateId,
+    ]);
+  } catch {
+    return false;
+  }
+  const parsed = replacementInspectSchema.safeParse(JSON.parse(rawInspect));
+  if (!parsed.success || parsed.data.Id !== input.candidateId) return false;
+  const labels = parsed.data.Labels ?? {};
+  if (isComposeOneOff(labels)) return false;
+  for (const mount of parsed.data.Mounts ?? []) {
+    if (mount.Type !== "bind" || !mount.Source) continue;
+    if (mount.Destination !== "/home/paseo" && mount.Destination !== "/home/paseo/.paseo") continue;
+    const hostPath = await resolveDockerHostPath(mount.Source);
+    if (!hostPath) continue;
+    const serverIdPath =
+      mount.Destination === "/home/paseo/.paseo"
+        ? path.join(hostPath, "server-id")
+        : path.join(hostPath, ".paseo", "server-id");
+    if ((await readRegularFileTrimmed(serverIdPath)) === input.expectedServerId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function assertNoAdoptedReplacementPresent(input: {
+  config: InstallationConfig;
+  engine: Engine;
+  run: DevDockerCommand;
+}): Promise<void> {
+  const expectedServerId = input.config.public.environments.find(
+    (environment) => environment.kind === "container",
+  )?.serverId;
+  if (!expectedServerId) return;
+  const paseoCandidates = validIdList(
+    await input.run(input.engine, [
+      "container",
+      "ls",
+      "-aq",
+      "--no-trunc",
+      "--filter",
+      "label=com.docker.compose.service=paseo",
+    ]),
+  );
+  for (const candidateId of paseoCandidates) {
+    const matches = await containerMatchesExpectedServerId({
+      engine: input.engine,
+      candidateId,
+      expectedServerId,
+      run: input.run,
+    });
+    if (matches) {
+      throw new DevEnvironmentConflict(
+        "The registered Dev container was replaced by another container matching this installation. Stop or reconcile it in Docker before removing.",
+      );
+    }
   }
 }
 
@@ -118,6 +194,7 @@ async function isVerifiedComposeReplacement(input: {
   if (!parsed.success || parsed.data.Id !== input.candidateId) return false;
   const labels = parsed.data.Labels ?? {};
   const labelsMatch =
+    !isComposeOneOff(labels) &&
     labels["com.docker.compose.service"] === "paseo" &&
     labels["com.docker.compose.project.working_dir"] === resolvedDir;
   if (!labelsMatch) return false;
@@ -305,10 +382,11 @@ async function assertSavedIdentity(
 async function resolvePinnedComposeMatch(input: {
   config: InstallationConfig;
   dir?: string;
-  engine: Engine;
+  engine: Engine & { containerId?: string };
   saved: DevContainerTarget | undefined;
   pin: string;
   candidateId: string;
+  allowComposeReplacement: boolean;
   run: DevDockerCommand;
 }): Promise<DevContainerTarget> {
   if (input.pin === input.candidateId) {
@@ -318,8 +396,13 @@ async function resolvePinnedComposeMatch(input: {
       containerId: input.candidateId,
     };
   }
+  const canReplaceSaved =
+    !input.saved ||
+    (input.engine.containerId !== undefined &&
+      input.saved.containerId === input.engine.containerId);
   const verified =
-    !input.saved &&
+    input.allowComposeReplacement &&
+    canReplaceSaved &&
     input.dir !== undefined &&
     (await isVerifiedComposeReplacement({
       config: input.config,
@@ -347,6 +430,7 @@ export async function identifyDevContainer(
   setupFile: string | undefined,
   saved: DevContainerTarget | undefined,
   run: DevDockerCommand,
+  options?: { allowComposeReplacement?: boolean },
 ) {
   const engine = await selectEngine(config, configFile, setupFile);
   const pin = saved?.containerId ?? engine.containerId;
@@ -369,7 +453,11 @@ export async function identifyDevContainer(
   const list = validIdList(
     await run(engine, ["container", "ls", "-aq", "--no-trunc", ...selectors]),
   );
-  if (pin && !dir) return list.includes(pin) ? { docker, socket, containerId: pin } : null;
+  if (pin && !dir) {
+    if (list.includes(pin)) return { docker, socket, containerId: pin };
+    await assertNoAdoptedReplacementPresent({ config, engine, run });
+    return null;
+  }
   if (list.length > 1) {
     throw new DevEnvironmentConflict(
       "The managed Dev container changed. Refusing to use a replacement container.",
@@ -383,6 +471,7 @@ export async function identifyDevContainer(
       saved,
       pin,
       candidateId: list[0]!,
+      allowComposeReplacement: options?.allowComposeReplacement === true,
       run,
     });
   }

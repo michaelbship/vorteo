@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   canSkipDataMigration,
   formatMigrationBytes,
+  formatMigrationReconciliationNote,
   initialStepFor,
   inventoryFileCount,
 } from "./dev-migration-model";
@@ -11,6 +12,35 @@ describe("DevMigrationWizard model", () => {
     expect(formatMigrationBytes(512)).toBe("512 B");
     expect(formatMigrationBytes(2048)).toBe("2.0 KiB");
     expect(formatMigrationBytes(5 * 1024 * 1024)).toBe("5.0 MiB");
+  });
+
+  it("summarizes non-conflict registry reconciliation and unremapped path counts", () => {
+    const base = {
+      conversationsMigrated: 1,
+      conversationsSkipped: 0,
+      journalsMigrated: 0,
+      uploadsMigrated: 0,
+      creationsMigrated: 0,
+      projectsMigrated: 1,
+      schedulesMigrated: 0,
+      providerFilesMigrated: 0,
+      filesCopied: 2,
+      filesSkipped: 1,
+      symlinksRejected: 0,
+      bytesCopied: 100,
+      cwdRemapped: 0,
+    };
+    expect(formatMigrationReconciliationNote(base)).toBeNull();
+    expect(
+      formatMigrationReconciliationNote({
+        ...base,
+        projectsMatchedExisting: 2,
+        systemEntriesSkipped: 1,
+        unremappedPathsCount: 3,
+      }),
+    ).toBe(
+      "2 project(s) matched existing Host projects · 1 Dev system entry(ies) excluded · 3 container path(s) could not be remapped",
+    );
   });
 
   it("only allows skipping data migration when the inventory is readable and empty", () => {

@@ -25,6 +25,7 @@ const recordSchema = z.strictObject({
     .regex(/^sha256:[a-f0-9]{64}$/)
     .optional(),
   detail: z.string().optional(),
+  skipUnavailableMigration: z.boolean().optional(),
   migration: DevMigrationStateSchema.optional(),
 });
 export type DevEnvironmentRecord = z.infer<typeof recordSchema>;

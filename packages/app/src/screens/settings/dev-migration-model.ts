@@ -1,6 +1,7 @@
 import type {
   DevEnvironmentStatus,
   DevMigrationInventory,
+  DevMigrationResult,
 } from "@getpaseo/protocol/dev-environment";
 
 export type WizardStep = "inspect" | "migrate" | "dispose" | "done";
@@ -31,6 +32,26 @@ export function canSkipDataMigration(inventory?: DevMigrationInventory): boolean
   if (!inventory || inventory.sourceKind === "unavailable") return false;
   if ((inventory.unreadableEntries ?? 0) > 0) return false;
   return inventoryFileCount(inventory) === 0;
+}
+
+export function formatMigrationReconciliationNote(result: DevMigrationResult): string | null {
+  const parts: string[] = [];
+  if ((result.projectsMatchedExisting ?? 0) > 0) {
+    parts.push(`${result.projectsMatchedExisting} project(s) matched existing Host projects`);
+  }
+  if ((result.workspacesSkippedExisting ?? 0) > 0) {
+    parts.push(`${result.workspacesSkippedExisting} workspace(s) matched existing Host entries`);
+  }
+  if ((result.labelsSkippedExisting ?? 0) > 0) {
+    parts.push(`${result.labelsSkippedExisting} label(s) already existed on Host`);
+  }
+  if ((result.systemEntriesSkipped ?? 0) > 0) {
+    parts.push(`${result.systemEntriesSkipped} Dev system entry(ies) excluded`);
+  }
+  if ((result.unremappedPathsCount ?? 0) > 0) {
+    parts.push(`${result.unremappedPathsCount} container path(s) could not be remapped`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function shouldAutoInspectOnOpen(

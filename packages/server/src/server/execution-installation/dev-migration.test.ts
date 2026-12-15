@@ -25,6 +25,10 @@ import {
   remapContainerCwd,
   resolveHostPinnedVersion,
 } from "./dev-migration.js";
+import {
+  applyPendingDevRegistryImport,
+  DEV_REGISTRY_IMPORT_FILENAME,
+} from "../migrations/dev-registry-import.migration.js";
 
 const tempDirs: string[] = [];
 
@@ -808,7 +812,7 @@ describe("Legacy Dev container migration", () => {
     expect(removed.recoveryImageId).toBe(f.recoveryDigest);
   });
 
-  it("discovers adopted Dev mounts via Docker inspect, reads projects-folder root, merges project registries, and tolerates stale pre-adoption admission paths when coordinator pins match", async () => {
+  it("discovers adopted Dev mounts via Docker inspect, reads projects-folder root, stages validated registry imports for Host startup, and tolerates stale pre-adoption admission paths when coordinator pins match", async () => {
     const root = await makeTempDir("vorteo-dev-adopted-");
     const stateDir = path.join(root, "state");
     const hostHome = path.join(root, "host-home");
@@ -822,6 +826,7 @@ describe("Legacy Dev container migration", () => {
     const installId = "00000000-0000-4000-8000-000000000101";
     const containerId = "c".repeat(64);
     const recoveryDigest = `sha256:${"d".repeat(64)}`;
+    const nowIso = "2026-12-10T10:00:00.000Z";
 
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await chmod(stateDir, 0o700);
@@ -830,28 +835,38 @@ describe("Legacy Dev container migration", () => {
     await mkdir(path.join(hostHome, "projects"), { recursive: true });
     await mkdir(hostOsHome, { recursive: true });
     await mkdir(hostProjects, { recursive: true });
+    await writeFile(path.join(devPaseo, "server-id"), "srv_dev\n");
 
-    // Host uses the canonical projects-folder.json "root" key
     await writeFile(
       path.join(hostHome, "projects-folder.json"),
       JSON.stringify({ root: hostProjects }),
     );
-    // Both Host and Dev have projects.json, workspaces.json, and workspace-labels.json
+    const initialHostProjects = [
+      {
+        projectId: "prj_host_sys",
+        rootPath: root,
+        kind: "non_git",
+        displayName: "vorteo",
+        projectKey: "system:srv_host",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        archivedAt: null,
+        systemProject: { kind: "vorteo-system" },
+      },
+      {
+        projectId: "prj_host_mira",
+        rootPath: path.join(hostProjects, "mira"),
+        kind: "git",
+        displayName: "mira",
+        projectKey: "remote:github.com/terran-labs/mira",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        archivedAt: null,
+      },
+    ];
     await writeFile(
       path.join(hostHome, "projects", "projects.json"),
-      JSON.stringify([
-        {
-          projectId: "prj_host_sys",
-          rootPath: root,
-          projectKey: "system:srv_host",
-          systemProject: { kind: "vorteo-system" },
-        },
-        {
-          projectId: "prj_host_mira",
-          rootPath: path.join(hostProjects, "mira"),
-          projectKey: "remote:github.com/terran-labs/mira",
-        },
-      ]),
+      JSON.stringify(initialHostProjects),
     );
     await writeFile(
       path.join(devPaseo, "projects", "projects.json"),
@@ -859,18 +874,33 @@ describe("Legacy Dev container migration", () => {
         {
           projectId: "prj_dev_sys",
           rootPath: "/home/paseo/.paseo/system/vorteo",
+          kind: "non_git",
+          displayName: "vorteo",
           projectKey: "system:srv_dev",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
           systemProject: { kind: "vorteo-system" },
         },
         {
           projectId: "prj_dev_mira",
           rootPath: "/workspace/mira",
+          kind: "git",
+          displayName: "mira",
           projectKey: "remote:github.com/terran-labs/mira",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
         },
         {
           projectId: "prj_dev_extra",
           rootPath: "/workspace/extra-app",
+          kind: "git",
+          displayName: "extra-app",
           projectKey: "remote:github.com/terran-labs/extra-app",
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
         },
       ]),
     );
@@ -881,6 +911,13 @@ describe("Legacy Dev container migration", () => {
           workspaceId: "wks_host_1",
           projectId: "prj_host_mira",
           cwd: path.join(hostProjects, "mira"),
+          kind: "local_checkout",
+          displayName: "mira",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
         },
       ]),
     );
@@ -891,12 +928,26 @@ describe("Legacy Dev container migration", () => {
           workspaceId: "wks_dev_sys",
           projectId: "prj_dev_sys",
           cwd: "/home/paseo/.paseo/system/vorteo",
-          systemMembership: { role: "mechanic" },
+          kind: "directory",
+          displayName: "vorteo",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
+          systemMembership: { role: "optimization-runner" },
         },
         {
           workspaceId: "wks_dev_mira",
           projectId: "prj_dev_mira",
           cwd: "/workspace/mira/branch-a",
+          kind: "directory",
+          displayName: "branch-a",
+          worktreeRoot: null,
+          mainRepoRoot: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          archivedAt: null,
         },
       ]),
     );
@@ -916,7 +967,6 @@ describe("Legacy Dev container migration", () => {
       JSON.stringify(makeStoredAgent("adopted-1", "/workspace/extra-app", "Adopted Thread")),
     );
 
-    // Adopted coordinator.json: NO containerDirectory / containerHome, but engineRestart pins containerId
     await writeFile(
       configFile,
       JSON.stringify({
@@ -968,7 +1018,6 @@ describe("Legacy Dev container migration", () => {
       }),
       { mode: 0o600 },
     );
-    // Pre-adoption admission points at old candidate-coordinator.json but matches docker/socket/containerId
     await writeFile(
       preAdoptionAdmission,
       JSON.stringify({
@@ -1030,11 +1079,51 @@ describe("Legacy Dev container migration", () => {
     });
     expect(migrated.migration?.result?.conflictsCount).toBe(0);
     expect(migrated.migration?.result?.conversationsMigrated).toBe(1);
+    expect(migrated.migration?.result?.registryImportPending).toBe(true);
+    expect(migrated.migration?.result?.projectsMatchedExisting).toBe(1);
+    expect(migrated.migration?.result?.systemEntriesSkipped).toBe(2);
+    expect(migrated.migration?.result?.labelsSkippedExisting).toBe(1);
 
-    const migratedAgent = JSON.parse(
-      await readFile(path.join(hostHome, "agents", "adopted-1.json"), "utf8"),
-    ) as { cwd: string };
-    expect(migratedAgent.cwd).toBe(path.join(hostProjects, "extra-app"));
+    // Live Host projects.json MUST NOT be overwritten while Host is running; Host pre-merge backup exists
+    const liveProjectsBeforeRestart = JSON.parse(
+      await readFile(path.join(hostHome, "projects", "projects.json"), "utf8"),
+    ) as Array<{ projectId: string }>;
+    expect(liveProjectsBeforeRestart.map((p) => p.projectId)).toEqual([
+      "prj_host_sys",
+      "prj_host_mira",
+    ]);
+    const hostPreMergeBackup = await readFile(
+      path.join(
+        migrated.migration!.backupDir!,
+        "host-pre-merge",
+        "paseo",
+        "projects",
+        "projects.json",
+      ),
+      "utf8",
+    );
+    expect(JSON.parse(hostPreMergeBackup)).toEqual(initialHostProjects);
+
+    // Cutover MUST block until Host restarts and consumes the staged import file
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: migrated.revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/Restart the Host daemon through Installation controls/i);
+
+    // Simulate tracked Host restart startup hook consuming dev-migration-import.json
+    const applied = await applyPendingDevRegistryImport(hostHome);
+    expect(applied).toEqual({
+      applied: true,
+      projectsAdded: 1,
+      workspacesAdded: 1,
+      labelsAdded: 1,
+    });
+    await expect(
+      stat(path.join(hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
+    ).rejects.toThrow();
 
     const mergedProjects = JSON.parse(
       await readFile(path.join(hostHome, "projects", "projects.json"), "utf8"),
@@ -1061,29 +1150,113 @@ describe("Legacy Dev container migration", () => {
     ) as Array<{ name: string }>;
     expect(mergedLabels.map((l) => l.name)).toEqual(["Factory", "Migration"]);
 
-    // Second migration run is idempotent with zero conflicts
-    const migratedAgain = await lifecycle.transition({
-      action: "migrate-data",
-      revision: migrated.revision,
-    });
-    expect(migratedAgain.migration?.result?.conflictsCount).toBe(0);
-    expect(migratedAgain.migration?.result?.filesCopied).toBe(0);
+    // Subsequent Host mutation to workspaces.json MUST NOT invalidate containment verification
+    mergedWorkspaces.push({
+      workspaceId: "wks_host_live_new",
+      projectId: "prj_host_mira",
+      cwd: path.join(hostProjects, "mira", "live-work"),
+      kind: "directory",
+      displayName: "live-work",
+      worktreeRoot: null,
+      mainRepoRoot: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      archivedAt: null,
+    } as never);
+    await writeFile(
+      path.join(hostHome, "projects", "workspaces.json"),
+      JSON.stringify(mergedWorkspaces, null, 2),
+    );
 
-    // Cutover removal succeeds cleanly
+    const migratedAgent = JSON.parse(
+      await readFile(path.join(hostHome, "agents", "adopted-1.json"), "utf8"),
+    ) as { cwd: string };
+    expect(migratedAgent.cwd).toBe(path.join(hostProjects, "extra-app"));
+
+    // Cutover removal succeeds cleanly after Host imported the staged registries
     const removed = await lifecycle.transition({
       action: "remove",
-      revision: migratedAgain.revision,
+      revision: migrated.revision,
       confirmRemoval: true,
     });
     expect(removed.state).toBe("removed");
     expect(removed.recoveryImageId).toBe(recoveryDigest);
   });
 
-  it("accepts a Compose-recreated Dev container whose mount and server-id match when the old pinned container no longer exists", async () => {
+  it("rejects invalid Dev registry records as conflicts while backing up and preserving Host registries intact", async () => {
+    const f = await setupLifecycleFixture();
+    const nowIso = "2026-12-10T10:00:00.000Z";
+    const hostProjectsPath = path.join(f.hostHome, "projects", "projects.json");
+    const initialHostJson = JSON.stringify([
+      {
+        projectId: "prj_host_keep",
+        rootPath: f.root,
+        kind: "git",
+        displayName: "keep",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        archivedAt: null,
+      },
+    ]);
+    await mkdir(path.join(f.hostHome, "projects"), { recursive: true });
+    await mkdir(path.join(f.devPaseo, "projects"), { recursive: true });
+    await writeFile(hostProjectsPath, initialHostJson);
+    // Invalid Dev project record (missing kind, displayName, timestamps, archivedAt)
+    await writeFile(
+      path.join(f.devPaseo, "projects", "projects.json"),
+      JSON.stringify([{ projectId: "prj_broken_legacy", rootPath: "/workspace/broken" }]),
+    );
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: vi.fn(async () => ""),
+    });
+
+    const migrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    expect(migrated.migration?.result?.conflictsCount).toBe(1);
+    expect(migrated.migration?.result?.conflictPaths).toContain(
+      "projects/projects.json[0]: invalid project record",
+    );
+    // Host file stays completely untouched and backed up; no staged import file written
+    expect(await readFile(hostProjectsPath, "utf8")).toBe(initialHostJson);
+    const backedUpHost = await readFile(
+      path.join(
+        migrated.migration!.backupDir!,
+        "host-pre-merge",
+        "paseo",
+        "projects",
+        "projects.json",
+      ),
+      "utf8",
+    );
+    expect(backedUpHost).toBe(initialHostJson);
+    await expect(
+      stat(path.join(f.hostHome, "projects", DEV_REGISTRY_IMPORT_FILENAME)),
+    ).rejects.toThrow();
+
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: migrated.revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/file conflict/i);
+  });
+
+  it("refuses replacement containers on old-pin-present, mount-mismatch, server-id-mismatch, one-off label, or resume/convert, and re-verifies Dev digest on retry", async () => {
     const f = await setupLifecycleFixture();
     const containerDir = path.join(f.root, "container");
+    const otherMount = path.join(f.root, "other-mount");
     const recreatedId = "9".repeat(64);
     await mkdir(containerDir, { recursive: true });
+    await mkdir(otherMount, { recursive: true });
     await writeFile(path.join(f.devPaseo, "server-id"), "srv_dev\n");
 
     const rawConfig = JSON.parse(await readFile(f.configFile, "utf8")) as {
@@ -1092,15 +1265,96 @@ describe("Legacy Dev container migration", () => {
     rawConfig.deployment.containerDirectory = containerDir;
     await writeFile(f.configFile, JSON.stringify(rawConfig), { mode: 0o600 });
 
+    const cases = [
+      {
+        name: "old pin still exists",
+        oldExists: true,
+        mount: f.devHome,
+        serverId: "srv_dev",
+        oneoff: "False",
+      },
+      {
+        name: "mount source differs",
+        oldExists: false,
+        mount: otherMount,
+        serverId: "srv_dev",
+        oneoff: "False",
+      },
+      {
+        name: "server-id mismatches",
+        oldExists: false,
+        mount: f.devHome,
+        serverId: "srv_wrong",
+        oneoff: "False",
+      },
+      {
+        name: "compose one-off container",
+        oldExists: false,
+        mount: f.devHome,
+        serverId: "srv_dev",
+        oneoff: "True",
+      },
+    ];
+
+    for (const tc of cases) {
+      await writeFile(path.join(f.devPaseo, "server-id"), `${tc.serverId}\n`);
+      const dockerCommand: DevDockerCommand = async (_engine, args) => {
+        if (args[0] === "container" && args[1] === "ls") {
+          const idFilter = args.find((a) => a.startsWith("id="));
+          if (idFilter) {
+            const wanted = idFilter.slice(3);
+            if (wanted === f.containerId) return tc.oldExists ? f.containerId : "";
+            return wanted === recreatedId ? recreatedId : "";
+          }
+          return recreatedId;
+        }
+        if (args[0] === "container" && args[1] === "inspect") {
+          if (args[3]?.includes("Mounts")) {
+            return JSON.stringify({
+              Id: recreatedId,
+              Labels: {
+                "com.docker.compose.service": "paseo",
+                "com.docker.compose.project.working_dir": containerDir,
+                "com.docker.compose.oneoff": tc.oneoff,
+              },
+              Mounts: [{ Type: "bind", Source: tc.mount, Destination: "/home/paseo" }],
+            });
+          }
+          return JSON.stringify({ Id: recreatedId, State: { Running: false } });
+        }
+        return "";
+      };
+
+      const lc = createDevEnvironmentLifecycle({
+        configFile: f.configFile,
+        setupFile: f.setupFile,
+        hostOsHome: f.hostOsHome,
+        assertIdle: vi.fn().mockResolvedValue(undefined),
+        activateConfig: vi.fn().mockResolvedValue(undefined),
+        dockerCommand,
+      });
+      if (lc.status().migration?.stage !== "migrated") {
+        await lc.transition({ action: "migrate-data", revision: lc.status().revision });
+      }
+      const pending = await lc.transition({
+        action: "remove",
+        revision: lc.status().revision,
+        confirmRemoval: true,
+      });
+      expect(pending.state, tc.name).toBe("removing");
+      expect(pending.detail, tc.name).toMatch(/replacement/i);
+      // Reset record state back to active for next case
+      await rm(path.join(f.stateDir, "dev-environment.json"), { force: true });
+    }
+
+    // Restore valid server-id and test retry after failed removal refuses when Dev data changed
+    await writeFile(path.join(f.devPaseo, "server-id"), "srv_dev\n");
+    let running = true;
     let presentId = recreatedId;
-    let loseRemoveReply = true;
-    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+    const retryDocker: DevDockerCommand = async (_engine, args) => {
       if (args[0] === "container" && args[1] === "ls") {
         const idFilter = args.find((a) => a.startsWith("id="));
-        if (idFilter) {
-          const wanted = idFilter.slice(3);
-          return wanted === presentId ? presentId : "";
-        }
+        if (idFilter) return idFilter.slice(3) === presentId ? presentId : "";
         return presentId;
       }
       if (args[0] === "container" && args[1] === "inspect") {
@@ -1110,21 +1364,92 @@ describe("Legacy Dev container migration", () => {
             Labels: {
               "com.docker.compose.service": "paseo",
               "com.docker.compose.project.working_dir": containerDir,
+              "com.docker.compose.oneoff": "False",
             },
             Mounts: [{ Type: "bind", Source: f.devHome, Destination: "/home/paseo" }],
           });
         }
-        return JSON.stringify({ Id: presentId, State: { Running: false } });
+        return JSON.stringify({ Id: presentId, State: { Running: running } });
       }
       if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
       if (args[0] === "container" && args[1] === "rm") {
-        expect(args).toEqual(["container", "rm", recreatedId]);
         presentId = "";
-        if (loseRemoveReply) {
-          loseRemoveReply = false;
-          throw new Error("lost reply");
-        }
         return recreatedId;
+      }
+      return "";
+    };
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand: retryDocker,
+    });
+
+    // Migrate cleanly, then convert-to-node MUST still refuse replacement container
+    const migrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    await expect(
+      lifecycle.transition({
+        action: "convert-to-node",
+        revision: migrated.revision,
+        confirmConvert: true,
+        nodeProfile: "scoped-user",
+      }),
+    ).rejects.toThrow(/replacement/i);
+
+    // Start remove while container is running (no withIdleContainer -> pauses in "removing")
+    const paused = await lifecycle.transition({
+      action: "remove",
+      revision: lifecycle.status().revision,
+      confirmRemoval: true,
+    });
+    expect(paused.state).toBe("removing");
+
+    // Mutate Dev data while removal is paused, then stop container and retry -> MUST REFUSE!
+    await writeFile(
+      path.join(f.devPaseo, "agents", "conv-2.json"),
+      JSON.stringify(makeStoredAgent("conv-2", "/workspace/new", "New Thread")),
+    );
+    running = false;
+    await expect(
+      lifecycle.transition({
+        action: "retry",
+        revision: paused.revision,
+      }),
+    ).rejects.toThrow(/changed after migration/i);
+    expect(presentId).toBe(recreatedId);
+
+    // Re-migrate the new thread, then retry succeeds!
+    const remigrated = await lifecycle.transition({
+      action: "migrate-data",
+      revision: lifecycle.status().revision,
+    });
+    const completed = await lifecycle.transition({
+      action: "retry",
+      revision: remigrated.revision,
+    });
+    expect(completed.state).toBe("removed");
+    expect(completed.recoveryImageId).toBe(f.recoveryDigest);
+  });
+
+  it("allows explicit unavailable-source removal exit when confirmWithoutDataMigration is set", async () => {
+    const f = await setupLifecycleFixture();
+    await rm(f.devHome, { recursive: true, force: true });
+    let containerPresent = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") {
+        containerPresent = false;
+        return f.containerId;
       }
       return "";
     };
@@ -1138,22 +1463,26 @@ describe("Legacy Dev container migration", () => {
       dockerCommand,
     });
 
-    const migrated = await lifecycle.transition({
-      action: "migrate-data",
+    const inspected = await lifecycle.transition({
+      action: "inspect-migration",
       revision: lifecycle.status().revision,
     });
-    const pending = await lifecycle.transition({
-      action: "remove",
-      revision: migrated.revision,
-      confirmRemoval: true,
-    });
-    expect(pending.state).toBe("removing");
-    expect(pending.recoveryImageId).toBe(f.recoveryDigest);
+    expect(inspected.migration?.inventory?.sourceKind).toBe("unavailable");
 
-    const retried = await lifecycle.transition({
-      action: "retry",
-      revision: pending.revision,
+    await expect(
+      lifecycle.transition({
+        action: "remove",
+        revision: inspected.revision,
+        confirmRemoval: true,
+      }),
+    ).rejects.toThrow(/could not be located on this Host/i);
+
+    const removed = await lifecycle.transition({
+      action: "remove",
+      revision: inspected.revision,
+      confirmRemoval: true,
+      confirmWithoutDataMigration: true,
     });
-    expect(retried.state).toBe("removed");
+    expect(removed.state).toBe("removed");
   });
 });

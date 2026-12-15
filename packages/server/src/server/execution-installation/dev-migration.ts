@@ -24,10 +24,23 @@ import type { InstallationConfig } from "./config.js";
 import {
   devContainerRunning,
   preserveDevLayer,
+  readRegularFileTrimmed,
   resolveDockerHostPath,
   type DevDockerCommand,
 } from "./dev-environment-docker.js";
 import { DevEnvironmentConflict, type DevContainerTarget } from "./dev-environment-state.js";
+import {
+  DEV_REGISTRY_IMPORT_FILENAME,
+  type DevRegistryImportPayload,
+} from "../migrations/dev-registry-import.migration.js";
+import {
+  createStagedRegistryImportState,
+  isContainerLocalPath,
+  MERGEABLE_PROJECT_REGISTRIES,
+  planProjectRegistryMigration,
+  verifyHostRegistryContainment,
+  type StagedRegistryImportState,
+} from "./dev-migration-registries.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -231,6 +244,8 @@ for line in sys.stdin:
         sys.stdout.flush()
 `;
 
+class DirFdHelperFatalError extends DevEnvironmentConflict {}
+
 interface DirFdSession {
   read(relPath: string): Promise<Buffer>;
   write(
@@ -252,25 +267,42 @@ async function openDirFdSession(
     rootDir,
     fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
   );
-  const child = spawn("python3", ["-I", "-B", "-c", DIRFD_HELPER_SCRIPT], {
-    stdio: ["pipe", "pipe", "pipe", rootHandle.fd],
-  });
+  let child;
+  try {
+    child = spawn("python3", ["-I", "-B", "-c", DIRFD_HELPER_SCRIPT], {
+      stdio: ["pipe", "pipe", "pipe", rootHandle.fd],
+    });
+  } catch (err) {
+    await rootHandle.close().catch(() => {});
+    throw new DirFdHelperFatalError(
+      `Failed to start descriptor-bound migration I/O helper: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   let buffered = "";
   const errChunks: Buffer[] = [];
   let closed = false;
+  let fatalError: DirFdHelperFatalError | null = null;
   const pending: Array<{
     resolve: (line: string) => void;
     reject: (err: Error) => void;
   }> = [];
 
-  const failAll = (err: Error) => {
+  const failAll = (err: DirFdHelperFatalError) => {
     closed = true;
+    fatalError = fatalError ?? err;
     while (pending.length > 0) {
       pending.shift()!.reject(err);
     }
   };
 
   child.stderr?.on("data", (chunk: Buffer) => errChunks.push(chunk));
+  child.stdin?.on("error", (err) => {
+    failAll(
+      new DirFdHelperFatalError(
+        `Descriptor-bound migration I/O helper stdin failed: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+  });
   child.stdout?.on("data", (chunk: Buffer) => {
     buffered += chunk.toString("utf8");
     let idx = buffered.indexOf("\n");
@@ -282,18 +314,25 @@ async function openDirFdSession(
       idx = buffered.indexOf("\n");
     }
   });
-  child.on("error", (err) => failAll(err instanceof Error ? err : new Error(String(err))));
+  child.on("error", (err) => {
+    failAll(
+      new DirFdHelperFatalError(
+        `Descriptor-bound migration I/O helper failed: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+    );
+  });
   child.on("close", (code) => {
     if (pending.length > 0) {
       const detail = Buffer.concat(errChunks).toString("utf8") || `helper exited ${code}`;
-      failAll(new Error(detail));
+      failAll(new DirFdHelperFatalError(`Descriptor-bound migration I/O helper exited: ${detail}`));
     }
     closed = true;
   });
 
   const request = async <T>(payload: Record<string, unknown>): Promise<T> => {
+    if (fatalError) throw fatalError;
     if (closed || !child.stdin) {
-      throw new DevEnvironmentConflict("Descriptor-bound migration I/O helper is closed.");
+      throw new DirFdHelperFatalError("Descriptor-bound migration I/O helper is closed.");
     }
     const line = await new Promise<string>((resolve, reject) => {
       pending.push({ resolve, reject });
@@ -301,7 +340,11 @@ async function openDirFdSession(
         if (err) {
           const i = pending.findIndex((p) => p.resolve === resolve);
           if (i !== -1) pending.splice(i, 1);
-          reject(err);
+          reject(
+            new DirFdHelperFatalError(
+              `Descriptor-bound migration I/O helper write failed: ${err.message}`,
+            ),
+          );
         }
       });
     });
@@ -345,6 +388,12 @@ async function openDirFdSession(
       await rootHandle.close().catch(() => {});
     },
   };
+}
+
+async function closeSessions(sessions: Array<DirFdSession | undefined>): Promise<void> {
+  await Promise.allSettled(
+    sessions.filter((s): s is DirFdSession => Boolean(s)).map((s) => s.close()),
+  );
 }
 
 interface WalkFileEntry {
@@ -502,6 +551,7 @@ interface DockerMountInfo {
 export async function resolveDevMigrationSourceFromContainer(input: {
   target: DevContainerTarget;
   run: DevDockerCommand;
+  expectedServerId?: string;
 }): Promise<DevMigrationSource> {
   let rawMounts: string;
   try {
@@ -534,23 +584,30 @@ export async function resolveDevMigrationSourceFromContainer(input: {
     }
   }
 
+  let devHome: string | undefined;
+  let devPaseoHome: string | undefined;
   if (homeBind) {
     const paseoSubdir = path.join(homeBind, ".paseo");
-    const devPaseoHome =
-      paseoBind ?? ((await safeDirectoryExists(paseoSubdir)) ? paseoSubdir : homeBind);
-    return {
-      kind: "bind-mount",
-      devHome: homeBind,
-      devPaseoHome,
-    };
+    devHome = homeBind;
+    devPaseoHome = paseoBind ?? ((await safeDirectoryExists(paseoSubdir)) ? paseoSubdir : homeBind);
+  } else if (paseoBind) {
+    devPaseoHome = paseoBind;
   }
-  if (paseoBind) {
-    return {
-      kind: "bind-mount",
-      devPaseoHome: paseoBind,
-    };
+  if (!devPaseoHome) return { kind: "unavailable" };
+
+  if (input.expectedServerId) {
+    const diskServerId = await readRegularFileTrimmed(path.join(devPaseoHome, "server-id"));
+    if (diskServerId && diskServerId !== input.expectedServerId) {
+      throw new DevEnvironmentConflict(
+        "The Dev container's bind-mounted data directory belongs to a different server identity.",
+      );
+    }
   }
-  return { kind: "unavailable" };
+  return {
+    kind: "bind-mount",
+    ...(devHome ? { devHome } : {}),
+    devPaseoHome,
+  };
 }
 
 export function resolveHostPaseoHome(config: InstallationConfig): string {
@@ -623,6 +680,8 @@ export interface DevMigrationManifestEntry {
   sourceSha256: string;
   hostSha256: string;
   backupSubdir: "paseo" | "provider-home";
+  verification?: "sha256" | "registry-containment";
+  requiredRegistryIds?: string[];
 }
 
 interface StoredDevMigrationReceipt {
@@ -658,7 +717,8 @@ async function inspectProviderTranscripts(input: {
       let rawBytes: Buffer;
       try {
         rawBytes = await input.devHomeSession.read(file.relPath);
-      } catch {
+      } catch (err) {
+        if (err instanceof DirFdHelperFatalError) throw err;
         input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
         recordCapped(input.unreadablePaths, file.relPath);
         continue;
@@ -694,7 +754,8 @@ async function inspectPaseoBucket(input: {
     let rawBytes: Buffer;
     try {
       rawBytes = await input.devPaseoSession.read(file.relPath);
-    } catch {
+    } catch (err) {
+      if (err instanceof DirFdHelperFatalError) throw err;
       input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
       recordCapped(input.unreadablePaths, file.relPath);
       continue;
@@ -728,12 +789,15 @@ export async function inspectLegacyDevData(input: {
 
   const digestEntries: string[] = [];
   const unreadablePaths: string[] = [];
-  const devPaseoSession = await openDirFdSession(input.source.devPaseoHome);
-  const devHomeSession = input.source.devHome
-    ? await openDirFdSession(input.source.devHome)
-    : undefined;
+  let devPaseoSession: DirFdSession | undefined;
+  let devHomeSession: DirFdSession | undefined;
 
   try {
+    devPaseoSession = await openDirFdSession(input.source.devPaseoHome);
+    devHomeSession = input.source.devHome
+      ? await openDirFdSession(input.source.devHome)
+      : undefined;
+
     for (const dir of PASEO_MIGRATE_DIRS) {
       await inspectPaseoBucket({
         devPaseoHome: input.source.devPaseoHome,
@@ -756,8 +820,7 @@ export async function inspectLegacyDevData(input: {
       });
     }
   } finally {
-    await devPaseoSession.close();
-    await devHomeSession?.close();
+    await closeSessions([devPaseoSession, devHomeSession]);
   }
 
   digestEntries.sort();
@@ -795,10 +858,11 @@ export function remapContainerCwd(
 function transformMigratedAgentJson(
   raw: Buffer,
   resolvedHostProjectsRoot?: string,
-): { bytes: Buffer; remapped: boolean } {
+): { bytes: Buffer; remapped: boolean; unremappedContainerPath: boolean } {
   const parsedJson = JSON.parse(raw.toString("utf8")) as unknown;
   const record = parseStoredAgentRecord(parsedJson);
   const { cwd: nextCwd, remapped } = remapContainerCwd(record.cwd, resolvedHostProjectsRoot);
+  const unremappedContainerPath = !remapped && isContainerLocalPath(record.cwd);
   const nextLabels: Record<string, string> = {
     ...record.labels,
     "vorteo.migrated-from": "legacy-dev-container",
@@ -812,6 +876,7 @@ function transformMigratedAgentJson(
   return {
     bytes: Buffer.from(`${JSON.stringify(updated, null, 2)}\n`, "utf8"),
     remapped,
+    unremappedContainerPath,
   };
 }
 
@@ -840,245 +905,63 @@ function recordBucketMigration(
   }
 }
 
-const MERGEABLE_PROJECT_REGISTRIES = new Set([
-  "projects/projects.json",
-  "projects/workspaces.json",
-  "projects/workspace-labels.json",
-]);
-
-function isRecordObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-interface ProjectIndex {
-  byId: Map<string, Record<string, unknown>>;
-  byKey: Map<string, Record<string, unknown>>;
-  byRoot: Map<string, Record<string, unknown>>;
-}
-
-function indexProjectEntries(items: unknown[]): ProjectIndex {
-  const index: ProjectIndex = {
-    byId: new Map(),
-    byKey: new Map(),
-    byRoot: new Map(),
-  };
-  for (const item of items) {
-    if (!isRecordObject(item)) continue;
-    addProjectToIndex(index, item);
-  }
-  return index;
-}
-
-function addProjectToIndex(index: ProjectIndex, item: Record<string, unknown>): void {
-  if (typeof item.projectId === "string") index.byId.set(item.projectId, item);
-  if (typeof item.projectKey === "string" && item.projectKey.length > 0) {
-    index.byKey.set(item.projectKey, item);
-  }
-  if (typeof item.rootPath === "string" && item.rootPath.length > 0) {
-    index.byRoot.set(item.rootPath, item);
-  }
-}
-
-function findMatchingProject(
-  index: ProjectIndex,
-  candidate: Record<string, unknown>,
-): Record<string, unknown> | undefined {
-  const id = typeof candidate.projectId === "string" ? candidate.projectId : undefined;
-  const key = typeof candidate.projectKey === "string" ? candidate.projectKey : undefined;
-  const root = typeof candidate.rootPath === "string" ? candidate.rootPath : undefined;
-  return (
-    (id ? index.byId.get(id) : undefined) ??
-    (key ? index.byKey.get(key) : undefined) ??
-    (root ? index.byRoot.get(root) : undefined)
-  );
-}
-
-function mergeProjectsArray(input: {
-  devItems: unknown[];
-  hostItems: unknown[];
-  projectsRoot?: string;
-  projectIdRemap: Map<string, string>;
-}): { merged: unknown[]; added: number; remapped: number } {
-  const merged = [...input.hostItems];
-  const index = indexProjectEntries(input.hostItems);
-  let added = 0;
-  let remapped = 0;
-  for (const raw of input.devItems) {
-    if (!isRecordObject(raw) || raw.systemProject != null) continue;
-    let next = raw;
-    if (typeof raw.rootPath === "string") {
-      const mapped = remapContainerCwd(raw.rootPath, input.projectsRoot);
-      if (mapped.remapped) {
-        remapped += 1;
-        next = { ...raw, rootPath: mapped.cwd };
-      }
-    }
-    const existing = findMatchingProject(index, next);
-    if (existing) {
-      if (
-        typeof next.projectId === "string" &&
-        typeof existing.projectId === "string" &&
-        existing.projectId !== next.projectId
-      ) {
-        input.projectIdRemap.set(next.projectId, existing.projectId);
-      }
-      continue;
-    }
-    merged.push(next);
-    addProjectToIndex(index, next);
-    added += 1;
-  }
-  return { merged, added, remapped };
-}
-
-function mergeWorkspacesArray(input: {
-  devItems: unknown[];
-  hostItems: unknown[];
-  projectsRoot?: string;
-  projectIdRemap: Map<string, string>;
-}): { merged: unknown[]; added: number; remapped: number } {
-  const merged = [...input.hostItems];
-  const hostIds = new Set<string>();
-  for (const item of input.hostItems) {
-    if (isRecordObject(item) && typeof item.workspaceId === "string") {
-      hostIds.add(item.workspaceId);
-    }
-  }
-  let added = 0;
-  let remapped = 0;
-  for (const raw of input.devItems) {
-    if (!isRecordObject(raw)) continue;
-    if (raw.systemMembership != null) continue;
-    const wsId = typeof raw.workspaceId === "string" ? raw.workspaceId : undefined;
-    if (wsId && hostIds.has(wsId)) continue;
-    let next = raw;
-    if (typeof raw.cwd === "string") {
-      const mapped = remapContainerCwd(raw.cwd, input.projectsRoot);
-      if (mapped.remapped) {
-        remapped += 1;
-        next = { ...next, cwd: mapped.cwd };
-      }
-    }
-    if (typeof raw.projectId === "string") {
-      const mappedProjectId = input.projectIdRemap.get(raw.projectId);
-      if (mappedProjectId) {
-        next = { ...next, projectId: mappedProjectId };
-      }
-    }
-    merged.push(next);
-    added += 1;
-    if (wsId) hostIds.add(wsId);
-  }
-  return { merged, added, remapped };
-}
-
-function mergeWorkspaceLabelsArray(input: { devItems: unknown[]; hostItems: unknown[] }): {
-  merged: unknown[];
-  added: number;
-} {
-  const merged = [...input.hostItems];
-  const existingNames = new Set<string>();
-  for (const item of input.hostItems) {
-    if (isRecordObject(item) && typeof item.name === "string") {
-      existingNames.add(item.name);
-    }
-  }
-  let added = 0;
-  for (const raw of input.devItems) {
-    if (!isRecordObject(raw) || typeof raw.name !== "string") continue;
-    if (existingNames.has(raw.name)) continue;
-    merged.push(raw);
-    existingNames.add(raw.name);
-    added += 1;
-  }
-  return { merged, added };
-}
-
-async function migrateMergeableProjectRegistry(input: {
+async function stageProjectRegistryFile(input: {
   relPath: string;
   rawBytes: Buffer;
+  sourceSha256: string;
   hostSession: DirFdSession;
+  backupHostPreMergeSession: DirFdSession;
   projectsRoot?: string;
-  projectIdRemap: Map<string, string>;
-}): Promise<{
-  outcome: "copied" | "identical" | "conflict";
-  hostSha256: string;
-  bytesWritten: number;
-  remapped: number;
-} | null> {
-  const parsedDev: unknown = JSON.parse(input.rawBytes.toString("utf8"));
-  if (!Array.isArray(parsedDev)) return null;
-
+  staged: StagedRegistryImportState;
+  result: DevMigrationResult;
+  conflictPaths: string[];
+  manifest: DevMigrationManifestEntry[];
+}): Promise<void> {
   let existingHostBytes: Buffer | undefined;
   try {
     existingHostBytes = await input.hostSession.read(input.relPath);
-  } catch {
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
     existingHostBytes = undefined;
   }
-
-  let hostItems: unknown[] = [];
   if (existingHostBytes) {
-    let parsedHost: unknown;
-    try {
-      parsedHost = JSON.parse(existingHostBytes.toString("utf8"));
-    } catch {
-      return null;
-    }
-    if (!Array.isArray(parsedHost)) return null;
-    hostItems = parsedHost;
+    await input.backupHostPreMergeSession.write(input.relPath, existingHostBytes);
   }
 
-  let merged: unknown[];
-  let added: number;
-  let remapped = 0;
-  if (input.relPath === "projects/projects.json") {
-    const res = mergeProjectsArray({
-      devItems: parsedDev,
-      hostItems,
-      projectsRoot: input.projectsRoot,
-      projectIdRemap: input.projectIdRemap,
-    });
-    merged = res.merged;
-    added = res.added;
-    remapped = res.remapped;
-  } else if (input.relPath === "projects/workspaces.json") {
-    const res = mergeWorkspacesArray({
-      devItems: parsedDev,
-      hostItems,
-      projectsRoot: input.projectsRoot,
-      projectIdRemap: input.projectIdRemap,
-    });
-    merged = res.merged;
-    added = res.added;
-    remapped = res.remapped;
-  } else {
-    const res = mergeWorkspaceLabelsArray({ devItems: parsedDev, hostItems });
-    merged = res.merged;
-    added = res.added;
-  }
-
-  if (existingHostBytes && added === 0) {
-    return {
-      outcome: "identical",
-      hostSha256: sha256Buffer(existingHostBytes),
-      bytesWritten: 0,
-      remapped: 0,
-    };
-  }
-
-  const nextBytes = Buffer.from(`${JSON.stringify(merged, null, 2)}\n`, "utf8");
-  const nextSha = sha256Buffer(nextBytes);
-  const outcome = await input.hostSession.write(
-    input.relPath,
-    nextBytes,
-    existingHostBytes ? { replaceIfSha256: sha256Buffer(existingHostBytes) } : undefined,
-  );
-  return {
-    outcome,
-    hostSha256: nextSha,
-    bytesWritten: outcome === "copied" ? nextBytes.length : 0,
-    remapped: outcome === "copied" ? remapped : 0,
+  const recordConflict = (detail: string) => {
+    input.result.conflictsCount = (input.result.conflictsCount ?? 0) + 1;
+    recordCapped(input.conflictPaths, detail);
   };
+  const planned = planProjectRegistryMigration({
+    relPath: input.relPath,
+    devRawBytes: input.rawBytes,
+    hostRawBytes: existingHostBytes,
+    projectsRoot: input.projectsRoot,
+    remapPath: remapContainerCwd,
+    staged: input.staged,
+    result: input.result,
+    recordConflict,
+  });
+
+  if (planned.hadConflicts) {
+    input.result.filesSkipped += 1;
+    return;
+  }
+  if (planned.added > 0) {
+    input.result.filesCopied += 1;
+    recordBucketMigration(input.result, "projects");
+  } else {
+    input.result.filesSkipped += 1;
+  }
+  input.manifest.push({
+    scope: "paseo",
+    relPath: input.relPath,
+    sourceSha256: input.sourceSha256,
+    hostSha256: existingHostBytes ? sha256Buffer(existingHostBytes) : input.sourceSha256,
+    backupSubdir: "paseo",
+    verification: "registry-containment",
+    requiredRegistryIds: planned.requiredIds,
+  });
 }
 
 function recordPaseoWriteOutcome(input: {
@@ -1135,9 +1018,10 @@ async function migratePaseoBucket(input: {
   devSession: DirFdSession;
   hostSession: DirFdSession;
   backupSession: DirFdSession;
+  backupHostPreMergeSession: DirFdSession;
   dir: (typeof PASEO_MIGRATE_DIRS)[number];
   projectsRoot?: string;
-  projectIdRemap: Map<string, string>;
+  staged: StagedRegistryImportState;
   result: DevMigrationResult;
   conflictPaths: string[];
   unreadablePaths: string[];
@@ -1165,7 +1049,8 @@ async function migratePaseoBucket(input: {
     let rawBytes: Buffer;
     try {
       rawBytes = await input.devSession.read(file.relPath);
-    } catch {
+    } catch (err) {
+      if (err instanceof DirFdHelperFatalError) throw err;
       input.result.unreadableEntries = (input.result.unreadableEntries ?? 0) + 1;
       recordCapped(input.unreadablePaths, file.relPath);
       continue;
@@ -1176,29 +1061,19 @@ async function migratePaseoBucket(input: {
     await input.backupSession.write(file.relPath, rawBytes);
 
     if (input.dir === "projects" && MERGEABLE_PROJECT_REGISTRIES.has(file.relPath)) {
-      const mergedResult = await migrateMergeableProjectRegistry({
+      await stageProjectRegistryFile({
         relPath: file.relPath,
         rawBytes,
+        sourceSha256,
         hostSession: input.hostSession,
+        backupHostPreMergeSession: input.backupHostPreMergeSession,
         projectsRoot: input.projectsRoot,
-        projectIdRemap: input.projectIdRemap,
+        staged: input.staged,
+        result: input.result,
+        conflictPaths: input.conflictPaths,
+        manifest: input.manifest,
       });
-      if (mergedResult) {
-        recordPaseoWriteOutcome({
-          dir: input.dir,
-          relPath: file.relPath,
-          isAgentJson: false,
-          sourceSha256,
-          hostSha256: mergedResult.hostSha256,
-          bytesWritten: mergedResult.bytesWritten,
-          remappedCount: mergedResult.remapped,
-          outcome: mergedResult.outcome,
-          result: input.result,
-          conflictPaths: input.conflictPaths,
-          manifest: input.manifest,
-        });
-        continue;
-      }
+      continue;
     }
 
     let payload = rawBytes;
@@ -1208,6 +1083,9 @@ async function migratePaseoBucket(input: {
       const transformed = transformMigratedAgentJson(rawBytes, input.projectsRoot);
       payload = transformed.bytes;
       remappedCount = transformed.remapped ? 1 : 0;
+      if (transformed.unremappedContainerPath) {
+        input.result.unremappedPathsCount = (input.result.unremappedPathsCount ?? 0) + 1;
+      }
     } else if (PASEO_JSON_BUCKETS.has(input.dir)) {
       JSON.parse(rawBytes.toString("utf8"));
     }
@@ -1255,7 +1133,8 @@ async function migrateProviderTranscripts(input: {
       let rawBytes: Buffer;
       try {
         rawBytes = await input.devHomeSession.read(file.relPath);
-      } catch {
+      } catch (err) {
+        if (err instanceof DirFdHelperFatalError) throw err;
         input.result.unreadableEntries = (input.result.unreadableEntries ?? 0) + 1;
         recordCapped(input.unreadablePaths, file.relPath);
         continue;
@@ -1291,6 +1170,44 @@ async function migrateProviderTranscripts(input: {
       }
     }
   }
+}
+
+async function writeStagedRegistryImportFile(input: {
+  hostSession: DirFdSession;
+  staged: StagedRegistryImportState;
+  sourceDigest: string;
+  backupDir: string;
+}): Promise<number> {
+  const relPath = `projects/${DEV_REGISTRY_IMPORT_FILENAME}`;
+  const payload: DevRegistryImportPayload = {
+    version: 1,
+    importId: randomUUID(),
+    sourceDigest: input.sourceDigest,
+    backupDir: input.backupDir,
+    projects: input.staged.projects,
+    workspaces: input.staged.workspaces,
+    labels: input.staged.labels,
+  };
+  const bytes = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  let existingSha: string | undefined;
+  try {
+    const existing = await input.hostSession.read(relPath);
+    existingSha = sha256Buffer(existing);
+  } catch (err) {
+    if (err instanceof DirFdHelperFatalError) throw err;
+    existingSha = undefined;
+  }
+  const outcome = await input.hostSession.write(
+    relPath,
+    bytes,
+    existingSha ? { replaceIfSha256: existingSha } : undefined,
+  );
+  if (outcome === "conflict") {
+    throw new DevEnvironmentConflict(
+      "Could not write staged Host registry import file; retry data migration.",
+    );
+  }
+  return bytes.length;
 }
 
 export async function migrateLegacyDevData(input: {
@@ -1335,38 +1252,56 @@ export async function migrateLegacyDevData(input: {
     symlinksRejected: 0,
     bytesCopied: 0,
     cwdRemapped: 0,
+    unremappedPathsCount: 0,
+    projectsMatchedExisting: 0,
+    workspacesSkippedExisting: 0,
+    labelsSkippedExisting: 0,
+    systemEntriesSkipped: 0,
+    registryImportPending: false,
   };
 
-  const devSession = await openDirFdSession(input.source.devPaseoHome);
-  const hostSession = await openDirFdSession(input.hostPaseoHome, { createRoot: true });
-  const backupPaseoSession = await openDirFdSession(path.join(backupDir, "paseo"), {
-    createRoot: true,
-  });
-  const projectIdRemap = new Map<string, string>();
+  const staged = createStagedRegistryImportState();
   const hostOsHome = input.hostOsHome ?? os.homedir();
   const shouldMigrateProviders = Boolean(
     input.source.devHome && path.resolve(input.source.devHome) !== path.resolve(hostOsHome),
   );
-  const devHomeSession = shouldMigrateProviders
-    ? await openDirFdSession(input.source.devHome!)
-    : undefined;
-  const hostOsSession = shouldMigrateProviders
-    ? await openDirFdSession(hostOsHome, { createRoot: true })
-    : undefined;
-  const backupProviderSession = shouldMigrateProviders
-    ? await openDirFdSession(path.join(backupDir, "provider-home"), { createRoot: true })
-    : undefined;
+
+  let devSession: DirFdSession | undefined;
+  let hostSession: DirFdSession | undefined;
+  let backupPaseoSession: DirFdSession | undefined;
+  let backupHostPreMergeSession: DirFdSession | undefined;
+  let devHomeSession: DirFdSession | undefined;
+  let hostOsSession: DirFdSession | undefined;
+  let backupProviderSession: DirFdSession | undefined;
 
   try {
+    devSession = await openDirFdSession(input.source.devPaseoHome);
+    hostSession = await openDirFdSession(input.hostPaseoHome, { createRoot: true });
+    backupPaseoSession = await openDirFdSession(path.join(backupDir, "paseo"), {
+      createRoot: true,
+    });
+    backupHostPreMergeSession = await openDirFdSession(
+      path.join(backupDir, "host-pre-merge", "paseo"),
+      { createRoot: true },
+    );
+    if (shouldMigrateProviders) {
+      devHomeSession = await openDirFdSession(input.source.devHome!);
+      hostOsSession = await openDirFdSession(hostOsHome, { createRoot: true });
+      backupProviderSession = await openDirFdSession(path.join(backupDir, "provider-home"), {
+        createRoot: true,
+      });
+    }
+
     for (const dir of PASEO_MIGRATE_DIRS) {
       await migratePaseoBucket({
         devPaseoHome: input.source.devPaseoHome,
         devSession,
         hostSession,
         backupSession: backupPaseoSession,
+        backupHostPreMergeSession,
         dir,
         projectsRoot,
-        projectIdRemap,
+        staged,
         result,
         conflictPaths,
         unreadablePaths,
@@ -1394,19 +1329,35 @@ export async function migrateLegacyDevData(input: {
         digestEntries,
       });
     }
-  } finally {
-    await devSession.close();
-    await hostSession.close();
-    await backupPaseoSession.close();
-    await devHomeSession?.close();
-    await hostOsSession?.close();
-    await backupProviderSession?.close();
-  }
 
-  digestEntries.sort();
-  result.sourceDigest = createHash("sha256")
-    .update(JSON.stringify({ entries: digestEntries, unreadable: unreadablePaths }))
-    .digest("hex");
+    digestEntries.sort();
+    result.sourceDigest = createHash("sha256")
+      .update(JSON.stringify({ entries: digestEntries, unreadable: unreadablePaths }))
+      .digest("hex");
+
+    const hasNewRegistries =
+      staged.projects.length + staged.workspaces.length + staged.labels.length > 0;
+    if (hasNewRegistries && (result.conflictsCount ?? 0) === 0) {
+      const stagedBytes = await writeStagedRegistryImportFile({
+        hostSession,
+        staged,
+        sourceDigest: result.sourceDigest,
+        backupDir,
+      });
+      result.bytesCopied += stagedBytes;
+      result.registryImportPending = true;
+    }
+  } finally {
+    await closeSessions([
+      devSession,
+      hostSession,
+      backupPaseoSession,
+      backupHostPreMergeSession,
+      devHomeSession,
+      hostOsSession,
+      backupProviderSession,
+    ]);
+  }
 
   const receiptPath = path.join(input.stateDir, "dev-migration-receipt.json");
   const tempReceipt = `${receiptPath}.${randomUUID()}`;
@@ -1483,6 +1434,20 @@ async function verifyManifestEntry(
     );
   }
   const hostRoot = entry.scope === "paseo" ? hostPaseoHome : hostOsHome;
+  if (entry.verification === "registry-containment") {
+    const requiredIds = entry.requiredRegistryIds ?? [];
+    if (requiredIds.length === 0) return;
+    let hostBytes: Buffer;
+    try {
+      hostBytes = await (await getSession(hostRoot)).read(entry.relPath);
+    } catch {
+      throw new DevEnvironmentConflict(
+        `Host registry ${entry.relPath} is missing migrated entries; restart Host through Installation controls or re-run migration before cutover.`,
+      );
+    }
+    verifyHostRegistryContainment({ relPath: entry.relPath, requiredIds, hostBytes });
+    return;
+  }
   let hostBytes: Buffer;
   try {
     hostBytes = await (await getSession(hostRoot)).read(entry.relPath);
@@ -1549,6 +1514,19 @@ export async function verifyMigrationReceiptAndBackup(input: {
       "Migration receipt manifest is incomplete for current Dev data; re-run migration before destructive cutover.",
     );
   }
+  const pendingImportPath = path.join(
+    input.hostPaseoHome,
+    "projects",
+    DEV_REGISTRY_IMPORT_FILENAME,
+  );
+  const hasPendingImport = await lstat(pendingImportPath)
+    .then(() => true)
+    .catch(() => false);
+  if (hasPendingImport) {
+    throw new DevEnvironmentConflict(
+      "Migrated Dev projects, workspaces, or labels are staged for Host import. Restart the Host daemon through Installation controls so Host loads them, then retry.",
+    );
+  }
   const sessions = new Map<string, DirFdSession>();
   try {
     for (const entry of receipt.manifest) {
@@ -1561,9 +1539,7 @@ export async function verifyMigrationReceiptAndBackup(input: {
       );
     }
   } finally {
-    for (const session of sessions.values()) {
-      await session.close();
-    }
+    await closeSessions(Array.from(sessions.values()));
   }
 }
 

@@ -40,6 +40,12 @@ export const DevMigrationResultSchema = z.object({
   symlinksRejected: z.number().int().nonnegative(),
   bytesCopied: z.number().int().nonnegative(),
   cwdRemapped: z.number().int().nonnegative(),
+  unremappedPathsCount: z.number().int().nonnegative().optional(),
+  projectsMatchedExisting: z.number().int().nonnegative().optional(),
+  workspacesSkippedExisting: z.number().int().nonnegative().optional(),
+  labelsSkippedExisting: z.number().int().nonnegative().optional(),
+  systemEntriesSkipped: z.number().int().nonnegative().optional(),
+  registryImportPending: z.boolean().optional(),
 });
 export type DevMigrationResult = z.infer<typeof DevMigrationResultSchema>;
 
@@ -85,12 +91,16 @@ export const DevEnvironmentChangeSchema = z
     ]),
     revision: z.string().min(1),
     confirmRemoval: z.literal(true).optional(),
+    confirmWithoutDataMigration: z.literal(true).optional(),
     confirmConvert: z.literal(true).optional(),
     nodeProfile: z.enum(["full-user", "scoped-user"]).optional(),
     hostProjectsRoot: z.string().startsWith("/").optional(),
   })
   .refine((input) => (input.action === "remove") === (input.confirmRemoval === true), {
     message: "Confirm removal only when permanently removing the Dev environment.",
+  })
+  .refine((input) => input.confirmWithoutDataMigration !== true || input.action === "remove", {
+    message: "Skip-unavailable acknowledgement is only valid when removing the Dev environment.",
   })
   .refine((input) => (input.action === "convert-to-node") === (input.confirmConvert === true), {
     message: "Confirm conversion only when converting the Dev container to an Execution Node.",

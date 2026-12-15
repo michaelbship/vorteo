@@ -16,6 +16,7 @@ import {
   activeWizardAlert,
   canSkipDataMigration,
   formatMigrationBytes as formatBytes,
+  formatMigrationReconciliationNote,
   initialStepFor,
   shouldAutoInspectOnOpen,
   type NodeProfileChoice,
@@ -79,6 +80,7 @@ function MigrationReceipt({
   result: DevMigrationResult;
   backupDir?: string;
 }) {
+  const reconciliationNote = formatMigrationReconciliationNote(result);
   return (
     <View style={styles.card} testID="dev-migration-receipt">
       <Text style={styles.cardTitle}>Data copied and verified on Host</Text>
@@ -88,6 +90,14 @@ function MigrationReceipt({
       {result.cwdRemapped > 0 ? (
         <Text style={styles.hint}>
           {`Remapped ${result.cwdRemapped} workspace path${result.cwdRemapped === 1 ? "" : "s"} from container paths to your Host projects directory.`}
+        </Text>
+      ) : null}
+      {reconciliationNote ? <Text style={styles.hint}>{reconciliationNote}</Text> : null}
+      {result.registryImportPending ? (
+        <Text style={styles.errorText}>
+          New Dev projects, workspaces, or labels are staged for Host import. Restart the Host
+          daemon through Installation controls so Host loads them before removing or converting the
+          Dev container.
         </Text>
       ) : null}
       {(result.conflictsCount ?? 0) > 0 ? (
@@ -136,12 +146,14 @@ function InspectStep({
   onInspect,
   onNextMigrate,
   onNextDispose,
+  onRetireWithoutData,
 }: {
   inventory?: DevMigrationInventory;
   busy: boolean;
   onInspect: () => void;
   onNextMigrate: () => void;
   onNextDispose: () => void;
+  onRetireWithoutData: () => void;
 }) {
   const canSkip = canSkipDataMigration(inventory);
   const isUnavailable = inventory?.sourceKind === "unavailable";
@@ -160,6 +172,17 @@ function InspectStep({
         <Button variant="secondary" size="sm" onPress={onInspect} disabled={busy}>
           {busy ? "Scanning…" : "Rescan Dev data"}
         </Button>
+        {isUnavailable ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={onRetireWithoutData}
+            disabled={busy}
+            testID="dev-migration-retire-without-data"
+          >
+            Retire without copying data
+          </Button>
+        ) : null}
         {!isUnavailable && canSkip ? (
           <Button variant="default" size="sm" onPress={onNextDispose} disabled={busy}>
             Continue to container options
@@ -226,10 +249,12 @@ function DisposeStep({
   profile,
   busy,
   isRemoving,
+  withoutDataMigration,
   onSelectScoped,
   onSelectFull,
   onDelete,
   onRetryRemove,
+  onRerunMigrate,
   onConvert,
 }: {
   migrationResult?: DevMigrationResult;
@@ -237,20 +262,32 @@ function DisposeStep({
   profile: NodeProfileChoice;
   busy: boolean;
   isRemoving: boolean;
+  withoutDataMigration: boolean;
   onSelectScoped: () => void;
   onSelectFull: () => void;
   onDelete: () => void;
   onRetryRemove: () => void;
+  onRerunMigrate: () => void;
   onConvert: () => void;
 }) {
   const hasUnresolvedIssues =
     (migrationResult?.conflictsCount ?? 0) > 0 || (migrationResult?.unreadableEntries ?? 0) > 0;
+  const convertDisabled = busy || hasUnresolvedIssues || isRemoving || withoutDataMigration;
   let deleteButtonLabel = "Delete Dev container";
   if (busy) deleteButtonLabel = "Removing…";
   else if (isRemoving) deleteButtonLabel = "Retry removal";
   return (
     <View style={styles.section}>
       {migrationResult ? <MigrationReceipt result={migrationResult} backupDir={backupDir} /> : null}
+      {withoutDataMigration ? (
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>Retiring without copying Dev data</Text>
+          <Text style={styles.hint}>
+            No host-readable Dev data directory was migrated. Docker volumes remain untouched and a
+            local recovery image is saved before container removal.
+          </Text>
+        </View>
+      ) : null}
 
       <Text style={styles.lead}>Choose what happens to your legacy Dev container</Text>
 
@@ -270,6 +307,11 @@ function DisposeStep({
           >
             {deleteButtonLabel}
           </Button>
+          {!withoutDataMigration ? (
+            <Button variant="ghost" size="sm" onPress={onRerunMigrate} disabled={busy}>
+              Re-run data migration
+            </Button>
+          ) : null}
         </View>
       </View>
 
@@ -284,7 +326,7 @@ function DisposeStep({
             variant={profile === "scoped-user" ? "default" : "outline"}
             size="sm"
             onPress={onSelectScoped}
-            disabled={busy || hasUnresolvedIssues || isRemoving}
+            disabled={convertDisabled}
           >
             Workspace only (confined folders)
           </Button>
@@ -292,7 +334,7 @@ function DisposeStep({
             variant={profile === "full-user" ? "default" : "outline"}
             size="sm"
             onPress={onSelectFull}
-            disabled={busy || hasUnresolvedIssues || isRemoving}
+            disabled={convertDisabled}
           >
             Full access (shell + files)
           </Button>
@@ -302,7 +344,7 @@ function DisposeStep({
             variant="secondary"
             size="sm"
             onPress={onConvert}
-            disabled={busy || hasUnresolvedIssues || isRemoving}
+            disabled={convertDisabled}
             testID="dev-migration-convert-node"
           >
             {busy ? "Converting…" : "Replace with Worker"}
@@ -369,9 +411,11 @@ function WizardStepBody({
   status,
   profile,
   busy,
+  withoutDataMigration,
   onInspect,
   onNextMigrate,
   onNextDispose,
+  onRetireWithoutData,
   onMigrate,
   onSelectScoped,
   onSelectFull,
@@ -384,9 +428,11 @@ function WizardStepBody({
   status: DevEnvironmentStatus | null;
   profile: NodeProfileChoice;
   busy: boolean;
+  withoutDataMigration: boolean;
   onInspect: () => void;
   onNextMigrate: () => void;
   onNextDispose: () => void;
+  onRetireWithoutData: () => void;
   onMigrate: () => void;
   onSelectScoped: () => void;
   onSelectFull: () => void;
@@ -403,6 +449,7 @@ function WizardStepBody({
         onInspect={onInspect}
         onNextMigrate={onNextMigrate}
         onNextDispose={onNextDispose}
+        onRetireWithoutData={onRetireWithoutData}
       />
     );
   }
@@ -424,10 +471,12 @@ function WizardStepBody({
         profile={profile}
         busy={busy}
         isRemoving={status?.state === "removing"}
+        withoutDataMigration={withoutDataMigration}
         onSelectScoped={onSelectScoped}
         onSelectFull={onSelectFull}
         onDelete={onDelete}
         onRetryRemove={onRetryRemove}
+        onRerunMigrate={onNextMigrate}
         onConvert={onConvert}
       />
     );
@@ -448,6 +497,7 @@ export function DevMigrationWizard({
   const [status, setStatus] = useState<DevEnvironmentStatus | null>(null);
   const [step, setStep] = useState<WizardStep>("inspect");
   const [profile, setProfile] = useState<NodeProfileChoice>("scoped-user");
+  const [withoutDataMigration, setWithoutDataMigration] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -526,9 +576,12 @@ export function DevMigrationWizard({
     if (!client || !status || busy) return;
     void runAction(async () => {
       const confirmed = await confirmDialog({
-        title: "Delete legacy Dev container?",
-        message:
-          "Vorteo stops the container, saves its writable layer in a local Docker recovery image, removes the container, and runs Host-only from this point forward.",
+        title: withoutDataMigration
+          ? "Delete Dev container without copying data?"
+          : "Delete legacy Dev container?",
+        message: withoutDataMigration
+          ? "No host-readable Dev data directory was copied. Vorteo stops the container, saves its writable layer in a local Docker recovery image, keeps any Docker volumes intact, and removes the container."
+          : "Vorteo stops the container, saves its writable layer in a local Docker recovery image, removes the container, and runs Host-only from this point forward.",
         confirmLabel: "Delete Dev container",
         destructive: true,
       });
@@ -538,10 +591,11 @@ export function DevMigrationWizard({
           action: "remove",
           revision: status.revision,
           confirmRemoval: true,
+          ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
         }),
       );
     });
-  }, [applyRemovalStatus, client, status, busy, runAction]);
+  }, [applyRemovalStatus, client, status, busy, withoutDataMigration, runAction]);
 
   const handleRetryRemoval = useCallback(() => {
     if (!client || !status || busy) return;
@@ -579,8 +633,18 @@ export function DevMigrationWizard({
 
   const selectScoped = useCallback(() => setProfile("scoped-user"), []);
   const selectFull = useCallback(() => setProfile("full-user"), []);
-  const goToMigrate = useCallback(() => setStep("migrate"), []);
-  const goToDispose = useCallback(() => setStep("dispose"), []);
+  const goToMigrate = useCallback(() => {
+    setWithoutDataMigration(false);
+    setStep("migrate");
+  }, []);
+  const goToDispose = useCallback(() => {
+    setWithoutDataMigration(false);
+    setStep("dispose");
+  }, []);
+  const goToRetireWithoutData = useCallback(() => {
+    setWithoutDataMigration(true);
+    setStep("dispose");
+  }, []);
 
   const alertMessage = activeWizardAlert(error, status);
 
@@ -614,9 +678,11 @@ export function DevMigrationWizard({
             status={status}
             profile={profile}
             busy={busy}
+            withoutDataMigration={withoutDataMigration}
             onInspect={handleInspect}
             onNextMigrate={goToMigrate}
             onNextDispose={goToDispose}
+            onRetireWithoutData={goToRetireWithoutData}
             onMigrate={handleMigrateData}
             onSelectScoped={selectScoped}
             onSelectFull={selectFull}

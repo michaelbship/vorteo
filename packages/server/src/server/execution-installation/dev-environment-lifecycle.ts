@@ -150,13 +150,14 @@ class Transition {
     await writeDevEnvironmentRecord(this.input.config.stateDir, next);
     this.record = next;
   }
-  identify() {
+  identify(options?: { allowComposeReplacement?: boolean }) {
     return identifyDevContainer(
       this.input.config,
       this.options.configFile,
       this.options.setupFile,
       this.record.target,
       this.run,
+      options,
     );
   }
   async ignore() {
@@ -180,7 +181,7 @@ class Transition {
     await this.save({ state: "active", target, detail: undefined });
   }
   async remove() {
-    const target = await this.identify();
+    const target = await this.identify({ allowComposeReplacement: true });
     if (!target) {
       // A successful engine inventory, unlike a failed inspect/connection, proves absence.
       await this.save({ state: "removed", detail: undefined });
@@ -200,7 +201,7 @@ class Transition {
     await this.save({ recoveryImageId });
     // Never force a running container, delete a volume, or address something by a mutable name.
     await this.run(target, ["container", "rm", target.containerId]);
-    if (await this.identify())
+    if (await this.identify({ allowComposeReplacement: true }))
       throw new DevEnvironmentConflict(
         "Docker has not confirmed removal of the managed Dev container.",
       );
@@ -209,10 +210,19 @@ class Transition {
   private async resolveMigrationSource() {
     const direct = await resolveDevMigrationSource(this.input.config);
     if (direct.kind !== "unavailable") return direct;
-    if (this.input.config.deployment?.containerHome) return direct;
-    const target = await this.identify().catch(() => null);
+    if (
+      this.input.config.deployment?.containerHome ||
+      this.input.config.deployment?.containerDirectory
+    ) {
+      return direct;
+    }
+    const target = await this.identify({ allowComposeReplacement: true });
     if (!target) return direct;
-    return resolveDevMigrationSourceFromContainer({ target, run: this.run });
+    return resolveDevMigrationSourceFromContainer({
+      target,
+      run: this.run,
+      expectedServerId: this.record.environmentId,
+    });
   }
   async inspectMigration() {
     const source = await this.resolveMigrationSource();
@@ -295,10 +305,16 @@ class Transition {
       expectedFileCount: input.expectedFileCount,
     });
   }
-  async assertMigrationReconciledForCutover(mode: "convert" | "remove") {
+  async assertMigrationReconciledForCutover(
+    mode: "convert" | "remove",
+    options?: { confirmWithoutDataMigration?: boolean },
+  ) {
     this.assertSavedMigrationClean();
     const source = await this.resolveMigrationSource();
     if (source.kind === "unavailable") {
+      if (mode === "remove" && options?.confirmWithoutDataMigration === true) {
+        return;
+      }
       if (
         mode === "convert" ||
         Boolean(this.input.config.deployment?.containerHome) ||
@@ -415,12 +431,25 @@ class Transition {
           throw new DevEnvironmentConflict("Confirm permanent removal of this Dev environment.");
         if (this.record.state !== "active" && this.record.state !== "ignored")
           throw new DevEnvironmentConflict("Dev removal is already pending or complete.");
-        await this.assertMigrationReconciledForCutover("remove");
-        await this.save({ state: "removing", detail: undefined });
+        await this.assertMigrationReconciledForCutover("remove", {
+          confirmWithoutDataMigration: request.confirmWithoutDataMigration === true,
+        });
+        await this.save({
+          state: "removing",
+          detail: undefined,
+          skipUnavailableMigration: request.confirmWithoutDataMigration === true ? true : undefined,
+        });
         break;
-      case "retry":
+      case "retry": {
         if (this.record.state !== "removing") return;
+        const target = await this.identify({ allowComposeReplacement: true });
+        if (target) {
+          await this.assertMigrationReconciledForCutover("remove", {
+            confirmWithoutDataMigration: this.record.skipUnavailableMigration === true,
+          });
+        }
         break;
+      }
     }
     try {
       await this.remove();
