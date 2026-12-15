@@ -100,7 +100,10 @@ test.describe("Archive finished subagents", () => {
     const rows = workers.getByTestId(/^subagents-track-row-/);
     await expect(rows).toHaveCount(24);
     await expect(workers.getByRole("button", { name: "Show more subagents" })).toBeVisible();
-    await expect(workers.getByTestId("subagents-track-archive-finished")).toContainText("(25)");
+    // The heading action is its icon alone; the count is in its accessible name and tooltip.
+    await expect(workers.getByTestId("subagents-track-archive-finished")).toHaveAccessibleName(
+      /\(25\)/,
+    );
     page.once("dialog", (dialog) => dialog.accept());
     await workers.getByTestId("subagents-track-archive-finished").click();
     await expect(workers).toHaveCount(0);
