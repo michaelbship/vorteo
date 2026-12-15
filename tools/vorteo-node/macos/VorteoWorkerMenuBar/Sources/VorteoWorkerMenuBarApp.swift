@@ -89,6 +89,7 @@ struct WorkerPopoverView: View {
     @ObservedObject var vm: WorkerViewModel
     @State private var isEditingName = false
     @State private var draftName = ""
+    @AppStorage("vorteo.menubar.preferencesExpanded") private var preferencesExpanded = true
     @FocusState private var isNameFieldFocused: Bool
     private let headerLogo = BrandAssets.colorLogo()
     private static let sectionGap: CGFloat = 20
@@ -255,29 +256,32 @@ struct WorkerPopoverView: View {
                             ? "Last ping \(WorkerViewModel.formatElapsedPing(peer.lastSeenAgoSec))"
                             : "No ping yet"
 
-                        HStack(spacing: 8) {
+                        // The state badge sits at the card's upper right; the Host name takes the
+                        // remaining width and truncates before the badge does.
+                        HStack(alignment: .top, spacing: 8) {
                             Circle()
                                 .fill(dotColor)
                                 .frame(width: 7, height: 7)
+                                .padding(.top, 4)
                             VStack(alignment: .leading, spacing: 1) {
-                                HStack(spacing: 5) {
-                                    Text(peer.label)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .lineLimit(1)
-                                    Text(stateText)
-                                        .font(.system(size: 9.5, weight: .semibold))
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 1)
-                                        .background(dotColor.opacity(0.16))
-                                        .foregroundStyle(dotColor)
-                                        .clipShape(Capsule())
-                                }
+                                Text(peer.label)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                                 Text(pingText)
                                     .font(.system(size: 10, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
                             }
-                            Spacer()
+                            Spacer(minLength: 6)
+                            Text(stateText)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1)
+                                .background(dotColor.opacity(0.16))
+                                .foregroundStyle(dotColor)
+                                .clipShape(Capsule())
+                                .fixedSize()
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 7)
@@ -566,10 +570,30 @@ struct WorkerPopoverView: View {
 
     private var preferencesSection: some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text("PREFERENCES")
-                .font(.system(size: 10, weight: .semibold))
+            // A basic accordion: the heading row folds the switches, and the choice is remembered.
+            Button(action: { preferencesExpanded.toggle() }) {
+                HStack(spacing: 5) {
+                    Text("PREFERENCES")
+                        .font(.system(size: 10, weight: .semibold))
+                    Image(systemName: preferencesExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                    Spacer()
+                }
                 .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(preferencesExpanded ? "Collapse preferences" : "Expand preferences")
 
+            if preferencesExpanded {
+                preferenceRows
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var preferenceRows: some View {
+        Group {
             PreferenceSwitchRow(
                 title: "Pause jobs on battery power",
                 subtitle: "Holds queued jobs when unplugged (running jobs finish)",
@@ -648,7 +672,7 @@ struct WorkerPopoverView: View {
 
                 Spacer()
 
-                FooterTextButton(title: "Quit", disabled: false) {
+                FooterTextButton(title: "Quit", disabled: false, plain: true) {
                     vm.confirmAndQuitAll()
                 }
             }
@@ -792,17 +816,21 @@ private struct PreferenceSwitchRow: View {
 private struct FooterTextButton: View {
     let title: String
     let disabled: Bool
+    /// Text only, without the filled background (used for Quit).
+    var plain: Bool = false
     let action: () -> Void
     @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize()
-                .footerButtonChrome(hovered: isHovered && !disabled)
+            if plain {
+                label.foregroundStyle(isHovered && !disabled ? .primary : .secondary)
+                    .frame(height: 24)
+                    .contentShape(Rectangle())
+            } else {
+                label.foregroundStyle(.secondary)
+                    .footerButtonChrome(hovered: isHovered && !disabled)
+            }
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -810,6 +838,13 @@ private struct FooterTextButton: View {
         .onHover { hovering in
             isHovered = hovering
         }
+    }
+
+    private var label: some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .medium))
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -834,9 +869,10 @@ private struct FooterGitHubButton: View {
         Button(action: {
             NSWorkspace.shared.open(Self.repoURL)
         }) {
-            // Same muted tone as the text buttons beside it.
+            // A solid glyph reads darker than text at the same colour, so it is drawn a step
+            // brighter than the muted labels to look equally bright.
             GitHubMarkShape()
-                .fill(Color.secondary)
+                .fill(Color.primary.opacity(0.72))
                 .frame(width: 14, height: 14)
                 .footerButtonChrome(hovered: isHovered)
         }
