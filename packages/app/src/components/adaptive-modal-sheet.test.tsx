@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import * as layout from "@/constants/layout";
 import { AdaptiveModalSheet, SheetBottomInset } from "./adaptive-modal-sheet";
+import { defaultDialogAction } from "@/keyboard/internal/overlay-registration.web";
 
 beforeEach(() => vi.stubGlobal("React", React));
 afterEach(() => {
@@ -92,4 +93,21 @@ it("wraps string header subtitles in Text without DOM text-node warnings", async
   expect(screen.getByText("Version 1 · Slides")).toBeTruthy();
   expect(errorSpy).not.toHaveBeenCalled();
   view.unmount();
+});
+
+it("gives a dialog's opening focus to its confirming action unless it has a field", () => {
+  const scope = document.createElement("div");
+  scope.innerHTML = `
+    <button id="close"></button>
+    <div data-action-footer="true">
+      <div data-action-footer-leading="true"><button id="cancel"></button></div>
+      <button id="busy" aria-disabled="true"></button>
+      <button id="confirm"></button>
+    </div>`;
+  const focusable = Array.from(scope.querySelectorAll<HTMLElement>("button"));
+  // Enter confirms: not the header's close button, Cancel, or an action that is unavailable.
+  expect(defaultDialogAction(scope, focusable)?.id).toBe("confirm");
+  // A dialog the owner types into keeps its first focus, so Enter cannot confirm by surprise.
+  scope.append(document.createElement("textarea"));
+  expect(defaultDialogAction(scope, focusable)).toBeNull();
 });
