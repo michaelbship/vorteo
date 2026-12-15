@@ -24,4 +24,5 @@ export {
   bindWsHandler,
   createWebSocketTransportFactory,
   defaultWebSocketFactory,
+  TransportNotOpenError,
 } from "./daemon-client-websocket-transport.js";
