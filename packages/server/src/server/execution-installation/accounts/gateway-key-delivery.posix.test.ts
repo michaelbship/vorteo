@@ -29,13 +29,19 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0).toReversed()) await dispose();
 });
 
-async function fixture(extra: { onGatewayKeyDelivered?: (providerId: string) => void } = {}) {
+async function fixture(
+  extra: {
+    onGatewayKeyDelivered?: (providerId: string) => void;
+    environment?: "host" | "container";
+  } = {},
+) {
   const home = await mkdtemp(join(tmpdir(), "gateway-key-delivery-"));
   cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const environment = extra.environment ?? "host";
   const binding = {
     installationId: randomUUID(),
-    serverId: "host",
-    environment: "host" as const,
+    serverId: environment === "host" ? "host" : "dev",
+    environment,
     revision: 1,
   };
   const creationId = randomUUID();
@@ -44,7 +50,7 @@ async function fixture(extra: { onGatewayKeyDelivered?: (providerId: string) => 
   const definition = {
     id: definitionId,
     providerType: "claude",
-    bindings: { host: id },
+    bindings: { [binding.serverId]: id },
     policy: { enabled: true },
   };
   const accountSetup = { provider: "gateway", creationId, address: ADDRESS, plainHttp: false };
@@ -318,46 +324,46 @@ test("ordinary secret delivery cannot write gateway credentials into daemon conf
   expect(JSON.stringify(loadPersistedConfig(f.home))).not.toContain(KEY);
 });
 
-test("the owner saving the same key again reopens a rejected key on every environment it reaches", async () => {
+test("the owner saving the same key again reopens a rejected key on the Host", async () => {
   let accepted = false;
   const listModels = vi.fn<GatewayClient["listModels"]>(async () =>
     accepted ? { outcome: "ok", models: ["m"] } : { outcome: "key_rejected" },
   );
-  // Two daemons, Host and Dev, each with its own key store and model-list cache.
-  const daemons = [];
-  for (const name of ["host", "dev"]) {
-    let source: ReturnType<typeof createGatewaySource> | undefined;
-    const f = await fixture({
-      onGatewayKeyDelivered: (providerId) => source?.keyDelivered(providerId),
-    });
-    source = createGatewaySource({ client: { listModels }, keys: f.hostKeys });
-    daemons.push({ name, f, source });
-  }
-  const account = (f: (typeof daemons)[number]["f"]) => ({
-    id: f.id,
-    address: ADDRESS,
-    plainHttp: false,
+  let source: ReturnType<typeof createGatewaySource> | undefined;
+  const f = await fixture({
+    onGatewayKeyDelivered: (providerId) => source?.keyDelivered(providerId),
   });
-  for (const { f, source } of daemons) {
-    expect((await f.request()).status).toBe(200);
-    expect(await source.list(account(f), { force: true })).toMatchObject({
-      outcome: "key_rejected",
-    });
-  }
+  source = createGatewaySource({ client: { listModels }, keys: f.hostKeys });
+  const account = { id: f.id, address: ADDRESS, plainHttp: false };
+
+  expect((await f.request()).status).toBe(200);
+  expect(await source.list(account, { force: true })).toMatchObject({
+    outcome: "key_rejected",
+  });
   // The gateway fixes the key's permission. The automatic guard still never resends it.
   accepted = true;
-  for (const { f, source } of daemons)
-    expect(await source.list(account(f), { force: true })).toMatchObject({
-      outcome: "key_rejected",
-    });
-  expect(listModels).toHaveBeenCalledTimes(2);
+  expect(await source.list(account, { force: true })).toMatchObject({
+    outcome: "key_rejected",
+  });
+  expect(listModels).toHaveBeenCalledTimes(1);
 
-  // The owner saves the same key again: the coordinator delivers it to both environments.
-  for (const { f } of daemons) expect((await f.request()).status).toBe(200);
-  for (const { f, source } of daemons)
-    expect(await source.list(account(f), { force: false })).toEqual({
-      outcome: "ok",
-      models: ["m"],
-    });
-  expect(listModels).toHaveBeenCalledTimes(4);
+  // The owner saves the same key again: the coordinator delivers it to the Host.
+  expect((await f.request()).status).toBe(200);
+  expect(await source.list(account, { force: false })).toEqual({
+    outcome: "ok",
+    models: ["m"],
+  });
+  expect(listModels).toHaveBeenCalledTimes(2);
+});
+
+test("a container daemon refuses gateway key writes while accepting keyless withdrawal of stale copies", async () => {
+  const f = await fixture({ environment: "container" });
+  expect((await f.request()).status).toBe(409);
+  expect(await f.hostKeys.keyFor(f.id, ADDRESS)).toEqual({ outcome: "missing" });
+
+  // A stale key written before this cut can still be withdrawn by a keyless delivery.
+  await f.hostKeys.save(f.id, SECRET);
+  expect(await f.hostKeys.keyFor(f.id, ADDRESS)).toEqual({ outcome: "ok", ...SECRET });
+  expect((await f.request({ ...f.delivery, revision: 2, values: {} })).status).toBe(200);
+  expect(await f.hostKeys.keyFor(f.id, ADDRESS)).toEqual({ outcome: "missing" });
 });

@@ -48,13 +48,20 @@ const claude: InstallationProvider = {
   policy: { label: "Work" },
 };
 
-function olderDev() {
+function containerEnvironment() {
   const client = {
     getLastServerInfoMessage: () => ({
-      features: { installationSettingsAuthority: true, claudeAccountCreation: true },
+      features: {
+        installationSettingsAuthority: true,
+        claudeAccountCreation: true,
+        installationGatewayAccounts: true,
+        gatewayAccountCreation: true,
+        gatewayKeyDelivery: true,
+      },
     }),
     createGatewayAccount: vi.fn(async () => undefined),
     createClaudeAccount: vi.fn(async () => undefined),
+    patchDaemonConfig: vi.fn(async (patch: unknown) => ({ config: patch })),
     close: vi.fn(async () => undefined),
   };
   const stateDir = mkdtempSync(path.join(tmpdir(), "settings-runtime-"));
@@ -70,14 +77,29 @@ function olderDev() {
   return { client, environment };
 }
 
-test("an older Dev skips its gateway binding and still creates its other accounts", async () => {
-  const { client, environment } = olderDev();
+test("a container environment never supports, creates, or receives model gateway accounts", async () => {
+  const { client, environment } = containerEnvironment();
+  await expect(environment.supportsGatewayAccounts?.()).resolves.toBe(false);
   await expect(environment.prepareProviderAccounts([gateway, claude])).resolves.toBeUndefined();
   expect(client.createGatewayAccount).not.toHaveBeenCalled();
   expect(client.createClaudeAccount).toHaveBeenCalledExactlyOnceWith(
     claude.accountSetup!.creationId,
     "Work",
     undefined,
+  );
+  await environment.patch({
+    installationProviderPolicy: {
+      revision: 1,
+      definitions: [gateway, claude],
+      exclusions: [],
+    },
+  });
+  expect(client.patchDaemonConfig).toHaveBeenCalledWith(
+    expect.objectContaining({
+      installationProviderPolicy: expect.objectContaining({
+        definitions: [claude],
+      }),
+    }),
   );
 });
 

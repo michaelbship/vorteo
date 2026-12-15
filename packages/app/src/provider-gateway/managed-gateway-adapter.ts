@@ -34,8 +34,8 @@ type Unavailable = "owner_required" | "update_required";
 
 /**
  * What the Model gateways section offers. Saved rows and Remove need only the owner and a
- * gateway-aware coordinator: the coordinator withdraws the key from each environment as it next
- * reaches it. Adding and updating test the gateway through the Host, so they wait for it.
+ * gateway-aware coordinator: the coordinator withdraws the key from the Host as it next reaches
+ * it. Adding and updating test the gateway through the Host, so they wait for it.
  */
 export function gatewaySectionActions(state: {
   ownerUnlocked: boolean;
@@ -192,9 +192,9 @@ export function createManagedGatewayAdapter(
   }
 
   /**
-   * The coordinator can bind another environment between an added definition and its key, which
-   * moves the settings revision. Re-read once and send the key at the current revision when the
-   * saved gateway is still the one this form added; null when it is not.
+   * A concurrent settings revision bump can occur between an added definition and its key.
+   * Re-read once and send the key at the current revision when the saved gateway is still the one
+   * this form added; null when it is not.
    */
   async function retryAddedKey(definitionId: string, address: string, key: string) {
     const fresh = await transport.readAccount({
@@ -273,7 +273,7 @@ export function createManagedGatewayAdapter(
 
   /**
    * Removing needs the owner and a gateway-aware coordinator, not the Host: the coordinator
-   * withdraws the key from each environment as it next reaches it.
+   * withdraws the key from the Host as it next reaches it.
    */
   async function remove(account: Pick<GatewayAccount, "definitionId" | "revision">) {
     const support = readSupport();

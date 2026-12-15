@@ -654,8 +654,15 @@ export class ProviderSecretsAuthority {
   private reconcileGatewayRecord(previous: SecretsRecord, policy: ProviderSecretsPolicy) {
     const addressChanged = previous.gateway?.address !== (policy.gatewayAddress ?? null);
     const existing = previous.secrets[GATEWAY_API_KEY_FIELD];
+    const targetExclusionChanged = policy.targets.some((target) => {
+      const prior = previous.targets.find(
+        (entry) => entry.serverId === target.serverId && entry.providerId === target.providerId,
+      );
+      return prior !== undefined && Boolean(prior.excluded) !== Boolean(target.excluded);
+    });
     if (
       !addressChanged &&
+      !targetExclusionChanged &&
       previous.policyRevision === policy.revision &&
       !(policy.removed && existing)
     )

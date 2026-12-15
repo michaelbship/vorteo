@@ -1968,8 +1968,8 @@ test("a model gateway in the Claude family gets no place in the account order", 
   expect(stampAccountOrderPlaces(stamped)).toBeNull();
 });
 
-test("a Dev that reconnects with gateway support is bound to a saved gateway without another owner save", async () => {
-  const { service, host, container, journal } = fixture();
+test("a legacy Dev container is never bound to a saved gateway and settles without spurious account_binding_unavailable", async () => {
+  const { service, host, container } = fixture();
   host.gatewaySupported = true;
   const initial = await service.reconcile();
   container.offline = true;
@@ -1995,31 +1995,64 @@ test("a Dev that reconnects with gateway support is bound to a saved gateway wit
     service.snapshot().settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!
       .bindings;
 
-  // Offline, then online but not updated: it stays unbound.
+  // Offline, then online, then reporting gateway support: legacy Dev is never asked or bound
+  // and settles cleanly with no spurious account_binding_unavailable error.
   await service.reconcile();
   expect(bound()).toEqual({ host: gateway.bindings.host });
   container.offline = false;
-  await service.reconcile();
-  expect(bound()).toEqual({ host: gateway.bindings.host });
-
-  // Updated: the coordinator binds it on its own.
   container.gatewaySupported = true;
   const revision = service.snapshot().revision;
+  const after = await service.reconcile();
+  expect(bound()).toEqual({ host: gateway.bindings.host });
+  expect(after.revision).toBe(revision);
+  expect(container.gatewaySupportChecks).toBe(0);
+  expect(after.sources.host).toMatchObject({ appliedRevision: revision, error: null });
+  expect(after.sources.container).toMatchObject({ appliedRevision: revision, error: null });
+});
+
+test("a Host that reconnects with gateway support is bound to a saved gateway without another owner save", async () => {
+  const { service, host, journal } = fixture();
+  const initial = await service.reconcile();
+  const creationId = "71fca551-79a4-4af9-b9e6-9ec7222f9e1d";
+  const gateway = {
+    id: `managed/${creationId}`,
+    providerType: "claude",
+    accountSetup: {
+      provider: "gateway" as const,
+      creationId,
+      address: "https://gateway.example.test",
+    },
+    bindings: {},
+    policy: { label: "Model gateway" },
+  };
+  await service.update({
+    expectedRevision: initial.revision,
+    settings: {
+      providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway],
+    },
+  });
+  const bound = () =>
+    service.snapshot().settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!
+      .bindings;
+
   await service.reconcile();
-  expect(bound()).toEqual({ host: gateway.bindings.host, container: gateway.bindings.host });
+  expect(bound()).toEqual({});
+
+  host.gatewaySupported = true;
+  const revision = service.snapshot().revision;
+  await service.reconcile();
+  expect(bound()).toEqual({ host: `gateway-account-${creationId}` });
   expect(service.snapshot().revision).toBe(revision + 1);
   expect(journal.backups.at(-1)?.reason).toBe("gateway-account-binding");
 
-  // Once every gateway is bound, nobody is asked again.
-  const checks = [host.gatewaySupportChecks, container.gatewaySupportChecks];
+  const checks = host.gatewaySupportChecks;
   await service.reconcile();
-  expect([host.gatewaySupportChecks, container.gatewaySupportChecks]).toEqual(checks);
+  expect(host.gatewaySupportChecks).toBe(checks);
   expect(service.snapshot().revision).toBe(revision + 1);
 });
 
-test("a refused gateway binding leaves that environment unbound and the others still sync", async () => {
+test("a refused Host gateway binding leaves Host unbound while unrelated settings still sync", async () => {
   const { service, host, container } = fixture();
-  host.gatewaySupported = true;
   const initial = await service.reconcile();
   const creationId = "0b8f8a0e-3c1e-4f55-9a52-1f1f6b0f4e7a";
   const localId = `gateway-account-${creationId}`;
@@ -2031,15 +2064,15 @@ test("a refused gateway binding leaves that environment unbound and the others s
       creationId,
       address: "https://gateway.example.test",
     },
-    bindings: { host: localId },
+    bindings: {},
     policy: { label: "Model gateway" },
   };
-  // Another definition already binds Dev's local account of that name, so binding the gateway
+  // Another definition already binds Host's local account of that name, so binding the gateway
   // there would bind one local account twice.
   const squatter = {
     id: "squatter",
     providerType: "opencode",
-    bindings: { container: localId },
+    bindings: { host: localId },
     policy: { label: "Squatter" },
   };
   const saved = await service.update({
@@ -2049,15 +2082,15 @@ test("a refused gateway binding leaves that environment unbound and the others s
       providerDefinitions: [...(initial.settings!.providerDefinitions ?? []), gateway, squatter],
     },
   });
-  container.gatewaySupported = true;
+  host.gatewaySupported = true;
   const after = await service.reconcile();
   expect(
     after.settings!.providerDefinitions!.find((entry) => entry.id === gateway.id)!.bindings,
-  ).toEqual({ host: localId });
+  ).toEqual({});
   expect(after.revision).toBe(saved.revision);
-  expect(host.config.appendSystemPrompt).toBe("Shared instruction");
-  expect(after.sources.host).toMatchObject({ appliedRevision: saved.revision, error: null });
-  expect(after.sources.container.error).toBe("account_binding_unavailable");
+  expect(container.config.appendSystemPrompt).toBe("Shared instruction");
+  expect(after.sources.host.error).toBe("account_binding_unavailable");
+  expect(after.sources.container).toMatchObject({ appliedRevision: saved.revision, error: null });
 });
 
 test("generic account setup validates baseProviderId and deterministic bindings and keeps excluded or unsupported environments non-blocking", async () => {

@@ -353,12 +353,12 @@ export function GatewayEnvironmentStatuses({
 }) {
   if (!environments.length) return null;
   return (
-    <SettingsSection title="Current environment status">
+    <SettingsSection title="Host status">
       <SettingsCard>
         {environments.map((environment) => (
           <SettingsRow
             key={environment.kind}
-            label={environment.kind === "host" ? "Host" : "Dev container"}
+            label="Host"
             testID={`gateway-environment-${environment.kind}`}
           >
             <GatewayEnvironmentBadge environment={environment} />

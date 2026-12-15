@@ -722,19 +722,12 @@ function AddModel(props: {
   );
 }
 
-function availableIn(profile: AgentProfile): string {
-  const excluded = profile.excludedEnvironments ?? [];
-  if (excluded.length === 0) return "Host and Dev";
-  return excluded.includes("host") ? "Dev" : "Host";
-}
-
 function DetailsCard({ profile, onEdit }: { profile: AgentProfile; onEdit: () => void }) {
   const workers = profile.workerProfileIds?.length ?? (profile.workerProfileId ? 1 : 0);
   const rows: [string, string][] = [
     ["Name", profile.name],
     ["Instructions", profile.instructions?.trim() ? "Set" : "None"],
     ["Workers", workers > 0 ? `${workers}` : "None"],
-    ["Available in", availableIn(profile)],
   ];
   return (
     <View style={styles.group} testID="profile-library-details">

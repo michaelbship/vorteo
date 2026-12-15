@@ -1,6 +1,6 @@
 ### Features
 
-- Settings can remove a model gateway: **Remove** on its row, after a confirmation, marks it removed through the revision-checked settings save, its key is withdrawn from every environment, and it can be added again at a new address.
+- Settings can remove a model gateway: **Remove** on its row, after a confirmation, marks it removed through the revision-checked settings save, its key is withdrawn from the Host, and it can be added again at a new address.
 
 ### Fixes
 

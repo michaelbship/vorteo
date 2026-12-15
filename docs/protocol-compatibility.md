@@ -588,9 +588,10 @@ when it started, it answers an aware owner settings read or save with
 so strict older readers are unaffected; an older app ignores it, and an older coordinator never
 sends it. Nothing is stored. Marked `COMPAT(gatewayDefinitionsPaused)`.
 
-`server_info.features.installationGatewayAccounts` opts daemons into receiving this strict definition
-in projection. Marked `COMPAT(installationGatewayAccounts)`. Only a compatible daemon prepares the
-managed gateway binding against its current definition.
+`server_info.features.installationGatewayAccounts` opts the Home Host daemon into receiving this strict definition
+in projection. Marked `COMPAT(installationGatewayAccounts)`. The coordinator admits, projects, and delivers gateway
+definitions and keys strictly to the Home Host (never to legacy Dev containers); keyless withdrawal remains permitted
+to scrub any stale container copy. Only a compatible Host daemon prepares the managed gateway binding against its current definition.
 
 Optional `server_info.features.gatewayAccountCreation` advertises
 `provider.gateway.create_account.request` and its correlated response. Only a client with

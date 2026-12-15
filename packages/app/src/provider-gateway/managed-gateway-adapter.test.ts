@@ -30,13 +30,6 @@ const connection: ManagedGatewayReadback = {
       key: "delivered",
       catalog: { outcome: "ok", models: ["visible-model", "hidden-model", "visible-model"] },
     },
-    {
-      kind: "dev",
-      supported: false,
-      excluded: false,
-      key: "pending",
-      catalog: { outcome: "pending" },
-    },
   ],
 };
 
@@ -66,7 +59,7 @@ function fixture() {
   return { support, transport, adapter: createManagedGatewayAdapter(() => support, transport) };
 }
 
-test("checks the response capability and reads Host and an older Dev independently", async () => {
+test("checks the response capability and reads Host gateway status", async () => {
   const { adapter, transport } = fixture();
   expect(supportsManagedGatewaySettings(new Headers())).toBe(false);
   // The paused header counts only beside the gateway capability.
@@ -88,10 +81,7 @@ test("checks the response capability and reads Host and an older Dev independent
     account: {
       ...connection.definition,
       models: ["visible-model", "hidden-model"],
-      environments: [
-        { kind: "host", state: "ready", modelCount: 1 },
-        { kind: "dev", state: "update_required" },
-      ],
+      environments: [{ kind: "host", state: "ready", modelCount: 1 }],
     },
   });
   expect(transport.readAccount).toHaveBeenCalledExactlyOnceWith({
@@ -170,10 +160,7 @@ test("keeps delivery pending when the key was saved and a fresh status read fail
     outcome: "saved",
     account: {
       models: [],
-      environments: [
-        { kind: "host", state: "pending" },
-        { kind: "dev", state: "update_required" },
-      ],
+      environments: [{ kind: "host", state: "pending" }],
     },
   });
   expect(transport.setKey).toHaveBeenCalledTimes(1);

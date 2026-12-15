@@ -2217,7 +2217,8 @@ export function createInstallationServer(
     else snapshot.settings.paidUsage ??= structuredClone(UNSET_PAID_USAGE);
     const automaticAware = req.query.automaticPrimary === "1";
     if (!automaticAware) withoutAutomaticPolicy(snapshot.settings);
-    if (req.query.gatewayAccounts !== "1") withoutGatewayAccounts(snapshot.settings);
+    if (kind !== "host" || req.query.gatewayAccounts !== "1")
+      withoutGatewayAccounts(snapshot.settings);
     res.json({
       installationId: config.public.installationId,
       serverId: agent.serverId,

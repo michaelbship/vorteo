@@ -153,23 +153,20 @@ describe("managed gateway owner endpoints", () => {
     }
   });
 
-  it("leaves an older Dev unbound and showing update required, then binds it once updated", async () => {
-    const dev: Runtime = { serverId: "dev", kind: "dev", supported: false, entries: undefined };
-    const { adapter, current, send } = setup(() => [hostRuntime, dev]);
+  it("leaves an unsupported Host unbound and showing update required, then binds it once updated", async () => {
+    const host: Runtime = { serverId: "mac", kind: "host", supported: false, entries: undefined };
+    const { adapter, current, send } = setup(() => [host]);
     send.mockImplementation(async () => new Response(null, { status: 204 }));
     await expect(adapter.ports.save({ ...draft, hiddenModels: [], key })).resolves.toMatchObject({
       outcome: "saved",
       account: {
-        environments: [
-          { kind: "host", state: "pending" },
-          { kind: "dev", state: "update_required" },
-        ],
+        environments: [{ kind: "host", state: "update_required" }],
       },
     });
     const saved = () => current().settings!.providerDefinitions!.find((p) => p.id === definitionId);
-    expect(saved()?.bindings).toEqual({ mac: binding });
+    expect(saved()?.bindings).toEqual({});
 
-    dev.supported = true;
+    host.supported = true;
     await expect(
       adapter.ports.save({
         mode: "update",
@@ -181,7 +178,7 @@ describe("managed gateway owner endpoints", () => {
         hiddenModels: [],
       }),
     ).resolves.toMatchObject({ outcome: "saved" });
-    expect(saved()?.bindings).toEqual({ mac: binding, dev: binding });
+    expect(saved()?.bindings).toEqual({ mac: binding });
   });
 
   it("recognizes a committed creation and refuses an update through a stale revision", async () => {

@@ -102,6 +102,8 @@ export class GatewayKeyDeliveryService {
       return;
     }
 
+    if (authority.environment !== "host") throw new ProviderSecretsDeliveryError();
+
     const exclusions = authority.settings.resourceExclusions[serverId]?.providerIds ?? [];
     if (
       !match ||

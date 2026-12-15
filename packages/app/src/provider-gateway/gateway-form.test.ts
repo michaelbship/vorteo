@@ -11,10 +11,7 @@ const account: GatewayAccount = {
   plainHttp: false,
   models: ["model-a", "model-b"],
   hiddenModels: ["model-b"],
-  environments: [
-    { kind: "host", state: "ready", modelCount: 1 },
-    { kind: "dev", state: "update_required" },
-  ],
+  environments: [{ kind: "host", state: "ready", modelCount: 1 }],
 };
 
 function mockPorts() {
@@ -59,7 +56,7 @@ test("tests the typed key without writing and saves only the selected advertised
   expect(await form.save()).toBeNull();
 });
 
-test("keeps the saved key on a same-address edit and reports Host and Dev independently", async () => {
+test("keeps the saved key on a same-address edit and preserves Host status", async () => {
   const ports = mockPorts();
   const form = openGatewayForm({ mode: "update", account }, ports);
   form.setName("New name");

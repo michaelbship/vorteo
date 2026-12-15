@@ -418,10 +418,10 @@ export class InstallationSettingsService {
   }
 
   /**
-   * A gateway saved while an environment was offline or not yet updated has no binding there.
-   * Once that environment's daemon reports gateway support, add the binding the app would have
-   * saved, so the owner does not have to save the gateway again. Only environments that are
-   * missing a binding are asked.
+   * A gateway saved while the Host was offline or not yet updated has no binding there.
+   * Once the Host daemon reports gateway support, add the binding the app would have
+   * saved, so the owner does not have to save the gateway again. Gateways stay strictly
+   * on the Home Host and are never bound to legacy Dev containers.
    */
   private async bindGatewayAccounts(unavailable: ReadonlySet<string>): Promise<void> {
     const previous = this.snapshot();
@@ -429,9 +429,13 @@ export class InstallationSettingsService {
     const definitions = previous.settings.providerDefinitions;
     const ready: string[] = [];
     for (const environment of this.environments) {
-      if (unavailable.has(environment.serverId) || !environment.supportsGatewayAccounts) continue;
+      if (
+        environment.kind !== "host" ||
+        unavailable.has(environment.serverId) ||
+        !environment.supportsGatewayAccounts
+      )
+        continue;
       if (!gatewayBindingsMissing(definitions, environment.serverId)) continue;
-      // KNOWN-LIMITATION(gateway-dev-unsupported-recheck): an environment without gateway support is asked again every pass while a gateway is unbound there; accepted because the question is a local read on the existing connection; to close: remember the answer per daemon connection and ask again only after a reconnect.
       if (await environment.supportsGatewayAccounts().catch(() => false))
         ready.push(environment.serverId);
     }
@@ -1255,10 +1259,12 @@ export class InstallationSettingsService {
     const next = this.snapshot();
     // Keep applying unrelated settings, but never report a missing account as synchronized.
     if (error === null && next.settings?.providerDefinitions) {
+      const environmentKind = this.environments.find((item) => item.serverId === serverId)?.kind;
       const complete = installationAccountBindingsComplete(
         next.settings.providerDefinitions,
         serverId,
         next.settings.resourceExclusions[serverId]?.providerIds,
+        environmentKind,
       );
       if (!complete) error = "account_binding_unavailable";
     }

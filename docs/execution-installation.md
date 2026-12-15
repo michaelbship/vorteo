@@ -663,7 +663,7 @@ Model gateway accounts ship with these accepted limitations. Each is marked in t
 - `gateway-no-session-host`: gateway threads run in the daemon process and stop at a daemon restart.
 - `gateway-key-loss-without-reconnect`: a lost key file is re-delivered after the Host reconnects (as it does after a restore or restart) or when the owner saves the key again, not while the Host stays connected.
 - `gateway-missing-key-status`, `gateway-key-store-unusable-display`: a missing key shows as "error"; an unusable key folder shows in Settings as "unreachable".
-- `gateway-receipt-check-order`, `gateway-binding-refusal-visibility`, `gateway-dev-unsupported-recheck`, `gateway-pay-per-use-detection`: coordinator bookkeeping and classification details, described in the change notes.
+- `gateway-receipt-check-order`, `gateway-binding-refusal-visibility`, `gateway-pay-per-use-detection`: coordinator bookkeeping and classification details, described in the change notes.
 
 ### Host release dependencies and retention
 

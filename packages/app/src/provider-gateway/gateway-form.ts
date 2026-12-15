@@ -1,4 +1,4 @@
-export type GatewayEnvironmentStatus = { kind: "host" | "dev" } & (
+export type GatewayEnvironmentStatus = { kind: "host" } & (
   | { state: "ready"; modelCount: number }
   | {
       state:

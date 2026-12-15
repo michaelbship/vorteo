@@ -47,7 +47,7 @@ function useGatewayRuntime(
   const connected = useHostRuntimeIsConnected(id);
   const delivery = useHostFeature(id, "gatewayKeyDelivery");
   const supported = creation && installationAccounts && delivery;
-  const kind: GatewayEnvironmentRuntime["kind"] = environment?.kind === "host" ? "host" : "dev";
+  const kind: GatewayEnvironmentRuntime["kind"] = "host";
   const { entries } = useProvidersSnapshot(id || null, {
     enabled: ownerUnlocked && supported && connected,
   });
@@ -67,12 +67,8 @@ export function ManagedGatewaySettings({
     environments.find((item) => item.kind === "host"),
     ownerUnlocked,
   );
-  const dev = useGatewayRuntime(
-    environments.find((item) => item.kind === "container"),
-    ownerUnlocked,
-  );
   const [form, setForm] = useState<GatewayFormSnapshot | null>(null);
-  const runtimes = useMemo(() => [host, dev].filter((runtime) => runtime !== null), [host, dev]);
+  const runtimes = useMemo(() => (host ? [host] : []), [host]);
   const coordinatorSupported = snapshot.gatewayAccountsSupported === true;
   const paused = snapshot.gatewayDefinitionsPaused === true;
   // On a phone the section title keeps the whole line, and the button takes its own row below it,
@@ -157,7 +153,7 @@ export function ManagedGatewaySettings({
         const confirmed = await confirmDialog({
           title: `Remove ${account.name}?`,
           message:
-            "Threads can no longer use this gateway. Its key is taken off each environment when Vorteo next reaches it, so an environment that is offline now loses the key when it reconnects. To use the gateway again, or at a new address, add it again with its key.",
+            "Threads can no longer use this gateway. Its key is removed from this Host when Vorteo next reaches it, so if the Host is offline now it loses the key when it reconnects. To use the gateway again, or at a new address, add it again with its key.",
           confirmLabel: "Remove",
           destructive: true,
         });

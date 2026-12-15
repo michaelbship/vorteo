@@ -361,9 +361,17 @@ posixTest(
         secrets: [{ name: "GATEWAY_API_KEY", last4: null, source: "owner" }],
         environments: [
           { serverId: "host", status: "delivered" },
-          { serverId: "dev", status: "delivered" },
+          { serverId: "dev", status: "excluded" },
         ],
       });
+      expect(
+        h.deliveries.some(
+          (delivery) =>
+            delivery.kind === "gateway" &&
+            delivery.serverId === "dev" &&
+            delivery.values.key !== undefined,
+        ),
+      ).toBe(false);
       const first = h.deliveries.find((delivery) => delivery.kind === "gateway");
       expect(first).toMatchObject({
         values: { address: GATEWAY_ADDRESS, key: KEY },
@@ -386,22 +394,34 @@ posixTest(
   },
 );
 
-posixTest("an address edit withdraws each working copy before sending a replacement", async () => {
+posixTest("an address edit withdraws the Host copy before sending a replacement", async () => {
   const h = harness(undefined, {}, true);
   try {
     expect((await h.call("set", setGateway)).status).toBe(200);
     await h.runtime.reconcile();
+    expect(h.copies.get("dev")).toBeUndefined();
     h.snapshot.revision = 5;
     h.gatewaySetup.address = REBIND_ADDRESS;
-    h.refuseWithdrawal.add("dev");
+    h.refuseWithdrawal.add("host");
     await h.runtime.invalidateGatewayAddress("gateway", GATEWAY_ADDRESS, 5);
-    expect(h.runtime.gatewayAddressWithdrawalComplete("gateway", "dev", h.gatewayId)).toBe(false);
+    expect(h.runtime.gatewayAddressWithdrawalComplete("gateway", "host", h.gatewayId)).toBe(false);
     const noKey = await h.call("read", readGateway);
     expect(JSON.parse(noKey.text).definitions[0]).toMatchObject({ secrets: [], ready: false });
     expect(
       (await h.call("set", { ...setGateway, expectedRevision: 5, value: REPLACEMENT_KEY })).status,
     ).toBe(200);
     await h.runtime.reconcile();
+    const blocked = h.deliveries.filter(
+      (delivery) => delivery.kind === "gateway" && delivery.policyRevision === 5,
+    );
+    expect(
+      blocked
+        .filter((delivery) => delivery.serverId === "host")
+        .every((delivery) => !delivery.values.key),
+    ).toBe(true);
+    expect(h.runtime.gatewayAddressWithdrawalComplete("gateway", "host", h.gatewayId)).toBe(false);
+    h.refuseWithdrawal.delete("host");
+    h.advanceClock();
     await h.runtime.reconcile();
     const current = h.deliveries.filter(
       (delivery) => delivery.kind === "gateway" && delivery.policyRevision === 5,
@@ -416,17 +436,9 @@ posixTest("an address edit withdraws each working copy before sending a replacem
     expect(hostReplacement).toBeDefined();
     expect(hostReplacement!.revision).toBeGreaterThan(hostRevocation!.revision);
     expect(hostReplacement!.values.address).toBe(REBIND_ADDRESS);
-    expect(
-      current
-        .filter((delivery) => delivery.serverId === "dev")
-        .every((delivery) => !delivery.values.key),
-    ).toBe(true);
+    expect(h.copies.get("host")).toEqual({ address: REBIND_ADDRESS, key: REPLACEMENT_KEY });
+    expect(h.copies.get("dev")).toBeUndefined();
     expect(h.runtime.gatewayAddressWithdrawalComplete("gateway", "host", h.gatewayId)).toBe(true);
-    expect(h.runtime.gatewayAddressWithdrawalComplete("gateway", "dev", h.gatewayId)).toBe(false);
-    h.refuseWithdrawal.delete("dev");
-    await h.runtime.reconcile();
-    expect(h.copies.get("dev")).toEqual({ address: REBIND_ADDRESS, key: REPLACEMENT_KEY });
-    expect(h.runtime.gatewayAddressWithdrawalComplete("gateway", "dev", h.gatewayId)).toBe(true);
   } finally {
     h.close();
   }
@@ -502,20 +514,23 @@ posixTest(
         expect(record(after, id).gateway?.fenceRevision).toBeUndefined();
         expect(digest(record(after, id).secrets.GATEWAY_API_KEY?.value)).toBe(digest(ownKey[id]));
         expect(
-          record(after, id).targets.every(
-            (target) => target.applied && !target.excluded && !target.gatewayWithdrawal,
-          ),
-        ).toBe(true);
+          record(after, id).targets.find((target) => target.serverId === "host"),
+        ).toMatchObject({ applied: true, excluded: false });
+        expect(record(after, id).targets.find((target) => target.serverId === "dev")).toMatchObject(
+          { applied: true, excluded: true },
+        );
       }
       const redelivered = sinceThen(atBump);
-      // No withdrawal or empty delivery, every one at the new revision.
-      expect(redelivered.every((delivery) => delivery.values.key !== undefined)).toBe(true);
+      const hostRedelivered = redelivered.filter((delivery) => delivery.serverId === "host");
+      const devRedelivered = redelivered.filter((delivery) => delivery.serverId === "dev");
+      // Host gets each gateway's key once at the new revision; Dev never receives a key.
+      expect(hostRedelivered.every((delivery) => delivery.values.key !== undefined)).toBe(true);
+      expect(devRedelivered.every((delivery) => delivery.values.key === undefined)).toBe(true);
       expect(redelivered.every((delivery) => delivery.policyRevision === 5)).toBe(true);
-      // Each gateway's own key, exactly once to each environment, and to its own binding only.
       expect(
-        redelivered.map((delivery) => `${delivery.definitionId}:${delivery.serverId}`).sort(),
-      ).toEqual(["gateway-2:dev", "gateway-2:host", "gateway:dev", "gateway:host"]);
-      for (const delivery of redelivered) {
+        hostRedelivered.map((delivery) => `${delivery.definitionId}:${delivery.serverId}`).sort(),
+      ).toEqual(["gateway-2:host", "gateway:host"]);
+      for (const delivery of hostRedelivered) {
         expect(digest(delivery.values.key)).toBe(digest(ownKey[delivery.definitionId]));
         expect(delivery.providerId).toBe(ownProvider[delivery.definitionId]);
       }
@@ -528,7 +543,7 @@ posixTest(
       expect(readFileSync(h.keyFile, "utf8")).toBe(settled);
 
       // A revision change while the Host is away: its re-delivery stays pending and is retried,
-      // never dropped and never turned into a withdrawal; Dev gets its copies meanwhile.
+      // never dropped and never turned into a withdrawal; Dev stays excluded and gets no keys.
       h.refuseDelivery.add("host");
       const atAway = h.deliveries.length;
       h.snapshot.revision = 6;
@@ -542,9 +557,8 @@ posixTest(
         const host = record(away, id).targets.find((target) => target.serverId === "host")!;
         expect(host.applied).toBe(false);
         expect(host.gatewayWithdrawal).toBeFalsy();
-        expect(record(away, id).targets.find((target) => target.serverId === "dev")!.applied).toBe(
-          true,
-        );
+        const dev = record(away, id).targets.find((target) => target.serverId === "dev")!;
+        expect(dev.excluded).toBe(true);
       }
       const hostAttempts = sinceThen(atAway).filter((delivery) => delivery.serverId === "host");
       expect(hostAttempts.length).toBeGreaterThanOrEqual(4); // both gateways, tried and retried
@@ -553,10 +567,15 @@ posixTest(
       await h.runtime.reconcile();
       for (const id of ["gateway", "gateway-2"])
         expect(record(records(), id).targets.every((target) => target.applied)).toBe(true);
-      const landed = sinceThen(atAway);
+      const landed = sinceThen(atAway).filter((delivery) => delivery.serverId === "host");
       expect(landed.every((delivery) => delivery.values.key !== undefined)).toBe(true);
       for (const delivery of landed)
         expect(digest(delivery.values.key)).toBe(digest(ownKey[delivery.definitionId]));
+      expect(
+        sinceThen(atAway)
+          .filter((delivery) => delivery.serverId === "dev")
+          .every((delivery) => delivery.values.key === undefined),
+      ).toBe(true);
     } finally {
       h.close();
     }
@@ -576,7 +595,8 @@ posixTest("a later edit back to a previous address never revives its old key", a
     await h.runtime.reconcile();
     expect(h.copies.size).toBe(0);
     const current = h.deliveries.filter((delivery) => delivery.policyRevision === 6);
-    expect(current).toHaveLength(2);
+    expect(current.length).toBeGreaterThanOrEqual(1);
+    expect(current.some((delivery) => delivery.serverId === "host")).toBe(true);
     expect(current.every((delivery) => delivery.kind === "gateway" && !delivery.values.key)).toBe(
       true,
     );
@@ -587,19 +607,40 @@ posixTest("a later edit back to a previous address never revives its old key", a
 });
 
 posixTest(
-  "gateway exclusion and removal withdraw copies without changing the other environment's key",
+  "gateway exclusion and removal withdraw the Host copy and actively withdraw any stale Dev copy",
   async () => {
     const h = harness(undefined, {}, true);
     try {
       expect((await h.call("set", setGateway)).status).toBe(200);
       await h.runtime.reconcile();
-      h.snapshot.revision = 5;
-      h.snapshot.settings.resourceExclusions.dev = { providerIds: ["gateway"] };
-      await h.runtime.reconcile();
-      expect(h.copies.get("dev")).toBeUndefined();
       expect(h.copies.get("host")).toEqual({ address: GATEWAY_ADDRESS, key: KEY });
+      expect(h.copies.get("dev")).toBeUndefined();
+
+      // Simulate a stale Dev gateway copy recorded by an earlier coordinator release before this cut.
+      h.copies.set("dev", { address: GATEWAY_ADDRESS, key: KEY });
+      const raw = JSON.parse(readFileSync(h.keyFile, "utf8")) as GatewayRecord[];
+      const devTarget = raw[0]!.targets.find((target) => target.serverId === "dev")!;
+      devTarget.excluded = false;
+      devTarget.applied = true;
+      writeFileSync(h.keyFile, JSON.stringify(raw, null, 2), { mode: 0o600 });
+      await h.reopen().reconcile();
+      expect(h.copies.get("dev")).toBeUndefined();
       expect(
-        JSON.parse((await h.call("read", readGateway)).text).definitions[0].environments[1],
+        h.deliveries.some(
+          (delivery) =>
+            delivery.kind === "gateway" &&
+            delivery.serverId === "dev" &&
+            delivery.values.key === undefined,
+        ),
+      ).toBe(true);
+      expect(h.copies.get("host")).toEqual({ address: GATEWAY_ADDRESS, key: KEY });
+
+      h.snapshot.revision = 5;
+      h.snapshot.settings.resourceExclusions.host = { providerIds: ["gateway"] };
+      await h.runtime.reconcile();
+      expect(h.copies.get("host")).toBeUndefined();
+      expect(
+        JSON.parse((await h.call("read", readGateway)).text).definitions[0].environments[0],
       ).toMatchObject({ status: "excluded" });
 
       h.snapshot.revision = 6;
@@ -670,9 +711,13 @@ posixTest(
   },
 );
 
-test("ordinary key delivery capability does not authorize sending a gateway key to older Dev", async () => {
+test("gateway keys are delivered strictly to Host and never sent to Dev even with gateway capabilities", async () => {
   const h = harness(
-    { installationSettingsAuthority: true, providerSecretDelivery: true },
+    {
+      installationSettingsAuthority: true,
+      providerSecretDelivery: true,
+      gatewayKeyDelivery: true,
+    },
     {},
     true,
   );
@@ -681,13 +726,13 @@ test("ordinary key delivery capability does not authorize sending a gateway key 
     await h.runtime.reconcile();
     expect(
       h.deliveries
-        .filter((delivery) => delivery.kind === "gateway")
+        .filter((delivery) => delivery.kind === "gateway" && delivery.values.key !== undefined)
         .map((delivery) => delivery.serverId),
     ).toEqual(["host"]);
     const status = JSON.parse((await h.call("read", readGateway)).text).definitions[0];
     expect(status.environments[1]).toMatchObject({
-      status: "failed",
-      message: "Update Dev container to receive shared keys.",
+      serverId: "dev",
+      status: "excluded",
     });
   } finally {
     h.close();

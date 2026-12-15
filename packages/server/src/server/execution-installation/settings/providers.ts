@@ -1,3 +1,4 @@
+import type { ExecutionEnvironmentKind } from "@getpaseo/protocol/execution-installation";
 import type { InstallationSettings } from "@getpaseo/protocol/installation-settings";
 import type { PluginListItem } from "@getpaseo/protocol/messages";
 import { isDeepStrictEqual } from "node:util";
@@ -166,10 +167,14 @@ export function installationAccountBindingsComplete(
   definitions: readonly InstallationProvider[],
   serverId: string,
   excludedIds: readonly string[] = [],
+  environmentKind?: ExecutionEnvironmentKind,
 ): boolean {
   return definitions.every((definition) => {
     const inactive = definition.removed || definition.policy.enabled === false;
     if (inactive || excludedIds.includes(definition.id)) return true;
+    // Model gateway accounts live strictly on the Home Host; legacy Dev containers are never bound.
+    if (environmentKind === "container" && definition.accountSetup?.provider === "gateway")
+      return true;
     // An environment's built-in provider entry (local id equal to its type, no account)
     // belongs to that environment by identity; another environment can never be missing it.
     // A named account, even one defined in a single environment, still needs every binding.

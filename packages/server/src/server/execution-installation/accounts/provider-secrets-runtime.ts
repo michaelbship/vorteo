@@ -95,8 +95,8 @@ interface RuntimeOverrides {
    * costs no handshake, and a new connection (a daemon restart or reconnect) is the reason to
    * look. Without it every check opens its own connection.
    */
-  connect?: (kind: "host" | "container") => Promise<GatewayKeyReader>;
-  gatewayKeyMissing?: (kind: "host" | "container", providerId: string) => Promise<boolean>;
+  connect?: (kind: "host") => Promise<GatewayKeyReader>;
+  gatewayKeyMissing?: (kind: "host", providerId: string) => Promise<boolean>;
   now?: () => Date;
   /** Warnings that name a failure class only, never a path or a key. */
   warn?: (message: string) => void;
@@ -147,10 +147,10 @@ interface DaemonKeyView {
  */
 // KNOWN-LIMITATION(gateway-key-loss-without-reconnect): a key file lost while the daemon stays connected is not noticed until the daemon reconnects or the owner saves the key again; accepted because a restore restarts the daemon and the owner's re-save delivers again; to close: have the daemon push a gateway_key_missing change to the coordinator, or re-read on a slow timer.
 export function createGatewayKeyMissingCheck(
-  connect: (kind: "host" | "container") => Promise<GatewayKeyReader>,
+  connect: (kind: "host") => Promise<GatewayKeyReader>,
   now: () => number = Date.now,
 ) {
-  const views = new Map<"host" | "container", DaemonKeyView>();
+  const views = new Map<"host", DaemonKeyView>();
   const retries = new Map<string, { attempts: number; nextAt: number }>();
   const settled = (entry: { status?: string } | undefined) =>
     entry !== undefined && entry.status !== "loading";
@@ -172,7 +172,7 @@ export function createGatewayKeyMissingCheck(
   }
 
   return {
-    async missing(kind: "host" | "container", providerId: string): Promise<boolean> {
+    async missing(kind: "host", providerId: string): Promise<boolean> {
       const client = await connect(kind);
       try {
         const info = client.getLastServerInfoMessage();
@@ -203,7 +203,7 @@ export function createGatewayKeyMissingCheck(
       }
     },
     /** The daemon accepted this account's key: it is no longer missing on this connection. */
-    delivered(kind: "host" | "container", providerId: string) {
+    delivered(kind: "host", providerId: string) {
       views.get(kind)?.entries.set(providerId, { status: "ready" });
       retries.delete(`${kind}\0${providerId}`);
     },
@@ -282,6 +282,7 @@ export function createProviderSecretsRuntime(
           providerId,
           excluded:
             removed ||
+            (kind === "gateway" && environment(serverId)?.kind !== "host") ||
             selected.policy.enabled === false ||
             Boolean(
               snapshot.settings?.resourceExclusions[serverId]?.providerIds?.includes(selected.id),
@@ -294,6 +295,8 @@ export function createProviderSecretsRuntime(
   ) {
     const target = environment(delivery.serverId);
     if (!target) throw new ProviderSecretsDeliveryError();
+    if (delivery.kind === "gateway" && delivery.values.key !== undefined && target.kind !== "host")
+      throw new ProviderSecretsDeliveryError();
     if (Object.keys(delivery.values).length > 0) readiness(target.kind);
     if (!isDeepStrictEqual(config, configuration)) throw new ProviderSecretsDeliveryError();
     const capability = delivery.kind
@@ -322,8 +325,8 @@ export function createProviderSecretsRuntime(
     if (!response.ok) throw new ProviderSecretsDeliveryError();
     const receipt = ProviderSecretsReceiptSchema.parse(await response.json());
     // KNOWN-LIMITATION(gateway-receipt-check-order): "handled" is recorded here, before the authority checks that the receipt matches the delivery; accepted because a mismatched receipt is refused there and the daemon's next reconnect reads the key state again; to close: record "handled" only after the authority accepts the receipt, through a callback from the gateway authority.
-    if (delivery.kind === "gateway" && delivery.values.key !== undefined)
-      keyCheck.delivered(target.kind, delivery.providerId);
+    if (delivery.kind === "gateway" && delivery.values.key !== undefined && target.kind === "host")
+      keyCheck.delivered("host", delivery.providerId);
     return receipt;
   }
   const authority = new ProviderSecretsAuthority({
@@ -474,7 +477,7 @@ export function createProviderSecretsRuntime(
         readEnvironment: async () => ({}),
         gatewayKeyMissing: async (serverId, providerId) => {
           const target = environment(serverId);
-          return target ? gatewayKeyMissing(target.kind, providerId) : false;
+          return target?.kind === "host" ? gatewayKeyMissing("host", providerId) : false;
         },
         deliver,
         now: overrides.now ?? (() => new Date()),

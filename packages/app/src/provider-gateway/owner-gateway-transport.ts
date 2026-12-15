@@ -23,7 +23,7 @@ export function isManagedGatewayDefinition(
 
 export interface GatewayEnvironmentRuntime {
   serverId: string;
-  kind: "host" | "dev";
+  kind: "host";
   supported: boolean;
   entries: readonly ProviderSnapshotEntry[] | undefined;
 }
@@ -132,8 +132,7 @@ function applyGatewayDraft(
 }
 
 /**
- * Bind only environments whose daemon can hold a gateway account. An older Dev stays unbound and
- * shows "update required"; a later save binds it once it has been updated. Saved bindings stay.
+ * Bind only the Host daemon when it supports model gateway accounts. Saved bindings stay.
  */
 function gatewayBindings(
   existing: Record<string, string> | undefined,
@@ -141,8 +140,8 @@ function gatewayBindings(
   runtimes: readonly GatewayEnvironmentRuntime[],
 ): Record<string, string> {
   const bindings = { ...existing };
-  for (const { serverId, supported } of runtimes)
-    if (supported && !Object.hasOwn(bindings, serverId))
+  for (const { serverId, kind, supported } of runtimes)
+    if (kind === "host" && supported && !Object.hasOwn(bindings, serverId))
       bindings[serverId] = `gateway-account-${creationId}`;
   return bindings;
 }

@@ -11,7 +11,7 @@
 ### Known limitations
 
 - `gateway-posix-only`: gateway accounts work on macOS and Linux only.
-- `gateway-key-helper-readable` now also names TLS overrides and the helper cache a repository's settings could set. The providers guide says Dev agents can read a gateway's key, and that excluding the gateway from Dev keeps it out; the delivery guide's rollback plans name the gateway step.
+- `gateway-key-helper-readable` now also names TLS overrides and the helper cache a repository's settings could set. Model gateway accounts and keys stay strictly on the Home Host; the delivery guide's rollback plans name the gateway step.
 
 ## Maintenance review
 

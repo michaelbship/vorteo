@@ -481,12 +481,14 @@ function hasAccountCreationCapabilities(
 async function prepareProviderAccountDefinition(
   client: DaemonClient,
   serverId: string,
+  environmentKind: "host" | "container",
   definition: InstallationProvider,
   assertCurrent: () => void,
 ): Promise<void> {
   validateProviderAccountSetup(definition);
   const setup = definition.accountSetup;
   if (!setup || !Object.hasOwn(definition.bindings, serverId)) return;
+  if (setup.provider === "gateway" && environmentKind !== "host") return;
   const features = client.getLastServerInfoMessage()?.features;
   // An older daemon never receives gateway definitions (see the projection filter
   // below), so its binding waits for an update instead of holding back every other
@@ -562,6 +564,7 @@ export function createInstallationSettings(
           await prepareProviderAccountDefinition(
             client,
             environment.serverId,
+            environment.kind,
             definition,
             assertCurrent,
           );
@@ -617,8 +620,9 @@ export function createInstallationSettings(
       }
     },
     async supportsGatewayAccounts() {
-      assertReady(environment.kind === "host" ? "host" : "container-daemon");
-      const client = await connect(environment.kind);
+      if (environment.kind !== "host") return false;
+      assertReady("host");
+      const client = await connect("host");
       try {
         const features = client.getLastServerInfoMessage()?.features;
         return (
@@ -737,7 +741,8 @@ export function createInstallationSettings(
         const projection = patch.installationProviderPolicy;
         if (
           projection &&
-          client.getLastServerInfoMessage()?.features?.installationGatewayAccounts !== true
+          (environment.kind !== "host" ||
+            client.getLastServerInfoMessage()?.features?.installationGatewayAccounts !== true)
         ) {
           patch = {
             ...patch,

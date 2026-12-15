@@ -2,7 +2,7 @@
 
 - Add model gateway accounts: in Settings under Providers, **Add model gateway** takes a LiteLLM-compatible gateway's address and key, tests them, and saves an account whose models a thread can use.
 - Keep provider keys in a private host key store in each daemon's home, handed only to their own account and only for the address they were saved for.
-- The installation coordinator keeps each gateway key in its own state and delivers it to every environment that may use it; removing the gateway withdraws the key.
+- The installation coordinator keeps each gateway key in its own state and delivers it to the Home Host; removing the gateway withdraws the key.
 
 ### Fixes
 
