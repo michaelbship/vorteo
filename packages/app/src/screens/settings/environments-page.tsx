@@ -179,9 +179,9 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
           <View style={styles.migrationBanner}>
             <Text style={styles.migrationTitle}>Legacy Dev container</Text>
             <Text style={settingsStyles.rowHint}>
-              Legacy Dev environments have been replaced by Workers. Move your Dev conversations and
+              Legacy Dev environments have been replaced by Nodes. Move your Dev conversations and
               data to Home, then either delete the container or keep it running as a lightweight
-              Worker.
+              Node.
             </Text>
             <View style={styles.migrationActions}>
               <Button

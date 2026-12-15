@@ -402,7 +402,7 @@ test("AddProviderAccountButton shows migration guidance first for interactive OA
     document.querySelector<HTMLElement>('[data-testid="add-antigravity-account"]')!.click();
   });
   expect(document.querySelector('[data-testid="sheet"]')?.textContent).toContain(
-    "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.",
+    "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Nodes.",
   );
   expect(document.querySelector('[data-testid="sheet"]')?.textContent).not.toContain(
     "Update every installation environment",

@@ -585,7 +585,7 @@ function resolveGenericSheetGate(input: {
     input.isContainerTarget ||
     (input.inInstallation && input.interactiveGeneric && input.hasLegacyContainer)
   ) {
-    return "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Workers.";
+    return "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Nodes.";
   }
   if (!input.supported) {
     return "Update this host to add accounts here.";

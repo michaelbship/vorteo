@@ -30,11 +30,11 @@ The same product should also work for someone running agents on a home server, u
 
 The daemon can run independently of the desktop app. Clients connect to it locally or remotely, and multiple clients can use the same daemon. This separation lets you choose where the work runs and how you interact with it.
 
-For example, someone can use the relay to connect their phone with minimal setup. Someone else can run a native, Docker-free Home Host on their own machine and connect through Tailscale or SSH, then attach additional macOS or Linux machines as remote **Workers** (`vorteo-worker`) for horizontal CPU/GPU capacity without moving conversations or LLM credentials off Home. Both use the same underlying system.
+For example, someone can use the relay to connect their phone with minimal setup. Someone else can run a native, Docker-free Home Host on their own machine and connect through Tailscale or SSH, then attach additional macOS or Linux machines as remote **Vorteo Nodes** (`vorteo-node`) for horizontal CPU/GPU capacity without moving conversations or LLM credentials off Home. Both use the same underlying system.
 
 Vorteo should provide useful defaults while keeping these choices available. You should not have to adopt every part of the system to benefit from the parts you want.
 
-See [Workers](workers.md) for horizontal execution, [host and container execution](execution-installation.md) for managed installations, the [connectivity guide](https://paseo.sh/docs/connectivity) for connection methods, and [architecture](architecture.md) for the system design.
+See [Vorteo Nodes](nodes.md) for horizontal execution, [host and container execution](execution-installation.md) for managed installations, the [connectivity guide](https://paseo.sh/docs/connectivity) for connection methods, and [architecture](architecture.md) for the system design.
 
 ## Freedom, ownership, and privacy
 

@@ -58,12 +58,12 @@ interface NodeCliOptions extends CommandOptions {
 }
 
 export function createNodeCommand(): Command {
-  const node = new Command("worker")
-    .alias("node")
-    .description("Manage remote Workers (vorteo-worker daemons) connected to this Vorteo Host");
+  const node = new Command("node")
+    .alias("worker")
+    .description("Manage remote Vorteo Nodes (vorteo-node daemons) connected to this Vorteo Host");
 
   addJsonAndDaemonHostOptions(
-    node.command("ls").description("List connected Workers and their health"),
+    node.command("ls").description("List connected Nodes and their health"),
   ).action(
     withOutput(
       async (options: NodeCliOptions, _command: Command): Promise<CommandResult<NodeSummary>> => {
@@ -132,11 +132,11 @@ export function createNodeCommand(): Command {
   addJsonAndDaemonHostOptions(
     node
       .command("register")
-      .description("Pin and register a linked Worker certificate and endpoint")
-      .requiredOption("--label <name>", "Display label for the Worker")
-      .requiredOption("--endpoint <host:port>", "Tailscale address and port of the Worker")
-      .requiredOption("--cert-file <path>", "Path to the Worker's PEM certificate (node.crt)")
-      .option("--node-id <id>", "Explicit node ID from `vorteo-worker link` output")
+      .description("Pin and register a linked Node certificate and endpoint")
+      .requiredOption("--label <name>", "Display label for the Node")
+      .requiredOption("--endpoint <host:port>", "Tailscale address and port of the Node")
+      .requiredOption("--cert-file <path>", "Path to the Node's PEM certificate (node.crt)")
+      .option("--node-id <id>", "Explicit node ID from `vorteo-node link` output")
       .option("--profile <profile>", "full-user | scoped-user", "full-user")
       .option("--direction <dir>", "inbound | outbound | both", "inbound")
       .option("--replace", "Explicitly replace an existing registered node's certificate"),
@@ -265,11 +265,11 @@ export function createNodeCommand(): Command {
   addJsonAndDaemonHostOptions(
     node
       .command("update")
-      .argument("<nodeId>", "Worker ID")
+      .argument("<nodeId>", "Node ID")
       .option("--tag <tag>", "Specific published node-* release tag")
       .option("--channel <channel>", "Release channel: beta | stable")
-      .option("--dry-run", "Verify signed manifest availability without restarting the Worker")
-      .description("Trigger a signed, drain-safe self-update on a linked Worker"),
+      .option("--dry-run", "Verify signed manifest availability without restarting the Node")
+      .description("Trigger a signed, drain-safe self-update on a linked Node"),
   ).action(
     withOutput(
       async (

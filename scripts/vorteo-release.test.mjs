@@ -566,15 +566,15 @@ test("public release notes require an executive summary instead of concatenated 
     assert.throws(() => curatedReleaseNotes(notes), /release|Release/);
 });
 
-test("new releases upload both install.sh and install-worker.sh from the tagged commit", () => {
+test("new releases upload install.sh, install-node.sh, and compat install-worker.sh from the tagged commit", () => {
   const { clone } = fixture();
   writeFileSync(path.join(clone, "install.sh"), "#!/usr/bin/env bash\necho host\n");
   mkdirSync(path.join(clone, "scripts", "vorteo-node"), { recursive: true });
   writeFileSync(
-    path.join(clone, "scripts", "vorteo-node", "install-worker.sh"),
-    "#!/usr/bin/env bash\necho worker\n",
+    path.join(clone, "scripts", "vorteo-node", "install-node.sh"),
+    "#!/usr/bin/env bash\necho node\n",
   );
-  run(clone, "add", "install.sh", "scripts/vorteo-node/install-worker.sh");
+  run(clone, "add", "install.sh", "scripts/vorteo-node/install-node.sh");
   run(clone, "commit", "-m", "Add installer scripts");
   const commit = run(clone, "rev-parse", "HEAD");
 
@@ -594,9 +594,14 @@ test("new releases upload both install.sh and install-worker.sh from the tagged 
   const createArgs = calls[1].args;
   assert.deepEqual(createArgs.slice(0, 3), ["release", "create", "release-26.12.1500"]);
   const uploadedNames = createArgs
-    .filter((arg) => arg.endsWith("/install.sh") || arg.endsWith("/install-worker.sh"))
+    .filter(
+      (arg) =>
+        arg.endsWith("/install.sh") ||
+        arg.endsWith("/install-node.sh") ||
+        arg.endsWith("/install-worker.sh"),
+    )
     .map((arg) => path.basename(arg));
-  assert.deepEqual(uploadedNames, ["install.sh", "install-worker.sh"]);
+  assert.deepEqual(uploadedNames, ["install.sh", "install-node.sh", "install-worker.sh"]);
 });
 
 test("stable promotion reuses the beta page and preserves its assets and immutable tags", () => {

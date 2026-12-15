@@ -1,4 +1,4 @@
-// Package cli implements the unified vorteo-worker command-line interface and installer UX.
+// Package cli implements the unified vorteo-node command-line interface and installer UX.
 package cli
 
 import (
@@ -53,28 +53,28 @@ func Main(args []string) int {
 		var exitErr *ExitError
 		if errors.As(err, &exitErr) {
 			if exitErr.Err != nil {
-				fmt.Fprintf(os.Stderr, "vorteo-worker: %v\n", exitErr.Err)
+				fmt.Fprintf(os.Stderr, "vorteo-node: %v\n", exitErr.Err)
 			}
 			return exitErr.Code
 		}
-		fmt.Fprintf(os.Stderr, "vorteo-worker: %v\n", err)
+		fmt.Fprintf(os.Stderr, "vorteo-node: %v\n", err)
 		return 1
 	}
 	return 0
 }
 
 func defaultStateDir() string {
-	if v := os.Getenv("VORTEO_WORKER_STATE"); v != "" {
+	if v := os.Getenv("VORTEO_NODE_STATE"); v != "" {
 		return v
 	}
-	if v := os.Getenv("VORTEO_NODE_STATE"); v != "" {
+	if v := os.Getenv("VORTEO_WORKER_STATE"); v != "" {
 		return v
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".vorteo-node")
 }
 
-// reorderFlagsFirst allows POSIX-style `vorteo-worker link <token> --state ...` flags after positionals.
+// reorderFlagsFirst allows POSIX-style `vorteo-node link <token> --state ...` flags after positionals.
 func reorderFlagsFirst(args []string) []string {
 	var flags, pos []string
 	for i := 0; i < len(args); i++ {
@@ -96,7 +96,7 @@ func reorderFlagsFirst(args []string) []string {
 	return append(flags, pos...)
 }
 
-// Run dispatches vorteo-worker subcommands.
+// Run dispatches vorteo-node subcommands.
 func Run(args []string) error {
 	if len(args) == 0 {
 		printUsage()
@@ -104,10 +104,8 @@ func Run(args []string) error {
 	}
 	switch args[0] {
 	case "version", "--version", "-V":
-		// Keep legacy "vorteo-node <ver>" token in output so older binaries performing
-		// `vorteo-node update apply` health checks recognize the upgraded binary.
-		fmt.Printf("vorteo-worker %s (vorteo-node %s, %s/%s, wire v%d)\n",
-			daemon.BuildVersion, daemon.BuildVersion, runtime.GOOS, runtime.GOARCH, protocol.WireVersion)
+		fmt.Printf("vorteo-node %s (%s/%s, wire v%d)\n",
+			daemon.BuildVersion, runtime.GOOS, runtime.GOARCH, protocol.WireVersion)
 		return nil
 	case "install":
 		return cmdInstall(args[1:])
@@ -143,23 +141,23 @@ func Run(args []string) error {
 		printUsage()
 		return nil
 	default:
-		return fmt.Errorf("unknown subcommand %q (run `vorteo-worker help`)", args[0])
+		return fmt.Errorf("unknown subcommand %q (run `vorteo-node help`)", args[0])
 	}
 }
 
 func printUsage() {
-	fmt.Println(`Usage: vorteo-worker <command> [options]
+	fmt.Println(`Usage: vorteo-node <command> [options]
 
   install    Interactive / automated setup, in-place upgrade, repair, or --demo preview
-  upgrade    Upgrade an installed Worker in place while preserving identity and peers
-  repair     Refresh service registration and verify live Worker health
-  uninstall  Stop and unregister the background Worker service
-  init       Initialize private state directory and ECDSA P-256 Worker identity
-  link       Link this Worker to a Vorteo Host using a Settings pairing token
+  upgrade    Upgrade an installed Node in place while preserving identity and peers
+  repair     Refresh service registration and verify live Node health
+  uninstall  Stop and unregister the background Node service
+  init       Initialize private state directory and ECDSA P-256 Node identity
+  link       Link this Node to a Vorteo Host using a Settings pairing token
   unlink     Immediately revoke a linked Vorteo Host
   peers      List linked Vorteo Hosts and their local grants
-  serve      Run the Worker daemon (inbound mTLS + outbound reverse-dial)
-  status     Print local Worker identity, profile, telemetry, governor, and audit head
+  serve      Run the Node daemon (inbound mTLS + outbound reverse-dial)
+  status     Print local Node identity, profile, telemetry, governor, and audit head
   doctor     Check permissions, Tailscale key expiry, Steward governor, and live health
   service    Generate a launchd plist (macOS) or systemd unit (Linux)
   audit      Verify an exported audit log against node.crt and head.json checkpoint
@@ -167,13 +165,13 @@ func printUsage() {
   update     Check or apply signed self-updates with automatic rollback
   version    Print version and wire protocol info
 
-Run 'vorteo-worker install --help' for setup, upgrade, and --demo options.`)
+Run 'vorteo-node install --help' for setup, upgrade, and --demo options.`)
 }
 
 func cmdInit(args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	stateDir := fs.String("state", defaultStateDir(), "absolute private state directory")
-	name := fs.String("name", "", "human-friendly Worker name")
+	name := fs.String("name", "", "human-friendly Node name")
 	prof := fs.String("profile", string(protocol.ProfileFullUser), "execution profile: full-user | scoped-user")
 	listen := fs.String("listen", "0.0.0.0:9443", "inbound mTLS listen address (or 'none' for outbound-only)")
 	auditMode := fs.String("audit-mode", string(protocol.AuditModeBuffered), "audit mode: buffered | strict")
@@ -190,7 +188,7 @@ func cmdInit(args []string) error {
 	}
 	resolvedProf := protocol.ExecutionProfile(strings.TrimSpace(*prof))
 	if !resolvedProf.Valid() {
-		return fmt.Errorf("invalid --profile %q: must be full-user or scoped-user (for shared multi-user machines, run one unprivileged full-user Worker per OS user account)", *prof)
+		return fmt.Errorf("invalid --profile %q: must be full-user or scoped-user (for shared multi-user machines, run one unprivileged full-user Node per OS user account)", *prof)
 	}
 	minFreeDiskBytes, err := sched.ParseByteSize(*minFreeDisk)
 	if err != nil {
@@ -260,7 +258,7 @@ func cmdInit(args []string) error {
 
 func cmdLink(args []string) error {
 	fs := flag.NewFlagSet("link", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
 	tenant := fs.String("tenant", "", "optional label/tenant identifier (defaults to hostId)")
 	roots := fs.String("roots", "", "comma-separated allowed directory roots for this Host")
 	defaultRoot := fs.String("default-root", "", "default working directory for this Host")
@@ -271,7 +269,7 @@ func cmdLink(args []string) error {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return errors.New("usage: vorteo-worker link <pairing-token> [flags]")
+		return errors.New("usage: vorteo-node link <pairing-token> [flags]")
 	}
 	maxStorageBytes, err := sched.ParseByteSize(*maxStorage)
 	if err != nil {
@@ -360,12 +358,12 @@ func cmdLink(args []string) error {
 
 func cmdUnlink(args []string) error {
 	fs := flag.NewFlagSet("unlink", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
 	if err := fs.Parse(reorderFlagsFirst(args)); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
-		return errors.New("usage: vorteo-worker unlink <hostId|fingerprint>")
+		return errors.New("usage: vorteo-node unlink <hostId|fingerprint>")
 	}
 	store, err := identity.Open(*stateDir)
 	if err != nil {
@@ -381,7 +379,7 @@ func cmdUnlink(args []string) error {
 
 func cmdPeers(args []string) error {
 	fs := flag.NewFlagSet("peers", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -396,7 +394,7 @@ func cmdPeers(args []string) error {
 
 func cmdServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -423,9 +421,9 @@ func cmdServe(args []string) error {
 				return
 			case <-sighupCh:
 				if err := d.ReloadPeers(); err != nil {
-					fmt.Fprintf(os.Stderr, "vorteo-worker: SIGHUP peer reload failed: %v\n", err)
+					fmt.Fprintf(os.Stderr, "vorteo-node: SIGHUP peer reload failed: %v\n", err)
 				} else {
-					fmt.Fprintf(os.Stderr, "vorteo-worker: reloaded peers.json (%d active peers)\n", len(store.ActivePeers()))
+					fmt.Fprintf(os.Stderr, "vorteo-node: reloaded peers.json (%d active peers)\n", len(store.ActivePeers()))
 				}
 			}
 		}
@@ -435,14 +433,14 @@ func cmdServe(args []string) error {
 	if govLabel == "" {
 		govLabel = "none"
 	}
-	fmt.Fprintf(os.Stderr, "vorteo-worker %s listening on %s (profile=%s, governor=%s, fp=%s)\n",
+	fmt.Fprintf(os.Stderr, "vorteo-node %s listening on %s (profile=%s, governor=%s, fp=%s)\n",
 		daemon.BuildVersion, store.Config().ListenAddr, store.Config().Profile, govLabel, store.FP[:16])
 	return d.Serve(ctx)
 }
 
 func cmdStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -497,7 +495,7 @@ func probeLiveHealth(store *identity.Store, timeout time.Duration) (*daemon.Heal
 	}
 	certPEM, err := store.CertPEM()
 	if err != nil {
-		return nil, fmt.Errorf("read worker certificate: %w", err)
+		return nil, fmt.Errorf("read node certificate: %w", err)
 	}
 	tlsCfg, err := store.ClientTLSConfig(store.FP, certPEM)
 	if err != nil {
@@ -512,7 +510,7 @@ func probeLiveHealth(store *identity.Store, timeout time.Duration) (*daemon.Heal
 	defer client.CloseIdleConnections()
 	resp, err := client.Get("https://" + dialAddr + "/v1/health")
 	if err != nil {
-		return nil, fmt.Errorf("dial live worker at %s: %w", dialAddr, err)
+		return nil, fmt.Errorf("dial live node at %s: %w", dialAddr, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
@@ -527,25 +525,25 @@ func probeLiveHealth(store *identity.Store, timeout time.Duration) (*daemon.Heal
 		return nil, fmt.Errorf("decode live health JSON: %w", err)
 	}
 	if !health.OK {
-		return nil, errors.New("live worker reported ok=false")
+		return nil, errors.New("live node reported ok=false")
 	}
 	if health.NodeID != cfg.NodeID {
-		return nil, fmt.Errorf("live worker nodeId mismatch (expected %s, got %s)", cfg.NodeID, health.NodeID)
+		return nil, fmt.Errorf("live node nodeId mismatch (expected %s, got %s)", cfg.NodeID, health.NodeID)
 	}
 	if health.Fingerprint != store.FP {
-		return nil, fmt.Errorf("live worker fingerprint mismatch (expected %s, got %s)", store.FP, health.Fingerprint)
+		return nil, fmt.Errorf("live node fingerprint mismatch (expected %s, got %s)", store.FP, health.Fingerprint)
 	}
 	if health.Profile != cfg.Profile {
-		return nil, fmt.Errorf("live worker profile mismatch (expected %s, got %s)", cfg.Profile, health.Profile)
+		return nil, fmt.Errorf("live node profile mismatch (expected %s, got %s)", cfg.Profile, health.Profile)
 	}
 	return &health, nil
 }
 
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
-	live := fs.Bool("live", false, "verify a live serving worker matches on-disk identity and profile")
-	expectProfile := fs.String("expect-profile", "", "require worker profile to match this value")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
+	live := fs.Bool("live", false, "verify a live serving node matches on-disk identity and profile")
+	expectProfile := fs.String("expect-profile", "", "require node profile to match this value")
 	timeout := fs.Duration("timeout", 5*time.Second, "timeout for live health probe")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -584,7 +582,7 @@ func cmdDoctor(args []string) error {
 		warnings = append(warnings, ts.Warning)
 	}
 	if len(store.ActivePeers()) == 0 {
-		warnings = append(warnings, "no active linked Vorteo Hosts yet; run `vorteo-worker link <token>`")
+		warnings = append(warnings, "no active linked Vorteo Hosts yet; run `vorteo-node link <token>`")
 	}
 	if cfg.Governor == "steward" {
 		if gov, gErr := governor.New(governor.Config{
@@ -613,7 +611,7 @@ func cmdDoctor(args []string) error {
 			liveHealth = h
 			liveReachable = true
 			if *expectProfile != "" && string(h.Profile) != *expectProfile {
-				hardErrors = append(hardErrors, fmt.Sprintf("live worker profile %q does not match expected profile %q", h.Profile, *expectProfile))
+				hardErrors = append(hardErrors, fmt.Sprintf("live node profile %q does not match expected profile %q", h.Profile, *expectProfile))
 			}
 		}
 	}
@@ -656,8 +654,8 @@ func cmdDoctor(args []string) error {
 
 func cmdService(args []string) error {
 	fs := flag.NewFlagSet("service", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
-	binPath := fs.String("binary", "", "path to vorteo-worker binary (defaults to current executable)")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
+	binPath := fs.String("binary", "", "path to vorteo-node binary (defaults to current executable)")
 	userName := fs.String("user", "", "service user account")
 	groupName := fs.String("group", "", "service primary group (e.g. staff on macOS)")
 	homeDir := fs.String("home", "", "explicit HOME environment variable for headless LaunchDaemon / systemd")
@@ -692,7 +690,7 @@ func cmdService(args []string) error {
 
 func cmdAudit(args []string) error {
 	if len(args) < 1 || args[0] != "verify" {
-		return errors.New("usage: vorteo-worker audit verify --cert <node.crt> --log <events.jsonl> [--checkpoint <head.json>]")
+		return errors.New("usage: vorteo-node audit verify --cert <node.crt> --log <events.jsonl> [--checkpoint <head.json>]")
 	}
 	fs := flag.NewFlagSet("audit verify", flag.ContinueOnError)
 	cert := fs.String("cert", "", "path to node.crt")
@@ -711,7 +709,7 @@ func cmdAudit(args []string) error {
 
 func cmdManifest(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: vorteo-worker manifest <keygen|sign|verify>")
+		return errors.New("usage: vorteo-node manifest <keygen|sign|verify>")
 	}
 	switch args[0] {
 	case "keygen":
@@ -783,11 +781,11 @@ func cmdManifest(args []string) error {
 
 func cmdUpdate(args []string) error {
 	if len(args) < 1 {
-		return errors.New("usage: vorteo-worker update <check|apply|confirm> [--state ...] [--manifest-url ...] [--pub ...] [--rollback-ttl 60s]")
+		return errors.New("usage: vorteo-node update <check|apply|confirm> [--state ...] [--manifest-url ...] [--pub ...] [--rollback-ttl 60s]")
 	}
 	sub := args[0]
 	fs := flag.NewFlagSet("update", flag.ContinueOnError)
-	stateDir := fs.String("state", defaultStateDir(), "Worker state directory")
+	stateDir := fs.String("state", defaultStateDir(), "Node state directory")
 	manifestURL := fs.String("manifest-url", "", "signed manifest URL")
 	pubHex := fs.String("pub", "", "Ed25519 public key hex")
 	rollbackTTL := fs.Duration("rollback-ttl", 60*time.Second, "health check timeout before automatic rollback")

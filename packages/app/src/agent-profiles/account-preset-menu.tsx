@@ -509,14 +509,14 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         })}
         {nodesLoading && remoteNodes.length === 0 ? (
           <Text style={styles.empty} testID="preset-nodes-loading">
-            Loading linked Workers...
+            Loading linked Nodes...
           </Text>
         ) : null}
         {liveToggleDisabled ? (
           <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
             {liveAttachDisabledReason === "password_not_configured"
-              ? "Set a daemon password on this Host to change Workers on a running thread."
-              : "Sign in directly with your daemon password to change Workers on a running thread."}
+              ? "Set a daemon password on this Host to change Nodes on a running thread."
+              : "Sign in directly with your daemon password to change Nodes on a running thread."}
           </Text>
         ) : null}
       </View>
@@ -542,7 +542,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
     ],
   );
   const environmentSummaryLabel = useMemo(() => {
-    const baseLabel = environment?.label ?? "Workers";
+    const baseLabel = environment?.label ?? "Nodes";
     const remoteCount = effectiveAttachedNodeIds.length;
     if (effectiveIncludeHost) {
       return remoteCount > 0 ? `${baseLabel} + ${remoteCount}` : baseLabel;
@@ -617,7 +617,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             ]}
             testID="preset-environment-card"
           >
-            <ColumnHeading section="environment" label="Workers" />
+            <ColumnHeading section="environment" label="Nodes" />
             <ScrollView>{environments}</ScrollView>
           </View>
           <View

@@ -21,8 +21,8 @@ Daemon-owned outbound connections and routed API scope ownership are described i
        └───────────┬───────┴──────────────────┘
                    │
             ┌──────▼──────┐        Pinned TLS 1.3 mTLS (Wire v1)        ┌────────────────────┐
-            │   Daemon    │◄───────────────────────────────────────────►│  Remote Workers    │
-            │  (Node.js)  │   Tailscale / LAN / outbound reverse-dial   │ (vorteo-worker Go) │
+            │   Daemon    │◄───────────────────────────────────────────►│   Remote Nodes     │
+            │  (Node.js)  │   Tailscale / LAN / outbound reverse-dial   │  (vorteo-node Go)  │
             └──────┬──────┘                                             └────────────────────┘
                    │
       ┌────────────┼────────────┬────────────┬────────────┐
@@ -41,7 +41,7 @@ Daemon-owned outbound connections and routed API scope ownership are described i
 - **CLI:** Terminal interface for agent workflows that can also start and manage the daemon.
 - **Desktop app:** Electron wrapper around the web app that bundles and auto-manages its own daemon.
 - **Relay:** Optional encrypted bridge for remote access without opening ports directly.
-- **Workers (`vorteo-worker`):** Optional zero-dependency Go daemons running on additional macOS or Linux machines (or converted containers) over pinned TLS 1.3 mTLS, giving Home Host threads audited remote execution, scoped filesystem access, resumable SHA-256 transfers, DRF fair-share scheduling, and OS account isolation without moving conversations or LLM credentials off Home. See [docs/workers.md](workers.md).
+- **Vorteo Nodes (`vorteo-node`):** Optional zero-dependency Go daemons running on additional macOS or Linux machines (or converted containers) over pinned TLS 1.3 mTLS, giving Home Host threads audited remote execution, scoped filesystem access, resumable SHA-256 transfers, fair-share scheduling, and OS account isolation without moving conversations or LLM credentials off Home. See [docs/nodes.md](nodes.md).
 
 ## Packages
 
@@ -87,23 +87,23 @@ workspace for a directory clears it. The store lives in memory and resets on dae
 
 **Key modules:**
 
-| Module                           | Responsibility                                                                                |
-| -------------------------------- | --------------------------------------------------------------------------------------------- |
-| `server/bootstrap.ts`            | Daemon initialization: HTTP server, WS server, agent manager, storage, relay                  |
-| `server/websocket-server.ts`     | WebSocket connection management, hello handshake, binary frame routing                        |
-| `server/session.ts`              | Per-client session state, timeline subscriptions, terminal operations                         |
-| `server/directory-sync/`         | Daemon-global latest-state sequences for projects, workspaces, and agents                     |
-| `server/workspace-labels/`       | Host-local label catalog, assignment mutations, and explicit subscriptions                    |
-| `server/agent/agent-manager.ts`  | Agent lifecycle state machine, timeline tracking, subscriber management                       |
-| `server/agent/agent-storage.ts`  | File-backed JSON persistence at `$PASEO_HOME/agents/`                                         |
-| `server/agent/tools/`            | Transport-neutral catalog for workspaces, agents, permissions, and automation                 |
-| `server/agent/mcp-server.ts`     | Thin MCP adapter that registers the Vorteo tool catalog with the MCP SDK                      |
-| `server/agent/providers/`        | Provider adapters (see "Agent providers" below)                                               |
-| `server/orchestration-skills/`   | Bundled catalog, host selection, convergence, and skill-directory transactions                |
-| `server/relay-transport.ts`      | Outbound relay connection with E2E encryption                                                 |
-| `server/nodes/`                  | Remote Worker registry, pinned mTLS client, audit witness, `dir_fd` transfers and agent tools |
-| `server/execution-installation/` | Host installation lifecycle, upgrade orchestration and legacy Dev migration                   |
-| `server/schedule/`               | Cron-based scheduled agents                                                                   |
+| Module                           | Responsibility                                                                              |
+| -------------------------------- | ------------------------------------------------------------------------------------------- |
+| `server/bootstrap.ts`            | Daemon initialization: HTTP server, WS server, agent manager, storage, relay                |
+| `server/websocket-server.ts`     | WebSocket connection management, hello handshake, binary frame routing                      |
+| `server/session.ts`              | Per-client session state, timeline subscriptions, terminal operations                       |
+| `server/directory-sync/`         | Daemon-global latest-state sequences for projects, workspaces, and agents                   |
+| `server/workspace-labels/`       | Host-local label catalog, assignment mutations, and explicit subscriptions                  |
+| `server/agent/agent-manager.ts`  | Agent lifecycle state machine, timeline tracking, subscriber management                     |
+| `server/agent/agent-storage.ts`  | File-backed JSON persistence at `$PASEO_HOME/agents/`                                       |
+| `server/agent/tools/`            | Transport-neutral catalog for workspaces, agents, permissions, and automation               |
+| `server/agent/mcp-server.ts`     | Thin MCP adapter that registers the Vorteo tool catalog with the MCP SDK                    |
+| `server/agent/providers/`        | Provider adapters (see "Agent providers" below)                                             |
+| `server/orchestration-skills/`   | Bundled catalog, host selection, convergence, and skill-directory transactions              |
+| `server/relay-transport.ts`      | Outbound relay connection with E2E encryption                                               |
+| `server/nodes/`                  | Remote Node registry, pinned mTLS client, audit witness, `dir_fd` transfers and agent tools |
+| `server/execution-installation/` | Host installation lifecycle, upgrade orchestration and legacy Dev migration                 |
+| `server/schedule/`               | Cron-based scheduled agents                                                                 |
 
 ### `packages/protocol` — Wire schemas and shared protocol types
 
@@ -170,7 +170,7 @@ traffic. Workspace assignments stay on the workspace directory sequence.
 Commander.js CLI with Docker-style commands. Common agent operations are also exposed at the top level (e.g. `vorteo ls`, `vorteo run`, compatibility binary `paseo`).
 
 - `vorteo agent ls/run/import/attach/logs/stop/delete/send/inspect/wait/archive/reload/update/mode`
-- `vorteo worker ls/pair/register/remove/refresh/audit/drain/resume` (alias: `vorteo node`)
+- `vorteo node ls/pair/register/remove/refresh/audit/drain/resume/update` (alias: `vorteo worker`)
 - `vorteo daemon start/run/stop/restart/status/reload/config/pair/set-password`
 - `vorteo terminal ls/create/capture/send-keys/kill`
 - `vorteo script ls/start/stop`
@@ -185,9 +185,9 @@ Commander.js CLI with Docker-style commands. Common agent operations are also ex
 
 Communicates with the daemon via the same WebSocket protocol as the app.
 
-### `tools/vorteo-node` — Remote Workers (`vorteo-worker`)
+### `tools/vorteo-node`: Remote Vorteo Nodes (`vorteo-node`)
 
-A standalone, zero-dependency Go 1.24 binary (`vorteo-worker`, compatibility alias `vorteo-node`) installed on additional macOS or Linux machines — or inside converted containers — to provide horizontal execution capacity for one or more Home Hosts.
+A standalone, zero-dependency Go 1.24 binary (`vorteo-node`, compatibility alias `vorteo-worker`) installed on additional macOS or Linux machines (or inside converted containers) to provide horizontal execution capacity for one or more Home Hosts.
 
 - Connects over pinned ECDSA P-256 TLS 1.3 mTLS (inbound or outbound reverse-dial tunnel) with single-use `vnode1.` pairing tokens
 - Enforces local, non-escalatable execution profiles (`full-user`, `scoped-user`, `multi-tenant-system`) and per-tenant OS user isolation
@@ -195,7 +195,7 @@ A standalone, zero-dependency Go 1.24 binary (`vorteo-worker`, compatibility ali
 - Streams resumable 4 MiB SHA-256-verified file transfers and maintains an ECDSA P-256 hash-chained audit log witnessed live by connected Hosts
 - Ships on independent `node-*` Ed25519-signed release channels with 60-second health-checked rollback
 
-See [docs/workers.md](workers.md) for the complete Wire v1 API specification, diagrams, scheduler formulas, and operations reference.
+See [docs/nodes.md](nodes.md) for the complete Wire v1 API specification, diagrams, scheduler formulas, and operations reference.
 
 ### `packages/relay` — Relay transport and E2E encryption
 
