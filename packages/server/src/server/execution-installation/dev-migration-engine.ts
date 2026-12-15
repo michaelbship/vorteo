@@ -729,7 +729,16 @@ function handlePriorAppliedAgent(input: {
 }): boolean {
   const { relPath, sourceSha256, parsed, state } = input;
   const priorApplied = state.prior.appliedStagedByKey.get(manifestEntryKey("paseo", relPath));
-  if (!priorApplied || priorApplied.sourceSha256 !== sourceSha256) return false;
+  if (!priorApplied) return false;
+  // The Host imported this conversation from an earlier move. If Dev's copy changed since (a
+  // Dev that ran again rewrites its records), the Host's stays: staging it again would only be
+  // skipped at Host startup as "already exists" and hold up the cutover. Dev's newer copy is in
+  // this move's backup, and the item is reported with the others where the Host's was kept.
+  const changedSinceImport = priorApplied.sourceSha256 !== sourceSha256;
+  if (changedSinceImport) {
+    state.result.bothChangedKeptHostCount = (state.result.bothChangedKeptHostCount ?? 0) + 1;
+    state.result.bothChangedPaths = [...(state.result.bothChangedPaths ?? []), relPath];
+  }
   state.migratedAgentIds.add(parsed.id);
   const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
   const mappedCwd = state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd;
@@ -744,7 +753,7 @@ function handlePriorAppliedAgent(input: {
   }
   state.result.conversationsSkipped += 1;
   state.result.filesSkipped += 1;
-  state.manifest.push({ ...priorApplied });
+  state.manifest.push(changedSinceImport ? { ...priorApplied, sourceSha256 } : { ...priorApplied });
   return true;
 }
 

@@ -1075,6 +1075,61 @@ describe("Legacy Dev container migration", () => {
     expect(conflicts).toContain("owner-claims-runner-cwd");
   });
 
+  it("moves again after the Host imported the first move, in the layout a real Dev home has", async () => {
+    const f = await setupLifecycleFixture();
+    let containerPresent = true;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      if (args[0] === "container" && args[1] === "ls") return containerPresent ? f.containerId : "";
+      if (args[0] === "container" && args[1] === "inspect") {
+        return JSON.stringify({ Id: f.containerId, State: { Running: false } });
+      }
+      if (args[0] === "container" && args[1] === "commit") return f.recoveryDigest;
+      if (args[0] === "container" && args[1] === "rm") containerPresent = false;
+      return "";
+    };
+    const hostProjects = path.join(f.root, "host-projects");
+    await mkdir(hostProjects, { recursive: true });
+    await writeFile(
+      path.join(f.hostHome, "projects-folder.json"),
+      JSON.stringify({ root: hostProjects }),
+    );
+    // A real Dev home stores each record under a directory named for its working directory.
+    await rm(path.join(f.devPaseo, "agents", "conv-1.json"));
+    const recordFile = path.join(f.devPaseo, "agents", "workspace-app", "conv-real.json");
+    await mkdir(path.dirname(recordFile), { recursive: true });
+    const stored = makeStoredAgent("conv-real", "/workspace/app", "Real Layout");
+    await writeFile(recordFile, JSON.stringify(stored));
+
+    const lifecycle = createDevEnvironmentLifecycle({
+      configFile: f.configFile,
+      setupFile: f.setupFile,
+      hostOsHome: f.hostOsHome,
+      assertIdle: vi.fn().mockResolvedValue(undefined),
+      activateConfig: vi.fn().mockResolvedValue(undefined),
+      dockerCommand,
+    });
+    const move = () =>
+      lifecycle.transition({ action: "migrate-data", revision: lifecycle.status().revision });
+    await move();
+    expect((await applyPendingDevRegistryImport(f.hostHome)).applied).toBe(true);
+
+    // Dev runs again and its daemon rewrites the record it already handed over.
+    await writeFile(
+      recordFile,
+      JSON.stringify({ ...stored, updatedAt: "2026-12-15T12:00:00.000Z" }),
+    );
+    const again = await move();
+    await applyPendingDevRegistryImport(f.hostHome);
+    expect(again.migration?.result?.conflictsCount ?? 0).toBe(0);
+
+    const removed = await lifecycle.transition({
+      action: "remove",
+      revision: lifecycle.status().revision,
+      confirmRemoval: true,
+    });
+    expect(removed.state).toBe("removed");
+  });
+
   it("keeps the revision when a move fails after the confirmed stop, so the wizard's next request is not refused as stale", async () => {
     const f = await setupLifecycleFixture();
     let containerRunning = true;
