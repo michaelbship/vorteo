@@ -25,6 +25,8 @@ const OWNER_STATE_OPERATIONS = [
   "client_heartbeat",
   "register_push_token",
   "push.unregister.request",
+  "push.web.subscribe.request",
+  "push.web.unsubscribe.request",
   "workspace.github.search_repositories.request",
   "project.suggestions.request",
 ];

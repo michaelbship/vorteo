@@ -365,6 +365,7 @@ import { HubExecutionController } from "./hub/execution-controller.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import type { PushNotifications } from "./push/index.js";
+import type { WebPush } from "./push/web/index.js";
 import {
   archivePersistedWorkspaceRecord,
   archiveWorkspaceContents,
@@ -721,6 +722,8 @@ export interface SessionOptions {
   logger: pino.Logger;
   downloadTokenStore: DownloadTokenStore;
   pushNotifications: PushNotifications;
+  /** Browser push for the owner's devices. Omitted where the daemon does not offer it. */
+  webPush?: WebPush;
   paseoHome: string;
   worktreesRoot?: string;
   projectsFolder?: ProjectsFolderConfig;
@@ -1114,6 +1117,7 @@ export class Session {
   private readonly sidebarState: SidebarStateStore | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
+  private readonly webPush: WebPush | undefined;
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   private readonly orchestrationSkills: SessionOptions["orchestrationSkills"];
   private readonly messageQueue: MessageQueueService | undefined;
@@ -1301,6 +1305,7 @@ export class Session {
     this.onLifecycleIntent = onLifecycleIntent ?? null;
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
+    this.webPush = options.webPush;
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
@@ -3212,8 +3217,25 @@ export class Session {
       this.dispatchPluginMessage(msg) ??
       this.dispatchPluginRpcMessage(msg, source) ??
       this.dispatchHostServiceMessage(msg, source) ??
+      this.dispatchWebPushMessage(msg, source) ??
       this.dispatchMiscMessage(msg, source);
     if (promise) await promise;
+  }
+
+  private dispatchWebPushMessage(
+    msg: SessionInboundMessage,
+    source: object | undefined,
+  ): Promise<void> | undefined {
+    switch (msg.type) {
+      case "push.web.subscribe.request":
+        this.handlePushWebSubscribeRequest(msg, source);
+        return Promise.resolve();
+      case "push.web.unsubscribe.request":
+        this.handlePushWebUnsubscribeRequest(msg, source);
+        return Promise.resolve();
+      default:
+        return undefined;
+    }
   }
 
   private dispatchSidebarStateMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -4713,6 +4735,66 @@ export class Session {
       default:
         return this.dispatchBootstrapMessage(msg);
     }
+  }
+
+  /**
+   * Whether this socket may add or remove a browser push subscription. A subscriber receives the
+   * text of every question, so only the owner's app, admitted with the daemon password on a
+   * direct connection, qualifies: the same facts as canMutateExecutionNodes, all but `routed`
+   * taken from transport admission. Like that gate it is a fence on a passworded Host until
+   * #525: a process running as the daemon's OS user can read the password file.
+   */
+  canManageWebPush(source: object | undefined): boolean {
+    return (
+      this.webPush !== undefined &&
+      isOwnerAppClient(this.clientType) &&
+      this.principalId === "owner" &&
+      this.credentialFor(source) === "password" &&
+      this.hostLinkFor(source) === null &&
+      !this.routedFor(source)
+    );
+  }
+
+  public getClientId(): string {
+    return this.clientId;
+  }
+
+  private handlePushWebSubscribeRequest(
+    msg: Extract<SessionInboundMessage, { type: "push.web.subscribe.request" }>,
+    source: object | undefined,
+  ): void {
+    const refusalCode =
+      this.webPush && this.canManageWebPush(source)
+        ? this.webPush.subscribe({
+            endpoint: msg.endpoint,
+            keys: msg.keys,
+            clientId: this.clientId,
+          })
+        : "owner_app_only";
+    this.emit({
+      type: "push.web.subscribe.response",
+      payload: {
+        requestId: msg.requestId,
+        accepted: refusalCode === null,
+        ...(refusalCode ? { refusalCode } : {}),
+      },
+    });
+  }
+
+  private handlePushWebUnsubscribeRequest(
+    msg: Extract<SessionInboundMessage, { type: "push.web.unsubscribe.request" }>,
+    source: object | undefined,
+  ): void {
+    const allowed = this.canManageWebPush(source);
+    if (allowed) this.webPush?.unsubscribe(msg.endpoint);
+    this.emit({
+      type: "push.web.unsubscribe.response",
+      payload: {
+        requestId: msg.requestId,
+        accepted: allowed,
+        ...(allowed ? {} : { refusalCode: "owner_app_only" }),
+      },
+    });
   }
 
   private handlePushUnregisterRequest(

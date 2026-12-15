@@ -5,6 +5,7 @@ export const WEB_NOTIFICATION_CLICK_EVENT = "paseo:web-notification-click";
 
 export type NotificationOpenTarget =
   | { kind: "agent"; serverId: string; agentId: string }
+  | { kind: "question"; serverId: string; agentId: string; questionId: string }
   | { kind: "terminal"; serverId: string; workspaceId: string; terminalId: string }
   | { kind: "host"; serverId: string };
 
@@ -21,6 +22,8 @@ export function parseNotificationOpenTarget(data: unknown): NotificationOpenTarg
   const terminalId = readId(data, "terminalId");
   if (workspaceId && terminalId) return { kind: "terminal", serverId, workspaceId, terminalId };
   const agentId = readId(data, "agentId");
+  const questionId = readId(data, "questionId");
+  if (agentId && questionId) return { kind: "question", serverId, agentId, questionId };
   if (agentId) return { kind: "agent", serverId, agentId };
   return { kind: "host", serverId };
 }
@@ -28,6 +31,7 @@ export function parseNotificationOpenTarget(data: unknown): NotificationOpenTarg
 interface NotificationOpenRouterDeps {
   source: NotificationOpenSource;
   openAgent: (target: { serverId: string; agentId: string }) => void;
+  openQuestion: (target: Extract<NotificationOpenTarget, { kind: "question" }>) => void;
   openRoute: (route: string) => void;
   openTerminal: (target: Extract<NotificationOpenTarget, { kind: "terminal" }>) => void;
   whenReadyToNavigate: () => Promise<void>;
@@ -43,6 +47,8 @@ export function createNotificationOpenRouter(deps: NotificationOpenRouterDeps) {
     const target = parseNotificationOpenTarget(tap.data);
     if (target?.kind === "agent") {
       deps.openAgent({ serverId: target.serverId, agentId: target.agentId });
+    } else if (target?.kind === "question") {
+      deps.openQuestion(target);
     } else if (target?.kind === "terminal") {
       deps.openTerminal(target);
     } else if (target?.kind === "host") {

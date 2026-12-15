@@ -5,6 +5,7 @@ import {
   navigateToWorkspace,
   useIsLastWorkspaceSelectionHydrated,
 } from "@/stores/navigation-active-workspace-store";
+import { requestQuestionFocus } from "@/open-questions/focus-request";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { createNotificationOpenRouter } from "../model";
 import { createNotificationOpenSource } from "../source";
@@ -14,6 +15,7 @@ const waiters = new Set<() => void>();
 const notificationRouter = createNotificationOpenRouter({
   source: createNotificationOpenSource(),
   openAgent: (target) => navigateToAgent({ ...target, pin: true }),
+  openQuestion: requestQuestionFocus,
   openTerminal: ({ serverId, workspaceId, terminalId }) =>
     navigateToWorkspace({
       serverId,

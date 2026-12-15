@@ -25,6 +25,7 @@ import type { AgentQuestion } from "@getpaseo/protocol/agent-questions";
 import { openConversationTarget } from "./conversation-target";
 import { OpenQuestion, useQuestionAnswer, useQuestionDismiss } from "./card";
 import { ExpandedOpenQuestionsModal, type ExpandedQuestionEntry } from "./expanded-modal";
+import { clearQuestionFocusRequest, useQuestionFocusRequest } from "./focus-request";
 import { ApprovalItem } from "./approval-item";
 import {
   collectThreadApprovals,
@@ -189,17 +190,26 @@ function ModalQuestionContext({
   );
 }
 
-export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const threads = useThreadQuestions();
-  const approvals = useThreadApprovals();
-  const count = globalOpenQuestionCount(threads, approvals);
-  const [modalOpen, setModalOpen] = useState(false);
-  const openModal = useCallback(() => setModalOpen(true), []);
-  const closeModal = useCallback(() => setModalOpen(false), []);
+/** The All open questions modal over the global list, optionally opened on one question. */
+function GlobalOpenQuestionsModal({
+  threads,
+  approvals,
+  visible,
+  onClose,
+  onBeforeNavigate,
+  initialFocusedKey,
+}: {
+  threads: readonly ThreadQuestions[];
+  approvals: readonly ThreadApproval[];
+  visible: boolean;
+  onClose: () => void;
+  onBeforeNavigate?: () => void;
+  initialFocusedKey?: string | null;
+}) {
   const beforeModalNavigate = useCallback(() => {
-    setModalOpen(false);
+    onClose();
     onBeforeNavigate?.();
-  }, [onBeforeNavigate]);
+  }, [onBeforeNavigate, onClose]);
   const modalEntries = useMemo<ExpandedQuestionEntry[]>(() => {
     const items: ExpandedQuestionEntry[] = [];
     for (const thread of threads) {
@@ -250,6 +260,50 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
       ) : null,
     [approvals, beforeModalNavigate],
   );
+  return (
+    <ExpandedOpenQuestionsModal
+      visible={visible}
+      onClose={onClose}
+      title="All open questions"
+      entries={modalEntries}
+      leadingContent={modalApprovals}
+      leadingCount={approvals.length}
+      initialFocusedKey={initialFocusedKey}
+      testID="global-open-questions-modal"
+    />
+  );
+}
+
+function RequestedQuestionModalBody({ focusedKey }: { focusedKey: string }) {
+  const threads = useThreadQuestions();
+  const approvals = useThreadApprovals();
+  return (
+    <GlobalOpenQuestionsModal
+      threads={threads}
+      approvals={approvals}
+      visible
+      onClose={clearQuestionFocusRequest}
+      initialFocusedKey={focusedKey}
+    />
+  );
+}
+
+/**
+ * Opens All open questions on the question a notification tap named. Mounted at the app root,
+ * because the sidebar card is not rendered on every screen. The list is read only while open.
+ */
+export function RequestedQuestionModal() {
+  const requestedKey = useQuestionFocusRequest((state) => state.requestedKey);
+  return requestedKey ? <RequestedQuestionModalBody focusedKey={requestedKey} /> : null;
+}
+
+export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
+  const threads = useThreadQuestions();
+  const approvals = useThreadApprovals();
+  const count = globalOpenQuestionCount(threads, approvals);
+  const [modalOpen, setModalOpen] = useState(false);
+  const openModal = useCallback(() => setModalOpen(true), []);
+  const closeModal = useCallback(() => setModalOpen(false), []);
   const headerActions = useMemo(
     () => <SidebarExpandQuestionsButton onPress={openModal} />,
     [openModal],
@@ -287,14 +341,12 @@ export function GlobalOpenQuestionsCard({ onBeforeNavigate }: { onBeforeNavigate
           />
         ))}
       </GlobalCard>
-      <ExpandedOpenQuestionsModal
+      <GlobalOpenQuestionsModal
+        threads={threads}
+        approvals={approvals}
         visible={modalOpen}
         onClose={closeModal}
-        title="All open questions"
-        entries={modalEntries}
-        leadingContent={modalApprovals}
-        leadingCount={approvals.length}
-        testID="global-open-questions-modal"
+        onBeforeNavigate={onBeforeNavigate}
       />
     </>
   );

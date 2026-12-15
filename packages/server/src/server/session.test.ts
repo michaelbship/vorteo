@@ -537,6 +537,7 @@ interface SessionForTestOptions {
   daemonRuntimeConfig?: SessionOptions["daemonRuntimeConfig"];
   downloadTokenStore?: SessionOptions["downloadTokenStore"];
   pushNotifications?: SessionOptions["pushNotifications"];
+  webPush?: SessionOptions["webPush"];
   messages?: unknown[];
   targetedMessages?: Array<{ source: object; message: SessionOutboundMessage }>;
   binaryMessages?: Uint8Array[];
@@ -619,6 +620,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     logger,
     downloadTokenStore: options.downloadTokenStore ?? asDownloadTokenStore(),
     pushNotifications: options.pushNotifications ?? asPushNotifications(),
+    webPush: options.webPush,
     paseoHome: options.paseoHome ?? "/tmp/paseo-home",
     ...(options.projectsFolder ? { projectsFolder: options.projectsFolder } : {}),
     agentManager: asAgentManager({
@@ -2968,6 +2970,94 @@ test("push token registration can be revoked by the connected client", async () 
       payload: { requestId: "revoke-1" },
     },
   ]);
+});
+
+test("only the owner's app, signed in with the password, manages browser push", async () => {
+  const subscribed: string[] = [];
+  const unsubscribed: string[] = [];
+  const webPush: NonNullable<SessionOptions["webPush"]> = {
+    publicKey: "test-public-key",
+    subscribe: (input) => {
+      subscribed.push(`${input.clientId}:${input.endpoint}`);
+      return null;
+    },
+    unsubscribe: (endpoint) => {
+      unsubscribed.push(endpoint);
+    },
+    send: async () => {},
+  };
+  const endpoint = "https://fcm.googleapis.com/fcm/send/device";
+  async function attempt(opts: {
+    principalId: string | null;
+    clientType: "browser" | "mobile" | "cli";
+    credential: "password" | "local" | "service" | "open" | "plugin" | null;
+  }) {
+    const messages: SessionOutboundMessage[] = [];
+    const source = {};
+    const session = createSessionForTest({
+      messages,
+      webPush,
+      clientId: "phone",
+      principalId: opts.principalId,
+      clientType: opts.clientType,
+    });
+    if (opts.credential !== null) session.setSourceCredential(source, opts.credential);
+    await session.handleMessage(
+      {
+        type: "push.web.subscribe.request",
+        endpoint,
+        keys: { p256dh: "key", auth: "secret" },
+        requestId: "subscribe",
+      },
+      source,
+    );
+    await session.handleMessage(
+      { type: "push.web.unsubscribe.request", endpoint, requestId: "unsubscribe" },
+      source,
+    );
+    return {
+      offered: session.canManageWebPush(source),
+      subscribe: findByType(messages, "push.web.subscribe.response")?.payload,
+      unsubscribe: findByType(messages, "push.web.unsubscribe.response")?.payload,
+    };
+  }
+
+  for (const denied of [
+    {
+      principalId: "service:svc_1",
+      clientType: "browser" as const,
+      credential: "service" as const,
+    },
+    {
+      principalId: "service:svc_1",
+      clientType: "browser" as const,
+      credential: "password" as const,
+    },
+    { principalId: null, clientType: "browser" as const, credential: "password" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "local" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "open" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: "plugin" as const },
+    { principalId: "owner", clientType: "browser" as const, credential: null },
+    { principalId: "owner", clientType: "cli" as const, credential: "password" as const },
+  ]) {
+    // A service principal is stopped earlier, by its operation restrictions, with no response.
+    const result = await attempt(denied);
+    expect(result.offered).toBe(false);
+    expect(result.subscribe?.accepted ?? false).toBe(false);
+    expect(result.unsubscribe?.accepted ?? false).toBe(false);
+  }
+  expect(subscribed).toEqual([]);
+  expect(unsubscribed).toEqual([]);
+
+  expect(
+    await attempt({ principalId: "owner", clientType: "browser", credential: "password" }),
+  ).toEqual({
+    offered: true,
+    subscribe: { requestId: "subscribe", accepted: true },
+    unsubscribe: { requestId: "unsubscribe", accepted: true },
+  });
+  expect(subscribed).toEqual([`phone:${endpoint}`]);
+  expect(unsubscribed).toEqual([endpoint]);
 });
 
 test("push token revocation only acknowledges durable removal", async () => {

@@ -1774,6 +1774,31 @@ test("waits for the daemon to acknowledge push token revocation", async () => {
   await revocation;
 });
 
+test("browser push requests go only to a host that offers them to this connection", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_web_push",
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+  const sentBefore = mock.sent.length;
+  const subscription = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/device",
+    keys: { p256dh: "key", auth: "secret" },
+  };
+
+  // An older daemon's strict schema would reject the unknown request type.
+  expect(client.webPushPublicKey()).toBeNull();
+  await expect(client.subscribeWebPush(subscription)).rejects.toThrow(/does not offer/);
+  await expect(client.unsubscribeWebPush(subscription.endpoint)).rejects.toThrow(/does not offer/);
+  expect(mock.sent).toHaveLength(sentBefore);
+});
+
 test("bounds the wait for push token revocation", async () => {
   useHeartbeatClock();
   const mock = createMockTransport();

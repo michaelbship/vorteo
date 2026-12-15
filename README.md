@@ -50,7 +50,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Review what agents build.** Agents publish pages, slide decks, images, and PDFs as versioned snapshots, shown as a tile in the conversation and linked from their replies so one click opens the page. Rate them, compare options, or open one in your browser to click an element and send feedback straight back to the agent. See [previews gallery](docs/preview-gallery.md).
 
-- **Answer agents from anywhere.** When an agent needs a decision, it opens a question card with a recommended answer and optional inline audio, video, or image comparisons. The sidebar collects waiting questions across all projects beside a live **Quota** card showing every account's remaining headroom.
+- **Answer agents from anywhere.** When an agent needs a decision, it opens a question card with a recommended answer and optional inline audio, video, or image comparisons. The sidebar collects waiting questions across all projects beside a live **Quota** card showing every account's remaining headroom. Turn on **Question notifications** in a browser or installed web app to get a push for each new question, even with Vorteo closed.
 
 - **Reviewed updates and queued restarts.** Submit source updates for approval with an exact review link, queue restarts behind active turns while your browser is closed, or opt in to automatic routine installation controls. Safety snapshots and verified rollback come first. See [reviewed source updates](docs/execution-installation.md#reviewed-source-updates).
 
