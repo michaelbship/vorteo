@@ -1,0 +1,9 @@
+### Fixes
+
+- The one-command installer now upgrades an installation that kept Host source updates instead of sending its owner to Settings. The upgrade converts it to the standard installer layout inside the usual steps and after the same single confirmation: the coordinator configuration loses `sourceUpdates`, the interface is served from the installed release, and a Host launcher that accepted only source update releases stops selecting them. Later upgrades, from the terminal or the interface, take the one path every installation uses.
+- The plan shown before the confirmation names the conversion, the folders that stay on disk and the files kept for rollback. A Host or coordinator that does not become ready gets its configuration, service file and release back.
+- Anything the conversion depends on that is not as expected is refused before a change, naming the file and value: mismatched release links, a service that does not start through its link, a coordinator that reads another configuration, release seals, an installed session host job, or a Host source update still in the restart queue.
+
+## Maintenance review
+
+Installer upgrades gain the conversion from Host source updates (`scripts/installer/source-update-conversion.mjs`, wired into the Host and coordinator switches of `scripts/installer/upgrade.mjs`). Installer-made installations keep their steps and order. Adoption still preserves `sourceUpdates`; changing that is a follow-up. `docs/execution-installation.md` describes the conversion under Upgrades with the installer. The README's install section is unchanged, since the command and its confirmation are the same. Covered by one conversion case and one refusal case in `scripts/installer/upgrade.test.mjs` with fake services; a real launchd service, coordinator and legacy installation were not exercised.

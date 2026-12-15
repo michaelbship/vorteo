@@ -21,7 +21,13 @@ import { effectiveConfigModule } from "./dev-participation.mjs";
 import { installationStatus } from "./apply.mjs";
 import { packHostRelease } from "./dev-release.mjs";
 import { fakeContext, fakeRunner } from "./fakes.mjs";
-import { AGENT_SCRIPT, INSTALLATION_SKILL } from "./host-installation.mjs";
+import {
+  AGENT_SCRIPT,
+  COORDINATOR_ENTRYPOINT,
+  INSTALLATION_SKILL,
+  SUPERVISOR_ENTRYPOINT,
+  WEB_DIST,
+} from "./host-installation.mjs";
 import { pointLink } from "./steps.mjs";
 import {
   UPGRADE_JOURNAL,
@@ -203,7 +209,11 @@ function machine({
           const target = args[3];
           if (!target.endsWith(NEW)) return;
           writeJson(path.join(target, "package.json"), { version: "26.11.302" });
-          for (const file of [INSTALLATION_SKILL, AGENT_SCRIPT]) {
+          for (const file of [
+            INSTALLATION_SKILL,
+            AGENT_SCRIPT,
+            path.join(WEB_DIST, "index.html"),
+          ]) {
             mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
             writeFileSync(path.join(target, file), "INSTALLATION_SETTINGS_URL\n");
           }
@@ -459,10 +469,12 @@ describe("upgrade plan", () => {
     expect(result.plan).toBeUndefined();
   });
 
-  test("Host source updates keep the installation on the interface's upgrade path", async () => {
-    const { context } = machine({ sourceUpdates: { currentReleaseLink: "/x" } });
+  test("Host source updates the installer cannot convert are refused with the file and value", async () => {
+    // The Host's release link is not the one adoption recorded for the installer.
+    const { context, paths } = machine({ sourceUpdates: { currentReleaseLink: "/x" } });
     const result = await upgradePlan(context);
-    expect(result.unsupported.fix).toMatch(/Settings/);
+    expect(result.unsupported.reason).toContain(paths.coordinatorConfig);
+    expect(result.unsupported.reason).toContain("/x");
     expect(result.plan).toBeUndefined();
   });
 });
@@ -1874,6 +1886,83 @@ describe("upgrade", () => {
       expect(state.pid).toBe(101);
     },
   );
+
+  test("an installation with Host source updates is converted to the standard layout", async () => {
+    const { context, paths } = machine();
+    // As adoption leaves it: the source updates' link is the Host's, the interface is served
+    // from their folder, and the Host launcher accepts only releases inside their root.
+    const releaseRoot = path.dirname(paths.hostReleaseLink);
+    const config = {
+      ...JSON.parse(readFileSync(paths.coordinatorConfig, "utf8")),
+      sourceUpdates: {
+        currentReleaseLink: paths.hostReleaseLink,
+        releaseRoot,
+        webDirectory: path.join(paths.host, "web"),
+      },
+      host: {
+        startupValidation: { entrypoint: path.join(paths.hostReleaseLink, SUPERVISOR_ENTRYPOINT) },
+        launcherUpdate: { candidate: "/candidate.plist" },
+      },
+      webDistDir: path.join(paths.host, "web"),
+    };
+    writeJson(paths.coordinatorConfig, config);
+    const original = readFileSync(paths.coordinatorConfig, "utf8");
+    const agents = path.join(context.home, "Library", "LaunchAgents");
+    const hostPlist = path.join(agents, `local.vorteo.${ID}.host.plist`);
+    const launcher = `<array><string>${path.join(paths.hostReleaseLink, SUPERVISOR_ENTRYPOINT)}</string></array><dict><key>PASEO_HOME</key><string>${paths.hostHome}</string><key>PASEO_MANAGED_RELEASE_LINK</key><string>${paths.hostReleaseLink}</string><key>PASEO_MANAGED_RELEASE_ROOT</key><string>${releaseRoot}</string></dict>`;
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(hostPlist, launcher);
+    writeFileSync(
+      path.join(agents, `local.vorteo.${ID}.installation.plist`),
+      `<array><string>${path.join(paths.coordinatorReleaseLink, COORDINATOR_ENTRYPOINT)}</string><string>${paths.coordinatorConfig}</string></array>`,
+    );
+    // The target release's reader must accept the converted file before anything switches.
+    const validated = [];
+    context.configReader = (file) => validated.push(JSON.parse(readFileSync(file, "utf8")));
+    let hostStarts = false;
+    const connect = context.upgradeModules.connectInstallationDaemon;
+    context.upgradeModules.connectInstallationDaemon = async (settings, target) => {
+      if (target === "host" && !hostStarts) throw new Error("The Host did not become ready");
+      return connect(settings, target);
+    };
+
+    const { plan } = await upgradePlan(context);
+    expect(plan.steps).toContain("upgrade-host");
+
+    // A Host that does not become ready keeps its configuration, launcher and release.
+    const failed = await apply(context, plan);
+    expect(failed.failure.step).toBe("upgrade-host");
+    expect(validated[0].sourceUpdates).toBeUndefined();
+    expect(readFileSync(paths.coordinatorConfig, "utf8")).toBe(original);
+    expect(readFileSync(hostPlist, "utf8")).toBe(launcher);
+    expect(realpathSync(paths.hostReleaseLink)).toBe(realpathSync(paths.release));
+    expect(realpathSync(paths.coordinatorReleaseLink)).toBe(realpathSync(paths.release));
+
+    hostStarts = true;
+    const { ok, failure } = await apply(context, plan);
+    expect(failure).toBeUndefined();
+    expect(ok).toBe(true);
+    const next = realpathSync(path.join(paths.host, "releases", NEW));
+    expect(realpathSync(paths.hostReleaseLink)).toBe(next);
+    expect(realpathSync(paths.coordinatorReleaseLink)).toBe(next);
+    const converted = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
+    expect(converted.sourceUpdates).toBeUndefined();
+    expect(converted.webDistDir).toBe(path.join(paths.coordinatorReleaseLink, WEB_DIST));
+    expect(converted.host).toEqual({
+      startupValidation: { entrypoint: path.join(paths.hostReleaseLink, SUPERVISOR_ENTRYPOINT) },
+    });
+    expect(converted.deployment).toEqual(config.deployment);
+    // The Host now starts a release outside the old root, and the old files are kept.
+    expect(readFileSync(hostPlist, "utf8")).not.toContain("PASEO_MANAGED_RELEASE");
+    expect(readFileSync(hostPlist, "utf8")).toContain(paths.hostHome);
+    expect(readFileSync(`${paths.coordinatorConfig}.before-conversion`, "utf8")).toBe(original);
+    expect(
+      readFileSync(
+        path.join(paths.state, "conversion", `${path.basename(hostPlist)}.before-conversion`),
+        "utf8",
+      ),
+    ).toBe(launcher);
+  });
 
   test("a release without update offers upgrades and says so", async () => {
     const { context } = machine({ devContainer: true, targetHasPolicy: false });

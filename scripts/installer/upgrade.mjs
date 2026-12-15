@@ -9,6 +9,11 @@
 // agents, ports, routes and data stay where they are; the previous release stays in
 // host/releases, so a rollback only repoints a link. The journal at state/upgrade.json
 // lets a rerun resume at the step that failed.
+//
+// An installation adopted from before the installer that kept Host source updates
+// (`sourceUpdates` in the coordinator configuration) is converted to this same layout by
+// its first upgrade here (see "Conversion from Host source updates" below), so every
+// installation upgrades one way afterwards.
 import { randomUUID } from "node:crypto";
 import {
   existsSync,
@@ -16,6 +21,7 @@ import {
   mkdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -26,9 +32,19 @@ import { pathToFileURL } from "node:url";
 import { createServiceManager, installResult, runSteps } from "./apply.mjs";
 import { installCommand } from "./command.mjs";
 import { hostClientFile } from "./coordinator-config.mjs";
+import {
+  convertedCoordinatorConfig,
+  inspectSourceUpdateConversion,
+  unmanagedLauncher,
+} from "./source-update-conversion.mjs";
 import { JOURNAL, readEnvFile } from "./detect.mjs";
 import { releaseRevision } from "./host-adoption.mjs";
-import { buildRelease, loadServerModules, waitForInstallation } from "./host-installation.mjs";
+import {
+  WEB_DIST,
+  buildRelease,
+  loadServerModules,
+  waitForInstallation,
+} from "./host-installation.mjs";
 import {
   buildDevImage,
   buildDevRelease,
@@ -182,13 +198,6 @@ function unsupportedReason(install) {
     return {
       reason: "The coordinator configuration has no installer deployment record.",
       fix: "Run the installer with --repair, then rerun it.",
-    };
-  // A Host installation upgraded in place that kept Host source updates moves its Host
-  // through those updates; repointing its link here would desynchronize them.
-  if (config.sourceUpdates)
-    return {
-      reason: "This installation installs Host releases through Host source updates.",
-      fix: "Upgrade it from Settings, Installation, in the Vorteo interface.",
     };
   return null;
 }
@@ -362,6 +371,7 @@ export function summarizeUpgrade(plan) {
     lines.push(
       "Keep the identity, owner password, homes, agents, Projects folder, ports, routes and data",
     );
+    if (plan.conversion) lines.push(...conversionSummary(plan.conversion));
   }
   const { settings } = plan;
   if (settings.name !== undefined) lines.push(`Rename the installation to "${settings.name}"`);
@@ -374,6 +384,20 @@ export function summarizeUpgrade(plan) {
       "If a step fails, that part returns to the previous release and a rerun resumes the upgrade",
     );
   return lines;
+}
+
+/** What the plan says, before the owner confirms, about leaving Host source updates. */
+function conversionSummary(conversion) {
+  return [
+    "Convert this installation to the standard installer layout: it kept Host source updates from before the installer, and from this upgrade on the installer and the interface upgrade it like any other installation",
+    `Serve the interface from the installed release instead of ${conversion.webDirectory}; that folder and the releases in ${conversion.releaseRoot} stay on disk. Host source updates and static interface publication into that folder end here`,
+    ...(conversion.managedLauncher
+      ? [
+          `Remove PASEO_MANAGED_RELEASE_LINK and PASEO_MANAGED_RELEASE_ROOT from ${conversion.hostServiceFile}, so the Host starts releases the installer builds; the file is kept in ${conversion.backups}`,
+        ]
+      : []),
+    `Keep the previous configuration as ${conversion.configBackup}; a Host or coordinator that does not become ready gets its configuration, service file and release back`,
+  ];
 }
 
 /**
@@ -430,10 +454,19 @@ export async function createUpgradePlan(
   const target = await targetRelease(context, sourceDirectory, revision, release);
   const comparison = compareInstalled(installed, target);
   const current = currentSettings(installPlan, target.updatePolicy);
-  const unsupported = unsupportedReason(install);
   const report = { installed, target, comparison, settings: current };
+  const unsupported = unsupportedReason(install);
   if (unsupported) return { ...report, unsupported };
   const upgrade = !settingsOnly && ["newer", "different", "unfinished"].includes(comparison);
+  // Settings alone restart at most the coordinator, on the release it runs; only an upgrade
+  // converts. Everything the conversion depends on is read here, before the owner is asked.
+  const conversion = upgrade
+    ? await inspectSourceUpdateConversion({
+        plan: installPlan,
+        manager: createServiceManager(installPlan.services.manager, context),
+      })
+    : null;
+  if (conversion?.refusal) return { ...report, unsupported: conversion.refusal };
   if (upgrade)
     await refuseDroppingSourceUpgrade(context, installPlan, installed, target, sourceDirectory);
   const settings = changedSettings(current, requested);
@@ -459,6 +492,7 @@ export async function createUpgradePlan(
     to: { version: target.version, revision: target.revision, release: target.release },
     devContainer: dev.enabled,
     ...(dev.revision ? { devLifecycleRevision: dev.revision } : {}),
+    ...(conversion ? { conversion } : {}),
     updatePolicy: target.updatePolicy,
     // Read from the target's own source, so an older tagged release never defers Dev.
     offlineDevUpdate: target.offlineDevUpdate,
@@ -1132,11 +1166,15 @@ async function hostStep(s) {
   await assertNoInterfaceUpgrade(s);
   const { connectInstallationDaemon } = await modules(s);
   const current = config(s);
+  const launcher = await prepareConversion(s);
   await switchService(s, {
     link: s.install.plan.paths.hostReleaseLink,
     service: s.install.plan.services.host,
     output: "previousHost",
     name: "Host daemon",
+    // A launcher that selects managed releases refuses one the installer built. It changes
+    // while the Host is stopped, and goes back with the link when the Host does not start.
+    ...(launcher ? { between: launcher.apply, undo: launcher.undo } : {}),
     ready: () =>
       waitFor(
         s,
@@ -1414,6 +1452,7 @@ async function coordinatorStep(s) {
       devCatchUp: s.context.randomId(),
       devCatchUpRevision: s.context.randomId(),
     });
+  const conversion = await configConversion(s);
   const port = s.install.plan.ports.coordinator;
   let before = null;
   try {
@@ -1427,11 +1466,180 @@ async function coordinatorStep(s) {
     output: "previousCoordinator",
     name: "coordinator",
     // A stuck interface upgrade would resume in the new coordinator and move the Host back
-    // to its older target. End it while no coordinator runs to rewrite the journal.
-    ...(takesOver(s) ? { between: () => takeOver(s), undo: () => undoTakeover(s) } : {}),
+    // to its older target. End it while no coordinator runs to rewrite the journal. The
+    // converted configuration is written in the same stop, after the takeover has passed its
+    // review, and goes back first when the new coordinator does not become ready.
+    ...(takesOver(s) || conversion
+      ? {
+          between: () => {
+            if (takesOver(s)) takeOver(s);
+            conversion?.apply();
+          },
+          undo: () => {
+            conversion?.undo();
+            undoTakeover(s);
+          },
+        }
+      : {}),
     ready: () => coordinatorReady(s, port, before),
   });
-  return { message: `The coordinator runs ${label(s.plan.to)}.` };
+  return {
+    message: `The coordinator runs ${label(s.plan.to)}.${conversion ? ` It no longer uses Host source updates; the previous configuration is ${s.plan.conversion.configBackup}.` : ""}`,
+  };
+}
+
+// Conversion from Host source updates ---------------------------------------------------
+//
+// An installation adopted from before the installer could keep `sourceUpdates`: its Host
+// then moved only through the coordinator's Host source updates, which built releases in
+// their own root, published the interface to their own folder and could start the Host
+// through a launcher that accepts only those releases. Its first upgrade here leaves that:
+//
+// - The Host keeps its release link, which adoption already recorded as
+//   `deployment.hostReleaseLink`, and its service file keeps starting the supervisor through
+//   it. Only a launcher that selects managed releases changes (unmanagedLauncher), in the
+//   Host switch, while the Host is stopped.
+// - The coordinator configuration changes in the coordinator switch, while no coordinator
+//   runs: a coordinator reads the file once, when it starts. Written earlier, a previous
+//   coordinator that launchd restarted would start on the new file, with an interface
+//   folder its release may not have. Written there, the previous coordinator never reads
+//   it, and the new one never reads the old.
+// - A Host that does not become ready therefore leaves the configuration as it was, and
+//   gets its launcher and release back. A coordinator that does not become ready gets its
+//   configuration and release back; the Host stays on the new release as in any upgrade,
+//   and the rerun resumes at the coordinator.
+//
+// Everything is inspected when the plan is made and again here, before the first switch.
+
+const CONFIG_MODULE = path.join(SERVER_DIST, "execution-installation", "config.js");
+
+/** The target release's own reader, which the coordinator runs on the file when it starts. */
+async function targetConfigReader(s) {
+  if (s.context.configReader) return s.context.configReader;
+  const module = await import(pathToFileURL(path.join(s.plan.release, CONFIG_MODULE)));
+  return module.readInstallationConfig;
+}
+
+/** Keeps `file` once as `saved`; a rerun never replaces the copy of what ran before. */
+function keepBeforeConversion(file, saved) {
+  if (existsSync(saved)) return;
+  privateWrite(saved, readFileSync(file));
+}
+
+/** A file put back as it was, only while it still holds what the conversion wrote. */
+function restoreIfOurs(file, before, wrote) {
+  if (sameBytes(journalCopy(file).data, wrote)) privateWrite(file, before);
+}
+
+/**
+ * Writes `next` beside the coordinator configuration and reads it with the target release's
+ * reader, as adoption does, so a file the new coordinator would refuse never replaces the old
+ * one. Returns the candidate's path; the caller renames or removes it.
+ */
+function validatedCandidate(s, reader, next) {
+  const file = s.install.plan.paths.coordinatorConfig;
+  const candidate = `${file}.conversion-candidate`;
+  writeJson(candidate, next);
+  try {
+    reader(candidate);
+  } catch (error) {
+    rmSync(candidate, { force: true });
+    throw new InstallerError(
+      `The converted coordinator configuration is invalid for ${label(s.plan.to)}: ${error.message}`,
+      `Report this message; ${file} is unchanged.`,
+      { cause: error },
+    );
+  }
+  return candidate;
+}
+
+/**
+ * The last review before the Host switch of a converting upgrade, and the launcher change that
+ * switch makes, or null. Nothing has moved yet: a refusal here leaves the installation as it
+ * was, with a built release beside it.
+ */
+async function prepareConversion(s) {
+  const { plan, install, manager } = s;
+  if (!plan.conversion) return null;
+  const file = install.plan.paths.coordinatorConfig;
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  // A rerun after the coordinator switch wrote the configuration has nothing left to do here.
+  if (!raw.sourceUpdates) return null;
+  const inspected = await inspectSourceUpdateConversion({ plan: install.plan, manager });
+  if (inspected.refusal) throw new InstallerError(inspected.refusal.reason, inspected.refusal.fix);
+  // The launcher is judged as it is now, not as planned: a run that stopped after this step
+  // changed it resumes with a launcher that needs no change.
+  //
+  // Work the coordinator drives that the converted installation could no longer finish.
+  const conflict = await coordinatorLifecycleConflict(s);
+  if (conflict)
+    throw new InstallerError(
+      `${conflict} The installation was not converted.`,
+      "Wait for it to finish or cancel it in Installation controls, then rerun the installer to resume.",
+    );
+  if (!existsSync(path.join(plan.release, WEB_DIST, "index.html")))
+    throw new InstallerError(
+      `${plan.release} has no built interface in ${WEB_DIST}, which the converted installation serves.`,
+      "Report this message; the installation was not changed.",
+    );
+  rmSync(
+    validatedCandidate(
+      s,
+      await targetConfigReader(s),
+      convertedCoordinatorConfig(raw, install.plan),
+    ),
+    {
+      force: true,
+    },
+  );
+  keepBeforeConversion(file, plan.conversion.configBackup);
+  if (!inspected.managedLauncher) return null;
+  const hostFile = inspected.hostServiceFile;
+  // Service managers read every file in their folders, so the service backup lives in state.
+  keepBeforeConversion(
+    hostFile,
+    path.join(plan.conversion.backups, `${path.basename(hostFile)}.before-conversion`),
+  );
+  const before = readFileSync(hostFile);
+  const next = Buffer.from(unmanagedLauncher(String(before)));
+  return {
+    apply: () => privateWrite(hostFile, next),
+    undo: () => restoreIfOurs(hostFile, before, next),
+  };
+}
+
+/**
+ * The configuration change the coordinator switch of a converting upgrade makes while the
+ * coordinator is stopped, or null when the file is already converted.
+ */
+async function configConversion(s) {
+  const { plan, install } = s;
+  if (!plan.conversion) return null;
+  const file = install.plan.paths.coordinatorConfig;
+  const before = readFileSync(file);
+  const raw = JSON.parse(String(before));
+  if (!raw.sourceUpdates) return null;
+  const reader = await targetConfigReader(s);
+  let wrote;
+  return {
+    apply() {
+      // From the file as it is now: the coordinator that just stopped can no longer change it.
+      const current = readFileSync(file);
+      if (!current.equals(before))
+        throw new Error("the coordinator configuration changed while the coordinator stopped");
+      keepBeforeConversion(file, plan.conversion.configBackup);
+      const candidate = validatedCandidate(
+        s,
+        reader,
+        convertedCoordinatorConfig(raw, install.plan),
+      );
+      wrote = readFileSync(candidate);
+      renameSync(candidate, file);
+    },
+    undo() {
+      if (wrote) restoreIfOurs(file, before, wrote);
+    },
+  };
 }
 
 function devEnvironment(s) {
