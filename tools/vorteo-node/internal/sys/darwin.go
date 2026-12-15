@@ -430,7 +430,9 @@ func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
 	domain := launchdDomain()
 	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain, plistPath).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", "bootstrap", domain, plistPath)
+	cmd.WaitDelay = 3 * time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		_ = os.Remove(plistPath)
 		return fmt.Errorf("launchctl bootstrap confirm helper: %w (%s)", err, strings.TrimSpace(string(out)))
@@ -438,14 +440,22 @@ func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
 	return nil
 }
 
-// SweepConfirmPlists removes any leftover update-confirm-*.plist files on daemon boot (N5).
-func SweepConfirmPlists(stateDir string) {
+// SweepConfirmPlists removes leftover update-confirm-*.plist files on daemon boot (N5/SF3),
+// skipping skipAttemptID (if non-empty) so an active helper's plist is never removed.
+func SweepConfirmPlists(stateDir, skipAttemptID string) {
 	_ = os.Remove(filepath.Join(stateDir, "update-confirm.plist"))
+	skipPath := ""
+	if skipAttemptID != "" {
+		skipPath = confirmPlistPath(stateDir, skipAttemptID)
+	}
 	matches, err := filepath.Glob(filepath.Join(stateDir, "update-confirm-*.plist"))
 	if err != nil {
 		return
 	}
 	for _, m := range matches {
+		if skipPath != "" && filepath.Clean(m) == filepath.Clean(skipPath) {
+			continue
+		}
 		_ = os.Remove(m)
 	}
 }
@@ -491,7 +501,9 @@ func RestartRegisteredService() (restarted bool, err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), launchctlCommandTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target).CombinedOutput()
+	cmd := exec.CommandContext(ctx, "/bin/launchctl", "kickstart", "-k", target)
+	cmd.WaitDelay = 3 * time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return true, fmt.Errorf("launchctl kickstart %s: %w (%s)", target, err, strings.TrimSpace(string(out)))
 	}

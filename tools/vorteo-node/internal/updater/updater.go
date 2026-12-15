@@ -532,7 +532,7 @@ type PendingTransition struct {
 	Tenant            string `json:"tenant"`
 	StartedAt         int64  `json:"startedAt"`
 	DeadlineAt        int64  `json:"deadlineAt"`
-	Outcome           string `json:"outcome,omitempty"` // "" while pending; "rolled_back" after rollback
+	Outcome           string `json:"outcome,omitempty"` // "" while pending; "applied" | "rolling_back" | "rolled_back" | "rollback_failed"
 	Error             string `json:"error,omitempty"`
 }
 

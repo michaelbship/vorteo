@@ -253,18 +253,25 @@ const systemctlCommandTimeout = 120 * time.Second
 
 var validSystemdUnitRE = regexp.MustCompile(`^[A-Za-z0-9._@-]+$`)
 
-func systemdUnitName() string {
-	if custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL")); custom != "" && validSystemdUnitRE.MatchString(custom) {
-		if strings.HasSuffix(custom, ".service") {
-			return custom
-		}
-		return custom + ".service"
+func systemdUnitName() (string, error) {
+	custom := strings.TrimSpace(os.Getenv("VORTEO_NODE_SERVICE_LABEL"))
+	if custom == "" {
+		return "vorteo-node.service", nil
 	}
-	return "vorteo-node.service"
+	if !validSystemdUnitRE.MatchString(custom) {
+		return "", fmt.Errorf("invalid VORTEO_NODE_SERVICE_LABEL %q", custom)
+	}
+	if strings.HasSuffix(custom, ".service") {
+		return custom, nil
+	}
+	return custom + ".service", nil
 }
 
 func systemdUnitPath() string {
-	unitName := systemdUnitName()
+	unitName, err := systemdUnitName()
+	if err != nil {
+		return ""
+	}
 	if os.Geteuid() == 0 {
 		sysUnit := "/etc/systemd/system/" + unitName
 		if _, err := os.Stat(sysUnit); err == nil {
@@ -320,7 +327,7 @@ func LaunchDetachedConfirm(_, _, _ string) error {
 func CleanupDetachedConfirm(_, _ string) {}
 
 // SweepConfirmPlists is a no-op on Linux.
-func SweepConfirmPlists(_ string) {}
+func SweepConfirmPlists(_, _ string) {}
 
 // RestartRegisteredService restarts the registered Linux systemd unit if installed.
 func RestartRegisteredService() (restarted bool, err error) {
@@ -328,12 +335,17 @@ func RestartRegisteredService() (restarted bool, err error) {
 	if err != nil {
 		return false, nil
 	}
-	unitName := systemdUnitName()
+	unitName, err := systemdUnitName()
+	if err != nil {
+		return false, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), systemctlCommandTimeout)
 	defer cancel()
 	if os.Geteuid() == 0 {
 		if _, err := os.Stat("/etc/systemd/system/" + unitName); err == nil {
-			out, err := exec.CommandContext(ctx, bin, "restart", unitName).CombinedOutput()
+			cmd := exec.CommandContext(ctx, bin, "restart", unitName)
+			cmd.WaitDelay = 3 * time.Second
+			out, err := cmd.CombinedOutput()
 			if err != nil {
 				return true, fmt.Errorf("systemctl restart %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
 			}
@@ -344,7 +356,9 @@ func RestartRegisteredService() (restarted bool, err error) {
 	if home != "" {
 		unit := filepath.Join(home, ".config", "systemd", "user", unitName)
 		if _, err := os.Stat(unit); err == nil {
-			out, err := exec.CommandContext(ctx, bin, "--user", "restart", unitName).CombinedOutput()
+			cmd := exec.CommandContext(ctx, bin, "--user", "restart", unitName)
+			cmd.WaitDelay = 3 * time.Second
+			out, err := cmd.CombinedOutput()
 			if err != nil {
 				return true, fmt.Errorf("systemctl --user restart %s: %w (%s)", unitName, err, strings.TrimSpace(string(out)))
 			}
@@ -360,7 +374,10 @@ func CheckRegisteredServiceRunning(ctx context.Context) error {
 	if err != nil {
 		return nil
 	}
-	unitName := systemdUnitName()
+	unitName, err := systemdUnitName()
+	if err != nil {
+		return err
+	}
 	if os.Geteuid() == 0 {
 		if _, err := os.Stat("/etc/systemd/system/" + unitName); err == nil {
 			out, err := exec.CommandContext(ctx, bin, "is-active", unitName).CombinedOutput()

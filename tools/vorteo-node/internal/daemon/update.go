@@ -53,6 +53,7 @@ type updateCoordinator struct {
 	drainTimeout    time.Duration
 	rollbackTTL     time.Duration
 	watchdogGrace   time.Duration
+	watchdogLockCap time.Duration
 	rollbackBackoff time.Duration
 	probeFn         func(ctx context.Context, store *identity.Store, expectedVersion string) error
 }
@@ -63,6 +64,7 @@ func newUpdateCoordinator() *updateCoordinator {
 		drainTimeout:    60 * time.Second,
 		rollbackTTL:     60 * time.Second,
 		watchdogGrace:   45 * time.Second, // S2: > 2x 15s launchctl timeout + 15s rollback tail
+		watchdogLockCap: 30 * time.Second, // SF2: hard cap on waiting for update-helper.lock
 		rollbackBackoff: 10 * time.Minute,
 	}
 }
@@ -88,14 +90,20 @@ func acquireUpdateFileLock(path string, nonBlocking bool) (*os.File, bool, error
 	if nonBlocking {
 		flags |= syscall.LOCK_NB
 	}
-	if err := syscall.Flock(int(f.Fd()), flags); err != nil {
+	for {
+		err := syscall.Flock(int(f.Fd()), flags)
+		if err == nil {
+			return f, true, nil
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
 		_ = f.Close()
 		if nonBlocking && (errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN)) {
 			return nil, false, nil
 		}
 		return nil, false, err
 	}
-	return f, true, nil
 }
 
 func releaseUpdateFileLock(f *os.File) {
@@ -662,13 +670,21 @@ func (d *NodeDaemon) applySignedUpdateAsync(sm updater.SignedManifest, payload u
 		launchConfirmFn = sys.LaunchDetachedConfirm
 	}
 	if err := launchConfirmFn(staged.PreviousTarget, d.Store.Root, pt.AttemptID); err != nil {
-		// Restore current immediately because the detached confirm helper never started.
+		// N1: Check update-helper.lock non-blocking before rolling back; if the helper actually
+		// started despite launchctl returning an error, hand off cleanly to the watchdog.
+		hLock, acquired, _ := acquireUpdateFileLock(updateHelperLockPath(d.Store.Root), true)
+		if !acquired {
+			keepDraining = true
+			go d.watchPendingTransition(pt, currentLink, rollbackTTL)
+			return
+		}
 		var rbOK bool
 		_ = withUpdateDecisionLock(d.Store.Root, func() error {
 			rbOK = updater.AtomicSymlink(staged.PreviousTarget, currentLink) == nil
 			_ = updater.ClearPendingTransition(d.Store.Root)
 			return nil
 		})
+		releaseUpdateFileLock(hLock)
 		d.recordAsyncFailure(payload.Version, hostID, tenant, rbOK, fmt.Sprintf("launch detached confirm helper: %v", err))
 		return
 	}
@@ -686,10 +702,14 @@ func (d *NodeDaemon) applySignedUpdateAsync(sm updater.SignedManifest, payload u
 func (d *NodeDaemon) watchPendingTransition(pt updater.PendingTransition, currentLink string, rollbackTTL time.Duration) {
 	d.updater.mu.Lock()
 	grace := d.updater.watchdogGrace
+	lockCap := d.updater.watchdogLockCap
 	cleanupFn := d.updater.cleanupFn
 	d.updater.mu.Unlock()
 	if grace <= 0 {
 		grace = 45 * time.Second
+	}
+	if lockCap <= 0 {
+		lockCap = 30 * time.Second
 	}
 	if cleanupFn == nil {
 		cleanupFn = sys.CleanupDetachedConfirm
@@ -705,11 +725,27 @@ func (d *NodeDaemon) watchPendingTransition(pt updater.PendingTransition, curren
 		<-timer.C
 	}
 
-	// S2: Wait for any running helper to finish and release update-helper.lock before recovering.
-	helperLock, _, lockErr := acquireUpdateFileLock(updateHelperLockPath(d.Store.Root), false)
-	if lockErr != nil {
-		log.Printf("warning: watchdog could not acquire update-helper.lock: %v", lockErr)
-	} else {
+	// SF2: Poll update-helper.lock non-blocking up to lockCap so a stuck holder cannot leave
+	// this daemon draining forever.
+	var helperLock *os.File
+	lockDeadline := time.Now().Add(lockCap)
+	for {
+		f, acquired, lockErr := acquireUpdateFileLock(updateHelperLockPath(d.Store.Root), true)
+		if lockErr != nil {
+			log.Printf("WARNING: watchdog error acquiring update-helper.lock: %v", lockErr)
+			break
+		}
+		if acquired {
+			helperLock = f
+			break
+		}
+		if !time.Now().Before(lockDeadline) {
+			log.Printf("WARNING: watchdog exceeded %s cap waiting on update-helper.lock for attempt %s; forcing recovery", lockCap, pt.AttemptID)
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if helperLock != nil {
 		defer releaseUpdateFileLock(helperLock)
 	}
 
@@ -769,20 +805,18 @@ func (d *NodeDaemon) watchPendingTransition(pt updater.PendingTransition, curren
 	d.recordAsyncFailure(pt.TargetVersion, pt.HostID, pt.Tenant, restored, errMsg)
 }
 
-// reconcilePendingUpdateOnBoot enforces SF1, S3 & N5: sweeps leftover confirm plists when idle,
-// then derives the authoritative update outcome from pending-update.json under update-decision.lock
-// so at most one terminal audit event (update.applied or update.failed) is ever emitted per attempt.
+// reconcilePendingUpdateOnBoot enforces SF1, S3 & SF3: sweeps leftover confirm plists without
+// taking update-helper.lock (skipping any active marker's attempt), then consumes pending-update.json
+// under update-decision.lock so every attempt produces exactly one terminal audit event.
 func (d *NodeDaemon) reconcilePendingUpdateOnBoot(ctx context.Context) {
-	// N5: Sweep any leftover update-confirm-*.plist files when no helper is currently running.
-	if f, ok, err := acquireUpdateFileLock(updateHelperLockPath(d.Store.Root), true); err == nil && ok {
-		sys.SweepConfirmPlists(d.Store.Root)
-		releaseUpdateFileLock(f)
-	}
-
 	pt, err := updater.LoadPendingTransition(d.Store.Root)
 	if err != nil {
+		// SF3: Sweep without taking update-helper.lock so we never disarm a starting helper.
+		sys.SweepConfirmPlists(d.Store.Root, "")
 		return
 	}
+	sys.SweepConfirmPlists(d.Store.Root, pt.AttemptID)
+
 	if err := updater.ValidatePendingTransitionPaths(d.Store.Root, pt); err != nil {
 		_ = withUpdateDecisionLock(d.Store.Root, func() error {
 			if cur, loadErr := updater.LoadPendingTransition(d.Store.Root); loadErr == nil && cur.AttemptID == pt.AttemptID {
@@ -805,19 +839,20 @@ func (d *NodeDaemon) reconcilePendingUpdateOnBoot(ctx context.Context) {
 		probeFn = ProbeLiveDaemonVersion
 	}
 
-	// Case A: Booted into the target version with current pointing to it -> run live self-probe
-	// OUTSIDE the lock, then atomically claim "applied" under update-decision.lock (S3).
-	if BuildVersion == pt.TargetVersion && curTarget == pt.TargetTarget && pt.Outcome == "" {
-		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		probeErr := waitForLiveVersion(probeCtx, d.Store, pt.TargetVersion, 150*time.Millisecond, probeFn)
-		cancel()
-		if probeErr != nil {
-			log.Printf("warning: boot self-probe for pending update %s failed: %v", pt.TargetVersion, probeErr)
-			return
+	// Case A: Booted into TargetVersion with current pointing to it (Outcome "" or helper-recorded "applied").
+	if BuildVersion == pt.TargetVersion && curTarget == pt.TargetTarget && (pt.Outcome == "" || pt.Outcome == "applied") {
+		if pt.Outcome == "" {
+			probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			probeErr := waitForLiveVersion(probeCtx, d.Store, pt.TargetVersion, 150*time.Millisecond, probeFn)
+			cancel()
+			if probeErr != nil {
+				log.Printf("warning: boot self-probe for pending update %s failed: %v", pt.TargetVersion, probeErr)
+				return
+			}
 		}
 		_ = withUpdateDecisionLock(d.Store.Root, func() error {
 			cur, loadErr := updater.LoadPendingTransition(d.Store.Root)
-			if loadErr != nil || cur.AttemptID != pt.AttemptID || cur.Outcome != "" {
+			if loadErr != nil || cur.AttemptID != pt.AttemptID || (cur.Outcome != "" && cur.Outcome != "applied") {
 				// S3: Helper already claimed rollback or marker was cleared; stand down!
 				return nil
 			}
@@ -854,16 +889,16 @@ func (d *NodeDaemon) reconcilePendingUpdateOnBoot(ctx context.Context) {
 		return
 	}
 
-	// Case B: Detached helper claimed rollback and restarted PreviousVersion -> atomically consume
-	// the marker under update-decision.lock and emit the single terminal update.failed audit event.
+	// Case B: Booted into PreviousVersion with current pointing to it after helper claimed rollback
+	// (including "rollback_failed" when the previous version came up slowly after helper's 15s wait).
 	if BuildVersion == pt.PreviousVersion && curTarget == pt.PreviousTarget &&
-		(pt.Outcome == "rolling_back" || pt.Outcome == "rolled_back") {
+		(pt.Outcome == "rolling_back" || pt.Outcome == "rolled_back" || pt.Outcome == "rollback_failed") {
 		_ = withUpdateDecisionLock(d.Store.Root, func() error {
 			cur, loadErr := updater.LoadPendingTransition(d.Store.Root)
 			if loadErr != nil || cur.AttemptID != pt.AttemptID {
 				return nil
 			}
-			if cur.Outcome != "rolling_back" && cur.Outcome != "rolled_back" {
+			if cur.Outcome != "rolling_back" && cur.Outcome != "rolled_back" && cur.Outcome != "rollback_failed" {
 				return nil
 			}
 			nowTarget, readErr := os.Readlink(d.Store.Path("current"))
@@ -893,10 +928,20 @@ func (d *NodeDaemon) reconcilePendingUpdateOnBoot(ctx context.Context) {
 		return
 	}
 
-	// Case C: Stale/unrelated marker left behind from an older or manually overridden install -> clear cleanly.
+	// Case C: Helper left a terminal outcome (e.g. rollback_failed) on a different booted version,
+	// or an unconsumed stale/mismatched marker -> consume terminal outcome once or clear stale marker.
 	_ = withUpdateDecisionLock(d.Store.Root, func() error {
 		cur, loadErr := updater.LoadPendingTransition(d.Store.Root)
 		if loadErr != nil || cur.AttemptID != pt.AttemptID {
+			return nil
+		}
+		if cur.Outcome == "rollback_failed" || cur.Outcome == "rolled_back" {
+			errMsg := truncateReason(cur.Error, maxAuditReasonBytes)
+			if errMsg == "" {
+				errMsg = fmt.Sprintf("update to %s failed", cur.TargetVersion)
+			}
+			d.recordAsyncFailure(cur.TargetVersion, cur.HostID, cur.Tenant, cur.Outcome == "rolled_back", errMsg)
+			_ = updater.ClearPendingTransition(d.Store.Root)
 			return nil
 		}
 		nowTarget, _ := os.Readlink(d.Store.Path("current"))
@@ -958,10 +1003,21 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		cleanupFn(stateDir, attemptID)
 	}()
 
-	// S2: Hold update-helper.lock for the helper's entire lifetime so the watchdog never races it.
-	helperLock, acquired, lockErr := acquireUpdateFileLock(updateHelperLockPath(stateDir), true)
-	if lockErr != nil {
-		return fmt.Errorf("acquire update helper lock: %w", lockErr)
+	// S2/SF3: Retry briefly when acquiring update-helper.lock so transient contention cannot disarm the helper.
+	var (
+		helperLock *os.File
+		acquired   bool
+		lockErr    error
+	)
+	for i := 0; i < 15; i++ {
+		helperLock, acquired, lockErr = acquireUpdateFileLock(updateHelperLockPath(stateDir), true)
+		if lockErr != nil {
+			return fmt.Errorf("acquire update helper lock: %w", lockErr)
+		}
+		if acquired {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 	if !acquired {
 		log.Printf("another update confirm helper or watchdog holds update-helper.lock; exiting")
@@ -975,7 +1031,7 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 	}
 	currentLink := store.Path("current")
 
-	// S2/SF2: Validate marker under update-decision.lock with ZERO grace past DeadlineAt.
+	// S2/SF2/N5: Validate marker under update-decision.lock with ZERO grace past DeadlineAt.
 	var (
 		pt        updater.PendingTransition
 		proceed   bool
@@ -999,7 +1055,6 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		}
 		if pt.Outcome != "" {
 			log.Printf("ignoring already-handled pending update marker (outcome=%s)", pt.Outcome)
-			_ = updater.ClearPendingTransition(stateDir)
 			return nil
 		}
 		if linkErr != nil || curTarget != pt.TargetTarget {
@@ -1008,8 +1063,19 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 			return nil
 		}
 		if pt.DeadlineAt <= 0 || !time.Now().Before(time.Unix(pt.DeadlineAt, 0)) {
-			log.Printf("ignoring expired pending update marker (deadline=%d)", pt.DeadlineAt)
-			_ = updater.ClearPendingTransition(stateDir)
+			// N5: If just expired (<= 2m past DeadlineAt) while current still points to the unconfirmed
+			// target, restore current to PreviousTarget and record rolled_back so next boot / watchdog
+			// emits the single audit event; long-expired markers (> 2m) are stale and cleared untouched.
+			if pt.DeadlineAt > 0 && time.Now().Before(time.Unix(pt.DeadlineAt, 0).Add(2*time.Minute)) {
+				log.Printf("expired pending update marker (deadline=%d); restoring current without restarting", pt.DeadlineAt)
+				_ = updater.AtomicSymlink(pt.PreviousTarget, currentLink)
+				pt.Outcome = "rolled_back"
+				pt.Error = "update confirm helper started after deadline"
+				_ = updater.SavePendingTransition(stateDir, pt)
+			} else {
+				log.Printf("ignoring expired pending update marker (deadline=%d)", pt.DeadlineAt)
+				_ = updater.ClearPendingTransition(stateDir)
+			}
 			return nil
 		}
 		proceed = true
@@ -1021,6 +1087,11 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 	if !proceed {
 		return nil
 	}
+
+	// SF2: Enforce a hard lifetime ceiling on the helper (DeadlineAt + 45s) so it always exits
+	// cleanly and releases update-helper.lock.
+	lifeCtx, lifeCancel := context.WithDeadline(ctx, time.Unix(pt.DeadlineAt, 0).Add(45*time.Second))
+	defer lifeCancel()
 
 	restartFn := sys.RestartRegisteredService
 	probeFn := ProbeLiveDaemonVersion
@@ -1072,18 +1143,25 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 
 	if failureCause == nil {
 		deadline := time.Unix(pt.DeadlineAt, 0)
-		waitCtx, cancel := context.WithDeadline(ctx, deadline)
+		waitCtx, cancel := context.WithDeadline(lifeCtx, deadline)
 		failureCause = waitForLiveVersion(waitCtx, store, pt.TargetVersion, pollEvery, probeFn)
 		cancel()
 	}
 
 	if failureCause == nil {
-		// Wait briefly for the newly booted daemon to reconcile & clear pending-update.json itself.
-		if !waitForPendingCleared(ctx, stateDir, reconcileWait, pollEvery) {
+		// SF1: Wait briefly for the newly booted daemon to consume pending-update.json itself.
+		// If it has not yet consumed it, record Outcome="applied" in the marker (NEVER clearing it)
+		// so the daemon consumes and audits it cleanly on boot.
+		if !waitForPendingCleared(lifeCtx, stateDir, reconcileWait, pollEvery) {
 			var persistErr error
 			_ = withUpdateDecisionLock(stateDir, func() error {
 				cur, lErr := updater.LoadPendingTransition(stateDir)
 				if lErr != nil || cur.AttemptID != pt.AttemptID || cur.Outcome != "" {
+					return nil
+				}
+				cur.Outcome = "applied"
+				if sErr := updater.SavePendingTransition(stateDir, cur); sErr != nil {
+					persistErr = fmt.Errorf("save applied outcome marker: %w", sErr)
 					return nil
 				}
 				res := updater.ApplyResult{
@@ -1098,7 +1176,6 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 					persistErr = fmt.Errorf("persist confirmed update result: %w", pErr)
 					return nil
 				}
-				_ = updater.ClearPendingTransition(stateDir)
 				return nil
 			})
 			if persistErr != nil {
@@ -1158,7 +1235,7 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		} else if !rbRestarted {
 			rollbackErr = errors.New("previous service was not restarted")
 		} else {
-			rbCtx, rbCancel := context.WithTimeout(ctx, rollbackWait)
+			rbCtx, rbCancel := context.WithTimeout(lifeCtx, rollbackWait)
 			prevErr := waitForLiveVersion(rbCtx, store, pt.PreviousVersion, pollEvery, probeFn)
 			rbCancel()
 			if prevErr != nil {
@@ -1167,7 +1244,9 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 		}
 	}
 
-	// SF6: Only claim RolledBack=true when the previous version actually came back healthy.
+	// SF6/SF1/SF4: Only claim RolledBack=true when PreviousVersion came back healthy; never clear
+	// the marker on helper fallback paths and gate last-update.json writes on the marker still
+	// belonging to this attempt so we never contradict a daemon that already consumed it.
 	rolledBackVerified := rollbackErr == nil
 	combinedErr := failureCause
 	if rollbackErr != nil {
@@ -1175,12 +1254,15 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 	}
 
 	if rolledBackVerified {
-		if !waitForPendingCleared(ctx, stateDir, reconcileWait, pollEvery) {
+		if !waitForPendingCleared(lifeCtx, stateDir, reconcileWait, pollEvery) {
 			_ = withUpdateDecisionLock(stateDir, func() error {
 				cur, lErr := updater.LoadPendingTransition(stateDir)
 				if lErr != nil || cur.AttemptID != pt.AttemptID {
 					return nil
 				}
+				cur.Outcome = "rolled_back"
+				cur.Error = truncateReason(failureCause.Error(), maxAuditReasonBytes)
+				_ = updater.SavePendingTransition(stateDir, cur)
 				res := updater.ApplyResult{
 					AttemptID:      pt.AttemptID,
 					PreviousTarget: pt.PreviousTarget,
@@ -1188,12 +1270,11 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 					NewPublishedAt: pt.TargetPublishedAt,
 					NewTarget:      pt.TargetTarget,
 					RolledBack:     true,
-					Error:          truncateReason(failureCause.Error(), maxAuditReasonBytes),
+					Error:          cur.Error,
 				}
 				if pErr := updater.PersistPendingUpdate(stateDir, res); pErr != nil {
 					log.Printf("warning: persist fallback rolled_back result: %v", pErr)
 				}
-				_ = updater.ClearPendingTransition(stateDir)
 				return nil
 			})
 		}
@@ -1201,6 +1282,14 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 	}
 
 	_ = withUpdateDecisionLock(stateDir, func() error {
+		cur, lErr := updater.LoadPendingTransition(stateDir)
+		if lErr != nil || cur.AttemptID != pt.AttemptID {
+			// SF4: Daemon already consumed this marker and recorded the authentic outcome; stand down!
+			return nil
+		}
+		cur.Outcome = "rollback_failed"
+		cur.Error = truncateReason(combinedErr.Error(), maxAuditReasonBytes)
+		_ = updater.SavePendingTransition(stateDir, cur)
 		res := updater.ApplyResult{
 			AttemptID:      pt.AttemptID,
 			PreviousTarget: pt.PreviousTarget,
@@ -1208,13 +1297,10 @@ func RunDetachedUpdateConfirm(ctx context.Context, stateDir string, hooks *Confi
 			NewPublishedAt: pt.TargetPublishedAt,
 			NewTarget:      pt.TargetTarget,
 			RolledBack:     false,
-			Error:          truncateReason(combinedErr.Error(), maxAuditReasonBytes),
+			Error:          cur.Error,
 		}
 		if pErr := updater.PersistPendingUpdate(stateDir, res); pErr != nil {
 			log.Printf("warning: persist failed rollback result: %v", pErr)
-		}
-		if cur, lErr := updater.LoadPendingTransition(stateDir); lErr == nil && cur.AttemptID == pt.AttemptID {
-			_ = updater.ClearPendingTransition(stateDir)
 		}
 		return nil
 	})

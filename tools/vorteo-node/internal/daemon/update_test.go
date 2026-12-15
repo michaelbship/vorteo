@@ -1317,3 +1317,254 @@ func TestS3MutualExclusionBetweenBootConfirmAndHelperRollback(t *testing.T) {
 		}
 	}
 }
+
+func TestSF1HelperFallbackPreservesMarkerForDaemonAuditAndSlowRollback(t *testing.T) {
+	origBuildVersion := BuildVersion
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	// Part A: Helper verifies target version, daemon reconcile is slower than reconcileWait ->
+	// helper writes Outcome="applied" WITHOUT clearing pending-update.json; next boot consumes & audits once.
+	BuildVersion = "26.12.15-beta.99"
+	d1, _, _, cleanup1 := startUpdateTestDaemon(t, "", protocol.ProfileFullUser, nil, []protocol.Capability{protocol.CapTelemetry})
+	defer cleanup1()
+
+	v1 := filepath.Join(d1.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2 := filepath.Join(d1.Store.Root, "releases", "26.12.15-beta.99", "vorteo-worker")
+	for _, p := range []string{v1, v2} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	_ = updater.AtomicSymlink(v2, d1.Store.Path("current"))
+	_ = updater.SavePendingTransition(d1.Store.Root, updater.PendingTransition{
+		AttemptID:         "upd-sf1-a",
+		PreviousTarget:    v1,
+		PreviousVersion:   "26.12.14-beta.1",
+		TargetTarget:      v2,
+		TargetVersion:     "26.12.15-beta.99",
+		TargetPublishedAt: 1797300010,
+		HostID:            "srv_test",
+		Tenant:            "srv_test",
+		StartedAt:         time.Now().Unix(),
+		DeadlineAt:        time.Now().Add(2 * time.Second).Unix(),
+	})
+
+	if err := RunDetachedUpdateConfirm(context.Background(), d1.Store.Root, &ConfirmHooks{
+		RestartFn:     func() (bool, error) { return true, nil },
+		ProbeFn:       func(_ context.Context, _ *identity.Store, _ string) error { return nil },
+		CleanupFn:     func(_, _ string) {},
+		PollEvery:     30 * time.Millisecond,
+		ReconcileWait: 100 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("SF1-A helper failed: %v", err)
+	}
+	// Marker MUST still exist with Outcome="applied" until daemon consumes it.
+	ptAfter, err := updater.LoadPendingTransition(d1.Store.Root)
+	if err != nil || ptAfter.Outcome != "applied" {
+		t.Fatalf("SF1-A: expected pending marker Outcome=applied, got %+v err=%v", ptAfter, err)
+	}
+	d1.reconcilePendingUpdateOnBoot(context.Background())
+	if _, err := updater.LoadPendingTransition(d1.Store.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SF1-A: daemon did not clear consumed marker: err=%v", err)
+	}
+	if st, _ := d1.updater.snapshot(); st != "applied" {
+		t.Fatalf("SF1-A: updateState=%q, want applied", st)
+	}
+	if a, f := countTerminalUpdateAudits(t, d1); a != 1 || f != 0 {
+		t.Fatalf("SF1-A audits: applied=%d failed=%d, want 1/0", a, f)
+	}
+
+	// Part B: Previous version is slower than rollbackWait -> helper marks Outcome="rollback_failed"
+	// without clearing marker; when previous version boots later it emits 1 update.failed + rolled_back!
+	BuildVersion = "26.12.14-beta.1"
+	d2, _, _, cleanup2 := startUpdateTestDaemon(t, "", protocol.ProfileFullUser, nil, []protocol.Capability{protocol.CapTelemetry})
+	defer cleanup2()
+
+	v1b := filepath.Join(d2.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2b := filepath.Join(d2.Store.Root, "releases", "26.12.15-beta.99", "vorteo-worker")
+	for _, p := range []string{v1b, v2b} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	_ = updater.AtomicSymlink(v2b, d2.Store.Path("current"))
+	_ = updater.SavePendingTransition(d2.Store.Root, updater.PendingTransition{
+		AttemptID:       "upd-sf1-b",
+		PreviousTarget:  v1b,
+		PreviousVersion: "26.12.14-beta.1",
+		TargetTarget:    v2b,
+		TargetVersion:   "26.12.15-beta.99",
+		HostID:          "srv_test",
+		Tenant:          "srv_test",
+		StartedAt:       time.Now().Unix(),
+		DeadlineAt:      time.Now().Add(2 * time.Second).Unix(),
+	})
+
+	_ = RunDetachedUpdateConfirm(context.Background(), d2.Store.Root, &ConfirmHooks{
+		RestartFn: func() (bool, error) { return true, nil },
+		ProbeFn: func(_ context.Context, _ *identity.Store, _ string) error {
+			return errors.New("still starting slowly")
+		},
+		CleanupFn:    func(_, _ string) {},
+		PollEvery:    30 * time.Millisecond,
+		RollbackWait: 120 * time.Millisecond,
+	})
+	ptSlow, err := updater.LoadPendingTransition(d2.Store.Root)
+	if err != nil || ptSlow.Outcome != "rollback_failed" {
+		t.Fatalf("SF1-B: expected pending marker Outcome=rollback_failed, got %+v err=%v", ptSlow, err)
+	}
+	// Previous version now finishes slow boot and reconciles!
+	d2.reconcilePendingUpdateOnBoot(context.Background())
+	if st, _ := d2.updater.snapshot(); st != "rolled_back" {
+		t.Fatalf("SF1-B: Host-visible updateState=%q, want rolled_back", st)
+	}
+	if last, err := updater.LoadLastUpdate(d2.Store.Root); err != nil || !last.RolledBack {
+		t.Fatalf("SF1-B: expected last-update.json RolledBack=true, got %+v err=%v", last, err)
+	}
+	if a, f := countTerminalUpdateAudits(t, d2); a != 0 || f != 1 {
+		t.Fatalf("SF1-B audits: applied=%d failed=%d, want 0/1", a, f)
+	}
+
+	// Part C (SF4): Previous daemon consumes marker first as RolledBack=true, then helper's
+	// health probe fails -> helper MUST NOT overwrite last-update.json with RolledBack=false!
+	BuildVersion = "26.12.14-beta.1"
+	d3, _, _, cleanup3 := startUpdateTestDaemon(t, "", protocol.ProfileFullUser, nil, []protocol.Capability{protocol.CapTelemetry})
+	defer cleanup3()
+
+	v1c := filepath.Join(d3.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	v2c := filepath.Join(d3.Store.Root, "releases", "26.12.15-beta.99", "vorteo-worker")
+	for _, p := range []string{v1c, v2c} {
+		_ = os.MkdirAll(filepath.Dir(p), 0755)
+		_ = os.WriteFile(p, []byte("bin"), 0755)
+	}
+	_ = updater.AtomicSymlink(v2c, d3.Store.Path("current"))
+	_ = updater.SavePendingTransition(d3.Store.Root, updater.PendingTransition{
+		AttemptID:       "upd-sf4",
+		PreviousTarget:  v1c,
+		PreviousVersion: "26.12.14-beta.1",
+		TargetTarget:    v2c,
+		TargetVersion:   "26.12.15-beta.99",
+		HostID:          "srv_test",
+		Tenant:          "srv_test",
+		StartedAt:       time.Now().Unix(),
+		DeadlineAt:      time.Now().Add(2 * time.Second).Unix(),
+	})
+	var rbRestarts atomic.Int32
+	_ = RunDetachedUpdateConfirm(context.Background(), d3.Store.Root, &ConfirmHooks{
+		RestartFn: func() (bool, error) {
+			if rbRestarts.Add(1) == 2 {
+				// Previous daemon boots & consumes marker as RolledBack=true before helper probe times out!
+				d3.reconcilePendingUpdateOnBoot(context.Background())
+			}
+			return true, nil
+		},
+		ProbeFn: func(_ context.Context, _ *identity.Store, _ string) error {
+			return errors.New("helper probe timed out")
+		},
+		CleanupFn:    func(_, _ string) {},
+		PollEvery:    30 * time.Millisecond,
+		RollbackWait: 120 * time.Millisecond,
+	})
+	last3, err := updater.LoadLastUpdate(d3.Store.Root)
+	if err != nil || !last3.RolledBack {
+		t.Fatalf("SF4 violated: helper overwrote last-update.json after daemon consumed marker: %+v err=%v", last3, err)
+	}
+}
+
+func TestSF2WatchdogLockCapPreventsForeverDrainOnStuckLockHolder(t *testing.T) {
+	origBuildVersion := BuildVersion
+	BuildVersion = "26.12.14-beta.1"
+	t.Cleanup(func() { BuildVersion = origBuildVersion })
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubHex := hex.EncodeToString(pub)
+	fakeBin := []byte("#!/bin/sh\necho 'vorteo-worker 26.12.15-beta.99'\n")
+	binSum := sha256.Sum256(fakeBin)
+	plat := runtime.GOOS + "/" + runtime.GOARCH
+
+	var srvURL string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bin":
+			_, _ = w.Write(fakeBin)
+		case "/beta.json":
+			sm, _ := updater.SignManifest(updater.ManifestPayload{
+				Channel:     "beta",
+				Version:     "26.12.15-beta.99",
+				WireVersion: 1,
+				PublishedAt: time.Now().Unix(),
+				Artifacts: map[string]updater.Artifact{
+					plat: {URL: srvURL + "/bin", SHA256: hex.EncodeToString(binSum[:]), Size: int64(len(fakeBin))},
+				},
+			}, priv)
+			_ = json.NewEncoder(w).Encode(sm)
+		}
+	}))
+	defer srv.Close()
+	srvURL = srv.URL
+
+	d, client, baseURL, cleanup := startUpdateTestDaemon(
+		t, "", protocol.ProfileFullUser,
+		func(c *identity.Config) {
+			c.UpdatePublicKey = pubHex
+			c.UpdateManifestURL = srvURL + "/beta.json"
+		},
+		[]protocol.Capability{protocol.CapExec, protocol.CapTelemetry, protocol.CapSelfUpdate},
+	)
+	defer cleanup()
+
+	oldBin := filepath.Join(d.Store.Root, "releases", "26.12.14-beta.1", "vorteo-worker")
+	_ = os.MkdirAll(filepath.Dir(oldBin), 0755)
+	_ = os.WriteFile(oldBin, []byte("old"), 0755)
+	_ = os.Symlink(oldBin, d.Store.Path("current"))
+
+	// Hold update-helper.lock indefinitely to simulate a stuck helper or same-UID holder!
+	stuckLock, ok, err := acquireUpdateFileLock(updateHelperLockPath(d.Store.Root), true)
+	if err != nil || !ok {
+		t.Fatalf("setup stuck lock: ok=%v err=%v", ok, err)
+	}
+	defer releaseUpdateFileLock(stuckLock)
+
+	d.updater.httpClient = srv.Client()
+	d.updater.skipExecCheck = true
+	d.updater.serviceRegFn = func() bool { return true }
+	d.updater.drainTimeout = 2 * time.Second
+	d.updater.rollbackTTL = 1 * time.Second
+	d.updater.watchdogGrace = 150 * time.Millisecond
+	d.updater.watchdogLockCap = 300 * time.Millisecond
+	d.updater.cleanupFn = func(_, _ string) {}
+	d.updater.launchConfirmFn = func(_, _, _ string) error { return nil }
+
+	resp, err := client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/update: %v", err)
+	}
+	resp.Body.Close()
+
+	// Even with update-helper.lock STILL HELD, watchdog must hit lockCap and recover cleanly!
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if !d.Scheduler.IsUpdateDraining() {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if d.Scheduler.IsUpdateDraining() {
+		t.Fatal("SF2 violated: watchdog stayed blocked forever on stuck update-helper.lock")
+	}
+	if cur, _ := os.Readlink(d.Store.Path("current")); cur != oldBin {
+		t.Fatalf("SF2: current=%q, want %q", cur, oldBin)
+	}
+	execResp, err := client.Post(baseURL+"/v1/exec/start", "application/json", bytes.NewBufferString(`{"command":"echo ok","cwd":"`+d.Store.Root+`"}`))
+	if err != nil {
+		t.Fatalf("POST /v1/exec/start after SF2 recovery: %v", err)
+	}
+	execResp.Body.Close()
+	if execResp.StatusCode != http.StatusOK {
+		t.Fatalf("SF2: exec after recovery status = %d, want 200", execResp.StatusCode)
+	}
+	if a, f := countTerminalUpdateAudits(t, d); a != 0 || f != 1 {
+		t.Fatalf("SF2 audits: applied=%d failed=%d, want 0/1", a, f)
+	}
+}
