@@ -31,7 +31,7 @@ export function WorkspaceDefaultsSection() {
     ? (hostEnvironments.length > 0 ? hostEnvironments : installation.environments).map(
         (environment) => ({
           value: environment.serverId,
-          label: environment.kind === "host" ? "Host" : "Dev container",
+          label: environment.kind === "host" ? "Host" : "Legacy container",
         }),
       )
     : hosts.map((host) => ({ value: host.serverId, label: host.label }));

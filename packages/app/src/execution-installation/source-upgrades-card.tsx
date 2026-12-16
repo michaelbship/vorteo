@@ -24,7 +24,7 @@ const STATUS: Record<SourceUpgrade["status"], { label: string; variant: StatusBa
 };
 
 const CONFIRMATION =
-  "Installs this commit on the Host and Dev. Current work finishes first; then the Host and Dev restart. You can roll the Host back for 24 hours afterwards.";
+  "Installs this commit and restarts the Host and any linked legacy container after current work finishes. You can roll the Host back for 24 hours afterwards.";
 
 /** How long a finished source upgrade stays visible here. */
 const RECENT_MS = 24 * 60 * 60_000;
@@ -177,7 +177,7 @@ function SourceUpgradeRow({
 }
 
 /**
- * The ways to stop an upgrade under way: Defer Dev at a Dev wait, and one cancel button. That is
+ * The ways to stop an upgrade under way: Defer legacy container update at a Dev wait, and one cancel button. That is
  * Cancel install where the coordinator supports it, otherwise Cancel remaining steps at a wait.
  */
 function StopActions({
@@ -208,7 +208,7 @@ function StopActions({
     <>
       {paused?.step === "dev" ? (
         <Button variant="outline" size={size} onPress={deferDev} disabled={decide.isPending}>
-          Defer Dev
+          Defer legacy container update
         </Button>
       ) : null}
       {paused && !cancelsInstall ? (

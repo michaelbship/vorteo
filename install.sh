@@ -27,8 +27,6 @@
 #                                   It never answers install-node, install-git, install-docker,
 #                                   start-docker or install-tailscale: installing system
 #                                   software always needs an explicit yes.
-#   --dev-container=yes|no          Provision a Dev container; needs Docker (VORTEO_DEV_CONTAINER).
-#   --no-dev-container              Same as --dev-container=no.
 #   --name=<text>                   Installation name, default Vorteo (VORTEO_NAME).
 #   --projects-folder=<path>        Projects folder, default ~/dev (VORTEO_PROJECTS_FOLDER).
 #   --remote=tailscale|local        Remote access through Tailscale, or this machine only
@@ -39,7 +37,6 @@
 #                                   (VORTEO_TAILSCALE_AUTH_KEY_FILE).
 #   --install-node=yes|no           Install Node.js 24 when it is missing (VORTEO_INSTALL_NODE).
 #   --install-git=yes|no            Install Git when it is missing (VORTEO_INSTALL_GIT).
-#   --install-docker=yes|no         Install Docker for the Dev container (VORTEO_INSTALL_DOCKER).
 #   --start-docker=yes|no           Linux: start Docker and join the docker group
 #                                   (VORTEO_START_DOCKER).
 #   --install-tailscale=yes|no      Install Tailscale for remote access
@@ -79,7 +76,7 @@
 #   VORTEO_QUESTIONS_END
 #
 # <id> and <default> never contain spaces; the text runs to the end of the line. Answer a
-# question by rerunning with --<id>=<answer>, for example --dev-container=no. Ask the owner;
+# question by rerunning with --<id>=<answer>, for example --remote=local. Ask the owner;
 # do not choose for them. Never put a Tailscale auth key on the command line or in chat:
 # the owner saves it to a file and the answer is that file's path.
 #
@@ -1059,14 +1056,12 @@ vorteo_install() {
     say ""
     say "  --demo                           Simulate all setup steps; animate for five minutes"
     say "  --yes, -y                         Take every default answer"
-    say "  --dev-container=yes|no            Provision a Dev container (needs Docker)"
     say "  --name=<text>                     Installation name (Vorteo)"
     say "  --projects-folder=<path>          Projects folder (~/dev)"
     say "  --remote=tailscale|local          Remote access through Tailscale, or this machine only"
     say "  --tailscale-auth-key-file=<path>  File holding a Tailscale auth key"
     say "  --install-node=yes|no             Install Node.js $minimum_node when it is missing"
     say "  --install-git=yes|no              Install Git when it is missing"
-    say "  --install-docker=yes|no           Install Docker for the Dev container"
     say "  --start-docker=yes|no             Linux: start Docker and join the docker group"
     say "  --install-tailscale=yes|no        Install Tailscale for remote access"
     say "  --skip-prerequisites              Install nothing; report missing prerequisites with their fixes"
@@ -1770,7 +1765,7 @@ VORTEO_BANNER
       say "VORTEO_STATUS target-version $target_version"
     fi
     if [ -n "$(get_answer dev-container)$(get_answer projects-folder)$(get_answer remote)$(get_answer tailscale-auth-key-file)" ]; then
-      say "  The Dev container, Projects folder and remote access stay as installed; a fresh"
+      say "  Existing storage, Projects folder and remote access stay as installed; a fresh"
       say "  installation in another folder changes them."
     fi
     if [ -n "$plan_only" ]; then
@@ -1970,7 +1965,16 @@ VORTEO_BANNER
   esac
 
   heading "Questions"
-  ask dev-container no "Provision an optional Docker Dev container? (Default: no — Host-only, link remote Nodes anytime)"
+  # A container is retained only when wrapping a detected legacy installation.
+  case "$existing_kind" in
+    legacy-container | legacy-lab) ;;
+    *)
+      if [ "$(get_answer dev-container)" = yes ]; then
+        fail "New installations use the Host." "Remove --dev-container or VORTEO_DEV_CONTAINER and link a Node after installation."
+      fi
+      set_answer dev-container no
+      ;;
+  esac
   ask name Vorteo "Installation name?"
   ask projects-folder "$projects_default" "Projects folder?"
   ask remote tailscale "Remote access: tailscale (recommended, open it from your other devices) or local (this machine only)?"
@@ -2935,12 +2939,6 @@ async function runDemo({
   for (const tool of ["Node.js 24", "Git"]) line(`  \u2713 ${tool} ready (simulated)`);
   line("\nPreparing\n  \u2713 Fetching the release into ~/vorteo/source (simulated; no download)");
   line("\nQuestions");
-  const dev = await question(
-    "dev-container",
-    "Provision an optional Docker Dev container? (Default: no \u2014 Host-only, link remote Nodes anytime)",
-    "no",
-    (v) => ["yes", "no"].includes(v)
-  );
   const name = await question("name", "Installation name?", "Vorteo", (v) => v.length <= 64);
   const projects = await question(
     "projects-folder",
@@ -2955,17 +2953,12 @@ async function runDemo({
     (v) => ["tailscale", "local"].includes(v)
   );
   line("\nChecking this machine (simulated)");
-  for (const tool of [
-    "Node.js",
-    "Git",
-    ...dev === "yes" ? ["Docker"] : [],
-    ...remote === "tailscale" ? ["Tailscale"] : []
-  ])
+  for (const tool of ["Node.js", "Git", ...remote === "tailscale" ? ["Tailscale"] : []])
     line(`  \u2713 ${tool}`);
-  const steps = planSteps({ devContainer: dev === "yes", adopt: false, remote });
+  const steps = planSteps({ devContainer: false, adopt: false, remote });
   line(
     `
-Real installation estimate: ${dev === "yes" ? "15 to 60" : "5 to 20"} minutes after approval. Slow downloads or limited resources can take longer. Demo build time: exactly five minutes.
+Real installation estimate: 5 to 20 minutes after approval. Slow downloads or limited resources can take longer. Demo build time: exactly five minutes.
 `
   );
   line(
@@ -2974,7 +2967,7 @@ Plan (simulated)
   \u2022 Create ${name} in ~/vorteo.
   \u2022 Projects folder: ${projects}.
   \u2022 Install the Host daemon and coordinator.
-  \u2022 ${dev === "yes" ? "Create Dev behind the network gate." : "Host only."}
+  \u2022 Host only.
   \u2022 Access: ${remote}.
   \u2022 Owner password: ~/vorteo/host/owner-password (not created).`
   );
@@ -3072,7 +3065,6 @@ async function demoMain(args) {
       let answer;
       if (inline) answer = inline.slice(id.length + 3) || void 0;
       else if (index !== -1) answer = args[index + 1];
-      if (id === "dev-container" && args.includes("--no-dev-container")) answer = "no";
       if (answer !== void 0 || !reader) {
         process.stdout.write(`${prompt}${answer ?? fallback}
 `);

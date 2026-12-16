@@ -89,7 +89,14 @@ export class FactoryQueueSnapshots {
           ),
         ),
       );
-      return saved.repository === input.repository && !saved.queue.partial ? saved.queue : null;
+      if (saved.repository !== input.repository || saved.queue.partial) return null;
+      // A paused project's cached snapshot can outlive the container that supplied it.
+      if (saved.queue.issueAgentHost) {
+        delete saved.queue.issueAgentHost;
+        if (saved.queue.degraded?.startsWith("Dev agent data unavailable:"))
+          delete saved.queue.degraded;
+      }
+      return saved.queue;
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT"))
         this.logger.warn(

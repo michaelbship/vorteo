@@ -19,9 +19,11 @@ import { createHash } from "node:crypto";
 import { hashDaemonPassword } from "../auth.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createInstallationServer, observeHostWorker } from "./server.js";
+import { InstallerNotStarted } from "./release-upgrades.js";
 import type { InstallationConfig } from "./config.js";
 import { publishInstalledMountTopology } from "./managed-mount-topology.js";
 import {
+  startHostInstaller,
   INSTALLED_LINEAGE_REF,
   provideInstalledCommit,
   releaseIntegrationCommit,
@@ -49,6 +51,17 @@ beforeEach(() => {
 });
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+posixTest(
+  "a missing installer executable or inaccessible log proves the helper never started",
+  async () => {
+    const missing = path.join(root, "missing-node");
+    await expect(
+      startHostInstaller(missing, [], path.join(root, "installer.log")),
+    ).rejects.toBeInstanceOf(InstallerNotStarted);
+    await expect(startHostInstaller(missing, [], root)).rejects.toBeInstanceOf(InstallerNotStarted);
+  },
+);
 
 posixTest.each([true, false])(
   "verify the selected Host against the answering worker and protected release marker: source update %s",

@@ -27,22 +27,18 @@ describe("describeSecretDelivery", () => {
     expect(describeSecretDelivery(undefined)).toBeNull();
   });
 
-  it("shows the environment still waiting", () => {
-    expect(
-      describeSecretDelivery(
-        status({
-          environments: [
-            { serverId: "host", kind: "host", status: "delivered" },
-            {
-              serverId: "dev",
-              kind: "container",
-              status: "pending",
-              message: "Reaching Dev container",
-            },
-          ],
-        }),
-      ),
-    ).toBe("Reaching Dev container");
+  it("reports pending delivery without relaying obsolete container instructions", () => {
+    const stale = "old coordinator instruction";
+    const warning = describeSecretDelivery(
+      status({
+        environments: [
+          { serverId: "host", kind: "host", status: "delivered" },
+          { serverId: "dev", kind: "container", status: "pending", message: stale },
+        ],
+      }),
+    );
+    expect(warning).toBeTruthy();
+    expect(warning).not.toContain(stale);
   });
 
   it("asks the owner to resolve differing imported values", () => {

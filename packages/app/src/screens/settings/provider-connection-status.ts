@@ -8,7 +8,7 @@ import { currentHostCredentialError } from "@/provider-usage/connection-action";
 import type { ProviderUsage } from "@/provider-usage/types";
 
 export function environmentLabel(environment: InstallationEnvironment) {
-  return environment.kind === "host" ? "Host" : "Dev container";
+  return environment.kind === "host" ? "Host" : "Legacy container";
 }
 
 export type EnvironmentStateKind =

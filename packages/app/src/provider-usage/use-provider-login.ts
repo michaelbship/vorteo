@@ -24,9 +24,12 @@ import { useForceProviderUsageRefresh } from "./use-provider-usage";
 
 export function useOwnerAllowed(serverId?: string | null) {
   const { status } = useOwnerAccess();
-  const localConnection =
-    serverId !== undefined &&
-    findInstallationEnvironment(readExecutionInstallation(), serverId ?? "") === null;
+  const environment = findInstallationEnvironment(
+    readExecutionInstallation("constraints"),
+    serverId ?? "",
+  );
+  if (environment?.kind === "container") return false;
+  const localConnection = serverId !== undefined && environment === null;
   return localConnection || status === "unlocked" || status === "none";
 }
 

@@ -27,10 +27,10 @@ export interface AgentFactsInput {
  */
 export function buildAgentFactsLine(input: AgentFactsInput): string | null {
   const hasModel = Boolean(input.runtimeModelId?.trim() || input.configuredModelId?.trim());
-  if (!hasModel) return input.migratedFromDev ? "Migrated from Dev" : null;
+  if (!hasModel) return input.migratedFromDev ? "Imported conversation" : null;
   const selection = resolveAgentModelSelection(input);
   const parts: string[] = [];
-  if (input.migratedFromDev) parts.push("Migrated from Dev");
+  if (input.migratedFromDev) parts.push("Imported conversation");
   parts.push(selection.displayModel);
   if (selection.selectedThinkingId) parts.push(selection.displayThinking);
   const mode = resolveModeLabel(input.availableModes, input.currentModeId);

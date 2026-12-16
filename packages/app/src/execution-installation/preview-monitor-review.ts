@@ -20,9 +20,9 @@ export function monitorReviewSummary(job: Pick<PreviewMonitorJob, "status" | "st
     return "Monitor outcome needs inspection. Retained bytes and receipt remain available. Never replay or roll back automatically.";
   if (job.status === "succeeded") return "The approved preview monitor is replaced and verified.";
   if (job.status === "running")
-    return "Replacing and verifying the approved preview monitor. Host and Dev agents keep running.";
+    return "Replacing and verifying the approved preview monitor. Running agents continue.";
   if (job.status === "rejected") return "Preview monitor replacement canceled.";
   if (job.status === "failed")
     return "Preparation failed. Inspect the artifacts and prepare a new request.";
-  return "Replace the Dev preview monitor with the reviewed bytes. Host and Dev agents keep running.";
+  return "Replace the legacy container preview monitor with the reviewed bytes. Running agents continue.";
 }

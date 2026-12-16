@@ -24,28 +24,28 @@ interface RestartOperationView {
 export const RESTART_OPERATION_VIEWS: readonly RestartOperationView[] = [
   {
     field: "supervisorPlanSha256",
-    target: "Dev supervisor",
+    target: "Legacy container supervisor",
     detail: (sha256) => `Reviewed supervisor plan: ${sha256}`,
   },
   {
     field: "factoryRuntimePlanSha256",
-    cardTarget: "Factory startup on Dev",
+    cardTarget: "Factory startup in the legacy container",
     finishLabel: "Finish turns and adopt Factory startup",
     detail: (sha256) =>
-      `Select the reviewed Factory runtime and restart Dev. Existing Factory state is retained. Reviewed adoption plan: ${sha256}`,
+      `Select the reviewed Factory runtime and restart the legacy container. Existing Factory state is retained. Reviewed adoption plan: ${sha256}`,
   },
   {
     field: "engineRestartPlanSha256",
-    target: "Docker for Dev",
+    target: "Docker for the legacy container",
     finishLabel: "Finish turns and restart Docker",
     detail: (sha256) =>
-      `Restart Docker Desktop. Dev, its Tailscale and the private-domain gateway stop until Docker returns; each must come back under the same container. Reviewed plan: ${sha256}`,
+      `Restart Docker Desktop. The legacy container, its Tailscale and the private-domain gateway stop until Docker returns; each must come back under the same container. Reviewed plan: ${sha256}`,
   },
   {
     field: "engineRecoveryPlanSha256",
     target: "Degraded Docker engine",
     detail: (sha256) =>
-      `Restart Docker Desktop once even though current work cannot be inspected. Volatile Dev work may be interrupted. Retained containers, paused Factory custody and authenticated readiness must verify afterward. No automatic retry. Reviewed recovery plan: ${sha256}`,
+      `Restart Docker Desktop once even though current work cannot be inspected. Unsaved container work may be interrupted. Retained containers, paused Factory custody and authenticated readiness must verify afterward. No automatic retry. Reviewed recovery plan: ${sha256}`,
   },
   {
     field: "hostLauncherPlanSha256",
@@ -56,10 +56,10 @@ export const RESTART_OPERATION_VIEWS: readonly RestartOperationView[] = [
   },
   {
     field: "bootEntrySwitchPlanSha256",
-    target: "Dev boot entry",
-    finishLabel: "Finish turns and switch the Dev boot entry",
+    target: "Legacy container boot entry",
+    finishLabel: "Finish turns and switch the legacy container boot entry",
     detail: (sha256) =>
-      `Switch the program Dev starts from to the reviewed entry and restart all of Dev once. Factory's check must report the expected startup form afterward. Reviewed plan: ${sha256}`,
+      `Switch the program the legacy container starts from to the reviewed entry and restart the legacy container once. Factory's check must report the expected startup form afterward. Reviewed plan: ${sha256}`,
   },
 ];
 

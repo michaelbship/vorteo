@@ -9,7 +9,20 @@ import { isWeb } from "@/constants/platform";
 import { isDemoSession, readDemoInstallation } from "@/demo/mode";
 import { isIsolatedDemoPreview } from "@/demo/preview";
 
-export function readExecutionInstallation(): ExecutionInstallation | null {
+// Validate the complete descriptor before deriving the list of runnable servers. Credential
+// restrictions and migration still need to know about an old container until retirement.
+export function readExecutionInstallation(
+  scope: "runtime" | "constraints" = "runtime",
+): ExecutionInstallation | null {
+  const descriptor = readValidatedInstallation();
+  if (!descriptor || scope === "constraints" || !installationHasDev(descriptor)) return descriptor;
+  return {
+    ...descriptor,
+    environments: descriptor.environments.filter((entry) => entry.kind === "host"),
+  };
+}
+
+function readValidatedInstallation(): ExecutionInstallation | null {
   // Demo sessions get a simulated installation; the isolated preview has none until Demo is chosen.
   if (isDemoSession() || isIsolatedDemoPreview) return readDemoInstallation();
   if (!isWeb || typeof window === "undefined") return null;
@@ -46,29 +59,18 @@ export function installationHasDev(installation: ExecutionInstallation | null): 
   return installation !== null && installationHasContainer(installation);
 }
 
-const ALL_ENVIRONMENT_KINDS: readonly InstallationEnvironment["kind"][] = ["host", "container"];
+const HOST_KINDS: readonly InstallationEnvironment["kind"][] = ["host"];
 
-/**
- * The environment kinds this installation runs, Host first. Without a descriptor, both kinds,
- * so settings stored for a two-environment installation keep their meaning.
- */
 export function installationEnvironmentKinds(
-  installation: ExecutionInstallation | null,
+  _installation: ExecutionInstallation | null,
 ): readonly InstallationEnvironment["kind"][] {
-  if (!installation) return ALL_ENVIRONMENT_KINDS;
-  return ALL_ENVIRONMENT_KINDS.filter((kind) =>
-    installation.environments.some((environment) => environment.kind === kind),
-  );
+  return HOST_KINDS;
 }
 
-/** New workspaces start in Dev when the installation has one, otherwise on the Host. */
 export function installationDefaultServerId(
   installation: ExecutionInstallation | null,
 ): string | null {
-  return (
-    installation?.environments.find((environment) => environment.kind === "container")?.serverId ??
-    installationHostServerId(installation)
-  );
+  return installationHostServerId(installation);
 }
 
 // The installation's Host daemon, which owns installation-wide work such as adding projects.

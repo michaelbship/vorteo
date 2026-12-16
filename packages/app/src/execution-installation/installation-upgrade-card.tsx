@@ -396,7 +396,7 @@ export function UpgradeReleaseNotes({
   }, [notes]);
   const policy = supportsUpdatePolicy(status);
   const restart = status.container
-    ? "Restarts the Host daemon, replaces the coordinator and recreates the Dev container."
+    ? "Restarts the Host daemon, replaces the coordinator and recreates the legacy container."
     : "Restarts the Host daemon and replaces the coordinator.";
   return (
     <View style={styles.notes}>
@@ -408,7 +408,7 @@ export function UpgradeReleaseNotes({
       {notes?.summary ? <Text style={styles.summary}>{notes.summary}</Text> : null}
       <Text style={styles.text}>
         {policy
-          ? `${restart} Install after current work holds new work and waits for running turns and Dev agents to finish.`
+          ? `${restart} Install after current work holds new work and waits for running turns and any container agents to finish.`
           : `${restart} Running agents are interrupted.`}
       </Text>
       {notes && notes.charterChanges.length > 0 ? (
@@ -442,14 +442,15 @@ export function UpgradeReleaseNotes({
 export function confirmWaitAction(action: "cancel-remaining" | "defer-dev") {
   if (action === "defer-dev")
     return confirmDialog({
-      title: "Defer Dev?",
-      message: "Keep the Host update. Dev will update automatically when it is online and idle.",
-      confirmLabel: "Defer Dev",
+      title: "Defer legacy container update?",
+      message:
+        "Keep the Host update. The legacy container will update automatically when it is online and idle.",
+      confirmLabel: "Defer legacy container update",
     });
   return confirmDialog({
     title: "Cancel remaining steps?",
     message:
-      "Completed steps stay installed. This upgrade will stop without scheduling Dev to catch up.",
+      "Completed steps stay installed. This upgrade will stop without scheduling the legacy container to catch up.",
     confirmLabel: "Cancel remaining steps",
     destructive: true,
   });
@@ -478,7 +479,7 @@ const DECISION_LABELS: Partial<Record<UpgradeDecision["decision"], string>> = {
   reject: "Skip this release",
   "cancel-remaining": "Cancel remaining steps",
   "cancel-running": "Cancel install",
-  "defer-dev": "Defer Dev",
+  "defer-dev": "Defer legacy container update",
   "retry-wait": "Retry",
 };
 

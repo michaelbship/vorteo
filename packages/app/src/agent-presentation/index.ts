@@ -69,9 +69,9 @@ export function buildAgentDescriptor(input: {
   const provider = input.provider;
   const label = resolveAgentLabel(input.title);
   const baseSubtitle = `${formatProviderLabel(provider)} agent`;
-  const subtitle = input.migratedFromDev ? `From Dev · ${baseSubtitle}` : baseSubtitle;
+  const subtitle = input.migratedFromDev ? `Imported · ${baseSubtitle}` : baseSubtitle;
   const baseTooltip = label ?? baseSubtitle;
-  const tooltip = input.migratedFromDev ? `${baseTooltip} (Migrated from Dev)` : baseTooltip;
+  const tooltip = input.migratedFromDev ? `${baseTooltip} (Imported conversation)` : baseTooltip;
 
   return {
     label: label ?? "",

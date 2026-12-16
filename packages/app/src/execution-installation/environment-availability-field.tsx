@@ -8,7 +8,7 @@ import { installationEnvironmentKinds, readExecutionInstallation } from "./polic
 
 const ENVIRONMENT_LABELS: Record<InstallationEnvironment["kind"], string> = {
   host: "Host",
-  container: "Dev container",
+  container: "Legacy container",
 };
 
 interface EnvironmentAvailabilityFieldProps {

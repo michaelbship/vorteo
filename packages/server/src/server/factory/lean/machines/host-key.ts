@@ -121,7 +121,7 @@ export async function nativeMachineSigningOptions(
   return {
     async machineSigner(projectId, payload) {
       if (!(await allowsDevSigning(projectId)))
-        throw new Error("Machine signing requires verified Dev runner placement.");
+        throw new Error("This runner is not authorized for machine signing.");
       const key = await loadNativeHostSigningKey({
         environment: "host",
         keyPath: machineSigningKeyPath(paseoHome, projectId),

@@ -5,7 +5,6 @@ import { SettingsCard } from "@/components/settings";
 import { SettingsAdvancedGroup } from "@/components/settings/advanced-group";
 import { SettingsDialogRow } from "@/components/settings/list-summary";
 import { SettingsRevealContext } from "@/components/settings/reveal-context";
-import { Button } from "@/components/ui/button";
 import { readExecutionInstallation } from "@/execution-installation/policy";
 import { EnvironmentResourceExclusions } from "@/execution-installation/resource-exclusions";
 import { useInstallationSettings } from "@/execution-installation/settings";
@@ -15,7 +14,6 @@ import { useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import type { HostProfile } from "@/types/host-connection";
 import { formatConnectionStatus } from "@/utils/daemons";
-import { DevMigrationWizard } from "./dev-migration-wizard";
 import { ExecutionNodesSection } from "./execution-nodes-section";
 import { DevEnvironmentRow } from "./general/dev-environment-row";
 import { HostSettingsPage } from "./host-page";
@@ -34,13 +32,11 @@ function useExclusionCount(serverId: string): number {
 
 function ExecutionHostRow({
   host,
-  isLegacyDev,
   open,
   onOpenChange,
   onHostRemoved,
 }: {
   host: HostProfile;
-  isLegacyDev: boolean;
   open: boolean;
   onOpenChange: (serverId: string, open: boolean) => void;
   onHostRemoved: () => void;
@@ -48,7 +44,7 @@ function ExecutionHostRow({
   const snapshot = useHostRuntimeSnapshot(host.serverId);
   const exclusions = useExclusionCount(host.serverId);
   const status = formatConnectionStatus(snapshot?.connectionStatus ?? "connecting");
-  const roleNote = isLegacyDev ? "Legacy Dev container" : "Home · Conversations live here";
+  const roleNote = "Home · Conversations live here";
   const baseHint = `${status} · ${roleNote}`;
   const hint =
     exclusions > 0
@@ -64,7 +60,7 @@ function ExecutionHostRow({
   }, [change, onHostRemoved]);
   return (
     <SettingsDialogRow
-      label={isLegacyDev ? `${host.label} (Legacy)` : host.label}
+      label={host.label}
       hint={hint}
       open={open}
       onOpenChange={change}
@@ -96,9 +92,8 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
   const focus = useSettingsFocus();
   const focusedId = focus?.kind === "environment" ? focus.serverId : null;
   const [openId, setOpenId] = useState<string | null>(null);
-  const [migrationOpen, setMigrationOpen] = useState(false);
 
-  const installation = readExecutionInstallation();
+  const installation = readExecutionInstallation("constraints");
   const containerIds = useMemo(
     () =>
       new Set(
@@ -113,11 +108,6 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
     () => hosts.filter((host) => !containerIds.has(host.serverId)),
     [hosts, containerIds],
   );
-  const legacyDevHosts = useMemo(
-    () => hosts.filter((host) => containerIds.has(host.serverId)),
-    [hosts, containerIds],
-  );
-
   useEffect(() => {
     if (!focusedId) return;
     selectSettingsHost(focusedId);
@@ -143,9 +133,6 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
     });
   }, []);
 
-  const openMigration = useCallback(() => setMigrationOpen(true), []);
-  const closeMigration = useCallback(() => setMigrationOpen(false), []);
-
   if (!hosts.length) {
     return <Text style={settingsStyles.rowHint}>Connect your Home Host to manage workers.</Text>;
   }
@@ -164,7 +151,6 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
           <ExecutionHostRow
             key={host.serverId}
             host={host}
-            isLegacyDev={false}
             open={openId === host.serverId}
             onOpenChange={change}
             onHostRemoved={onHostRemoved}
@@ -174,43 +160,7 @@ export function EnvironmentsSummary({ onHostRemoved }: { onHostRemoved: () => vo
 
       <ExecutionNodesSection serverId={primaryHostId} embedded />
 
-      {legacyDevHosts.length > 0 ? (
-        <SettingsCard testID="settings-legacy-dev-migration-card">
-          <View style={styles.migrationBanner}>
-            <Text style={styles.migrationTitle}>Legacy Dev container</Text>
-            <Text style={settingsStyles.rowHint}>
-              Legacy Dev environments have been replaced by Nodes. Move your Dev conversations and
-              data to Home, then either delete the container or keep it running as a lightweight
-              Node.
-            </Text>
-            <View style={styles.migrationActions}>
-              <Button
-                variant="default"
-                size="sm"
-                onPress={openMigration}
-                testID="settings-migrate-dev-btn"
-              >
-                Migrate &amp; retire…
-              </Button>
-            </View>
-          </View>
-          <DevEnvironmentRow />
-          {legacyDevHosts.map((host) => (
-            <ExecutionHostRow
-              key={host.serverId}
-              host={host}
-              isLegacyDev
-              open={openId === host.serverId}
-              onOpenChange={change}
-              onHostRemoved={onHostRemoved}
-            />
-          ))}
-        </SettingsCard>
-      ) : (
-        <DevEnvironmentRow standaloneCard />
-      )}
-
-      <DevMigrationWizard visible={migrationOpen} onClose={closeMigration} />
+      <DevEnvironmentRow />
     </View>
   );
 }
@@ -225,20 +175,5 @@ export { EnvironmentsPane as ExecutionNodesPane };
 const styles = StyleSheet.create((theme) => ({
   stack: {
     gap: theme.spacing[4],
-  },
-  migrationBanner: {
-    padding: theme.spacing[3],
-    gap: theme.spacing[2],
-  },
-  migrationTitle: {
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.semibold,
-    color: theme.colors.foreground,
-  },
-  migrationActions: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: theme.spacing[2],
-    marginTop: theme.spacing[1],
   },
 }));

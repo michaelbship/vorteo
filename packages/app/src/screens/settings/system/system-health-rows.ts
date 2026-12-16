@@ -241,7 +241,7 @@ export function useSystemHealthRows({
   const primaryItem = usePrimaryConnectionItem();
   const items: AttentionItem[] = primaryItem ? [primaryItem] : [];
   items.push(...installationHealthRows(installationItems));
-  const installation = readExecutionInstallation();
+  const installation = readExecutionInstallation("constraints");
   const hasLegacyDev = (installation?.environments ?? NO_ENVIRONMENTS).some(
     (environment) => environment.kind === "container",
   );

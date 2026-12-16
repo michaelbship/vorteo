@@ -1005,6 +1005,25 @@ test("the paid-usage setting reaches only owner clients and daemons that ask for
   ).toEqual(paidUsage);
 });
 
+test("retired container work is refused before connecting to the daemon", async () => {
+  const f = await fixture();
+  const route = "/api/installation/container-agents";
+  for (const request of [
+    {
+      operation: "create",
+      idempotencyKey: randomUUID(),
+      provider: "codex",
+      workspaceId: "workspace-id",
+      title: "Worker",
+      initialPrompt: "Inspect the workspace",
+    },
+    { operation: "send", agentId: randomUUID(), messageId: randomUUID(), text: "Continue" },
+  ]) {
+    expect((await f.request(route, "guest-agent-test-token", request)).status).toBe(403);
+    expect((await f.request(route, "host-agent-test-token", request)).status).toBe(410);
+  }
+});
+
 test("delegated creation resolves a paginated workspace to its working directory", async () => {
   // Isolate directory lookup from provider execution, which requires account credentials.
   const createAgent = vi.fn(async (options: Parameters<DelegationClient["createAgent"]>[0]) => {
@@ -2365,10 +2384,42 @@ test("a saved gateway's address cannot be edited; the owner removes it and adds 
   expect(stored.find((entry) => entry.id === ordinary[0]!.id)?.policy.label).toBe("Renamed");
 });
 
-test("uploaded source stays inert until the owner approves its exact digest; legacy approval cannot install", async () => {
+// Approval dispatches Host preparation before installation. Keep both effects inert
+// while exercising the real HTTP authorization, digest checks and job transitions.
+function mockHostSourceEffects() {
+  const build = vi
+    .spyOn(InstallationSourceUpdates.prototype, "prepareInstallation")
+    .mockResolvedValue(undefined);
   const install = vi
     .spyOn(InstallationSourceUpdates.prototype, "install")
-    .mockResolvedValue("installed and verified");
+    .mockImplementation(async (_job, _restart, _select, _version, onPhase) => {
+      onPhase?.("readiness");
+      const checkPublication = onPhase?.("publication");
+      checkPublication?.();
+      return "installed and verified";
+    });
+  return {
+    install,
+    expectInert() {
+      expect(build).not.toHaveBeenCalled();
+      expect(install).not.toHaveBeenCalled();
+    },
+    expectApproved(sha256: string) {
+      expect(build).toHaveBeenCalledOnce();
+      expect(install).toHaveBeenCalledOnce();
+      expect(build).toHaveBeenCalledBefore(install);
+      expect(build.mock.calls[0]?.[0].update?.sha256).toBe(sha256);
+      expect(install.mock.calls[0]?.[0].update?.sha256).toBe(sha256);
+    },
+    restore() {
+      install.mockRestore();
+      build.mockRestore();
+    },
+  };
+}
+
+test("uploaded source stays inert until the owner approves its exact digest; legacy approval cannot install", async () => {
+  const effects = mockHostSourceEffects();
   try {
     const { request, url } = await fixture(undefined, undefined, undefined, true);
     const bundle = Buffer.from("inert test bundle");
@@ -2398,7 +2449,7 @@ test("uploaded source stays inert until the owner approves its exact digest; leg
     expect(uploaded.status).toBe(201);
     const job = RestartJobSchema.parse(await uploaded.json());
     expect(job.update).toEqual(update);
-    expect(install).not.toHaveBeenCalled();
+    effects.expectInert();
     expect((await upload("guest-agent-test-token")).status).toBe(409);
     const legacy = await request(
       "/api/installation/owner/restarts/query",
@@ -2424,16 +2475,16 @@ test("uploaded source stays inert until the owner approves its exact digest; leg
         })
       ).status,
     ).toBe(409);
-    expect(install).not.toHaveBeenCalled();
+    effects.expectInert();
     const approved = await request(
       `${decision}?idleRestarts=1&sourceUpdates=1`,
       "owner-test-password",
       { revision: job.revision, decision: "approve", updateSha256: update.sha256 },
     );
     expect(approved.status).toBe(200);
-    await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
+    await vi.waitFor(() => effects.expectApproved(update.sha256));
   } finally {
-    install.mockRestore();
+    effects.restore();
   }
 });
 
@@ -2473,9 +2524,9 @@ test("old coordinators refuse source upload explicitly and a changed bundle neve
 test.each(["succeeded", "failed"] as const)(
   "batch uploads retain scoped receipts and require exact approval: %s",
   async (outcome) => {
-    const install = vi.spyOn(InstallationSourceUpdates.prototype, "install");
-    if (outcome === "succeeded") install.mockResolvedValue("installed");
-    else install.mockRejectedValue(new Error("Test installation failed"));
+    const effects = mockHostSourceEffects();
+    if (outcome === "failed")
+      effects.install.mockRejectedValue(new Error("Test installation failed"));
     const prepare = vi
       .spyOn(InstallationSourceUpdates.prototype, "prepare")
       .mockImplementation(async (contributions) => ({
@@ -2557,7 +2608,7 @@ test.each(["succeeded", "failed"] as const)(
           })
         ).status,
       ).toBe(409);
-      expect(install).not.toHaveBeenCalled();
+      effects.expectInert();
       const legacy = await (
         await request("/api/installation/owner/restarts/query", "owner-test-password", {})
       ).json();
@@ -2572,7 +2623,7 @@ test.each(["succeeded", "failed"] as const)(
           )
         ).status,
       ).toBe(200);
-      await vi.waitFor(() => expect(install).toHaveBeenCalledOnce());
+      await vi.waitFor(() => effects.expectApproved(exact.updateSha256));
       const terminal = (await read()).batch;
       expect(terminal.status).toBe(outcome);
       for (const query of ["", "?sourceUpdates=1", "?sourceUpdates=1&sourceBatches=1"]) {
@@ -2588,12 +2639,12 @@ test.each(["succeeded", "failed"] as const)(
         expect(completed.detail).not.toContain("pending");
       }
       expect((await upload(firstId)).status).toBe(201);
-      expect(install).toHaveBeenCalledOnce();
+      effects.expectApproved(exact.updateSha256);
       const next = await (await upload(crypto.randomUUID())).json();
       expect(next.batch.id).not.toBe(receipt.batch.id);
       expect(next.batch.status).toBe("pending");
     } finally {
-      install.mockRestore();
+      effects.restore();
       prepare.mockRestore();
     }
   },
@@ -3613,9 +3664,7 @@ test("source receipt projection preserves explicit Host batch review and exact m
       },
       update: contributions[0]!.update,
     }));
-  const install = vi
-    .spyOn(InstallationSourceUpdates.prototype, "install")
-    .mockResolvedValue("installed");
+  const effects = mockHostSourceEffects();
   try {
     const f = await fixture(undefined, undefined, undefined, true, true);
     const bundle = Buffer.from("inert manually reviewed source");
@@ -3652,7 +3701,7 @@ test("source receipt projection preserves explicit Host batch review and exact m
       requireOwnerApproval: true,
     });
     await f.drain();
-    expect(install).not.toHaveBeenCalled();
+    effects.expectInert();
     expect(f.calls).toEqual([]);
     const route = `/api/installation/source-contributions/${id}`;
     const modern = await (
@@ -3679,6 +3728,7 @@ test("source receipt projection preserves explicit Host batch review and exact m
         })
       ).status,
     ).toBe(409);
+    effects.expectInert();
     expect(
       (
         await f.request(decision, "owner-test-password", {
@@ -3689,10 +3739,10 @@ test("source receipt projection preserves explicit Host batch review and exact m
       ).status,
     ).toBe(200);
     await f.drain();
-    expect(install).toHaveBeenCalledTimes(1);
+    effects.expectApproved(update.sha256);
   } finally {
     prepare.mockRestore();
-    install.mockRestore();
+    effects.restore();
   }
 });
 

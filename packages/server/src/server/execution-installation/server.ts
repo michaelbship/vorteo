@@ -2684,6 +2684,13 @@ export function createInstallationServer(
       }
       try {
         const request = DelegationRequestSchema.parse(req.body);
+        if (request.operation === "create" || request.operation === "send") {
+          res.status(410).json({
+            error:
+              "New container work is retired. Start a Host thread or migrate existing work in Settings > System > Nodes.",
+          });
+          return;
+        }
         const client = await connectInstallationDaemon(config, "container");
         try {
           const result = await delegateToContainer(client, request);

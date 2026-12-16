@@ -298,7 +298,7 @@ function ReviewForm({
       const reviewed = await Promise.all(
         environments.map(async (environment) => {
           const label = environment.kind
-            ? { host: "Host", container: "Dev container" }[environment.kind]
+            ? { host: "Host", container: "Legacy container" }[environment.kind]
             : "Current environment";
           const client = getHostRuntimeStore().getClient(environment.serverId);
           const scopeId = environment.serverId;

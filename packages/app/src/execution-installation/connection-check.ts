@@ -35,7 +35,7 @@ export function installationConnectionTargets(
     },
     ...installation.environments.map((environment) => ({
       id: environment.kind,
-      label: environment.kind === "host" ? "Host" : "Dev",
+      label: environment.kind === "host" ? "Host" : "Legacy container",
       url: new URL(
         "/api/health",
         `${environment.useTls ? "https" : "http"}://${environment.endpoint}`,

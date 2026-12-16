@@ -37,12 +37,6 @@ export async function runDemo({
   for (const tool of ["Node.js 24", "Git"]) line(`  ✓ ${tool} ready (simulated)`);
   line("\nPreparing\n  ✓ Fetching the release into ~/vorteo/source (simulated; no download)");
   line("\nQuestions");
-  const dev = await question(
-    "dev-container",
-    "Provision an optional Docker Dev container? (Default: no — Host-only, link remote Nodes anytime)",
-    "no",
-    (v) => ["yes", "no"].includes(v),
-  );
   const name = await question("name", "Installation name?", "Vorteo", (v) => v.length <= 64);
   const projects = await question(
     "projects-folder",
@@ -54,19 +48,14 @@ export async function runDemo({
     ["tailscale", "local"].includes(v),
   );
   line("\nChecking this machine (simulated)");
-  for (const tool of [
-    "Node.js",
-    "Git",
-    ...(dev === "yes" ? ["Docker"] : []),
-    ...(remote === "tailscale" ? ["Tailscale"] : []),
-  ])
+  for (const tool of ["Node.js", "Git", ...(remote === "tailscale" ? ["Tailscale"] : [])])
     line(`  ✓ ${tool}`);
-  const steps = planSteps({ devContainer: dev === "yes", adopt: false, remote });
+  const steps = planSteps({ devContainer: false, adopt: false, remote });
   line(
-    `\nReal installation estimate: ${dev === "yes" ? "15 to 60" : "5 to 20"} minutes after approval. Slow downloads or limited resources can take longer. Demo build time: exactly five minutes.\n`,
+    `\nReal installation estimate: 5 to 20 minutes after approval. Slow downloads or limited resources can take longer. Demo build time: exactly five minutes.\n`,
   );
   line(
-    `\nPlan (simulated)\n  • Create ${name} in ~/vorteo.\n  • Projects folder: ${projects}.\n  • Install the Host daemon and coordinator.\n  • ${dev === "yes" ? "Create Dev behind the network gate." : "Host only."}\n  • Access: ${remote}.\n  • Owner password: ~/vorteo/host/owner-password (not created).`,
+    `\nPlan (simulated)\n  • Create ${name} in ~/vorteo.\n  • Projects folder: ${projects}.\n  • Install the Host daemon and coordinator.\n  • Host only.\n  • Access: ${remote}.\n  • Owner password: ~/vorteo/host/owner-password (not created).`,
   );
   if (
     (await question("proceed", "Proceed with this plan?", "yes", (v) =>
@@ -170,7 +159,6 @@ export async function demoMain(args) {
       let answer;
       if (inline) answer = inline.slice(id.length + 3) || undefined;
       else if (index !== -1) answer = args[index + 1];
-      if (id === "dev-container" && args.includes("--no-dev-container")) answer = "no";
       if (answer !== undefined || !reader) {
         process.stdout.write(`${prompt}${answer ?? fallback}\n`);
         return Promise.resolve(answer ?? fallback);

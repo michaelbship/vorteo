@@ -148,7 +148,7 @@ vorteo_command() {
       ;;
     update)
       echo "Vorteo updates happen in the interface: Settings, Maintenance, Vorteo updates."
-      echo "An approved update upgrades the coordinator, the Host and the Dev container together."
+      echo "An approved update upgrades the coordinator, the Host and any legacy container together."
       local url
       url=$(address) || {
         echo "Could not read the interface address. Run: vorteo doctor" >&2
@@ -186,7 +186,7 @@ vorteo_command() {
       done
       if [ -z "$confirmed" ]; then
         if [ -z "$keep_data" ]; then
-          echo "This removes Vorteo's services, its Dev container and everything in $root."
+          echo "This removes Vorteo's services, any managed container and everything in $root."
         else
           echo "This removes Vorteo's services and keeps the data in $root."
         fi

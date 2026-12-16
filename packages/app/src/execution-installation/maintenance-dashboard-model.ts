@@ -6,7 +6,7 @@ import type { StatusBadgeVariant } from "@/components/ui/status-badge";
 
 export const maintenanceTargetLabels: Record<EnrollmentTarget, string> = {
   host: "Host",
-  "container-daemon": "Dev",
+  "container-daemon": "Legacy container",
   coordinator: "System services",
   supervisor: "System services",
   "maintenance-controller": "System services",

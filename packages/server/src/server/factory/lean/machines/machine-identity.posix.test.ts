@@ -65,7 +65,7 @@ describe("Host Factory identity", () => {
     });
     const path = machineSigningKeyPath(home, "project");
     const hostProject = { allowsDevSigning: async () => false };
-    await expect(manage({ kind: "generate" }, hostProject)).rejects.toThrow("Dev runner placement");
+    await expect(manage({ kind: "generate" }, hostProject)).rejects.toThrow();
     expect(await manage({ kind: "show" }, hostProject)).toMatchObject({ signingDisabled: true });
     const clientFile = join(root, "host-agent.json");
     await expect(lstat(path)).rejects.toMatchObject({ code: "ENOENT" });

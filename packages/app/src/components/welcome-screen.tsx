@@ -346,8 +346,7 @@ export function WelcomeScreen({ onHostAdded }: WelcomeScreenProps) {
         >
           <Text style={styles.subtitle}>
             Run this command on the Mac or Linux computer that will host your installation, or give
-            it to your agent. It asks a few questions, then sets up the Host, an optional Dev
-            container and optional Tailscale.
+            it to your agent. It asks a few questions, then sets up the Host and optional Tailscale.
           </Text>
           <InstallCommand testID="installation-command" />
           <Text style={styles.subtitle}>

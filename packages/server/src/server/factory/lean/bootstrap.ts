@@ -249,7 +249,7 @@ function requireRunnerPlacement(config: Config | null) {
 function placementRefusal(config: RepositoryPolicy | null): string | null {
   if (config?.runners?.placement === "host") return null;
   if (config?.runners?.placement === "dev")
-    return "Factory is waiting for Dev runner placement, which this version does not support.";
+    return "Factory is paused because this runner placement has been retired.";
   return "Factory is waiting for runner placement. To allow repository code on the Host, set runners.placement to host in the project settings.";
 }
 
@@ -835,7 +835,7 @@ export function createLeanBootstrap(deps: LeanBootstrapDependencies) {
       if (currentConfig?.shadow === "dry-run") return null;
       const placement = currentConfig?.runners?.placement;
       if (placement === "dev") {
-        return "Dev runner placement is paused. Set runners.placement to host for unsigned Host dispatch. Signed Dev dispatch requires an isolated signing service and remains unavailable.";
+        return "This runner placement is retired. Set runners.placement to host only if you approve unsigned dispatch on this Host.";
       }
       if (placement !== "host") {
         return "Choose runner placement. To allow repository code on the Host, set runners.placement to host.";

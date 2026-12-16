@@ -22,13 +22,8 @@ const badgeVariants: Record<SystemStatus, StatusBadgeVariant> = {
   updating: "muted",
   attention: "warning",
 };
-/** Which daemon's maintenance each environment row shows (#720). */
-const ROW_TARGETS: Record<SystemEnvironmentRow["name"], "host" | "dev"> = {
-  Host: "host",
-  Dev: "dev",
-};
 export interface SystemEnvironmentRow {
-  name: "Host" | "Dev";
+  name: "Host";
   status: SystemStatus;
   action: SystemAction | null;
   /** A confirmed request stays visible as a disabled control until it finishes. */
@@ -60,7 +55,7 @@ function EnvironmentRow({ row, first }: { row: SystemEnvironmentRow; first: bool
   }, [row.detailsRequestId]);
   // A Health row's Fix opens the card it names, which lives in these Details.
   const expand = useCallback(() => setExpanded(true), []);
-  useOnHealthCardReveal(row.name === "Dev" ? "container-daemon" : "host", expand);
+  useOnHealthCardReveal("host", expand);
   const toggle = useCallback(() => setExpanded((current) => !current), []);
   const act = useCallback(() => {
     if (row.action) row.onAction(row.action);
@@ -70,7 +65,7 @@ function EnvironmentRow({ row, first }: { row: SystemEnvironmentRow; first: bool
     () => <StatusBadge label={labels[row.status]} variant={badgeVariants[row.status]} />,
     [row.status],
   );
-  const target = ROW_TARGETS[row.name];
+  const target = "host";
   return (
     <View nativeID={maintenanceAnchorId(target)}>
       <SettingsDisclosure

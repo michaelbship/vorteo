@@ -609,7 +609,7 @@ interface SharedModelWarningsInput {
 function sharedModelWarnings(input: SharedModelWarningsInput): string[] {
   const warnings: string[] = [];
   for (const catalog of input.catalogs) {
-    const label = catalog.kind === "host" ? "Host" : "Dev container";
+    const label = catalog.kind === "host" ? "Host" : "Legacy container";
     const entry = catalog.entries?.find(
       (item) => item.provider === (catalog.provider ?? input.provider),
     );

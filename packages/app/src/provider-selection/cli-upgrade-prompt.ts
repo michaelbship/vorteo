@@ -13,5 +13,5 @@ export function buildCliUpgradePrompt(update: ProviderCliUpdate, environment?: s
 
 The environment suggested: ${update.instructions}
 
-Find how this installation installs ${update.cli} in that environment before changing anything, and upgrade it through that mechanism so the next installation update does not revert it. If the CLI lives in the Dev container, upgrade it there through the supported installation workflow rather than editing the container by hand. Refresh the provider afterwards and verify that the reported ${update.cli} version satisfies every model listed above. Do not restart a daemon outside the installation-maintenance workflow.`;
+Find how this installation installs ${update.cli} in that environment before changing anything, and upgrade it through that mechanism so the next installation update does not revert it. Refresh the provider afterwards and verify that the reported ${update.cli} version satisfies every model listed above. Do not restart a daemon outside the installation-maintenance workflow.`;
 }
