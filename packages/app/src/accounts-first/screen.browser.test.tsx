@@ -91,11 +91,11 @@ test.each([
     const screen = document.querySelector<HTMLElement>('[data-testid="accounts-first-screen"]')!;
     expect(screen.textContent).toContain("Connect your AI accounts");
     expect(screen.textContent).toContain("for Lab");
-    for (const id of ["accounts-first-claude-status", "accounts-first-codex-status"])
-      expect(document.querySelector(`[data-testid="${id}"]`)!.textContent).toBe(
-        "Sign in once. Host and Dev share the connection.",
-      );
-    expect(screen.textContent).not.toContain("Dev still asks");
+    for (const provider of ["claude", "codex"]) {
+      expect(status(provider)).toMatch(/sign in once.*installation/i);
+      expect(rowButton(provider)).toBe("Connect");
+    }
+    expect(screen.textContent).not.toMatch(/\bDev\b/i);
     for (const id of ["accounts-first-claude", "accounts-first-codex"]) {
       const row = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
       expect(row.getBoundingClientRect().right).toBeLessThanOrEqual(width);
@@ -184,8 +184,7 @@ test("a disabled provider is not offered, and Codex says so when connect-once is
     false,
   );
   expect(document.querySelector('[data-testid="accounts-first-claude"]')).toBeNull();
-  expect(status("codex")).toBe(
-    "Signs in on the Host. Dev needs its own sign-in until one-time Codex sign-in is on.",
-  );
+  expect(status("codex")).toMatch(/\bHost\b/);
+  expect(status("codex")).not.toMatch(/\bDev\b/i);
   expect(rowButton("codex")).toBe("Connect");
 });

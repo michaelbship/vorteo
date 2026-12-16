@@ -59,8 +59,10 @@ test.each([390])(
     const check = page.getByRole("button", { name: "Check connection", exact: true });
     await expect.element(check).toBeVisible();
     await expect.element(page.getByRole("button", { name: "Reload", exact: true })).toBeVisible();
-    expect(container.textContent).toContain("Host");
-    expect(container.textContent).toContain("Dev");
+    // Even a descriptor from before retirement must only offer live installation and Host checks.
+    await expect.element(page.getByTestId("connection-check-installation")).toBeVisible();
+    await expect.element(page.getByTestId("connection-check-host")).toBeVisible();
+    await expect.element(page.getByTestId("connection-check-container")).not.toBeInTheDocument();
     const reload = Array.from(container.querySelectorAll<HTMLElement>('[role="button"]')).find(
       (button) => button.textContent === "Reload",
     );

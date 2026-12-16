@@ -33,7 +33,9 @@ test.each([1280, 390])("explains the one command and copies it at %ipx", async (
   const card = document.querySelector<HTMLElement>('[data-testid="vorton-legacy-installation"]')!;
   expect(card.textContent).toContain("predates Host environments");
   expect(card.textContent).toContain("computer that runs Docker");
-  expect(card.textContent).toContain("keeps this Dev environment, its agents and files");
+  expect(card.textContent).toMatch(/preserves your agents and files.*adds a Host/i);
+  expect(card.textContent).toMatch(/Settings\s*>\s*System\s*>\s*Nodes.*migration/i);
+  expect(card.textContent).not.toMatch(/\bDev\b/i);
   expect(card.textContent).not.toContain("Connect this installation's host environment");
   expect(
     document.querySelector('[data-testid="vorton-legacy-install-command-text"]')!.textContent,
