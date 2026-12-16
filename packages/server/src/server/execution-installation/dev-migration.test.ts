@@ -1348,6 +1348,92 @@ describe("Legacy Dev container migration", () => {
     expect(conflicts).toContain("owner-claims-runner-cwd");
   });
 
+  it("reconciles a late Docker commit only with immutable evidence for this stopped container", async () => {
+    const f = await setupLifecycleFixture();
+    const id = f.containerId;
+    const tag = "vorteo-dev-recovery:" + id;
+    const image = f.recoveryDigest;
+    const base = "sha256:" + "1".repeat(64);
+    const layer = "sha256:" + "2".repeat(64);
+    const diff = "sha256:" + "3".repeat(64);
+    let present = true;
+    let saves = 0;
+    let evidence = "";
+    let created = "";
+    let changed = false;
+    const dockerCommand: DevDockerCommand = async (_engine, args) => {
+      const command = args.slice(0, 2).join(" ");
+      if (command === "container ls") return present ? id : "";
+      if (command === "container inspect") {
+        if (args.some((s) => s.includes("FinishedAt")))
+          return id + " " + base + " exited 2026-01-01T00:00:00Z";
+        return JSON.stringify({ Id: id, State: { Running: false } });
+      }
+      if (command === "container commit") {
+        saves++;
+        created = new Date().toISOString();
+        throw new Error("reply lost");
+      }
+      if (command === "image ls") return image;
+      if (command === "image inspect")
+        return args.at(-1) === base
+          ? [base, created, layer].join(" ")
+          : [image, created, changed ? diff : layer, diff].join(" ");
+      if (args[0] === "events") return evidence;
+      if (command === "container rm") {
+        expect(args).toEqual(["container", "rm", id]);
+        present = false;
+        return id;
+      }
+      throw new Error(command);
+    };
+    const create = () =>
+      createDevEnvironmentLifecycle({
+        configFile: f.configFile,
+        setupFile: f.setupFile,
+        hostOsHome: f.hostOsHome,
+        assertIdle: vi.fn().mockResolvedValue(undefined),
+        activateConfig: vi.fn().mockResolvedValue(undefined),
+        dockerCommand,
+      });
+    const service = create();
+    await service.transition({ action: "migrate-data", revision: service.status().revision });
+    await applyPendingDevRegistryImport(f.hostHome);
+    expect(
+      await service.transition({
+        action: "remove",
+        confirmRemoval: true,
+        revision: service.status().revision,
+      }),
+    ).toMatchObject({ state: "removing" });
+    const retry = () =>
+      create().transition({ action: "retry", revision: create().status().revision });
+    const ts = Date.now();
+    const event = (kind: string, action: string, actor: string, name: string) =>
+      [ts + "000000", kind, JSON.stringify(action), actor, JSON.stringify(name)].join("\t");
+    const made = event("image", "create", image, image);
+    const tagged = event("image", "tag", image, tag);
+    const committed = event("container", "commit", id, "dev");
+    const valid = [made, tagged, committed].join("\n");
+    for (const invalid of [
+      "",
+      [made, tagged].join("\n"),
+      [tagged, committed].join("\n"),
+      [made, tagged.replace(image, base), committed].join("\n"),
+      valid + "\n" + event("container", "start", id, "dev"),
+    ]) {
+      evidence = invalid;
+      expect((await retry()).state).toBe("removing");
+      expect(present).toBe(true);
+    }
+    evidence = valid;
+    changed = true;
+    expect((await retry()).state).toBe("removing");
+    changed = false;
+    expect(await retry()).toMatchObject({ state: "removed", recoveryImageId: image });
+    expect(present).toBe(false);
+    expect(saves).toBe(1);
+  });
   it("moves again after the Host imported the first move, in the layout a real Dev home has", async () => {
     const f = await setupLifecycleFixture();
     let containerPresent = true;

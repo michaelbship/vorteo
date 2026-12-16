@@ -25,6 +25,7 @@ import {
   type DevDockerCommand,
   type DockerQuitResult,
 } from "./dev-environment-docker.js";
+import { recoverCompletedImage } from "./dev-recovery-image.js";
 import {
   abandonLegacyAutostartRestore,
   clearLegacyAutostartJournal,
@@ -481,7 +482,14 @@ class Transition {
       total: 0,
       removalStep: "image",
     });
-    const recoveryImageId = await preserveDevLayer(target, this.run);
+    const prior = this.input.record;
+    const previousImage =
+      prior?.state === "removing" &&
+      prior.target?.containerId === target.containerId &&
+      prior.migration?.migratedAt
+        ? await recoverCompletedImage(target, this.run, prior.migration.migratedAt)
+        : undefined;
+    const recoveryImageId = previousImage ?? (await preserveDevLayer(target, this.run));
     await this.save({ recoveryImageId });
     // Never force a running container, delete a volume, or address something by a mutable name.
     this.onProgress?.({
