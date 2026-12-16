@@ -6009,7 +6009,17 @@ export class AgentManager {
       "resumeAgentFromPersistence",
     );
     handle = await this.followNativeCopy(handle, resolvedAgentId);
-    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    // A handle's metadata can come from a client's resume request as a free-form record. It
+    // never decides which Nodes a thread may use: that comes only from the thread's stored
+    // record or from server-built overrides, both of which were validated and pinned when the
+    // Nodes were attached. Node fields in the metadata are dropped here.
+    const {
+      attachedNodeIds: _metadataNodeIds,
+      attachedNodeFingerprints: _metadataNodePins,
+      primaryNodeId: _metadataPrimaryNode,
+      hostExcluded: _metadataHostExcluded,
+      ...metadata
+    } = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides]);
     const mergedConfig = {
       ...metadata,
