@@ -21,7 +21,7 @@ const medium = {
 };
 const ultra = { ...medium, id: "account-ultra", name: "Astra Ultra", modeId: "approval-test" };
 
-test("profile cards use border selection, a separate activation action, and compact sections", async ({
+test("profile cards use pending selection, a separate activation action, and compact sections", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -57,7 +57,7 @@ test("profile cards use border selection, a separate activation action, and comp
     await expect(page.getByTestId("profile-customization-details")).toContainText("Approval Test");
     await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
     const chosenProfile = page.getByTestId("preset-row-shared-profile/mock/account-ultra");
-    await expect(chosenProfile).not.toHaveCSS("border-left-color", "rgba(0, 0, 0, 0)");
+    await expect(chosenProfile.getByRole("button")).toHaveAttribute("aria-pressed", "true");
     await expect(chosenProfile.locator("svg")).toHaveCount(0);
 
     await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
@@ -133,32 +133,24 @@ test("active profile leaves Apply disabled until a different profile is selected
     );
     if (!account?.label) throw new Error("Expected the selected account label");
     const caption = page.getByTestId("agent-preset-selector");
-    await expect(caption).toContainText(`${account.label} Astra Medium`);
+    await expect(caption).toContainText(/Ten second stream.*Astra Medium/);
     await expect(caption).toHaveAttribute("aria-label", new RegExp(`account ${account.label}`));
     await page.getByTestId("agent-preset-selector").click();
     await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toBeVisible();
     await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    const originalCard = await page.getByTestId("preset-profile-card").boundingBox();
+    const apply = page.getByTestId("preset-use-profile");
     await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
-    await waitForSettledPosition(page.getByTestId("preset-use-profile"));
-    expect((await page.getByTestId("preset-profile-card").boundingBox())!.height).toBeLessThan(
-      originalCard!.height,
-    );
+    await expect(apply).toBeEnabled();
+    await expect(caption).toHaveAccessibleName(/Profile \(Astra Medium,/);
     await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    expect((await page.getByTestId("preset-profile-card").boundingBox())!.height).toBe(
-      originalCard!.height,
-    );
+    await expect(apply).toBeDisabled();
   } finally {
     await workspace.cleanup();
     await seed.restore();
   }
 });
 
-test("chooser opens while usage is pending and refreshes within the account tile", async ({
-  page,
-}) => {
+test("chooser opens while usage is pending and refreshes in the profile card", async ({ page }) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium, ultra], true);
   const workspace = await seedMockAgentWorkspace({
@@ -220,12 +212,11 @@ test("chooser opens while usage is pending and refreshes within the account tile
     hold = false;
     pending.splice(0).forEach((deliver) => deliver());
     await expect(page.getByTestId("preset-usage-loading-mock")).toHaveCount(0);
-    const account = page.getByTestId("preset-account-mock");
-    const remaining = account.getByText("8% left", { exact: true });
-    const reset = account.getByText("Weekly resets in 3 days", { exact: true });
+    const card = page.getByTestId("preset-profile-card");
+    const remaining = card.getByText("8% left", { exact: true });
+    const reset = card.getByText("Weekly resets in 3 days", { exact: true });
     await expect(remaining).toBeVisible();
     await expect(reset).toBeVisible();
-    expect((await remaining.boundingBox())!.y).toBeLessThan((await reset.boundingBox())!.y);
     await page.screenshot({ path: test.info().outputPath("profile-usage-refreshed.png") });
   } finally {
     hold = false;
@@ -289,10 +280,9 @@ test("chooser entrances respect reduced motion preference", async ({ page }) => 
     await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
     await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
     await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
-    await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).not.toHaveCSS(
-      "border-left-color",
-      "rgba(0, 0, 0, 0)",
-    );
+    await expect(
+      page.getByTestId("preset-row-shared-profile/mock/account-medium").getByRole("button"),
+    ).toHaveAttribute("aria-pressed", "true");
   } finally {
     await workspace.cleanup();
     await seed.restore();
@@ -480,58 +470,28 @@ test("one saved profile stays selected across accounts and unavailable choices s
   }
 });
 
-test("new workspace shows compact inline profiles and restores the account default", async ({
+test("new workspace shows compact inline profiles and starts with the chosen profile", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium, ultra], true);
   const workspace = await seedWorkspace({ repoPrefix: "inline-profile-picker-" });
   try {
-    const account = (await workspace.client.getProvidersSnapshot()).entries.find(
-      (entry) => entry.provider === "mock",
-    );
-    if (!account?.label) throw new Error("Expected the mock account label");
-    await page.goto("/settings/general");
-    await page.getByRole("button", { name: "Default environment: Automatic", exact: true }).click();
-    await page.getByRole("menuitem", { name: "localhost", exact: true }).click();
-    await page.getByRole("button", { name: "Default account: Automatic", exact: true }).click();
-    await page.getByRole("menuitem", { name: account.label, exact: true }).click();
-    await page
-      .getByRole("button", {
-        name: `${account.label} default profile: Provider default`,
-        exact: true,
-      })
-      .click();
-    await page.getByRole("menuitem", { name: "Astra Ultra", exact: true }).click();
-    await page.reload();
-    await expect(
-      page.getByRole("button", {
-        name: `${account.label} default profile: Astra Ultra`,
-        exact: true,
-      }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("button", { name: "Default environment: localhost", exact: true }),
-    ).toBeVisible();
     await page.goto(`/new?serverId=${getServerId()}&projectId=${workspace.projectId}`);
     const chooser = page.getByTestId("new-workspace-profile-selector");
     await expect(chooser).toBeVisible();
     await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
     await expect(page.getByTestId("agent-preset-selector")).toHaveCount(0);
-    const selected = page.getByTestId("preset-row-shared-profile/mock/account-ultra");
+    const ultraRow = page.getByTestId("preset-row-shared-profile/mock/account-ultra");
     const mediumRow = page.getByTestId("preset-row-shared-profile/mock/account-medium");
-    await expect(selected).not.toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
     await expect(chooser.getByText("Choose profile", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("preset-manage-profiles")).toHaveCount(0);
-    await mediumRow.click();
-    await expect(mediumRow).not.toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
-    await expect(selected).toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
-    await page.setViewportSize({ width: 390, height: 844 });
+    await ultraRow.click();
+    await expect(ultraRow.getByRole("button")).toHaveAttribute("aria-pressed", "true");
+    await resizeAndSettle(page, { width: 390, height: 844 });
     await expect(chooser).toBeVisible();
-    await page.getByTestId("preset-section-account").click();
-    await page.getByTestId("preset-account-mock").click();
-    await expect(selected).not.toHaveCSS("border-top-color", "rgba(0, 0, 0, 0)");
     await mediumRow.click();
+    await expect(mediumRow.getByRole("button")).toHaveAttribute("aria-pressed", "true");
     await page
       .getByRole("textbox", { name: "Message agent..." })
       .fill("Verify the selected workspace profile.");

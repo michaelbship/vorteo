@@ -10,6 +10,7 @@ import {
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { ariaFromAccessibilityState } from "@/components/ui/accessibility-state";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { isWeb } from "@/constants/platform";
 import { hoverStyle } from "@/styles/hover";
@@ -140,6 +141,7 @@ export function ProfileSelectorTile({
         accessibilityRole="button"
         accessibilityLabel={label}
         accessibilityState={accessibilityState}
+        {...ariaFromAccessibilityState(accessibilityState, "button")}
         style={pressOverlayStyle}
       />
       {leading ? (
