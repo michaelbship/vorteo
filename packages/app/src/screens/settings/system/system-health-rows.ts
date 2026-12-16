@@ -249,7 +249,7 @@ export function useSystemHealthRows({
     items.push({
       id: "legacy-dev-migration",
       label: "Legacy Dev container",
-      hint: "Move conversations to Home and retire Dev or replace it with a Node.",
+      hint: "Move conversations to Home and remove the legacy Dev container.",
       pane: "environments.environments",
     });
   }

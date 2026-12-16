@@ -778,7 +778,9 @@ export class InstallationClient {
   ): Promise<DevEnvironmentStatus> {
     if (
       !this.migrationPolling ||
-      !["inspect-migration", "migrate-data", "remove", "convert-to-node"].includes(change.action)
+      !["inspect-migration", "migrate-data", "remove", "retry", "convert-to-node"].includes(
+        change.action,
+      )
     ) {
       return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
     }

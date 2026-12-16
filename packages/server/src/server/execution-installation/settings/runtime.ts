@@ -517,6 +517,7 @@ export function createInstallationSettings(
   connect: (kind: ExecutionEnvironmentKind) => Promise<DaemonClient> = (kind) =>
     connectInstallationDaemon(config, kind),
   warn?: (message: string) => void,
+  retiringDevId?: string,
 ): InstallationSettingsService {
   const assertReady = createInstallationRegistrationAdmission(config, assertRegistrationReadiness);
   const journal = createSettingsJournal(path.join(config.stateDir, "shared-settings"), { warn });
@@ -756,7 +757,7 @@ export function createInstallationSettings(
       }
     },
   }));
-  return new InstallationSettingsService(journal, environments);
+  return new InstallationSettingsService(journal, environments, Date.now, retiringDevId);
 }
 
 export function installationHostInstructions(

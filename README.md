@@ -24,7 +24,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 ## Native Execution & Isolation
 
 - **Native macOS and Linux execution:** Fresh installations run directly on your Host, and linked **Vorteo Nodes** enforce locally locked, unprivileged execution profiles (`full-user` for full compute, or `scoped-user` with Go `os.OpenRoot` kernel directory jails for bounded file access).
-- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Nodes** that verifies and transfers conversation history to Home, then lets you retire the container or convert it into a supervised Node. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
+- **Guided legacy Dev migration:** Existing installations that still have a legacy Dev container include a 4-step wizard in **Settings > System > Nodes** that verifies and transfers conversation history to Home, then saves a recovery image and removes the container after confirmation. Set up new Nodes separately. See [legacy Dev migration](docs/docker.md#migrating-off-legacy-dev-containers).
 
 <img width="400" alt="Vorteo host versus dev container permissions authorization." src="https://github.com/user-attachments/assets/2429afbe-65fb-41d5-9899-b7c7aea20d04" />
 

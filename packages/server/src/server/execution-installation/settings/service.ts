@@ -196,6 +196,34 @@ function accountRetryDelay(failures: number): number {
   return Math.min(ACCOUNT_RETRY_BASE_MS * 2 ** (failures - 1), ACCOUNT_RETRY_MAX_MS);
 }
 
+function retireDevSource(
+  state: InstallationSettingsSnapshot,
+  hostId: string,
+  retiringDevId: string,
+) {
+  delete state.sources[retiringDevId];
+  const settings = state.settings;
+  if (settings) {
+    delete settings.resourceExclusions[retiringDevId];
+    for (const definition of settings.providerDefinitions ?? []) {
+      if (!Object.hasOwn(definition.bindings, retiringDevId)) continue;
+      delete definition.bindings[retiringDevId];
+      if (Object.hasOwn(definition.bindings, hostId)) continue;
+      // Losing a binding must never enroll a Dev-only account on the Host.
+      const excluded = (settings.resourceExclusions[hostId] ??= {
+        terminalProfileIds: [],
+        metadataProviderIds: [],
+      });
+      excluded.providerIds = [...new Set([...(excluded.providerIds ?? []), definition.id])];
+      if (settings.primaryConnection?.providerId === definition.id)
+        settings.primaryConnection = null;
+    }
+    state.sources[hostId].pendingRevision = ++state.revision;
+  } else if (state.conflicts) {
+    delete state.conflicts.candidates[retiringDevId];
+  }
+}
+
 /** A single installation authority. Environment observations never become edits after migration. */
 export class InstallationSettingsService {
   private state: InstallationSettingsSnapshot;
@@ -217,6 +245,7 @@ export class InstallationSettingsService {
     private readonly journal: SettingsJournal,
     private readonly environments: readonly SettingsEnvironment[],
     private readonly now: () => number = Date.now,
+    retiringDevId?: string,
   ) {
     const ids = environments.map((environment) => environment.serverId);
     if (!ids.length || new Set(ids).size !== ids.length || ids.some((id) => !id))
@@ -228,6 +257,17 @@ export class InstallationSettingsService {
     const stored = journal.read();
     this.state =
       stored === null ? this.emptySnapshot() : InstallationSettingsSnapshotSchema.parse(stored);
+    // Only an irreversible lifecycle transition with the exact former pair can
+    // retire a settings source. Unknown IDs still fail closed below.
+    const host = environments[0];
+    const projecting =
+      stored &&
+      retiringDevId &&
+      environments.length === 1 &&
+      host.kind === "host" &&
+      host.serverId !== retiringDevId &&
+      isDeepStrictEqual(Object.keys(stored.sources).sort(), [host.serverId, retiringDevId].sort());
+    if (projecting) retireDevSource(this.state, host.serverId, retiringDevId);
     if (!isDeepStrictEqual(Object.keys(this.state.sources).sort(), ids.toSorted()))
       throw new InstallationSettingsInvalidUpdate("environment");
     if (
@@ -236,6 +276,10 @@ export class InstallationSettingsService {
     )
       throw new InstallationSettingsInvalidUpdate("environment");
     if (this.state.settings !== null) this.validateResources(this.state.settings);
+    if (projecting) {
+      journal.backup({ reason: "environment-projection", previous: stored, observations: {} });
+      journal.write(this.snapshot());
+    }
   }
 
   snapshot(): InstallationSettingsSnapshot {

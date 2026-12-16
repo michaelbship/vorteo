@@ -872,6 +872,40 @@ test("skill exclusions retain installed packages and reject unknown identities",
   ).rejects.toBeInstanceOf(InstallationSettingsInvalidUpdate);
 });
 
+test("removing the exact Dev environment preserves Host bindings and never enrolls Dev-only accounts", async () => {
+  const { service, host, container, journal } = fixture();
+  host.config.providers = { "host-account": { extends: "codex", label: "Host" } };
+  container.config.providers = { "legacy-account": { extends: "claude", label: "Legacy" } };
+  const previous = await service.reconcile();
+  const defs = previous.settings!.providerDefinitions!;
+  const legacy = defs.find((d) => d.bindings.container === "legacy-account")!;
+  expect(legacy).toBeDefined();
+  expect(() => new InstallationSettingsService(journal, [host], Date.now, "foreign")).toThrow(
+    InstallationSettingsInvalidUpdate,
+  );
+  journal.failBackup = true;
+  expect(() => new InstallationSettingsService(journal, [host], Date.now, "container")).toThrow(
+    "backup unavailable",
+  );
+  expect(journal.read()).toEqual(previous);
+  journal.failBackup = false;
+  const projected = new InstallationSettingsService(
+    journal,
+    [host],
+    Date.now,
+    "container",
+  ).snapshot();
+  expect(Object.keys(projected.sources)).toEqual(["host"]);
+  expect(projected.settings!.providerDefinitions!.map((d) => d.bindings)).toContainEqual({
+    host: "host-account",
+  });
+  expect(projected.settings!.resourceExclusions.host.providerIds).toContain(legacy.id);
+  expect(journal.backups.at(-1)?.previous).toEqual(previous);
+  expect(
+    new InstallationSettingsService(journal, [host], Date.now, "container").snapshot(),
+  ).toEqual(projected);
+});
+
 test("provider catalog saves once, projects portable changes and exclusions, and retains credentials on removal", async () => {
   const { service, host, container, journal } = fixture();
   const accountId = "f7c183ce-d44e-42f5-a2e5-ed2c8d4ab119";

@@ -50,6 +50,7 @@ export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
 // Optional on an in-progress polling response. Never expose filenames or record contents.
 export const DevMigrationProgressSchema = z.object({
+  removalStep: z.enum(["image", "remove"]).optional(),
   phase: z.enum(["scan", "copy", "stage", "verify", "finish"]),
   group: z.enum([
     "projects",

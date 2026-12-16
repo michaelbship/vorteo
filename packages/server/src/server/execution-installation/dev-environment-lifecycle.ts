@@ -474,9 +474,23 @@ class Transition {
       // Dev could still write while it shut down: check the migration again before removing.
       await options?.reverifyAfterStop?.();
     }
+    this.onProgress?.({
+      phase: "finish",
+      group: "receipt",
+      processed: 0,
+      total: 0,
+      removalStep: "image",
+    });
     const recoveryImageId = await preserveDevLayer(target, this.run);
     await this.save({ recoveryImageId });
     // Never force a running container, delete a volume, or address something by a mutable name.
+    this.onProgress?.({
+      phase: "finish",
+      group: "receipt",
+      processed: 0,
+      total: 0,
+      removalStep: "remove",
+    });
     await this.run(target, ["container", "rm", target.containerId]);
     if (await this.identify({ allowComposeReplacement: true }))
       throw new DevEnvironmentConflict(

@@ -55,7 +55,7 @@ if (!configFile) throw new Error("Usage: installation-entrypoint <private-config
 // The exact bytes this coordinator runs; settings changes judge a silent restart against them.
 const configText = readFileSync(configFile, "utf8");
 const installedConfig = parseInstallationConfig(configText);
-const { config } = effectiveInstallationConfig(installedConfig);
+const { config, record: devRecord } = effectiveInstallationConfig(installedConfig);
 const logger = pino({ name: "vorteo-installation" });
 const startupFence = loadCoordinatorStartupFence({
   installationId: config.public.installationId,
@@ -178,6 +178,7 @@ const settings = createInstallationSettings(
   assertRegistrationReadiness,
   daemonConnections.connect,
   (message) => logger.warn(message),
+  devRecord && devRecord.state !== "ignored" ? devRecord.environmentId : undefined,
 );
 let stopProfileSynchronization: (() => void) | undefined;
 let stopSettingsReconciliation: (() => void) | undefined;
