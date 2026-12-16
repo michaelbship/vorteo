@@ -18,13 +18,25 @@ function installerManagesDev(plan) {
   return Boolean(plan.paths?.container && plan.executables?.docker);
 }
 
+/** True when the coordinator configuration has a Dev container at all. */
+function configuredDev(plan) {
+  try {
+    return Boolean(JSON.parse(readFileSync(plan.paths.coordinatorConfig, "utf8")).container);
+  } catch {
+    return false;
+  }
+}
+
 export async function installedDevParticipation(plan) {
   const file = path.join(plan.paths.coordinatorState, "dev-environment.json");
   try {
     lstatSync(file);
   } catch (error) {
     if (error.code === "ENOENT")
-      return { enabled: Boolean(plan.devContainer) && installerManagesDev(plan) };
+      return {
+        enabled: Boolean(plan.devContainer) && installerManagesDev(plan),
+        unmanaged: configuredDev(plan) && !installerManagesDev(plan),
+      };
     throw error;
   }
   const raw = JSON.parse(readFileSync(plan.paths.coordinatorConfig, "utf8"));
@@ -38,6 +50,8 @@ export async function installedDevParticipation(plan) {
   const { record, config } = effectiveInstallationConfig(raw);
   return {
     enabled: Boolean(config.container) && installerManagesDev(plan),
+    // A Dev the installation has and the installer leaves exactly as it is.
+    unmanaged: Boolean(config.container) && !installerManagesDev(plan),
     revision: record?.revision,
     config,
   };

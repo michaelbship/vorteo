@@ -94,6 +94,11 @@ test("repair bundles exactly the captured descendant without changing the source
     const updates = new InstallationSourceUpdates(config, "container-daemon");
     const capture = updates.captureDevRepair([]);
     expect(capture.sourceCommit).toBe(sourceCommit);
+    // Without Host source updates, the installer's layout, a repair says it is unavailable.
+    const { sourceUpdates: _removed, ...standard } = config;
+    expect(() =>
+      new InstallationSourceUpdates(standard, "container-daemon").captureDevRepair([]),
+    ).toThrow(/Dev repair is unavailable on this installation/);
     expect((await updates.prepareDevRepair(capture, [])).sourceCommit).toBe(sourceCommit);
     await writeFile(devReceipt, JSON.stringify({ sourceCommit: contribution }));
     await expect(updates.prepareDevRepair(capture, [])).rejects.toThrow(
