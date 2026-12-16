@@ -52,7 +52,7 @@ test("profile cards use border selection, a separate activation action, and comp
     await expect(page.getByTestId("shared-thinking-trigger")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Connect", exact: true })).toHaveCount(0);
     await expect(page.getByRole("textbox", { name: "Search accounts" })).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
     await expect(page.getByTestId("profile-customization-details")).toContainText("Approval Test");
     await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
@@ -60,7 +60,7 @@ test("profile cards use border selection, a separate activation action, and comp
     await expect(chosenProfile).not.toHaveCSS("border-left-color", "rgba(0, 0, 0, 0)");
     await expect(chosenProfile.locator("svg")).toHaveCount(0);
 
-    await expect(page.getByTestId("preset-use-profile")).toHaveText("Activate Profile");
+    await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
 
     await expect(page.getByTestId("preset-search-toggle")).toHaveCount(0);
     await page.getByTestId("preset-manage-profiles").click();
@@ -69,7 +69,7 @@ test("profile cards use border selection, a separate activation action, and comp
     await page.keyboard.press("Escape");
     await resizeAndSettle(page, { width: 390, height: 844 });
     await page.getByTestId("agent-preset-selector").click();
-    await expect(page.getByTestId("preset-manage-profiles")).toHaveCount(0);
+    await expect(page.getByTestId("preset-manage-profiles")).toBeVisible();
     await expect(page.getByTestId("preset-section-environment")).toBeVisible();
     await expect(page.getByTestId("preset-section-account")).toBeVisible();
     await expect(page.getByTestId("preset-choices-mock")).toBeVisible();
@@ -110,7 +110,9 @@ test("profile cards use border selection, a separate activation action, and comp
   }
 });
 
-test("active profile hides the action until a different profile is selected", async ({ page }) => {
+test("active profile leaves Apply disabled until a different profile is selected", async ({
+  page,
+}) => {
   test.setTimeout(120_000);
   const seed = await seedAgentProfiles([medium, ultra], true);
   const workspace = await seedWorkspace({ repoPrefix: "active-profile-picker-" });
@@ -135,16 +137,16 @@ test("active profile hides the action until a different profile is selected", as
     await expect(caption).toHaveAttribute("aria-label", new RegExp(`account ${account.label}`));
     await page.getByTestId("agent-preset-selector").click();
     await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toBeVisible();
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     const originalCard = await page.getByTestId("preset-profile-card").boundingBox();
     await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await expect(page.getByTestId("preset-use-profile")).toHaveText("Switch to Profile");
+    await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
     await waitForSettledPosition(page.getByTestId("preset-use-profile"));
     expect((await page.getByTestId("preset-profile-card").boundingBox())!.height).toBeLessThan(
       originalCard!.height,
     );
     await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     expect((await page.getByTestId("preset-profile-card").boundingBox())!.height).toBe(
       originalCard!.height,
     );
@@ -214,7 +216,7 @@ test("chooser opens while usage is pending and refreshes within the account tile
     await expect(page.getByTestId("account-preset-menu")).toBeVisible({ timeout: 1000 });
     await expect(page.getByTestId("preset-usage-loading-mock")).toBeVisible();
     await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
-    await expect(page.getByTestId("preset-use-profile")).toHaveText("Activate Profile");
+    await expect(page.getByTestId("preset-use-profile")).toHaveText("Apply");
     hold = false;
     pending.splice(0).forEach((deliver) => deliver());
     await expect(page.getByTestId("preset-usage-loading-mock")).toHaveCount(0);
@@ -286,7 +288,7 @@ test("chooser entrances respect reduced motion preference", async ({ page }) => 
     // Selection changes stay usable while the details sweep is running.
     await page.getByTestId("preset-row-shared-profile/mock/account-ultra").click();
     await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).not.toHaveCSS(
       "border-left-color",
       "rgba(0, 0, 0, 0)",
@@ -330,7 +332,7 @@ test("picker hides incompatible profiles and preserves them in Manage profiles",
     await expect(
       page.getByTestId("preset-row-shared-profile/mock/unsupported-reasoning"),
     ).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     await page.getByTestId("preset-row-shared-profile/mock/account-medium").click();
     await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
     await page.getByTestId("preset-manage-profiles").click();
@@ -383,7 +385,7 @@ test("failed catalog discovery offers retry and restores selectable profiles", a
     await page.getByTestId("agent-preset-selector").click();
     await expect(page.getByTestId("preset-catalog-error")).toHaveText("Catalog discovery failed");
     await expect(page.getByTestId("preset-row-shared-profile/mock/account-medium")).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     await expect(page.getByTestId("preset-provider-settings")).toHaveAccessibleName(
       "Provider settings",
     );
@@ -464,7 +466,7 @@ test("one saved profile stays selected across accounts and unavailable choices s
     await expect(page.getByTestId("preset-use-profile")).toBeEnabled();
     await page.getByTestId("preset-account-profile-limited").click();
     await expect(row).toHaveCount(0);
-    await expect(page.getByTestId("preset-use-profile")).toHaveCount(0);
+    await expect(page.getByTestId("preset-use-profile")).toBeDisabled();
     await page.getByTestId("preset-account-profile-one").click();
     await expect(row).toHaveCount(1);
     await expect(page.getByTestId("preset-use-profile")).toBeEnabled();

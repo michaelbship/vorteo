@@ -17,6 +17,11 @@ import {
   useAttachedNodesSelection,
 } from "@/task-environments/attached-nodes-store";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import {
+  findThreadChromeFeature,
+  THREAD_CHROME_FEATURE_ID,
+} from "@/composer/agent-controls/thread-chrome-switch";
+import { BrowserAccessCard } from "./browser-access-card";
 import { useSessionStore } from "@/stores/session-store";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { CliUpdateWarning } from "@/provider-selection/cli-update-warning";
@@ -122,6 +127,36 @@ function resolveLivePrimaryNodeId(
   return null;
 }
 
+interface LiveNodeChoice {
+  agentId: string;
+  includeHost: boolean;
+  attachedNodeIds: string[];
+  primaryNodeId: string | null;
+}
+
+/** What Apply would change about the thread's Nodes, one short phrase each. */
+function describeNodeChanges(
+  applied: LiveNodeChoice,
+  chosen: LiveNodeChoice,
+  nodes: readonly { nodeId: string; label: string }[],
+): string[] {
+  const name = (nodeId: string) => nodes.find((node) => node.nodeId === nodeId)?.label ?? nodeId;
+  const changes: string[] = [];
+  for (const nodeId of chosen.attachedNodeIds) {
+    if (!applied.attachedNodeIds.includes(nodeId)) changes.push(`${name(nodeId)} added`);
+  }
+  for (const nodeId of applied.attachedNodeIds) {
+    if (!chosen.attachedNodeIds.includes(nodeId)) changes.push(`${name(nodeId)} removed`);
+  }
+  if (applied.includeHost !== chosen.includeHost) {
+    changes.push(chosen.includeHost ? "Host on" : "Host off");
+  }
+  if (applied.primaryNodeId !== chosen.primaryNodeId) {
+    changes.push(`Primary: ${chosen.primaryNodeId ? name(chosen.primaryNodeId) : "Host"}`);
+  }
+  return changes;
+}
+
 function useStage1NodeSelection({
   serverId,
   activeAgentId,
@@ -161,19 +196,13 @@ function useStage1NodeSelection({
     () => (isLiveThread ? (activeAgent?.mismatchedNodeIds ?? []) : []),
     [isLiveThread, activeAgent?.mismatchedNodeIds],
   );
-  const [optimisticLiveNodes, setOptimisticLiveNodes] = useState<{
-    agentId: string;
-    includeHost: boolean;
-    attachedNodeIds: string[];
-    primaryNodeId: string | null;
-  } | null>(null);
+  // On a running thread a click only records the owner's choice. Nothing is sent until Apply,
+  // so the panel can be changed freely and one press makes the whole change.
+  const [pendingLiveNodes, setPendingLiveNodes] = useState<LiveNodeChoice | null>(null);
   const [nodeUpdateBusy, setNodeUpdateBusy] = useState(false);
 
-  const liveNodeState = useMemo(() => {
+  const appliedNodeState = useMemo<LiveNodeChoice | null>(() => {
     if (!isLiveThread || !activeAgent) return null;
-    if (optimisticLiveNodes && optimisticLiveNodes.agentId === activeAgent.id) {
-      return optimisticLiveNodes;
-    }
     const attachedNodeIds = activeAgent.attachedNodeIds ?? [];
     const includeHost = activeAgent.hostExcluded !== true;
     return {
@@ -186,45 +215,61 @@ function useStage1NodeSelection({
         activeAgent.primaryNodeId,
       ),
     };
-  }, [isLiveThread, activeAgent, optimisticLiveNodes]);
+  }, [isLiveThread, activeAgent]);
+  const liveNodeState =
+    appliedNodeState && pendingLiveNodes?.agentId === appliedNodeState.agentId
+      ? pendingLiveNodes
+      : appliedNodeState;
+  const nodeChanges = useMemo(
+    () =>
+      appliedNodeState && liveNodeState
+        ? describeNodeChanges(appliedNodeState, liveNodeState, remoteNodes)
+        : [],
+    [appliedNodeState, liveNodeState, remoteNodes],
+  );
 
-  const commitLiveNodeUpdate = useCallback(
-    (next: {
-      includeHost: boolean;
-      attachedNodeIds: string[];
-      primaryNodeId: string | null;
-      repinNodeIds?: string[];
-    }) => {
+  const sendLiveNodeUpdate = useCallback(
+    async (next: Omit<LiveNodeChoice, "agentId"> & { repinNodeIds?: string[] }) => {
       if (!hostClient || !activeAgentId || !canMutateLiveNodes) return;
-      const resolvedPrimary = resolveLivePrimaryNodeId(
-        next.attachedNodeIds,
-        next.includeHost,
-        next.primaryNodeId ?? undefined,
-      );
-      setOptimisticLiveNodes({
+      setNodeUpdateBusy(true);
+      try {
+        await hostClient.updateAgent(activeAgentId, {
+          attachedNodeIds: next.attachedNodeIds,
+          primaryNodeId: resolveLivePrimaryNodeId(
+            next.attachedNodeIds,
+            next.includeHost,
+            next.primaryNodeId ?? undefined,
+          ),
+          hostExcluded: !next.includeHost,
+          ...(next.repinNodeIds?.length ? { repinNodeIds: next.repinNodeIds } : {}),
+        });
+        setPendingLiveNodes(null);
+      } finally {
+        setNodeUpdateBusy(false);
+      }
+    },
+    [hostClient, activeAgentId, canMutateLiveNodes],
+  );
+  /** Sends the pending Node choice. Rejects if the Host refuses, leaving the choice in place. */
+  const applyLiveNodes = useCallback(async () => {
+    if (nodeChanges.length === 0 || !liveNodeState) return;
+    await sendLiveNodeUpdate(liveNodeState);
+  }, [nodeChanges.length, liveNodeState, sendLiveNodeUpdate]);
+  const commitLiveNodeUpdate = useCallback(
+    (next: Omit<LiveNodeChoice, "agentId">) => {
+      if (!activeAgentId || !canMutateLiveNodes) return;
+      setPendingLiveNodes({
         agentId: activeAgentId,
         includeHost: next.includeHost,
         attachedNodeIds: next.attachedNodeIds,
-        primaryNodeId: resolvedPrimary,
+        primaryNodeId: resolveLivePrimaryNodeId(
+          next.attachedNodeIds,
+          next.includeHost,
+          next.primaryNodeId ?? undefined,
+        ),
       });
-      setNodeUpdateBusy(true);
-      void hostClient
-        .updateAgent(activeAgentId, {
-          attachedNodeIds: next.attachedNodeIds,
-          primaryNodeId: resolvedPrimary,
-          hostExcluded: !next.includeHost,
-          ...(next.repinNodeIds?.length ? { repinNodeIds: next.repinNodeIds } : {}),
-        })
-        .catch((error: unknown) => {
-          setOptimisticLiveNodes(null);
-          reportError(error);
-        })
-        .finally(() => {
-          setNodeUpdateBusy(false);
-          setOptimisticLiveNodes((cur) => (cur?.agentId === activeAgentId ? null : cur));
-        });
     },
-    [hostClient, activeAgentId, canMutateLiveNodes, reportError],
+    [activeAgentId, canMutateLiveNodes],
   );
 
   const handleEnvironmentPress = useCallback(
@@ -313,15 +358,17 @@ function useStage1NodeSelection({
 
   const handleRemoteNodeRepin = useCallback(
     (nodeId: string) => {
-      if (!isLiveThread || !liveNodeState || !canMutateLiveNodes) return;
-      commitLiveNodeUpdate({
-        includeHost: liveNodeState.includeHost,
-        attachedNodeIds: liveNodeState.attachedNodeIds,
-        primaryNodeId: liveNodeState.primaryNodeId,
+      // Accepting a changed certificate is its own deliberate act: it is sent at once, for the
+      // Nodes the thread has now, and does not wait for or include other pending choices.
+      if (!isLiveThread || !appliedNodeState || !canMutateLiveNodes) return;
+      void sendLiveNodeUpdate({
+        includeHost: appliedNodeState.includeHost,
+        attachedNodeIds: appliedNodeState.attachedNodeIds,
+        primaryNodeId: appliedNodeState.primaryNodeId,
         repinNodeIds: [nodeId],
-      });
+      }).catch(reportError);
     },
-    [isLiveThread, liveNodeState, canMutateLiveNodes, commitLiveNodeUpdate],
+    [isLiveThread, appliedNodeState, canMutateLiveNodes, sendLiveNodeUpdate, reportError],
   );
 
   const hostTelemetrySummary = useMemo(
@@ -347,7 +394,170 @@ function useStage1NodeSelection({
     handleRemoteNodeToggle,
     handleRemoteNodeMakePrimary,
     handleRemoteNodeRepin,
+    nodeChanges,
+    applyLiveNodes,
   };
+}
+
+/**
+ * Browser access for the open thread: what it is now, what the owner has chosen, and how to
+ * send that choice. Absent when the thread's provider offers no browser integration here.
+ */
+function useBrowserAccessChoice(
+  props: Pick<AccountPresetMenuProps, "serverId" | "activeServerId" | "activeAgentId">,
+) {
+  // Only the thread's own environment has its browser setting.
+  const serverId = props.serverId === props.activeServerId ? props.serverId : null;
+  const { activeAgentId } = props;
+  const hostClient = useHostRuntimeClient(serverId ?? "");
+  const feature = useSessionStore((state) => {
+    if (!serverId || !activeAgentId) return null;
+    const session = state.sessions[serverId];
+    const agent = session?.agentDetails.get(activeAgentId) ?? session?.agents.get(activeAgentId);
+    return findThreadChromeFeature(agent?.features);
+  });
+  const applied = feature?.value === true;
+  const [chosen, setChosen] = useState<boolean | null>(null);
+  const value = chosen ?? applied;
+  const changed = feature !== null && value !== applied;
+  const apply = useCallback(async () => {
+    if (!changed || !hostClient || !activeAgentId) return;
+    await hostClient.setAgentFeature(activeAgentId, THREAD_CHROME_FEATURE_ID, value);
+    setChosen(null);
+  }, [changed, hostClient, activeAgentId, value]);
+  return { available: feature !== null, value, changed, choose: setChosen, apply };
+}
+
+/** The Browser access card, where the thread's provider offers a browser and outside the inline picker. */
+function PanelBrowserCard(props: {
+  browser: ReturnType<typeof useBrowserAccessChoice>;
+  inline: boolean | undefined;
+  busy: boolean;
+  /** The compact layout has no column to sit in, so the card brings its own margin. */
+  padded?: boolean;
+}) {
+  if (!props.browser.available || props.inline) return null;
+  const card = (
+    <BrowserAccessCard
+      enabled={props.browser.value}
+      disabled={props.busy}
+      onChange={props.browser.choose}
+    />
+  );
+  return props.padded ? <View style={styles.compactBrowser}>{card}</View> : card;
+}
+
+/** Manage profiles on the left; what Apply will change, and Apply, on the right. */
+function PanelFooter(props: {
+  size: "sm" | "md";
+  summary: string;
+  canApply: boolean;
+  onManage: () => void;
+  onApply: () => void;
+}) {
+  return (
+    <View style={styles.footer} testID="preset-footer">
+      <Button
+        variant="ghost"
+        size={props.size}
+        onPress={props.onManage}
+        testID="preset-manage-profiles"
+      >
+        Manage profiles
+      </Button>
+      <Text style={styles.footerChanges} numberOfLines={1} testID="preset-change-summary">
+        {props.summary}
+      </Text>
+      <Button
+        variant="default"
+        size={props.size}
+        disabled={!props.canApply}
+        onPress={props.onApply}
+        // The specs and helpers that press the profile button press this one.
+        testID="preset-use-profile"
+      >
+        Apply
+      </Button>
+    </View>
+  );
+}
+
+/**
+ * One Apply for the whole panel. Every choice in it (Nodes, browser access, account and profile)
+ * is only a choice until then; this gathers what differs from the thread as it is and sends it.
+ */
+function usePanelApply(input: {
+  props: AccountPresetMenuProps;
+  account: AccountPresets | undefined;
+  inspected: AgentProfilePickerRow | undefined;
+  nodeChanges: string[];
+  applyLiveNodes: () => Promise<void>;
+  browser: ReturnType<typeof useBrowserAccessChoice>;
+}) {
+  const { props, account, inspected, nodeChanges, applyLiveNodes, browser } = input;
+  const entry = props.entries?.find((item) => item.provider === account?.provider);
+  const saved = props.definitions.find((profile) => profile.id === inspected?.id);
+  const profileAction = account
+    ? profileActionState(
+        props,
+        account.provider,
+        inspected,
+        saved ? { ...saved, provider: account.provider } : undefined,
+        entry,
+      )
+    : null;
+  const profileChanged = Boolean(profileAction?.showAction) && !inspected?.unavailable;
+  const profileChange = useMemo(() => {
+    if (!profileChanged || !inspected) return null;
+    return profileAction?.differs ? "Saved model and reasoning" : `Profile: ${inspected.name}`;
+  }, [profileChanged, profileAction?.differs, inspected]);
+  const changes = useMemo(
+    () => [
+      ...nodeChanges,
+      ...(browser.changed ? [browser.value ? "Browser on" : "Browser off"] : []),
+      ...(profileChange ? [profileChange] : []),
+    ],
+    [nodeChanges, browser.changed, browser.value, profileChange],
+  );
+  const reportError = useReportActionError();
+  const [applying, setApplying] = useState(false);
+  const { onApply } = props;
+  const applyBrowser = browser.apply;
+  const accountProvider = account?.provider;
+  const inspectedProfileId = inspected?.id;
+  const applyAll = useCallback(() => {
+    setApplying(true);
+    void (async () => {
+      try {
+        // Nodes and browser access first: they belong to this thread and must be in place
+        // before a profile switch carries the thread to another account.
+        await applyLiveNodes();
+        await applyBrowser();
+        if (profileChanged && inspectedProfileId && accountProvider) {
+          onApply(inspectedProfileId, { provider: accountProvider });
+        }
+      } catch (error) {
+        reportError(error);
+      } finally {
+        setApplying(false);
+      }
+    })();
+  }, [
+    applyLiveNodes,
+    applyBrowser,
+    profileChanged,
+    inspectedProfileId,
+    accountProvider,
+    onApply,
+    reportError,
+  ]);
+  const count = changes.length;
+  const changeSummary =
+    count === 0
+      ? "No changes"
+      : `${count} ${count === 1 ? "change" : "changes"}: ${changes.join(" · ")}`;
+  const busy = applying || props.disabled;
+  return { canApply: count > 0 && !busy, changeSummary, busy, applyAll };
 }
 
 export function AccountPresetMenu(props: AccountPresetMenuProps) {
@@ -431,6 +641,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
           inspected={inspected}
           rows={rows}
           heading={profileHeading}
+          globalApply={!props.inline}
         />
       ) : (
         <View style={[settingsStyles.card, styles.detailCard, props.inline && styles.inlineColumn]}>
@@ -460,13 +671,24 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
     handleRemoteNodeToggle,
     handleRemoteNodeMakePrimary,
     handleRemoteNodeRepin,
+    nodeChanges,
+    applyLiveNodes,
   } = useStage1NodeSelection({
     serverId: props.serverId,
     activeAgentId: props.activeAgentId,
     activeServerId: props.activeServerId,
     selectEnvironment,
   });
+  const browser = useBrowserAccessChoice(props);
 
+  const { canApply, changeSummary, busy, applyAll } = usePanelApply({
+    props,
+    account,
+    inspected,
+    nodeChanges,
+    applyLiveNodes,
+    browser,
+  });
   const environments = useMemo(
     () => (
       <View style={styles.accountList}>
@@ -567,16 +789,6 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       {!props.inline ? (
         <View style={styles.header}>
           <Text style={styles.menuTitle}>Choose profile</Text>
-          {!compact ? (
-            <Button
-              variant="ghost"
-              size={headerSize}
-              onPress={props.onManage}
-              testID="preset-manage-profiles"
-            >
-              Manage profiles
-            </Button>
-          ) : null}
         </View>
       ) : null}
       {props.onSaveOwnSettings && !props.inline ? (
@@ -595,18 +807,21 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
         </View>
       ) : null}
       {compact ? (
-        <CompactSelector
-          inline={props.inline}
-          navigation={navigation.section}
-          onSection={showSection}
-          environmentLabel={environmentSummaryLabel}
-          accountLabel={account?.label ?? ""}
-          profileLabel={profileLabel}
-          environmentIcon={environmentIcon}
-          environments={environments}
-          accounts={list}
-          details={details}
-        />
+        <>
+          <CompactSelector
+            inline={props.inline}
+            navigation={navigation.section}
+            onSection={showSection}
+            environmentLabel={environmentSummaryLabel}
+            accountLabel={account?.label ?? ""}
+            profileLabel={profileLabel}
+            environmentIcon={environmentIcon}
+            environments={environments}
+            accounts={list}
+            details={details}
+          />
+          <PanelBrowserCard browser={browser} inline={props.inline} busy={busy} padded />
+        </>
       ) : (
         <View style={[styles.split, props.inline && styles.inlineSplit]}>
           <View
@@ -629,9 +844,19 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
           </View>
           <View style={styles.profileCard} testID="preset-profile-column">
             {details}
+            <PanelBrowserCard browser={browser} inline={props.inline} busy={busy} />
           </View>
         </View>
       )}
+      {!props.inline ? (
+        <PanelFooter
+          size={headerSize}
+          summary={changeSummary}
+          canApply={canApply}
+          onManage={props.onManage}
+          onApply={applyAll}
+        />
+      ) : null}
     </View>
   );
 }
@@ -1037,6 +1262,8 @@ interface AccountChoicesProps extends AccountPresetMenuProps {
   inspected: AgentProfilePickerRow | undefined;
   rows: AgentProfilePickerRow[];
   heading: ReactNode;
+  /** The panel has its own Apply, so the Profile column shows no button of its own. */
+  globalApply?: boolean;
 }
 
 function AccountChoices(props: AccountChoicesProps) {
@@ -1259,7 +1486,8 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
         </DetailScrollView>
       </View>
       <ProfileAction
-        visible={showAction}
+        // The panel's own Apply covers the profile; only the inline picker keeps this button.
+        visible={showAction && !props.globalApply}
         disabled={props.disabled || inspected?.unavailable}
         onPress={apply}
         label={differs ? "Apply saved model and reasoning" : actionLabel}
@@ -1407,6 +1635,21 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[2],
     paddingLeft: theme.spacing[6],
   },
+  footer: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+    padding: theme.spacing[2],
+    paddingTop: 0,
+  },
+  footerChanges: {
+    flex: 1,
+    minWidth: 0,
+    textAlign: "right",
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
+  compactBrowser: { paddingHorizontal: theme.spacing[2], paddingBottom: theme.spacing[2] },
   menuTitle: {
     flex: 1,
     fontSize: theme.fontSize.base,
@@ -1438,7 +1681,7 @@ const styles = StyleSheet.create((theme) => ({
   environmentCard: { flex: 1.15, minWidth: 280 },
   accountCard: { flex: 1.3, minWidth: 320 },
   inlineColumn: { minWidth: 0, borderRadius: theme.borderRadius["2xl"], overflow: "hidden" },
-  profileCard: { flex: 1.7, minWidth: 0 },
+  profileCard: { flex: 1.7, minWidth: 0, gap: theme.spacing[2] },
   sectionIcons: {
     flexDirection: "row",
     alignItems: "center",
