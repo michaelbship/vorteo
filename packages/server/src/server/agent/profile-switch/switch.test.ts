@@ -5471,3 +5471,25 @@ test("a thread keeps the Nodes attached to it after it is unloaded and loaded ag
     cleanup();
   }
 });
+
+test("a resume handle's own metadata cannot attach Nodes to the thread it resumes", async () => {
+  const { workdir, manager, cleanup } = await fixture();
+  try {
+    // What a client could send in a resume request: metadata is a free-form record.
+    const resumed = await manager.resumeAgentFromPersistence({
+      provider: "codex",
+      sessionId: "session-from-a-client",
+      metadata: {
+        cwd: workdir,
+        attachedNodeIds: ["node-m5"],
+        primaryNodeId: "node-m5",
+        hostExcluded: true,
+      },
+    });
+    expect(resumed.config.attachedNodeIds).toBeUndefined();
+    expect(resumed.config.primaryNodeId).toBeUndefined();
+    expect(resumed.config.hostExcluded).toBeUndefined();
+  } finally {
+    cleanup();
+  }
+});
