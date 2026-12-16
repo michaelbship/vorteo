@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-15): Prepared 26.12.1508 with live migration progress and the preceding recovery fixes. Verified polling, changing record counts in the browser and an import that advanced past the old startup limit.
+
+Maintenance review (2026-12-15): Reviewed progress reporting from the migration engine through the coordinator to the wizard. Startup checks for stalls between records and retains file, byte and item limits. Verification still requires a matching applied receipt with no skipped items.
+
 Maintenance review (2026-12-15): Prepared 26.12.1507 with migration recovery, workspace retries, first-use Node certificate checks and broker refresh reporting. Verified a staged import and repeat move against an isolated copy. The installation overview remains unchanged.
 
 Maintenance review (2026-12-15): The Host records a separate fingerprint for workspace settings. Only a confirmed startup rejection before a thread exists allows a revised draft. Older local checkout receipts can recover when the directory matches. The regression covers a changed source and retry after restart.

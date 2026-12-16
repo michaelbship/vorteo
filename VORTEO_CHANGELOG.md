@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1508 - 2026-12-15
+
+- Follow a Dev move from the first scan through staging and verification. A processed record can still need review before the Host accepts it.
+
+### Fixes
+
+- The Dev migration wizard shows elapsed time, record counts and bytes copied as the move runs. Large imports can continue past 15 seconds while they make progress.
+
 ## 26.12.1507 - 2026-12-15
 
 - Recover legacy Dev conversations after a blocked move, retry a rejected first thread without recreating its workspace, and verify Node identities on first use.
