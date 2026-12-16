@@ -819,8 +819,12 @@ func cmdUpdate(args []string) error {
 	if pk == "" {
 		pk = daemon.DefaultUpdatePublicKey
 	}
-	if url == "" || pk == "" {
-		return errors.New("manifest-url and pub key are required")
+	// Say which one is missing: a release build carries its key, so there it is only the URL.
+	if pk == "" {
+		return errors.New("no update public key: this build has none compiled in and config.json sets none; pass --pub <hex>")
+	}
+	if url == "" {
+		return errors.New("no manifest URL: pass --manifest-url <release>/beta.json (or stable.json), or set updateManifestUrl in config.json")
 	}
 	pub, err := updater.ParseHexPubKey(pk)
 	if err != nil {
