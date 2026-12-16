@@ -2502,9 +2502,63 @@ export function reconcileWorkspaceTabs(
       }) ?? nextLayout;
   }
 
+  nextLayout = openThreadInEmptyWorkspace({
+    layout: nextLayout,
+    snapshot,
+    hiddenAgentIds,
+    explorerSidebarPaneId: state.explorerSidebarPaneId,
+  });
+
   return {
     ...state,
     layout: nextLayout,
     pinnedAgentIds,
   };
+}
+
+/**
+ * A workspace that has threads always shows one. Tabs are otherwise explicit: nothing is opened
+ * beside a tab the user has. But a workspace with no tab at all (only the New tab placeholder)
+ * reads as empty even while a thread is working in it, which is what a workspace created by
+ * another thread looks like on first visit. Then its first candidate opens: the snapshot lists
+ * them most recently active first, and a thread hidden in this workspace is passed over.
+ */
+function openThreadInEmptyWorkspace(input: {
+  layout: WorkspaceLayout;
+  snapshot: WorkspaceTabSnapshot;
+  hiddenAgentIds: ReadonlySet<string>;
+  explorerSidebarPaneId: string | null;
+}): WorkspaceLayout {
+  const { snapshot } = input;
+  if (!snapshot.agentsHydrated || snapshot.hasActivePendingDraftCreate) {
+    return input.layout;
+  }
+  // The Explorer sidebar keeps its own tabs (files, changes); the workspace is empty when no
+  // other pane holds anything but the New tab placeholder, and no thread is open anywhere.
+  const hasWorkTab = collectAllPanes(asInternalLayout(input.layout).root).some((pane) =>
+    (pane as SplitPaneInternal).tabs.some(
+      (tab) =>
+        tab.target.kind === "agent" ||
+        (pane.id !== input.explorerSidebarPaneId && tab.target.kind !== "new_tab"),
+    ),
+  );
+  if (hasWorkTab) {
+    return input.layout;
+  }
+  // A thread hidden in this workspace stays closed.
+  const agentId = [...normalizeStringSet(snapshot.autoOpenAgentIds)].find(
+    (candidate) => !input.hiddenAgentIds.has(candidate),
+  );
+  if (!agentId) {
+    return input.layout;
+  }
+  return (
+    openTabInLayoutFocused({
+      layout: input.layout,
+      target: snapshot.agentTargets?.[agentId] ?? { kind: "agent", agentId },
+      now: Date.now(),
+      placement: { mode: "ambient" },
+      explorerSidebarPaneId: input.explorerSidebarPaneId,
+    })?.layout ?? input.layout
+  );
 }

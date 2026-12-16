@@ -31,7 +31,7 @@ export function deriveWorkspaceAgentVisibility(input: {
   }
 
   const activeAgentIds = new Set<string>();
-  const autoOpenAgentIds = new Set<string>();
+  const autoOpenCandidates: Agent[] = [];
   const foreignAgentIds = new Set<string>();
   const presentations = getAgentPresentationIndex(sessionAgents, input.workspaces);
   for (const agent of sessionAgents.values()) {
@@ -48,7 +48,7 @@ export function deriveWorkspaceAgentVisibility(input: {
       // Parent grouping must not make the retained execution workspace unreadable.
       const isExecutionRecovery = belongsToExecutionWorkspace && !belongsToPresentationWorkspace;
       if (presentation?.rootAgentId === agent.id || isExecutionRecovery) {
-        autoOpenAgentIds.add(agent.id);
+        autoOpenCandidates.push(agent);
       }
     }
   }
@@ -61,6 +61,15 @@ export function deriveWorkspaceAgentVisibility(input: {
       foreignAgentIds.add(agent.id);
     }
   }
+  // Most recently active first: an empty workspace opens the first of these.
+  const autoOpenAgentIds = new Set(
+    autoOpenCandidates
+      .toSorted(
+        (a, b) =>
+          b.lastActivityAt.getTime() - a.lastActivityAt.getTime() || a.id.localeCompare(b.id),
+      )
+      .map((agent) => agent.id),
+  );
   return { activeAgentIds, autoOpenAgentIds, foreignAgentIds };
 }
 

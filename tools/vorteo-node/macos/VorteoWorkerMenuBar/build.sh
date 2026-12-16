@@ -52,6 +52,7 @@ fi
 swiftc \
   "${SWIFTC_ARGS[@]}" \
   -o "${BIN_PATH}" \
+  "${SCRIPT_DIR}/Sources/AuditHistory.swift" \
   "${SCRIPT_DIR}/Sources/Models.swift" \
   "${SCRIPT_DIR}/Sources/UnixHTTPClient.swift" \
   "${SCRIPT_DIR}/Sources/LaunchAgentController.swift" \

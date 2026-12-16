@@ -297,6 +297,70 @@ describe("selectSubagentsForParent", () => {
     expect(rows.map((row) => row.id)).toEqual(["child-a"]);
   });
 
+  it("lists the workspace's other threads for the Threads card, to open but not to manage", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null as unknown as DaemonClient);
+    setHost();
+    const finished = {
+      status: "idle",
+      turn: { phase: "idle", cancellationRequestId: null },
+    } as const;
+    useSessionStore
+      .getState()
+      .setAgents(
+        SERVER_ID,
+        new Map(
+          [
+            makeAgent({ id: "me", workspaceId: "wks_a" }),
+            makeAgent({ id: "worker", parentAgentId: "me", workspaceId: "wks_a", ...finished }),
+            makeAgent({ id: "sibling", workspaceId: "wks_a", ...finished }),
+            makeAgent({ id: "elsewhere", workspaceId: "wks_b" }),
+            makeAgent({ id: "gone", workspaceId: "wks_a", archivedAt: AGENT_TIMESTAMP }),
+          ].map((agent) => [agent.id, agent]),
+        ),
+      );
+    const state = useSessionStore.getState();
+    const params = { serverId: SERVER_ID, parentAgentId: "me" };
+
+    // Without the option the selection is the thread's own workers, as before.
+    expect(
+      selectSubagentsForParent(state, params, EMPTY_PENDING_ARCHIVE_IDS).map((row) => row.id),
+    ).toEqual(["worker"]);
+
+    const rows = selectSubagentsForParent(
+      state,
+      { ...params, includeWorkspaceThreads: true },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    // Every thread of the workspace, the open one included and marked.
+    expect(rows.map((row) => row.id).toSorted()).toEqual(["me", "sibling", "worker"]);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    expect(byId.get("me")).toMatchObject({ current: true, ownWorker: false });
+    // Clear finished takes this thread's own finished worker, never another thread or itself.
+    expect(isClearableSubagent(byId.get("worker")!)).toBe(true);
+    expect(isClearableSubagent(byId.get("sibling")!)).toBe(false);
+    expect(isClearableSubagent(byId.get("me")!)).toBe(false);
+
+    // The same threads from the sibling's side; only the marked row differs.
+    const fromSibling = selectSubagentsForParent(
+      state,
+      { serverId: SERVER_ID, parentAgentId: "sibling", includeWorkspaceThreads: true },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    expect(fromSibling.map((row) => row.id).toSorted()).toEqual(["me", "sibling", "worker"]);
+    expect(
+      fromSibling.filter((row) => row.kind === "paseo" && row.current).map((row) => row.id),
+    ).toEqual(["sibling"]);
+
+    // A workspace with a single thread has nothing to list: the card stays hidden.
+    expect(
+      selectSubagentsForParent(
+        state,
+        { serverId: SERVER_ID, parentAgentId: "elsewhere", includeWorkspaceThreads: true },
+        EMPTY_PENDING_ARCHIVE_IDS,
+      ),
+    ).toEqual([]);
+  });
+
   it("excludes siblings, unrelated agents, and grandchildren", () => {
     setAgents([
       makeAgent({ id: "parent-a" }),
