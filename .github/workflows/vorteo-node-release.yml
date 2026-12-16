@@ -271,11 +271,13 @@ jobs:
               };
             }
             fs.writeFileSync("release-artifacts/artifacts.json", JSON.stringify(out, null, 2));
-            // The menu bar app is listed only when its optional build job produced it. The Linux
-            // tray is published but not listed: an update does not replace it yet.
+            // Sign every published companion. The updater separately decides whether
+            // the platform supports replacing a running desktop app.
             const companionFiles = {
               "darwin/arm64": "vorteo-node-menubar-darwin-arm64.tar.gz",
               "darwin/amd64": "vorteo-node-menubar-darwin-amd64.tar.gz",
+              "linux/arm64": "vorteo-node-tray-linux-arm64.tar.gz",
+              "linux/amd64": "vorteo-node-tray-linux-amd64.tar.gz",
             };
             const companions = {};
             for (const [p, file] of Object.entries(companionFiles)) {
