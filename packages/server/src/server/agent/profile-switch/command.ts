@@ -518,13 +518,14 @@ function switchTargetConfig(
 function threadNodeBinding(
   source: Pick<
     AgentSessionConfig,
-    "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
   >,
 ): Pick<
   AgentSessionConfig,
-  "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+  "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
 > {
   return {
+    ...(source.nodePolicy ? { nodePolicy: { ...source.nodePolicy } } : {}),
     ...(source.attachedNodeIds !== undefined
       ? { attachedNodeIds: [...source.attachedNodeIds] }
       : {}),

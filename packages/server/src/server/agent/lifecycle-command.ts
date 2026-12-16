@@ -1,3 +1,4 @@
+import { nodeParent } from "./node-sharing.js";
 import type { Logger } from "pino";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 
@@ -12,7 +13,10 @@ import type { AgentProviderNotice } from "./agent-sdk-types.js";
 export type LifecycleAgentSnapshot = Pick<ManagedAgent, "id" | "cwd" | "lifecycle" | "internal"> & {
   createdByAgentId?: string | null;
   labels?: Record<string, string>;
-  config?: Pick<ManagedAgent["config"], "attachedNodeIds" | "attachedNodeFingerprints">;
+  config?: Pick<
+    ManagedAgent["config"],
+    "nodePolicy" | "attachedNodeIds" | "attachedNodeFingerprints"
+  >;
 };
 
 export interface LifecycleAgentManager {
@@ -40,6 +44,7 @@ export interface LifecycleAgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      nodePolicy?: ManagedAgent["config"]["nodePolicy"];
       attachedNodeIds?: string[];
       attachedNodeFingerprints?: Record<string, string>;
       primaryNodeId?: string | null;
@@ -191,12 +196,14 @@ export interface UpdateAgentResult {
 }
 
 function normalizeNodeUpdateFields(input: {
+  nodePolicy?: ManagedAgent["config"]["nodePolicy"];
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
   repinNodeIds?: string[];
 }): {
   hasNodeUpdates: boolean;
+  nodePolicy?: ManagedAgent["config"]["nodePolicy"];
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
@@ -207,6 +214,7 @@ function normalizeNodeUpdateFields(input: {
     : undefined;
   const hasRepin = Boolean(repinNodeIds && repinNodeIds.length > 0);
   const hasNodeUpdates =
+    input.nodePolicy !== undefined ||
     input.attachedNodeIds !== undefined ||
     input.primaryNodeId !== undefined ||
     input.hostExcluded !== undefined ||
@@ -221,6 +229,7 @@ function normalizeNodeUpdateFields(input: {
 
   return {
     hasNodeUpdates: true,
+    ...(input.nodePolicy ? { nodePolicy: input.nodePolicy } : {}),
     ...(attachedNodeIds !== undefined ? { attachedNodeIds } : {}),
     ...(primaryNodeId !== undefined ? { primaryNodeId } : {}),
     ...(input.hostExcluded !== undefined ? { hostExcluded: input.hostExcluded } : {}),
@@ -242,6 +251,8 @@ interface AgentNodeScope {
   attachedNodeIds: string[];
   attachedNodeFingerprints: Record<string, string>;
   parentAgentId: string | null;
+  detached?: boolean;
+  creatorId?: string | null;
 }
 
 async function loadAgentNodeScope(
@@ -255,7 +266,11 @@ async function loadAgentNodeScope(
     return {
       attachedNodeIds: [...(liveAgent.config.attachedNodeIds ?? [])],
       attachedNodeFingerprints: { ...liveAgent.config.attachedNodeFingerprints },
-      parentAgentId: liveAgent.createdByAgentId ?? getParentAgentIdFromLabels(liveAgent.labels),
+      parentAgentId: nodeParent(liveAgent),
+      creatorId: liveAgent.createdByAgentId,
+      detached: Boolean(
+        liveAgent.createdByAgentId && !getParentAgentIdFromLabels(liveAgent.labels),
+      ),
     };
   }
   const stored = agentStorage ? await agentStorage.get(agentId) : null;
@@ -263,7 +278,9 @@ async function loadAgentNodeScope(
   return {
     attachedNodeIds: [...(stored.config?.attachedNodeIds ?? [])],
     attachedNodeFingerprints: { ...stored.config?.attachedNodeFingerprints },
-    parentAgentId: stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels),
+    parentAgentId: nodeParent(stored),
+    creatorId: stored.createdByAgentId,
+    detached: Boolean(stored.createdByAgentId && !getParentAgentIdFromLabels(stored.labels)),
   };
 }
 
@@ -352,11 +369,25 @@ function checkPrimaryAndRepinMembership(
   return null;
 }
 
+function resolveNodeAccess(
+  existing: AgentNodeScope,
+  nodeFields: Pick<ReturnType<typeof normalizeNodeUpdateFields>, "nodePolicy" | "attachedNodeIds">,
+): { error: string } | { parentId: string | null } {
+  if (nodeFields.nodePolicy && !nodeFields.attachedNodeIds)
+    return { error: "Apply Node access with an explicit selection." };
+  if (nodeFields.nodePolicy?.independent && !existing.detached)
+    return { error: "Only a detached thread can manage Nodes independently." };
+  if (nodeFields.nodePolicy?.independent) return { parentId: null };
+  if (nodeFields.nodePolicy && existing.detached) return { parentId: existing.creatorId ?? null };
+  return { parentId: existing.parentAgentId };
+}
+
 async function validateNodeUpdateTargets(
   agentManager: AgentLifecycleCommandDependencies["agentManager"],
   agentStorage: Pick<LifecycleAgentStorage, "get"> | undefined,
   agentId: string,
   nodeFields: {
+    nodePolicy?: ManagedAgent["config"]["nodePolicy"];
     attachedNodeIds?: string[];
     primaryNodeId?: string | null;
     repinNodeIds?: string[];
@@ -365,11 +396,17 @@ async function validateNodeUpdateTargets(
     listNodes(): Promise<readonly { nodeId: string; fingerprint: string }[]>;
   },
 ): Promise<NodeValidationResult> {
-  const existing = (await loadAgentNodeScope(agentManager, agentStorage, agentId)) ?? {
+  const existing: AgentNodeScope = (await loadAgentNodeScope(
+    agentManager,
+    agentStorage,
+    agentId,
+  )) ?? {
     attachedNodeIds: [],
     attachedNodeFingerprints: {},
     parentAgentId: null,
   };
+  const access = resolveNodeAccess(existing, nodeFields);
+  if ("error" in access) return access;
   const existingAttachedSet = new Set(existing.attachedNodeIds);
   const effectiveAttached =
     nodeFields.attachedNodeIds !== undefined
@@ -418,13 +455,13 @@ async function validateNodeUpdateTargets(
     agentManager,
     agentStorage,
     agentId,
-    existing.parentAgentId,
+    access.parentId,
   );
   if (allowedByAncestors !== null) {
     const disallowed = survivingAttached.filter((id) => !allowedByAncestors.has(id));
     if (disallowed.length > 0) {
       return {
-        error: `Cannot attach Node(s) ${disallowed.join(", ")}: the parent thread does not have this Node.`,
+        error: `Cannot attach Node(s) ${disallowed.join(", ")}: the parent thread does not have this Node. Grant access on the parent first or manage a detached thread independently.`,
       };
     }
   }
@@ -486,6 +523,7 @@ export async function updateAgentCommand(
     agentId: string;
     name?: string;
     labels?: Record<string, string>;
+    nodePolicy?: ManagedAgent["config"]["nodePolicy"];
     attachedNodeIds?: string[];
     primaryNodeId?: string | null;
     hostExcluded?: boolean;

@@ -45,6 +45,7 @@ import { ChevronDown, ChevronUp } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { ProfileDetailsView } from "./profile-details-view";
 import { type AccountPresets } from "./account-presets";
@@ -126,7 +127,13 @@ function resolveLivePrimaryNodeId(
   return null;
 }
 
+interface NodePolicy {
+  independent: boolean;
+  shareWithWorkers: boolean;
+}
+
 interface LiveNodeChoice {
+  nodePolicy?: NodePolicy;
   agentId: string;
   includeHost: boolean;
   attachedNodeIds: string[];
@@ -153,7 +160,79 @@ function describeNodeChanges(
   if (applied.primaryNodeId !== chosen.primaryNodeId) {
     changes.push(`Primary: ${chosen.primaryNodeId ? name(chosen.primaryNodeId) : "Host"}`);
   }
+  if (Boolean(chosen.nodePolicy?.independent) !== Boolean(applied.nodePolicy?.independent)) {
+    changes.push(chosen.nodePolicy?.independent ? "Independent access" : "Use parent limits");
+  }
+  if (
+    Boolean(chosen.nodePolicy?.shareWithWorkers) !== Boolean(applied.nodePolicy?.shareWithWorkers)
+  ) {
+    changes.push(
+      chosen.nodePolicy?.shareWithWorkers ? "Share with workers" : "Stop sharing with new workers",
+    );
+  }
   return changes;
+}
+
+function NodeAccessOptions({
+  serverId,
+  creatorId,
+  parentId,
+  choice,
+  disabled,
+  update,
+}: {
+  serverId: string;
+  creatorId?: string | null;
+  parentId?: string | null;
+  choice: LiveNodeChoice;
+  disabled: boolean;
+  update: (next: LiveNodeChoice) => void;
+}) {
+  const id = creatorId ?? parentId;
+  const name = useSessionStore((state) =>
+    id ? state.sessions[serverId]?.agents.get(id)?.title : undefined,
+  );
+  const policy = choice.nodePolicy;
+  const detached = !!creatorId && !parentId;
+  const change = useCallback(
+    (key: keyof NodePolicy) => (value: boolean) => {
+      if (policy) update({ ...choice, nodePolicy: { ...policy, [key]: value } });
+    },
+    [choice, policy, update],
+  );
+  function toggle(key: keyof NodePolicy, label: string) {
+    if (!policy) return null;
+    return (
+      <View style={styles.nodeOption}>
+        <Text style={styles.nodeOptionLabel}>{label}</Text>
+        <Switch
+          value={policy[key]}
+          disabled={disabled}
+          accessibilityLabel={label}
+          onValueChange={change(key)}
+        />
+      </View>
+    );
+  }
+  if (!id && !policy) return null;
+  return (
+    <View style={styles.nodeOptions}>
+      {id ? (
+        <Text style={styles.nodeNote} numberOfLines={3}>
+          {detached ? "Detached from" : "Worker of"} {name || "thread " + id.slice(0, 8)}.{" "}
+          {policy?.independent ? "This thread manages its own Nodes." : "Parent Node limits apply."}
+        </Text>
+      ) : null}
+      {detached ? toggle("independent", "Manage Nodes independently") : null}
+      {toggle("shareWithWorkers", "Share Nodes with workers")}
+      {policy?.shareWithWorkers ? (
+        <Text style={styles.nodeNote}>
+          Apply grants selected Nodes to current and future direct workers. Turning this off keeps
+          existing grants.
+        </Text>
+      ) : null}
+    </View>
+  );
 }
 
 function useStage1NodeSelection({
@@ -185,6 +264,7 @@ function useStage1NodeSelection({
   // B2: Disable the live toggle with an explanation when this session is not permitted to
   // mutate live nodes (e.g. passwordless `open` daemon or `local`-credential session).
   const supportsLiveNodeAttach = Boolean(hostClient?.supportsExecutionNodesLiveAttach());
+  const supportsSharing = Boolean(hostClient?.supportsWorkerNodeSharing());
   const canMutateLiveNodes = Boolean(hostClient?.canMutateExecutionNodesLive());
   const liveAttachDisabledReason = hostClient?.executionNodesLiveAttachReason() ?? null;
   const isLiveThread = Boolean(
@@ -206,6 +286,9 @@ function useStage1NodeSelection({
     const includeHost = activeAgent.hostExcluded !== true;
     return {
       agentId: activeAgent.id,
+      nodePolicy: supportsSharing
+        ? (activeAgent.nodePolicy ?? { independent: false, shareWithWorkers: false })
+        : undefined,
       includeHost,
       attachedNodeIds,
       primaryNodeId: resolveLivePrimaryNodeId(
@@ -214,7 +297,7 @@ function useStage1NodeSelection({
         activeAgent.primaryNodeId,
       ),
     };
-  }, [isLiveThread, activeAgent]);
+  }, [isLiveThread, activeAgent, supportsSharing]);
   const liveNodeState =
     appliedNodeState && pendingLiveNodes?.agentId === appliedNodeState.agentId
       ? pendingLiveNodes
@@ -233,6 +316,7 @@ function useStage1NodeSelection({
       setNodeUpdateBusy(true);
       try {
         await hostClient.updateAgent(activeAgentId, {
+          ...(next.nodePolicy ? { nodePolicy: next.nodePolicy } : {}),
           attachedNodeIds: next.attachedNodeIds,
           primaryNodeId: resolveLivePrimaryNodeId(
             next.attachedNodeIds,
@@ -259,6 +343,7 @@ function useStage1NodeSelection({
       if (!activeAgentId || !canMutateLiveNodes) return;
       setPendingLiveNodes({
         agentId: activeAgentId,
+        nodePolicy: next.nodePolicy ?? liveNodeState?.nodePolicy,
         includeHost: next.includeHost,
         attachedNodeIds: next.attachedNodeIds,
         primaryNodeId: resolveLivePrimaryNodeId(
@@ -268,7 +353,7 @@ function useStage1NodeSelection({
         ),
       });
     },
-    [activeAgentId, canMutateLiveNodes],
+    [activeAgentId, canMutateLiveNodes, liveNodeState],
   );
 
   const handleEnvironmentPress = useCallback(
@@ -375,7 +460,30 @@ function useStage1NodeSelection({
     [hostTelemetry],
   );
 
+  const nodeOptions = useMemo(
+    () =>
+      liveNodeState && serverId ? (
+        <NodeAccessOptions
+          serverId={serverId}
+          creatorId={activeAgent?.createdByAgentId}
+          parentId={activeAgent?.parentAgentId}
+          choice={liveNodeState}
+          disabled={liveToggleDisabled || nodeUpdateBusy}
+          update={commitLiveNodeUpdate}
+        />
+      ) : null,
+    [
+      liveNodeState,
+      serverId,
+      activeAgent?.createdByAgentId,
+      activeAgent?.parentAgentId,
+      liveToggleDisabled,
+      nodeUpdateBusy,
+      commitLiveNodeUpdate,
+    ],
+  );
   return {
+    nodeOptions,
     remoteNodes,
     nodesLoading,
     hostTelemetrySummary,
@@ -661,6 +769,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
     [account, inspected, rows, props, profileHeading],
   );
   const {
+    nodeOptions,
     remoteNodes,
     nodesLoading,
     hostTelemetrySummary,
@@ -739,6 +848,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
             Loading linked Nodes...
           </Text>
         ) : null}
+        {nodeOptions}
         {liveToggleDisabled ? (
           <Text style={styles.empty} testID="preset-nodes-live-toggle-disabled">
             {liveAttachDisabledReason === "password_not_configured"
@@ -749,6 +859,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       </View>
     ),
     [
+      nodeOptions,
       props.environments,
       props.serverId,
       effectiveIncludeHost,
@@ -1729,6 +1840,10 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
   },
+  nodeOptions: { padding: theme.spacing[3], gap: theme.spacing[2] },
+  nodeOption: { flexDirection: "row", gap: theme.spacing[2], alignItems: "center" },
+  nodeOptionLabel: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  nodeNote: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   accountList: { padding: theme.spacing[2], gap: theme.spacing[1] },
   profileList: { gap: theme.spacing[2] },
   profileDetails: { gap: theme.spacing[3] },
