@@ -35,8 +35,7 @@ enum BrandAssets {
 
 @main
 struct VorteoWorkerMenuBarApp: App {
-    @StateObject private var vm = WorkerViewModel()
-    private let templateLogo = BrandAssets.menuBarLogo()
+    @NSApplicationDelegateAdaptor(MenuBarController.self) private var controller
 
     init() {
         // Single-instance guard: prevent duplicate menu bar icons if launched again manually or via LaunchAgent.
@@ -51,39 +50,148 @@ struct VorteoWorkerMenuBarApp: App {
     }
 
     var body: some Scene {
-        MenuBarExtra {
-            WorkerPopoverView(vm: vm)
-                .frame(width: 416)
-                // launchd state is read when the popover opens, not on the status timer.
-                .onAppear { vm.refreshLaunchdState() }
-        } label: {
-            HStack(spacing: 3) {
-                if let logo = templateLogo {
-                    Image(nsImage: logo)
-                        .opacity(vm.isReachable ? 1.0 : 0.45)
-                } else {
-                    Image(systemName: vm.menuBarIconName)
-                }
+        Settings { EmptyView() }
+    }
+}
 
-                if !vm.isReachable {
-                    Image(systemName: "slash.circle")
-                        .font(.system(size: 10, weight: .semibold))
-                } else if let st = vm.status, st.isLocallyPaused || st.draining {
-                    Image(systemName: "pause.fill")
-                        .font(.system(size: 9, weight: .bold))
-                } else if let st = vm.status, st.batteryPaused {
-                    Image(systemName: "battery.50percent")
-                        .font(.system(size: 10, weight: .semibold))
-                }
+@MainActor
+final class MenuBarController: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private lazy var vm = WorkerViewModel()
+    private var item: NSStatusItem?
+    private var panel: MonitorPanel?
 
-                if let badge = vm.menuBarBadgeText {
-                    Text(badge)
-                        .font(.system(size: 11, weight: .semibold, design: .rounded))
-                        .monospacedDigit()
-                }
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let item = NSStatusBar.system.statusItem(withLength: 36)
+        self.item = item
+        guard let button = item.button else { return }
+        button.target = self
+        button.action = #selector(toggleMonitor)
+        button.setAccessibilityLabel("Vorteo Node")
+        let label = StatusLabelView(rootView: StatusLabel(vm: vm) { [weak item] width in
+            item?.length = ceil(width) + 18
+        })
+        button.addSubview(label)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: button.centerYAnchor)
+        ])
+    }
+
+    @objc private func toggleMonitor() {
+        if let panel {
+            panel.close()
+            return
+        }
+        guard let button = item?.button, let window = button.window,
+              let screen = window.screen else { return }
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let panel = MonitorPanel(vm: vm, anchor: anchor, visibleFrame: screen.visibleFrame)
+        self.panel = panel
+        panel.delegate = self
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        panel?.close()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        panel = nil
+    }
+}
+
+// Let the status button receive clicks across the logo and the live badges.
+private final class StatusLabelView: NSHostingView<StatusLabel> {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private struct StatusLabel: View {
+    @ObservedObject var vm: WorkerViewModel
+    let onWidth: (CGFloat) -> Void
+    private let templateLogo = BrandAssets.menuBarLogo()
+
+    var body: some View {
+        HStack(spacing: 3) {
+            if let logo = templateLogo {
+                Image(nsImage: logo)
+                    .opacity(vm.isReachable ? 1.0 : 0.45)
+            } else {
+                Image(systemName: vm.menuBarIconName)
+            }
+
+            if !vm.isReachable {
+                Image(systemName: "slash.circle")
+                    .font(.system(size: 10, weight: .semibold))
+            } else if let st = vm.status, st.isLocallyPaused || st.draining {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 9, weight: .bold))
+            } else if let st = vm.status, st.batteryPaused {
+                Image(systemName: "battery.50percent")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+
+            if let badge = vm.menuBarBadgeText {
+                Text(badge)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
             }
         }
-        .menuBarExtraStyle(.window)
+        .fixedSize()
+        .background(GeometryReader { proxy in
+            Color.clear
+                .onAppear { onWidth(proxy.size.width) }
+                .onChange(of: proxy.size.width, perform: onWidth)
+        })
+    }
+}
+
+// Own the frame instead of letting MenuBarExtra resize around its old center.
+// AppKit's origin is the lower left, so every height change must also move y.
+final class MonitorPanel: NSPanel {
+    private let top: CGFloat
+    private let availableHeight: CGFloat
+
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { close() }
+
+    init(vm: WorkerViewModel, anchor: NSRect, visibleFrame: NSRect) {
+        let width: CGFloat = 416
+        top = min(anchor.minY, visibleFrame.maxY) - 4
+        availableHeight = max(1, top - visibleFrame.minY - 8)
+        let x = max(visibleFrame.minX + 4, min(anchor.midX - width / 2, visibleFrame.maxX - width - 4))
+        let height = min(440, availableHeight)
+        super.init(contentRect: NSRect(x: x, y: top - height, width: width, height: height),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        hidesOnDeactivate = false
+        animationBehavior = .none
+        level = .popUpMenu
+        collectionBehavior = [.transient, .moveToActiveSpace, .fullScreenAuxiliary]
+
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let content = WorkerPopoverView(vm: vm) { [weak self] height in
+            DispatchQueue.main.async { self?.fitContent(height) }
+        }
+        .background(.regularMaterial, in: shape)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.primary.opacity(0.16), lineWidth: 0.5))
+        let hosting = NSHostingView(rootView: content)
+        hosting.sizingOptions = []
+        contentView = hosting
+    }
+
+    private func fitContent(_ height: CGFloat) {
+        guard height > 0 else { return }
+        var next = frame
+        next.size.height = min(ceil(height), availableHeight)
+        next.origin.y = top - next.height
+        guard next != frame else { return }
+        setFrame(next, display: true, animate: false)
+        invalidateShadow()
     }
 }
 
@@ -97,11 +205,10 @@ struct WorkerPopoverView: View {
     @AppStorage("vorteo.monitor.preferences") private var preferencesExpanded = false
     @FocusState private var isNameFieldFocused: Bool
     @StateObject private var history = AuditHistory()
-    @State private var contentHeight: CGFloat = 440
+    let onHeight: (CGFloat) -> Void
     private let headerLogo = BrandAssets.colorLogo()
 
     var body: some View {
-        let maxHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 48
         ScrollView {
             VStack(alignment: .leading, spacing: 9) {
                 headerSection.padding(.bottom, 4)
@@ -115,11 +222,11 @@ struct WorkerPopoverView: View {
                     accordion("Jobs", expanded: $jobsExpanded) {
                         let paused = st.isLocallyPaused || st.batteryPaused || st.draining
                         chip("\(st.activeJobs) running", st.activeJobs > 0 ? .blue : .secondary)
-                        chip("\(st.queuedJobs) queued", .secondary)
+                        chip("\(st.queuedJobs) queued", st.queuedJobs > 0 ? .orange : .secondary)
                         chip(paused ? "Paused" : "Active", paused ? .orange : .green)
                     } content: {
                         queueControlSection(st)
-                        activeQueuedCard(st)
+                        queueDetails(st)
                     }
                 } else {
                     offlineSection
@@ -149,13 +256,10 @@ struct WorkerPopoverView: View {
             .padding(14)
             .background(GeometryReader { proxy in
                 Color.clear
-                    .onAppear { contentHeight = ceil(proxy.size.height) }
-                    .onChange(of: proxy.size.height) { height in
-                        if height > 0 { contentHeight = ceil(height) }
-                    }
+                    .onAppear { onHeight(proxy.size.height) }
+                    .onChange(of: proxy.size.height, perform: onHeight)
             })
         }
-        .frame(height: min(contentHeight, maxHeight))
         .task(id: vm.status?.observedAt) { await history.refresh() }
     }
 
@@ -203,14 +307,13 @@ struct WorkerPopoverView: View {
 
     @ViewBuilder
     private func statsSummary(_ st: LocalStatusResponse) -> some View {
-        let disk = try? FileManager.default.attributesOfFileSystem(forPath: st.stateDir)[.systemSize] as? NSNumber
-        let total = disk?.doubleValue ?? 0
+        let disk = DiskUsage(st)
         dial("RAM", 1 - Double(st.freeMemoryMiB) / Double(max(1, st.totalMemoryMiB)), "Memory used")
         dial("CPU", st.load1 / Double(max(1, st.cpuCores)), "One-minute load per core")
-        if total > 0 {
-            dial("DISK", 1 - Double(st.diskFreeBytes) / total, "Disk used")
+        if let used = disk.used {
+            dial("DISK", used, "Disk used")
         } else {
-            chip(formatBytes(st.diskFreeBytes) + " free", .secondary)
+            chip(disk.free, .secondary)
         }
         let p = st.power
         chip(p.hasBattery ? "\(p.onBattery ? "BAT" : "AC") \(p.batteryPercent)%" : "AC", p.onBattery ? .orange : .green)
@@ -390,78 +493,60 @@ struct WorkerPopoverView: View {
     // MARK: - Host Connection Status & Last Ping
 
     private func hostConnectionSection(_ st: LocalStatusResponse) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(spacing: 6) {
             if st.linkedPeers.isEmpty {
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(Color.secondary.opacity(0.5))
-                        .frame(width: 7, height: 7)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("No Host linked")
-                            .font(.system(size: 11.5, weight: .semibold))
-                        Text("Pair from Settings > System > Nodes")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
+                hostRow("No Host linked", tint: .secondary) {
+                    Text("Pair from Settings > System > Nodes")
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(Color.primary.opacity(0.05))
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            } else {
-                VStack(spacing: 5) {
-                    ForEach(st.linkedPeers) { peer in
-                        let dotColor: Color = peer.connected
-                            ? .green
-                            : (peer.lastSeenAgoSec >= 0 ? .orange : .secondary)
-                        let stateText: String = peer.connected
-                            ? "Connected"
-                            : (peer.lastSeenAgoSec >= 0 ? "Idle" : "Waiting")
-                        let pingText: String = peer.lastSeenAgoSec >= 0
-                            ? "Last ping \(WorkerViewModel.formatElapsedPing(peer.lastSeenAgoSec))"
-                            : "No ping yet"
-
-                        // The state badge sits at the card's upper right; the Host name takes the
-                        // remaining width and truncates before the badge does.
-                        HStack(alignment: .top, spacing: 8) {
-                            Circle()
-                                .fill(dotColor)
-                                .frame(width: 7, height: 7)
-                                .padding(.top, 4)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(peer.label)
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                Text(pingText)
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
-                            }
-                            Spacer(minLength: 6)
-                            Text(stateText)
+            }
+            ForEach(st.linkedPeers) { peer in
+                let seen = peer.lastSeenAgoSec >= 0
+                let tint: Color = peer.connected ? .green : (seen ? .orange : .secondary)
+                let state = peer.connected ? "Connected" : (seen ? "Idle" : "Waiting")
+                hostRow(peer.connected ? "Connected Host" : "Linked Host", tint: tint) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(peer.label)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1).minimumScaleFactor(0.87).help(peer.label)
+                        HStack(spacing: 4) {
+                            Text(seen ? "Last ping \(WorkerViewModel.formatElapsedPing(peer.lastSeenAgoSec))" : "No ping yet")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                            Text(state)
                                 .font(.system(size: 9.5, weight: .semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(dotColor.opacity(0.16))
-                                .foregroundStyle(dotColor)
-                                .clipShape(Capsule())
-                                .fixedSize()
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(tint.opacity(0.16), in: Capsule())
+                                .foregroundStyle(tint).fixedSize()
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(Color.primary.opacity(0.05))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                 }
             }
         }
     }
 
+    private func hostRow<Detail: View>(_ title: String, tint: Color, @ViewBuilder detail: () -> Detail) -> some View {
+        HStack(spacing: 9) {
+            HStack(spacing: 7) {
+                Circle().fill(tint).frame(width: 7, height: 7)
+                Text(title).font(.system(size: 15, weight: .bold, design: .rounded))
+                    .lineLimit(1).minimumScaleFactor(0.9)
+            }
+            .frame(width: 130, alignment: .leading)
+            Divider()
+            detail().frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minHeight: 36)
+        .padding(.horizontal, 12).padding(.vertical, 14)
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
     // MARK: - Upper 2x2 Telemetry Cards (Memory / System Load, Disk / Power)
 
     private func telemetryGrid(_ st: LocalStatusResponse) -> some View {
+        let disk = DiskUsage(st)
         let usedMiB = max(0, st.totalMemoryMiB - st.freeMemoryMiB)
         let memFraction = st.totalMemoryMiB > 0 ? Double(usedMiB) / Double(st.totalMemoryMiB) : 0
         let loadFraction = st.cpuCores > 0 ? min(1.0, st.load1 / Double(st.cpuCores)) : 0
@@ -489,12 +574,12 @@ struct WorkerPopoverView: View {
             HStack(spacing: 8) {
                 MetricTile(
                     title: "Disk",
-                    value: "\(formatBytes(st.diskFreeBytes)) free",
-                    detail: st.minFreeDiskBytes > 0
-                        ? "Floor \(formatBytes(st.minFreeDiskBytes))"
-                        : "Volume available",
-                    accent: (st.minFreeDiskBytes > 0 && st.diskFreeBytes <= st.minFreeDiskBytes) ? .red : .blue
+                    value: disk.free,
+                    detail: disk.capacity,
+                    accent: disk.tint,
+                    progress: disk.used
                 )
+                .help(disk.hint)
 
                 MetricTile(
                     title: "Power",
@@ -507,58 +592,41 @@ struct WorkerPopoverView: View {
         }
     }
 
-    // MARK: - Full-Width Scrollable Active / Queued Jobs Card
+    // MARK: - Jobs
 
-    private func activeQueuedCard(_ st: LocalStatusResponse) -> some View {
+    private func queueDetails(_ st: LocalStatusResponse) -> some View {
+        VStack(spacing: 0) {
+            if st.jobs.count > 3 {
+                ScrollView { jobRows(st) }.frame(height: 150)
+            } else if !st.jobs.isEmpty {
+                jobRows(st)
+            }
+            HStack(spacing: 4) {
+                if st.jobs.isEmpty {
+                    Text("No active or queued jobs")
+                } else if st.workerRssMiB > 0 {
+                    Text("Node RAM \(formatMiB(st.workerRssMiB))")
+                }
+                Spacer()
+                Image(systemName: "person")
+                Text(st.profile).lineLimit(1)
+            }
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .padding(.top, st.jobs.isEmpty ? 4 : 9)
+        }
+        .padding(.horizontal, 3)
+    }
+
+    private func jobRows(_ st: LocalStatusResponse) -> some View {
         let peerLabels = Dictionary(uniqueKeysWithValues: st.linkedPeers.map { ($0.hostId, $0.label) })
         let nowSec = max(st.observedAt, Int64(Date().timeIntervalSince1970))
-        let countColor: Color = st.activeJobs > 0 ? .green : (st.queuedJobs > 0 ? .orange : .primary)
-        let metaText: String = st.workerRssMiB > 0
-            ? "Node RAM \(formatMiB(st.workerRssMiB)) · \(st.profile)"
-            : st.profile
-
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("Active / Queued")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
-
-                Text("\(st.activeJobs) / \(st.queuedJobs)")
-                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(countColor)
-
-                Spacer(minLength: 6)
-
-                Text(metaText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            if st.jobs.isEmpty {
-                Text("No active or queued jobs")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary.opacity(0.8))
-                    .padding(.vertical, 2)
-            } else {
-                let rowHeightEstimate: CGFloat = 46
-                let listHeight = min(CGFloat(st.jobs.count) * rowHeightEstimate, 138)
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(spacing: 6) {
-                        ForEach(st.jobs) { job in
-                            jobRow(job, nowSec: nowSec, peerLabels: peerLabels)
-                        }
-                    }
-                    .padding(.trailing, 2)
-                }
-                .frame(height: listHeight)
+        return VStack(spacing: 0) {
+            ForEach(st.jobs) { job in
+                jobRow(job, nowSec: nowSec, peerLabels: peerLabels)
+                Divider()
             }
         }
-        .padding(9)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func jobRow(
@@ -578,7 +646,7 @@ struct WorkerPopoverView: View {
                 return formatJobDuration(max(0, nowSec - started))
             }
             if job.createdAt > 0 {
-                return "wait \(formatJobDuration(max(0, nowSec - job.createdAt)))"
+                return "Wait \(formatJobDuration(max(0, nowSec - job.createdAt)))"
             }
             return job.state
         }()
@@ -613,7 +681,7 @@ struct WorkerPopoverView: View {
 
                     Spacer(minLength: 4)
 
-                    Text(durationText)
+                    Text(durationText).fixedSize()
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
                         .foregroundStyle(dotColor)
@@ -626,10 +694,7 @@ struct WorkerPopoverView: View {
                     .truncationMode(.tail)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.primary.opacity(0.05))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(.vertical, 9)
     }
 
     private func formatJobDuration(_ seconds: Int64) -> String {
@@ -943,15 +1008,32 @@ struct WorkerPopoverView: View {
         return "\(mib) MiB"
     }
 
-    private func formatBytes(_ bytes: Int64) -> String {
-        let gib = Double(bytes) / (1024.0 * 1024.0 * 1024.0)
-        if gib >= 1024 {
-            return String(format: "%.1f TiB", gib / 1024.0)
-        }
-        if gib >= 1 {
-            return String(format: "%.0f GiB", gib)
-        }
-        return "\(bytes / (1024 * 1024)) MiB"
+}
+
+// The Node reports free bytes on its state volume. Read capacity from that same
+// volume and use decimal units like Finder, including on multi-terabyte drives.
+struct DiskUsage {
+    let free: String
+    let capacity: String
+    let used: Double?
+    let tint: Color
+    let hint: String
+
+    init(_ st: LocalStatusResponse) {
+        let attributes = try? FileManager.default.attributesOfFileSystem(forPath: st.stateDir)
+        let total = (attributes?[.systemSize] as? NSNumber)?.int64Value ?? 0
+        free = Self.size(st.diskFreeBytes) + " free"
+        capacity = total > 0 ? "of " + Self.size(total) : "Capacity unavailable"
+        used = total > 0 ? max(0, min(1, 1 - Double(st.diskFreeBytes) / Double(total))) : nil
+        let low = st.minFreeDiskBytes > 0 && st.diskFreeBytes <= st.minFreeDiskBytes
+        tint = low || (used ?? 0) >= 0.9 ? .red : ((used ?? 0) >= 0.75 ? .orange : .blue)
+        hint = st.minFreeDiskBytes > 0 ? "Minimum free space: " + Self.size(st.minFreeDiskBytes) : free + " " + capacity
+    }
+
+    private static func size(_ bytes: Int64) -> String {
+        if bytes >= 1_000_000_000_000 { return String(format: "%.1f TB", Double(bytes) / 1e12) }
+        if bytes >= 1_000_000_000 { return String(format: "%.0f GB", Double(bytes) / 1e9) }
+        return "\(bytes / 1_000_000) MB"
     }
 }
 
