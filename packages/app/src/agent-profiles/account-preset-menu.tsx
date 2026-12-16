@@ -41,7 +41,6 @@ import { Keyboard, Text, View, type LayoutChangeEvent } from "react-native";
 import { BottomSheetScrollView, ScrollView } from "@/components/ui/scroll-view";
 import { useRouter } from "expo-router";
 import { buildProviderSettingsRoute, buildSettingsSectionRoute } from "@/utils/host-routes";
-import { useWindowDimensions } from "@/appearance/interface-geometry";
 import { ChevronDown, ChevronUp } from "lucide-react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
@@ -106,7 +105,7 @@ interface AccountPresetMenuProps {
   onSaveOwnSettings?: () => void;
   onRetry: () => void;
   retrying: boolean;
-  renderRail: (row: AgentProfilePickerRow) => ReactNode;
+  renderRail: (row: AgentProfilePickerRow, options?: { stacked?: boolean }) => ReactNode;
   renderBadge: (row: AgentProfilePickerRow) => ReactNode;
   renderAccountDetails: (row: AgentProfilePickerRow) => ReactNode;
   /** True while the account's usage or reset credits are refreshing; rings its icon. */
@@ -458,7 +457,8 @@ function PanelFooter(props: {
   return (
     <View style={styles.footer} testID="preset-footer">
       <Button
-        variant="ghost"
+        // Outlined so its left edge lines up with the heading and the columns above it.
+        variant="outline"
         size={props.size}
         onPress={props.onManage}
         testID="preset-manage-profiles"
@@ -470,7 +470,9 @@ function PanelFooter(props: {
       </Text>
       <Button
         variant="default"
-        size={props.size}
+        size="md"
+        style={styles.applyButton}
+        textStyle={styles.applyText}
         disabled={!props.canApply}
         onPress={props.onApply}
         // The specs and helpers that press the profile button press this one.
@@ -1396,15 +1398,18 @@ function profileActionState(
 }
 
 function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: AccountChoicesProps) {
-  const { width } = useWindowDimensions();
   const [listWidth, setListWidth] = useState(0);
   const measureList = useCallback((event: LayoutChangeEvent) => {
     setListWidth(event.nativeEvent.layout.width);
   }, []);
+  // In the panel on a wide screen each profile is a row of its own; the two-up grid is kept for
+  // the compact sheet, where rows would be needlessly tall.
   const grid = useMemo(
-    () => !props.inline && (props.compact ? listWidth >= 340 : width >= 1100),
-    [props.inline, props.compact, listWidth, width],
+    () => !props.inline && props.compact && listWidth >= 340,
+    [props.inline, props.compact, listWidth],
   );
+  // There, the inspected account's usage sits in the heading's upper right, on two lines.
+  const railInHeading = Boolean(props.globalApply) && !props.compact;
   const DetailScrollView = props.compact && !props.inline ? BottomSheetScrollView : ScrollView;
   const inspectedId = inspected?.id;
   const entry = props.entries?.find((candidate) => candidate.provider === account.provider);
@@ -1436,7 +1441,16 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
         ]}
         testID="preset-profile-card"
       >
-        {heading}
+        {railInHeading ? (
+          <View style={styles.profileHeadingRow}>
+            {heading}
+            <View style={styles.profileHeadingRail} testID="preset-heading-usage">
+              {inspected ? props.renderRail(inspected, { stacked: true }) : null}
+            </View>
+          </View>
+        ) : (
+          heading
+        )}
         <DetailScrollView
           testID="preset-profile-scroll"
           style={styles.detailScroll}
@@ -1454,7 +1468,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
                 {`This conversation uses ${profileLaunchSummary({ entry, profile: current })}. The saved profile uses ${profileLaunchSummary({ entry, profile: definition })}.`}
               </Text>
             ) : null}
-            {inspected ? props.renderRail(inspected) : null}
+            {inspected && !railInHeading ? props.renderRail(inspected) : null}
             <View onLayout={measureList} style={[styles.profileList, grid && styles.profileGrid]}>
               {rows.map((row, index) => (
                 <ChooserReveal
@@ -1628,20 +1642,28 @@ const styles = StyleSheet.create((theme) => ({
     left: (theme.iconSize.sm - ACCOUNT_RING_SIZE) / 2,
   },
   root: { flex: 1, minHeight: 0 },
+  // The title sits on the columns' left edge, with room above and below to read as a heading.
   header: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-    padding: theme.spacing[2],
-    paddingLeft: theme.spacing[6],
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[4],
+    paddingBottom: theme.spacing[3],
   },
   footer: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[3],
-    padding: theme.spacing[2],
-    paddingTop: 0,
+    paddingHorizontal: theme.spacing[2],
+    paddingTop: theme.spacing[3],
+    paddingBottom: theme.spacing[3],
   },
+  applyButton: { minWidth: 168, minHeight: 44, paddingHorizontal: theme.spacing[6] },
+  applyText: { fontSize: theme.fontSize.lg, fontWeight: theme.fontWeight.medium },
+  // The Profile heading with the inspected account's usage beside it, top right.
+  profileHeadingRow: { flexDirection: "row", alignItems: "flex-start", gap: theme.spacing[3] },
+  profileHeadingRail: { marginLeft: "auto", flexShrink: 1, minWidth: 0, maxWidth: "60%" },
   footerChanges: {
     flex: 1,
     minWidth: 0,
@@ -1652,10 +1674,12 @@ const styles = StyleSheet.create((theme) => ({
   compactBrowser: { paddingHorizontal: theme.spacing[2], paddingBottom: theme.spacing[2] },
   menuTitle: {
     flex: 1,
-    fontSize: theme.fontSize.base,
+    fontSize: theme.fontSize.xl,
+    lineHeight: Math.ceil(theme.fontSize.xl * 1.3),
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
+
   ownSettings: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -1678,10 +1702,12 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   inlineSplit: { padding: 0, gap: theme.spacing[2] },
-  environmentCard: { flex: 1.15, minWidth: 280 },
+  // Narrow: a Node's name, its Primary button and its check, with little to spare.
+  environmentCard: { flex: 0.78, minWidth: 264 },
   accountCard: { flex: 1.3, minWidth: 320 },
   inlineColumn: { minWidth: 0, borderRadius: theme.borderRadius["2xl"], overflow: "hidden" },
-  profileCard: { flex: 1.7, minWidth: 0, gap: theme.spacing[2] },
+  // The same width as the Account column.
+  profileCard: { flex: 1.3, minWidth: 320, gap: theme.spacing[2] },
   sectionIcons: {
     flexDirection: "row",
     alignItems: "center",
