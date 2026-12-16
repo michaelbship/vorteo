@@ -1,5 +1,32 @@
 # Vorteo changelog
 
+## 26.12.1507 - 2026-12-15
+
+- Recover legacy Dev conversations after a blocked move, retry a rejected first thread without recreating its workspace, and verify Node identities on first use.
+
+### Fixes
+
+- Retry a new workspace's first thread with another profile when the original account could not start it. The retry keeps the workspace and thread ID.
+- An upgrade now refreshes the native preview broker when the coordinator's `previewBrokerDeployment` record points at code from a release the installation no longer runs. Before, any recorded broker folder was skipped without a word, so a broker could stay on old code and the app kept "Delete stopped previews" disabled.
+- A reviewed consumer deployment now decides a broker's files only until the next upgrade. The coordinator requires the record's code to sit in one release folder, so after an installer upgrade moves the Host and the coordinator every `previewBrokerDeployment` record is stale and the upgrade refreshes its native broker. A `previewBroker` record always holds its brokers, because the coordinator checks the installed files against its digests when the owner releases a stopped preview.
+- Every upgrade names each preview broker it found and what happened to it, with the folder, the reason and the next step. Brokers that were not brought to the release are repeated in the installer's last line. The Dev container's broker is named once, as information, and left alone.
+- A refreshed broker is called refreshed only after its status file reports the release's capabilities, within 30 seconds. A broker that does not report is a warning and never fails the upgrade.
+- A native broker whose daemon CLI still ran through a Host release link the installation abandoned, as the conversion from Host source updates left it, is repointed to the current link in its configuration and channel marker. A broker fenced by a channel rebind is never rewritten, since it would refuse to run; the upgrade reports the abandoned link instead. No tracked operation rewrites a fenced configuration yet.
+- The broker's ledger is copied into the refresh backup folder before newer broker code first runs.
+- Resuming a thread can no longer attach Nodes through the resume request itself. Which Nodes a thread may use now comes only from its stored record.
+- The Dev migration wizard follows long moves through completion and distinguishes blocked imports from staged conversations. Retry a blocked move to recover history from renamed project mounts, legacy Codex profiles and archived sessions.
+- `vorteo-node service` writes the service label from `VORTEO_NODE_SERVICE_LABEL` into the unit it generates, and tells the daemon its own label. Before, it always wrote the default label, so loading the generated unit would have replaced the default Node service.
+- The update helper is started with the daemon's home directory, so it finds the service's unit where the daemon does when a service sets its own `HOME`.
+- `vorteo-node update check` and `update apply` say which of the manifest URL and the public key is missing. A release build carries its key, and was still told both were required.
+- Menu bar: the Power card's caption fits its card, and the Keep awake caption is two lines.
+- Refuse cyclic thread ancestry during first use of a Node, protect concurrent attachment edits, and explain unavailable Nodes in status without contacting them.
+- A thread never uses a Node without a certificate pin. An attachment with no pin, as on threads from before pinning, is pinned to the Node's registered certificate the first time the thread uses it, and held to that certificate afterwards.
+- Recover the Lab interface automatically when its old web server exits after the restart deadline.
+
+### Maintenance
+
+- The companion refresh suite and the Python refresher suite now run in the installer CI job on macOS, and changes to the refresher route to that job.
+
 ## 26.12.1506 - 2026-12-15
 
 A thread also keeps its Nodes when it is loaded again from storage, after an idle release or a Host restart. 26.12.1505 was prepared but not published; this release includes it.

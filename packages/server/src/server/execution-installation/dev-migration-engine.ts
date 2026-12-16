@@ -183,6 +183,25 @@ function collectPriorWorkspaceMappings(input: {
   }
 }
 
+function proveLegacyCopies(
+  prior: Partial<StoredDevMigrationReceipt>,
+  manifest: DevMigrationManifestEntry[],
+) {
+  // Older receipts recorded both copied and identical transcripts as direct files.
+  // Only the copy counter can prove every such file came from this migration.
+  const transcripts = manifest.filter(
+    (entry) =>
+      isValidManifestEntry(entry) &&
+      entry.verification === "sha256" &&
+      (entry.scope === "provider" || /^(claude|codex)-accounts\//.test(entry.relPath)),
+  );
+  return transcripts.length === prior.result?.providerFilesMigrated;
+}
+
+function priorDirectEntry(entry: DevMigrationManifestEntry, legacyCopiesProven: boolean) {
+  return { ...entry, copiedByMigration: entry.copiedByMigration ?? legacyCopiesProven };
+}
+
 export async function loadPriorMigrationContext(
   receiptPath: string,
   hostPaseoHome: string,
@@ -226,6 +245,7 @@ export async function loadPriorMigrationContext(
     }
   }
 
+  const legacyCopiesProven = proveLegacyCopies(prior, prior.manifest);
   for (const entry of prior.manifest) {
     if (!isValidManifestEntry(entry) || entry.verification === "backup-only") continue;
     const key = manifestEntryKey(entry.scope, entry.relPath);
@@ -238,7 +258,7 @@ export async function loadPriorMigrationContext(
       }
       continue;
     }
-    directByKey.set(key, entry);
+    directByKey.set(key, priorDirectEntry(entry, legacyCopiesProven));
   }
   return {
     priorReceipt: prior,

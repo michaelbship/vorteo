@@ -33,6 +33,7 @@ import {
   remapContainerCwd,
   resolveHostPinnedVersion,
 } from "./dev-migration.js";
+import { loadPriorMigrationContext } from "./dev-migration-engine.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
 import { assertNoReservedLabels } from "../agent/lead-launch/fence.js";
@@ -397,6 +398,18 @@ describe("Legacy Dev container migration", () => {
     // apply Host startup import, then third run skips cleanly with 0 copied!
     await rm(path.join(devPaseo, "agents", "agent-conflict.json"));
     const oldReceipt = await readFile(first.receiptPath, "utf8");
+    const legacy = JSON.parse(oldReceipt);
+    for (const item of legacy.manifest) delete item.copiedByMigration;
+    const legacyFile = path.join(stateDir, "legacy.json");
+    for (const copied of [0, 1]) {
+      legacy.result.providerFilesMigrated = copied;
+      await writeFile(legacyFile, JSON.stringify(legacy));
+      const prior = await loadPriorMigrationContext(legacyFile, hostPaseo);
+      const transcript = [...prior.directByKey.values()].find(
+        (entry) => entry.scope === "provider",
+      );
+      expect(transcript?.copiedByMigration).toBe(copied === 1);
+    }
     const second = await migrateLegacyDevData({
       source,
       hostPaseoHome: hostPaseo,
