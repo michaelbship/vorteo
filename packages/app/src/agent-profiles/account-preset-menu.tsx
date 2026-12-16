@@ -460,7 +460,13 @@ function PanelFooter(props: {
 }) {
   return (
     <View style={styles.footer} testID="preset-footer">
-      <Button variant="ghost" size="md" onPress={props.onManage} testID="preset-manage-profiles">
+      <Button
+        variant="ghost"
+        size="md"
+        style={styles.manageProfiles}
+        onPress={props.onManage}
+        testID="preset-manage-profiles"
+      >
         Manage profiles
       </Button>
       <Text style={styles.footerChanges} numberOfLines={1} testID="preset-change-summary">
@@ -1294,7 +1300,7 @@ function AccountChoices(props: AccountChoicesProps) {
       {loading ? (
         <ProfileLoading label="Loading profiles" />
       ) : (
-        <View style={styles.choices}>
+        <View style={styles.choices()}>
           <Text style={styles.summary} testID="preset-catalog-error">
             {toErrorMessage(catalogError)}
           </Text>
@@ -1389,8 +1395,8 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
     () => !props.inline && props.compact && listWidth >= 340,
     [props.inline, props.compact, listWidth],
   );
-  // There, the inspected account's usage sits in the heading's upper right, on two lines.
-  const railInHeading = Boolean(props.globalApply) && !props.compact;
+  // The wide panel gives rows extra breathing room and puts usage in the heading.
+  const widePanel = Boolean(props.globalApply) && !props.compact;
   const DetailScrollView = props.compact && !props.inline ? BottomSheetScrollView : ScrollView;
   const inspectedId = inspected?.id;
   const entry = props.entries?.find((candidate) => candidate.provider === account.provider);
@@ -1422,7 +1428,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
         ]}
         testID="preset-profile-card"
       >
-        {railInHeading ? (
+        {widePanel ? (
           <View style={styles.profileHeadingRow}>
             {heading}
             <View style={styles.profileHeadingRail} testID="preset-heading-usage">
@@ -1438,7 +1444,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.choices}>
+          <View style={styles.choices(widePanel)}>
             <CliUpdateWarning
               update={entry?.cliUpdate}
               environment={presetEnvironmentLabel(props.environments, props.serverId)}
@@ -1449,7 +1455,7 @@ function ReadyAccountChoices({ account, inspected, rows, heading, ...props }: Ac
                 {`This conversation uses ${profileLaunchSummary({ entry, profile: current })}. The saved profile uses ${profileLaunchSummary({ entry, profile: definition })}.`}
               </Text>
             ) : null}
-            {inspected && !railInHeading ? props.renderRail(inspected) : null}
+            {inspected && !widePanel ? props.renderRail(inspected) : null}
             <View onLayout={measureList} style={[styles.profileList, grid && styles.profileGrid]}>
               {rows.map((row, index) => (
                 <ChooserReveal
@@ -1512,7 +1518,7 @@ function ProfileSummary(
     >
       {props.empty && onAccountDefaults ? (
         // A new thread: pressing the account already started it on the account's defaults.
-        <View style={styles.choices}>
+        <View style={styles.choices()}>
           <Text style={styles.summary} testID="preset-no-compatible-profiles">
             No saved profiles match this account’s available models and reasoning levels, so the
             thread starts with the account default model and settings. Manage profiles to review
@@ -1625,7 +1631,7 @@ const styles = StyleSheet.create((theme) => ({
   root: { flex: 1, minHeight: 0 },
   // The wide panel keeps a margin around everything, so the title, the columns and the footer
   // share one left edge that sits clear of the panel's border.
-  rootPadded: { paddingHorizontal: theme.spacing[4] },
+  rootPadded: { paddingHorizontal: theme.spacing[1] },
   // The same room above the title as between it and the columns.
   header: {
     flexDirection: "row",
@@ -1643,6 +1649,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[3],
     paddingBottom: theme.spacing[4],
   },
+  manageProfiles: {
+    paddingHorizontal: 0,
+    borderWidth: 0,
+    borderRadius: theme.borderRadius.sm,
+    alignItems: "flex-end",
+  },
   applyButton: { minWidth: 112 },
   // The Profile heading with the inspected account's usage beside it, top right, clear of the
   // card's corner.
@@ -1656,6 +1668,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: theme.spacing[4],
   },
   footerChanges: {
+    alignSelf: "center",
     flex: 1,
     minWidth: 0,
     textAlign: "right",
@@ -1765,7 +1778,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     flexWrap: "wrap",
   },
-  choices: { padding: theme.spacing[2], gap: theme.spacing[3] },
+  choices: (wide = false) => ({
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: wide ? theme.spacing[4] : theme.spacing[2],
+    gap: theme.spacing[3],
+  }),
   heading: {
     fontSize: theme.fontSize.lg,
     fontWeight: theme.fontWeight.medium,

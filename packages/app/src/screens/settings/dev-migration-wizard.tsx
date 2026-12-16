@@ -249,7 +249,7 @@ function MigrationReceipt({
 }) {
   const notices = buildMigrationReceiptNotices(result);
   const keptFromHost = keptFromHostLines(result.keptFromHostConversations);
-  const hasBlockers = (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
+  const hasBlockers = moveBlocked(result);
   const hasExclusions = (result.excludedCount ?? 0) > 0;
   return (
     <View style={styles.card} testID="dev-migration-receipt">
@@ -257,23 +257,30 @@ function MigrationReceipt({
       <Text style={styles.hint}>
         {`${result.conversationsMigrated} new conversations processed (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
       </Text>
-      <Text style={styles.hint}>
-        Migrated conversations arrive closed and marked as migrated from the legacy Dev container.
-        You can continue them on this Host under your Host account in the provider&apos;s strictest
-        approval mode (and change the mode afterwards). Queued messages and running work are not
-        carried over, and conversations on Dev-only accounts arrive without history (their
-        transcripts stay in the backup).
-      </Text>
-      {result.recoveredHistoryCount ? (
+      {!hasBlockers ? (
+        <Text style={styles.hint}>
+          Migrated conversations arrive closed and marked as migrated from the legacy Dev container.
+          You can continue them on this Host under your Host account in the provider&apos;s
+          strictest approval mode (and change the mode afterwards). Queued messages and running work
+          are not carried over, and conversations on Dev-only accounts arrive without history (their
+          transcripts stay in the backup).
+        </Text>
+      ) : null}
+      {!hasBlockers && result.recoveredHistoryCount ? (
         <Text style={styles.hint}>
           {result.recoveredHistoryCount} conversations recovered as archived history.
         </Text>
       ) : null}
-      {notices.map((notice) => (
-        <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
-          {notice.text}
-        </Text>
-      ))}
+      {notices
+        .filter(
+          (notice) =>
+            !hasBlockers || (notice.id !== "schedules-paused" && notice.id !== "history-dropped"),
+        )
+        .map((notice) => (
+          <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
+            {notice.text}
+          </Text>
+        ))}
       {keptFromHost.length > 0 ? (
         <Text style={styles.hint} testID="dev-migration-kept-from-host">
           {`Changed in Dev after the Host imported them, so the Host's copy was kept and Dev's newer copy and newer journal entries are only in the backup: ${keptFromHost.join("; ")}. Dev's newer session transcript is on the Host with no thread pointing at it. Vorteo asks before deleting or converting.`}
@@ -475,17 +482,79 @@ function MigrateStep({
 
 function hasUnresolvedMigrationIssues(result?: DevMigrationResult): boolean {
   if (!result) return false;
-  return (
-    (result.conflictsCount ?? 0) > 0 ||
-    (result.unreadableEntries ?? 0) > 0 ||
-    (result.registryImportSkippedCount ?? 0) > 0
-  );
+  return moveBlocked(result) || (result.registryImportSkippedCount ?? 0) > 0;
 }
 
 function getDeleteButtonLabel(busy: boolean, isRemoving: boolean): string {
   if (busy) return "Removing…";
   if (isRemoving) return "Retry removal";
   return "Delete Dev container";
+}
+
+function moveBlocked(result: DevMigrationResult): boolean {
+  return (result.conflictsCount ?? 0) > 0 || (result.unreadableEntries ?? 0) > 0;
+}
+
+function BlockedMove({
+  result,
+  busy,
+  onRerunMigrate,
+  children,
+}: {
+  result: DevMigrationResult;
+  busy: boolean;
+  onRerunMigrate: () => void;
+  children: React.ReactNode;
+}) {
+  const [showDetails, setShowDetails] = useState(false);
+  const toggleDetails = useCallback(() => setShowDetails((value) => !value), []);
+  const conflicts = result.conflictsCount ?? 0;
+  const unreadable = result.unreadableEntries ?? 0;
+  const excluded = result.excludedCount ?? 0;
+  return (
+    <View style={styles.section}>
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>Previous move blocked</Text>
+        <Text style={styles.hint}>
+          That attempt did not apply conversations to the Host or remove data from Dev.
+        </Text>
+        <Text style={styles.hint}>
+          {[
+            conflicts ? `${conflicts} conflicting ${conflicts === 1 ? "item" : "items"}` : null,
+            unreadable ? `${unreadable} unreadable ${unreadable === 1 ? "item" : "items"}` : null,
+            excluded ? `${excluded} already excluded` : null,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+        </Text>
+        <Text style={styles.hint}>
+          Return to step 2 and choose Move data to Host to retry. Existing Host files are preserved.
+          {excluded ? " Open details to clear previous exclusions." : ""}
+        </Text>
+        <View style={styles.actions}>
+          <Button
+            variant="default"
+            size="sm"
+            disabled={busy}
+            onPress={onRerunMigrate}
+            testID="dev-migration-retry"
+          >
+            Re-run data migration
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onPress={toggleDetails}
+            testID="dev-migration-show-details"
+          >
+            {showDetails ? "Hide details" : "Show details"}
+          </Button>
+        </View>
+      </View>
+      {showDetails ? children : null}
+    </View>
+  );
 }
 
 function DisposeStep({
@@ -523,21 +592,35 @@ function DisposeStep({
   onClearExclusions: () => void;
   onConvert: () => void;
 }) {
+  const receipt = migrationResult ? (
+    <MigrationReceipt
+      result={migrationResult}
+      backupDir={backupDir}
+      busy={busy}
+      canExcludeAll={canExcludeAll}
+      onLeaveOutConflicts={onLeaveOutConflicts}
+      onClearExclusions={onClearExclusions}
+    />
+  ) : null;
+  if (
+    migrationResult &&
+    moveBlocked(migrationResult) &&
+    !isRemoving &&
+    !withoutDataMigration &&
+    !interruptedConversion
+  ) {
+    return (
+      <BlockedMove result={migrationResult} busy={busy} onRerunMigrate={onRerunMigrate}>
+        {receipt}
+      </BlockedMove>
+    );
+  }
   const hasUnresolvedIssues = hasUnresolvedMigrationIssues(migrationResult);
   const convertDisabled = busy || hasUnresolvedIssues || isRemoving || withoutDataMigration;
   const deleteButtonLabel = getDeleteButtonLabel(busy, isRemoving);
   return (
     <View style={styles.section}>
-      {migrationResult ? (
-        <MigrationReceipt
-          result={migrationResult}
-          backupDir={backupDir}
-          busy={busy}
-          canExcludeAll={canExcludeAll}
-          onLeaveOutConflicts={onLeaveOutConflicts}
-          onClearExclusions={onClearExclusions}
-        />
-      ) : null}
+      {receipt}
       {interruptedConversion ? (
         <View style={styles.card} testID="dev-migration-interrupted-conversion">
           <Text style={styles.cardTitle}>An earlier conversion did not finish</Text>
