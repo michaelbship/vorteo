@@ -276,7 +276,8 @@ struct WorkerPopoverView: View {
                     Spacer(minLength: 2)
                     summary()
                 }
-                .padding(.horizontal, 12).padding(.vertical, 11)
+                .padding(.horizontal, 12)
+                .frame(height: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -326,13 +327,13 @@ struct WorkerPopoverView: View {
         return VStack(spacing: 2) {
             ZStack(alignment: .top) {
                 Circle().trim(from: 0.5, to: 1)
-                    .stroke(.secondary.opacity(0.23), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .stroke(.secondary.opacity(0.23), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
                 Circle().trim(from: 0.5, to: 0.5 + value * 0.5)
-                    .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                Capsule().fill(.primary).frame(width: 1.5, height: 10)
-                    .rotationEffect(.degrees(180 * value - 90), anchor: .bottom).offset(y: 4)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                Capsule().fill(.primary).frame(width: 1.5, height: 9)
+                    .rotationEffect(.degrees(180 * value - 90), anchor: .bottom).offset(y: 3)
             }
-            .frame(width: 28, height: 28).frame(height: 16, alignment: .top)
+            .frame(width: 24, height: 24).frame(height: 14, alignment: .top)
             Text(label).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
         }
         .frame(width: 34).accessibilityElement(children: .ignore).accessibilityLabel(details).help(details)
