@@ -1278,6 +1278,9 @@ const AgentActiveTurnPayloadSchema = z.object({
   startedAt: z.string().nullable(),
 });
 
+// COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
+const NodePolicySchema = z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() });
+
 export const AgentSnapshotPayloadSchema = z.object({
   journal: z.array(AgentJournalEntrySchema).optional(),
   // COMPAT(agentQuestions): added in v0.11.0-beta.3.vorteo.690; older daemons omit it.
@@ -1362,6 +1365,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   // COMPAT(agentToolAccess): added 2026-11-04, remove gate after 2027-05-04; older daemons omit it.
   toolAccess: z.literal("none").optional(),
   // COMPAT(executionNodes): added in 26.12.1302, remove after 2027-06-15 once daemon floor >= 26.12.1302.
+  nodePolicy: NodePolicySchema.optional(),
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Advisory preference to prefer remote nodes.
@@ -1470,6 +1474,7 @@ export const UpdateAgentRequestMessageSchema = z.object({
   name: z.string().optional(),
   labels: z.record(z.string(), z.string()).optional(),
   // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Live node attachment updates on active threads.
+  nodePolicy: NodePolicySchema.optional(),
   attachedNodeIds: z.array(z.string()).optional(),
   primaryNodeId: z.string().nullable().optional(),
   hostExcluded: z.boolean().optional(),
@@ -4968,6 +4973,8 @@ export const ServerInfoStatusPayloadSchema = z
         executionNodes: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
         executionNodesLiveAttach: z.boolean().optional(),
+        // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
+        workerNodeSharing: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Per-session indicator of whether this socket may mutate a running thread's nodes.
         executionNodesLiveAttachAllowed: z.boolean().optional(),
         // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500. Distinguishes passwordless daemons from ineligible sessions when live attach is disallowed.

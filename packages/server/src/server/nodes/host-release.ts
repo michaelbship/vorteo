@@ -2,7 +2,7 @@ import type { NodeWireStatus } from "./client.js";
 
 // Release preparation sets this to the exact verified Node version shipped with
 // the Host. An unpinned development Host must never discover or install "latest".
-export const HOST_NODE_RELEASE: string | null = "26.12.16-beta.23";
+export const HOST_NODE_RELEASE: string | null = "26.12.16-beta.24";
 
 function releaseParts(version: string) {
   // The Node workflow uses YY.MM.DD-beta.N or YY.MM.DD.N, not semver.

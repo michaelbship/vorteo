@@ -126,8 +126,9 @@ export function toStoredAgentRecord(
 
 function projectNodeBinding(
   config: StoredAgentRecord["config"],
-): Pick<AgentSnapshotPayload, "attachedNodeIds" | "primaryNodeId" | "hostExcluded"> {
+): Pick<AgentSnapshotPayload, "nodePolicy" | "attachedNodeIds" | "primaryNodeId" | "hostExcluded"> {
   return {
+    ...(config?.nodePolicy ? { nodePolicy: { ...config.nodePolicy } } : {}),
     ...(config?.attachedNodeIds !== undefined
       ? { attachedNodeIds: [...config.attachedNodeIds] }
       : {}),
@@ -144,6 +145,7 @@ function projectLaunchMetadata(
   | "quotaPausedAt"
   | "usageLimitHold"
   | "toolAccess"
+  | "nodePolicy"
   | "attachedNodeIds"
   | "primaryNodeId"
   | "hostExcluded"
@@ -605,6 +607,7 @@ function copyLaunchState(config: AgentSessionConfig, serializable: SerializableA
   if (config.factoryCodexBoundary) serializable.factoryCodexBoundary = config.factoryCodexBoundary;
   if (config.factoryReviewHead) serializable.factoryReviewHead = config.factoryReviewHead;
   if (config.defaultModelId) serializable.defaultModelId = config.defaultModelId;
+  if (config.nodePolicy) serializable.nodePolicy = { ...config.nodePolicy };
   if (config.attachedNodeIds !== undefined) {
     serializable.attachedNodeIds = [...config.attachedNodeIds];
   }

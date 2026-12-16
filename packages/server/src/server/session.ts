@@ -3971,6 +3971,7 @@ export class Session {
             attachedNodeIds: msg.attachedNodeIds,
             primaryNodeId: msg.primaryNodeId,
             hostExcluded: msg.hostExcluded,
+            nodePolicy: msg.nodePolicy,
             repinNodeIds: msg.repinNodeIds,
           },
           source,
@@ -5444,6 +5445,7 @@ export class Session {
       attachedNodeIds?: string[];
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
+      nodePolicy?: AgentSnapshotPayload["nodePolicy"];
       repinNodeIds?: string[];
     },
     source?: object,
@@ -13091,11 +13093,13 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
+  nodePolicy?: AgentSnapshotPayload["nodePolicy"];
   repinNodeIds?: string[];
 }): {
   attachedNodeIds?: string[];
   primaryNodeId?: string | null;
   hostExcluded?: boolean;
+  nodePolicy?: AgentSnapshotPayload["nodePolicy"];
   repinNodeIds?: string[];
 } | null {
   if (!nodeUpdates) return null;
@@ -13103,9 +13107,14 @@ function extractDefinedNodeUpdates(nodeUpdates?: {
     attachedNodeIds?: string[];
     primaryNodeId?: string | null;
     hostExcluded?: boolean;
+    nodePolicy?: AgentSnapshotPayload["nodePolicy"];
     repinNodeIds?: string[];
   } = {};
   let hasAny = false;
+  if (nodeUpdates.nodePolicy !== undefined) {
+    out.nodePolicy = nodeUpdates.nodePolicy;
+    hasAny = true;
+  }
   if (nodeUpdates.attachedNodeIds !== undefined) {
     out.attachedNodeIds = nodeUpdates.attachedNodeIds;
     hasAny = true;

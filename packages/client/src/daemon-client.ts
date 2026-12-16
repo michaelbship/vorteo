@@ -2197,6 +2197,11 @@ export class DaemonClient {
     return this.lastServerInfoMessage?.features?.executionNodesLiveAttach === true;
   }
 
+  // COMPAT(workerNodeSharing): added 2026-12-15, remove gate after 2027-06-15 when all supported Hosts advertise it.
+  supportsWorkerNodeSharing(): boolean {
+    return this.lastServerInfoMessage?.features?.workerNodeSharing === true;
+  }
+
   canMutateExecutionNodesLive(): boolean {
     // COMPAT(executionNodesLiveAttach): added in 26.12.1500, remove after 2027-06-15 once daemon floor >= 26.12.1500.
     return (
@@ -4329,10 +4334,15 @@ export class DaemonClient {
       attachedNodeIds?: string[];
       primaryNodeId?: string | null;
       hostExcluded?: boolean;
+      nodePolicy?: AgentSnapshotPayload["nodePolicy"];
       repinNodeIds?: string[];
     },
   ): Promise<void> {
+    if (updates.nodePolicy && !this.supportsWorkerNodeSharing()) {
+      throw new Error("Update the Host to manage worker Node access.");
+    }
     const hasNodeUpdates =
+      updates.nodePolicy !== undefined ||
       updates.attachedNodeIds !== undefined ||
       updates.primaryNodeId !== undefined ||
       updates.hostExcluded !== undefined ||
@@ -4356,6 +4366,7 @@ export class DaemonClient {
         : {}),
       ...(updates.primaryNodeId !== undefined ? { primaryNodeId: updates.primaryNodeId } : {}),
       ...(updates.hostExcluded !== undefined ? { hostExcluded: updates.hostExcluded } : {}),
+      nodePolicy: updates.nodePolicy,
       ...(updates.repinNodeIds && updates.repinNodeIds.length > 0
         ? { repinNodeIds: updates.repinNodeIds }
         : {}),

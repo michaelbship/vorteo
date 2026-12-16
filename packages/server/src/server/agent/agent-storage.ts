@@ -106,6 +106,7 @@ const SERIALIZABLE_CONFIG_SCHEMA = z
       .string()
       .regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/)
       .optional(),
+    nodePolicy: z.object({ independent: z.boolean(), shareWithWorkers: z.boolean() }).optional(),
     attachedNodeIds: z.array(z.string().min(1)).optional(),
     attachedNodeFingerprints: z.record(z.string(), z.string().min(1)).optional(),
     primaryNodeId: z.string().min(1).optional(),
@@ -247,6 +248,7 @@ export type SerializableAgentConfig = Pick<
   | "toolAccess"
   | "factoryReviewHead"
   | "factoryCodexBoundary"
+  | "nodePolicy"
   | "attachedNodeIds"
   | "attachedNodeFingerprints"
   | "primaryNodeId"

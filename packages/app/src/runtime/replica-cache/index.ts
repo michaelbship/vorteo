@@ -732,9 +732,13 @@ function serializeAgentCapabilities(capabilities: Agent["capabilities"]) {
 }
 
 function serializeAgentNodeFields(
-  agent: Pick<Agent, "attachedNodeIds" | "primaryNodeId" | "hostExcluded" | "mismatchedNodeIds">,
+  agent: Pick<
+    Agent,
+    "nodePolicy" | "attachedNodeIds" | "primaryNodeId" | "hostExcluded" | "mismatchedNodeIds"
+  >,
 ) {
   return {
+    ...(agent.nodePolicy ? { nodePolicy: { ...agent.nodePolicy } } : {}),
     ...(agent.attachedNodeIds !== undefined ? { attachedNodeIds: [...agent.attachedNodeIds] } : {}),
     ...(agent.primaryNodeId ? { primaryNodeId: agent.primaryNodeId } : {}),
     ...(agent.hostExcluded ? { hostExcluded: true } : {}),

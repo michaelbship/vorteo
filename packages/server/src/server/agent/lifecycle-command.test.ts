@@ -551,6 +551,19 @@ describe("agent lifecycle commands", () => {
     expect(result.accepted).toBe(false);
     expect(result.error).toMatch(/parent thread does not have this Node/i);
     expect(manager.metadataUpdates).toHaveLength(0);
+    const grant = {
+      agentId: "child-1",
+      attachedNodeIds: ["node_b"],
+      nodePolicy: { independent: true, shareWithWorkers: true },
+    };
+    const deps = { agentManager: manager, agentStorage: storage, executionNodes };
+    const child = storage.records.get("child-1")!;
+    storage.records.set("child-1", { ...child, labels: { "paseo.parent-agent-id": "parent-1" } });
+    expect((await updateAgentCommand(deps, grant)).accepted).toBe(false);
+    storage.records.set("child-1", child);
+    expect((await updateAgentCommand(deps, grant)).accepted).toBe(true);
+    expect(manager.metadataUpdates).toHaveLength(1);
+    expect(storage.records.get("parent-1")?.config?.attachedNodeIds).toEqual(["node_a"]);
   });
 
   test("silently drops stale already-attached removed Workers on update while rejecting newly requested unknown IDs (F3)", async () => {

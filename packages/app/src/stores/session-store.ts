@@ -96,6 +96,8 @@ export interface Agent {
   createdByAgentId?: string | null;
   /** The creator still holds a finish subscription for this thread, so it hears its approvals. */
   permissionWatchedByCreator?: boolean;
+  /** Only the direct owner app can grant independence or share Nodes with workers. */
+  nodePolicy?: { independent: boolean; shareWithWorkers: boolean };
   /** Linked Execution Node IDs scoped to this thread. */
   attachedNodeIds?: string[];
   /** Optional primary remote Execution Node ID for this thread. */

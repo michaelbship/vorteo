@@ -1,5 +1,15 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-15): Prepared 26.12.1510 with owner-controlled Node sharing, revocation through closed workers and the verified Node beta.24 release for both desktop platforms.
+
+Maintenance review (2026-12-15): The Host checks the existing owner session gate and matches both the original creator and current parent before granting worker access. A grant preserves certificate pins. The new controls require a Host that advertises worker sharing.
+
+Maintenance review (2026-12-15): Live and stored descendants use the same parent checks for removal and certificate changes. Sharing preserves a worker’s explicit Host exclusion. The worker access test now covers closed supervisors, intermediate workers and reopening after revocation.
+
+Maintenance review (2026-12-15): Verified the signed manifest, daemon downloads and companion archives for both architectures on macOS and Linux. The idle, power and opt-in checks still apply.
+
+Maintenance review (2026-12-15): The private control socket checks the manual pause and confirmed job identities together. Both desktop panels disable cancellation on older Nodes. Remote Host permissions and queue admission are unchanged.
+
 Maintenance review (2026-12-15): Prepared 26.12.1509 with the updated profile picker, a retry for blocked Dev transfers and the signed Node beta.23 selection. Checked the retry request without exclusions and verified the downloads for both desktop platforms.
 
 Maintenance review (2026-12-15): Scope covers `packages/app/src/stores/workspace-layout-actions.ts`, `packages/app/src/workspace-tabs/agent-visibility.ts`, `packages/app/src/subagents` (`select.ts`, `row-group.ts`, `track.tsx`), `packages/app/src/panels/agent-tracks.tsx` and the nine locale files. No daemon or protocol change. - This narrows the 10 December rule that tabs are only ever opened by the user: it still holds whenever the workspace has any work tab. Only a workspace whose work area holds nothing but the New tab placeholder opens a thread, the first of the candidates the workspace already computed (its root threads, and threads that run in it while grouped under another workspace), most recently active first. A thread hidden in that workspace is passed over, a draft being written counts as a tab, and nothing opens before the thread list has loaded. The Explorer sidebar's own tabs do not count as work tabs. - The card's extra rows are the threads the workspace shows as its own, read from the open thread's host, minus the open thread and its own workers. They open from the row. Archive, detach and Clear finished stay limited to the open thread's own workers, so a sibling or parent thread cannot be archived from another thread's card. - Six tests that pinned the earlier behaviour (a discovered thread never opens) now assert the new rule, and three label expectations follow the rename. One new case covers the empty-workspace rule and one the card's rows. - Verified: app typecheck, lint, and the app's store, tab, card, composer, panel and workspace-screen suites (1,196 tests). Not verified in a browser. - Second commit, on the owner's rule: the card lists every thread of the workspace, the open one included, and is hidden while the workspace has a single thread. The open thread is marked "Current", leads the group its state puts it in, opens its own tab when pressed, and cannot be archived, detached or cleared from the card. The count stays finished over total and now counts the open thread like any other. From any thread of a workspace the card shows the same threads; only the marked row differs. After Clear finished leaves one thread, the rows go and the card stays only for Clear's result line until that is dismissed. - Third commit: the open thread's row is now filled and edged in the accent colour, like a selected card, and its "Current" label no longer truncates when the title is long.
@@ -5433,6 +5443,8 @@ Signed gate receipts protect against forgery by Dev containers. Agents running a
 Factory charges GitHub API mutations and private Git pushes against one allowance per authenticated viewer on each daemon. The allowance accounts for known enrolled machines, including paused projects and offline installations. Each daemon maintains its own history.
 
 ### Workers (`vorteo-worker` / `vorteo-node`)
+
+Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.
 
 The [Linux desktop monitor](nodes.md#linux-desktop-tray-vorteo-node-tray) shares the Mac monitor’s four sections, live job controls and signed audit history. The Linux tray embeds a GTK 3 panel and retains a D-Bus menu on desktops without GTK bindings. It uses logind for idle prevention on AC power and checks the Host’s signed release for local installation.
 
