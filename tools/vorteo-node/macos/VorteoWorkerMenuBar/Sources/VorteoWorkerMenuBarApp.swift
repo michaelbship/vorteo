@@ -53,7 +53,7 @@ struct VorteoWorkerMenuBarApp: App {
     var body: some Scene {
         MenuBarExtra {
             WorkerPopoverView(vm: vm)
-                .frame(width: 352)
+                .frame(width: 416)
                 // launchd state is read when the popover opens, not on the status timer.
                 .onAppear { vm.refreshLaunchdState() }
         } label: {
@@ -91,35 +91,196 @@ struct WorkerPopoverView: View {
     @ObservedObject var vm: WorkerViewModel
     @State private var isEditingName = false
     @State private var draftName = ""
-    @AppStorage("vorteo.menubar.preferencesExpanded") private var preferencesExpanded = true
+    @AppStorage("vorteo.monitor.stats") private var statsExpanded = false
+    @AppStorage("vorteo.monitor.jobs") private var jobsExpanded = true
+    @AppStorage("vorteo.monitor.history") private var historyExpanded = false
+    @AppStorage("vorteo.monitor.preferences") private var preferencesExpanded = false
     @FocusState private var isNameFieldFocused: Bool
+    @StateObject private var history = AuditHistory()
+    @State private var contentHeight: CGFloat = 440
     private let headerLogo = BrandAssets.colorLogo()
-    private static let sectionGap: CGFloat = 20
 
     var body: some View {
-        // Section breaks (below the header, above Pause Job Queue, above Preferences and above
-        // the footer) get a wider gap in place of the old horizontal rules; cards within a
-        // section keep a uniform 8pt gap.
-        VStack(alignment: .leading, spacing: Self.sectionGap) {
-            headerSection
-
-            if let st = vm.status, vm.isReachable {
-                VStack(alignment: .leading, spacing: 8) {
-                    hostConnectionSection(st)
-                    telemetryGrid(st)
-                    queueControlSection(st)
-                        .padding(.top, Self.sectionGap - 8)
-                    activeQueuedCard(st)
+        let maxHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 48
+        ScrollView {
+            VStack(alignment: .leading, spacing: 9) {
+                headerSection.padding(.bottom, 4)
+                if let st = vm.status, vm.isReachable {
+                    hostConnectionSection(st).padding(.bottom, 3)
+                    accordion("Stats", expanded: $statsExpanded) {
+                        if !statsExpanded { statsSummary(st) }
+                    } content: {
+                        telemetryGrid(st)
+                    }
+                    accordion("Jobs", expanded: $jobsExpanded) {
+                        let paused = st.isLocallyPaused || st.batteryPaused || st.draining
+                        chip("\(st.activeJobs) running", st.activeJobs > 0 ? .blue : .secondary)
+                        chip("\(st.queuedJobs) queued", .secondary)
+                        chip(paused ? "Paused" : "Active", paused ? .orange : .green)
+                    } content: {
+                        queueControlSection(st)
+                        activeQueuedCard(st)
+                    }
+                } else {
+                    offlineSection
                 }
-            } else {
-                offlineSection
+                accordion("History", expanded: $historyExpanded) {
+                    historySummary
+                } content: {
+                    historyRows
+                }
+                accordion("Preferences", expanded: $preferencesExpanded) {
+                    if !preferencesExpanded {
+                        if vm.isReachable {
+                            settingIcon("battery.75percent", "Pause on battery", vm.status?.pauseOnBattery == true)
+                            settingIcon("cup.and.saucer.fill", "Keep awake", vm.status?.isKeepAwakeOnAC == true)
+                        }
+                        settingIcon("power", "Auto-start Node", vm.workerAutoStart)
+                        settingIcon("menubar.rectangle", "Open monitor at login", vm.menuBarAutoStart)
+                    }
+                } content: {
+                    preferenceRows
+                }
+                footerSection.padding(.top, 4)
             }
-
-            preferencesSection
-
-            footerSection
+            .padding(14)
+            .background(GeometryReader { proxy in
+                Color.clear
+                    .onAppear { contentHeight = ceil(proxy.size.height) }
+                    .onChange(of: proxy.size.height) { height in
+                        if height > 0 { contentHeight = ceil(height) }
+                    }
+            })
         }
-        .padding(14)
+        .frame(height: min(contentHeight, maxHeight))
+        .task(id: vm.status?.observedAt) { await history.refresh() }
+    }
+
+    private func accordion<Summary: View, Content: View>(
+        _ title: String, expanded: Binding<Bool>,
+        @ViewBuilder summary: () -> Summary, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { expanded.wrappedValue.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary).frame(width: 12)
+                    Text(title).font(.system(size: 15, weight: .bold, design: .rounded))
+                    Spacer(minLength: 2)
+                    summary()
+                }
+                .padding(.horizontal, 12).padding(.vertical, 11)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded.wrappedValue ? "Collapse section" : "Expand section")
+            if expanded.wrappedValue {
+                VStack(alignment: .leading, spacing: 9) { content() }
+                    .padding(.horizontal, 11).padding(.bottom, 12)
+            }
+        }
+        .background(.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func chip(_ title: String, _ tint: Color) -> some View {
+        Text(title).font(.system(size: 11, weight: .semibold, design: .rounded)).monospacedDigit()
+            .lineLimit(1).minimumScaleFactor(0.85).foregroundStyle(tint)
+            .padding(.horizontal, 7).padding(.vertical, 3)
+            .background(tint.opacity(0.14), in: Capsule())
+    }
+
+    private func settingIcon(_ symbol: String, _ title: String, _ enabled: Bool) -> some View {
+        let tint: Color = enabled ? .green : .secondary
+        let description = title + (enabled ? " on" : " off")
+        return Image(systemName: symbol).font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(tint).frame(width: 30, height: 22)
+            .background(tint.opacity(enabled ? 0.15 : 0.06), in: Capsule())
+            .help(description).accessibilityLabel(description)
+    }
+
+    @ViewBuilder
+    private func statsSummary(_ st: LocalStatusResponse) -> some View {
+        let disk = try? FileManager.default.attributesOfFileSystem(forPath: st.stateDir)[.systemSize] as? NSNumber
+        let total = disk?.doubleValue ?? 0
+        dial("RAM", 1 - Double(st.freeMemoryMiB) / Double(max(1, st.totalMemoryMiB)), "Memory used")
+        dial("CPU", st.load1 / Double(max(1, st.cpuCores)), "One-minute load per core")
+        if total > 0 {
+            dial("DISK", 1 - Double(st.diskFreeBytes) / total, "Disk used")
+        } else {
+            chip(formatBytes(st.diskFreeBytes) + " free", .secondary)
+        }
+        let p = st.power
+        chip(p.hasBattery ? "\(p.onBattery ? "BAT" : "AC") \(p.batteryPercent)%" : "AC", p.onBattery ? .orange : .green)
+    }
+
+    private func dial(_ label: String, _ fraction: Double, _ description: String) -> some View {
+        let value = max(0, min(1, fraction))
+        let tint: Color = value >= 0.9 ? .red : (value >= 0.75 ? .orange : .blue)
+        let details = "\(description) \(Int(fraction * 100))%"
+        return VStack(spacing: 2) {
+            ZStack(alignment: .top) {
+                Circle().trim(from: 0.5, to: 1)
+                    .stroke(.secondary.opacity(0.23), style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                Circle().trim(from: 0.5, to: 0.5 + value * 0.5)
+                    .stroke(tint, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                Capsule().fill(.primary).frame(width: 1.5, height: 10)
+                    .rotationEffect(.degrees(180 * value - 90), anchor: .bottom).offset(y: 4)
+            }
+            .frame(width: 28, height: 28).frame(height: 16, alignment: .top)
+            Text(label).font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+        }
+        .frame(width: 34).accessibilityElement(children: .ignore).accessibilityLabel(details).help(details)
+    }
+
+    private func age(_ date: Date) -> String {
+        let seconds = max(0, Int(-date.timeIntervalSinceNow))
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(seconds / 60)m ago" }
+        if seconds < 86400 { return "\(seconds / 3600)h ago" }
+        return "\(seconds / 86400)d ago"
+    }
+
+    @ViewBuilder private var historySummary: some View {
+        if let latest = history.jobs.first {
+            let ok = history.jobs.filter(\.succeeded).count
+            let cancelled = history.jobs.filter(\.cancelled).count
+            chip("\(ok) ok", .green)
+            chip("\(history.jobs.count - ok - cancelled) failed", .red)
+            if cancelled > 0 { chip("\(cancelled) stopped", .orange) }
+            chip(age(latest.finished), .secondary)
+        } else {
+            chip(history.unavailable ? "Unavailable" : "No completed jobs", .secondary)
+        }
+    }
+
+    private var historyRows: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(history.jobs) { job in
+                let host = vm.status?.linkedPeers.first(where: { $0.hostId == job.host })?.label ?? job.host
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: job.cancelled ? "minus.circle" : (job.succeeded ? "checkmark" : "xmark"))
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(job.cancelled ? Color.orange : (job.succeeded ? .green : .red))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(verbatim: job.command).font(.system(size: 12, design: .monospaced))
+                            .lineLimit(2).textSelection(.enabled).help(job.command)
+                        HStack(spacing: 5) {
+                            Text([job.result, job.duration].filter { !$0.isEmpty }.joined(separator: " · "))
+                            Text("·")
+                            Text(verbatim: host).lineLimit(1).truncationMode(.middle).help(host).layoutPriority(-1)
+                            Spacer(minLength: 0)
+                            Text(age(job.finished)).help(job.finished.formatted())
+                        }
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+            }
+            Button(action: history.openAudit) {
+                Label("Open full audit log", systemImage: "checkmark.shield")
+            }
+            .buttonStyle(.link)
+        }
     }
 
     // MARK: - Header & Configurable Node Nickname
@@ -569,29 +730,6 @@ struct WorkerPopoverView: View {
     }
 
     // MARK: - Preferences (flush right-aligned switches)
-
-    private var preferencesSection: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            // A basic accordion: the heading row folds the switches, and the choice is remembered.
-            Button(action: { preferencesExpanded.toggle() }) {
-                HStack(spacing: 5) {
-                    Text("PREFERENCES")
-                        .font(.system(size: 10, weight: .semibold))
-                    Image(systemName: preferencesExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
-                    Spacer()
-                }
-                .foregroundStyle(.secondary)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(preferencesExpanded ? "Collapse preferences" : "Expand preferences")
-
-            if preferencesExpanded {
-                preferenceRows
-            }
-        }
-    }
 
     @ViewBuilder
     private var preferenceRows: some View {

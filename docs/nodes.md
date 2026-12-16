@@ -651,6 +651,12 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
 - **Install:** `install-node.sh` installs it into `<stateDir>/tray/vorteo-node-tray` only when you pass `--tray`. It is opt-in because it has not been run on a real Linux desktop yet. It is not installed when `--sha256` is given (that pin covers the daemon binary only) or from a source that is not https. The archive is checksum-verified and must contain exactly one entry; a missing or bad archive, or any failure while putting the tray in place, skips the tray, restores the previous one if there was one, and leaves the daemon install intact. `vorteo-node install --uninstall` stops the tray and removes it, its login entry and its command link in `~/.local/bin`; an install that used a custom `--bin` directory keeps its link, which you remove by hand. A daemon update does not update the tray yet; rerun the installer with `--tray` to refresh it.
 - **Limit:** untested on a real Linux desktop session. Unit tests cover the confirmation rules, re-registration, the login entry and the control-socket client; an installer test covers the opt-in, the pin rule and a bad archive.
 
+### Mac menu bar monitor
+
+Jobs opens by default. Each section remembers its own setting. The Stats dials show memory used, one-minute load per core and disk space used. The Jobs header reflects manual pauses, battery holds and a Host drain.
+
+History lists the latest 20 completed jobs. Runtime starts when the scheduler dispatches a job. Older records show elapsed time from submission, including time in the queue. Choose **Open full audit log** to search all recorded actions, expand a row for its signed record or refresh verification against the local Node certificate and checkpoint. The separate **Log** button opens process output.
+
 ### Companion App Updates (macOS menu bar app)
 
 - **Scope:** a Node update brings the macOS menu bar app along. It does not update the Linux tray yet: restarting the tray needs the desktop session's environment, which the daemon's user service does not have. Rerun the installer with `--tray` to update the tray.

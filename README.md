@@ -64,7 +64,7 @@ See the [Vorteo Node architecture and Wire v1 API specification](docs/nodes.md).
 
 - **Attach Nodes to any thread.** In the composer chooser, attach one or more linked **Vorteo Nodes** (with an optional Primary Node) while preserving draft text and uploaded files.
 
-- **Watch and control this Mac's Node from the menu bar.** `Vorteo Node.app` shows the local Node's linked Hosts and time since each last contacted it, running and queued jobs, load, memory, disk and power. From it you can pause the queue, hold queued jobs on battery, keep the Mac awake on AC by running `caffeinate`, manage login start, rename the Node, copy its hostname, and restart or quit the daemon.
+- **Watch and control this Mac's Node from the menu bar.** `Vorteo Node.app` keeps linked Hosts visible above Stats, Jobs, History and Preferences. Check resources, pause the queue, review the last 20 jobs, verify the signed audit log and manage power and login settings. Each section remembers whether you left it open.
 
 <img width="320" alt="Vorteo Node macOS menu bar monitor" src="docs/images/vorteo-node-menubar.png" />
 
