@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-16): Prepared 26.12.1600 for verified legacy Dev removal. The Host preserves its account bindings and the previous release can still read the migration records.
+
+Maintenance review (2026-12-16): Reviewed removal retries, backup verification, Docker timeouts and Host settings after retirement. Updated the README and migration guide. Older clients retain the conversion protocol.
+
 Maintenance review (2026-12-15): Prepared 26.12.1510 with owner-controlled Node sharing, revocation through closed workers and the verified Node beta.24 release for both desktop platforms.
 
 Maintenance review (2026-12-15): The Host checks the existing owner session gate and matches both the original creator and current parent before granting worker access. A grant preserves certificate pins. The new controls require a Host that advertises worker sharing.
