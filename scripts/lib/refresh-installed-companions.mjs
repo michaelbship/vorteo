@@ -4,7 +4,9 @@
 // alone is left out of the summary.
 //
 // Coordinator broker pins (`previewBrokerDeployment`, `previewBroker`) are never edited
-// here. A pin holds a broker back only while it is live: its worker sits inside a release
+// here. `previewBroker` always holds its brokers: the coordinator checks the installed
+// files against its digests on the serving path. `previewBrokerDeployment` holds only
+// while it is live: its worker sits inside a release
 // the installation still anchors, the installed Host release or the running coordinator
 // release (coordinator-broker-settings.ts anchoredReleases). A pin whose code left those
 // releases cannot be exercised again, once its 24 hour participant scope lapses, without
@@ -14,8 +16,9 @@
 // installation records none).
 //
 // The refresher never touches ledgers, allowlists or scope files, and changes
-// host-config.json only to repoint a daemon CLI path the installation abandoned
-// (refresh_broker_consumers.py _repointed_cli_command). It fails closed when coordinator
+// host-config.json only to repoint a daemon CLI path the installation abandoned, and
+// never on a broker a channel rebind fenced (refresh_broker_consumers.py
+// _repointed_cli_command, _repoint_refusal). It fails closed when coordinator
 // config is unreadable, refuses cross-installation or downgrade overwrites, and never
 // throws out of a Host upgrade.
 import { execFile, spawnSync } from "node:child_process";
@@ -136,22 +139,40 @@ function anchoredReleases({ hostReleaseLink, coordinatorReleaseLink, coordinator
     ]),
     firstString([coordinatorReleaseLink, deployment?.coordinator?.releaseLink]),
   ];
-  return [...new Set(links.map((link) => link && safeRealpath(link)).filter(Boolean))];
+  // Both or nothing: with one release unknown, a pin whose code is in it would read as
+  // stale. `null` tells pinIsLive that nothing can be shown to be stale.
+  const anchors = links.map((link) => (link ? nativeCanonical(link, true) : undefined));
+  return anchors.every(Boolean) ? [...new Set(anchors)] : null;
+}
+
+/**
+ * The path as the filesystem spells it, links resolved: on a case-insensitive volume a
+ * differently cased spelling of the same folder must compare equal. A tail that does not
+ * exist is kept as written, unless `mustExist`.
+ */
+function nativeCanonical(target, mustExist = false) {
+  const rest = [];
+  for (let current = path.resolve(target); ; ) {
+    try {
+      return path.join(realpathSync.native(current), ...rest);
+    } catch {
+      const parent = path.dirname(current);
+      if (mustExist || parent === current) return undefined;
+      rest.unshift(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 /**
  * Whether the coordinator can still run this pin. Live unless the worker provably sits
- * outside every anchored release: a pin this cannot read, or an installation whose
- * releases it cannot resolve, keeps the broker held back.
+ * outside every anchored release: a pin this cannot read, or an installation with a
+ * release link it cannot resolve, keeps the broker held back.
  */
 function pinIsLive(pin, anchors) {
-  if (typeof pin.worker !== "string" || !pin.worker || anchors.length === 0) return true;
-  const resolved = safeRealpath(pin.worker);
-  return anchors.some(
-    (anchor) =>
-      isWithinDirectory(path.resolve(pin.worker), anchor) ||
-      (resolved !== undefined && isWithinDirectory(resolved, anchor)),
-  );
+  if (typeof pin.worker !== "string" || !pin.worker || anchors === null) return true;
+  const worker = nativeCanonical(pin.worker);
+  return worker === undefined || anchors.some((anchor) => isWithinDirectory(worker, anchor));
 }
 
 function cliCommandMatchesInstallation(cliCommand, roots) {
@@ -419,13 +440,22 @@ function leftAlone({ root, config }, { naming, anchors, scope }) {
       ...(typeof config.container === "string" ? { container: config.container } : {}),
       reason: "Serves the legacy Dev container; it is retired with the Dev container",
     };
-  const live = naming.find((pin) => pinIsLive(pin, anchors));
-  if (live)
+  // `previewBroker` pins the digests of the consumer files themselves, and the coordinator
+  // reads the installed files against them when the owner releases a stopped preview
+  // (server.ts) and on a channel rebind (preview-broker-executor.ts). Replacing them
+  // would trade an old broker for a refused release, so that pin holds whatever release
+  // its code is in. `previewBrokerDeployment` pins only the code that deploys, never the
+  // deployed files, so it holds while live.
+  const holding =
+    naming.find((pin) => pin.key === "previewBroker") ??
+    naming.find((pin) => pinIsLive(pin, anchors));
+  if (holding)
     return {
       status: "skipped-pinned",
       root,
-      pin: live.key,
-      ...(typeof live.worker === "string" ? { worker: live.worker } : {}),
+      pin: holding.key,
+      stale: !pinIsLive(holding, anchors),
+      ...(typeof holding.worker === "string" ? { worker: holding.worker } : {}),
       reason: "Managed by pinned coordinator preview broker configuration",
     };
   if (!brokerBelongsToInstallation(root, config, scope))
@@ -634,9 +664,48 @@ export function refreshHostMaintenanceSkill({
 const capabilities = () => BROKER_CAPABILITIES.join(", ");
 const brokerLog = (root) => path.join(root, "https-broker.stderr.log");
 
+/**
+ * A daemon CLI path the refresher wanted to repoint and had to leave: the broker keeps
+ * running the release an abandoned link selects, which the owner must hear about.
+ */
+function describeHeldCommand(held) {
+  if (!held) return "";
+  const stays = `Its daemon CLI still runs through ${held.from?.at(-1)}, a Host release link this installation no longer uses, instead of ${held.to?.at(-1)}.`;
+  if (held.reason === "fenced")
+    return `${stays} A channel rebind fenced this broker's host-config.json to its exact bytes, and the broker refuses to run if they change, so the upgrade left the file alone. No tracked operation rewrites a fenced configuration yet (a channel rebind cannot be replayed): report this to the build role rather than editing the file.`;
+  return `${stays} The upgrade left host-config.json alone because the broker's own startup check already fails (${String(held.reason).replace(/^startup-check-fails: /, "")}).`;
+}
+
+function describePinned(entry) {
+  const { root, pin, worker, stale } = entry;
+  const code = worker ? ` (${worker})` : "";
+  if (pin === "previewBroker")
+    return {
+      warning: true,
+      message: `Did not update the preview broker in ${root}: the coordinator's previewBroker record pins the digests of its installed files and checks them when the owner releases a stopped preview, so replacing them here would break that.${stale ? ` The record's code${code} is outside the installed releases, so it needs renewing.` : ""} Run a broker consumer deployment, then record a new previewBroker setting (request-broker-consumer-deployment, then request-coordinator-settings, in the installation-maintenance skill); the owner approves both in Installation controls.`,
+    };
+  return {
+    warning: true,
+    message: `Did not update the preview broker in ${root}: the coordinator's ${pin} record pins it to reviewed code in a release this installation still runs${code}. ${DEPLOYMENT_NEXT_STEP}`,
+  };
+}
+
+function describeCurrent(entry) {
+  const { root, verification, cliCommandHeld } = entry;
+  const parts = [];
+  if (verification?.status === "not-reported")
+    parts.push(
+      `The preview broker in ${root} already has this release's files, but its status does not report ${capabilities()} (saw ${verification.observed}). Read ${brokerLog(root)}.`,
+    );
+  else if (cliCommandHeld) parts.push(`The preview broker in ${root} has this release's files.`);
+  if (cliCommandHeld) parts.push(describeHeldCommand(cliCommandHeld));
+  return { warning: parts.length > 0, message: parts.join(" ") };
+}
+
 function describeUpdated(entry) {
   const { root, verification, stalePin, cliCommand, ledgerBackup, backup } = entry;
-  const extras = [];
+  const held = describeHeldCommand(entry.cliCommandHeld);
+  const extras = held ? [held] : [];
   if (stalePin)
     extras.push(
       `The coordinator's ${stalePin.key} record names code outside the installed releases (${stalePin.worker}), so it no longer governs this broker and did not hold the refresh back. The record is unchanged.`,
@@ -649,7 +718,7 @@ function describeUpdated(entry) {
   const tail = extras.length > 0 ? ` ${extras.join(" ")}` : "";
   if (verification?.status === "confirmed")
     return {
-      warning: false,
+      warning: Boolean(held),
       message: `Refreshed the preview broker in ${root}; it reports ${capabilities()}.${tail}`,
     };
   if (verification?.status === "timeout")
@@ -670,21 +739,14 @@ function describe(entry) {
     case "updated":
       return describeUpdated(entry);
     case "up-to-date":
-      return entry.verification?.status === "not-reported"
-        ? {
-            warning: true,
-            message: `The preview broker in ${root} already has this release's files, but its status does not report ${capabilities()} (saw ${entry.verification.observed}). Read ${brokerLog(root)}.`,
-          }
-        : { warning: false, message: "" };
+      return describeCurrent(entry);
     case "skipped-pinned":
-      return {
-        warning: true,
-        message: `Did not update the preview broker in ${root}: the coordinator's ${entry.pin} record pins it to reviewed code in a release this installation still runs${entry.worker ? ` (${entry.worker})` : ""}. ${DEPLOYMENT_NEXT_STEP}`,
-      };
+      return describePinned(entry);
     case "skipped-legacy-dev":
     case "skipped-non-native":
+      // Said in the step's line and nowhere else: nothing is wrong and nothing is to do.
       return {
-        warning: true,
+        warning: false,
         message: `The preview broker in ${root} serves the legacy Dev container${entry.container ? ` ${entry.container}` : ""}; not updated; it is retired with the Dev container.`,
       };
     case "skipped-other-installation":

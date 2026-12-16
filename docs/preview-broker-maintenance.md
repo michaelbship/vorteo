@@ -357,53 +357,79 @@ whether anything needs to be resubmitted, and never retry an apply.
 ## Broker refresh on upgrade
 
 Every Host upgrade refreshes the installed native preview broker from the release
-it installs: the installer, an upgrade from the interface (which installs the Host
-through the installer's `host-release` command), a Lab update and a guarded
-interface publication all call
-`scripts/lib/refresh-installed-companions.mjs`, which runs
+it installs. The installer, an upgrade from the interface (which installs the Host
+through the installer's `host-release` command), a Lab update and a Host source
+update all call `scripts/lib/refresh-installed-companions.mjs`, which runs
 `docker/tailscale/refresh_broker_consumers.py` once per broker under the broker's
 own lock. It finds brokers in three places: the folder the preview channel marker
 `~/.local/share/paseo-preview/https/installed.json` names, `<host>/preview-broker`,
 and every folder a coordinator `previewBrokerDeployment` or `previewBroker` pin
 names.
 
+A Host source update reaches the refresher through `scripts/publish-instance-web.mjs`,
+which refreshes only when it runs from the release the installation's Host link
+selects. The coordinator reads its `vorteo-companions:` line and adds it to the
+update's result, the same place the other routes report. An interface publication
+from any other folder, such as an interface-only publication from integration
+source, refreshes no broker.
+
 The upgrade says what happened to every broker it found. Each sentence names the
 broker folder. The Host step of the upgrade carries all of them, and the last line
 of an installer upgrade repeats the ones that are warnings:
 
-| Outcome                     | What the upgrade says                                                                     | Next step                                                                                                 |
-| --------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
-| Refreshed and confirmed     | "Refreshed the preview broker in ...; it reports retire."                                 | None.                                                                                                     |
-| Replaced, not confirmed     | "Replaced the preview broker's files in ..., but it did not report retire within ..."     | Read `https-broker.stderr.log` in the broker folder. The previous files are in the named backup folder.   |
-| Replaced, no status channel | "... but could not confirm it runs them: its host-config.json names no status channel."   | Read the same log after the broker's next run.                                                            |
-| Current, status disagrees   | "... already has this release's files, but its status does not report retire ..."         | Read the same log: the broker is failing for another reason.                                              |
-| Held by a live pin          | "Did not update the preview broker in ...: the coordinator's ... record pins it ..."      | Submit `request-broker-consumer-deployment`; the owner approves it in Installation controls.              |
-| Dev container broker        | "... serves the legacy Dev container; not updated; it is retired with the Dev container." | None. It goes away with the Dev container.                                                                |
-| Another installation's      | "Did not update ...: its daemon home and CLI belong to another installation."             | Upgrade that installation.                                                                                |
-| Newer files installed       | "Kept the preview broker in ...: its files are from ..., newer than ..."                  | None.                                                                                                     |
-| Configuration unreadable    | "Did not update ...: the coordinator configuration could not be read ..."                 | Restore `coordinator.json` or run the installer's repair, then upgrade again.                             |
-| Failed                      | "Could not update the preview broker in ...: ..." with the refresher's error.             | Fix what the error names and upgrade again. Replaced files were put back unless the error says otherwise. |
+| Outcome                           | What the upgrade says                                                                                    | Warning | Next step                                                                                                                                   |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Refreshed and confirmed           | "Refreshed the preview broker in ...; it reports retire."                                                | No      | None.                                                                                                                                       |
+| Replaced, not confirmed           | "Replaced the preview broker's files in ..., but it did not report retire within ..."                    | Yes     | Read `https-broker.stderr.log` in the broker folder. The previous files are in the named backup folder.                                     |
+| Replaced, no status channel       | "... but could not confirm it runs them: its host-config.json names no status channel."                  | Yes     | Read the same log after the broker's next run.                                                                                              |
+| Current, status disagrees         | "... already has this release's files, but its status does not report retire ..."                        | Yes     | Read the same log: the broker is failing for another reason.                                                                                |
+| Command path left alone           | "Its daemon CLI still runs through ..., a Host release link this installation no longer uses ..."        | Yes     | See [the broker's command path](#the-brokers-command-path).                                                                                 |
+| Held by `previewBrokerDeployment` | "Did not update ...: the coordinator's previewBrokerDeployment record pins it to reviewed code ..."      | Yes     | Submit `request-broker-consumer-deployment`; the owner approves it in Installation controls.                                                |
+| Held by `previewBroker`           | "Did not update ...: the coordinator's previewBroker record pins the digests of its installed files ..." | Yes     | Submit `request-broker-consumer-deployment`, then a new `previewBroker` value with `request-coordinator-settings`; the owner approves both. |
+| Dev container broker              | "... serves the legacy Dev container; not updated; it is retired with the Dev container."                | No      | None. It goes away with the Dev container.                                                                                                  |
+| Another installation's            | "Did not update ...: its daemon home and CLI belong to another installation."                            | Yes     | Upgrade that installation.                                                                                                                  |
+| Newer files installed             | "Kept the preview broker in ...: its files are from ..., newer than ..."                                 | Yes     | None.                                                                                                                                       |
+| Configuration unreadable          | "Did not update ...: the coordinator configuration could not be read ..."                                | Yes     | Restore `coordinator.json` or run the installer's repair, then upgrade again.                                                               |
+| Failed                            | "Could not update the preview broker in ...: ..." with the refresher's error.                            | Yes     | Fix what the error names and upgrade again. Replaced files were put back unless the error says otherwise.                                   |
 
 A broker whose files were already current and whose status agrees is the only
 quiet outcome.
 
 ### Pins that hold a refresh, and pins that no longer do
 
-A coordinator pin holds its brokers back only while it is live: its worker file
-sits inside a release the installation still anchors, the installed Host release
-or the running coordinator release. That is the same rule the coordinator applies
-when it reviews a broker setting. Such a broker changes only through the reviewed
-consumer deployment.
+The two coordinator pins protect different things, so they hold differently.
 
-A pin whose worker sits anywhere else is stale. A deployment needs a participant
-scope that expires after 24 hours or a reboot, the record pins that scope's
-digest, and the review that records a new one refuses code outside the anchored
-releases. Once its scope has lapsed, a stale pin cannot be used again without a
-new reviewed setting. It no longer governs the broker's files, so the upgrade
-refreshes the broker and says that the pin did not hold it back. While a stale
-pin's scope is still valid, an approved deployment can run the pinned code once
-more and put that release's consumer files back; the next upgrade refreshes them
-again.
+`previewBroker` always holds. Its `consumerFiles` pin the digests of the files
+installed in the broker folder, and the coordinator reads those files against the
+digests when the owner releases a stopped preview and when a channel rebind runs.
+Replacing the files would make every owner release answer 409 until a new reviewed
+setting lands. The upgrade leaves such a broker as it is, whatever release the
+pin's code is in, and names both tracked steps that update it.
+
+`previewBrokerDeployment` holds only while it is live: its worker file sits inside
+a release the installation still anchors, the installed Host release or the
+running coordinator release. That is the rule the coordinator applies when it
+reviews a broker setting. It pins the code that deploys consumer files and never
+the deployed files, so nothing on the serving path reads the broker folder
+against it.
+
+A `previewBrokerDeployment` pin whose worker sits anywhere else is stale. A
+deployment needs a participant scope that expires after 24 hours or a reboot, the
+record pins that scope's digest, and the review that records a new one refuses
+code outside the anchored releases. Once its scope has lapsed, a stale pin cannot
+be used again without a new reviewed setting. It no longer governs the broker's
+files, so the upgrade refreshes the broker and says that the pin did not hold it
+back. While a stale pin's scope is still valid, an approved deployment can run the
+pinned code once more and put that release's consumer files back; the next upgrade
+refreshes them again.
+
+The consequence is deliberate and worth stating plainly. The coordinator requires
+a pin's worker to sit in one release folder. An installer upgrade moves both the
+Host and the coordinator to a new folder, so after it every
+`previewBrokerDeployment` pin is stale and the upgrade refreshes its native
+broker. On an installation without a `previewBroker` pin, a reviewed consumer
+deployment therefore decides the broker's files only until the next upgrade. An
+installation that needs the files held across upgrades records `previewBroker`.
 
 The upgrade never edits or removes a pin, stale or live. The record keeps the
 allowlisted broker folders, launchd bindings, scope path, evidence root and Python
@@ -414,33 +440,53 @@ values. Without the record that review refuses with "The installation records no
 An installer upgrade moves the Host before the coordinator. A pin whose code is in
 the release the coordinator still runs is live at the Host step and is reported as
 holding. The coordinator step refreshes that broker once the coordinator has
-moved. An upgrade from the interface and a Lab update check once, at their Host
-step, so there such a broker is refreshed by the next upgrade.
+moved. An upgrade from the interface, a Lab update and a Host source update check
+once, at their Host step, so there such a broker is refreshed by the next upgrade.
 
-A pin the refresher cannot read, or an installation whose release links do not
-resolve, counts as live.
+Staleness has to be shown. A pin the refresher cannot read counts as live, and so
+does every pin when either the Host release link or the coordinator release link
+is missing or does not resolve. Paths are compared as the filesystem spells them,
+so a differently cased spelling of the installation folder does not make a live
+pin look stale.
 
 ### What the refresher changes
 
 In a native broker's folder it replaces the eight consumer files and writes the
 version marker, and in `~/.config/paseo-preview` it replaces `AGENTS.md`. It does
-not touch the ledger, the lock, allowlists, scope files, launchd jobs or the
-coordinator configuration.
+not touch the ledger, the lock, allowlists, scope files, the migration fence,
+launchd jobs or the coordinator configuration.
 
-It changes `host-config.json` in one case only. The broker reaches the daemon CLI
-through a Host release link so that updates reach it. When an installation moves
-to another link, as the conversion from Host source updates does, the recorded
-`cliCommand` keeps naming the abandoned link and the broker would run that link's
-release from then on. The refresher rewrites an entry of the form
-`<path>/packages/cli/bin/paseo` when `<path>` is another path inside the
-installation's own folder, to the same file under the installation's current Host
-release link, which must also be inside that folder and hold the CLI. It rewrites
-the same command in the channel marker when the marker belongs to this broker and
-still repeats the old command. Any other CLI stays as the administrator pinned it.
-The broker's installer still refuses a reinstall that names a different CLI. A
-stopped preview's owner release names the configuration it was approved against,
-so a release approved before the rewrite must be approved again before the
-reservation can be retired.
+### The broker's command path
+
+The broker reaches the daemon CLI through a Host release link so that updates
+reach it. When an installation moves to another link, as the conversion from Host
+source updates does, the recorded `cliCommand` keeps naming the abandoned link and
+the broker runs that link's release from then on.
+
+The refresher repoints it only on a broker that has never been through a channel
+rebind. It rewrites an entry of the form `<path>/packages/cli/bin/paseo` when
+`<path>` is another path inside the installation's own folder, to the same file
+under the installation's current Host release link, which must also be inside that
+folder and hold the CLI. It rewrites the same command in the channel marker when
+the marker belongs to this broker and still repeats the old command. Any other CLI
+stays as the administrator pinned it. Before writing, it runs the checks the
+broker makes on its configuration at every start, the migration fence and the
+channel identities, and leaves the file alone if they already fail. After writing
+it runs them again, and a configuration the broker would refuse is put back with
+every other replaced file. A stopped preview's owner release names the
+configuration it was approved against, so a release approved before the rewrite
+must be approved again before the reservation can be retired.
+
+A broker that a channel rebind migrated is fenced:
+`https-broker-rebind.pending.json` binds the exact bytes of `host-config.json`, and
+the broker refuses to run when they change. The refresher never rewrites a fenced
+configuration. It still replaces the consumer files, and it reports that the
+daemon CLI runs through an abandoned link. No tracked operation rewrites a fenced
+configuration today: a channel rebind adds the filesystem identity once and
+refuses a replay, and the broker's installer refuses a different CLI. Do not edit
+the file by hand. Until a tracked operation exists, the broker keeps running the
+CLI of the release the abandoned link selects, and every upgrade repeats the
+warning.
 
 ### Backups and rollback
 

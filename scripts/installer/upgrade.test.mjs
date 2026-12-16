@@ -717,8 +717,15 @@ describe("upgrade", () => {
       const abandoned = path.join(context.root, "current");
       symlinkSync(paths.release, abandoned);
       const cliCommand = ["/opt/node/bin/node", path.join(abandoned, cli)];
-      for (const folder of [nativeBroker, devBroker, channel])
+      for (const folder of [nativeBroker, devBroker])
         mkdirSync(folder, { recursive: true, mode: 0o700 });
+      // The request folders the broker pins by identity and checks before every run.
+      const channelIdentities = {};
+      for (const name of ["", "inbox", "receipts", "origins"]) {
+        mkdirSync(path.join(channel, name), { recursive: true, mode: 0o700 });
+        const info = statSync(path.join(channel, name));
+        channelIdentities[name] = [info.dev, info.ino];
+      }
       const nativeConfig = {
         runtime: "native",
         deployment: nativeBroker,
@@ -726,6 +733,7 @@ describe("upgrade", () => {
         cliCommand,
         tailscale: "/usr/local/bin/tailscale",
         channel,
+        channelIdentities,
         workspacePolicy: "registered",
         allowedRoots: [],
       };
@@ -792,11 +800,12 @@ describe("upgrade", () => {
       expect(JSON.parse(readFileSync(path.join(devBroker, "host-config.json"), "utf8"))).toEqual(
         devConfig,
       );
-      // The last line repeats every broker that is not confirmed on this release.
+      // The last line repeats every broker that is not confirmed on this release. The Dev
+      // broker is no warning: nothing about it is wrong or to do.
       const last = said("upgrade-finish");
       expect(last).toContain("Preview broker warnings:");
       expect(last).toContain(nativeBroker);
-      expect(last).toContain(devBroker);
+      expect(last).not.toContain(devBroker);
       expect(last).not.toContain("Did not update the preview broker");
     },
   );

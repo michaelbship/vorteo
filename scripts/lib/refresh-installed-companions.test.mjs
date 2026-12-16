@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  statSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -122,8 +123,10 @@ function makeInstalledNativeBroker(brokerDir, homeDir, overrides = {}) {
  * container's. One `previewBrokerDeployment` pin names both folders and no `previewBroker`
  * exists. `pinnedTo` places the pin's code: "reviewed-update", a folder no release link
  * selects, as found, or "installed-release" for a pin the coordinator can still run.
+ * `previewBroker` adds that record from the same code, with the digests of the installed
+ * files. `fenced` leaves the fence a channel rebind writes beside the broker's configuration.
  */
-function reportedMachine(dir, { pinnedTo }) {
+function reportedMachine(dir, { pinnedTo, previewBroker = false, fenced = false }) {
   const home = path.join(realpathSync(dir), "Users", "vtn");
   const share = path.join(home, ".local", "share");
   const installRoot = path.join(share, "vorteo-host");
@@ -143,6 +146,12 @@ function reportedMachine(dir, { pinnedTo }) {
 
   const node = "/usr/local/bin/node";
   const channel = path.join(share, "paseo-preview", "https");
+  const channelIdentities = {};
+  for (const name of ["", "inbox", "receipts", "origins"]) {
+    mkdirSync(path.join(channel, name), { recursive: true, mode: 0o700 });
+    const info = statSync(path.join(channel, name));
+    channelIdentities[name] = [info.dev, info.ino];
+  }
   const nativeBroker = path.join(share, "vorteo-native-preview");
   const cliCommand = [node, path.join(oldLink, cli)];
   const nativeConfig = {
@@ -160,7 +169,7 @@ function reportedMachine(dir, { pinnedTo }) {
     packetFilterHash: "f".repeat(64),
     hostname: "host.example.ts.net",
     nodeId: "n1",
-    channelIdentities: { "": [1, 2] },
+    channelIdentities,
     reservedPorts: [443, 6767],
     portStart: 32768,
     portEnd: 60999,
@@ -168,6 +177,7 @@ function reportedMachine(dir, { pinnedTo }) {
   };
   makeInstalledNativeBroker(nativeBroker, home, { registerGlobalMarker: false });
   writeFile(path.join(nativeBroker, "host-config.json"), JSON.stringify(nativeConfig), 0o600);
+  if (fenced) writeFile(path.join(nativeBroker, "https-broker-rebind.pending.json"), "{}", 0o600);
   const ledger = JSON.stringify({ version: 1, entries: { legacy: { desired: "stopped" } } });
   writeFile(path.join(nativeBroker, "https-broker-ledger.json"), ledger, 0o600);
   const marker = {
@@ -218,6 +228,20 @@ function reportedMachine(dir, { pinnedTo }) {
       evidenceRoot: path.join(installRoot, "state", "broker-evidence"),
       recovery: { node: { path: node, sha256: "2".repeat(64) } },
     },
+    ...(previewBroker
+      ? {
+          previewBroker: {
+            configPaths: [nativeBroker, devBroker].map((root) =>
+              path.join(root, "host-config.json"),
+            ),
+            consumerFiles: ["https_broker.py", "host_config.py", "channel_identity.py"].map(
+              (name) => ({ path: path.join(nativeBroker, name), sha256: "3".repeat(64) }),
+            ),
+            worker: file("docker/tailscale/broker_rebind.py"),
+            identityModule: file("docker/tailscale/channel_identity.py"),
+          },
+        }
+      : {}),
   };
   const coordinatorConfigFile = path.join(installRoot, "coordinator.json");
   const coordinatorConfigText = `${JSON.stringify(coordinatorConfig, null, 2)}\n`;
@@ -399,7 +423,8 @@ describe("refresh-installed-companions", () => {
     assert.equal(readFileSync(native.ledgerBackup, "utf8"), box.ledger);
 
     assert.equal(dev.status, "skipped-legacy-dev");
-    assert.equal(dev.warning, true);
+    // Named in the step's line, and not a warning: nothing is wrong and nothing is to do.
+    assert.equal(dev.warning, false);
     assert.match(
       dev.message,
       /serves the legacy Dev container paseo-aubrey; not updated; it is retired with the Dev container/,
@@ -409,7 +434,57 @@ describe("refresh-installed-companions", () => {
 
     // Nothing is silent: both folders are in the line an upgrade prints.
     assert.ok(result.summary.includes(box.nativeBroker) && result.summary.includes(box.devBroker));
-    assert.deepEqual(result.warnings, [dev.message]);
+    assert.deepEqual(result.warnings, []);
+  });
+
+  test("a stale previewBroker pin still holds, because the coordinator checks the installed files against it", () => {
+    const box = reportedMachine(sandbox(), { pinnedTo: "reviewed-update", previewBroker: true });
+    const result = refreshInstalledCompanions(box.options);
+
+    const native = result.brokers.find((entry) => entry.root === box.nativeBroker);
+    assert.equal(native.status, "skipped-pinned");
+    assert.equal(native.pin, "previewBroker");
+    assert.equal(native.stale, true);
+    assert.match(native.message, /pins the digests of its installed files/);
+    assert.match(
+      native.message,
+      /request-broker-consumer-deployment, then request-coordinator-settings/,
+    );
+    for (const name of ["https_broker.py", "host_config.py", "channel_identity.py"])
+      assert.equal(readFileSync(path.join(box.nativeBroker, name), "utf8"), `# old ${name}\n`);
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(box.nativeBroker, "host-config.json"), "utf8")),
+      box.nativeConfig,
+    );
+    assert.deepEqual(result.warnings, [native.message]);
+  });
+
+  test("a fenced broker is refreshed, keeps its configuration byte for byte, and the abandoned link is reported", () => {
+    const box = reportedMachine(sandbox(), { pinnedTo: "reviewed-update", fenced: true });
+    const result = refreshInstalledCompanions(box.options);
+
+    const native = result.brokers.find((entry) => entry.root === box.nativeBroker);
+    assert.equal(native.status, "updated");
+    assert.equal(native.cliCommandHeld.reason, "fenced");
+    assert.equal(
+      readFileSync(path.join(box.nativeBroker, "host-config.json"), "utf8"),
+      JSON.stringify(box.nativeConfig),
+    );
+    assert.deepEqual(JSON.parse(readFileSync(box.markerFile, "utf8")), box.marker);
+    assert.equal(native.warning, true);
+    assert.match(native.message, /still runs through .*current\/packages\/cli\/bin\/paseo/);
+    assert.match(native.message, /No tracked operation rewrites a fenced configuration yet/);
+  });
+
+  test("an installation whose coordinator release cannot be resolved keeps every pin", () => {
+    const box = reportedMachine(sandbox(), { pinnedTo: "reviewed-update" });
+    const result = refreshInstalledCompanions({
+      ...box.options,
+      coordinatorReleaseLink: path.join(box.options.installRoot, "releases", "missing"),
+    });
+    const native = result.brokers.find((entry) => entry.root === box.nativeBroker);
+    assert.equal(native.status, "skipped-pinned");
+    assert.equal(native.stale, false);
   });
 
   test("a live pin keeps the native broker as reviewed and names the tracked next step", () => {
@@ -433,7 +508,7 @@ describe("refresh-installed-companions", () => {
       box.nativeConfig,
     );
     assert.equal(readFileSync(box.coordinatorConfigFile, "utf8"), box.coordinatorConfigText);
-    assert.equal(result.warnings.length, 2);
+    assert.deepEqual(result.warnings, [native.message]);
     assert.ok(result.summary.includes(box.nativeBroker) && result.summary.includes(box.devBroker));
   });
 

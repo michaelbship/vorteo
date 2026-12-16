@@ -4,7 +4,9 @@
 Preserves https-broker-ledger.json, https-broker.lock, tailnet policy pins and channel
 identities. host-config.json changes in exactly one way: a cliCommand entry that reaches
 the daemon CLI through a Host release path this installation no longer selects is
-repointed to the installation's current Host release link (see _repointed_cli_command).
+repointed to the installation's current Host release link (see _repointed_cli_command),
+and never on a broker fenced by a channel rebind, whose fence binds that file's bytes;
+there the superseded path is reported as cliCommandHeld instead.
 Validates all Python source files and verifies the candidate host_config.load() accepts
 the installed host-config.json before acquiring the lock. Backs up every target file
 before replacing any file, copies the ledger into the same backup folder before a new
@@ -232,20 +234,53 @@ def _existing_mode(path, default):
         return default
 
 
+def _verify_broker_startup(config_path):
+    """The checks https_broker.py Broker.run makes on its configuration before it serves.
+
+    The migration fence binds host-config.json's exact bytes and the channel pins bind the
+    request folders. The tailnet preflight that follows them in the broker is left out: it
+    reads live node state, not this file.
+    """
+    raw, _ = channel_identity.read_file(config_path, 65536, protected=True)
+    config = json.loads(raw.decode('utf-8'))
+    channel_identity.verify_fence(config)
+    channel_identity.verify_channel(config)
+
+
+def _repoint_refusal(root, config, config_path):
+    """Why this broker's host-config.json must not be rewritten, or None."""
+    fence = root / channel_identity.FENCE
+    if os.path.lexists(fence) or 'channelFilesystemIdentity' in config:
+        # verify_fence compares the file's sha256 with the digest the channel rebind
+        # committed. Any rewrite, even one that keeps the meaning, stops the broker.
+        return 'fenced'
+    try:
+        _verify_broker_startup(config_path)
+    except Exception as error:
+        detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+        return f'startup-check-fails: {detail}'
+    return None
+
+
 def _planned_cli_repoint(root, home, host_release_link, install_root):
     """Writes that repoint a superseded cliCommand, read fresh.
 
-    Returns ([(label, dest, bytes, mode)], {'from': [...], 'to': [...]} or None).
+    Returns (writes, change, held): the [(label, dest, bytes, mode)] to apply with
+    {'from': [...], 'to': [...]}, or no writes and the same pair plus 'reason' in `held`
+    when the command is superseded but this broker's configuration must stay as it is.
     """
     config_path = root / 'host-config.json'
     raw_config, _ = channel_identity.read_file(config_path, protected=True)
     config = json.loads(raw_config.decode('utf-8'))
     if not isinstance(config, dict) or config.get('runtime') != 'native':
-        return [], None
+        return [], None, None
     previous = config.get('cliCommand')
     repointed = _repointed_cli_command(previous, host_release_link, install_root)
     if repointed is None:
-        return [], None
+        return [], None, None
+    refusal = _repoint_refusal(root, config, config_path)
+    if refusal is not None:
+        return [], None, {'from': previous, 'to': repointed, 'reason': refusal}
     planned = [(
         'host-config.json',
         config_path,
@@ -275,7 +310,7 @@ def _planned_cli_repoint(root, home, host_release_link, install_root):
                 json.dumps(dict(marker, cliCommand=repointed)).encode('utf-8'),
                 _existing_mode(marker_path, 0o600),
             ))
-    return planned, {'from': previous, 'to': repointed}
+    return planned, {'from': previous, 'to': repointed}, None
 
 
 def _planned_native_targets(root, home_dir):
@@ -405,7 +440,7 @@ def refresh_broker_consumers(
         _validate_candidate_host_config(source, config_path)
 
         consumers = [(label, dest, loaded[source_name], mode) for label, source_name, dest, mode in targets]
-        repoint, _ = _planned_cli_repoint(root, home, host_release_link, install_root)
+        repoint, _, cli_held = _planned_cli_repoint(root, home, host_release_link, install_root)
         pending = []
         for label, dest, candidate, mode in [*consumers, *repoint]:
             existing = _read_regular_if_exists(dest)
@@ -418,6 +453,7 @@ def refresh_broker_consumers(
                 'root': str(root),
                 'runtime': 'native',
                 'updated': [],
+                **({'cliCommandHeld': cli_held} if cli_held is not None else {}),
                 **({'skipped': skipped} if skipped else {}),
             }
 
@@ -436,7 +472,7 @@ def refresh_broker_consumers(
                 }
 
             # The configuration is read again under the lock: an install may have changed it.
-            repoint, cli_change = _planned_cli_repoint(root, home, host_release_link, install_root)
+            repoint, cli_change, cli_held = _planned_cli_repoint(root, home, host_release_link, install_root)
             to_apply = []
             for label, dest, candidate, mode in [*consumers, *repoint]:
                 existing = _read_regular_if_exists(dest)
@@ -452,6 +488,7 @@ def refresh_broker_consumers(
                     'root': str(root),
                     'runtime': 'native',
                     'updated': [],
+                    **({'cliCommandHeld': cli_held} if cli_held is not None else {}),
                     **({'skipped': skipped} if skipped else {}),
                 }
 
@@ -521,7 +558,14 @@ def refresh_broker_consumers(
                     applied.append((label, dest, backup_file, existed))
                     _atomic_write(dest, payload, mode)
                 if cli_change is not None:
+                    # Whatever the broker would refuse at its next run is refused here,
+                    # while every replaced file can still be put back.
                     _validate_candidate_host_config(source, config_path)
+                    try:
+                        _verify_broker_startup(config_path)
+                    except Exception as error:
+                        detail = str(error) if isinstance(error, ValueError) else type(error).__name__
+                        raise ValueError(f'the broker would refuse its repointed configuration: {detail}') from None
                 check()
             except BaseException as error:
                 rollback_errors = _rollback_applied(applied)
@@ -553,6 +597,7 @@ def refresh_broker_consumers(
                 'backup': str(backup),
                 **({'ledgerBackup': str(ledger_backup)} if ledger_backup is not None else {}),
                 **({'cliCommand': cli_change} if cli_change is not None else {}),
+                **({'cliCommandHeld': cli_held} if cli_held is not None else {}),
                 **({'skipped': skipped} if skipped else {}),
             }
         finally:
