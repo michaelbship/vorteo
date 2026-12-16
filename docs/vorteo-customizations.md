@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-16): Prepared 26.12.1601 for large Docker saves. Verified the recovery checks against a completed image without removing its source.
+
+Maintenance review (2026-12-16): Checked Docker image identity, the stopped container and its original layers before recovery. A changed tag or missing evidence blocks deletion. The wizard and Node setup steps are unchanged.
+
 Maintenance review (2026-12-16): Prepared 26.12.1600 for verified legacy Dev removal. The Host preserves its account bindings and the previous release can still read the migration records.
 
 Maintenance review (2026-12-16): Reviewed removal retries, backup verification, Docker timeouts and Host settings after retirement. Updated the README and migration guide. Older clients retain the conversion protocol.

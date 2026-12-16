@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1601 - 2026-12-16
+
+- Recover a completed Docker save when a legacy migration loses its original reply.
+
+### Fixes
+
+- Give Docker time to save large legacy Dev containers. After a lost reply, retry removal with the verified recovery image without repeating the transfer.
+
 ## 26.12.1600 - 2026-12-16
 
 - Retire legacy Dev after verifying the Host import, with progress through recovery and removal.
