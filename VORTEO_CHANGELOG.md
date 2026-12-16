@@ -1,5 +1,49 @@
 # Vorteo changelog
 
+## 26.12.1509 - 2026-12-15
+
+- Choose a profile and review changes before applying them, retry a blocked Dev transfer from its saved report, and monitor Node jobs on Mac and Linux.
+
+### Features
+
+- A workspace that has threads always shows one. Opening a workspace with no tab (for example one that another thread created) now opens its most recently active thread instead of the New tab page.
+- The Subagents card is now Threads, and lists every other thread of the workspace as well as the workers the open thread started.
+- The Mac Node menu remembers which of Stats, Jobs, History and Preferences you leave open. The headers show resource use, power, queue state, job outcomes and enabled settings.
+- History shows the last 20 completed jobs and opens a searchable audit window that checks the signed records against the local checkpoint.
+- A linked Mac Node can follow the signed Node release selected by its Host when idle. Turn off **Follow Host release** in Preferences to keep updates manual. The Linux tray can check the same pin and shows when a local installation is needed.
+- The Linux Node tray now shows connected Hosts, live gauges, queue controls, job history and preferences in the same four sections as the Mac monitor. Search the signed audit log or keep the machine awake on AC power from the tray.
+- Choose profile has one Apply button. On a running thread, checking or unchecking a Node, choosing an account or profile, and turning browser access on or off are choices until you press Apply; a line beside the button says what it will change, and the button is disabled while nothing differs from the thread as it is.
+- Browser access moves from the composer bar into a card at the foot of the Profile column.
+- Manage profiles moves to the lower left of the panel.
+- Browser access starts On for new threads you open in the app when the selected account supports Chrome on this machine. Explicit Off choices stay off.
+
+### Fixes
+
+- Upgrades can now reconnect release histories that the installer downloaded separately. This prevents a false warning that the next version would lose installed changes.
+- Corrected app checks for Host sign-in, startup diagnostics and migration guidance. Update tests now verify that declining cancellation or deferral leaves the installation unchanged.
+- Older connection lists can no longer add the retired container to the app. The maintenance client and coordinator refuse requests to start or continue container work. Pending key delivery points to migration.
+- A Host upgrade set to wait for current work now queues new turns before checking whether the Host is idle. New work can no longer keep a ready upgrade waiting indefinitely.
+- Profile and account buttons expose the current selection to screen readers on the web.
+- The Mac Node monitor now uses the same height for all four collapsed sections. The smaller Stats gauges keep their labels at the original size.
+- The Mac Node monitor stays directly below the menu bar as sections open and close. It shows the connected Host beside its last ping, free disk space alongside capacity, and running and queued jobs in a single list.
+- A blocked Dev transfer now offers a retry before the conflict list. Open details to inspect the previous attempt, its backup and any exclusions.
+- The Linux Node monitor keeps the desktop visible around its rounded corners on Wayland and other composited desktops.
+- Reconnect opens the Host sign-in directly. All Factories no longer warns that a retired container is offline, and new workspaces and installations use the Host.
+- Open the migration assistant in **Settings > System > Nodes** to move existing conversations or review a pending cleanup. Crew projects need explicit approval before issue agents can run project code on this Host.
+- Corrected the Host source approval tests so they check both build and installation against the exact upload the owner approved.
+- Choose profile gives saved profiles and permissions more room on both sides. Manage profiles aligns with the cards, and the change summary sits level with Apply.
+- Choose profile has a margin around its contents, a smaller title with equal space above and below, no numbered circles on the column headings, a normal-sized Apply button, and Manage profiles as a quiet button on the same baseline. The usage reading in the Profile card sits clear of the card's corner.
+
+### Improvements
+
+- Hosts now select Node 26.12.16-beta.23 for eligible linked Macs with Follow Host enabled. Linux checks the same release for local installation.
+- Node releases now include the size and checksum of each published Linux tray archive in the signed manifest.
+
+### Maintenance
+
+- Build the Mac Node menu bar app on an Intel runner to avoid Apple silicon queue delays. Releases still target both Intel and Apple silicon Macs.
+- Verified the Mac Node menu against the latest Host update.
+
 ## 26.12.1508 - 2026-12-15
 
 - Follow a Dev move from the first scan through staging and verification. A processed record can still need review before the Host accepts it.
