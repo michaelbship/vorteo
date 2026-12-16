@@ -217,6 +217,11 @@ function canPressClear(ready: boolean, status: ArchiveFinishedStatus, count: num
   return ready && status.kind !== "archiving" && count > 0;
 }
 
+/** The "Current" mark for the thread the card is shown in; nothing for any other row. */
+function currentThreadLabel(row: SubagentRow, label: string): string | null {
+  return row.kind === "paseo" && row.current === true ? label : null;
+}
+
 function useClearFinishedSubagents({
   clearable,
   kind,
@@ -726,6 +731,8 @@ export function SubagentsTrackRow({
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
   const details = buildSubagentRowDetails(t, row);
+  // The thread this card is shown in, named so the list reads the same from every thread.
+  const currentLabel = currentThreadLabel(row, t("subagents.currentThread"));
   const group = subagentRowGroup(row);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On touch, the first tap on a row shows its details and the next tap opens it. Native
@@ -821,6 +828,15 @@ export function SubagentsTrackRow({
               >
                 {displayLabel}
               </Text>
+              {currentLabel ? (
+                <Text
+                  style={styles.rowTrailing}
+                  numberOfLines={1}
+                  testID={`subagents-track-current-${row.id}`}
+                >
+                  {currentLabel}
+                </Text>
+              ) : null}
               {remoteHostLabel ? (
                 <Text
                   style={styles.rowTrailing}
@@ -840,6 +856,7 @@ export function SubagentsTrackRow({
       );
     },
     [
+      currentLabel,
       inline,
       changeDetailsOpen,
       detailsOpen,

@@ -2556,6 +2556,7 @@ export const es: TranslationResources = {
       openParent: "Abrir padre",
     },
     title: "Hilos",
+    currentThread: "Actual",
     pillLabelOne: "1 hilo",
     pillLabelMany: "{{count}} hilos",
     pillLabelWorking: "{{count}} en ejecución",

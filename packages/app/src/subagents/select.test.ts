@@ -331,11 +331,34 @@ describe("selectSubagentsForParent", () => {
       { ...params, includeWorkspaceThreads: true },
       EMPTY_PENDING_ARCHIVE_IDS,
     );
-    expect(rows.map((row) => row.id).toSorted()).toEqual(["sibling", "worker"]);
+    // Every thread of the workspace, the open one included and marked.
+    expect(rows.map((row) => row.id).toSorted()).toEqual(["me", "sibling", "worker"]);
     const byId = new Map(rows.map((row) => [row.id, row]));
-    // Clear finished takes this thread's own finished worker, never the other thread.
+    expect(byId.get("me")).toMatchObject({ current: true, ownWorker: false });
+    // Clear finished takes this thread's own finished worker, never another thread or itself.
     expect(isClearableSubagent(byId.get("worker")!)).toBe(true);
     expect(isClearableSubagent(byId.get("sibling")!)).toBe(false);
+    expect(isClearableSubagent(byId.get("me")!)).toBe(false);
+
+    // The same threads from the sibling's side; only the marked row differs.
+    const fromSibling = selectSubagentsForParent(
+      state,
+      { serverId: SERVER_ID, parentAgentId: "sibling", includeWorkspaceThreads: true },
+      EMPTY_PENDING_ARCHIVE_IDS,
+    );
+    expect(fromSibling.map((row) => row.id).toSorted()).toEqual(["me", "sibling", "worker"]);
+    expect(
+      fromSibling.filter((row) => row.kind === "paseo" && row.current).map((row) => row.id),
+    ).toEqual(["sibling"]);
+
+    // A workspace with a single thread has nothing to list: the card stays hidden.
+    expect(
+      selectSubagentsForParent(
+        state,
+        { serverId: SERVER_ID, parentAgentId: "elsewhere", includeWorkspaceThreads: true },
+        EMPTY_PENDING_ARCHIVE_IDS,
+      ),
+    ).toEqual([]);
   });
 
   it("excludes siblings, unrelated agents, and grandchildren", () => {

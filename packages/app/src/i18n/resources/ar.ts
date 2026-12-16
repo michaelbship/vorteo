@@ -2406,6 +2406,7 @@ export const ar: TranslationResources = {
       openParent: "فتح الوكيل الأصلي",
     },
     title: "السلاسل",
+    currentThread: "الحالي",
     pillLabelOne: "سلسلة واحدة",
     pillLabelMany: "{{count}} سلاسل",
     pillLabelWorking: "{{count}} قيد التشغيل",

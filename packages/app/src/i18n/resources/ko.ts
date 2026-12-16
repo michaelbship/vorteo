@@ -2397,6 +2397,7 @@ export const ko: TranslationResources = {
       openParent: "상위 에이전트 열기",
     },
     title: "스레드",
+    currentThread: "현재",
     pillLabelOne: "스레드 1개",
     pillLabelMany: "스레드 {{count}}개",
     pillLabelWorking: "{{count}}개 실행 중",

@@ -2975,6 +2975,7 @@ export const en = {
       openParent: "Open parent",
     },
     title: "Threads",
+    currentThread: "Current",
     pillLabelOne: "1 thread",
     pillLabelMany: "{{count}} threads",
     pillLabelWorking: "{{count}} working",

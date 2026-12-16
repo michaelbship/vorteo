@@ -50,6 +50,8 @@ export interface PaseoSubagentRow {
    * it. It opens from the row, but it is not this thread's to detach, archive or clear.
    */
   ownWorker?: boolean;
+  /** The thread the card is shown in. It is listed so the card names every thread. */
+  current?: boolean;
 }
 
 export interface ProviderSubagentRow {
@@ -305,11 +307,25 @@ export function selectSubagentsForParent(
     ? otherWorkspaceThreads(state, params, children, pendingArchiveIds)
     : EMPTY_CHILD_AGENTS;
   if (children.length === 0 && others.length === 0) {
+    // Only the open thread, at most: the card stays hidden.
     return EMPTY_SUBAGENT_ROWS;
   }
   const rows: SubagentRow[] = children.map((agent) => toSubagentRow(state, agent, profiles, index));
   for (const agent of others) {
     rows.push({ ...toSubagentRow(state, agent, profiles, index), ownWorker: false });
+  }
+  if (params.includeWorkspaceThreads) {
+    // The Threads card names every thread of the workspace, the open one included, so it reads
+    // the same from any of them. A workspace with a single thread has nothing to list.
+    const open = state.sessions[params.serverId]?.agents.get(params.parentAgentId);
+    if (open && !open.archivedAt) {
+      rows.push({
+        ...toSubagentRow(state, open, profiles, index),
+        ownWorker: false,
+        current: true,
+      });
+    }
+    if (rows.length < 2) return EMPTY_SUBAGENT_ROWS;
   }
 
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());

@@ -2450,6 +2450,7 @@ export const fr: TranslationResources = {
       openParent: "Ouvrir le parent",
     },
     title: "Fils",
+    currentThread: "Actuel",
     pillLabelOne: "1 fil",
     pillLabelMany: "{{count}} fils",
     pillLabelWorking: "{{count}} en cours",

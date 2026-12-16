@@ -2447,6 +2447,7 @@ export const zhCN: TranslationResources = {
       openParent: "打开父代理",
     },
     title: "线程",
+    currentThread: "当前",
     pillLabelOne: "1 个线程",
     pillLabelMany: "{{count}} 个线程",
     pillLabelWorking: "{{count}} 个运行中",

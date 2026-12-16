@@ -2457,6 +2457,7 @@ export const ptBR: TranslationResources = {
       openParent: "Abrir pai",
     },
     title: "Conversas",
+    currentThread: "Atual",
     pillLabelOne: "1 conversa",
     pillLabelMany: "{{count}} conversas",
     pillLabelWorking: "{{count}} em execução",

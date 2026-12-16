@@ -2412,6 +2412,7 @@ export const ja: TranslationResources = {
       openParent: "親を開く",
     },
     title: "スレッド",
+    currentThread: "現在",
     pillLabelOne: "スレッド 1 件",
     pillLabelMany: "スレッド {{count}} 件",
     pillLabelWorking: "{{count}} 件実行中",

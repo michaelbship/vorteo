@@ -2432,6 +2432,7 @@ export const ru: TranslationResources = {
       openParent: "Открыть родителя",
     },
     title: "Треды",
+    currentThread: "Текущий",
     pillLabelOne: "1 тред",
     pillLabelMany: "Тредов: {{count}}",
     pillLabelWorking: "{{count}} в работе",
