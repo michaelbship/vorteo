@@ -34,7 +34,6 @@ export const ko: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure: "이 채팅을 검색할 수 없습니다. 호스트 연결을 확인하고 다시 시도하세요.",
@@ -1543,8 +1542,8 @@ export const ko: TranslationResources = {
       untitled: "제목 없는 스레드",
       foldHint: "스레드 {{count}}개. 숫자를 누르면 이 워크스페이스 아래에 펼쳐집니다.",
       openQuestions: "열린 질문 {{count}}개",
-      migratedFromDevBadge: "Dev에서 이전",
-      migratedFromDevTooltip: "기존 Dev 컨테이너에서 이전됨",
+      migratedFromDevBadge: "가져옴",
+      migratedFromDevTooltip: "가져온 대화",
     },
     display: {
       showBackground: "백그라운드 표시",
@@ -2691,7 +2690,7 @@ export const ko: TranslationResources = {
       action: "모든 환경에서 로그아웃",
       title: "모든 환경에서 Codex에서 로그아웃할까요?",
       message:
-        "Host에서 이 ChatGPT 계정을 로그아웃하고 로그인을 취소합니다. 다시 연결할 때까지 Host와 Dev 모두 사용할 수 없습니다.",
+        "Host에서 이 ChatGPT 계정의 로그인을 취소합니다. 다시 연결할 때까지 연결된 모든 세션에서 사용할 수 없습니다.",
       confirm: "모두 로그아웃",
     },
     checkUsage: "사용량 확인",

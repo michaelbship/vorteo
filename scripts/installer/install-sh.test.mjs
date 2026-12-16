@@ -328,7 +328,6 @@ describe("install.sh", () => {
     assert.match(result.stdout, /^VORTEO_QUESTIONS_BEGIN$/m);
     assert.match(result.stdout, /^VORTEO_QUESTIONS_END$/m);
     assert.deepEqual(questionIds(result.stdout), [
-      ["dev-container", "no"],
       ["name", "Vorteo"],
       ["projects-folder", "~/dev"],
       ["remote", "tailscale"],
@@ -418,7 +417,7 @@ describe("install.sh", () => {
 
   test("interactive answers come from the terminal and the finish shows a QR code", () => {
     const box = sandbox();
-    writeFileSync(box.tty, "no\nMy Lab\n~/code\ntailscale\n\n");
+    writeFileSync(box.tty, "My Lab\n~/code\ntailscale\n\n");
     const result = box.run(["--no-open"], { VORTEO_TEST_TTY: box.tty });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.equal(box.answers().devContainer, false);
@@ -436,7 +435,7 @@ describe("install.sh", () => {
 
   test("an invalid typed answer is asked again", () => {
     const box = sandbox();
-    writeFileSync(box.tty, "maybe\nno\n\n\nlocal\nyes\n");
+    writeFileSync(box.tty, "\n\nlocal\nmaybe\nyes\n");
     const result = box.run(["--no-open"], { VORTEO_TEST_TTY: box.tty });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /Please answer yes or no/);
@@ -685,7 +684,7 @@ describe("install.sh", () => {
   test("missing Tailscale is a question asked after the answers, and detect runs again", () => {
     const box = sandbox();
     rmSync(path.join(box.bin, "tailscale"));
-    const answered = ["--dev-container=yes", "--name=Vorteo", "--projects-folder=~/dev"];
+    const answered = ["--name=Vorteo", "--projects-folder=~/dev"];
     const asked = box.run(["--yes", ...answered]);
     assert.equal(asked.status, 3, asked.stdout + asked.stderr);
     assert.deepEqual(questionIds(asked.stdout), [["install-tailscale", "yes"]]);
@@ -708,7 +707,7 @@ describe("install.sh", () => {
       "a plan was made after a declined install",
     );
 
-    // Docker present, Tailscale ready: detect runs once before the questions and once after
+    // Tailscale ready: detect runs once before the questions and once after
     // the prerequisite check.
     const fresh = sandbox();
     const done = fresh.run(["--yes"]);
@@ -732,21 +731,13 @@ describe("install.sh", () => {
     assert.match(viaEnv.stdout, /Prerequisite installs are skipped/);
   });
 
-  test("preflight names the fix for missing Docker and Tailscale", () => {
+  test("a fresh installation rejects container provisioning before planning", () => {
     const box = sandbox();
     const result = box.run(["--yes", "--dev-container=yes"], {
       FAKE_DOCKER: "missing",
       FAKE_TAILSCALE: "missing",
     });
     assert.equal(result.status, 1);
-    assert.match(
-      result.stdout,
-      /Install Docker Desktop and start it\. Or rerun with --no-dev-container/,
-    );
-    assert.match(
-      result.stdout,
-      /Install Tailscale from https:\/\/tailscale\.com\/download\. Or rerun with --remote=local/,
-    );
     assert.equal(
       box.calls().some((call) => call.tool === "engine" && call.argv[0] === "plan"),
       false,
@@ -756,10 +747,7 @@ describe("install.sh", () => {
   test("a Tailscale sign-in becomes a question about an auth key file", () => {
     const box = sandbox();
     const env = { FAKE_TAILSCALE: "logged-out" };
-    const asked = box.run(
-      ["--dev-container=yes", "--name=Vorteo", "--projects-folder=~/dev", "--remote=tailscale"],
-      env,
-    );
+    const asked = box.run(["--name=Vorteo", "--projects-folder=~/dev", "--remote=tailscale"], env);
     assert.equal(asked.status, 3, asked.stdout);
     assert.deepEqual(questionIds(asked.stdout), [["tailscale-auth-key-file", "none"]]);
     assert.match(asked.stdout, /Never paste the key into chat/);
@@ -778,7 +766,7 @@ describe("install.sh", () => {
 
   test("a typed auth key is hidden, passed as a file and removed afterwards", () => {
     const box = sandbox();
-    writeFileSync(box.tty, "\n\n\n\ntskey-typed-secret\n\n");
+    writeFileSync(box.tty, "\n\n\ntskey-typed-secret\n\n");
     const result = box.run(["--no-open"], {
       VORTEO_TEST_TTY: box.tty,
       FAKE_TAILSCALE: "logged-out",

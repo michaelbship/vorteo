@@ -3,7 +3,6 @@ import { claudeProviderConnectsToInstallation } from "./claude-setup-login";
 import { ProviderLoginPanel, StatusLine, type ConnectionOutcome } from "./login-panel";
 import type { ConnectionStatus } from "./claude-connection-status";
 import { useClaudeAccountNeedsSignIn, useSharedInstallationSignIn } from "./use-provider-login";
-import { useCodexAdoptionOffered } from "./codex-adoption";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Text, View, type GestureResponderEvent } from "react-native";
 import { AlertTriangle } from "lucide-react-native";
@@ -515,7 +514,6 @@ function useConnectionAction(
   const { entries } = useProvidersSnapshot(serverId);
   const accountKind = accountProviderKind(providerId, config?.providers);
   const claude = accountKind === "claude";
-  const codex = accountKind === "codex";
   const {
     snapshotEntry,
     baseProviderId,
@@ -529,15 +527,11 @@ function useConnectionAction(
     entries,
   });
   const sharedSignInProvider: "claude" | "codex" = claude ? "claude" : "codex";
-  // Installation accounts always offer their connection panel, which shows Dev synchronization.
-  const installationSignIn = useSharedInstallationSignIn(
+  const shared = useSharedInstallationSignIn(
     accountKind ? serverId : null,
     sharedSignInProvider,
     accountKind ? providerId : undefined,
   );
-  // A legacy Codex account the coordinator could adopt offers the panel that adopts it.
-  const adoptable = useCodexAdoptionOffered(codex ? serverId : null, providerId);
-  const shared = installationSignIn || adoptable;
   // The coordinator knows when a named Claude account's Host grant is gone, even
   // while its last usage reading still looks fine.
   const coordinatorNeedsSignIn = useClaudeAccountNeedsSignIn(claude ? serverId : null, providerId);

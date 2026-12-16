@@ -36,7 +36,6 @@ export const fr: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
@@ -1578,8 +1577,8 @@ export const fr: TranslationResources = {
       foldHint:
         "{{count}} fils. Appuyez sur le nombre pour les déplier sous cet espace de travail.",
       openQuestions: "{{count}} questions ouvertes",
-      migratedFromDevBadge: "Depuis Dev",
-      migratedFromDevTooltip: "Migré depuis l’ancien conteneur Dev",
+      migratedFromDevBadge: "Importée",
+      migratedFromDevTooltip: "Conversation importée",
     },
     display: {
       showBackground: "Afficher les espaces en arrière-plan",
@@ -2747,7 +2746,7 @@ export const fr: TranslationResources = {
       action: "Se déconnecter sur tous les environnements",
       title: "Se déconnecter de Codex sur tous les environnements ?",
       message:
-        "Le Host se déconnecte de ce compte ChatGPT et sa connexion est révoquée : Host et Dev la perdent jusqu’à une nouvelle connexion.",
+        "La déconnexion de ce compte ChatGPT sur le Host révoque toutes les sessions liées jusqu’à votre prochaine connexion.",
       confirm: "Se déconnecter partout",
     },
     checkUsage: "Vérifier l’utilisation",

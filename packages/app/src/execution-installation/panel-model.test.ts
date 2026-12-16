@@ -551,7 +551,7 @@ test("pending supervisor repair remains visible alongside an active source updat
   expect(model.getState().jobs).toEqual(jobs);
   expect(restartBannerTitle(jobs[2]!)).toBe("Factory startup adoption needs review");
   expect(restartBannerTitle({ ...jobs[2]!, status: "running" })).toBe(
-    "Adopting Factory startup on Dev",
+    "Adopting Factory startup in the legacy container",
   );
 });
 
@@ -586,7 +586,7 @@ test("sidebar distinguishes blocked source updates from owner approval", () => {
     expect(restartNoticeVisible(changed)).toBe(status === "ready");
   }
   expect(restartBannerTitle({ ...job, target: "container-daemon" })).toBe(
-    "Dev daemon update awaiting agent repair",
+    "Legacy container daemon update awaiting agent repair",
   );
 });
 
@@ -697,7 +697,7 @@ test("restart summaries identify Dev requests and durable Host automatic approva
     detail: "Approval required",
   };
   expect(restartRequestSummary(job)).toBe(
-    "Requested by a Dev container; your approval is required. Install checklist recovery.",
+    "Requested by a legacy container; your approval is required. Install checklist recovery.",
   );
   expect(restartRequestSummary({ ...job, status: "succeeded" })).not.toContain(
     "approval is required",
@@ -884,7 +884,7 @@ test("daemon automation shows saved state and retains the prior value on failure
   expect(model.getState().daemonAutomationError).toBeNull();
 });
 
-test("Dev repair prepares the current revision without approving and prevents duplicate preparation", async () => {
+test("container repair prepares the current revision without approving and prevents duplicate preparation", async () => {
   const job: RestartJob = {
     id: "dev-request",
     revision: "current",

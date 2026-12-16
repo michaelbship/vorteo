@@ -70,7 +70,7 @@ test("reload recognizes both saved installation connections and rejects partial 
   expect(hasInstallationConnections(installation, profiles)).toBe(false);
 });
 
-test("unlock registers both verified environments atomically without probing a fallback", async () => {
+test("unlock registers only the reviewed Host even when a legacy credential is returned", async () => {
   const registrations: InstallationUnlock["connections"][] = [];
   const client = new InstallationClient(installation, {
     request: async () => ({
@@ -88,7 +88,7 @@ test("unlock registers both verified environments atomically without probing a f
   });
   await client.unlock("owner-password");
   expect(registrations).toHaveLength(1);
-  expect(registrations[0]?.map((environment) => environment.kind)).toEqual(["container", "host"]);
+  expect(registrations[0]?.map((environment) => environment.kind)).toEqual(["host"]);
 });
 
 test("an endpoint or identity change rejects the entire unlock before any credentials are registered", async () => {

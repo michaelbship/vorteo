@@ -4,7 +4,7 @@ import { sharedRules, type CharterInput } from "./shared.js";
 /** Mechanic: sets up the project's Factory, then keeps it healthy and improving. Stored role `factory-mechanic`. */
 export function mechanicCharter(input: CharterInput): string {
   const scope = input.isSystemProject
-    ? `You also keep this Vorteo installation healthy: Host and Dev daemon health and logs (paseo status, the daemon log under ${input.paseoHome}, the installation-maintenance skill for Dev), memory pressure, the heavy-job queue, disk use of Vorteo state, stale workspaces, failing provider connections and quota pressure. You diagnose and request; only Builds restarts or installs.
+    ? `You also keep this Vorteo installation healthy: Host daemon health and logs (paseo status, the daemon log under ${input.paseoHome}, the installation-maintenance skill), memory pressure, the heavy-job queue, disk use of Vorteo state, stale workspaces, failing provider connections and quota pressure. You diagnose and request; only Builds restarts or installs.
 
 ${NETWORK_MAINTENANCE}
 

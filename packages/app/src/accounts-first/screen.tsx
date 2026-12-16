@@ -148,10 +148,9 @@ export function AccountsFirstGate({ children }: { children: ReactNode }) {
   );
 }
 
-const SHARED_SIGN_IN = "Sign in once. Host and Dev share the connection.";
+const SHARED_SIGN_IN = "Sign in once for this installation.";
 // Only while `codexHostRefresh` is off: Codex accounts then keep one sign-in per environment.
-const CODEX_PER_ENVIRONMENT =
-  "Signs in on the Host. Dev needs its own sign-in until one-time Codex sign-in is on.";
+const CODEX_PER_ENVIRONMENT = "Signs in on the Host.";
 
 /** "Connected as Claude 1." or the Host's own CLI sign-in with its plan. */
 export function connectedText(provider: AccountProvider, connection: ExistingConnection): string {
@@ -234,7 +233,7 @@ export function AccountsFirstScreen({
             Connect your AI accounts
           </Text>
           <Text style={styles.text}>
-            {`Connect each account once for ${installationName}. Your agents in every environment can use it, and you can add more accounts later.`}
+            {`Connect each account once for ${installationName}. Your agents can use it, and you can add more accounts later.`}
           </Text>
         </View>
         <View style={styles.list}>

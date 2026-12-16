@@ -106,7 +106,7 @@ describe("host agent skills", () => {
     await act(async () => {
       const preview = await result.current.saveSelection(selection);
       expect(preview.confirmationRequired).toEqual({
-        removals: ["Host: old", "Dev container: old"],
+        removals: ["Host: old", "Legacy container: old"],
       });
     });
     expect(shared.save).not.toHaveBeenCalled();
@@ -116,7 +116,7 @@ describe("host agent skills", () => {
     });
     expect(shared.save).not.toHaveBeenCalled();
     await act(async () => {
-      await result.current.saveSelection(selection, ["Host: old", "Dev container: old"]);
+      await result.current.saveSelection(selection, ["Host: old", "Legacy container: old"]);
     });
     expect(shared.save).toHaveBeenCalledWith({
       expectedRevision: 7,

@@ -145,7 +145,6 @@ export const es: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
@@ -1690,8 +1689,8 @@ export const es: TranslationResources = {
       untitled: "Hilo sin título",
       foldHint: "{{count}} hilos. Pulsa el número para desplegarlos bajo este espacio de trabajo.",
       openQuestions: "{{count}} preguntas abiertas",
-      migratedFromDevBadge: "De Dev",
-      migratedFromDevTooltip: "Migrado del contenedor Dev heredado",
+      migratedFromDevBadge: "Importado",
+      migratedFromDevTooltip: "Conversación importada",
     },
     display: {
       showBackground: "Mostrar espacios en segundo plano",
@@ -2851,7 +2850,7 @@ export const es: TranslationResources = {
       action: "Cerrar sesión en todos los entornos",
       title: "¿Cerrar la sesión de Codex en todos los entornos?",
       message:
-        "Esto cierra la sesión de esta cuenta de ChatGPT en el Host y revoca su inicio de sesión, así que Host y Dev la pierden hasta que vuelvas a conectarte.",
+        "Esto cierra la sesión de ChatGPT en el Host y revoca el acceso de todas las sesiones vinculadas hasta que vuelvas a conectarte.",
       confirm: "Cerrar sesión en todos",
     },
     checkUsage: "Consultar uso",

@@ -194,7 +194,7 @@ it("offers tracked Dev recovery instead of reconnecting to a worker that cannot 
           id: "recovery",
           target: "container-daemon",
           status: "pending",
-          reason: "Repair Dev",
+          reason: "Repair legacy container",
           supervisorPlanSha256: "a".repeat(64),
           impact: { error: "Unavailable" } as NonNullable<
             SystemEnvironmentInput["restartJobs"]
@@ -202,5 +202,5 @@ it("offers tracked Dev recovery instead of reconnecting to a worker that cannot 
         },
       ],
     }).action,
-  ).toEqual({ kind: "approve-restart", id: "recovery", label: "Repair Dev" });
+  ).toEqual({ kind: "approve-restart", id: "recovery", label: "Repair legacy container" });
 });

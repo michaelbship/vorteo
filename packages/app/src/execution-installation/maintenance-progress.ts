@@ -392,7 +392,7 @@ export function messageHold(
 
 const TARGET_NAMES: Record<MaintenanceTarget, string> = {
   host: "Host",
-  dev: "Dev",
+  dev: "Legacy container",
   system: "System services",
 };
 

@@ -74,7 +74,7 @@ export function SafetySnapshotsCard({ client }: { client: InstallationClient | n
       if (!client) return;
       const plan = snapshotRestorePlan(
         snapshot,
-        installationHasDev(readExecutionInstallation()),
+        installationHasDev(readExecutionInstallation("constraints")),
         formatTime,
       );
       const confirmed = await confirmDialog({

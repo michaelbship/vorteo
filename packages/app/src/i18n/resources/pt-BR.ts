@@ -64,7 +64,6 @@ export const ptBR: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
@@ -1599,8 +1598,8 @@ export const ptBR: TranslationResources = {
       untitled: "Conversa sem título",
       foldHint: "{{count}} conversas. Toque no número para abri-las sob este espaço de trabalho.",
       openQuestions: "{{count}} perguntas abertas",
-      migratedFromDevBadge: "Do Dev",
-      migratedFromDevTooltip: "Migrado do contêiner Dev legado",
+      migratedFromDevBadge: "Importada",
+      migratedFromDevTooltip: "Conversa importada",
     },
     display: {
       showBackground: "Mostrar espaços em segundo plano",
@@ -2752,7 +2751,7 @@ export const ptBR: TranslationResources = {
       action: "Sair em todos os ambientes",
       title: "Sair do Codex em todos os ambientes?",
       message:
-        "Isso desconecta o Host desta conta do ChatGPT e revoga o login, então Host e Dev perdem o acesso até você conectar de novo.",
+        "Isso desconecta o Host desta conta do ChatGPT e revoga o acesso de todas as sessões vinculadas até você conectar de novo.",
       confirm: "Sair em todos",
     },
     checkUsage: "Consultar uso",

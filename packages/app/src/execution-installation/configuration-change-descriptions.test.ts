@@ -14,13 +14,13 @@ describe("describeConfigurationChanges", () => {
         configurationChanges: [{ setting: "supervisorMaintenance", value }],
       } as CoordinatorBootstrapPlan),
     ).toEqual([
-      `Configure Dev supervisor maintenance plan ${value.sha256}. Replacing the supervisor still requires a separate tracked approval.`,
+      `Configure legacy container supervisor maintenance plan ${value.sha256}. Replacing the supervisor still requires a separate tracked approval.`,
     ]);
     expect(
       describeConfigurationChanges({
         configurationChanges: [{ setting: "supervisorMaintenance", value: null }],
       } as CoordinatorBootstrapPlan),
-    ).toEqual(["Remove the tracked Dev supervisor maintenance plan."]);
+    ).toEqual(["Remove the tracked legacy container supervisor maintenance plan."]);
   });
   it("distinguishes the updater executable from a running supervisor replacement", () => {
     expect(
@@ -30,7 +30,7 @@ describe("describeConfigurationChanges", () => {
         ],
       } as CoordinatorBootstrapPlan),
     ).toEqual([
-      "Use /durable/bin/node for subsequent Dev source updates. This does not replace the running supervisor or restart Dev.",
+      "Use /durable/bin/node for subsequent legacy container source updates. This does not replace the running supervisor or restart the legacy container.",
     ]);
   });
   it("describes a listed change exactly like its legacy field", () => {
@@ -45,7 +45,7 @@ describe("describeConfigurationChanges", () => {
     expect(listed[0]).toContain("Candidate launcher cccccccccccc");
   });
 
-  it("shows everything a Dev boot-entry switch plan authorizes", () => {
+  it("shows everything a legacy container boot-entry switch plan authorizes", () => {
     const forward = {
       docker: "/fixture/docker",
       socket: "/fixture/docker.sock",
@@ -106,7 +106,7 @@ describe("describeConfigurationChanges", () => {
       describeConfigurationChanges({
         configurationChanges: [{ setting: "factoryGate", value: null }],
       } as CoordinatorBootstrapPlan),
-    ).toEqual(["Stop running Factory's checks around Dev restarts."]);
+    ).toEqual(["Stop running Factory's checks around legacy container restarts."]);
     expect(
       describeConfigurationChanges({
         configurationChanges: [{ setting: "unknown", value: 1 }],

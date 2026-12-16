@@ -10,14 +10,14 @@ import {
  */
 export function isImportableConversationHost(
   host: { serverId: string },
-  installation: ExecutionInstallation | null = readExecutionInstallation(),
+  installation: ExecutionInstallation | null = readExecutionInstallation("constraints"),
 ): boolean {
   return findInstallationEnvironment(installation, host.serverId)?.kind !== "container";
 }
 
 export function filterImportableConversationHosts<T extends { serverId: string }>(
   hosts: readonly T[],
-  installation: ExecutionInstallation | null = readExecutionInstallation(),
+  installation: ExecutionInstallation | null = readExecutionInstallation("constraints"),
 ): T[] {
   return hosts.filter((host) => isImportableConversationHost(host, installation));
 }

@@ -37,7 +37,6 @@ export const ru: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
@@ -1562,8 +1561,8 @@ export const ru: TranslationResources = {
       foldHint:
         "Потоков: {{count}}. Нажмите на число, чтобы развернуть их под этим рабочим пространством.",
       openQuestions: "Открытых вопросов: {{count}}",
-      migratedFromDevBadge: "Из Dev",
-      migratedFromDevTooltip: "Перенесено из прежнего контейнера Dev",
+      migratedFromDevBadge: "Импортировано",
+      migratedFromDevTooltip: "Импортированный диалог",
     },
     display: {
       showBackground: "Показать фоновые пространства",
@@ -2728,7 +2727,7 @@ export const ru: TranslationResources = {
       action: "Выйти во всех средах",
       title: "Выйти из Codex во всех средах?",
       message:
-        "Host выйдет из этого аккаунта ChatGPT, и вход будет отозван: Host и Dev потеряют доступ, пока вы не подключитесь снова.",
+        "Выход из этой учётной записи ChatGPT на Host отзовёт доступ всех связанных сеансов до следующего входа.",
       confirm: "Выйти везде",
     },
     checkUsage: "Проверять использование",

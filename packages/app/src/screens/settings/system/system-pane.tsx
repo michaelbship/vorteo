@@ -45,7 +45,7 @@ function RestartMenu({
   adapter: Adapter;
   target: SystemTarget;
   serverId: string;
-  label: "Host" | "Dev";
+  label: "Host";
 }) {
   const [visible, setVisible] = useState(false);
   const open = useCallback(() => setVisible(true), []);
@@ -270,15 +270,9 @@ export function SystemPane({
     },
     [adapter],
   );
-  const devAction = useCallback(
-    (action: SystemAction) => {
-      void adapter.runAction("container-daemon", action);
-    },
-    [adapter],
-  );
   const environments = useMemo(
-    () => [
-      ...(adapter.hostId
+    () =>
+      adapter.hostId
         ? [
             {
               name: "Host" as const,
@@ -309,49 +303,12 @@ export function SystemPane({
               ),
             },
           ]
-        : []),
-      ...(adapter.devId
-        ? [
-            {
-              name: "Dev" as const,
-              detailsRequestId: linkedTarget === "container-daemon" ? detailsRequestId : null,
-              ...adapter.devStatus,
-              pendingAction:
-                adapter.pendingUpdate?.serverId === adapter.devId
-                  ? adapter.pendingUpdate.action
-                  : undefined,
-              disabled: adapter.busy,
-              onAction: devAction,
-              restartMenu: (
-                <RestartMenu
-                  adapter={adapter}
-                  requestId={linkedTarget === "container-daemon" ? restartRequestId : null}
-                  target="container-daemon"
-                  serverId={adapter.devId}
-                  label="Dev"
-                />
-              ),
-              details: (
-                <EnvironmentDetails
-                  serverId={adapter.devId}
-                  requestId={linkedTarget === "container-daemon" ? restartRequestId : null}
-                  target="container-daemon"
-                  sourceCommit={
-                    adapter.state?.enrollmentStatus?.services.find(
-                      (service) => service.target === "container-daemon",
-                    )?.selectedSource
-                  }
-                />
-              ),
-            },
-          ]
-        : []),
-    ],
-    [adapter, hostAction, devAction, linkedTarget, restartRequestId, detailsRequestId],
+        : [],
+    [adapter, hostAction, linkedTarget, restartRequestId, detailsRequestId],
   );
   return (
     <SettingsSection title="System" testID="system-pane">
-      {!adapter.hostId && !adapter.devId ? (
+      {!adapter.hostId ? (
         <Text style={settingsStyles.rowHint}>
           Add a Host from the sidebar More menu to view its status.
         </Text>

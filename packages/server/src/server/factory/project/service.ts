@@ -28,7 +28,6 @@ import {
   factoryProjectSendThread,
   factoryProjectStatusSet,
   type ProjectFactoryInstructions,
-  type ProjectFactoryIssueAgentHost,
   type ProjectFactoryIssueAgents,
   type ProjectFactoryList,
   type ProjectFactoryRoleId,
@@ -112,13 +111,7 @@ import {
   type GhRunner,
 } from "./tick-gate.js";
 
-import {
-  devHostState,
-  NO_DEV_HOST,
-  readDevAgents,
-  type IssueAgentHosts,
-} from "./issue-agent-host.js";
-import { queueDeadline, readIssueQueue, type DevQueueAgents } from "./queue.js";
+import { queueDeadline, readIssueQueue } from "./queue.js";
 import {
   FACTORY_FOREMAN_UNADOPTED_CODE,
   FACTORY_ISSUE_UNTRUSTED_CODE,
@@ -232,8 +225,6 @@ export interface ProjectFactoryServiceInput {
   github?: FactoryGitHub;
   /** Accounts and their usage, for picking where new Factory agents start. */
   accounts?: FactoryAccounts;
-  /** Connected hosts, for finding Dev and its issue agents when issue agents run there. */
-  hosts?: () => IssueAgentHosts;
   /** Hash of the GitHub state a gated role reacts to; null wakes the agent. */
   fingerprint?: (role: GatedRole, repository: string) => Promise<string | null>;
   /**
@@ -247,13 +238,9 @@ export interface ProjectFactoryServiceInput {
   timeZone?: string;
 }
 
-/** Where a project's issue agents run; absent from older state means Dev. */
+/** Legacy value retained on the wire until the owner authorizes Host execution. */
 function issueAgentsIn(project: Pick<ProjectState, "workers">): ProjectFactoryIssueAgents {
   return project.workers.issueAgents ?? "dev";
-}
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 class ProjectFactoryError extends Error {
@@ -495,7 +482,6 @@ export class ProjectFactoryService {
       queueDeadline(
         readIssueQueue({
           repository: project.repository,
-          issueAgents: issueAgentsIn(project),
           ownClaims: new Set(
             Object.entries(project.claims ?? {}).flatMap(([issue, claim]) =>
               claim.status === "held" ? [Number(issue)] : [],
@@ -505,19 +491,6 @@ export class ProjectFactoryService {
           trusted: () => readTrustedAccounts(this.github(), project.repository),
           agents: () => this.input.agentStorage.list(),
           workspaceIds,
-          devAgents: async () => {
-            let host: ProjectFactoryIssueAgentHost | null;
-            try {
-              host = await queueDeadline(this.observedDev(project), "Dev host directory", 1_000);
-            } catch (error) {
-              return {
-                host: { serverId: null, unavailable: errorText(error) },
-                installation: this.installation(projectId),
-                agents: [],
-              };
-            }
-            return host ? this.devQueueAgents(projectId, host) : undefined;
-          },
           now,
         }),
         "Factory queue refresh",
@@ -543,61 +516,7 @@ export class ProjectFactoryService {
       return this.describe(record, undefined, error.message);
     }
     if (record.archivedAt) return this.describe(record, project, "This project is archived.");
-    const state = await this.describe(record, project, null);
-    const host = project ? await this.observedDev(project) : null;
-    return host ? { ...state, issueAgentHost: host } : state;
-  }
-
-  /**
-   * The Dev to report and read agents from. Placement and observation differ: issue agents
-   * started on Dev before a switch to host mode still run there, so whenever the owner's Dev
-   * host exists it is observed. In dev mode a missing Dev is reported as unavailable.
-   */
-  private async observedDev(
-    project: Pick<ProjectState, "workers">,
-  ): Promise<ProjectFactoryIssueAgentHost | null> {
-    const host = await this.devHost();
-    return host ?? (issueAgentsIn(project) === "dev" ? NO_DEV_HOST : null);
-  }
-
-  /** Dev's availability from this daemon's saved hosts, or null with none saved. */
-  private async devHost(): Promise<ProjectFactoryIssueAgentHost | null> {
-    if (!this.input.hosts)
-      return { serverId: null, unavailable: "this daemon cannot reach connected hosts" };
-    try {
-      return devHostState(await this.input.hosts().directory());
-    } catch (error) {
-      return {
-        serverId: null,
-        unavailable: `connected hosts could not be read: ${errorText(error)}`,
-      };
-    }
-  }
-
-  /** Dev's issue agents for the queue; when Dev cannot be read, none, with the reason. */
-  private async devQueueAgents(
-    projectId: string,
-    host: ProjectFactoryIssueAgentHost,
-  ): Promise<DevQueueAgents> {
-    const installation = this.installation(projectId);
-    if (host.unavailable || !host.serverId || !this.input.hosts)
-      return { host, installation, agents: [] };
-    try {
-      const agents = await queueDeadline(
-        readDevAgents({
-          hosts: this.input.hosts(),
-          serverId: host.serverId,
-          installation,
-          signal: AbortSignal.timeout(2_000),
-        }),
-        "Dev agent read",
-        2_000,
-      );
-      return { host, installation, agents };
-    } catch (error) {
-      const unavailable = `Dev's agents could not be read: ${errorText(error)}`;
-      return { host: { serverId: host.serverId, unavailable }, installation, agents: [] };
-    }
+    return this.describe(record, project, null);
   }
 
   async enable(request: {
@@ -1014,7 +933,9 @@ export class ProjectFactoryService {
           current.workers.workerProfileId = request.workerProfileId;
         if (request.reviewerProfileId !== undefined)
           current.workers.reviewerProfileId = request.reviewerProfileId;
-        if (request.issueAgents !== undefined) current.workers.issueAgents = request.issueAgents;
+        if (request.issueAgents === "dev")
+          throw new ProjectFactoryError("Only Host issue agents are supported.");
+        if (request.issueAgents === "host") current.workers.issueAgents = "host";
         if (!request.role) return;
         if (current.mode === "lean")
           throw new ProjectFactoryError(
@@ -1430,6 +1351,10 @@ export class ProjectFactoryService {
       const project = await this.requireConfiguredProject(request.projectId);
       if (!project.enabled)
         throw new ProjectFactoryError("Turn on Factory for this project first.");
+      if (project.mode !== "lean" && project.workers.issueAgents !== "host")
+        throw new ProjectFactoryError(
+          "Approve issue agents on this host in Factory settings before claiming issues.",
+        );
       // Intake trust comes first, so an issue nobody trusted approved never gets a branch, and
       // the Foreman's next claim on a running issue refuses once an outside edit lands. Any
       // read that fails refuses: unreadable is never trusted.

@@ -55,7 +55,7 @@ test("recovery copy preserves the failed history and distinguishes rollback", ()
     }),
   ).toBe("The installed helper is verified. The earlier failure remains in history.");
   expect(helperReviewSummary({ ...pending, operation: "native-helper-rollback" })).toBe(
-    "Restore the reviewed helper release. Host and Dev agents keep running; browser permissions stay unchanged.",
+    "Restore the reviewed helper release. Running agents continue; browser permissions stay unchanged.",
   );
 });
 

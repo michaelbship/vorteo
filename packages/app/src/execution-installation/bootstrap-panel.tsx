@@ -488,8 +488,8 @@ function BootstrapRequestCard({
     <View style={bootstrapCardStyle(historical)} testID={`coordinator-bootstrap-${request.id}`}>
       <CoordinatorStatus request={request} checking={checking} />
       <Text style={styles.text}>
-        Update the installation coordinator. Installation controls will briefly reconnect; Host and
-        Dev tasks keep running.{" "}
+        Update the installation coordinator. Installation controls will briefly reconnect; Running
+        tasks continue.{" "}
         {request.plan.hostRequestsAfter
           ? "This also enables automatic approval for trusted Host requests."
           : approvalDescription}
@@ -497,7 +497,7 @@ function BootstrapRequestCard({
       {checking ? (
         <Text accessibilityLiveRegion="polite" style={styles.text}>
           Host is processing your decision. Approval verifies the prepared release files and can
-          take several minutes. Do not submit it again. Host and Dev tasks keep running.
+          take several minutes. Do not submit it again. Running tasks continue.
         </Text>
       ) : null}
       <Button variant="ghost" onPress={toggle} {...disclosureProps(details)}>
@@ -511,7 +511,7 @@ function BootstrapRequestCard({
           {request.plan.automaticRecovery === "restore-previous" ? (
             <Text style={styles.text}>
               If the updater stalls for three minutes or replacement fails, the system stops only
-              that updater and restores the verified previous coordinator. Host and Dev tasks keep
+              that updater and restores the verified previous coordinator. Running tasks keep
               running; the failed update is not retried.
             </Text>
           ) : null}

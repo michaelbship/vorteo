@@ -590,7 +590,7 @@ function SystemAdvancedGroup({
       <InstallationSystemAdvanced />
       <SettingsSection title="Installation overview">
         <Text selectable style={settingsStyles.rowHint}>
-          Read-only projects, workspaces and agents across Host and Dev are available at
+          Read-only projects, workspaces and agents on this installation are available at
           /api/installation/overview. Scripts need a dedicated observer credential issued by Host.
         </Text>
       </SettingsSection>

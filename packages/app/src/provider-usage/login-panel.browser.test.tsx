@@ -43,11 +43,6 @@ vi.mock("@/utils/copy-to-clipboard", () => ({ copyToClipboard: vi.fn() }));
 vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: vi.fn() }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 vi.mock("./refresh-after-sign-in", () => ({ useRefreshAfterSignIn: () => undefined }));
-vi.mock("./codex-adoption", () => ({
-  CodexAdoptionSection: () => null,
-  useCodexAdoptionOffered: () => false,
-  useCodexSwitchOffered: () => false,
-}));
 vi.mock("./use-provider-login", () => ({
   useProviderLogin: vi.fn(),
   useSharedInstallationSignIn: vi.fn(),
@@ -315,7 +310,6 @@ test("allows direct Home Host Antigravity sign-in on a Host-only installation an
   );
   const gate = container.querySelector('[data-testid="provider-login-installation-unsupported"]');
   expect(gate).not.toBeNull();
-  expect(gate?.textContent).toContain("migrating off the legacy Dev container");
   expect(container.querySelector('[data-testid="provider-login-panel"]')).toBeNull();
 });
 

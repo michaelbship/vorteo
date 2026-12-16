@@ -1747,6 +1747,8 @@ export class HostRuntimeStore {
   private hostListVersion = 0;
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
+  // Retain the retired profile on disk without starting a runtime or advertising it as a target.
+  private retiredProfiles: HostProfile[] = [];
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
@@ -1882,6 +1884,13 @@ export class HostRuntimeStore {
         if (profiles.length !== normalizedProfiles.length) {
           shouldPersistHosts = true;
         }
+      }
+      const retiredId = readExecutionInstallation("constraints")?.environments.find(
+        (entry) => entry.kind === "container",
+      )?.serverId;
+      if (retiredId) {
+        this.retiredProfiles = profiles.filter((profile) => profile.serverId === retiredId);
+        profiles = profiles.filter((profile) => profile.serverId !== retiredId);
       }
       this.hosts = profiles;
       this.replicaCache.setHosts(profiles.map((profile) => profile.serverId));
@@ -2119,8 +2128,6 @@ export class HostRuntimeStore {
         appearance: { ...profile.appearance, badgeDisplay: "name" as const },
       };
     });
-    // Publish both identities together. An initially offline container must not
-    // leave the new-workspace selector with the host as its only known target.
     this.setHostsAndSync(profiles);
     await this.persistHosts();
   }
@@ -2505,7 +2512,10 @@ export class HostRuntimeStore {
   }
 
   private async persistHosts(hosts = this.hosts): Promise<void> {
-    await this.storage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify(hosts));
+    const retained = this.retiredProfiles.filter(
+      (entry) => !hosts.some((host) => host.serverId === entry.serverId),
+    );
+    await this.storage.setItem(REGISTRY_STORAGE_KEY, JSON.stringify([...hosts, ...retained]));
   }
 
   private emitHostList(): void {

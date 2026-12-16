@@ -129,11 +129,11 @@ A Dev `auth.json` that already holds a refresh token came from a sign-in made in
 
 Unverified until the owner's live sign-in check: the lifetime and `exp` claim of ChatGPT access tokens (a token without a readable `exp` is not projected), whether `account/read` with `refreshToken: true` always rotates the grant, and how Dev Codex behaves when its access token is rejected before a newer projection arrives. An account whose Codex config selects keyring storage has no `auth.json` on the Host and reports that it needs sign-in.
 
-#### Adopting a legacy Codex account
+#### Compatibility with earlier Codex sign-ins
 
 A Codex definition from before the installation managed Codex has an `accountId` and no `accountSetup`. When its Host binding is already a managed Host account (`codex-account-<uuid>`, whose Host entry records the same `installationAccountId`), the coordinator can adopt it in place. Dev keeps its legacy binding, its own `CODEX_HOME` and its thread history, so native resume, profiles, Dev's default provider, schedules and provider-secret targets keep working unchanged. Shared settings do not change. The coordinator projects the Host's access-only grant into that existing home's `auth.json`, and the Host becomes the only refresh writer.
 
-Only the owner starts or ends an adoption, through owner routes behind the owner Origin and session gate; no daemon route, RPC, tool or CLI can. A legacy Codex account's connection dialog shows the control when the coordinator has these routes:
+Reconnect opens the Host account directly. It does not offer to switch a container to the Host sign-in or start a separate container login. For an existing binding the app reads the earlier status so an account already managed by the installation keeps its sign-in. Older coordinators retain the following owner routes for compatibility.
 
 - `POST /api/installation/owner/codex/signin/adoptions` with `{}` lists every legacy Codex definition as `{ definitionId, eligible, reason, adoption }`. `reason` is the plain reason it cannot be adopted as things stand, or null.
 - `adopt` and `unadopt` take `{ definitionId }` and return `{ adoption }`. A record that ends `failed` answers 409 with `{ error, adoption }`, where `error` is its plain reason; a second adoption while one runs answers 409 with "Another Codex account is switching to the Host's sign-in. Wait for it to finish."; anything else answers 409 with a fixed message, so no exception text reaches a reply or a log.
@@ -175,7 +175,7 @@ A shared provider definition stores `policy.enabled` only when the owner sets it
 
 This is the required contract for provider accounts on an installation.
 
-- An account connects once to the installation. Host and Dev use that same verified provider account by default, and the connection flow has no environment choice. An explicit exclusion, set after connection, is the only reason to disable it in one environment. Keep the existing profile selector for environment, account and profile; never silently substitute another account.
+- An account connects once to the installation. The Host uses that verified account. The connection flow has no environment choice. Older paired installations may still have synchronization obligations until migration completes. An explicit exclusion, set after connection, is the only reason to disable it in one environment. Keep the existing profile selector for environment, account and profile; never silently substitute another account.
 - A connection is ready only after every non-excluded environment verifies the account. An offline environment leaves synchronization pending and resumes when it returns, without a second sign-in or a duplicate account record.
 - Credential payloads stay out of shared settings, browser state, logs and source control. Only the selected account's authentication moves, through the installation's authenticated transport; daemon, coordinator, Docker and unrelated Host credentials never do.
 - One refresh writer per rotating credential: the Host. Copying an authentication file once is not lasting synchronization.

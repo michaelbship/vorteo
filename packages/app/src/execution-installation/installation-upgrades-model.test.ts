@@ -97,7 +97,7 @@ describe("safety snapshots", () => {
     expect(snapshotReasonLabel(snapshot)).toBe("Before upgrade to release-26.10.3002");
     expect(snapshotReasonLabel({ ...snapshot, reason: "owner" })).toBe("Taken by owner");
     expect(snapshotPartsSummary(snapshot)).toBe(
-      "Installation coordinator state, Dev container home",
+      "Installation coordinator state, Legacy container home",
     );
   });
 
@@ -113,8 +113,10 @@ describe("safety snapshots", () => {
     expect(plan.parts).toEqual(["coordinator-state", "dev-home"]);
     expect(plan.title).toBe("Restore the snapshot from Oct 30?");
     expect(plan.message).toContain("Installation coordinator state: /var/vorteo/coordinator");
-    expect(plan.message).toContain("Dev container home: docker:vorteo-dev:/home/dev");
-    expect(plan.message).toContain("Running agents on the Host and in Dev are interrupted");
+    expect(plan.message).toContain("Legacy container home: docker:vorteo-dev:/home/dev");
+    expect(plan.message).toContain(
+      "Running agents on the Host and in the legacy container are interrupted",
+    );
     expect(plan.message).toContain("disconnects for a minute or two");
   });
 
@@ -401,7 +403,7 @@ describe("release upgrades", () => {
   });
 
   it("explains approval with and without Dev", () => {
-    expect(upgradeApprovalText(true)).toContain("recreates the Dev container");
+    expect(upgradeApprovalText(true)).toContain("recreates the legacy container");
     expect(upgradeApprovalText(false)).not.toContain("Dev");
     expect(upgradeApprovalText(false)).toContain("takes a safety snapshot");
   });
