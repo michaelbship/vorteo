@@ -48,6 +48,7 @@ type LocalStatusResponse struct {
 	ActivePeers          int                       `json:"activePeers"`
 	Peers                []LocalPeerSummary        `json:"peers,omitempty"`
 	Draining             bool                      `json:"draining"`
+	CanCancelRunning     bool                      `json:"canCancelRunning"`
 	LocalPaused          bool                      `json:"localPaused"`
 	BatteryPaused        bool                      `json:"batteryPaused"`
 	PauseOnBattery       bool                      `json:"pauseOnBattery"`
@@ -110,6 +111,7 @@ func (d *NodeDaemon) StartLocalControl(ctx context.Context, sockPath string) err
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /local/status", d.handleLocalStatus)
 	mux.HandleFunc("POST /local/pause", d.handleLocalPause)
+	mux.HandleFunc("POST /local/cancel-running", d.handleLocalCancelRunning)
 	mux.HandleFunc("POST /local/preferences", d.handleLocalPreferences)
 	mux.HandleFunc("POST /local/update", d.handleLocalUpdate)
 
@@ -171,6 +173,7 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		Peers:                peers,
 		Draining:             ps.Draining,
 		LocalPaused:          ps.LocalPaused,
+		CanCancelRunning:     true,
 		BatteryPaused:        batteryPaused,
 		PauseOnBattery:       cfg.PauseOnBattery,
 		KeepAwakeOnAC:        cfg.KeepAwakeOnAC,
@@ -205,6 +208,22 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 }
 
 func (d *NodeDaemon) handleLocalStatus(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, d.buildLocalStatus())
+}
+
+func (d *NodeDaemon) handleLocalCancelRunning(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		JobIDs []string `json:"jobIds"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
+	if decoder.Decode(&req) != nil || decoder.Decode(new(any)) != io.EOF || len(req.JobIDs) == 0 {
+		writeJSONError(w, http.StatusBadRequest, "confirmed running job IDs required")
+		return
+	}
+	if err := d.Scheduler.CancelLocalRunning(req.JobIDs); err != nil {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, d.buildLocalStatus())
 }
 

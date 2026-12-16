@@ -710,6 +710,29 @@ struct WorkerPopoverView: View {
 
     // MARK: - Queue Controls (high-contrast readable action button)
 
+    private func queueButton(_ title: String, icon: String, color: Color,
+                             compact: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: compact ? 5 : 8) {
+                Image(systemName: icon).font(.system(size: compact ? 10 : 12, weight: .bold))
+                Text(title).font(.system(size: compact ? 12 : 12.5, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                if !compact {
+                    Spacer()
+                    if vm.isBusy { ProgressView().controlSize(.small).tint(.white) }
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, compact ? 6 : 12)
+            .frame(maxWidth: .infinity, minHeight: 31)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(color))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
+    }
+
     private func queueControlSection(_ st: LocalStatusResponse) -> some View {
         let isPaused = st.isLocallyPaused
         let bgColor = isPaused
@@ -717,33 +740,20 @@ struct WorkerPopoverView: View {
             : Color(red: 0.72, green: 0.35, blue: 0.08)
 
         return VStack(alignment: .leading, spacing: 6) {
-            Button(action: { vm.toggleManualPause() }) {
-                HStack(spacing: 8) {
-                    Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 12, weight: .bold))
-                    Text(isPaused ? "Resume Job Queue" : "Pause Job Queue")
-                        .font(.system(size: 12.5, weight: .semibold))
-                    Spacer()
-                    if vm.isBusy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(.white)
+            HStack(spacing: 8) {
+                queueButton(isPaused ? "Resume Job Queue" : "Pause Job Queue",
+                            icon: isPaused ? "play.fill" : "pause.fill", color: bgColor,
+                            compact: isPaused, action: vm.toggleManualPause)
+                if isPaused {
+                    let ids = st.runningJobIDs
+                    queueButton("Cancel Running Jobs", icon: "stop.fill",
+                                color: Color(red: 0.77, green: 0.18, blue: 0.19), compact: true) {
+                        vm.confirmCancelRunningJobs(ids)
                     }
+                    .disabled(st.canCancelRunning != true || ids.isEmpty || ids.count != st.activeJobs)
+                    .help(st.canCancelRunning == true ? "Cancel running jobs and leave queued jobs paused" : "Update Vorteo Node to cancel running jobs")
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .frame(maxWidth: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(bgColor)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5)
-                )
             }
-            .buttonStyle(.plain)
             .disabled(vm.isBusy)
 
             if st.draining {

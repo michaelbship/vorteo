@@ -99,6 +99,20 @@ final class WorkerViewModel: ObservableObject {
         }
     }
 
+    func confirmCancelRunningJobs(_ ids: [String]) {
+        guard !isBusy, !ids.isEmpty, status?.isLocallyPaused == true else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = ids.count == 1 ? "Cancel 1 running job?" : "Cancel \(ids.count) running jobs?"
+        alert.informativeText = "Unfinished work may be lost. The queue will stay paused and queued jobs will be kept."
+        alert.addButton(withTitle: "Keep Running").keyEquivalent = "\r"
+        let cancel = alert.addButton(withTitle: "Cancel Running Jobs")
+        cancel.hasDestructiveAction = true
+        cancel.keyEquivalent = ""
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        performControlPost(path: "/local/cancel-running", payload: ["jobIds": ids])
+    }
+
     func toggleManualPause() {
         guard let current = status else { return }
         let nextPaused = !current.isLocallyPaused

@@ -126,6 +126,7 @@ type panelAction struct {
 	Enabled       bool
 	Name          string
 	ConfirmedJobs *jobCounts
+	JobIDs        []string
 }
 
 func (a *TrayApp) perform(ctx context.Context, action panelAction) error {
@@ -153,6 +154,10 @@ func (a *TrayApp) perform(ctx context.Context, action panelAction) error {
 	switch action.Action {
 	case "name":
 		return a.client.Rename(ctx, action.Name)
+	case "cancel-running":
+		if status.CanCancelRunning && status.LocalPaused && len(action.JobIDs) > 0 {
+			return a.client.post(ctx, "/local/cancel-running", map[string][]string{"jobIds": action.JobIDs})
+		}
 	case "pause":
 		return a.client.SetPaused(ctx, action.Enabled)
 	case "battery":

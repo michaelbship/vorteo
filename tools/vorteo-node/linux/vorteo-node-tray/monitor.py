@@ -62,9 +62,11 @@ CSS = b"""
 #monitor button:hover { background:rgba(255,255,255,.08); }
 #monitor button:disabled { opacity:.48; }
 #monitor button.pause { background:#ba5917; padding:8px 12px; }
-#monitor button.resume { background:#24834d; padding:8px 12px; }
-#monitor button.pause label, #monitor button.resume label { font-size:13px; font-weight:bold; color:#fff; }
-#monitor button.pause:hover, #monitor button.resume:hover { opacity:.88; }
+#monitor button.resume { background:#24834d; padding:8px 5px; }
+#monitor button.stop-jobs { background:#c42e30; padding:8px 5px; }
+#monitor button.resume label, #monitor button.stop-jobs label { font-size:12px; font-weight:bold; color:#fff; }
+#monitor button.pause label { font-size:13px; font-weight:bold; color:#fff; }
+#monitor button.pause:hover, #monitor button.resume:hover, #monitor button.stop-jobs:hover { opacity:.88; }
 #monitor separator { background:#544f4c; min-height:1px; min-width:1px; }
 #monitor progressbar trough, #monitor progressbar progress { min-height:4px; background:#514d4b; border:0; border-radius:4px; }
 #monitor progressbar progress { background:#279ff4; }
@@ -458,7 +460,7 @@ def live_job(job, hosts, now):
     return job_row(job["command"] or job["jobId"], " · ".join(details), elapsed, tint)
 
 
-def jobs(s, summary, content):
+def jobs(s, summary, content, monitor):
     running, queued = s["activeJobs"], s["queuedJobs"]
     paused = s["localPaused"] or s["batteryPaused"] or s["draining"]
     put(summary, chip(f"{running} running", "blue" if running else ""))
@@ -467,9 +469,20 @@ def jobs(s, summary, content):
     if content is None:
         return
     resume = s["localPaused"]
-    pause = put(content, button("▶   Resume Job Queue" if resume else "Ⅱ   Pause Job Queue",
-                                lambda: send("pause", Enabled=not resume), "resume" if resume else "pause"))
-    pause.get_child().set_xalign(0)
+    if resume:
+        actions = put(content, box(gap=8))
+        actions.set_homogeneous(True)
+        put(actions, button("▶  Resume Job Queue", lambda: send("pause", Enabled=False), "resume"), True)
+        ids = [job["jobId"] for job in s.get("jobs", []) if job["state"] in ("running", "paused")]
+        enabled = bool(s.get("canCancelRunning") and ids and len(ids) == running)
+        stop = put(actions, button("■  Cancel Running Jobs",
+                                  lambda: monitor.modal(lambda: monitor.cancel_running(ids)),
+                                  "stop-jobs", enabled), True)
+        if not s.get("canCancelRunning"):
+            stop.set_tooltip_text("Update Vorteo Node to cancel running jobs")
+    else:
+        pause = put(content, button("Ⅱ   Pause Job Queue", lambda: send("pause", Enabled=True), "pause"))
+        pause.get_child().set_xalign(0)
     if s["batteryPaused"] or s["draining"]:
         put(content, label("Held on battery" if s["batteryPaused"] else "Draining for the Host", "muted"))
     if s.get("jobs"):
@@ -699,6 +712,20 @@ class Monitor(Gtk.Window):
             send("name", Name=name.get_text().strip())
         dialog.destroy()
 
+    def cancel_running(self, ids):
+        noun = "job" if len(ids) == 1 else "jobs"
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, message_type=Gtk.MessageType.WARNING,
+                                   text=f"Cancel {len(ids)} running {noun}?")
+        dialog.format_secondary_text("Unfinished work may be lost. The queue will stay paused and queued jobs will be kept.")
+        dialog.add_button("Keep Running", Gtk.ResponseType.CANCEL)
+        stop = dialog.add_button("Cancel Running Jobs", Gtk.ResponseType.OK)
+        stop.get_style_context().add_class("destructive-action")
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        approved = dialog.run() == Gtk.ResponseType.OK
+        dialog.destroy()
+        if approved:
+            send("cancel-running", JobIDs=ids)
+
     def confirm(self, action):
         s = self.snapshot["Status"]
         count = s["activeJobs"] + s["queuedJobs"]
@@ -812,7 +839,7 @@ class Monitor(Gtk.Window):
             if name == "Stats" and s:
                 stats(self.snapshot, summary, content)
             elif name == "Jobs" and s:
-                jobs(s, summary, content)
+                jobs(s, summary, content, self)
             elif name == "History":
                 self.render_history(summary, content)
             elif name == "Preferences":
