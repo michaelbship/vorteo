@@ -465,6 +465,33 @@ export class AgentStorage {
     await this.queueRecordWrite(record);
   }
 
+  /** Decide against the latest queued record so a detach or re-pin always wins. */
+  async pinAttachedNode(
+    agentId: string,
+    nodeId: string,
+    fingerprint: string,
+  ): Promise<{ fingerprint: string; created: boolean }> {
+    await this.load();
+    let result: { fingerprint: string; created: boolean } | undefined;
+    await this.queueRecordMutation(agentId, (current) => {
+      if (!current?.config?.attachedNodeIds?.includes(nodeId)) return null;
+      const pins = current.config.attachedNodeFingerprints;
+      const existing = pins?.[nodeId];
+      if (existing) {
+        result = { fingerprint: existing, created: false };
+        return null;
+      }
+      result = { fingerprint, created: true };
+      return {
+        ...current,
+        config: { ...current.config, attachedNodeFingerprints: { ...pins, [nodeId]: fingerprint } },
+        updatedAt: new Date(Math.max(Date.now(), Date.parse(current.updatedAt) + 1)).toISOString(),
+      };
+    });
+    if (!result) throw new Error(`Node "${nodeId}" is no longer attached to thread ${agentId}.`);
+    return result;
+  }
+
   /** Recovery owns only its intent/status fields. Changed custody cancels this attempt. */
   async updateRestartRecovery(
     expected: StoredAgentRecord,

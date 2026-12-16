@@ -104,6 +104,15 @@ describe("registerExecutionNodeTools", () => {
     expect(fakeRegistry.refreshNodesByIds).toHaveBeenCalledWith(["node_m5", "node_studio"]);
     expect(fakeRegistry.refreshNodes).not.toHaveBeenCalled();
 
+    const lookup = vi.spyOn(fakeRegistry, "getNode").mockResolvedValueOnce(null);
+    const refused = await handlers.get("node_status")!.handler({ refresh: true });
+    expect(refused.structuredContent).toMatchObject({
+      refusedNodes: [{ nodeId: "node_m5", reason: expect.any(String) }],
+      nodes: [{ nodeId: "node_studio" }],
+    });
+    expect(fakeRegistry.refreshNodesByIds).toHaveBeenLastCalledWith(["node_studio"]);
+    lookup.mockRestore();
+
     // Attached node succeeds with full attribution
     await handlers.get("node_exec")!.handler({
       nodeId: "node_studio",
@@ -674,6 +683,7 @@ describe("registerExecutionNodeTools", () => {
     expect(status.structuredContent).toEqual({
       primaryNodeId: null,
       attachedNodeIds: ["node_m5"],
+      refusedNodes: [{ nodeId: "node_m5", reason: expect.stringMatching(/fingerprint changed/) }],
       nodes: [],
     });
   });

@@ -303,25 +303,22 @@ export function registerExecutionNodeTools(
     async (input: { nodeId?: string; refresh?: boolean }) => {
       if (input.nodeId) await assertAllowedNode(input.nodeId);
       const attached = getAttachedNodeIds();
-      // Listing is a use too: an attached Node with no pin is pinned now, and one that cannot
-      // be pinned, or whose certificate no longer matches its pin, is left out of the list.
-      const usable = new Set<string>();
-      for (const nodeId of attached) {
-        const pins = scope.resolveScope?.()?.attachedNodeFingerprints;
-        const allowed = await verifyPinnedFingerprint(
-          registry,
-          nodeId,
-          pins,
-          scope.pinNodeOnFirstUse,
-        ).then(
-          () => true,
-          () => false,
-        );
-        if (allowed) usable.add(nodeId);
+      const usable: string[] = [];
+      const refusedNodes: { nodeId: string; reason: string }[] = [];
+      for (const nodeId of input.nodeId ? [input.nodeId] : attached) {
+        try {
+          if (!input.nodeId) await assertAllowedNode(nodeId);
+          usable.push(nodeId);
+        } catch (error) {
+          refusedNodes.push({
+            nodeId,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
       const current = scope.resolveScope?.();
-      const rawNodes = await resolveStatusNodes(registry, input, attached);
-      const nodes = rawNodes.filter((n) => usable.has(n.nodeId));
+      const rawNodes = await resolveStatusNodes(registry, input, usable);
+      const nodes = rawNodes.filter((n) => usable.includes(n.nodeId));
       const primaryNodeId =
         current?.primaryNodeId && attached.includes(current.primaryNodeId)
           ? current.primaryNodeId
@@ -331,6 +328,7 @@ export function registerExecutionNodeTools(
         structuredContent: ensureValidJson({
           primaryNodeId,
           attachedNodeIds: attached,
+          ...(refusedNodes.length ? { refusedNodes } : {}),
           nodes,
         }),
       };

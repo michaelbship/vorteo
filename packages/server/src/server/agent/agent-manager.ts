@@ -9196,7 +9196,7 @@ export class AgentManager {
    * returns the pin. An attachment normally gets its pin when it is made; one without (a thread
    * from before pinning) gets it here, once, and is then held to it like any other.
    *
-   * - Concurrent first calls share one attempt, so they end with one pin.
+   * - Concurrent first calls run in order, so they end with one pin.
    * - The pin is stored before this resolves: in the live thread's saved snapshot, or in the
    *   stored record of an unloaded parent.
    * - A child takes its parent's pin, pinning the parent first if need be, so parent and child
@@ -9210,22 +9210,17 @@ export class AgentManager {
     nodeId: string,
     readFingerprint: () => Promise<string | null>,
   ): Promise<string> {
-    return this.sharedFirstUsePin(agentId, nodeId, readFingerprint, new Set());
-  }
-
-  private sharedFirstUsePin(
-    agentId: string,
-    nodeId: string,
-    readFingerprint: () => Promise<string | null>,
-    seen: Set<string>,
-  ): Promise<string> {
-    const key = `${agentId}\0${nodeId}`;
-    const inFlight = this.firstUseNodePins.get(key);
-    if (inFlight) return inFlight;
-    const attempt = this.takeFirstUsePin(agentId, nodeId, readFingerprint, seen).finally(() => {
-      this.firstUseNodePins.delete(key);
-    });
-    this.firstUseNodePins.set(key, attempt);
+    // Serialize first uses per Node, walking the entire parent chain inside one
+    // attempt. Even simultaneous calls from opposite ends of a cycle cannot
+    // wait on each other's promises.
+    const previous = this.firstUseNodePins.get(nodeId);
+    const attempt = (previous ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.takeFirstUsePin(agentId, nodeId, readFingerprint, new Set()))
+      .finally(() => {
+        if (this.firstUseNodePins.get(nodeId) === attempt) this.firstUseNodePins.delete(nodeId);
+      });
+    this.firstUseNodePins.set(nodeId, attempt);
     return attempt;
   }
 
@@ -9249,19 +9244,34 @@ export class AgentManager {
     const parentId = await this.knownParentId(live ?? stored);
     // A child is held to its parent's pin. The parent's own first use reads the registry.
     const fingerprint = parentId
-      ? await this.sharedFirstUsePin(parentId, nodeId, readFingerprint, seen)
+      ? await this.takeFirstUsePin(parentId, nodeId, readFingerprint, seen)
       : await readFingerprint();
     if (!fingerprint) {
       throw new Error(
         `Node "${nodeId}" is not registered on this Host, so its certificate cannot be pinned. Nothing was run on it.`,
       );
     }
-    await this.storeFirstUsePin(agentId, nodeId, fingerprint);
-    this.logger.info(
-      { agentId, nodeId, fingerprint: fingerprint.slice(0, 12) },
-      "Pinned a Node's certificate on first use",
-    );
-    return fingerprint;
+    return this.runLifecycleMutation(agentId, async () => {
+      const current = this.agents.get(agentId);
+      if (current && !current.config.attachedNodeIds?.includes(nodeId)) {
+        throw new Error(`Node "${nodeId}" is no longer attached to thread ${agentId}.`);
+      }
+      const saved = await this.requireRegistry().pinAttachedNode(agentId, nodeId, fingerprint);
+      // Only expose a pin to other tools once it is durable.
+      if (current) {
+        current.config.attachedNodeFingerprints = {
+          ...current.config.attachedNodeFingerprints,
+          [nodeId]: saved.fingerprint,
+        };
+      }
+      if (saved.created) {
+        this.logger.info(
+          { agentId, nodeId, fingerprint: saved.fingerprint.slice(0, 12) },
+          "Pinned a Node's certificate on first use",
+        );
+      }
+      return saved.fingerprint;
+    });
   }
 
   /** The thread's parent, when this Host still has that thread live or stored. */
@@ -9272,44 +9282,6 @@ export class AgentManager {
     if (!parentId) return null;
     if (this.agents.has(parentId)) return parentId;
     return (await this.registry?.get(parentId)) ? parentId : null;
-  }
-
-  /** Writes the pin and saves it before returning; a failed save takes the pin back. */
-  private async storeFirstUsePin(agentId: string, nodeId: string, fingerprint: string) {
-    const live = this.agents.get(agentId);
-    if (live) {
-      // The thread may have changed while the certificate was being read.
-      if (!(live.config.attachedNodeIds ?? []).includes(nodeId)) {
-        throw new Error(`Node "${nodeId}" is no longer attached to thread ${agentId}.`);
-      }
-      const before = live.config.attachedNodeFingerprints;
-      if (before?.[nodeId]) return;
-      live.config.attachedNodeFingerprints = { ...before, [nodeId]: fingerprint };
-      try {
-        await this.persistSnapshot(live);
-      } catch (error) {
-        live.config.attachedNodeFingerprints = before;
-        throw error;
-      }
-      return;
-    }
-    const registry = this.requireRegistry();
-    const record = await registry.get(agentId);
-    if (!record?.config || !(record.config.attachedNodeIds ?? []).includes(nodeId)) {
-      throw new Error(`Node "${nodeId}" is no longer attached to thread ${agentId}.`);
-    }
-    if (record.config.attachedNodeFingerprints?.[nodeId]) return;
-    await registry.upsert({
-      ...record,
-      config: {
-        ...record.config,
-        attachedNodeFingerprints: {
-          ...record.config.attachedNodeFingerprints,
-          [nodeId]: fingerprint,
-        },
-      },
-      updatedAt: this.nextStoredUpdatedAt(record),
-    });
   }
 
   private async readParentNodeScope(

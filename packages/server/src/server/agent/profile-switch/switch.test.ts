@@ -5535,6 +5535,14 @@ test("an attached Node with no certificate pin is pinned on first use, and held 
     await expect(run("node-gone")).rejects.toThrow(/not registered/);
     expect(await pins(thread.id)).toBeUndefined();
 
+    const cyclic = await create();
+    await manager.updateAgentMetadata(cyclic.id, {
+      labels: { [PARENT_AGENT_ID_LABEL]: cyclic.id },
+      attachedNodeIds: ["node-m5"],
+    });
+    await expect(runOn(cyclic.id)("node-m5")).rejects.toThrow(/own ancestor/);
+    expect(await pins(cyclic.id)).toBeUndefined();
+
     // Two first calls at once take one pin, stored before either runs anything.
     await Promise.all([run("node-m5"), run("node-m5")]);
     expect(await pins(thread.id)).toEqual({ "node-m5": original });
