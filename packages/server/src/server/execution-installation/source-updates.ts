@@ -358,6 +358,14 @@ function publishedCommandSentence(stderr: string): string {
   return parts.length > 0 ? ` ${parts.join(" ")}` : "";
 }
 
+/**
+ * Why Dev repair cannot be prepared without Host source updates. Dev's ordinary source updates
+ * do not need them and keep working; Dev itself is being retired, so the repair is not rebuilt
+ * for the installer's layout.
+ */
+const DEV_REPAIR_UNAVAILABLE =
+  "Dev repair is unavailable on this installation: it rebuilds Dev's source from Host source updates, which this installation does not use. Dev source updates still install, and Dev keeps its current build until then.";
+
 export class InstallationSourceUpdates {
   private readonly directory: string;
   private readonly candidateEvidence = new Map<
@@ -464,6 +472,9 @@ export class InstallationSourceUpdates {
   captureDevRepair(contributions: SourceContribution[]): DevRepairCapture {
     if (this.target !== "container-daemon")
       throw new RestartRequestError("Owner source repair is limited to Dev");
+    // A repair rebuilds Dev's source from the Host's source update receipt and repository.
+    // An installation without Host source updates, the standard layout, has neither.
+    if (!this.config.sourceUpdates) throw new RestartRequestError(DEV_REPAIR_UNAVAILABLE);
     const hostReleaseDirectory = realpathSync(this.hostSettings().currentReleaseLink);
     const host = ReceiptSchema.parse(
       JSON.parse(

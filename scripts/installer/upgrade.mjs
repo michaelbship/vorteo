@@ -24,6 +24,7 @@ import {
   lstatSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   utimesSync,
@@ -374,6 +375,10 @@ function label(side) {
   return side?.revision ? side.revision.slice(0, 12) : "an unknown release";
 }
 
+/** Said in the plan and at the end, so a Dev the upgrade never touches is not a surprise. */
+const DEV_UNMANAGED =
+  "Dev is not an installer-made deployment; it stays exactly as it is on its current build";
+
 export function summarizeUpgrade(plan) {
   const lines = [];
   if (plan.upgrade) {
@@ -389,6 +394,7 @@ export function summarizeUpgrade(plan) {
         ? "Restart the Host daemon and coordinator, then recreate Dev on the new image; running agent turns stop and agents resume later"
         : "Restart the Host daemon and coordinator; running agent turns stop and agents resume later",
     );
+    if (plan.devUnmanaged) lines.push(DEV_UNMANAGED);
     if (plan.devContainer && plan.to.release && plan.offlineDevUpdate)
       lines.push(
         "Leave Dev untouched when it cannot be reached; the coordinator updates it once it reconnects and is idle",
@@ -597,6 +603,7 @@ export async function createUpgradePlan(
     from: { version: installed.version, revision: installed.revision, release: installed.release },
     to: { version: target.version, revision: target.revision, release: target.release },
     devContainer: dev.enabled,
+    ...(dev.unmanaged ? { devUnmanaged: true } : {}),
     ...(dev.revision ? { devLifecycleRevision: dev.revision } : {}),
     ...(conversion ? { conversion } : {}),
     updatePolicy: target.updatePolicy,
@@ -1130,14 +1137,19 @@ async function settingsStep(s) {
  * Stops `service` and returns only once its manager confirms it no longer runs. The callers
  * edit files the service writes, so a stop that cannot be confirmed throws instead.
  */
+const STOP_WAIT_POLLS = 180;
+
 async function stopService(s, service) {
   const { manager } = s;
   await manager.stop(service);
   if (manager.kind !== "launchd") return;
   // launchd unloads after bootout returns, and bootstrapping the label sooner fails. It kills a
-  // job that ignores the stop after 20 seconds, so one still loaded after 30 has not stopped.
+  // job that ignores the stop once its ExitTimeOut passes: 20 seconds by default, 30 in the
+  // Host and session host definitions (launchd.mjs HOST_EXIT_TIMEOUT_SECONDS). The wait runs
+  // past that, so one still loaded at its end has not stopped.
   for (let wait = 0; await manager.isRegistered(service); wait += 1) {
-    if (wait === 120) throw new Error("launchd still had it loaded 30 seconds after the stop");
+    if (wait === STOP_WAIT_POLLS)
+      throw new Error("launchd still had it loaded 45 seconds after the stop");
     await s.context.sleep(250);
   }
 }
@@ -1762,6 +1774,14 @@ async function prepareConversion(s) {
       coordinator: realpathSync(paths.coordinatorReleaseLink),
     },
     files,
+    ...(facts.sessionHostState
+      ? {
+          sessionHostState: {
+            path: facts.sessionHostState,
+            kept: path.join(folder, "session-host"),
+          },
+        }
+      : {}),
   };
   return { record, nextConfig, nextHost, nextCoordinator };
 }
@@ -1920,6 +1940,49 @@ async function mergedConfiguration(s, record, current, original) {
 }
 
 /**
+ * Loads the jobs of the previous layout and checks them; returns what is wrong, if anything.
+ */
+async function loadRestoredJobs(s, record) {
+  const { manager } = s;
+  const { services, ports } = s.install.plan;
+  const { facts } = record;
+  const failures = [];
+  const attempt = async (what, work) => {
+    try {
+      await work();
+    } catch (error) {
+      failures.push(`${what} (${error.message.replace(/\.$/, "")})`);
+    }
+  };
+  // The session host comes first, so the Host's workers find it, and only when it was loaded
+  // before the conversion: a job its owner had stopped stays stopped. A journal from before
+  // that was recorded loads it, as that release did.
+  const jobs = [
+    ...(facts.sessionHost && facts.sessionHost.loaded !== false
+      ? [["the session host job", facts.sessionHost.label, null]]
+      : []),
+    ["the Host daemon", services.host, () => hostReady(s, config(s))],
+    ["the coordinator", services.coordinator, () => coordinatorReady(s, ports.coordinator, null)],
+  ];
+  // Starting is a no-op for a job that is still loaded, which is wrong for one whose stop had
+  // not finished: it unloads a moment later. So after the readiness checks each job must still
+  // be loaded, and one that is not is loaded on a second pass. What is reported is what a last
+  // look at launchd shows, not what was asked of it.
+  for (let pass = 1; pass <= 2; pass += 1) {
+    failures.length = 0;
+    for (const [what, service] of jobs)
+      await attempt(`${what} could not be loaded`, () => manager.start(service));
+    for (const [what, , ready] of jobs) if (ready) await attempt(`${what} does not answer`, ready);
+    const unloaded = [];
+    for (const [what, service] of jobs)
+      if (!(await manager.isRegistered(service))) unloaded.push(`${what} is not loaded`);
+    if (!unloaded.length) break;
+    if (pass === 2) failures.push(...unloaded);
+  }
+  return failures;
+}
+
+/**
  * Takes a conversion back. Only what the attempt journaled it was about to change is undone,
  * and only a service whose files or link were changed is stopped; one the attempt merely
  * stopped is started again. It reads the installation as it is, so it serves a failed switch
@@ -1931,15 +1994,16 @@ async function mergedConfiguration(s, record, current, original) {
  * record open so the next run checks again.
  */
 async function restoreConversion(s, record) {
-  const { manager } = s;
-  const { paths, services, ports } = s.install.plan;
+  const { paths, services } = s.install.plan;
   const { facts, previous, mutations = {} } = record;
   assertBackups(record);
   const notes = [];
   const touched = (...keys) => keys.some((key) => mutations[key]);
   if (touched("config", "coordinatorService", "coordinatorLink", "takeover"))
     await stopService(s, services.coordinator);
-  if (touched("hostService", "hostLink", "sessionHostService", "durableSetting"))
+  if (
+    touched("hostService", "hostLink", "sessionHostService", "durableSetting", "sessionHostState")
+  )
     await stopService(s, services.host);
   if (mutations.takeover) {
     // In memory for a switch that just failed; from the journal for a run that was killed.
@@ -1965,29 +2029,11 @@ async function restoreConversion(s, record) {
     // The standard link did not exist before; the old one was never moved.
     else if (linkTarget(facts.newLink)) rmSync(facts.newLink, { force: true });
   }
+  if (mutations.sessionHostState) restoreSessionHostState(record);
   // Everything is back: a rerun after a failure below only loads and checks the services.
   Object.assign(record, { mutations: {}, takeover: [], reached: "restored the previous layout" });
   saveConversion(s.context.root, record);
-  const failures = [];
-  const attempt = async (what, work) => {
-    try {
-      await work();
-    } catch (error) {
-      failures.push(`${what} (${error.message.replace(/\.$/, "")})`);
-    }
-  };
-  // Starting is a no-op for a service that is still loaded. The session host comes first, so
-  // the Host's workers find it.
-  if (facts.sessionHost)
-    await attempt("the session host job could not be loaded", () =>
-      manager.start(facts.sessionHost.label),
-    );
-  await attempt("the Host daemon could not be loaded", () => manager.start(services.host));
-  await attempt("the coordinator could not be loaded", () => manager.start(services.coordinator));
-  await attempt("the Host daemon does not answer", () => hostReady(s, config(s)));
-  await attempt("the coordinator does not answer", () =>
-    coordinatorReady(s, ports.coordinator, null),
-  );
+  const failures = await loadRestoredJobs(s, record);
   if (failures.length)
     throw new Error(
       `the configuration, service file and links are as before the conversion, but ${failures.join(" and ")}`,
@@ -2075,17 +2121,41 @@ async function settleConversion(s, record) {
 }
 
 /** Removes the durable sessions setting and the session host job; their copies are kept. */
-async function endDurableSessions(s, record, reach) {
+async function endDurableSessions(s, record, { reach, unchanged }) {
   const { files, facts } = record;
+  // Both are compared with their backups once the Host has stopped, like the other files: a
+  // change since the backup must not be replaced by a stale copy on a rollback.
   if (files.durableSetting) {
+    unchanged(files.durableSetting);
     reach("turning durable sessions off", "durableSetting");
     rmSync(files.durableSetting.path, { force: true });
   }
   if (files.sessionHostService) {
+    unchanged(files.sessionHostService);
     reach("removing the session host job", "sessionHostService");
     await stopService(s, facts.sessionHost.label);
     rmSync(files.sessionHostService.path, { force: true });
   }
+  if (record.sessionHostState) {
+    const { path: folder, kept } = record.sessionHostState;
+    reach("setting the session host's files aside", "sessionHostState");
+    try {
+      renameSync(folder, kept);
+    } catch (error) {
+      // Another volume: the folder stays where it is, as it did before this was moved.
+      if (error.code !== "EXDEV") throw error;
+      delete record.mutations.sessionHostState;
+    }
+  }
+}
+
+/** Puts the session host's folder back, keeping one a Host created meanwhile beside it. */
+function restoreSessionHostState(record) {
+  const { path: folder, kept } = record.sessionHostState ?? {};
+  if (!kept || !existsSync(kept)) return;
+  if (existsSync(folder))
+    renameSync(folder, unusedPath(record.folder, "session-host-created-during-conversion"));
+  renameSync(kept, folder);
 }
 
 /**
@@ -2161,7 +2231,7 @@ async function convertStep(s) {
     // With the Host stopped, the sessions its workers kept in the session host have no owner:
     // they end here, where agent turns stop anyway. The setting goes first, so no worker of
     // either release waits for a session host that is gone.
-    await endDurableSessions(s, record, reach);
+    await endDurableSessions(s, record, { reach, unchanged });
     reach("writing the Host service file", "hostService");
     durableWrite(files.hostService.path, nextHost);
     // The marker of a managed supervisor, which the Host no longer is. Nothing reads it on a
@@ -2573,7 +2643,7 @@ async function finish(s) {
     : "";
   return {
     message: plan.upgrade
-      ? `The Host and coordinator now run ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.${s.outputs.devDeferred ? ` ${DEV_DEFERRED}` : ""}${recovery}`
+      ? `The Host and coordinator now run ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.${s.outputs.devDeferred ? ` ${DEV_DEFERRED}` : ""}${plan.devUnmanaged ? ` ${DEV_UNMANAGED}.` : ""}${recovery}`
       : "Saved the settings.",
   };
 }

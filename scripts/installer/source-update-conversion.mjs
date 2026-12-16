@@ -35,6 +35,48 @@ function readJson(file) {
 
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
+/**
+ * The only environment variables whose values are ever printed: paths this conversion acts on
+ * and the seals switch. Every other variable is named and never shown, in the inspection and in
+ * any refusal, since launchers can carry tokens and those messages are meant to be passed on.
+ */
+const SHOWN_VARIABLES = new Set([
+  "PASEO_HOME",
+  MANAGED_LINK,
+  MANAGED_ROOT,
+  CLIENT_CONFIG,
+  RELEASE_SEALS,
+  "HOME",
+]);
+
+/** Variable names, with the values of those in SHOWN_VARIABLES only. */
+function describeEnvironment(entries) {
+  return (
+    Object.entries(entries ?? {})
+      .map(([name, value]) => (SHOWN_VARIABLES.has(name) ? `${name}=${value}` : name))
+      .join(", ") || "(none)"
+  );
+}
+
+/** A path, or a flag without a value: the only arguments that are printed. */
+const printable = (item) => /^\/[^=\s]*$/.test(item) || /^--?[A-Za-z][A-Za-z0-9-]*$/.test(item);
+
+/** Arguments in full when each is a path or a bare flag; otherwise only how many there are. */
+function describeArguments(args) {
+  if (!Array.isArray(args)) return "(none)";
+  return args.every((item) => typeof item === "string" && printable(item))
+    ? JSON.stringify(args)
+    : `${args.length} arguments, not shown because some are neither paths nor plain flags`;
+}
+
+/** Where two argument lists differ, by position, without showing either. */
+function argumentDifference(loaded, written) {
+  const positions = [];
+  for (let at = 0; at < Math.max(loaded.length, written.length); at += 1)
+    if (loaded[at] !== written[at]) positions.push(at + 1);
+  return `${loaded.length} loaded and ${written.length} in the file, differing at position ${positions.join(", ")}`;
+}
+
 /** A launchd agent's definition as plutil reads it, or null when it cannot. */
 async function plistJson(context, file) {
   try {
@@ -88,15 +130,16 @@ async function loadedJobRefusal(context, { service, file, definition }) {
     return [`the loaded job ${service} was loaded from ${loaded.file}, not ${file}.`, reload];
   if (!isDeepStrictEqual(loaded.arguments, definition.ProgramArguments))
     return [
-      `the loaded job ${service} runs ${JSON.stringify(loaded.arguments)}, and ${file} names ${JSON.stringify(definition.ProgramArguments)}.`,
+      `the loaded job ${service} does not run the arguments ${file} names (${argumentDifference(loaded.arguments, definition.ProgramArguments)}).`,
       reload,
     ];
+  // Named, never shown: a variable that differs may be a credential.
   const variable = Object.entries(definition.EnvironmentVariables ?? {}).find(
     ([name, value]) => loaded.environment[name] !== value,
   );
   if (variable)
     return [
-      `the loaded job ${service} has ${variable[0]} set to ${loaded.environment[variable[0]]}, and ${file} sets it to ${variable[1]}.`,
+      `the loaded job ${service} has a different value for ${variable[0]} than ${file} sets.`,
       reload,
     ];
   const extra = [MANAGED_LINK, MANAGED_ROOT, RELEASE_SEALS].find(
@@ -153,28 +196,28 @@ async function serviceRefusal(context, facts) {
   const hostArgs = facts.host.ProgramArguments;
   if (hostArgs.filter((item) => item === supervisor).length !== 1)
     return [
-      `the Host service file ${files.host} starts ${JSON.stringify(hostArgs)}, which does not name ${supervisor} exactly once, so moving the release link would not move the Host.`,
+      `the Host service file ${files.host} starts ${describeArguments(hostArgs)}, which does not name ${supervisor} exactly once, so moving the release link would not move the Host.`,
     ];
-  const other = [...hostArgs, ...Object.entries(facts.host.EnvironmentVariables ?? {})].find(
-    (item) =>
-      Array.isArray(item)
-        ? ![MANAGED_LINK, MANAGED_ROOT].includes(item[0]) && String(item[1]).includes(oldLink)
-        : item !== supervisor && item.includes(oldLink),
+  const argument = hostArgs.findIndex((item) => item !== supervisor && item.includes(oldLink));
+  const variable = Object.entries(facts.host.EnvironmentVariables ?? {}).find(
+    ([name, value]) =>
+      ![MANAGED_LINK, MANAGED_ROOT].includes(name) && String(value).includes(oldLink),
   );
-  if (other)
+  if (argument >= 0 || variable)
     return [
-      `the Host service file ${files.host} also names the old release link in ${JSON.stringify(other)}, which the installer does not know how to move.`,
+      `the Host service file ${files.host} also names the old release link ${oldLink} in ${argument >= 0 ? `argument ${argument + 1}` : `the variable ${variable[0]}`}, which the installer does not know how to move.`,
     ];
   const coordinatorArgs = facts.coordinator.ProgramArguments;
   const entrypoint = path.join(paths.coordinatorReleaseLink, COORDINATOR_ENTRYPOINT);
   if (!coordinatorArgs.includes(entrypoint))
     return [
-      `the coordinator service file ${files.coordinator} starts ${JSON.stringify(coordinatorArgs)}, which does not name ${entrypoint}, so moving the release link would not move the coordinator.`,
+      `the coordinator service file ${files.coordinator} starts ${describeArguments(coordinatorArgs)}, which does not name ${entrypoint}, so moving the release link would not move the coordinator.`,
     ];
   // A coordinator updated through a reviewed plan runs a configuration pinned in the plan's folder.
   if (!coordinatorArgs.includes(paths.coordinatorConfig))
     return [
-      `the coordinator service file ${files.coordinator} starts ${JSON.stringify(coordinatorArgs)}, which does not read ${paths.coordinatorConfig}, the configuration the installer would convert.`,
+      `the coordinator service file ${files.coordinator} starts ${describeArguments(coordinatorArgs)}, which does not read ${paths.coordinatorConfig}, the configuration the installer would convert. A coordinator updated through a reviewed plan runs a copy of its configuration that the plan pinned, and the installer never rewrites a pinned file.`,
+      "This installation keeps upgrading from Settings, Installation, in the Vorteo interface; nothing is lost by staying there. To convert it, a reviewed coordinator plan must first return the coordinator to the configuration file above; report this message to arrange that.",
     ];
   return null;
 }
@@ -240,8 +283,14 @@ async function sessionHostRefusal(facts) {
   const home = (host.EnvironmentVariables ?? {}).PASEO_HOME ?? paths.hostHome;
   const setting = path.join(home, "durable-sessions.json");
   if (existsSync(setting)) facts.durableSetting = setting;
-  if (existsSync(file)) facts.sessionHost = { label, file };
-  else if (await manager.isRegistered(label))
+  // Its socket, lock and session records. Left behind, a lock whose process ID was reused
+  // reads as a live host, and Host workers would wait for sessions that host never had.
+  const state = path.join(home, "session-host");
+  if (existsSync(state)) facts.sessionHostState = state;
+  const loaded = await manager.isRegistered(label);
+  // Whether it was loaded is recorded, so a rollback leaves a job the owner had stopped alone.
+  if (existsSync(file)) facts.sessionHost = { label, file, loaded };
+  else if (loaded)
     return [`the session host job ${label} is loaded, but its file ${file} is missing.`];
   return null;
 }
@@ -268,12 +317,16 @@ function pendingUpdateRefusal({ paths }) {
   if (!existsSync(file)) return null;
   const jobs = readJson(file);
   if (!Array.isArray(jobs)) return [`the restart queue in ${file} cannot be read.`];
-  const update = jobs.find(
-    (job) =>
-      job?.target === "host" &&
-      job.update &&
-      ["pending", "approved", "running"].includes(job.status),
-  );
+  const open = (job) => ["pending", "approved", "running"].includes(job?.status);
+  // Only a coordinator with Host source updates can carry one out; afterwards it would stay
+  // in the queue with nothing to run it.
+  const sessionHost = jobs.find((job) => open(job) && job.target === "session-host");
+  if (sessionHost)
+    return [
+      `a session host request (${sessionHost.id}) is ${sessionHost.status}.`,
+      "Let it finish, or reject or cancel it in Installation controls, then rerun the installer.",
+    ];
+  const update = jobs.find((job) => open(job) && job.target === "host" && job.update);
   return update
     ? [
         `a Host source update (request ${update.id}) is ${update.status}.`,
@@ -333,8 +386,8 @@ export async function inspectSourceUpdateConversion({ plan, manager, context }) 
   // A systemd unit quotes and continues its command line in ways this does not parse.
   if (manager.kind !== "launchd")
     found.push([
-      "its services are not launchd agents, the only definitions the installer converts.",
-      "Upgrade it from Settings, Installation, in the Vorteo interface.",
+      "its services are not launchd agents, the only definitions the installer converts. Nothing is wrong with the installation.",
+      "Keep upgrading it from Settings, Installation, in the Vorteo interface, which installs every release there. The installer cannot upgrade this installation yet.",
     ]);
   else found.push(...(await launchdRefusals(context, facts)));
   found.push(previewBrokerRefusal(facts), pendingUpdateRefusal(facts), enrollmentRefusal(facts));
@@ -355,6 +408,7 @@ export async function inspectSourceUpdateConversion({ plan, manager, context }) 
     ...(seals.host || seals.coordinator || seals.configuration ? { seals } : {}),
     ...(facts.sessionHost ? { sessionHost: facts.sessionHost } : {}),
     ...(facts.durableSetting ? { durableSetting: facts.durableSetting } : {}),
+    ...(facts.sessionHostState ? { sessionHostState: facts.sessionHostState } : {}),
     ...(facts.clientConfig ? { clientConfig: facts.clientConfig } : {}),
     backups: path.join(paths.state, "conversion"),
   };
@@ -446,18 +500,14 @@ function describeConfiguration({ plan, config, say }) {
 
 async function describeServices({ plan, manager, context, say }) {
   const { services } = plan;
-  const shown = new Set([MANAGED_LINK, MANAGED_ROOT, CLIENT_CONFIG, "PASEO_HOME"]);
-  const environment = (entries) =>
-    Object.entries(entries ?? {})
-      .map(([name, value]) => (shown.has(name) ? `${name}=${value}` : name))
-      .join(", ") || "(none)";
+  const environment = describeEnvironment;
   say("service manager", manager.kind);
   for (const role of manager.file ? ["host", "coordinator"] : []) {
     const file = manager.file(services[role]);
     const definition = manager.kind === "launchd" ? await plistJson(context, file) : null;
     say(`${role} service file`, `${file}${definition ? "" : " (not read as a launchd agent)"}`);
     if (!definition) continue;
-    say(`${role} ProgramArguments`, JSON.stringify(definition.ProgramArguments));
+    say(`${role} ProgramArguments`, describeArguments(definition.ProgramArguments));
     say(`${role} EnvironmentVariables`, environment(definition.EnvironmentVariables));
     const service = manager.service(services[role]);
     const loaded = await loadedJob(context, service);
@@ -469,7 +519,7 @@ async function describeServices({ plan, manager, context, say }) {
       continue;
     }
     say(`${role} loaded job file`, loaded.file);
-    say(`${role} loaded job arguments`, JSON.stringify(loaded.arguments));
+    say(`${role} loaded job arguments`, describeArguments(loaded.arguments));
     say(`${role} loaded job environment`, environment(loaded.environment));
     const differs = await loadedJobRefusal(context, { service, file, definition });
     say(`${role} loaded job matches its file`, differs ? `no: ${differs[0]}` : "yes");

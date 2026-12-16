@@ -254,11 +254,22 @@ function launchdRules(state, paths) {
         "}",
       ].join("\n");
     }),
-    launchctl("bootout", (args) =>
-      state.loaded.delete(labelOf(args[1])) ? "" : new Error("No such process"),
-    ),
+    launchctl("bootout", (args) => {
+      // `state.lingers` names a job that ignores its stop: launchd keeps it loaded for now.
+      if (state.lingers === labelOf(args[1])) {
+        state.lingering = state.lingers;
+        state.lingers = undefined;
+        return "";
+      }
+      return state.loaded.delete(labelOf(args[1])) ? "" : new Error("No such process");
+    }),
     launchctl("bootstrap", (args) => {
       const label = labelOf(args[2]);
+      // The job that lingered has been killed by now, whatever is loaded next.
+      if (state.lingering && state.lingering !== label) {
+        state.loaded.delete(state.lingering);
+        state.lingering = undefined;
+      }
       if (state.loaded.has(label)) return new Error("Bootstrap failed: 5: Input/output error");
       state.loaded.set(label, {
         file: args[2],
@@ -343,6 +354,11 @@ function machine({
           ]) {
             mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
             writeFileSync(path.join(target, file), "INSTALLATION_SETTINGS_URL\n");
+          }
+          // A release whose coordinator reads the Dev lifecycle record, when a test has one.
+          if (state.effectiveModule) {
+            mkdirSync(path.dirname(path.join(target, effectiveConfigModule)), { recursive: true });
+            writeFileSync(path.join(target, effectiveConfigModule), state.effectiveModule);
           }
         },
       ],
@@ -2355,10 +2371,26 @@ describe("upgrade", () => {
     pointLink(paths.coordinatorReleaseLink, build);
     const journal = JSON.parse(readFileSync(paths.journal, "utf8"));
     journal.plan.paths.hostReleaseLink = oldLink;
+    // Docker is recorded, the Dev deployment folder is not: the installer never made this Dev.
+    journal.plan.executables.docker = "/usr/local/bin/docker";
     writeJson(paths.journal, journal);
+    // The Dev is in the configuration and its lifecycle record is active.
+    writeJson(path.join(paths.coordinatorState, "dev-environment.json"), { revision: "active" });
+    state.effectiveModule =
+      'exports.effectiveInstallationConfig = config => ({config, record: {revision: "active"}});';
+    mkdirSync(path.dirname(path.join(build, effectiveConfigModule)), { recursive: true });
+    writeFileSync(path.join(build, effectiveConfigModule), state.effectiveModule);
     const base = JSON.parse(readFileSync(paths.coordinatorConfig, "utf8"));
     writeJson(paths.coordinatorConfig, {
       ...base,
+      public: {
+        ...base.public,
+        environments: [
+          { kind: "host", serverId: "host" },
+          { kind: "container", serverId: "dev" },
+        ],
+      },
+      container: {},
       deployment: { ...base.deployment, hostReleaseLink: oldLink },
       sourceUpdates: {
         currentReleaseLink: oldLink,
@@ -2408,6 +2440,9 @@ describe("upgrade", () => {
     mkdirSync(agents, { recursive: true });
     const files = { setting: path.join(paths.hostHome, "durable-sessions.json") };
     writeJson(files.setting, { enabled: true });
+    // What a session host leaves in the Host home: its lock among them.
+    files.lock = path.join(paths.hostHome, "session-host", "host.lock");
+    writeJson(files.lock, { pid: 4242 });
     for (const [role, { label, argv, env }] of Object.entries(services)) {
       files[role] = path.join(agents, `${label}.plist`);
       writeFileSync(files[role], renderLaunchAgent(label, argv, env, "/tmp/log"));
@@ -2455,6 +2490,7 @@ describe("upgrade", () => {
         !state.loaded.has(services.sessionHost.label) &&
         !existsSync(files.sessionHost) &&
         !existsSync(files.setting) &&
+        !existsSync(path.dirname(files.lock)) &&
         realpathSync(oldLink) === realpathSync(build)
       );
     };
@@ -2473,7 +2509,7 @@ describe("upgrade", () => {
         rmSync(path.join(context.root, "state", "upgrade.lock"));
       };
     };
-    return { ...box, newLink, services, asBefore, converted, killAt };
+    return { ...box, newLink, services, files, asBefore, converted, killAt };
   }
 
   test("the reported installation converts, and each failed switch restores it exactly", async () => {
@@ -2494,6 +2530,13 @@ describe("upgrade", () => {
       "Remove the session host job (running agent sessions end)",
     ])
       expect(report).toContain(step);
+    // Its Dev is not the installer's: the plan says so, has no Dev step, and status lists it.
+    expect(report).toContain("Dev is not an installer-made deployment");
+    const planned = (await upgradePlan(context)).plan;
+    expect(planned.steps.filter((step) => /dev|guest/.test(step))).toEqual([]);
+    expect((await installationStatus(context)).environments).toContainEqual(
+      expect.objectContaining({ kind: "container", unmanaged: true }),
+    );
 
     let hostStarts = false;
     const connect = context.upgradeModules.connectInstallationDaemon;
@@ -2540,6 +2583,75 @@ describe("upgrade", () => {
       expect(box.converted()).toBe(true);
     },
   );
+
+  test("the inspection names a variable that differs and never shows its value", async () => {
+    const { context, state, services } = reportedMachine();
+    // The job was loaded with another credential than its file now holds.
+    const job = state.loaded.get(services.host.label);
+    job.definition.EnvironmentVariables.API_TOKEN = "sk-loaded-secret";
+    job.definition.ProgramArguments.push("--token=sk-argument-secret");
+    const report = (
+      await describeUpgradeInspection(context, {
+        source: path.join(context.root, "source"),
+        revision: NEW,
+        release: "release-26.11.302",
+      })
+    ).join("\n");
+    expect(report).toContain("would refuse");
+    expect(report).toContain("API_TOKEN");
+    expect(report).not.toContain("sk-");
+    expect(report).not.toContain("host-token");
+  });
+
+  test("a rollback leaves a session host job that was not loaded as it was", async () => {
+    const box = reportedMachine();
+    const { context, state, services, files, newLink } = box;
+    state.loaded.delete(services.sessionHost.label);
+    const connect = context.upgradeModules.connectInstallationDaemon;
+    context.upgradeModules.connectInstallationDaemon = async (settings, target) => {
+      if (target === "host" && existsSync(newLink))
+        throw new Error("The Host did not become ready");
+      return connect(settings, target);
+    };
+    const { failure } = await apply(context, (await upgradePlan(context)).plan);
+    expect(failure.step).toBe("upgrade-convert");
+    expect(existsSync(files.sessionHost)).toBe(true);
+    expect(existsSync(files.lock)).toBe(true);
+    expect(state.loaded.has(services.sessionHost.label)).toBe(false);
+    expect(state.loaded.has(services.host.label)).toBe(true);
+  });
+
+  test("a durable sessions setting changed after its backup is not replaced by the backup", async () => {
+    const box = reportedMachine();
+    const { context, state, services, files } = box;
+    // Saved again while the Host was stopping.
+    state.intercept = (verb, label) => {
+      if (verb === "bootout" && label === services.host.label)
+        writeJson(files.setting, { enabled: true, idleReleaseMs: 1000 });
+      return null;
+    };
+    const { failure } = await apply(context, (await upgradePlan(context)).plan);
+    expect(failure.message).toMatch(/durable-sessions\.json changed/);
+    expect(JSON.parse(readFileSync(files.setting, "utf8"))).toEqual({
+      enabled: true,
+      idleReleaseMs: 1000,
+    });
+    for (const role of ["host", "coordinator", "sessionHost"])
+      expect(state.loaded.has(services[role].label)).toBe(true);
+  });
+
+  test("a Host that ignores its stop is still loaded after the conversion is taken back", async () => {
+    const box = reportedMachine();
+    const { context, state, services } = box;
+    state.lingers = services.host.label;
+    const { failure } = await apply(context, (await upgradePlan(context)).plan);
+    expect(failure.step).toBe("upgrade-convert");
+    // launchd killed it after the restore had "started" it; the restore noticed and loaded it.
+    expect(box.asBefore()).toBe(true);
+    for (const role of ["host", "coordinator", "sessionHost"])
+      expect(state.loaded.has(services[role].label)).toBe(true);
+    expect(failure.message).toMatch(/Everything was put back/);
+  });
 
   test("a release without update offers upgrades and says so", async () => {
     const { context } = machine({ devContainer: true, targetHasPolicy: false });

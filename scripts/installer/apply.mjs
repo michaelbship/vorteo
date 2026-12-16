@@ -241,9 +241,15 @@ export async function installationStatus(context) {
     steps: journal.data.steps,
     services,
     coordinator: { ready: coordinatorReady },
-    environments: statusEnvironments(plan, state.outputs, coordinatorReady, devHealth).filter(
-      (env) => participation.enabled || env.kind === "host",
-    ),
+    // A Dev the installer does not manage stays listed, marked so: the installer neither
+    // checks nor changes it, so its readiness is unknown here.
+    environments: statusEnvironments(plan, state.outputs, coordinatorReady, devHealth)
+      .filter((env) => participation.enabled || participation.unmanaged || env.kind === "host")
+      .map((env) =>
+        env.kind !== "host" && participation.unmanaged
+          ? Object.assign(env, { ready: null, unmanaged: true })
+          : env,
+      ),
     ...(devHealth !== null
       ? {
           dev: { deployment: plan.paths.container, health: devHealth },
