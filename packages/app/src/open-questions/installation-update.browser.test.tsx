@@ -74,7 +74,8 @@ vi.mock("@/execution-installation/use-installation-upgrades", () => ({
 
 beforeEach(() => {
   mocks.push.mockClear();
-  mocks.confirm.mockClear();
+  // A failed click must not carry an unused one-shot approval into the next test.
+  mocks.confirm.mockReset();
   mocks.decide.mockClear();
   mocks.cancelsRunning = undefined;
   mocks.upgrade = {
@@ -221,7 +222,7 @@ it("keeps View status and all pending upgrade decisions accessible in a narrow s
   }
 });
 
-it("confirms cancellation and deferral separately on a narrow sidebar without forcing Dev", async () => {
+it("confirms cancellation and legacy container deferral separately in a narrow sidebar", async () => {
   Object.assign(mocks.upgrade, {
     safeWait: { step: "dev", reason: "work", since: mocks.upgrade.createdAt },
   });
@@ -232,7 +233,10 @@ it("confirms cancellation and deferral separately on a narrow sidebar without fo
   try {
     act(() => root.render(<SidebarStatusRows />));
     const cancel = page.getByRole("button", { name: "Cancel remaining steps" });
+    const defer = page.getByRole("button", { name: "Defer legacy container update" });
     await cancel.click();
+    await defer.click();
+    expect(mocks.confirm).toHaveBeenCalledTimes(2);
     expect(mocks.decide).not.toHaveBeenCalled();
     mocks.confirm.mockResolvedValueOnce(true);
     await cancel.click();
@@ -241,7 +245,8 @@ it("confirms cancellation and deferral separately on a narrow sidebar without fo
       decision: "cancel-remaining",
     });
     mocks.confirm.mockResolvedValueOnce(true);
-    await page.getByRole("button", { name: "Defer Dev" }).click();
+    await defer.click();
+    expect(mocks.decide).toHaveBeenCalledTimes(2);
     expect(mocks.decide).toHaveBeenLastCalledWith({
       upgrade: mocks.upgrade,
       decision: "defer-dev",
@@ -261,13 +266,18 @@ it("offers Cancel install on a running install only when the coordinator support
     act(() => root.render(<SidebarStatusRows />));
     await expect.element(page.getByRole("button", { name: "View status" })).toBeVisible();
     await expect.element(cancel).not.toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("installation-upgrade-defer-dev"))
+      .not.toBeInTheDocument();
 
     mocks.cancelsRunning = true;
     act(() => root.render(<SidebarStatusRows surface="phone-settings" />));
     await cancel.click();
+    expect(mocks.confirm).toHaveBeenCalledOnce();
     expect(mocks.decide).not.toHaveBeenCalled();
     mocks.confirm.mockResolvedValueOnce(true);
     await cancel.click();
+    expect(mocks.decide).toHaveBeenCalledOnce();
     expect(mocks.decide).toHaveBeenCalledWith({
       upgrade: mocks.upgrade,
       decision: "cancel-running",

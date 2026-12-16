@@ -57,7 +57,8 @@ const NOT_ROWS = new Set([
   "settings.metadataGeneration.docs",
   "settings.metadataGeneration.saveError",
   "settings.host.daemon.rename.title",
-  "Dev preview monitor",
+  // Heading for an individual recovery request, like the native helper below.
+  "Legacy container preview monitor",
   "Native helper",
   "Waiting for compatible environments",
   // Sub-headings inside one instruction request's review, not settings rows.
