@@ -125,7 +125,7 @@ async function prepareProjectCandidate(input: {
   result: DevMigrationResult;
 }): Promise<
   | { ok: true; candidateObj: unknown; didRemap: boolean; originalKey?: string }
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; unavailable?: boolean }
 > {
   if (!isRecordObject(input.raw)) return { ok: true, candidateObj: input.raw, didRemap: false };
   let next = stripDaemonOwnedProjectFields(input.raw);
@@ -218,6 +218,10 @@ async function planProjectsRegistry(input: {
       result: input.result,
     });
     if (!prepared.ok) {
+      if (prepared.unavailable && input.pathContext.recoverLegacyHistory) {
+        input.result.filesSkipped += 1;
+        continue;
+      }
       const detail = `${itemKey}: ${prepared.reason}`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
         input.recordExcluded(itemKey);
@@ -275,7 +279,7 @@ async function prepareWorkspaceCandidate(input: {
   result: DevMigrationResult;
 }): Promise<
   | { ok: true; candidateObj: unknown; didRemap: boolean; resolvedCwd?: string }
-  | { ok: false; reason: string }
+  | { ok: false; reason: string; unavailable?: boolean }
 > {
   if (!isRecordObject(input.raw)) return { ok: true, candidateObj: input.raw, didRemap: false };
   const next = stripDaemonOwnedWorkspaceFields(input.raw);
@@ -380,6 +384,10 @@ async function planWorkspacesRegistry(input: {
       result: input.result,
     });
     if (!prepared.ok) {
+      if (prepared.unavailable && input.pathContext.recoverLegacyHistory) {
+        input.result.filesSkipped += 1;
+        continue;
+      }
       const detail = `${itemKey}: ${prepared.reason}`;
       if (isExcludedItem(input.excludeSet, itemKey, detail)) {
         input.recordExcluded(itemKey);

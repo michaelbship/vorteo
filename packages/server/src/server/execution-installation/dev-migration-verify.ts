@@ -10,6 +10,9 @@ export interface DevMigrationManifestEntry {
   scope: "paseo" | "provider";
   relPath: string;
   destRelPath?: string;
+  copiedByMigration?: boolean;
+  importedCwd?: string;
+  importedProvider?: string;
   sourceSha256: string;
   hostSha256: string;
   hostByteLength?: number;

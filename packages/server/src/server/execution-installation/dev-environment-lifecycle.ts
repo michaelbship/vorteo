@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
@@ -223,6 +223,8 @@ function lifecycleCapabilities(
   return {
     excludeAllConflicts: true,
     stopContainer: true,
+    recoverLegacyHistory: true,
+    migrationPolling: true,
     // Quitting Docker is offered only once the container is gone and its engine is known.
     quitDocker: process.platform === "darwin" && state === "removed" && Boolean(record?.target),
   };
@@ -504,9 +506,23 @@ class Transition {
     const probe = await this.probeRunningAgents();
     return { running: true, runningAgents: probe.agents.map((agent) => agent.label), probe };
   }
-  private async resolveMigrationSource() {
+  private async resolveMigrationSource(withProjectBinds = false) {
     const direct = await resolveDevMigrationSource(this.input.config);
-    if (direct.kind !== "unavailable") return direct;
+    if (direct.kind !== "unavailable") {
+      if (!withProjectBinds) return direct;
+      const target = await this.identify({ allowComposeReplacement: true });
+      if (!target) return direct;
+      const mounted = await resolveDevMigrationSourceFromContainer({
+        target,
+        run: this.run,
+        expectedServerId: this.record.environmentId,
+      });
+      return mounted.devPaseoHome &&
+        direct.devPaseoHome &&
+        (await realpath(mounted.devPaseoHome)) === (await realpath(direct.devPaseoHome))
+        ? { ...direct, projectBinds: mounted.projectBinds }
+        : direct;
+    }
     if (
       this.input.config.deployment?.containerHome ||
       this.input.config.deployment?.containerDirectory
@@ -570,7 +586,7 @@ class Transition {
     }
     // Stopped now: undo an unfinished conversion's config edit. A failure never blocks a move.
     if (target) await this.restoreInterruptedConversion(target).catch(() => null);
-    const source = await this.resolveMigrationSource();
+    const source = await this.resolveMigrationSource(request.recoverLegacyHistory);
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const backupBaseDir = this.input.config.deployment
       ? path.join(this.input.config.deployment.installRoot, "state", "dev-migrations")
@@ -585,6 +601,7 @@ class Transition {
       stateDir: this.input.config.stateDir,
       backupBaseDir,
       hostProjectsRoot: request.hostProjectsRoot,
+      recoverLegacyHistory: request.recoverLegacyHistory,
       devServerId: this.record.environmentId,
       hostServerId,
       excludeConflictPaths: request.excludeConflictPaths,

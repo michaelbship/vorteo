@@ -142,6 +142,15 @@ function InventorySummary({
   );
 }
 
+function receiptTitle(blocked: boolean, result: DevMigrationResult) {
+  if (blocked) return "Import blocked. Conversations have not been applied.";
+  return result.registryImportPending
+    ? "Data staged for the next Host restart"
+    : "Data copied to Host";
+}
+function recoveryEnabled(status?: DevEnvironmentStatus | null) {
+  return status?.capabilities?.recoverLegacyHistory === true;
+}
 function MigrationReceipt({
   result,
   backupDir,
@@ -163,9 +172,9 @@ function MigrationReceipt({
   const hasExclusions = (result.excludedCount ?? 0) > 0;
   return (
     <View style={styles.card} testID="dev-migration-receipt">
-      <Text style={styles.cardTitle}>Data copied and verified on Host</Text>
+      <Text style={styles.cardTitle}>{receiptTitle(hasBlockers, result)}</Text>
       <Text style={styles.hint}>
-        {`${result.conversationsMigrated} new conversations moved (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
+        {`${result.conversationsMigrated} new conversations processed (${result.conversationsSkipped} existing Host copies kept), ${result.journalsMigrated} journals, ${result.uploadsMigrated} uploads, ${result.providerFilesMigrated} provider transcript files (${formatBytes(result.bytesCopied)}).`}
       </Text>
       <Text style={styles.hint}>
         Migrated conversations arrive closed and marked as migrated from the legacy Dev container.
@@ -174,6 +183,11 @@ function MigrationReceipt({
         carried over, and conversations on Dev-only accounts arrive without history (their
         transcripts stay in the backup).
       </Text>
+      {result.recoveredHistoryCount ? (
+        <Text style={styles.hint}>
+          {result.recoveredHistoryCount} conversations recovered as archived history.
+        </Text>
+      ) : null}
       {notices.map((notice) => (
         <Text key={notice.id} style={notice.tone === "error" ? styles.errorText : styles.hint}>
           {notice.text}
@@ -316,6 +330,7 @@ function InspectStep({
 }
 
 function MigrateStep({
+  recoverLegacy,
   inventory,
   hostStopsContainer,
   busy,
@@ -325,12 +340,20 @@ function MigrateStep({
   inventory?: DevMigrationInventory;
   hostStopsContainer: boolean;
   busy: boolean;
+  recoverLegacy: boolean;
   onMigrate: () => void;
   onSkip: () => void;
 }) {
   return (
     <View style={styles.section}>
       <Text style={styles.lead}>Move conversations and data to your Host</Text>
+      {recoverLegacy ? (
+        <Text style={styles.hint}>
+          Threads with unavailable folders or legacy primary and secondary Codex profiles will
+          arrive archived. Legacy Codex transcripts go into the local Codex archive. Projects,
+          workspaces and schedules with unsafe paths stay in the backup.
+        </Text>
+      ) : null}
       <Text style={styles.hint}>
         {hostStopsContainer
           ? "Vorteo stops the Dev container first, after you confirm, so its data cannot change mid-copy. "
@@ -656,6 +679,7 @@ function WizardStepBody({
   if (step === "migrate") {
     return (
       <MigrateStep
+        recoverLegacy={recoveryEnabled(status)}
         inventory={status?.migration?.inventory}
         hostStopsContainer={status?.capabilities?.stopContainer === true}
         busy={busy}
@@ -838,6 +862,9 @@ export function DevMigrationWizard({
       if (prepared.status.migration?.stage !== "migrated") return prepared.status;
       const moved = await client.changeDevEnvironment({
         action: "migrate-data",
+        ...(prepared.status.capabilities?.recoverLegacyHistory
+          ? { recoverLegacyHistory: true as const }
+          : {}),
         revision: prepared.status.revision,
         ...prepared.stop,
       });
@@ -890,6 +917,9 @@ export function DevMigrationWizard({
       if (!prepared) return;
       const next = await client.changeDevEnvironment({
         action: "migrate-data",
+        ...(prepared.status.capabilities?.recoverLegacyHistory
+          ? { recoverLegacyHistory: true as const }
+          : {}),
         revision: prepared.status.revision,
         ...options,
         ...prepared.stop,

@@ -738,9 +738,27 @@ export class InstallationClient {
     }
   }
 
+  private async migrationRequest(route: string, body: unknown): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.request(route, body);
+      } catch (error) {
+        const transient =
+          error instanceof TypeError ||
+          (error instanceof InstallationRequestFailed && [502, 503, 504].includes(error.status));
+        if (!transient || attempt >= 3) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+  }
+  private migrationPolling = false;
   async devEnvironment(): Promise<DevEnvironmentStatus | null> {
     try {
-      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/query", {}));
+      const status = DevEnvironmentStatusSchema.parse(
+        await this.request("dev-environment/query", {}),
+      );
+      this.migrationPolling = status.capabilities?.migrationPolling === true;
+      return status;
     } catch (error) {
       if (error instanceof InstallationRouteUnavailable) return null;
       throw error;
@@ -748,7 +766,23 @@ export class InstallationClient {
   }
 
   async changeDevEnvironment(change: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
-    return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
+    if (
+      !this.migrationPolling ||
+      !["inspect-migration", "migrate-data", "remove", "convert-to-node"].includes(change.action)
+    ) {
+      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
+    }
+    const migrationJobId = globalThis.crypto.randomUUID();
+    let reply = await this.migrationRequest("dev-environment/change", {
+      ...change,
+      migrationJobId,
+    });
+    const pending = z.object({ migrationJobId: z.literal(migrationJobId) });
+    while (pending.safeParse(reply).success) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      reply = await this.migrationRequest("dev-environment/query", { migrationJobId });
+    }
+    return DevEnvironmentStatusSchema.parse(reply);
   }
 
   private installationTypeSupported = false;

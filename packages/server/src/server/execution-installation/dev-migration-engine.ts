@@ -303,6 +303,7 @@ export async function scanHostAgentIds(
 export type TranscriptFamily = "claude" | "codex" | "pi";
 
 export interface MigratedSessionRef {
+  sourceProvider?: string;
   agentId: string;
   family: TranscriptFamily;
   /** Final Host provider id (e.g. "claude", "claude-account-host1", "codex", "pi"). */
@@ -670,6 +671,7 @@ function recordSessionRefForAgent(
   hostProvider: string,
   remappedCwd: string,
   sessionId?: string,
+  sourceProvider?: string,
 ): void {
   if (!sessionId || !isValidImportedSessionId(hostProvider, sessionId)) return;
   const family = transcriptFamilyForProvider(hostProvider);
@@ -677,6 +679,7 @@ function recordSessionRefForAgent(
   state.migratedSessions.push({
     agentId,
     family,
+    sourceProvider,
     hostProvider,
     sessionId,
     remappedCwd,
@@ -764,8 +767,12 @@ function handlePriorAppliedAgent(input: {
     reportKeptFromHost({ relPath, sourceSha256, parsed, state });
   }
   state.migratedAgentIds.add(parsed.id);
-  const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
-  const mappedCwd = state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd;
+  const providerCheck = resolveAgentProviderMapping(
+    priorApplied.importedProvider ?? parsed.provider,
+    state.accountMap,
+  );
+  const mappedCwd =
+    priorApplied.importedCwd ?? state.remapPath(parsed.cwd, state.pathContext.projectsRoot).cwd;
   if (providerCheck.ok) {
     recordSessionRefForAgent(
       state,
@@ -773,6 +780,7 @@ function handlePriorAppliedAgent(input: {
       providerCheck.mappedProvider,
       mappedCwd,
       parsed.persistence?.sessionId,
+      isLegacyCodex(parsed.provider) ? parsed.provider : undefined,
     );
   }
   state.result.conversationsSkipped += 1;
@@ -806,6 +814,85 @@ function handleAgentAlreadyOnHost(input: {
   // import is still pending). The owner is asked about it before a cutover either way.
   if (leftOut) reportKeptFromHost(input);
   return true;
+}
+
+function recoveredTitle(parsed: StoredAgentRecord) {
+  const reason = isLegacyCodex(parsed.provider) ? "Legacy Codex profile" : "Unavailable workspace";
+  return "[" + reason + "] " + (parsed.title ?? parsed.id);
+}
+function isLegacyCodex(provider: string) {
+  return provider === "codex-primary" || provider === "codex-secondary";
+}
+async function resolveImportTarget(
+  state: MigrationEngineState,
+  parsed: StoredAgentRecord,
+  relPath: string,
+) {
+  let cwdCheck = await validateImportedHostPath({
+    rawPath: parsed.cwd,
+    field: "cwd",
+    context: state.pathContext,
+    remapPath: state.remapPath,
+  });
+  const recover = state.pathContext.recoverLegacyHistory;
+  let archived = false;
+  if (!cwdCheck.ok && cwdCheck.unavailable && recover && state.pathContext.projectsRoot) {
+    // Never restore an untrusted path. Revalidate the inert archive location on apply too.
+    cwdCheck = await validateImportedHostPath({
+      rawPath: path.join(state.pathContext.projectsRoot, "Recovered Dev history"),
+      field: "cwd",
+      context: state.pathContext,
+    });
+    archived = true;
+  }
+  if (!cwdCheck.ok) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: ${cwdCheck.reason}`,
+      countsAsSourceFile: true,
+    });
+    return null;
+  }
+  if (cwdCheck.unremapped) {
+    state.result.unremappedPathsCount = (state.result.unremappedPathsCount ?? 0) + 1;
+  }
+
+  const legacyCodex = recover && isLegacyCodex(parsed.provider);
+  const providerCheck = resolveAgentProviderMapping(
+    legacyCodex ? "codex" : parsed.provider,
+    state.accountMap,
+  );
+  if (legacyCodex) archived = true;
+  if (!providerCheck.ok) {
+    recordConflictOrExclude({
+      state,
+      bareKey: relPath,
+      detail: `${relPath}: ${providerCheck.reason}`,
+      countsAsSourceFile: true,
+    });
+    return null;
+  }
+
+  return { cwdCheck, providerCheck, legacyCodex, archived };
+}
+
+function importWorkspace(
+  state: MigrationEngineState,
+  workspaceId: string | undefined,
+  relPath: string,
+) {
+  if (!workspaceId) return { id: undefined, missing: false };
+  const id = state.staged.workspaceIdRemap.get(workspaceId) ?? workspaceId;
+  if (state.staged.validAgentWorkspaceIds.has(id)) return { id, missing: false };
+  if (state.pathContext.recoverLegacyHistory) return { id: undefined, missing: true };
+  recordConflictOrExclude({
+    state,
+    bareKey: relPath,
+    detail: `${relPath}: references workspace "${workspaceId}" that was not imported or folded in this run`,
+    countsAsSourceFile: true,
+  });
+  return null;
 }
 
 export async function migrateAgentFile(input: {
@@ -869,36 +956,10 @@ export async function migrateAgentFile(input: {
 
   if (handleAgentAlreadyOnHost({ relPath, sourceSha256, parsed, state })) return;
 
-  const cwdCheck = await validateImportedHostPath({
-    rawPath: parsed.cwd,
-    field: "cwd",
-    context: state.pathContext,
-    remapPath: state.remapPath,
-  });
-  if (!cwdCheck.ok) {
-    recordConflictOrExclude({
-      state,
-      bareKey: relPath,
-      detail: `${relPath}: ${cwdCheck.reason}`,
-      countsAsSourceFile: true,
-    });
-    return;
-  }
-  if (cwdCheck.unremapped) {
-    state.result.unremappedPathsCount = (state.result.unremappedPathsCount ?? 0) + 1;
-  }
-
-  const providerCheck = resolveAgentProviderMapping(parsed.provider, state.accountMap);
-  if (!providerCheck.ok) {
-    recordConflictOrExclude({
-      state,
-      bareKey: relPath,
-      detail: `${relPath}: ${providerCheck.reason}`,
-      countsAsSourceFile: true,
-    });
-    return;
-  }
-
+  const target = await resolveImportTarget(state, parsed, relPath);
+  if (!target) return;
+  const { cwdCheck, providerCheck, legacyCodex } = target;
+  let archived = target.archived;
   const sessionCheck = checkSessionCollisionForAgent({
     relPath,
     mappedProvider: providerCheck.mappedProvider,
@@ -907,23 +968,18 @@ export async function migrateAgentFile(input: {
   });
   if (!sessionCheck.ok) return;
 
-  // B1: Reject agents whose workspaceId is neither imported nor folded/matched in this run.
-  let mappedWorkspaceId: string | undefined;
-  if (parsed.workspaceId) {
-    const candidateWsId =
-      state.staged.workspaceIdRemap.get(parsed.workspaceId) ?? parsed.workspaceId;
-    if (!state.staged.validAgentWorkspaceIds.has(candidateWsId)) {
-      recordConflictOrExclude({
-        state,
-        bareKey: relPath,
-        detail: `${relPath}: references workspace "${parsed.workspaceId}" that was not imported or folded in this run`,
-        countsAsSourceFile: true,
-      });
-      return;
-    }
-    mappedWorkspaceId = candidateWsId;
+  const workspace = importWorkspace(state, parsed.workspaceId, relPath);
+  if (!workspace) return;
+  if (workspace.missing) archived = true;
+  const mappedWorkspaceId = archived ? undefined : workspace.id;
+  if (archived) {
+    state.result.recoveredHistoryCount = (state.result.recoveredHistoryCount ?? 0) + 1;
+    parsed = {
+      ...parsed,
+      archivedAt: new Date().toISOString(),
+      title: recoveredTitle(parsed),
+    };
   }
-
   if (cwdCheck.remapped) state.result.cwdRemapped += 1;
 
   // Reserve conversation entry now so journal sidecars attach cleanly; final sanitized JSON is
@@ -937,6 +993,7 @@ export async function migrateAgentFile(input: {
       providerCheck.mappedProvider,
       cwdCheck.value,
       sessionCheck.validSessionId,
+      legacyCodex ? parsed.provider : undefined,
     );
   }
   state.stagedConversations.set(parsed.id, {
@@ -1011,6 +1068,8 @@ export async function finalizePendingAgents(input: {
       backupSubdir: "paseo",
       verification: "staged-import",
       agentId: pending.parsed.id,
+      importedCwd: pending.cwd,
+      importedProvider: pending.mappedProvider,
     });
   }
 }
@@ -1234,6 +1293,19 @@ export async function migrateScheduleFile(input: {
       context: state.pathContext,
       remapPath: state.remapPath,
     });
+    if (!cwdCheck.ok && cwdCheck.unavailable && state.pathContext.recoverLegacyHistory) {
+      state.result.filesSkipped++;
+      state.manifest.push({
+        scope: "paseo",
+        relPath,
+        sourceSha256,
+        hostSha256: sourceSha256,
+        backupSubdir: "paseo",
+        verification: "backup-only",
+        scheduleId: parsed.id,
+      });
+      return;
+    }
     if (!cwdCheck.ok) {
       recordConflictOrExclude({
         state,
@@ -1301,6 +1373,16 @@ export async function migrateScheduleFile(input: {
   });
 }
 
+async function matchesHostCopy(session: DirFdSession, destRelPath: string, sha: string) {
+  try {
+    const host = await session.statHash(destRelPath);
+    return host.regular && host.sha256 === sha;
+  } catch (error) {
+    if (error instanceof DirFdHelperFatalError) throw error;
+    return false;
+  }
+}
+
 export async function migrateDirectOnDemandFile(input: {
   scope: "paseo" | "provider";
   relPath: string;
@@ -1311,6 +1393,7 @@ export async function migrateDirectOnDemandFile(input: {
   backupSession: DirFdSession;
   state: MigrationEngineState;
   isProviderTranscript?: boolean;
+  appliedTranscript?: boolean;
   isUpload?: boolean;
 }): Promise<"copied" | "prior-manifest" | "identical" | "skipped"> {
   const { scope, relPath, destRelPath, state } = input;
@@ -1347,9 +1430,16 @@ export async function migrateDirectOnDemandFile(input: {
     prior.sourceSha256 === sourceSha256 &&
     (prior.destRelPath ?? prior.relPath) === destRelPath
   ) {
-    state.result.filesSkipped += 1;
-    state.manifest.push({ ...prior });
-    return "prior-manifest";
+    // An applied thread owns its current transcript, including compaction or deletion.
+    // Pending imports must still prove their destination matches before binding it.
+    if (
+      input.appliedTranscript ||
+      (await matchesHostCopy(input.destSession, destRelPath, sourceSha256))
+    ) {
+      state.result.filesSkipped++;
+      state.manifest.push({ ...prior });
+      return prior.copiedByMigration === false ? "identical" : "prior-manifest";
+    }
   }
 
   const hostCopy = await safeStreamCopy({
@@ -1389,6 +1479,7 @@ export async function migrateDirectOnDemandFile(input: {
     sourceSha256,
     hostSha256: sourceSha256,
     hostByteLength: st.size ?? hostCopy.bytesCopied,
+    copiedByMigration: hostCopy.outcome === "copied",
     backupSubdir: input.backupSubdir,
     verification: "sha256",
   });

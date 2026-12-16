@@ -5,6 +5,7 @@ import { constants as fsConstants } from "node:fs";
 import {
   chmod,
   copyFile,
+  link,
   lstat,
   mkdir,
   open,
@@ -82,7 +83,12 @@ export { checkPython3Available, type Python3Availability } from "./dev-migration
 
 const execFileAsync = promisify(execFile);
 
+interface ProjectBind {
+  destination: string;
+  source: string;
+}
 export interface DevMigrationSource {
+  projectBinds?: ProjectBind[];
   kind: "bind-mount" | "docker-cp" | "unavailable";
   unavailableReason?: "container-absent" | "no-bind-mount";
   devHome?: string;
@@ -112,6 +118,11 @@ type PaseoMigrateBucket = (typeof PASEO_MIGRATE_DIRS)[number];
 const PROVIDER_TRANSCRIPT_DIRS = [
   path.join(".claude", "projects"),
   path.join(".codex", "sessions"),
+  path.join(".codex", "archived_sessions"),
+  ...["codex-primary", "codex-secondary"].flatMap((name) => [
+    path.join(name, "sessions"),
+    path.join(name, "archived_sessions"),
+  ]),
   path.join(".pi", "agent", "sessions"),
 ] as const;
 
@@ -122,6 +133,7 @@ const MANAGED_ACCOUNT_TRANSCRIPT_ROOTS: ReadonlyArray<{
 }> = [
   { family: "claude", accountsDir: "claude-accounts", transcriptSubdir: "projects" },
   { family: "codex", accountsDir: "codex-accounts", transcriptSubdir: "sessions" },
+  { family: "codex", accountsDir: "codex-accounts", transcriptSubdir: "archived_sessions" },
 ];
 
 const CONTAINER_CWD_PREFIXES = ["/workspace", "/home/paseo/projects", "/home/paseo"] as const;
@@ -225,7 +237,7 @@ async function walkInertFilesNoFollow(
 
 async function resolveProjectsRoot(
   hostPaseoHome: string,
-  overrideRoot?: string,
+  overrideRoot?: string | null,
 ): Promise<string | undefined> {
   let candidate = overrideRoot;
   if (!candidate) {
@@ -309,6 +321,16 @@ async function inspectContainerMounts(
   return mounts as DockerMountInfo[];
 }
 
+async function addProjectBind(binds: ProjectBind[], destination: string, rawSource: string) {
+  if (!destination.startsWith("/") || destination === "/") return;
+  const source = await resolveDockerHostPath(rawSource);
+  // An inaccessible nested mount still masks its parent.
+  binds.push({
+    destination: path.posix.resolve(destination),
+    source: source ? await realpath(source) : "",
+  });
+}
+
 export async function resolveDevMigrationSourceFromContainer(input: {
   target: DevContainerTarget;
   run: DevDockerCommand;
@@ -316,6 +338,7 @@ export async function resolveDevMigrationSourceFromContainer(input: {
 }): Promise<DevMigrationSource> {
   const mounts = await inspectContainerMounts(input.target, input.run);
 
+  const projectBinds: ProjectBind[] = [];
   let homeBind: string | undefined;
   let paseoBind: string | undefined;
   let sawUnresolvableBind = false;
@@ -327,6 +350,8 @@ export async function resolveDevMigrationSourceFromContainer(input: {
     } else if (item.Destination === "/home/paseo/.paseo") {
       paseoBind = await resolveDockerHostPath(item.Source);
       if (!paseoBind) sawUnresolvableBind = true;
+    } else if (typeof item.Destination === "string") {
+      await addProjectBind(projectBinds, item.Destination, item.Source);
     }
   }
 
@@ -358,6 +383,7 @@ export async function resolveDevMigrationSourceFromContainer(input: {
   }
   return {
     kind: "bind-mount",
+    projectBinds,
     ...(devHome ? { devHome } : {}),
     devPaseoHome,
   };
@@ -719,11 +745,29 @@ export async function inspectLegacyDevData(input: {
 export function remapContainerCwd(
   cwd: string,
   resolvedHostProjectsRoot?: string,
+  binds: readonly ProjectBind[] = [],
 ): { cwd: string; remapped: boolean } {
   if (!resolvedHostProjectsRoot || !cwd.startsWith("/") || cwd.includes("\0")) {
     return { cwd, remapped: false };
   }
   const normalizedContainer = path.posix.normalize(cwd);
+  let match: ProjectBind | undefined;
+  for (const bind of binds) {
+    if (
+      (normalizedContainer === bind.destination ||
+        normalizedContainer.startsWith(bind.destination + "/")) &&
+      (!match || bind.destination.length > match.destination.length)
+    )
+      match = bind;
+  }
+  if (match) {
+    if (!match.source) return { cwd: "", remapped: false };
+    // The caller still validates the resolved path against the Host projects root.
+    return {
+      cwd: path.join(match.source, normalizedContainer.slice(match.destination.length)),
+      remapped: true,
+    };
+  }
   for (const prefix of CONTAINER_CWD_PREFIXES) {
     if (normalizedContainer === prefix) {
       return { cwd: resolvedHostProjectsRoot, remapped: true };
@@ -851,7 +895,11 @@ function matchMigratedSessionForTranscript(input: {
   sessions: readonly MigratedSessionRef[];
 }): MigratedSessionRef | undefined {
   for (const ref of input.sessions) {
-    if (ref.family !== input.family || ref.hostProvider !== input.hostProvider) continue;
+    if (
+      ref.family !== input.family ||
+      (ref.sourceProvider ?? ref.hostProvider) !== input.hostProvider
+    )
+      continue;
     const exact = `${ref.sessionId}.jsonl`;
     if (input.family === "claude") {
       if (input.fileName === exact) return ref;
@@ -873,11 +921,24 @@ async function resolveSafeTranscriptDest(input: {
   basePrefix: string;
   relPath: string;
   session: MigratedSessionRef;
+  hostRoot: string;
 }): Promise<string> {
   const leaf = path.posix.basename(input.relPath);
   if (input.family === "claude") {
     // Required #7: Derive Claude project folder from the agent's remapped cwd, never guest folder names.
-    const encodedDir = await claudeProjectDirName(input.session.remappedCwd);
+    let encodedDir = await claudeProjectDirName(input.session.remappedCwd);
+    // Resolve only a project alias to a sibling. The descriptor-bound copy reopens
+    // the canonical relative path without following any link, even after a swap.
+    const projects = path.join(input.hostRoot, input.basePrefix);
+    const alias = path.join(projects, encodedDir);
+    const resolved = await realpath(alias).catch(() => undefined);
+    if (
+      resolved &&
+      path.dirname(resolved) === projects &&
+      path.basename(resolved).startsWith("-")
+    ) {
+      encodedDir = path.basename(resolved);
+    }
     return `${input.basePrefix}/${encodedDir}/${input.session.sessionId}.jsonl`;
   }
   if (input.family === "codex") {
@@ -940,11 +1001,12 @@ async function migrateManagedAccountTranscripts(input: {
       });
       continue;
     }
-    const subdir = file.family === "claude" ? "projects" : "sessions";
+    const subdir = file.innerRelPath.split("/")[0]!;
     const destRelPath = await resolveSafeTranscriptDest({
       family: file.family,
       basePrefix: `${file.accountsDir}/${mappedAccountId}/${subdir}`,
       relPath: `${file.accountsDir}/${mappedAccountId}/${file.innerRelPath}`,
+      hostRoot: input.state.pathContext.hostPaseoHome,
       session: matchedSession,
     });
     const copyOutcome = await migrateDirectOnDemandFile({
@@ -957,6 +1019,7 @@ async function migrateManagedAccountTranscripts(input: {
       backupSession: input.backupSession,
       state: input.state,
       isProviderTranscript: true,
+      appliedTranscript: input.state.prior.appliedAgentIds.has(matchedSession.agentId),
     });
     if (copyOutcome === "copied" || copyOutcome === "prior-manifest") {
       input.state.copiedSessions.add(
@@ -968,11 +1031,12 @@ async function migrateManagedAccountTranscripts(input: {
 
 function familyForProviderTranscriptDir(normalizedRel: string): TranscriptFamily {
   if (normalizedRel.startsWith(".claude/")) return "claude";
-  if (normalizedRel.startsWith(".codex/")) return "codex";
+  if (normalizedRel.startsWith(".codex/") || normalizedRel.startsWith("codex-")) return "codex";
   return "pi";
 }
 
 async function migrateProviderTranscripts(input: {
+  hostOsHome: string;
   devHome: string;
   devHomeSession: DirFdSession;
   hostOsSession: DirFdSession;
@@ -994,7 +1058,7 @@ async function migrateProviderTranscripts(input: {
     for (const file of walk.files) {
       const matchedSession = matchMigratedSessionForTranscript({
         family,
-        hostProvider: family,
+        hostProvider: normalizedRel.startsWith("codex-") ? normalizedRel.split("/")[0]! : family,
         fileName: path.posix.basename(file.relPath),
         sessions: input.state.migratedSessions,
       });
@@ -1012,8 +1076,9 @@ async function migrateProviderTranscripts(input: {
       }
       const destRelPath = await resolveSafeTranscriptDest({
         family,
-        basePrefix: normalizedRel,
+        basePrefix: normalizedRel.startsWith("codex-") ? ".codex/archived_sessions" : normalizedRel,
         relPath: file.relPath,
+        hostRoot: input.hostOsHome,
         session: matchedSession,
       });
       const copyOutcome = await migrateDirectOnDemandFile({
@@ -1026,6 +1091,7 @@ async function migrateProviderTranscripts(input: {
         backupSession: input.backupProviderSession,
         state: input.state,
         isProviderTranscript: true,
+        appliedTranscript: input.state.prior.appliedAgentIds.has(matchedSession.agentId),
       });
       if (copyOutcome === "copied" || copyOutcome === "prior-manifest") {
         input.state.copiedSessions.add(
@@ -1088,6 +1154,12 @@ async function writeMigrationReceiptAtomic(
   } finally {
     await rfd.close().catch(() => {});
   }
+  // Keep the exact previous receipt alongside the new one, even on repeated retries.
+  await link(receiptPath, receiptPath + "." + randomUUID() + ".previous").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    },
+  );
   await rename(tempReceipt, receiptPath);
 }
 
@@ -1140,6 +1212,7 @@ function resolveNextPersistedExclusions(input: {
 }
 
 export async function migrateLegacyDevData(input: {
+  recoverLegacyHistory?: boolean;
   source: DevMigrationSource;
   hostPaseoHome: string;
   hostOsHome?: string;
@@ -1174,11 +1247,15 @@ export async function migrateLegacyDevData(input: {
     resetExclusions: input.resetExclusions,
   });
 
-  const projectsRoot = await resolveProjectsRoot(input.hostPaseoHome, input.hostProjectsRoot);
+  const projectsRoot = await resolveProjectsRoot(
+    input.hostPaseoHome,
+    input.hostProjectsRoot ?? prior.priorReceipt?.hostProjectsRoot,
+  );
   const pathContext = await createImportedPathValidationContext({
     projectsRoot,
     hostPaseoHome: input.hostPaseoHome,
   });
+  pathContext.recoverLegacyHistory = Boolean(projectsRoot && input.recoverLegacyHistory);
   const accountMap = await loadDevAccountMapping({
     stateDir: input.stateDir,
     hostPaseoHome: input.hostPaseoHome,
@@ -1269,7 +1346,7 @@ export async function migrateLegacyDevData(input: {
       hostAgents,
       prior,
       persistedExclusions,
-      remapPath: remapContainerCwd,
+      remapPath: (raw, root) => remapContainerCwd(raw, root, input.source.projectBinds),
       staged,
       stagingImportId,
       stagedConversations: new Map(),
@@ -1314,6 +1391,7 @@ export async function migrateLegacyDevData(input: {
 
     if (shouldMigrateProviders && devHomeSession && hostOsSession && backupProviderSession) {
       await migrateProviderTranscripts({
+        hostOsHome,
         devHome: input.source.devHome!,
         devHomeSession,
         hostOsSession,

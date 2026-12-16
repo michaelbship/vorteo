@@ -937,3 +937,35 @@ test("an old lock's cookie deletion settles before a newer unlock, so the new se
   expect(jar.session).toBe(2);
   await expect(client.listRestarts()).resolves.toEqual([]);
 });
+
+test("a long Dev move polls its receipt without repeating the copy", async () => {
+  const status = { revision: "before", state: "active", capabilities: { migrationPolling: true } };
+  let submitted = 0;
+  let job: string | undefined;
+  const client = new InstallationClient(installation, {
+    request: async (route, _password, body) => {
+      if (route === "unlock")
+        return {
+          installationId: installation.installationId,
+          connections: installation.environments.map((environment) =>
+            Object.assign({}, environment, { password: environment.kind }),
+          ),
+        };
+      if (route === "dev-environment/change") {
+        submitted++;
+        job = (body as { migrationJobId: string }).migrationJobId;
+        return { migrationJobId: job };
+      }
+      if (!job) return status;
+      expect(body).toEqual({ migrationJobId: job });
+      return { ...status, revision: "after" };
+    },
+    register: { installExecutionEnvironments: async () => {} },
+  });
+  await client.unlock("owner-password");
+  await client.devEnvironment();
+  expect(
+    (await client.changeDevEnvironment({ action: "migrate-data", revision: "before" })).revision,
+  ).toBe("after");
+  expect(submitted).toBe(1);
+});
