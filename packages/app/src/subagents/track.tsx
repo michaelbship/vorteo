@@ -830,7 +830,8 @@ export function SubagentsTrackRow({
               </Text>
               {currentLabel ? (
                 <Text
-                  style={styles.rowTrailing}
+                  // Never shrinks: a long title gives way, not the word that marks the row.
+                  style={styles.currentBadge}
                   numberOfLines={1}
                   testID={`subagents-track-current-${row.id}`}
                 >
@@ -901,9 +902,18 @@ export function SubagentsTrackRow({
   );
 
   const statusBucket = presentation.statusBucket;
+  // The open thread's row is filled and edged in the accent, the way a selected card is, so
+  // the list shows which thread you are in at a glance. A move's passing tint goes over it.
   const underlay = useMemo(
-    () => (tintId === null ? undefined : <CardRowTint key={tintId} bucket={statusBucket} />),
-    [statusBucket, tintId],
+    () => (
+      <>
+        {currentLabel ? (
+          <View style={styles.currentRow} testID={`subagents-track-current-mark-${row.id}`} />
+        ) : null}
+        {tintId === null ? null : <CardRowTint key={tintId} bucket={statusBucket} />}
+      </>
+    ),
+    [currentLabel, row.id, statusBucket, tintId],
   );
 
   return (
@@ -1109,6 +1119,24 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Progress on the archive row. It shrinks twice as fast as the label, so a long retry count
   // gives way first instead of squeezing the thing that names the row.
+  currentRow: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSubtle,
+    pointerEvents: "none",
+  },
+  currentBadge: {
+    flexShrink: 0,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.accent,
+  },
   rowTrailing: {
     flexShrink: 2,
     minWidth: 0,
