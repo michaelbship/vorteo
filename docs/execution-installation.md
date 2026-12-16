@@ -205,6 +205,8 @@ Host agents run as the owner's account, so the ownership, mode and link checks s
 
 #### Release updates
 
+For a Host upgrade set to finish current work, the coordinator queues new turns before checking for idle time. With a build-first installer, this happens after the builds pass. A Host that supports saving and stopping turns gives active turns ten minutes to finish. A change in the active count or a coordinator restart does not extend that deadline. If the Host cannot safely stop the remaining turns, the upgrade fails and releases the queue. The coordinator also releases queued work on cancellation or after the Host step finishes.
+
 In **Settings → System → Installation preferences**, choose an **Installation wait limit** of 1, 6 or 24 hours, or **Off**. The default is 24 hours. The limit applies to current and future Host and Dev waits before dispatch. The coordinator saves the start of each wait across restarts. A change in the reported work or the reason for waiting starts a new interval. Builds, dispatched restarts, handoffs and rollbacks keep their own safeguards.
 
 During a safe pause, **Cancel remaining steps** keeps completed work and stops this upgrade. **Defer Dev** finishes the Host upgrade and schedules Dev to catch up when online and idle. A wait that expires releases the upgrade queue and leaves a notice with **Retry** in Installation status. Retrying a Host wait requires another approval and snapshot. After a newer Host installation, request a fresh upgrade even if a rollback restored the original commit. Retrying Dev verifies the installed target and waits for idle without reinstalling the Host. Older coordinators omit these controls.
