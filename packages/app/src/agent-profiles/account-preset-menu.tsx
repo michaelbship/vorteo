@@ -446,9 +446,13 @@ function PanelBrowserCard(props: {
   return props.padded ? <View style={styles.compactBrowser}>{card}</View> : card;
 }
 
+/** Only the wide panel has the outer margin; the inline picker and the narrow layout fill their space. */
+function rootStyle(inline: boolean | undefined, compact: boolean | undefined) {
+  return inline || compact ? styles.root : [styles.root, styles.rootPadded];
+}
+
 /** Manage profiles on the left; what Apply will change, and Apply, on the right. */
 function PanelFooter(props: {
-  size: "sm" | "md";
   summary: string;
   canApply: boolean;
   onManage: () => void;
@@ -456,13 +460,7 @@ function PanelFooter(props: {
 }) {
   return (
     <View style={styles.footer} testID="preset-footer">
-      <Button
-        // Outlined so its left edge lines up with the heading and the columns above it.
-        variant="outline"
-        size={props.size}
-        onPress={props.onManage}
-        testID="preset-manage-profiles"
-      >
+      <Button variant="ghost" size="md" onPress={props.onManage} testID="preset-manage-profiles">
         Manage profiles
       </Button>
       <Text style={styles.footerChanges} numberOfLines={1} testID="preset-change-summary">
@@ -472,7 +470,6 @@ function PanelFooter(props: {
         variant="default"
         size="md"
         style={styles.applyButton}
-        textStyle={styles.applyText}
         disabled={!props.canApply}
         onPress={props.onApply}
         // The specs and helpers that press the profile button press this one.
@@ -787,7 +784,7 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
     [props.serverId],
   );
   return (
-    <View style={styles.root} testID="account-preset-menu">
+    <View style={rootStyle(props.inline, compact)} testID="account-preset-menu">
       {!props.inline ? (
         <View style={styles.header}>
           <Text style={styles.menuTitle}>Choose profile</Text>
@@ -852,7 +849,6 @@ export function AccountPresetMenu(props: AccountPresetMenuProps) {
       )}
       {!props.inline ? (
         <PanelFooter
-          size={headerSize}
           summary={changeSummary}
           canApply={canApply}
           onManage={props.onManage}
@@ -1022,19 +1018,8 @@ function CompactSelector({
     </View>
   );
 }
+// The order of the three choices, spoken with each heading. It is not drawn.
 const sectionNumbers: Record<SelectorSection, number> = { environment: 1, account: 2, profile: 3 };
-
-function StepIcon({ section }: { section: SelectorSection }) {
-  return (
-    <View
-      style={styles.stepIcon}
-      accessibilityElementsHidden
-      importantForAccessibility="no-hide-descendants"
-    >
-      <Text style={styles.stepNumber}>{sectionNumbers[section]}</Text>
-    </View>
-  );
-}
 
 function ColumnHeading({ section, label }: { section: SelectorSection; label: string }) {
   return (
@@ -1044,7 +1029,6 @@ function ColumnHeading({ section, label }: { section: SelectorSection; label: st
       accessibilityRole="header"
       accessibilityLabel={`${sectionNumbers[section]}. ${label}`}
     >
-      <StepIcon section={section} />
       <Text style={styles.cardHeadingText}>{label}</Text>
     </View>
   );
@@ -1071,10 +1055,7 @@ function SectionButton({
     () => (
       <View style={styles.sectionRow}>
         <View style={styles.sectionLabelHalf}>
-          <View style={styles.sectionIcons}>
-            <StepIcon section={section} />
-            {icon}
-          </View>
+          <View style={styles.sectionIcons}>{icon}</View>
           <Text style={styles.sectionLabel} numberOfLines={1}>
             {label}
             {value ? ":" : ""}
@@ -1088,7 +1069,7 @@ function SectionButton({
         </View>
       </View>
     ),
-    [section, icon, label, value, expanded],
+    [icon, label, value, expanded],
   );
   return (
     <Button
@@ -1642,28 +1623,38 @@ const styles = StyleSheet.create((theme) => ({
     left: (theme.iconSize.sm - ACCOUNT_RING_SIZE) / 2,
   },
   root: { flex: 1, minHeight: 0 },
-  // The title sits on the columns' left edge, with room above and below to read as a heading.
+  // The wide panel keeps a margin around everything, so the title, the columns and the footer
+  // share one left edge that sits clear of the panel's border.
+  rootPadded: { paddingHorizontal: theme.spacing[4] },
+  // The same room above the title as between it and the columns.
   header: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[2],
-    paddingTop: theme.spacing[4],
-    paddingBottom: theme.spacing[3],
+    paddingVertical: theme.spacing[4],
   },
+  // Both buttons sit on the footer's bottom edge.
   footer: {
     flexDirection: "row",
-    alignItems: "center",
+    alignItems: "flex-end",
     gap: theme.spacing[3],
     paddingHorizontal: theme.spacing[2],
     paddingTop: theme.spacing[3],
-    paddingBottom: theme.spacing[3],
+    paddingBottom: theme.spacing[4],
   },
-  applyButton: { minWidth: 168, minHeight: 44, paddingHorizontal: theme.spacing[6] },
-  applyText: { fontSize: theme.fontSize.lg, fontWeight: theme.fontWeight.medium },
-  // The Profile heading with the inspected account's usage beside it, top right.
+  applyButton: { minWidth: 112 },
+  // The Profile heading with the inspected account's usage beside it, top right, clear of the
+  // card's corner.
   profileHeadingRow: { flexDirection: "row", alignItems: "flex-start", gap: theme.spacing[3] },
-  profileHeadingRail: { marginLeft: "auto", flexShrink: 1, minWidth: 0, maxWidth: "60%" },
+  profileHeadingRail: {
+    marginLeft: "auto",
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "60%",
+    paddingTop: theme.spacing[3],
+    paddingRight: theme.spacing[4],
+  },
   footerChanges: {
     flex: 1,
     minWidth: 0,
@@ -1674,8 +1665,8 @@ const styles = StyleSheet.create((theme) => ({
   compactBrowser: { paddingHorizontal: theme.spacing[2], paddingBottom: theme.spacing[2] },
   menuTitle: {
     flex: 1,
-    fontSize: theme.fontSize.xl,
-    lineHeight: Math.ceil(theme.fontSize.xl * 1.3),
+    fontSize: theme.fontSize.lg,
+    lineHeight: Math.ceil(theme.fontSize.lg * 1.3),
     fontWeight: theme.fontWeight.medium,
     color: theme.colors.foreground,
   },
@@ -1713,21 +1704,6 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[3],
     marginRight: theme.spacing[2],
-  },
-  stepIcon: {
-    width: theme.iconSize.md,
-    height: theme.iconSize.md,
-    borderRadius: theme.borderRadius.full,
-    borderWidth: 1,
-    borderColor: theme.colors.foreground,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  stepNumber: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-    lineHeight: theme.iconSize.md - 2,
   },
   cardHeading: {
     padding: theme.spacing[3],
