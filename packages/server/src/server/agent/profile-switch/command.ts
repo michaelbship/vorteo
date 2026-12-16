@@ -281,6 +281,8 @@ function captureSwitchSource(
   const sourceConfig = expectedSource?.config ??
     live?.config ?? {
       ...buildConfigOverrides(record),
+      // An unloaded thread's Nodes come from its stored record, as they do when it resumes.
+      ...threadNodeBinding(record.config ?? {}),
       provider: record.provider,
       cwd: record.cwd,
       title: record.title ?? undefined,
@@ -503,6 +505,34 @@ function switchTargetConfig(
     ...(target.profileId ? { profileId: target.profileId } : {}),
     ...(target.model ? { model: target.model } : {}),
     ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+    ...threadNodeBinding(source),
+  };
+}
+
+/**
+ * Which Nodes a thread may use, the certificates they were pinned to, its primary Node and the
+ * prefer-remote choice belong to the thread, not to the account it runs on. Every switch keeps
+ * them exactly: by the owner, by an agent's tool call, or by Vorteo after a usage limit. It never
+ * adds one, so a switch cannot widen what the thread can reach.
+ */
+function threadNodeBinding(
+  source: Pick<
+    AgentSessionConfig,
+    "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+  >,
+): Pick<
+  AgentSessionConfig,
+  "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+> {
+  return {
+    ...(source.attachedNodeIds !== undefined
+      ? { attachedNodeIds: [...source.attachedNodeIds] }
+      : {}),
+    ...(source.attachedNodeFingerprints !== undefined
+      ? { attachedNodeFingerprints: { ...source.attachedNodeFingerprints } }
+      : {}),
+    ...(source.primaryNodeId !== undefined ? { primaryNodeId: source.primaryNodeId } : {}),
+    ...(source.hostExcluded !== undefined ? { hostExcluded: source.hostExcluded } : {}),
   };
 }
 

@@ -6032,6 +6032,17 @@ export class AgentManager {
       record,
       requestedPurpose: resumeOptions?.purpose,
     });
+    // The stored record is the authority on which Nodes a thread may use. The config assembled
+    // above comes from the provider's session metadata and the loader's overrides: neither
+    // carries the binding for most providers, and where the metadata does, it is the binding
+    // from when the session was first created, before any later attach or detach.
+    if (record?.config) {
+      delete mergedConfig.attachedNodeIds;
+      delete mergedConfig.attachedNodeFingerprints;
+      delete mergedConfig.primaryNodeId;
+      delete mergedConfig.hostExcluded;
+      restoreNodeBinding(mergedConfig, record.config);
+    }
     // S-e: Narrow unloaded/stored child threads against their ancestor chain's current
     // attachedNodeIds at restore time so detached nodes are never regained on resume.
     await this.narrowChildNodesAgainstAncestors(resolvedAgentId, mergedConfig, parentId, record);

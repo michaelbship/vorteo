@@ -758,9 +758,15 @@ test("coordinator switching keeps ordinary unset thinking and the current permis
         async *readSessionHistory() {},
       },
     };
+    const nodeBinding = {
+      attachedNodeIds: ["node-m5"],
+      attachedNodeFingerprints: { "node-m5": "a".repeat(64) },
+      primaryNodeId: "node-m5",
+      hostExcluded: true,
+    };
     for (const modeId of ["bypassPermissions", "acceptEdits"]) {
       const agent = await manager.createAgent(
-        { provider: "codex", cwd: workdir, modeId: "bypassPermissions" },
+        { provider: "codex", cwd: workdir, modeId: "bypassPermissions", ...nodeBinding },
         undefined,
         { workspaceId: undefined },
       );
@@ -776,6 +782,8 @@ test("coordinator switching keeps ordinary unset thinking and the current permis
         { includeResult: true },
       );
       expect(result.outcome).toBe("switched");
+      // The thread's Nodes are the thread's, not the account's: a switch keeps them, pins too.
+      expect(manager.getAgent(agent.id)?.config).toMatchObject(nodeBinding);
       expect(second.created.at(-1)).toMatchObject({ modeId, featureValues: { fast: true } });
       expect(second.created.at(-1)?.thinkingOptionId).toBeUndefined();
       expect(manager.getAgent(agent.id)?.config.thinkingOptionId).toBeUndefined();
@@ -5419,5 +5427,47 @@ test("a failed continuation write leaves the thread on its account with its stop
     await manager.flush();
   } finally {
     rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a thread keeps the Nodes attached to it after it is unloaded and loaded again", async () => {
+  const { ensureAgentLoaded } = await import("../agent-loading.js");
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, modeId: "bypassPermissions" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    // Attached after creation, as the profile menu does on a running thread.
+    const binding = {
+      attachedNodeIds: ["node-m5"],
+      attachedNodeFingerprints: { "node-m5": "a".repeat(64) },
+      primaryNodeId: "node-m5",
+    };
+    await manager.updateAgentMetadata(agent.id, binding);
+    await manager.flush();
+    // Released for being idle, or the Host restarted: the thread is loaded again from storage.
+    await manager.closeAgent(agent.id);
+    const loaded = await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+    });
+    expect(loaded.config).toMatchObject(binding);
+
+    // A thread with no provider session to resume (as after a switch that carried recorded
+    // context) starts a first session from its stored record, and keeps its Nodes the same way.
+    await manager.closeAgent(agent.id);
+    const record = (await storage.get(agent.id))!;
+    await storage.upsert({ ...record, persistence: null });
+    const restarted = await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+    });
+    expect(restarted.config).toMatchObject(binding);
+  } finally {
+    cleanup();
   }
 });

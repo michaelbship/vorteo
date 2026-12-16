@@ -1,5 +1,42 @@
 # Vorteo changelog
 
+## 26.12.1506 - 2026-12-15
+
+A thread also keeps its Nodes when it is loaded again from storage, after an idle release or a Host restart. 26.12.1505 was prepared but not published; this release includes it.
+
+### Fixes
+
+- A thread keeps its Nodes when it is loaded again after being released for inactivity or after a Host restart. Before, a thread whose Nodes were attached from the profile menu came back with none, or with the set it had when its session was first created.
+
+## 26.12.1505 - 2026-12-15
+
+A thread keeps its Nodes when it switches account or model, including the automatic switch after a usage limit. The Node menu bar monitor, an opt-in Linux tray and menu bar app updates arrive with the Node release, and the installer's layout conversion gains the fixes from its independent review.
+
+### Fixes
+
+- The installer's inspection and refusals no longer print values that could be secrets. Environment variables are named, with values only for a short list of path variables; a variable that differs between a loaded job and its file is named, not shown; arguments are printed only when each is a path or a bare flag.
+- An upgrade says when the installation has a Dev the installer did not make: the plan and the finishing message state that Dev stays exactly as it is, and `vorteo status` keeps listing it, marked unmanaged.
+- Dev repair on an installation without Host source updates answers that it is unavailable, with the reason, instead of failing with a setup error.
+- Taking a conversion back loads the session host job only when it was loaded before, checks the session host file and the durable sessions setting for changes before removing them, and confirms with launchd that every job it started is still loaded, loading again one whose stop had not finished.
+- The conversion moves the session host's folder of socket, lock and session records into the attempt's backups, and refuses while a session host request is still open in the coordinator's queue.
+- The installer waits 45 seconds for a stopped service, past the 30 seconds its definitions give launchd.
+- The refusals for a non-launchd installation and for a coordinator running a plan-pinned configuration say what the owner can do.
+- A thread keeps its Nodes when it switches account or model. Before, any switch (from the profile menu, by an agent, or automatically after a usage limit) silently removed every Node from the thread, so its agent reported no Nodes attached while Settings showed the Node online.
+- Fix a Node test that could fail a release build on Linux by reading a job's state before the job had finished.
+
+### Improvements
+
+- Add wider gaps at the four section breaks in the `Vorteo Node.app` panel (below the header, above **Pause Job Queue**, above Preferences and above the footer) and give the footer actions solid muted button backgrounds matching the cards, with the GitHub icon in the same muted tone as the text buttons.
+- Make Preferences a collapsible section that remembers its state, move the Host state badge to the upper right of the Host card, and leave **Quit** as plain text.
+
+### Features
+
+- Add `vorteo-node-tray`, an optional Linux desktop tray for the local Vorteo Node (StatusNotifierItem over D-Bus, pure Go, no CGO). It shows Host contact, running and queued jobs, load, memory, disk and power, and can pause the queue, toggle pause on battery, manage login start, copy the hostname, and restart or stop the Node service.
+- `install-node.sh` accepts `--tray` and `--no-tray`. It installs the checksum-verified tray from the release after asking on an interactive Linux desktop install, and skips it on headless or non-interactive installs unless `--tray` is passed.
+- The Node release workflow builds `vorteo-node-tray-linux-{amd64,arm64}.tar.gz` in a best-effort job that cannot block a daemon release.
+- Node releases can carry a prebuilt macOS menu bar app, and the installer uses it without needing Xcode tools, falling back to a source build and saying which happened.
+- A Node update also updates the macOS menu bar app that a release installed, after the Node update itself is confirmed. A menu bar app installed before this release stays as it is until the installer is rerun, and the Linux tray is not updated by a Node update yet.
+
 ## 26.12.1504 - 2026-12-15
 
 A terminal upgrade no longer stops after the build on an installation whose Dev container the installer never deployed; that Dev is left as it is.
