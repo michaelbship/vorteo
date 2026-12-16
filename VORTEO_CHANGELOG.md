@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1506 - 2026-12-15
+
+A thread also keeps its Nodes when it is loaded again from storage, after an idle release or a Host restart. 26.12.1505 was prepared but not published; this release includes it.
+
+### Fixes
+
+- A thread keeps its Nodes when it is loaded again after being released for inactivity or after a Host restart. Before, a thread whose Nodes were attached from the profile menu came back with none, or with the set it had when its session was first created.
+
 ## 26.12.1505 - 2026-12-15
 
 A thread keeps its Nodes when it switches account or model, including the automatic switch after a usage limit. The Node menu bar monitor, an opt-in Linux tray and menu bar app updates arrive with the Node release, and the installer's layout conversion gains the fixes from its independent review.
