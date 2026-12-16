@@ -5429,3 +5429,45 @@ test("a failed continuation write leaves the thread on its account with its stop
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+test("a thread keeps the Nodes attached to it after it is unloaded and loaded again", async () => {
+  const { ensureAgentLoaded } = await import("../agent-loading.js");
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd: workdir, modeId: "bypassPermissions" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    // Attached after creation, as the profile menu does on a running thread.
+    const binding = {
+      attachedNodeIds: ["node-m5"],
+      attachedNodeFingerprints: { "node-m5": "a".repeat(64) },
+      primaryNodeId: "node-m5",
+    };
+    await manager.updateAgentMetadata(agent.id, binding);
+    await manager.flush();
+    // Released for being idle, or the Host restarted: the thread is loaded again from storage.
+    await manager.closeAgent(agent.id);
+    const loaded = await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+    });
+    expect(loaded.config).toMatchObject(binding);
+
+    // A thread with no provider session to resume (as after a switch that carried recorded
+    // context) starts a first session from its stored record, and keeps its Nodes the same way.
+    await manager.closeAgent(agent.id);
+    const record = (await storage.get(agent.id))!;
+    await storage.upsert({ ...record, persistence: null });
+    const restarted = await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+    });
+    expect(restarted.config).toMatchObject(binding);
+  } finally {
+    cleanup();
+  }
+});

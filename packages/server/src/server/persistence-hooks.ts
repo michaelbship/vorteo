@@ -83,7 +83,31 @@ export function buildConfigOverrides(record: StoredAgentRecord): Partial<AgentSe
     quotaReserve: config.quotaReserve,
     mcpServers: config.mcpServers ?? undefined,
     ...(config.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
+    ...storedNodeBinding(record),
   });
+}
+
+/**
+ * Which Nodes the thread may use, their certificate pins, its primary Node and the prefer-remote
+ * choice, as stored. Every config rebuilt from a stored thread carries them, so no way of
+ * bringing a thread back (resume, a first session after a switch, a switch of an unloaded
+ * thread) can leave it without the Nodes its owner attached.
+ */
+export function storedNodeBinding(
+  record: StoredAgentRecord,
+): Pick<
+  AgentSessionConfig,
+  "attachedNodeIds" | "attachedNodeFingerprints" | "primaryNodeId" | "hostExcluded"
+> {
+  const config = record.config ?? {};
+  return {
+    ...(config.attachedNodeIds ? { attachedNodeIds: [...config.attachedNodeIds] } : {}),
+    ...(config.attachedNodeFingerprints && Object.keys(config.attachedNodeFingerprints).length > 0
+      ? { attachedNodeFingerprints: { ...config.attachedNodeFingerprints } }
+      : {}),
+    ...(config.primaryNodeId ? { primaryNodeId: config.primaryNodeId } : {}),
+    ...(config.hostExcluded ? { hostExcluded: true } : {}),
+  };
 }
 
 export function buildSessionConfig(
@@ -111,6 +135,7 @@ export function buildSessionConfig(
     quotaReserve: overrides.quotaReserve,
     mcpServers: overrides.mcpServers,
     ...(overrides.toolAccess === "none" ? { toolAccess: "none" as const } : {}),
+    ...storedNodeBinding(record),
   });
 }
 
