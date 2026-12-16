@@ -296,7 +296,7 @@ test("older Dev daemons are detected by feature flag and Codex accounts ask for 
     expect(openai!.ready).toBe(false);
     expect(openai!.environments[1]).toMatchObject({
       status: "failed",
-      message: "Update Dev container to receive shared keys.",
+      kind: "container",
     });
     expect(h.deliveries.map((item) => item.serverId)).toEqual(["host"]);
     expect(codex!.accountSignIn).toEqual({
@@ -304,7 +304,7 @@ test("older Dev daemons are detected by feature flag and Codex accounts ask for 
       synchronized: false,
       environments: [
         { serverId: "host", kind: "host", label: "Host" },
-        { serverId: "dev", kind: "container", label: "Dev container" },
+        { serverId: "dev", kind: "container", label: "Legacy container" },
       ],
     });
     expect(openai!.accountSignIn).toBeUndefined();

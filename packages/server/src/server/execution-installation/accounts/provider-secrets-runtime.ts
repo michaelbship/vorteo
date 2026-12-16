@@ -254,7 +254,7 @@ export function createProviderSecretsRuntime(
   function environment(serverId: string) {
     const found = config.public.environments.find((item) => item.serverId === serverId);
     if (!found) return undefined;
-    return { kind: found.kind, label: found.kind === "host" ? "Host" : "Dev container" };
+    return { kind: found.kind, label: found.kind === "host" ? "Host" : "Legacy container" };
   }
   function definition(definitionId: string) {
     const snapshot = settings.snapshot();

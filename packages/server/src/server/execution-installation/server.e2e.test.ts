@@ -1005,6 +1005,25 @@ test("the paid-usage setting reaches only owner clients and daemons that ask for
   ).toEqual(paidUsage);
 });
 
+test("retired container work is refused before connecting to the daemon", async () => {
+  const f = await fixture();
+  const route = "/api/installation/container-agents";
+  for (const request of [
+    {
+      operation: "create",
+      idempotencyKey: randomUUID(),
+      provider: "codex",
+      workspaceId: "workspace-id",
+      title: "Worker",
+      initialPrompt: "Inspect the workspace",
+    },
+    { operation: "send", agentId: randomUUID(), messageId: randomUUID(), text: "Continue" },
+  ]) {
+    expect((await f.request(route, "guest-agent-test-token", request)).status).toBe(403);
+    expect((await f.request(route, "host-agent-test-token", request)).status).toBe(410);
+  }
+});
+
 test("delegated creation resolves a paginated workspace to its working directory", async () => {
   // Isolate directory lookup from provider execution, which requires account credentials.
   const createAgent = vi.fn(async (options: Parameters<DelegationClient["createAgent"]>[0]) => {

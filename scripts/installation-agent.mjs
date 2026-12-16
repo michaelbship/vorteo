@@ -809,6 +809,10 @@ if (
         throw new Error("Use --request-file with the explicit container operation");
       resource = "/api/installation/container-agents";
       body = JSON.parse(readFileSync(values["request-file"], "utf8"));
+      if (body?.operation === "create" || body?.operation === "send")
+        throw new Error(
+          "New container work is retired. Start a Host thread or migrate existing work in Settings > System > Nodes.",
+        );
       break;
     case "overview":
       resource = "/api/installation/overview";
@@ -831,7 +835,7 @@ if (
     }
     default:
       throw new Error(
-        "Commands: overview, overview-observers list|create --label|revoke ID (Host only), request-broker-consumer-deployment --request-file, broker-deployment-status ID, request-broker-channel-rebind --request-file, broker-rebind-status ID, capabilities, request-worker-launch, worker-launch-status, request-restart, restart-status, contribution-status, request-coordinator, coordinator-status, request-helper, helper-status, request-session-host --install|--remove, session-host-status, read-instructions, request-instructions, instructions-status, request-lab-update [--reason] [--rollback-of ID], lab-update-status ID, request-coordinator-settings --file, coordinator-settings-status ID, request-coordinator-follow [--next RELEASE], coordinator-follow-status ID, request-snapshot, request-helper-verification --request-file, request-dev-repair ID REVISION, request-installation-change --action NAME --file, installation-change-status ID, request-source-upgrade --commit SHA --reason TEXT, source-upgrade-status ID, container-agents (Host only)",
+        "Commands: overview, overview-observers list|create --label|revoke ID (Host only), request-broker-consumer-deployment --request-file, broker-deployment-status ID, request-broker-channel-rebind --request-file, broker-rebind-status ID, capabilities, request-worker-launch, worker-launch-status, request-restart, restart-status, contribution-status, request-coordinator, coordinator-status, request-helper, helper-status, request-session-host --install|--remove, session-host-status, read-instructions, request-instructions, instructions-status, request-lab-update [--reason] [--rollback-of ID], lab-update-status ID, request-coordinator-settings --file, coordinator-settings-status ID, request-coordinator-follow [--next RELEASE], coordinator-follow-status ID, request-snapshot, request-helper-verification --request-file, request-dev-repair ID REVISION, request-installation-change --action NAME --file, installation-change-status ID, request-source-upgrade --commit SHA --reason TEXT, source-upgrade-status ID",
       );
   }
   let upload;

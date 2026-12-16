@@ -231,7 +231,7 @@ export function createDockerGateBoundary(
     !Number.isSafeInteger(timeout) ||
     timeout <= 0
   ) {
-    throw new Error("Factory needs a verified local Dev image and a non-root Docker executor.");
+    throw new Error("Factory needs a verified local runner image and a non-root Docker executor.");
   }
 
   async function docker(args: string[], timeoutMs = probeTimeout): Promise<string> {

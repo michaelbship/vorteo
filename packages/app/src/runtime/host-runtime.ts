@@ -1852,6 +1852,30 @@ export class HostRuntimeStore {
     return this.registryLoad;
   }
 
+  // Once migration removes the container from the descriptor, a later boot must not
+  // mistake its saved profile for an independently paired server. Keep only the ID
+  // beside the registry so older clients can still read the original profile format.
+  private async filterRetiredProfiles(profiles: HostProfile[]): Promise<HostProfile[]> {
+    const installation = readExecutionInstallation("constraints");
+    if (!installation || !profiles.length) return profiles;
+    const key = `${REGISTRY_STORAGE_KEY}:retired:${installation.installationId}`;
+    const saved = await readValidatedString(this.storage, key, z.string().min(1));
+    const retiredId =
+      installation.environments.find((entry) => entry.kind === "container")?.serverId ?? saved;
+    if (
+      !retiredId ||
+      installation.environments.some(
+        (entry) => entry.kind === "host" && entry.serverId === retiredId,
+      )
+    )
+      return profiles;
+    this.retiredProfiles = profiles.filter((profile) => profile.serverId === retiredId);
+    if (this.retiredProfiles.length && saved !== retiredId) {
+      await this.storage.setItem(key, retiredId);
+    }
+    return profiles.filter((profile) => profile.serverId !== retiredId);
+  }
+
   private async loadFromStorage(): Promise<void> {
     let shouldPersistHosts = false;
     let profiles: HostProfile[] = [];
@@ -1885,13 +1909,7 @@ export class HostRuntimeStore {
           shouldPersistHosts = true;
         }
       }
-      const retiredId = readExecutionInstallation("constraints")?.environments.find(
-        (entry) => entry.kind === "container",
-      )?.serverId;
-      if (retiredId) {
-        this.retiredProfiles = profiles.filter((profile) => profile.serverId === retiredId);
-        profiles = profiles.filter((profile) => profile.serverId !== retiredId);
-      }
+      profiles = await this.filterRetiredProfiles(profiles);
       this.hosts = profiles;
       this.replicaCache.setHosts(profiles.map((profile) => profile.serverId));
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
@@ -2097,9 +2115,11 @@ export class HostRuntimeStore {
   async installExecutionEnvironments(
     connections: InstallationUnlock["connections"],
   ): Promise<void> {
+    const hosts = connections.filter((connection) => connection.kind === "host");
+    if (!hosts.length) return;
     await this.boot();
     let profiles = this.hosts;
-    for (const environment of connections) {
+    for (const environment of hosts) {
       const address = new URL(`${environment.useTls ? "https" : "http"}://${environment.endpoint}`);
       const endpoint = normalizeHostPort(
         `${address.hostname}:${address.port || (environment.useTls ? "443" : "80")}`,
@@ -2118,9 +2138,7 @@ export class HostRuntimeStore {
       });
     }
     profiles = profiles.map((profile) => {
-      const environment = connections.find(
-        (connection) => connection.serverId === profile.serverId,
-      );
+      const environment = hosts.find((connection) => connection.serverId === profile.serverId);
       if (!environment) return profile;
       return {
         ...profile,

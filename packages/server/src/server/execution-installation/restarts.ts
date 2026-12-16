@@ -1158,7 +1158,7 @@ export class InstallationRestarts {
         this.replaceBroker({
           ...job,
           stage: "prepared",
-          detail: "Review this exact broker channel migration. Host and Dev agents keep running.",
+          detail: "Review this exact broker channel migration. Agents keep running.",
         });
     } catch {
       if (this.brokers.find((item) => item.id === job.id)?.status === "pending")
@@ -1379,7 +1379,7 @@ export class InstallationRestarts {
         this.replaceMonitor({
           ...job,
           stage: "prepared",
-          detail: "Review this exact monitor replacement. Host and Dev agents keep running.",
+          detail: "Review this exact monitor replacement. Agents keep running.",
         });
     } catch {
       if (this.monitors.find((item) => item.id === job.id)?.status === "pending")

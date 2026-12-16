@@ -784,7 +784,7 @@ export const RestartDecisionSchema = z.strictObject({
 export type RestartDecision = z.infer<typeof RestartDecisionSchema>["decision"];
 
 export const EXECUTION_ENVIRONMENT_LABELS: Record<ExecutionEnvironmentKind, string> = {
-  container: "Dev container",
+  container: "Legacy container",
   host: "Host: full account access",
 };
 
