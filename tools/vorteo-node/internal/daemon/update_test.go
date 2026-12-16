@@ -230,6 +230,16 @@ func TestHostUpdatePolicyChannelAndServicePreconditions(t *testing.T) {
 	d.updater.httpClient = badManifestSrv.Client()
 	d.updater.serviceRegFn = func() bool { return false }
 
+	// A custom source opts out of following, even for an authorized peer.
+	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"followHostRelease":true,"tag":"node-26.12.15-beta.17","dryRun":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("automatic update with custom source: %d", resp.StatusCode)
+	}
+
 	// S3: Non-dryRun refused with 412 when running outside current / no service registered.
 	resp, err = client.Post(baseURL+"/v1/update", "application/json", bytes.NewBufferString(`{"channel":"beta"}`))
 	if err != nil {

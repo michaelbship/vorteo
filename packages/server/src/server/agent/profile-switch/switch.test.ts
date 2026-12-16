@@ -498,8 +498,14 @@ test("an unloaded stored-unset mode preserves the known effective permission mod
     logger: createTestLogger(),
   });
   try {
+    const binding = {
+      attachedNodeIds: ["node-m5"],
+      attachedNodeFingerprints: { "node-m5": "a".repeat(64) },
+      primaryNodeId: "node-m5",
+      hostExcluded: true,
+    };
     const agent = await manager.createAgent(
-      { provider: "codex", cwd: workdir, thinkingOptionId: "high" },
+      { provider: "codex", cwd: workdir, thinkingOptionId: "high", ...binding },
       undefined,
       { workspaceId: undefined },
     );
@@ -567,6 +573,8 @@ test("an unloaded stored-unset mode preserves the known effective permission mod
     expect(second.created[0]?.modeId).toBe("acceptEdits");
     await reader.flush();
     expect((await storage.get(agent.id))?.config?.modeId).toBe("acceptEdits");
+    expect(reader.getAgent(agent.id)?.config).toMatchObject(binding);
+    expect((await storage.get(agent.id))?.config).toMatchObject(binding);
     await reader.closeAgent(agent.id);
   } finally {
     cleanup();

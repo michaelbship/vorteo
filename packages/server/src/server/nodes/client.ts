@@ -70,6 +70,7 @@ export interface NodeWireStatus {
   };
   auditHeadSeq: number;
   auditHeadId?: string;
+  followHostRelease?: boolean;
   draining: boolean;
   updateState?: string;
   updateError?: string;
@@ -363,7 +364,12 @@ export class NodeMtlsClient {
 
   requestUpdate(
     target: NodeTargetConfig,
-    options?: { tag?: string; channel?: "beta" | "stable"; dryRun?: boolean },
+    options?: {
+      tag?: string;
+      channel?: "beta" | "stable";
+      dryRun?: boolean;
+      followHostRelease?: boolean;
+    },
   ): Promise<{
     accepted: boolean;
     status: string;

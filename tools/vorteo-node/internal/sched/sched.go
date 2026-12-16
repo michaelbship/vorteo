@@ -189,6 +189,7 @@ type Scheduler struct {
 	lastCalmAt      time.Time
 	draining        bool
 	localPaused     bool
+	admitting       int
 	updateDraining  bool
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
@@ -412,6 +413,20 @@ func (s *Scheduler) SetLocalPaused(paused bool) {
 	if !paused {
 		s.dispatch()
 	}
+}
+
+// BeginIdleUpdate closes admission atomically with the idle check.
+// An automatic restart must never strand a queued job or an admission
+// between its initial checks and its signed submission.
+func (s *Scheduler) BeginIdleUpdate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining || s.localPaused || s.batteryPaused || s.updateDraining ||
+		len(s.queue) != 0 || len(s.running) != 0 || s.admitting != 0 {
+		return false
+	}
+	s.updateDraining = true
+	return true
 }
 
 // SetUpdateDraining temporarily pauses new job admission while a self-update drains
@@ -750,9 +765,15 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 			inFlightCh = make(chan struct{})
 			s.inFlightIdem[idemKey] = inFlightCh
 		}
+		s.admitting++
 		s.mu.Unlock()
 		break
 	}
+	defer func() {
+		s.mu.Lock()
+		s.admitting--
+		s.mu.Unlock()
+	}()
 	if inFlightCh != nil {
 		defer func() {
 			s.mu.Lock()

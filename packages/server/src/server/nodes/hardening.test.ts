@@ -1,3 +1,4 @@
+import { pinnedUpdate } from "./host-release.js";
 import { createHash, createPrivateKey, createSign, X509Certificate } from "node:crypto";
 import {
   chmod,
@@ -1476,6 +1477,32 @@ describe("Execution Node security hardening", () => {
         paseoHome,
       }),
     ).rejects.toThrow(/protected \.gemini path/i);
+  });
+
+  it("only follows an exact newer same-channel pin on an idle, opted-in Node", () => {
+    const status = {
+      version: "26.12.15-beta.9",
+      channel: "beta",
+      os: "darwin",
+      followHostRelease: true,
+      draining: false,
+      telemetry: { activeJobs: 0, queuedJobs: 0 },
+    };
+    const pin = "26.12.15-beta.17";
+    expect(pinnedUpdate(status, pin)).toEqual({
+      tag: "node-" + pin,
+      channel: "beta",
+      followHostRelease: true,
+      dryRun: false,
+    });
+    expect(pinnedUpdate({ ...status, os: "linux" }, pin)?.dryRun).toBe(true);
+    expect(pinnedUpdate({ ...status, followHostRelease: undefined }, pin)).toBeNull();
+    expect(
+      pinnedUpdate({ ...status, telemetry: { activeJobs: 0, queuedJobs: 1 } }, pin),
+    ).toBeNull();
+    for (const other of [null, "latest", status.version, "26.12.14-beta.22", "26.12.16.42"]) {
+      expect(pinnedUpdate(status, other)).toBeNull();
+    }
   });
 
   it("heartbeat tick skips empty home without creating identity and pings registered nodes cleanly", async () => {

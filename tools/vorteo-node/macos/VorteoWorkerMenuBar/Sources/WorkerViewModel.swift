@@ -105,6 +105,10 @@ final class WorkerViewModel: ObservableObject {
         performControlPost(path: "/local/pause", payload: ["paused": nextPaused])
     }
 
+    func setFollowHostRelease(_ enabled: Bool) {
+        performControlPost(path: "/local/preferences", payload: ["followHostRelease": enabled])
+    }
+
     func setPauseOnBattery(_ enabled: Bool) {
         performControlPost(path: "/local/preferences", payload: ["pauseOnBattery": enabled])
     }

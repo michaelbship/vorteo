@@ -69,8 +69,9 @@ type Config struct {
 	GovernorWrapMinMiB  int64                     `json:"governorWrapMinMiB,omitempty"`  // minimum job MiB to wrap (default 4096)
 	AllowedRoots        []string                  `json:"allowedRoots,omitempty"`        // default roots for scoped-user
 	DefaultRoot         string                    `json:"defaultRoot,omitempty"`
-	PauseOnBattery      bool                      `json:"pauseOnBattery,omitempty"`   // pause admitting queued jobs while on battery power
-	KeepAwakeOnAC       bool                      `json:"keepAwakeOnAC,omitempty"`    // prevent system sleep while on AC power
+	PauseOnBattery      bool                      `json:"pauseOnBattery,omitempty"` // pause admitting queued jobs while on battery power
+	KeepAwakeOnAC       bool                      `json:"keepAwakeOnAC,omitempty"`  // prevent system sleep while on AC power
+	FollowHostRelease   *bool                     `json:"followHostRelease,omitempty"`
 	AllowHostUpdates    *bool                     `json:"allowHostUpdates,omitempty"` // allow linked Hosts to initiate signed self-updates (default true on full-user)
 }
 
@@ -81,6 +82,16 @@ func (c Config) HostUpdatesAllowed() bool {
 		return *c.AllowHostUpdates
 	}
 	return c.Profile == protocol.ProfileFullUser
+}
+
+func (c Config) CanFollowHostRelease() bool {
+	return c.HostUpdatesAllowed() && c.UpdateManifestURL == ""
+}
+
+// FollowsHostRelease never grants update authority. Manual updates have
+// their own existing permission, and custom manifest sources stay local.
+func (c Config) FollowsHostRelease() bool {
+	return c.CanFollowHostRelease() && (c.FollowHostRelease == nil || *c.FollowHostRelease)
 }
 
 type fileMeta struct {
