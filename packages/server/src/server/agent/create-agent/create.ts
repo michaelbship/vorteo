@@ -1,3 +1,5 @@
+import { isClaudeChromeBridgeInstalled } from "../providers/claude/chrome-integration.js";
+import { isChromeAvailableForCodex } from "../providers/codex/chrome-devtools.js";
 import {
   assertLaunchAccountConfigured,
   routeNewThreadProfile,
@@ -780,6 +782,24 @@ async function startInitialGoal(
   return dependencies.agentManager.getAgent(snapshot.id) ?? snapshot;
 }
 
+// Only the owner app can grant the logged-in browser by default. Resolve the
+// actual account first, since routing may change provider families.
+function ownerBrowserDefault(
+  input: CreateAgentFromSessionInput,
+  config: AgentSessionConfig,
+  settings: MutableDaemonConfig | undefined,
+) {
+  const features = config.featureValues;
+  if (!input.routeProfile || config.internal || config.factoryCodexBoundary) return features;
+  if (input.config.featureValues?.chrome === false) return { ...features, chrome: false };
+  if (features?.chrome !== undefined) return features;
+  const providerType = resolveProviderType(config.provider, settings?.providers ?? {});
+  const available =
+    (providerType === "claude" && isClaudeChromeBridgeInstalled()) ||
+    (providerType === "codex" && isChromeAvailableForCodex());
+  return available ? { ...features, chrome: true } : features;
+}
+
 async function resolveSessionCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromSessionInput,
@@ -818,7 +838,7 @@ async function resolveSessionCreateAgent(
     cwd: builtSessionConfig.cwd,
     provider: builtSessionConfig.provider,
     requestedMode: builtSessionConfig.modeId,
-    featureValues: builtSessionConfig.featureValues,
+    featureValues: ownerBrowserDefault(input, builtSessionConfig, profileSettings),
     parent: null,
     unattended: false,
   });
