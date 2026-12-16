@@ -66,7 +66,10 @@ import { effectiveConfigModule, installedDevParticipation } from "./dev-particip
 import { InstallerError, durableWrite, privateWrite, writeJson } from "./primitives.mjs";
 import { STEPS, pointLink } from "./steps.mjs";
 import { writeSystemSource } from "../lib/system-source.mjs";
-import { refreshInstalledCompanions } from "../lib/refresh-installed-companions.mjs";
+import {
+  refreshInstalledCompanions,
+  refreshInstalledPreviewBrokers,
+} from "../lib/refresh-installed-companions.mjs";
 import { excludeFromTimeMachine } from "../lib/time-machine-exclusions.mjs";
 import { compareVersions as compareCalendarVersions, parseTag } from "../vorteo-version.mjs";
 
@@ -1297,6 +1300,62 @@ async function hostReady(s, current) {
   );
 }
 
+/** What the companion refresh needs to know about this installation. */
+function companionScope(s, current) {
+  const { paths, executables } = s.install.plan;
+  return {
+    release: s.plan.release,
+    home: s.context.home,
+    installRoot: s.context.root,
+    hostRoot: paths.host,
+    hostHome: paths.hostHome,
+    hostReleaseLink: paths.hostReleaseLink,
+    coordinatorReleaseLink: paths.coordinatorReleaseLink,
+    node: executables.node,
+    coordinatorConfig: current,
+    verifyTimeoutMs: s.context.brokerVerifyTimeoutMs,
+  };
+}
+
+/**
+ * Keeps, for the last line of the upgrade, every preview broker a refresh did not bring to
+ * this release or could not confirm. `brokers` replaces what was kept for the same folders.
+ */
+function recordBrokerWarnings(s, brokers) {
+  const kept = (s.outputs.brokerWarnings ?? []).filter(
+    (warning) => !brokers.some((entry) => entry.root === warning.root),
+  );
+  s.journal.output({
+    brokerWarnings: [
+      ...kept,
+      ...brokers
+        .filter((entry) => entry.warning)
+        .map(({ root, status, message }) => ({ root, status, message })),
+    ],
+  });
+}
+
+/**
+ * Refreshes the brokers a coordinator pin held back while the coordinator still ran the
+ * release that pin's code is in. The coordinator has just moved, so such a pin is stale now.
+ */
+function refreshBrokersHeldByPins(s) {
+  const held = (s.outputs.brokerWarnings ?? []).filter(
+    (warning) => warning.status === "skipped-pinned",
+  );
+  if (held.length === 0) return "";
+  try {
+    const brokers = refreshInstalledPreviewBrokers(companionScope(s, config(s))).filter((entry) =>
+      held.some((warning) => warning.root === entry.root),
+    );
+    recordBrokerWarnings(s, brokers);
+    const said = brokers.map((entry) => entry.message).filter(Boolean);
+    return said.length > 0 ? ` ${said.join(" ")}` : "";
+  } catch (error) {
+    return ` Preview brokers could not be checked again (${error instanceof Error ? error.message : String(error)}).`;
+  }
+}
+
 /** Points the installed `vorteo` command and companions at the Host's release link. */
 function refreshHostCompanions(s, current) {
   const { paths, executables } = s.install.plan;
@@ -1308,16 +1367,8 @@ function refreshHostCompanions(s, current) {
     env: s.context.env,
     platform: s.context.platform,
   });
-  const companions = refreshInstalledCompanions({
-    release: s.plan.release,
-    home: s.context.home,
-    installRoot: s.context.root,
-    hostRoot: paths.host,
-    hostHome: paths.hostHome,
-    hostReleaseLink: paths.hostReleaseLink,
-    node: executables.node,
-    coordinatorConfig: current,
-  });
+  const companions = refreshInstalledCompanions(companionScope(s, current));
+  recordBrokerWarnings(s, companions.brokers);
   return `${commandMessage}${companions.summary ? ` ${companions.summary}` : ""}`;
 }
 
@@ -1595,7 +1646,7 @@ async function coordinatorStep(s) {
     ...(takesOver(s) ? { between: () => takeOver(s), undo: () => undoTakeover(s) } : {}),
     ready: () => coordinatorReady(s, port, before),
   });
-  return { message: `The coordinator runs ${label(s.plan.to)}.` };
+  return { message: `The coordinator runs ${label(s.plan.to)}.${refreshBrokersHeldByPins(s)}` };
 }
 
 // Conversion from Host source updates ---------------------------------------------------
@@ -2641,9 +2692,13 @@ async function finish(s) {
   const recovery = s.outputs.endedLab
     ? ` Ended Lab update ${s.outputs.endedLab} while the coordinator was stopped. The installer then upgraded this installation.`
     : "";
+  // Said again where the run ends: a broker left on older code is never only a step line.
+  const brokerWarnings = (s.outputs.brokerWarnings ?? []).map((warning) => warning.message);
+  const brokers =
+    brokerWarnings.length > 0 ? ` Preview broker warnings: ${brokerWarnings.join(" ")}` : "";
   return {
     message: plan.upgrade
-      ? `The Host and coordinator now run ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.${s.outputs.devDeferred ? ` ${DEV_DEFERRED}` : ""}${plan.devUnmanaged ? ` ${DEV_UNMANAGED}.` : ""}${recovery}`
+      ? `The Host and coordinator now run ${label(plan.to)}. The previous release stays in ${s.outputs.previousHost ?? path.dirname(plan.release)}.${s.outputs.devDeferred ? ` ${DEV_DEFERRED}` : ""}${plan.devUnmanaged ? ` ${DEV_UNMANAGED}.` : ""}${recovery}${brokers}`
       : "Saved the settings.",
   };
 }

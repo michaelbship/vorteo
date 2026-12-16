@@ -334,6 +334,25 @@ async function startControllableTransferServer(
   };
 }
 
+/** Gives a fake registry a certificate for every Node, as a registered Node has. */
+function withFingerprints<T extends object>(registry: T): T {
+  const known = registry as T & { getNode?: unknown };
+  if (typeof known.getNode === "function") return registry;
+  return Object.assign(registry, {
+    getNode: async (nodeId: string) => ({ nodeId, fingerprint: `fp-${nodeId}` }),
+  });
+}
+
+/** A thread that pins an unpinned attachment to the registry's certificate on first use. */
+const pinFromRegistry = async (
+  nodeId: string,
+  readFingerprint: () => Promise<string | null>,
+): Promise<string> => {
+  const fingerprint = await readFingerprint();
+  if (!fingerprint) throw new Error(`Node "${nodeId}" is not registered on this Host`);
+  return fingerprint;
+};
+
 describe("Execution Node security hardening", () => {
   it("C1: aborts TLS handshake on pinned fingerprint mismatch BEFORE any HTTP bytes reach a rogue MITM server", async () => {
     const rogueIdentity = generateSelfSignedEcdsaCert("rogue-mitm");
@@ -684,8 +703,9 @@ describe("Execution Node security hardening", () => {
         (name, config, handler) => {
           toolHandlers.set(name, { config, handler });
         },
-        reg,
+        withFingerprints(reg),
         {
+          pinNodeOnFirstUse: pinFromRegistry,
           hostId: "srv_m5",
           paseoHome: home,
           callerAgentId: "agent_xfer",
@@ -763,8 +783,9 @@ describe("Execution Node security hardening", () => {
       (name, config, handler) => {
         toolHandlers.set(name, { config, handler });
       },
-      reg,
+      withFingerprints(reg),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m5",
         paseoHome: home,
         callerAgentId: "agent_dirfd",
@@ -922,8 +943,9 @@ describe("Execution Node security hardening", () => {
         (name, config, handler) => {
           liveHandlers.set(name, { config, handler });
         },
-        reg,
+        withFingerprints(reg),
         {
+          pinNodeOnFirstUse: pinFromRegistry,
           hostId: "srv_m5",
           paseoHome: home,
           callerAgentId: "agent_live_swap",
@@ -1011,6 +1033,11 @@ describe("Execution Node security hardening", () => {
         agentManager: {
           getAgent: () => currentManaged,
           getPluginTools: () => [],
+          pinAttachedNodeOnFirstUse: (
+            _agentId: string,
+            nodeId: string,
+            readFingerprint: () => Promise<string | null>,
+          ) => pinFromRegistry(nodeId, readFingerprint),
         } as never,
         agentStorage: {} as never,
         providerSnapshotManager: {} as never,

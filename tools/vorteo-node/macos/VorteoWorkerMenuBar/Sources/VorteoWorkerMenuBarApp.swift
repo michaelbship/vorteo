@@ -748,19 +748,20 @@ struct WorkerPopoverView: View {
         }
         let verified = st.systemPowerPolicy?.assertionVerified == true
         let others = otherAwakeReasons(st.systemPowerPolicy)
-        let anyway = others.isEmpty ? "" : " Stays awake anyway: \(others.joined(separator: "; "))."
-        let lidNote = " Does not survive closing the lid without an external display."
+        // Two lines at most: the first reason is enough to say the Mac would stay awake anyway.
+        let anyway = others.first.map { " Awake anyway: \($0)." } ?? ""
+        let lidNote = " Not with the lid closed and no display."
         if st.isKeepAwakeOnAC {
             if st.power.onBattery {
                 return "Released on battery; re-engages on AC power."
             }
             if verified {
-                return "This node's assertion is held (verified)." + anyway + lidNote
+                return "Assertion held (verified)." + anyway + lidNote
             }
-            return "This node's assertion is not verified yet." + anyway
+            return "Assertion not verified yet." + anyway
         }
         if !others.isEmpty {
-            return "Off. This Mac stays awake on AC anyway: \(others.joined(separator: "; "))."
+            return "Off. Awake on AC anyway: \(others[0])."
         }
         return "Off. Turn on to hold PreventSystemSleep on AC." + lidNote
     }
@@ -770,10 +771,11 @@ struct WorkerPopoverView: View {
         let verified = st.systemPowerPolicy?.assertionVerified == true
         if st.batteryPaused { return "Auto-paused on battery" }
         if st.isAwakeAssertionActive && verified {
-            return osAcOff ? "macOS AC sleep off · asserted" : "Awake assertion held"
+            // Short enough for the card: the Keep awake toggle below carries the detail.
+            return "Kept awake (verified)"
         }
         if !st.power.onBattery && osAcOff {
-            return "macOS AC sleep off"
+            return "macOS sleep off on AC"
         }
         if st.pauseOnBattery { return "Pauses on battery" }
         return "Runs on battery & AC"

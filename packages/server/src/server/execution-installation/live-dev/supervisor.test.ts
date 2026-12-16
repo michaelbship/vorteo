@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -139,4 +139,34 @@ posixTest(
     await expect.poll(() => running.current()).not.toEqual(retrying);
     expect(running.current().state).toBe("failed");
   },
+);
+
+posixTest(
+  "a late launcher exit still restarts the live checkout after the stop deadline",
+  async () => {
+    const { running } = await startSupervisor((_req, res) => res.end());
+    await running.checkRestartRequest();
+    await writeFile(path.join(root!, "live", "restart-request"), "refresh");
+    // Delay only the fixture launcher's signals, so the real exit arrives after
+    // the supervisor has reported its timeout.
+    const send = process.kill.bind(process);
+    const group = -Number(
+      await readFile(path.join(root!, "state", "live-dev", "metro.pid"), "utf8"),
+    );
+    expect(group).toBeLessThan(-1);
+    const signals = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      if (pid === group && (signal === "SIGTERM" || signal === "SIGKILL")) {
+        return true;
+      }
+      return send(pid, signal);
+    });
+    let time = Date.now();
+    vi.mocked(Date.now).mockImplementation(() => (time += 10000));
+    await running.checkRestartRequest();
+    expect(running.current().state).toBe("failed");
+    signals.mockRestore();
+    send(group, "SIGTERM");
+    await expect.poll(() => running.current().port, { timeout: 6000 }).not.toBeNull();
+  },
+  10000,
 );
