@@ -43,8 +43,7 @@ export function sharedWorkerBinding(parent: Binding, child: Binding) {
     attachedNodeFingerprints: fingerprints,
     ...(primaryNodeId && ids.has(primaryNodeId) ? { primaryNodeId } : {}),
     hostExcluded:
-      parent.hostExcluded === true &&
-      (child.hostExcluded ?? child.attachedNodeIds === undefined) &&
-      ids.size > 0,
+      child.hostExcluded ??
+      (parent.hostExcluded === true && child.attachedNodeIds === undefined && ids.size > 0),
   };
 }

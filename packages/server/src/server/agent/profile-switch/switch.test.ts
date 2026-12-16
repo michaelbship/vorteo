@@ -5502,6 +5502,7 @@ test("an independent supervisor shares pinned Nodes only with its current and ne
     await manager.updateAgentMetadata(pinned.id, {
       attachedNodeIds: ["node-m5"],
       attachedNodeFingerprints: previous,
+      hostExcluded: true,
     });
     const closed = await worker();
     await manager.closeAgent(closed.id);
@@ -5529,8 +5530,31 @@ test("an independent supervisor shares pinned Nodes only with its current and ne
       expect(thread.config.attachedNodeIds ?? []).toEqual([]);
     await manager.updateAgentMetadata(ancestor.id, { attachedNodeIds: [] });
     expect(current.config).toMatchObject(binding);
-    await manager.updateAgentMetadata(lead.id, { attachedNodeIds: [] });
+    const nested = await create(future.id, future.id);
+    await manager.updateAgentMetadata(nested.id, { ...binding, primaryNodeId: "node-m5" });
+    await manager.closeAgent(future.id);
+    await manager.closeAgent(lead.id);
+    await manager.updateAgentMetadata(lead.id, {
+      attachedNodeIds: [],
+      attachedNodeFingerprints: {},
+      nodePolicy: { independent: true, shareWithWorkers: false },
+    });
     expect(current.config.attachedNodeIds).toEqual([]);
+    expect(nested.config.attachedNodeIds).toEqual([]);
+    expect(nested.config.primaryNodeId).toBeUndefined();
+    expect(nested.config.attachedNodeFingerprints).toBeUndefined();
+
+    // Reattaching to the supervisor alone must not resurrect a stored worker's grant.
+    await manager.updateAgentMetadata(lead.id, binding);
+    const { ensureAgentLoaded } = await import("../agent-loading.js");
+    const reopened = await ensureAgentLoaded(closed.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger: createTestLogger(),
+    });
+    expect(reopened.config.attachedNodeIds ?? []).toEqual([]);
+    expect(reopened.config.attachedNodeFingerprints).toBeUndefined();
+    expect(pinned.config.hostExcluded).toBe(true);
   } finally {
     await cleanup();
   }
