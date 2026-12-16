@@ -156,7 +156,7 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 	}
 
 	d.Scheduler.SetPowerSourceFunc(func() sys.PowerStatus {
-		return sys.PowerStatus{HasBattery: true, BatteryPercent: 85, ChargeState: "not_charging"}
+		return sys.PowerStatus{ACOnline: true, HasBattery: true, BatteryPercent: 85, ChargeState: "not_charging"}
 	})
 	d.Scheduler.RefreshPowerPolicy()
 	// Linked host succeeds on /v1/status.

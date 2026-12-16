@@ -5444,7 +5444,7 @@ Factory charges GitHub API mutations and private Git pushes against one allowanc
 
 ### Workers (`vorteo-worker` / `vorteo-node`)
 
-[Node status](nodes.md#agent-tools-packagesserversrcservernodesagent-toolsts) reports power source, battery activity and queue holds separately. Agents can distinguish a plugged-in Mac at a charge limit from one running on battery.
+[Node status](nodes.md#agent-tools-packagesserversrcservernodesagent-toolsts) reports power source, battery activity and queue holds separately. Agents can distinguish a plugged-in Mac at a charge limit from one running on battery. Linux requires an online mains reading to confirm AC power.
 
 Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.
 

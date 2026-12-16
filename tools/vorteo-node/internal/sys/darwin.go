@@ -98,6 +98,7 @@ func ParseDarwinPMSetBatt(raw string) PowerStatus {
 	header, _, _ := strings.Cut(raw, "\n")
 	switch strings.TrimSpace(header) {
 	case "Now drawing from 'AC Power'":
+		ps.ACOnline = true
 	case "Now drawing from 'Battery Power'":
 		ps.OnBattery = true
 	default:

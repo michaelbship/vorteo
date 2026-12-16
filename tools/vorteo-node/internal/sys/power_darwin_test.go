@@ -18,7 +18,7 @@ func TestParseDarwinPMSetBatt(t *testing.T) {
 	held := `Now drawing from 'AC Power'
  -InternalBattery-0 (id=24248419)	85%; AC attached; not charging present: true`
 	got = ParseDarwinPMSetBatt(held)
-	if !got.HasBattery || got.OnBattery || got.Unknown || got.BatteryPercent != 85 || got.ChargeState != "not_charging" {
+	if !got.HasBattery || got.NodePower(false).Source != "ac" || got.Unknown || got.BatteryPercent != 85 || got.ChargeState != "not_charging" {
 		t.Fatalf("AC at charge limit: %+v", got)
 	}
 

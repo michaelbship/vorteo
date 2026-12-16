@@ -25,6 +25,8 @@ type ProcessTreeUsage struct {
 
 // PowerStatus reports whether the machine has a battery and whether it is running on battery power.
 type PowerStatus struct {
+	// ACOnline requires positive supply evidence. The scheduler still uses OnBattery.
+	ACOnline       bool   `json:"-"`
 	ChargeState    string `json:"chargeState,omitempty"`
 	HasBattery     bool   `json:"hasBattery"`
 	OnBattery      bool   `json:"onBattery"`
@@ -40,8 +42,10 @@ func (p PowerStatus) NodePower(paused bool) *protocol.NodePower {
 	if p.Unknown {
 		return info
 	}
-	info.Source = "ac"
-	if p.OnBattery {
+	switch {
+	case p.ACOnline && !p.OnBattery:
+		info.Source = "ac"
+	case p.OnBattery && !p.ACOnline:
 		info.Source = "battery"
 	}
 	if p.HasBattery {
