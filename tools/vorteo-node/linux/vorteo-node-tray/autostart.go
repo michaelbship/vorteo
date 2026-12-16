@@ -194,7 +194,7 @@ func confirm(title, msg, okLabel string) bool {
 }
 
 func orphanWarning(active int) string {
-	return fmt.Sprintf("%d job(s) are running. Stopping or restarting the Node does not wait for them: their processes keep running unsupervised, their results never reach the Host, and queued jobs are dropped.", active)
+	return fmt.Sprintf("%d job(s) are running or queued. Running jobs will continue unsupervised without reporting results to the Host. Queued jobs will be dropped.", active)
 }
 
 // ConfirmQuit asks before stopping the Node service, naming running jobs when there are any.

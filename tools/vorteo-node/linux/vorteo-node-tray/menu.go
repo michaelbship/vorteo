@@ -28,6 +28,8 @@ const (
 	menuIDCopyHostname   int32 = 17
 	menuIDRestartNode    int32 = 19
 	menuIDQuitAll        int32 = 20
+	menuIDMonitor        int32 = 21
+	menuIDPrefAwake      int32 = 22
 )
 
 // MenuLayoutItem matches the com.canonical.dbusmenu layout tuple `(ia{sv}av)`.
@@ -38,6 +40,11 @@ type MenuLayoutItem struct {
 }
 
 type TraySnapshot struct {
+	PanelAvailable   bool
+	ActionError      string
+	DiskTotal        int64
+	Awake            bool
+	Hostname         string
 	Status           *LocalStatusResponse
 	DaemonError      string
 	SystemdAutoStart bool
@@ -74,7 +81,7 @@ func FormatTrayHeader(snap TraySnapshot) string {
 	}
 	state := "Ready"
 	switch {
-	case s.UpdateState == "checking" || s.UpdateState == "draining" || s.UpdateState == "applying":
+	case s.updating():
 		state = "Updating"
 	case s.LocalPaused:
 		state = "Paused"
@@ -195,7 +202,14 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		jobsLine = fmt.Sprintf("Active / Queued: %d / %d (%s)", s.ActiveJobs, s.QueuedJobs, s.Profile)
 		loadLine = fmt.Sprintf("System Load: %.2f (%d cores · 5m %.2f)", s.Load1, s.CPUCores, s.Load5)
 		memLine = fmt.Sprintf("Memory: %.1f GiB free of %.1f GiB", float64(s.FreeMemoryMiB)/1024.0, float64(s.TotalMemoryMiB)/1024.0)
-		diskLine = fmt.Sprintf("Disk: %.0f GiB free", float64(s.DiskFreeBytes)/float64(1<<30))
+		diskLine = fmt.Sprintf("Disk: %.0f GB free", float64(s.DiskFreeBytes)/1e9)
+		if snap.DiskTotal > 0 {
+			if snap.DiskTotal >= 1e12 {
+				diskLine += fmt.Sprintf(" of %.1f TB", float64(snap.DiskTotal)/1e12)
+			} else {
+				diskLine += fmt.Sprintf(" of %.0f GB", float64(snap.DiskTotal)/1e9)
+			}
+		}
 	}
 
 	copyLabel := "Copy Hostname"
@@ -208,15 +222,18 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 	// unavailable and Quit closes only the tray.
 	active := 0
 	if s != nil {
-		active = s.ActiveJobs
+		active = s.ActiveJobs + s.QueuedJobs
 	}
-	restartLabel, restartEnabled := "Restart Node", true
+	restartLabel, restartEnabled := "Restart Node", !online || !s.updating()
+	if !online {
+		restartLabel = "Start Node"
+	}
 	if active > 0 && !snap.DialogHelper {
-		restartLabel = fmt.Sprintf("Restart Node (unavailable: %d job(s) running)", active)
+		restartLabel = fmt.Sprintf("Restart Node (unavailable: %d job(s) running or queued)", active)
 		restartEnabled = false
 	}
 	quitLabel := "Quit Node & Tray"
-	if QuitTrayOnly(snap.DialogHelper) {
+	if QuitTrayOnly(snap.DialogHelper) || !online {
 		quitLabel = "Quit Tray (Node keeps running)"
 	}
 
@@ -225,7 +242,17 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 	if follows && s.HostReleaseAvailable != "" {
 		followLabel += " (install " + s.HostReleaseAvailable + " locally)"
 	}
+	monitor := "Open Node Monitor"
+	if !snap.PanelAvailable {
+		monitor = "Monitor requires Python 3, GTK 3 and PyGObject"
+	}
+	awakeLabel := "Keep awake on AC power"
+	awake := online && s.KeepAwakeOnAC != nil && *s.KeepAwakeOnAC
+	if awake && !s.Power.OnBattery && !snap.Awake {
+		awakeLabel += " (idle lock unavailable)"
+	}
 	items := []MenuLayoutItem{
+		actionItem(menuIDMonitor, monitor, snap.PanelAvailable),
 		infoItem(menuIDHeader, FormatTrayHeader(snap)),
 		infoItem(menuIDHost, FormatHostLine(snap)),
 		separatorItem(menuIDSep1),
@@ -238,11 +265,12 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		infoItem(menuIDPower, FormatPowerLine(s)),
 		separatorItem(menuIDSep3),
 		checkItem(menuIDPrefBattery, "Pause jobs on battery power", s != nil && s.PauseOnBattery, online),
-		checkItem(menuIDPrefFollowHost, followLabel, follows, online && s.FollowHostRelease != nil && s.CanFollowHostRelease),
+		checkItem(menuIDPrefAwake, awakeLabel, awake, online && s.KeepAwakeOnAC != nil),
+		checkItem(menuIDPrefFollowHost, followLabel, follows, online && s.FollowHostRelease != nil && s.CanFollowHostRelease && !s.updating()),
 		checkItem(menuIDPrefAutoStart, "Auto-start Node on login (systemd)", snap.SystemdAutoStart, true),
 		checkItem(menuIDPrefTrayLogin, "Open tray monitor at login", snap.TrayAutoStart, true),
 		separatorItem(menuIDSep4),
-		actionItem(menuIDCopyHostname, copyLabel, online && s.Hostname() != ""),
+		actionItem(menuIDCopyHostname, copyLabel, snap.Hostname != ""),
 		actionItem(menuIDRestartNode, restartLabel, restartEnabled),
 		actionItem(menuIDQuitAll, quitLabel, true),
 	}

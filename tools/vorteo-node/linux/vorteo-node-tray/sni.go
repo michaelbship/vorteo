@@ -37,14 +37,20 @@ type TrayApp struct {
 	props      *prop.Properties
 	menuProps  *prop.Properties
 
-	mu       sync.RWMutex
-	snapshot TraySnapshot
-	revision uint32
-	lastMenu string
-	lastTip  string
-	busName  string
-	quitCh   chan struct{}
-	quitOnce sync.Once
+	refreshMu sync.Mutex
+	stopped   bool
+	inhibitor idleInhibitor
+	panel     chan struct{}
+	dismiss   context.CancelFunc
+	python    string
+	mu        sync.RWMutex
+	snapshot  TraySnapshot
+	revision  uint32
+	lastMenu  string
+	lastTip   string
+	busName   string
+	quitCh    chan struct{}
+	quitOnce  sync.Once
 }
 
 func NewTrayApp(stateDir, execPath string) (*TrayApp, error) {
@@ -67,7 +73,7 @@ func (a *TrayApp) requestQuit() {
 }
 
 func (a *TrayApp) Run(ctx context.Context) error {
-	conn, err := dbus.SessionBus()
+	conn, err := dbus.ConnectSessionBus()
 	if err != nil {
 		return fmt.Errorf("connect session D-Bus (desktop tray unavailable): %w", err)
 	}
@@ -81,7 +87,15 @@ func (a *TrayApp) Run(ctx context.Context) error {
 	}
 	a.busName = busName
 
+	a.python = panelPython(ctx)
+	a.snapshot.PanelAvailable = a.python != ""
 	a.refresh(ctx, true)
+	defer func() {
+		a.refreshMu.Lock()
+		a.stopped = true
+		a.inhibitor.release()
+		a.refreshMu.Unlock()
+	}()
 
 	if err := a.exportSNI(); err != nil {
 		return err
@@ -148,7 +162,21 @@ func (a *TrayApp) registerWithWatcher() {
 // withAutostart is set (startup, menu open, after a click), so the 3-second status poll never
 // spawns `systemctl`.
 func (a *TrayApp) refresh(ctx context.Context, withAutostart bool) {
+	a.refreshMu.Lock()
+	defer a.refreshMu.Unlock()
+	if a.stopped || ctx.Err() != nil {
+		return
+	}
 	status, err := a.client.Status(ctx)
+	if ctx.Err() != nil {
+		return
+	}
+	awake := a.inhibitor.update(ctx, status)
+	total := volumeSize(a.stateDir)
+	host := status.Hostname()
+	if host == "" {
+		host, _ = os.Hostname()
+	}
 	a.mu.RLock()
 	sysAuto := a.snapshot.SystemdAutoStart
 	trayAuto := a.snapshot.TrayAutoStart
@@ -166,6 +194,9 @@ func (a *TrayApp) refresh(ctx context.Context, withAutostart bool) {
 		a.snapshot.Status = status
 		a.snapshot.DaemonError = ""
 	}
+	a.snapshot.Awake = awake
+	a.snapshot.DiskTotal = total
+	a.snapshot.Hostname = host
 	a.snapshot.SystemdAutoStart = sysAuto
 	a.snapshot.TrayAutoStart = trayAuto
 	if withAutostart {
@@ -182,6 +213,12 @@ func (a *TrayApp) refresh(ctx context.Context, withAutostart bool) {
 		a.revision++
 	}
 	rev := a.revision
+	if a.panel != nil {
+		select {
+		case a.panel <- struct{}{}:
+		default:
+		}
+	}
 	a.mu.Unlock()
 
 	if tipChanged && a.props != nil {
@@ -208,7 +245,7 @@ func (a *TrayApp) buildToolTip(snap TraySnapshot) SNIToolTip {
 }
 
 // --- org.kde.StatusNotifierItem methods ---
-func (a *TrayApp) Activate(x, y int32) *dbus.Error          { return nil }
+func (a *TrayApp) Activate(x, y int32) *dbus.Error          { a.togglePanel(x, y); return nil }
 func (a *TrayApp) SecondaryActivate(x, y int32) *dbus.Error { return nil }
 func (a *TrayApp) ContextMenu(x, y int32) *dbus.Error       { return nil }
 func (a *TrayApp) Scroll(delta int32, orientation string) *dbus.Error {
@@ -216,9 +253,6 @@ func (a *TrayApp) Scroll(delta int32, orientation string) *dbus.Error {
 }
 
 func (a *TrayApp) exportSNI() error {
-	if err := a.conn.Export(a, sniObjectPath, sniInterface); err != nil {
-		return err
-	}
 	a.mu.RLock()
 	snap := a.snapshot
 	a.mu.RUnlock()
@@ -230,7 +264,7 @@ func (a *TrayApp) exportSNI() error {
 			"Title":      {Value: "Vorteo Node", Writable: false, Emit: prop.EmitTrue},
 			"Status":     {Value: "Active", Writable: false, Emit: prop.EmitTrue},
 			"WindowId":   {Value: int32(0), Writable: false, Emit: prop.EmitFalse},
-			"ItemIsMenu": {Value: true, Writable: false, Emit: prop.EmitFalse},
+			"ItemIsMenu": {Value: !snap.PanelAvailable, Writable: false, Emit: prop.EmitFalse},
 			"Menu":       {Value: menuObjectPath, Writable: false, Emit: prop.EmitFalse},
 			"IconName":   {Value: "", Writable: false, Emit: prop.EmitTrue},
 			"IconPixmap": {Value: a.iconPixmap, Writable: false, Emit: prop.EmitTrue},
@@ -242,6 +276,9 @@ func (a *TrayApp) exportSNI() error {
 		return err
 	}
 	a.props = props
+	if err := a.conn.Export(a, sniObjectPath, sniInterface); err != nil {
+		return err
+	}
 
 	node := &introspect.Node{
 		Name: string(sniObjectPath),
@@ -326,6 +363,14 @@ func (a *TrayApp) handleMenuClick(id int32) {
 	a.mu.RUnlock()
 
 	switch id {
+	case menuIDMonitor:
+		a.togglePanel(-1, -1)
+		return
+	case menuIDPrefAwake:
+		if snap.Status == nil || snap.Status.KeepAwakeOnAC == nil {
+			return
+		}
+		_ = a.client.SetKeepAwake(ctx, !*snap.Status.KeepAwakeOnAC)
 	case menuIDTogglePause:
 		if snap.Status == nil {
 			return
@@ -337,7 +382,7 @@ func (a *TrayApp) handleMenuClick(id int32) {
 		}
 		_ = a.client.SetPauseOnBattery(ctx, !snap.Status.PauseOnBattery)
 	case menuIDPrefFollowHost:
-		if snap.Status == nil || snap.Status.FollowHostRelease == nil || !snap.Status.CanFollowHostRelease {
+		if snap.Status == nil || snap.Status.FollowHostRelease == nil || !snap.Status.CanFollowHostRelease || snap.Status.updating() {
 			return
 		}
 		_ = a.client.SetFollowHostRelease(ctx, !*snap.Status.FollowHostRelease)
@@ -346,8 +391,8 @@ func (a *TrayApp) handleMenuClick(id int32) {
 	case menuIDPrefTrayLogin:
 		_ = SetTrayAutostart("", a.execPath, a.stateDir, !snap.TrayAutoStart)
 	case menuIDCopyHostname:
-		if snap.Status != nil {
-			if err := CopyToClipboard(snap.Status.Hostname()); err == nil {
+		if snap.Hostname != "" {
+			if err := CopyToClipboard(snap.Hostname); err == nil {
 				a.mu.Lock()
 				a.snapshot.Toast = "Copied"
 				a.mu.Unlock()
@@ -363,23 +408,22 @@ func (a *TrayApp) handleMenuClick(id int32) {
 		if !restartAllowed(snap, ConfirmRestartWithJobs) {
 			return
 		}
-		_ = RestartSystemdNode()
+		if snap.Status == nil {
+			_, _ = systemctlUser(8*time.Second, "start")
+		} else {
+			_ = a.perform(ctx, panelAction{Action: "restart", ConfirmedJobs: &jobCounts{snap.Status.ActiveJobs, snap.Status.QueuedJobs}})
+		}
 	case menuIDQuitAll:
 		// With no dialog helper nothing can be confirmed, so only the tray closes.
-		if QuitTrayOnly(HasDialogHelper()) {
+		if QuitTrayOnly(HasDialogHelper()) || snap.Status == nil {
 			a.requestQuit()
 			return
 		}
-		active := 0
-		if snap.Status != nil {
-			active = snap.Status.ActiveJobs
-		}
-		if !ConfirmQuit(active) {
+		if !ConfirmQuit(snap.Status.ActiveJobs + snap.Status.QueuedJobs) {
 			return
 		}
 		// The daemon has no local quit endpoint; stop the user service the installer registered.
-		_ = StopSystemdNode()
-		a.requestQuit()
+		_ = a.perform(ctx, panelAction{Action: "quit", ConfirmedJobs: &jobCounts{snap.Status.ActiveJobs, snap.Status.QueuedJobs}})
 		return
 	}
 	a.refresh(ctx, true)
@@ -422,8 +466,8 @@ func (a *TrayApp) exportMenu() error {
 // restartAllowed: a restart with jobs running goes ahead only on an explicit yes. With no jobs
 // there is nothing to orphan and no question to ask.
 func restartAllowed(snap TraySnapshot, confirmWithJobs func(active int) bool) bool {
-	if snap.Status == nil || snap.Status.ActiveJobs == 0 {
+	if snap.Status == nil || snap.Status.ActiveJobs+snap.Status.QueuedJobs == 0 {
 		return true
 	}
-	return confirmWithJobs(snap.Status.ActiveJobs)
+	return confirmWithJobs(snap.Status.ActiveJobs + snap.Status.QueuedJobs)
 }

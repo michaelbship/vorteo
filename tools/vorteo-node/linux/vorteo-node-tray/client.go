@@ -28,7 +28,21 @@ type LocalPeerSummary struct {
 	LastSeenAgoSec int64  `json:"lastSeenAgoSec"`
 }
 
+type LocalJobSummary struct {
+	JobID      string  `json:"jobId"`
+	Command    string  `json:"command"`
+	State      string  `json:"state"`
+	HostID     string  `json:"hostId"`
+	Priority   string  `json:"priority"`
+	RSSMiB     int64   `json:"rssMiB"`
+	CPUTimeSec float64 `json:"cpuTimeSec"`
+	StartedAt  int64   `json:"startedAt"`
+	CreatedAt  int64   `json:"createdAt"`
+}
+
 type LocalStatusResponse struct {
+	Jobs                 []LocalJobSummary  `json:"jobs"`
+	KeepAwakeOnAC        *bool              `json:"keepAwakeOnAC,omitempty"`
 	OK                   bool               `json:"ok"`
 	NodeID               string             `json:"nodeId"`
 	Name                 string             `json:"name"`
@@ -187,8 +201,14 @@ func (c *LocalControlClient) SetFollowHostRelease(ctx context.Context, enabled b
 	return c.post(ctx, "/local/preferences", map[string]bool{"followHostRelease": enabled})
 }
 
-// SetPauseOnBattery changes the battery preference. The daemon's keep-awake
-// preference is a macOS-only mechanism and has no effect on Linux, so the tray does not offer it.
+func (c *LocalControlClient) SetKeepAwake(ctx context.Context, enabled bool) error {
+	return c.post(ctx, "/local/preferences", map[string]bool{"keepAwakeOnAC": enabled})
+}
+
+func (c *LocalControlClient) Rename(ctx context.Context, name string) error {
+	return c.post(ctx, "/local/preferences", map[string]string{"name": name})
+}
+
 func (c *LocalControlClient) SetPauseOnBattery(ctx context.Context, enabled bool) error {
 	return c.post(ctx, "/local/preferences", map[string]bool{"pauseOnBattery": enabled})
 }

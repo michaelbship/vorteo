@@ -49,6 +49,19 @@ func TestRestartAndQuitNeverOrphanJobsUnconfirmed(t *testing.T) {
 	if !restartAllowed(busy, say(true)) {
 		t.Fatalf("restart with jobs running refused an explicit yes")
 	}
+	// A queue may have changed between a panel refresh and confirmation.
+	queued := TraySnapshot{Status: &LocalStatusResponse{QueuedJobs: 2}}
+	if restartAllowed(queued, say(false)) {
+		t.Fatal("restart discarded unconfirmed queued work")
+	}
+	action := panelAction{Action: "restart", ConfirmedJobs: &jobCounts{Queued: 2}}
+	if !confirmedStop(action, queued.Status) || confirmedStop(action, busy.Status) || confirmedStop(panelAction{Action: "quit"}, idle.Status) {
+		t.Fatal("a stop requires confirmation for the current running and queued counts")
+	}
+	queued.Status.UpdateState = "applying"
+	if confirmedStop(action, queued.Status) {
+		t.Fatal("interrupted an update")
+	}
 	// No zenity or kdialog on PATH: nothing can be asked, so the answer is no.
 	t.Setenv("PATH", t.TempDir())
 	if HasDialogHelper() || ConfirmRestartWithJobs(2) || ConfirmQuit(2) {
