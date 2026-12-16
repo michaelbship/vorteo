@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1090,8 +1091,65 @@ func (s *Scheduler) Cancel(tenant, jobID string) (protocol.JobSnapshot, error) {
 			return snap, nil
 		}
 	}
+	// A completed entry is retained for history. Never signal its former process group.
+	if !slices.Contains(s.running, entry) {
+		s.mu.Unlock()
+		entry.mu.Lock()
+		defer entry.mu.Unlock()
+		return entry.snap, nil
+	}
+	event := cancelRunning(entry)
 	s.mu.Unlock()
+	_, _ = s.auditLog.Append(event)
+	entry.mu.Lock()
+	snap := entry.snap
+	entry.mu.Unlock()
+	return snap, nil
+}
 
+// CancelLocalRunning only accepts the active job set the owner confirmed. A queued
+// submission is never a target, even when it belongs to the same Host.
+func (s *Scheduler) CancelLocalRunning(ids []string) error {
+	s.mu.Lock()
+	events, err := s.cancelLocalRunningLocked(ids)
+	s.mu.Unlock()
+	for _, event := range events {
+		_, _ = s.auditLog.Append(event)
+	}
+	return err
+}
+
+func (s *Scheduler) cancelLocalRunningLocked(ids []string) ([]audit.Event, error) {
+	if !s.localPaused {
+		return nil, errors.New("pause the job queue before cancelling running jobs")
+	}
+	changed := errors.New("running jobs changed, review the queue and try again")
+	if len(ids) == 0 || len(ids) != len(s.running) {
+		return nil, changed
+	}
+	confirmed := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		confirmed[id] = true
+	}
+	for _, entry := range s.running {
+		entry.mu.Lock()
+		id, state := entry.snap.JobID, entry.snap.State
+		entry.mu.Unlock()
+		if !confirmed[id] || (state != protocol.JobRunning && state != protocol.JobPaused) {
+			return nil, changed
+		}
+	}
+	events := make([]audit.Event, 0, len(ids))
+	for _, entry := range s.running {
+		event := cancelRunning(entry)
+		event.Reason = "local-companion"
+		events = append(events, event)
+	}
+	return events, nil
+}
+
+// Called with the scheduler lock held so completion cannot remove the entry mid-request.
+func cancelRunning(entry *jobEntry) audit.Event {
 	entry.mu.Lock()
 	pgid := entry.pgid
 	entry.snap.State = protocol.JobCancelled
@@ -1103,7 +1161,7 @@ func (s *Scheduler) Cancel(tenant, jobID string) (protocol.JobSnapshot, error) {
 		_ = sys.SignalProcessGroup(pgid, syscall.SIGTERM)
 		scheduleGuardedKill(pgid, 3*time.Second, entry.doneCh)
 	}
-	_, _ = s.auditLog.Append(audit.Event{
+	return audit.Event{
 		Action:      "exec.cancel",
 		Decision:    "allowed",
 		HostID:      snap.HostID,
@@ -1112,13 +1170,8 @@ func (s *Scheduler) Cancel(tenant, jobID string) (protocol.JobSnapshot, error) {
 		AgentID:     entry.req.Attribution.AgentID,
 		ThreadID:    entry.req.Attribution.ThreadID,
 		RequestID:   entry.req.Attribution.RequestID,
-		JobID:       jobID,
-	})
-
-	entry.mu.Lock()
-	snap = entry.snap
-	entry.mu.Unlock()
-	return snap, nil
+		JobID:       snap.JobID,
+	}
 }
 
 func scheduleGuardedKill(pgid int, delay time.Duration, done <-chan struct{}) {

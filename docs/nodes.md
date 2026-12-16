@@ -659,6 +659,8 @@ The panel uses Python 3 with PyGObject, GTK 3 and Cairo. On Debian, install `pyt
 
 Jobs opens by default. Each section remembers its own setting. The Stats dials show memory used, one-minute load per core and disk space used. The Jobs header reflects manual pauses, battery holds and a Host drain.
 
+On Mac and Linux, **Pause Job Queue** lets running jobs finish. While manually paused, choose **Cancel Running Jobs** to stop the active jobs after confirmation. **Keep Running** dismisses the dialog. If the running jobs change before confirmation, review them and try again. Waiting jobs stay queued until you resume and any other holds clear.
+
 History lists the latest 20 completed jobs. Runtime starts when the scheduler dispatches a job. Older records show elapsed time from submission, including time in the queue. Choose **Open full audit log** to search all recorded actions, expand a row for its signed record or refresh verification against the local Node certificate and checkpoint. The separate **Log** button opens process output.
 
 ### Follow the Host release

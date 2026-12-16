@@ -55,6 +55,10 @@ struct LocalStatusResponse: Codable, Equatable {
     let peers: [LocalPeerSummary]?
     let draining: Bool
     let localPaused: Bool?
+    let canCancelRunning: Bool?
+    var runningJobIDs: [String] {
+        jobs.filter { $0.state == "running" || $0.state == "paused" }.map(\.jobId)
+    }
     let batteryPaused: Bool
     let pauseOnBattery: Bool
     let keepAwakeOnAC: Bool?

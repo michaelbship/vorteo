@@ -240,6 +240,54 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 		t.Fatalf("expected queued job to succeed after AC restored, got %s (%s)", waitResp.Job.State, waitResp.Job.Error)
 	}
 
+	// The private action must match identities, not just a count. Exercise real
+	// process cancellation with an isolated sleeping job and a waiting successor.
+	running, err := d.Scheduler.Submit(access, protocol.ExecStartRequest{Command: "sleep 15", Cwd: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postCancel := func(id string, want int) {
+		t.Helper()
+		body, _ := json.Marshal(map[string][]string{"jobIds": {id}})
+		res, err := client.Post("http://unix/local/cancel-running", "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != want {
+			t.Fatalf("cancel status %d, want %d", res.StatusCode, want)
+		}
+	}
+	postCancel(running.JobID, http.StatusConflict)
+	d.Scheduler.SetLocalPaused(true)
+	waiting, err := d.Scheduler.Submit(access, protocol.ExecStartRequest{Command: "echo queued", Cwd: tmp})
+	if err != nil {
+		t.Fatal(err)
+	}
+	postCancel(waiting.JobID, http.StatusConflict)
+	postCancel(running.JobID, http.StatusOK)
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		st = getStatus()
+		if !st.CanCancelRunning || !st.LocalPaused || st.QueuedJobs != 1 {
+			t.Fatalf("queue changed after cancellation: %+v", st)
+		}
+		if st.ActiveJobs == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("running process did not exit")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if st.Jobs[0].JobID != waiting.JobID {
+		t.Fatal("cancelled the waiting job")
+	}
+	if _, err := d.Scheduler.Cancel(access.Peer.Tenant, waiting.JobID); err != nil {
+		t.Fatal(err)
+	}
+	d.Scheduler.SetLocalPaused(false)
+
 	// A status poll only re-applies policy to the reading the tick stored. Race polls that began
 	// on AC against a tick that sees battery: the pause must hold and the stored reading must
 	// stay battery, or queued jobs would start on battery.
