@@ -8,25 +8,26 @@ import (
 )
 
 const (
-	menuIDRoot          int32 = 0
-	menuIDHeader        int32 = 1
-	menuIDHost          int32 = 2
-	menuIDSep1          int32 = 3
-	menuIDTogglePause   int32 = 4
-	menuIDSep2          int32 = 5
-	menuIDJobs          int32 = 6
-	menuIDLoad          int32 = 7
-	menuIDMemory        int32 = 8
-	menuIDDisk          int32 = 9
-	menuIDPower         int32 = 10
-	menuIDSep3          int32 = 11
-	menuIDPrefBattery   int32 = 12
-	menuIDPrefAutoStart int32 = 14
-	menuIDPrefTrayLogin int32 = 15
-	menuIDSep4          int32 = 16
-	menuIDCopyHostname  int32 = 17
-	menuIDRestartNode   int32 = 19
-	menuIDQuitAll       int32 = 20
+	menuIDRoot           int32 = 0
+	menuIDHeader         int32 = 1
+	menuIDHost           int32 = 2
+	menuIDSep1           int32 = 3
+	menuIDTogglePause    int32 = 4
+	menuIDSep2           int32 = 5
+	menuIDJobs           int32 = 6
+	menuIDLoad           int32 = 7
+	menuIDMemory         int32 = 8
+	menuIDDisk           int32 = 9
+	menuIDPower          int32 = 10
+	menuIDSep3           int32 = 11
+	menuIDPrefBattery    int32 = 12
+	menuIDPrefFollowHost int32 = 13
+	menuIDPrefAutoStart  int32 = 14
+	menuIDPrefTrayLogin  int32 = 15
+	menuIDSep4           int32 = 16
+	menuIDCopyHostname   int32 = 17
+	menuIDRestartNode    int32 = 19
+	menuIDQuitAll        int32 = 20
 )
 
 // MenuLayoutItem matches the com.canonical.dbusmenu layout tuple `(ia{sv}av)`.
@@ -219,6 +220,11 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		quitLabel = "Quit Tray (Node keeps running)"
 	}
 
+	followLabel := "Check for the Host’s Node release"
+	follows := s != nil && s.FollowHostRelease != nil && *s.FollowHostRelease
+	if follows && s.HostReleaseAvailable != "" {
+		followLabel += " (install " + s.HostReleaseAvailable + " locally)"
+	}
 	items := []MenuLayoutItem{
 		infoItem(menuIDHeader, FormatTrayHeader(snap)),
 		infoItem(menuIDHost, FormatHostLine(snap)),
@@ -232,6 +238,7 @@ func BuildMenuLayout(snap TraySnapshot) MenuLayoutItem {
 		infoItem(menuIDPower, FormatPowerLine(s)),
 		separatorItem(menuIDSep3),
 		checkItem(menuIDPrefBattery, "Pause jobs on battery power", s != nil && s.PauseOnBattery, online),
+		checkItem(menuIDPrefFollowHost, followLabel, follows, online && s.FollowHostRelease != nil && s.CanFollowHostRelease),
 		checkItem(menuIDPrefAutoStart, "Auto-start Node on login (systemd)", snap.SystemdAutoStart, true),
 		checkItem(menuIDPrefTrayLogin, "Open tray monitor at login", snap.TrayAutoStart, true),
 		separatorItem(menuIDSep4),

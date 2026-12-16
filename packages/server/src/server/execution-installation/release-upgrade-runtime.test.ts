@@ -1059,7 +1059,15 @@ test.each(["direct", "tracked"])(
     git(["clone", "-q", remote, updates]);
     touch(path.join(remote, "app.ts"), "export const ready = true;\n");
     const reviewed = commit(remote, "prepared main");
-    git(["clone", "-q", "--no-local", remote, source]);
+    if (layout === "direct") {
+      // The installer fetched the running release and a newer candidate separately
+      // at depth one. Both objects exist, but Git cannot see their shared history.
+      git(["clone", "-q", "--no-local", "--depth=1", "--branch", release, remote, source]);
+      git(["-C", source, "fetch", "-q", "--depth=1", remote, "main"]);
+      expect(() => git(["-C", source, "merge-base", initial, reviewed])).toThrow();
+    } else {
+      git(["clone", "-q", "--no-local", remote, source]);
+    }
     let running = initial;
     const setDirect = (sha: string) => {
       const dir = path.join(root, "releases", sha);

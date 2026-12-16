@@ -657,6 +657,12 @@ Jobs opens by default. Each section remembers its own setting. The Stats dials s
 
 History lists the latest 20 completed jobs. Runtime starts when the scheduler dispatches a job. Older records show elapsed time from submission, including time in the queue. Choose **Open full audit log** to search all recorded actions, expand a row for its signed record or refresh verification against the local Node certificate and checkpoint. The separate **Log** button opens process output.
 
+### Follow the Host release
+
+The Host can pin a verified Node release. A linked Mac Node on the same channel installs it when idle if it is newer. A Host with no pin does nothing. The Node verifies the signed version and rejects mismatches. It waits for running and queued work to finish and respects a paused queue. The Host retries deferred checks at most once every 15 minutes.
+
+This defaults on when the Node permits Host updates and uses the official release source. Turn off **Follow Host release** in the Mac menu to keep manual updates. The Linux tray offers **Check for the Host’s Node release** and shows the verified version to install locally. Linux does not support the detached rollback helper needed for automatic installation.
+
 ### Companion App Updates (macOS menu bar app)
 
 - **Scope:** a Node update brings the macOS menu bar app along. It does not update the Linux tray yet: restarting the tray needs the desktop session's environment, which the daemon's user service does not have. Rerun the installer with `--tray` to update the tray.

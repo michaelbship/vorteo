@@ -332,6 +332,10 @@ func TestQueuePositionsEstimatedRemainingAndRollingStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if sc.BeginIdleUpdate() {
+		t.Fatal("automatic update accepted while jobs were running and queued")
+	}
+
 	snap1, err := sc.Get("bob", jQ1.JobID)
 	if err != nil {
 		t.Fatal(err)

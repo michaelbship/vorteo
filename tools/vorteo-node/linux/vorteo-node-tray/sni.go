@@ -336,6 +336,11 @@ func (a *TrayApp) handleMenuClick(id int32) {
 			return
 		}
 		_ = a.client.SetPauseOnBattery(ctx, !snap.Status.PauseOnBattery)
+	case menuIDPrefFollowHost:
+		if snap.Status == nil || snap.Status.FollowHostRelease == nil || !snap.Status.CanFollowHostRelease {
+			return
+		}
+		_ = a.client.SetFollowHostRelease(ctx, !*snap.Status.FollowHostRelease)
 	case menuIDPrefAutoStart:
 		_ = SetSystemdAutoStart(!snap.SystemdAutoStart)
 	case menuIDPrefTrayLogin:

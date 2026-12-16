@@ -190,41 +190,43 @@ type Attribution struct {
 
 // NodeInfo is returned by GET /v1/status (and pushed in heartbeats).
 type NodeInfo struct {
-	NodeID       string              `json:"nodeId"`
-	Name         string              `json:"name"`
-	Version      string              `json:"version"`
-	Channel      string              `json:"channel"`
-	WireVersion  int                 `json:"wireVersion"`
-	Fingerprint  string              `json:"fingerprint"`
-	Profile      ExecutionProfile    `json:"profile"`
-	AuditMode    AuditMode           `json:"auditMode"`
-	OS           string              `json:"os"`
-	Arch         string              `json:"arch"`
-	Hostname     string              `json:"hostname"`
-	Capabilities []Capability        `json:"capabilities"`
-	AllowedRoots []string            `json:"allowedRoots,omitempty"`
-	DefaultRoot  string              `json:"defaultRoot,omitempty"`
-	Telemetry    TelemetrySnapshot   `json:"telemetry"`
-	Toolchains   map[string]string   `json:"toolchains,omitempty"`
-	FairShare    *FairShareView      `json:"fairShare,omitempty"`
-	QueueStats   *QueueStatsSnapshot `json:"queueStats,omitempty"`
-	AuditHeadSeq uint64              `json:"auditHeadSeq"`
-	AuditHeadID  string              `json:"auditHeadId,omitempty"`
-	Draining     bool                `json:"draining"`
-	UpdateState  string              `json:"updateState,omitempty"`
-	UpdateError  string              `json:"updateError,omitempty"`
-	TailscaleKey *TailscaleKeyInfo   `json:"tailscaleKey,omitempty"`
-	ObservedAt   int64               `json:"observedAt"`
+	NodeID            string              `json:"nodeId"`
+	Name              string              `json:"name"`
+	Version           string              `json:"version"`
+	Channel           string              `json:"channel"`
+	WireVersion       int                 `json:"wireVersion"`
+	Fingerprint       string              `json:"fingerprint"`
+	Profile           ExecutionProfile    `json:"profile"`
+	AuditMode         AuditMode           `json:"auditMode"`
+	OS                string              `json:"os"`
+	Arch              string              `json:"arch"`
+	Hostname          string              `json:"hostname"`
+	Capabilities      []Capability        `json:"capabilities"`
+	AllowedRoots      []string            `json:"allowedRoots,omitempty"`
+	DefaultRoot       string              `json:"defaultRoot,omitempty"`
+	Telemetry         TelemetrySnapshot   `json:"telemetry"`
+	Toolchains        map[string]string   `json:"toolchains,omitempty"`
+	FairShare         *FairShareView      `json:"fairShare,omitempty"`
+	QueueStats        *QueueStatsSnapshot `json:"queueStats,omitempty"`
+	AuditHeadSeq      uint64              `json:"auditHeadSeq"`
+	AuditHeadID       string              `json:"auditHeadId,omitempty"`
+	Draining          bool                `json:"draining"`
+	FollowHostRelease bool                `json:"followHostRelease,omitempty"`
+	UpdateState       string              `json:"updateState,omitempty"`
+	UpdateError       string              `json:"updateError,omitempty"`
+	TailscaleKey      *TailscaleKeyInfo   `json:"tailscaleKey,omitempty"`
+	ObservedAt        int64               `json:"observedAt"`
 }
 
 // UpdateRequest asks a Worker to check or apply an Ed25519-signed release update.
 // The Worker independently validates the manifest URL allowlist, Ed25519 signature,
 // anti-downgrade rules, and binary SHA-256 before swapping.
 type UpdateRequest struct {
-	Tag         string `json:"tag,omitempty"`         // optional node-* release tag (e.g. "node-26.12.15-beta.11")
-	Channel     string `json:"channel,omitempty"`     // "beta" | "stable" (defaults to Worker's configured channel)
-	ManifestURL string `json:"manifestUrl,omitempty"` // optional explicit allowlisted manifest URL
-	DryRun      bool   `json:"dryRun,omitempty"`      // check + verify signature without installing
+	FollowHostRelease bool   `json:"followHostRelease,omitempty"`
+	Tag               string `json:"tag,omitempty"`         // optional node-* release tag (e.g. "node-26.12.15-beta.11")
+	Channel           string `json:"channel,omitempty"`     // "beta" | "stable" (defaults to Worker's configured channel)
+	ManifestURL       string `json:"manifestUrl,omitempty"` // optional explicit allowlisted manifest URL
+	DryRun            bool   `json:"dryRun,omitempty"`      // check + verify signature without installing
 }
 
 // UpdateResponse reports the outcome or asynchronous acceptance of a Worker update request.

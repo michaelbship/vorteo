@@ -61,6 +61,8 @@ struct LocalStatusResponse: Codable, Equatable {
     let awakeAssertionActive: Bool?
     let systemPowerPolicy: SystemPowerPolicy?
     let allowHostUpdates: Bool?
+    let canFollowHostRelease: Bool?
+    let followHostRelease: Bool?
     let updateState: String?
     let updateError: String?
     let power: PowerStatus

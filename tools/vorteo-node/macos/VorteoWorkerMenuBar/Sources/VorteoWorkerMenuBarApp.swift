@@ -132,6 +132,9 @@ struct WorkerPopoverView: View {
                 accordion("Preferences", expanded: $preferencesExpanded) {
                     if !preferencesExpanded {
                         if vm.isReachable {
+                            if let follows = vm.status?.followHostRelease {
+                                settingIcon("arrow.triangle.2.circlepath", "Follow Host release", follows)
+                            }
                             settingIcon("battery.75percent", "Pause on battery", vm.status?.pauseOnBattery == true)
                             settingIcon("cup.and.saucer.fill", "Keep awake", vm.status?.isKeepAwakeOnAC == true)
                         }
@@ -753,6 +756,20 @@ struct WorkerPopoverView: View {
                 ),
                 disabled: !vm.isReachable || vm.isBusy
             )
+
+            if let status = vm.status, status.followHostRelease != nil {
+                PreferenceSwitchRow(
+                    title: "Follow Host release",
+                    subtitle: status.canFollowHostRelease == true
+                        ? "Install the Host’s signed Node release when idle"
+                        : "Node policy or a custom update source prevents following",
+                    isOn: Binding(
+                        get: { vm.status?.followHostRelease ?? false },
+                        set: { vm.setFollowHostRelease($0) }
+                    ),
+                    disabled: !vm.isReachable || vm.isBusy || status.isUpdating || status.canFollowHostRelease != true
+                )
+            }
 
             PreferenceSwitchRow(
                 title: "Auto-start & keep Node running",

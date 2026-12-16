@@ -263,6 +263,18 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	onBattery.Store(false)
 	d.Scheduler.RefreshPowerPolicy()
 
+	if !getStatus().FollowHostRelease {
+		t.Fatal("managed full-user Node should follow by default")
+	}
+	resp, err = client.Post("http://unix/local/preferences", "application/json", bytes.NewBufferString(`{"followHostRelease":false}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if getStatus().FollowHostRelease || !d.Store.Config().HostUpdatesAllowed() {
+		t.Fatal("opting out must preserve permission for manual updates")
+	}
+
 	// Verify keepAwakeOnAC defaults false, persists true, and turns back off cleanly.
 	if st.KeepAwakeOnAC {
 		t.Fatalf("expected keepAwakeOnAC default false")
