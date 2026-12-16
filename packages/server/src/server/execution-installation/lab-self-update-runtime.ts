@@ -880,6 +880,9 @@ async function loadReleaseFunction(
 
 function companionResultNeedsAttention(result: unknown): boolean {
   if (!result || typeof result !== "object") return false;
+  // Releases that report every broker they did not bring current list them here.
+  const warnings = Reflect.get(result, "warnings");
+  if (Array.isArray(warnings) && warnings.length > 0) return true;
   const brokers = Reflect.get(result, "brokers");
   if (
     Array.isArray(brokers) &&

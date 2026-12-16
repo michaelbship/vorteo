@@ -4522,5 +4522,13 @@ function maybeRegisterExecutionNodeTools(
         primaryNodeId: managed.config.primaryNodeId,
       };
     },
+    // A thread's own Node tools may pin its unpinned attachment on first use. A caller that is
+    // not a managed thread has no binding to pin, and is refused.
+    ...(callerAgentId
+      ? {
+          pinNodeOnFirstUse: (nodeId: string, readFingerprint: () => Promise<string | null>) =>
+            agentManager.pinAttachedNodeOnFirstUse(callerAgentId, nodeId, readFingerprint),
+        }
+      : {}),
   });
 }

@@ -21,6 +21,25 @@ afterEach(async () => {
   }
 });
 
+/** Gives a fake registry a certificate for every Node, as a registered Node has. */
+function withFingerprints<T extends object>(registry: T): T {
+  const known = registry as T & { getNode?: unknown };
+  if (typeof known.getNode === "function") return registry;
+  return Object.assign(registry, {
+    getNode: async (nodeId: string) => ({ nodeId, fingerprint: `fp-${nodeId}` }),
+  });
+}
+
+/** A thread that pins an unpinned attachment to the registry's certificate on first use. */
+const pinFromRegistry = async (
+  nodeId: string,
+  readFingerprint: () => Promise<string | null>,
+): Promise<string> => {
+  const fingerprint = await readFingerprint();
+  if (!fingerprint) throw new Error(`Node "${nodeId}" is not registered on this Host`);
+  return fingerprint;
+};
+
 describe("registerExecutionNodeTools", () => {
   it("registers node_status, node_exec, node_fs, and node_transfer and enforces attachedNodeIds scoping", async () => {
     const handlers = new Map<
@@ -51,7 +70,8 @@ describe("registerExecutionNodeTools", () => {
       transferPull: vi.fn().mockResolvedValue({ transferId: "xfer_1", bytes: 12, sha256: "abc" }),
     } as unknown as ExecutionNodeRegistry;
 
-    registerExecutionNodeTools(registerTool, fakeRegistry, {
+    registerExecutionNodeTools(registerTool, withFingerprints(fakeRegistry), {
+      pinNodeOnFirstUse: pinFromRegistry,
       hostId: "srv_m2",
       callerAgentId: "agent_mira",
       resolveScope: () => ({
@@ -83,6 +103,15 @@ describe("registerExecutionNodeTools", () => {
     await handlers.get("node_status")!.handler({ refresh: true });
     expect(fakeRegistry.refreshNodesByIds).toHaveBeenCalledWith(["node_m5", "node_studio"]);
     expect(fakeRegistry.refreshNodes).not.toHaveBeenCalled();
+
+    const lookup = vi.spyOn(fakeRegistry, "getNode").mockResolvedValueOnce(null);
+    const refused = await handlers.get("node_status")!.handler({ refresh: true });
+    expect(refused.structuredContent).toMatchObject({
+      refusedNodes: [{ nodeId: "node_m5", reason: expect.any(String) }],
+      nodes: [{ nodeId: "node_studio" }],
+    });
+    expect(fakeRegistry.refreshNodesByIds).toHaveBeenLastCalledWith(["node_studio"]);
+    lookup.mockRestore();
 
     // Attached node succeeds with full attribution
     await handlers.get("node_exec")!.handler({
@@ -131,8 +160,9 @@ describe("registerExecutionNodeTools", () => {
       (name, config, handler) => {
         handlers.set(name, { config, handler });
       },
-      fakeRegistry,
+      withFingerprints(fakeRegistry),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m2",
         callerAgentId: "agent_restricted",
         resolveScope: () => ({
@@ -196,8 +226,9 @@ describe("registerExecutionNodeTools", () => {
       (name, config, handler) => {
         defaultHandlers.set(name, { config, handler });
       },
-      fakeRegistry,
+      withFingerprints(fakeRegistry),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m2",
         callerAgentId: "agent_default_unattached",
         resolveScope: () => ({ workspaceId: "ws_default" }),
@@ -265,8 +296,9 @@ describe("registerExecutionNodeTools", () => {
       (name, config, handler) => {
         handlers.set(name, { config, handler });
       },
-      fakeRegistry,
+      withFingerprints(fakeRegistry),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m2",
         paseoHome: customPaseoHome,
         callerAgentId: "agent_mira",
@@ -404,8 +436,9 @@ describe("registerExecutionNodeTools", () => {
       (name, config, handler) => {
         noCwdHandlers.set(name, { config, handler });
       },
-      fakeRegistry,
+      withFingerprints(fakeRegistry),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m2",
         callerAgentId: "agent_no_cwd",
         resolveScope: () => ({
@@ -520,8 +553,9 @@ describe("registerExecutionNodeTools", () => {
       (name, config, handler) => {
         handlers.set(name, { config, handler });
       },
-      fakeRegistry,
+      withFingerprints(fakeRegistry),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m2",
         callerAgentId: "agent_mira",
         resolveScope: () => ({
@@ -623,8 +657,9 @@ describe("registerExecutionNodeTools", () => {
       (name, config, handler) => {
         handlers.set(name, { config, handler });
       },
-      fakeRegistry,
+      withFingerprints(fakeRegistry),
       {
+        pinNodeOnFirstUse: pinFromRegistry,
         hostId: "srv_m2",
         callerAgentId: "agent_mira",
         resolveScope: () => ({
@@ -648,6 +683,7 @@ describe("registerExecutionNodeTools", () => {
     expect(status.structuredContent).toEqual({
       primaryNodeId: null,
       attachedNodeIds: ["node_m5"],
+      refusedNodes: [{ nodeId: "node_m5", reason: expect.stringMatching(/fingerprint changed/) }],
       nodes: [],
     });
   });

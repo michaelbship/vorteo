@@ -1,5 +1,6 @@
+import type { ReportMigrationProgress } from "./dev-migration-progress.js";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
 import { readPrivateBootstrapConfigurationBytes } from "./coordinator-bootstrap-private-configuration.js";
 import path from "node:path";
@@ -223,6 +224,8 @@ function lifecycleCapabilities(
   return {
     excludeAllConflicts: true,
     stopContainer: true,
+    recoverLegacyHistory: true,
+    migrationPolling: true,
     // Quitting Docker is offered only once the container is gone and its engine is known.
     quitDocker: process.platform === "darwin" && state === "removed" && Boolean(record?.target),
   };
@@ -367,6 +370,7 @@ class Transition {
   constructor(
     private readonly options: LifecycleOptions,
     private readonly input: Snapshot,
+    private readonly onProgress?: ReportMigrationProgress,
   ) {
     if (!input.status.environmentId)
       throw new DevEnvironmentConflict("No managed Dev environment is installed.");
@@ -504,9 +508,23 @@ class Transition {
     const probe = await this.probeRunningAgents();
     return { running: true, runningAgents: probe.agents.map((agent) => agent.label), probe };
   }
-  private async resolveMigrationSource() {
+  private async resolveMigrationSource(withProjectBinds = false) {
     const direct = await resolveDevMigrationSource(this.input.config);
-    if (direct.kind !== "unavailable") return direct;
+    if (direct.kind !== "unavailable") {
+      if (!withProjectBinds) return direct;
+      const target = await this.identify({ allowComposeReplacement: true });
+      if (!target) return direct;
+      const mounted = await resolveDevMigrationSourceFromContainer({
+        target,
+        run: this.run,
+        expectedServerId: this.record.environmentId,
+      });
+      return mounted.devPaseoHome &&
+        direct.devPaseoHome &&
+        (await realpath(mounted.devPaseoHome)) === (await realpath(direct.devPaseoHome))
+        ? { ...direct, projectBinds: mounted.projectBinds }
+        : direct;
+    }
     if (
       this.input.config.deployment?.containerHome ||
       this.input.config.deployment?.containerDirectory
@@ -526,6 +544,7 @@ class Transition {
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const inventory = await inspectLegacyDevData({
+      onProgress: this.onProgress,
       source,
       hostPaseoHome,
       dirFdOptions: this.options.dirFdOptions,
@@ -570,7 +589,7 @@ class Transition {
     }
     // Stopped now: undo an unfinished conversion's config edit. A failure never blocks a move.
     if (target) await this.restoreInterruptedConversion(target).catch(() => null);
-    const source = await this.resolveMigrationSource();
+    const source = await this.resolveMigrationSource(request.recoverLegacyHistory);
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const backupBaseDir = this.input.config.deployment
       ? path.join(this.input.config.deployment.installRoot, "state", "dev-migrations")
@@ -579,12 +598,14 @@ class Transition {
       (entry) => entry.kind === "host",
     )?.serverId;
     const migrated = await migrateLegacyDevData({
+      onProgress: this.onProgress,
       source,
       hostPaseoHome,
       hostOsHome: this.options.hostOsHome,
       stateDir: this.input.config.stateDir,
       backupBaseDir,
       hostProjectsRoot: request.hostProjectsRoot,
+      recoverLegacyHistory: request.recoverLegacyHistory,
       devServerId: this.record.environmentId,
       hostServerId,
       excludeConflictPaths: request.excludeConflictPaths,
@@ -691,6 +712,7 @@ class Transition {
       );
     }
     await verifyMigrationReceiptAndBackup({
+      onProgress: this.onProgress,
       receiptPath: mig.receiptPath,
       expectedBackupDir: mig.backupDir,
       expectedSourceDigest: input.expectedDigest,
@@ -767,6 +789,7 @@ class Transition {
       );
     }
     const currentInv = await inspectLegacyDevData({
+      onProgress: this.onProgress,
       source,
       hostPaseoHome,
       dirFdOptions: this.options.dirFdOptions,
@@ -1079,7 +1102,7 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
       const current = snapshot(options);
       return applyLiveMigrationStatus(current.config, current.status);
     },
-    async transition(request: DevEnvironmentChange) {
+    async transition(request: DevEnvironmentChange, onProgress?: ReportMigrationProgress) {
       const lock = await acquireTransitionLock(snapshot(options).config);
       try {
         const input = snapshot(options);
@@ -1094,7 +1117,7 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
             request.action === "migrate-data") &&
             input.status.state === "active");
         await options.assertIdle(enableDev);
-        await new Transition(options, input).apply(request);
+        await new Transition(options, input, onProgress).apply(request);
       } finally {
         await lock();
       }

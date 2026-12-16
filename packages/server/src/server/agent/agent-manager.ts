@@ -6009,7 +6009,17 @@ export class AgentManager {
       "resumeAgentFromPersistence",
     );
     handle = await this.followNativeCopy(handle, resolvedAgentId);
-    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    // A handle's metadata can come from a client's resume request as a free-form record. It
+    // never decides which Nodes a thread may use: that comes only from the thread's stored
+    // record or from server-built overrides, both of which were validated and pinned when the
+    // Nodes were attached. Node fields in the metadata are dropped here.
+    const {
+      attachedNodeIds: _metadataNodeIds,
+      attachedNodeFingerprints: _metadataNodePins,
+      primaryNodeId: _metadataPrimaryNode,
+      hostExcluded: _metadataHostExcluded,
+      ...metadata
+    } = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
     await this.assertOrdinaryResume(handle, resolvedAgentId, [metadata, overrides]);
     const mergedConfig = {
       ...metadata,
@@ -9191,6 +9201,99 @@ export class AgentManager {
     });
   }
 
+  /**
+   * Pins an attached Node that has no certificate pin, on the thread's first use of it, and
+   * returns the pin. An attachment normally gets its pin when it is made; one without (a thread
+   * from before pinning) gets it here, once, and is then held to it like any other.
+   *
+   * - Concurrent first calls run in order, so they end with one pin.
+   * - The pin is stored before this resolves: in the live thread's saved snapshot, or in the
+   *   stored record of an unloaded parent.
+   * - A child takes its parent's pin, pinning the parent first if need be, so parent and child
+   *   are never held to different certificates, and a child cannot pin a Node its parent does
+   *   not have.
+   * - It rejects, writing nothing, when the Node is not attached or its certificate cannot be
+   *   read from the registry.
+   */
+  pinAttachedNodeOnFirstUse(
+    agentId: string,
+    nodeId: string,
+    readFingerprint: () => Promise<string | null>,
+  ): Promise<string> {
+    // Serialize first uses per Node, walking the entire parent chain inside one
+    // attempt. Even simultaneous calls from opposite ends of a cycle cannot
+    // wait on each other's promises.
+    const previous = this.firstUseNodePins.get(nodeId);
+    const attempt = (previous ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(() => this.takeFirstUsePin(agentId, nodeId, readFingerprint, new Set()))
+      .finally(() => {
+        if (this.firstUseNodePins.get(nodeId) === attempt) this.firstUseNodePins.delete(nodeId);
+      });
+    this.firstUseNodePins.set(nodeId, attempt);
+    return attempt;
+  }
+
+  private async takeFirstUsePin(
+    agentId: string,
+    nodeId: string,
+    readFingerprint: () => Promise<string | null>,
+    seen: Set<string>,
+  ): Promise<string> {
+    if (seen.has(agentId)) throw new Error(`Thread ${agentId} is its own ancestor.`);
+    seen.add(agentId);
+    const live = this.agents.get(agentId);
+    const stored = live ? null : ((await this.registry?.get(agentId)) ?? null);
+    const config = live?.config ?? stored?.config;
+    if (!config || !(config.attachedNodeIds ?? []).includes(nodeId)) {
+      throw new Error(`Node "${nodeId}" is not attached to thread ${agentId}.`);
+    }
+    const existing = config.attachedNodeFingerprints?.[nodeId];
+    if (existing) return existing;
+
+    const parentId = await this.knownParentId(live ?? stored);
+    // A child is held to its parent's pin. The parent's own first use reads the registry.
+    const fingerprint = parentId
+      ? await this.takeFirstUsePin(parentId, nodeId, readFingerprint, seen)
+      : await readFingerprint();
+    if (!fingerprint) {
+      throw new Error(
+        `Node "${nodeId}" is not registered on this Host, so its certificate cannot be pinned. Nothing was run on it.`,
+      );
+    }
+    return this.runLifecycleMutation(agentId, async () => {
+      const current = this.agents.get(agentId);
+      if (current && !current.config.attachedNodeIds?.includes(nodeId)) {
+        throw new Error(`Node "${nodeId}" is no longer attached to thread ${agentId}.`);
+      }
+      const saved = await this.requireRegistry().pinAttachedNode(agentId, nodeId, fingerprint);
+      // Only expose a pin to other tools once it is durable.
+      if (current) {
+        current.config.attachedNodeFingerprints = {
+          ...current.config.attachedNodeFingerprints,
+          [nodeId]: saved.fingerprint,
+        };
+      }
+      if (saved.created) {
+        this.logger.info(
+          { agentId, nodeId, fingerprint: saved.fingerprint.slice(0, 12) },
+          "Pinned a Node's certificate on first use",
+        );
+      }
+      return saved.fingerprint;
+    });
+  }
+
+  /** The thread's parent, when this Host still has that thread live or stored. */
+  private async knownParentId(
+    owner: { createdByAgentId?: string | null; labels?: Record<string, string> } | null,
+  ): Promise<string | null> {
+    const parentId = owner?.createdByAgentId ?? getParentAgentIdFromLabels(owner?.labels);
+    if (!parentId) return null;
+    if (this.agents.has(parentId)) return parentId;
+    return (await this.registry?.get(parentId)) ? parentId : null;
+  }
+
   private async readParentNodeScope(
     agentId: string,
   ): Promise<{ attachedNodeIds: string[]; nextParentId: string | null } | null> {
@@ -9459,6 +9562,9 @@ export class AgentManager {
     }
     return { labelWriteSkipped: false };
   }
+
+  /** First-use Node pins being taken, by thread and Node, so concurrent calls share one. */
+  private readonly firstUseNodePins = new Map<string, Promise<string>>();
 
   private async runLifecycleMutation<T>(agentId: string, mutation: () => Promise<T>): Promise<T> {
     // Parent cascade classifies a child inside the same lane used by open-tab

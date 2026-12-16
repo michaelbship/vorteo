@@ -335,6 +335,10 @@ test("PR routing declares stable behavior ownership", () => {
       "scripts/installer/**",
       "scripts/install-execution-host*.mjs",
       "scripts/installation-agent.mjs",
+      "scripts/lib/refresh-installed-companions*.mjs",
+      "docker/tailscale/*refresh_broker_consumers.py",
+      "docker/tailscale/channel_identity.py",
+      "docker/tailscale/host_config.py",
     ],
     routing: [".github/ci-paths.yml"],
     workspace: [

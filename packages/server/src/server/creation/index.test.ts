@@ -1,6 +1,6 @@
 import pino from "pino";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -122,6 +122,8 @@ test("workspace readiness is observable before provider startup and duplicate re
 
 test("a failed agent startup retries only that stage with the reserved IDs", async () => {
   const f = await fixture();
+  f.input.exists = async (kind, id) =>
+    kind === "workspace" && id === workspace.id && f.calls.length > 0;
   let attempts = 0;
   f.input.createAgent = async (id, readyWorkspace, onReady) => {
     attempts++;
@@ -137,12 +139,69 @@ test("a failed agent startup retries only that stage with the reserved IDs", asy
     outcomeUnknown: false,
     workspace,
   });
-  expect(await new CreationService(f.directory, silentLogger).create(f.input)).toMatchObject({
+  const restored = new CreationService(f.directory, silentLogger);
+  const revised = {
+    ...f.input,
+    request: { ...f.input.request, agent: { config: { profileId: "available" } } },
+  };
+  await expect(
+    restored.create({ ...revised, request: { ...revised.request, source: "/other" } }),
+  ).rejects.toThrow("workspace_request_key_conflict");
+  expect(await restored.create(revised)).toMatchObject({
     phase: "completed",
     agent,
   });
   expect(f.calls).toEqual(["workspace"]);
   expect(attempts).toBe(2);
+});
+
+test("a local checkout rejected before the upgrade can change profile only in its original directory", async () => {
+  const f = await fixture();
+  const source = { kind: "directory", path: "/project" };
+  const input = {
+    ...f.input,
+    workspaceId: undefined,
+    agentId: undefined,
+    request: { source, agent: { config: { profileId: "busy" } } },
+    provision: async (id: string) => ({
+      workspace: {
+        ...workspace,
+        id,
+        workspaceKind: "local_checkout" as const,
+        workspaceDirectory: source.path,
+      },
+    }),
+    createAgent: async () => {
+      throw new Error("no capacity");
+    },
+  };
+  const failed = await f.service.create(input);
+  const file = join(
+    f.directory,
+    (await readdir(f.directory)).find((name) => name.endsWith(".json"))!,
+  );
+  const receipt = JSON.parse(await readFile(file, "utf8"));
+  delete receipt.workspaceFingerprint;
+  await writeFile(file, JSON.stringify(receipt));
+  const restored = new CreationService(f.directory, silentLogger);
+  const retry: CreationInput = {
+    ...input,
+    request: { source, agent: { config: { profileId: "available" } } },
+    exists: async (kind, id) => kind === "workspace" && id === failed.workspaceId,
+    createAgent: async (id, readyWorkspace, onReady) => {
+      const created = { ...agent, id, workspaceId: readyWorkspace!.id };
+      await onReady(created);
+      return { agent: created, initialPromptStarted: true };
+    },
+  };
+  await expect(
+    restored.create({ ...retry, request: { source: { ...source, path: "/other" } } }),
+  ).rejects.toThrow("workspace_request_key_conflict");
+  expect(await restored.create(retry)).toMatchObject({
+    phase: "completed",
+    agentId: failed.agentId,
+    workspaceId: failed.workspaceId,
+  });
 });
 
 test("an uncertain prompt outcome never resends or removes its workspace and agent", async () => {

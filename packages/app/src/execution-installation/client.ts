@@ -1,5 +1,7 @@
 import {
   DevEnvironmentStatusSchema,
+  DevMigrationProgressSchema,
+  type DevMigrationProgress,
   type DevEnvironmentChange,
   type DevEnvironmentStatus,
 } from "@getpaseo/protocol/dev-environment";
@@ -738,17 +740,63 @@ export class InstallationClient {
     }
   }
 
+  private async migrationRequest(route: string, body: unknown): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.request(route, body);
+      } catch (error) {
+        const transient =
+          error instanceof TypeError ||
+          (error instanceof InstallationRequestFailed && [502, 503, 504].includes(error.status));
+        if (!transient || attempt >= 3) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+    }
+  }
+  private migrationPolling = false;
   async devEnvironment(): Promise<DevEnvironmentStatus | null> {
     try {
-      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/query", {}));
+      const status = DevEnvironmentStatusSchema.parse(
+        await this.request("dev-environment/query", {}),
+      );
+      this.migrationPolling = status.capabilities?.migrationPolling === true;
+      return status;
     } catch (error) {
       if (error instanceof InstallationRouteUnavailable) return null;
       throw error;
     }
   }
 
-  async changeDevEnvironment(change: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
-    return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
+  async changeDevEnvironment(
+    change: DevEnvironmentChange,
+    onProgress?: (progress: DevMigrationProgress | null) => void,
+  ): Promise<DevEnvironmentStatus> {
+    if (
+      !this.migrationPolling ||
+      !["inspect-migration", "migrate-data", "remove", "convert-to-node"].includes(change.action)
+    ) {
+      return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
+    }
+    const migrationJobId = globalThis.crypto.randomUUID();
+    const pending = z.object({
+      migrationJobId: z.literal(migrationJobId),
+      progress: DevMigrationProgressSchema.optional(),
+    });
+    let reply = await this.migrationRequest("dev-environment/change", {
+      ...change,
+      migrationJobId,
+    });
+    try {
+      for (;;) {
+        const state = pending.safeParse(reply);
+        if (!state.success) return DevEnvironmentStatusSchema.parse(reply);
+        if (state.data.progress) onProgress?.(state.data.progress);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        reply = await this.migrationRequest("dev-environment/query", { migrationJobId });
+      }
+    } finally {
+      onProgress?.(null);
+    }
   }
 
   private installationTypeSupported = false;

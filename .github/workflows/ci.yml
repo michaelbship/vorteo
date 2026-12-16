@@ -141,6 +141,14 @@ jobs:
         env:
           npm_config_offline: "true"
         run: npx vitest run scripts/installer/plan.test.mjs scripts/installer/detect.test.mjs scripts/installer/apply.test.mjs scripts/installer/services.test.mjs scripts/installer/gate.test.mjs scripts/installer/host-adoption.test.mjs scripts/installer/upgrade.test.mjs scripts/install-execution-host.test.mjs
+      # What an upgrade does to installed preview brokers: the pin rule, the report and
+      # the refresher's rollback. Native preview brokers exist only on macOS.
+      - name: Preview broker refresh on upgrade
+        if: ${{ runner.os == 'macOS' }}
+        run: node --test scripts/lib/refresh-installed-companions.test.mjs
+      - name: Preview broker refresher
+        if: ${{ runner.os == 'macOS' }}
+        run: python3 -B docker/tailscale/test_refresh_broker_consumers.py
 
   # Vorteo's main ruleset requires the separate format and lint checks by name, so they stay
   # their own jobs; quality runs upstream's remaining lint-rule, relay and SDK steps.

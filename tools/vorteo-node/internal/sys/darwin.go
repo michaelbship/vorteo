@@ -273,12 +273,16 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	hasEnv := userEsc != "" || homeEsc != "" || tmpEsc != ""
+	// A service registered under another label (VORTEO_NODE_SERVICE_LABEL) gets that label in its
+	// unit, and is told its own label, so the daemon it runs restarts and updates that service
+	// and not the default one.
+	customLabel := validatedCustomServiceLabel()
+	hasEnv := userEsc != "" || homeEsc != "" || tmpEsc != "" || customLabel != ""
 	const tmpl = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.terranlabs.vorteo.node</string>
+  <key>Label</key><string>{{.Label}}</string>
 {{- if .User }}
   <key>UserName</key><string>{{.User}}</string>
 {{- end }}
@@ -296,6 +300,9 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 {{- end }}
 {{- if .Tmp }}
     <key>TMPDIR</key><string>{{.Tmp}}</string>
+{{- end }}
+{{- if .CustomLabel }}
+    <key>VORTEO_NODE_SERVICE_LABEL</key><string>{{.CustomLabel}}</string>
 {{- end }}
   </dict>
 {{- end }}
@@ -323,8 +330,9 @@ func RenderServiceUnit(spec ServiceSpec) (string, error) {
 	var out bytes.Buffer
 	if err := t.Execute(&out, struct {
 		User, Group, Home, Tmp, Bin, Dir, Log string
+		Label, CustomLabel                    string
 		HasEnv                                bool
-	}{userEsc, groupEsc, homeEsc, tmpEsc, binEsc, dirEsc, logEsc, hasEnv}); err != nil {
+	}{userEsc, groupEsc, homeEsc, tmpEsc, binEsc, dirEsc, logEsc, xmlEscape(launchdLabel()), xmlEscape(customLabel), hasEnv}); err != nil {
 		return "", err
 	}
 	return out.String(), nil
@@ -405,6 +413,12 @@ func LaunchDetachedConfirm(prevBin, stateDir, attemptID string) error {
 	fmt.Fprintf(&envEntries, "    <key>VORTEO_NODE_CONFIRM_LABEL</key><string>%s</string>\n", xmlEscape(label))
 	if custom := validatedCustomServiceLabel(); custom != "" {
 		fmt.Fprintf(&envEntries, "    <key>VORTEO_NODE_SERVICE_LABEL</key><string>%s</string>\n", xmlEscape(custom))
+	}
+	// The helper finds the service's plist under its home directory. It must look where the
+	// daemon looks: a service whose unit sets its own HOME would otherwise not be found by a
+	// helper that launchd starts with the account's home.
+	if home := os.Getenv("HOME"); home != "" {
+		fmt.Fprintf(&envEntries, "    <key>HOME</key><string>%s</string>\n", xmlEscape(home))
 	}
 	envBlock := fmt.Sprintf("  <key>EnvironmentVariables</key>\n  <dict>\n%s  </dict>\n", envEntries.String())
 

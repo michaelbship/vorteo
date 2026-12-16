@@ -41,6 +41,7 @@ export type CreationInput = CreationRequest &
   );
 const RecordSchema = z.object({
   fingerprint: z.string(),
+  workspaceFingerprint: z.string().optional(),
   snapshot: CreationSnapshotSchema,
   inFlight: z.enum(["workspace", "agent", "prompt"]).nullable(),
 });
@@ -134,14 +135,17 @@ export class CreationService {
     // A rejected agent draft can change account, prompt or attachments before
     // retry. Keep its reserved ID, but never replay an ambiguous or started turn.
     return (
-      input.kind === "agent" &&
+      input.hasAgent &&
+      (!input.agentId || input.agentId === record.snapshot.agentId) &&
       !this.active.has(identity) &&
       record.inFlight === null &&
       record.snapshot.phase === "failed" &&
       record.snapshot.failedStage === "agent" &&
       record.snapshot.outcomeUnknown === false &&
       !record.snapshot.agent &&
-      record.snapshot.workspaceId === (input.workspaceId ?? null) &&
+      (input.kind === "agent"
+        ? record.snapshot.workspaceId === (input.workspaceId ?? null)
+        : await matchesProvisionedWorkspace(record, input)) &&
       Boolean(record.snapshot.agentId) &&
       !(await input.exists("agent", record.snapshot.agentId!))
     );
@@ -363,9 +367,39 @@ export class CreationService {
     return result;
   }
 }
+// Keep provisioning immutable while allowing a rejected first thread to change
+// profiles. The naming context is derived from the first prompt and is already consumed.
+function workspaceFingerprint(request: CreationInput["request"]): string {
+  const { agent: _agent, firstAgentContext: _context, ...workspace } = request;
+  return digest(workspace);
+}
+
+async function matchesProvisionedWorkspace(record: Record, input: CreationInput): Promise<boolean> {
+  const { workspace, workspaceId } = record.snapshot;
+  if (!workspace || workspace.id !== workspaceId || !input.createAgent) return false;
+  if (input.workspaceId && input.workspaceId !== workspace.id) return false;
+  const fingerprint = workspaceFingerprint(input.request);
+  if (record.workspaceFingerprint) {
+    if (record.workspaceFingerprint !== fingerprint) return false;
+  } else {
+    // Older receipts retain enough information to verify a plain directory
+    // request, but cannot prove which branch or base a worktree used.
+    if (workspace.workspaceKind !== "local_checkout" || !workspace.workspaceDirectory) return false;
+    const source = { kind: "directory", path: workspace.workspaceDirectory };
+    if (
+      fingerprint !== digest({ source }) &&
+      fingerprint !== digest({ source: { ...source, projectId: workspace.projectId } })
+    )
+      return false;
+  }
+  return input.exists("workspace", workspace.id);
+}
+
 function initialRecord(input: CreationInput, fingerprint: string): Record {
   return {
     fingerprint,
+    workspaceFingerprint:
+      input.kind === "workspace" ? workspaceFingerprint(input.request) : undefined,
     inFlight: null,
     snapshot: {
       kind: input.kind,

@@ -1,3 +1,4 @@
+import { migrationItems, type ReportMigrationProgress } from "./dev-migration-progress.js";
 import type { DevMigrationResult } from "@getpaseo/protocol/dev-environment";
 import { createHash } from "node:crypto";
 import { lstat, readFile } from "node:fs/promises";
@@ -10,6 +11,9 @@ export interface DevMigrationManifestEntry {
   scope: "paseo" | "provider";
   relPath: string;
   destRelPath?: string;
+  copiedByMigration?: boolean;
+  importedCwd?: string;
+  importedProvider?: string;
   sourceSha256: string;
   hostSha256: string;
   hostByteLength?: number;
@@ -209,6 +213,7 @@ async function assertStagedImportApplied(input: {
 }
 
 export async function verifyMigrationReceiptAndBackup(input: {
+  onProgress?: ReportMigrationProgress;
   receiptPath: string;
   expectedBackupDir: string;
   expectedSourceDigest: string;
@@ -245,7 +250,7 @@ export async function verifyMigrationReceiptAndBackup(input: {
   });
   const sessions = new Map<string, DirFdSession>();
   try {
-    for (const entry of receipt.manifest) {
+    for (const entry of migrationItems(receipt.manifest, input.onProgress, "verify", "backup")) {
       await verifyManifestEntry(
         entry,
         sessions,

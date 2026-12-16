@@ -33,6 +33,7 @@ import {
   remapContainerCwd,
   resolveHostPinnedVersion,
 } from "./dev-migration.js";
+import { loadPriorMigrationContext } from "./dev-migration-engine.js";
 import { AgentManager } from "../agent/agent-manager.js";
 import { AgentStorage } from "../agent/agent-storage.js";
 import { assertNoReservedLabels } from "../agent/lead-launch/fence.js";
@@ -240,6 +241,14 @@ describe("Legacy Dev container migration", () => {
       }).success,
     ).toBe(true);
 
+    const binds = [
+      { destination: "/guest/dev", source: "/host/projects" },
+      { destination: "/guest/dev/nested", source: "/host/projects/other" },
+    ];
+    expect(remapContainerCwd("/guest/dev/nested/app", "/host/projects", binds).cwd).toBe(
+      "/host/projects/other/app",
+    );
+    expect(remapContainerCwd("/guest/developer", "/host/projects", binds).remapped).toBe(false);
     // Confined normalized remapping accepts valid subpaths and refuses traversal escapes
     expect(remapContainerCwd("/workspace/cinema/./shot1", "/host/projects")).toEqual({
       cwd: "/host/projects/cinema/shot1",
@@ -388,6 +397,19 @@ describe("Legacy Dev container migration", () => {
     // Reconcile conflict (remove stale Dev duplicate), re-run migration -> stages cleanly,
     // apply Host startup import, then third run skips cleanly with 0 copied!
     await rm(path.join(devPaseo, "agents", "agent-conflict.json"));
+    const oldReceipt = await readFile(first.receiptPath, "utf8");
+    const legacy = JSON.parse(oldReceipt);
+    for (const item of legacy.manifest) delete item.copiedByMigration;
+    const legacyFile = path.join(stateDir, "legacy.json");
+    for (const copied of [0, 1]) {
+      legacy.result.providerFilesMigrated = copied;
+      await writeFile(legacyFile, JSON.stringify(legacy));
+      const prior = await loadPriorMigrationContext(legacyFile, hostPaseo);
+      const transcript = [...prior.directByKey.values()].find(
+        (entry) => entry.scope === "provider",
+      );
+      expect(transcript?.copiedByMigration).toBe(copied === 1);
+    }
     const second = await migrateLegacyDevData({
       source,
       hostPaseoHome: hostPaseo,
@@ -398,6 +420,8 @@ describe("Legacy Dev container migration", () => {
     });
     expect(second.result.conflictsCount).toBe(0);
     expect(second.result.registryImportPending).toBe(true);
+    const preservedReceipt = readdirSync(stateDir).find((name) => name.endsWith(".previous"));
+    expect(await readFile(path.join(stateDir, preservedReceipt!), "utf8")).toBe(oldReceipt);
     const applied = await applyPendingDevRegistryImport(hostPaseo, undefined, {
       projectsRoot: hostProjects,
     });
@@ -417,6 +441,79 @@ describe("Legacy Dev container migration", () => {
     expect(third.result.conversationsSkipped).toBe(1);
   });
 
+  it("recovers legacy Codex history without importing its worktree, profile or credentials", async () => {
+    const f = await setupLifecycleFixture();
+    const projects = await makeTempDir("recovered-projects-");
+    const sessionId = "00000000-0000-4000-8000-000000003002";
+    const profile = "codex-secondary";
+    const dir = path.join(f.devHome, profile, "archived_sessions");
+    await mkdir(dir, { recursive: true });
+    const leaf = "rollout-" + sessionId + ".jsonl";
+    await writeFile(path.join(dir, leaf), "{}\n");
+    await writeFile(path.join(f.devHome, profile, "auth.json"), "do not copy");
+    await writeFile(
+      path.join(f.devPaseo, "agents", "recovered.json"),
+      JSON.stringify({
+        ...makeStoredAgent("recovered", "/home/paseo/.paseo/worktrees/a", "old"),
+        provider: profile,
+        persistence: { provider: profile, sessionId },
+        workspaceId: "gone",
+      }),
+    );
+    const input = {
+      source: { kind: "bind-mount" as const, devHome: f.devHome, devPaseoHome: f.devPaseo },
+      hostPaseoHome: f.hostHome,
+      hostOsHome: f.hostOsHome,
+      stateDir: f.stateDir,
+      backupBaseDir: path.join(f.stateDir, "backups"),
+      hostProjectsRoot: projects,
+      recoverLegacyHistory: true,
+    };
+    const onProgress = vi.fn();
+    const { result } = await migrateLegacyDevData({ ...input, onProgress });
+    expect(onProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: "copy", group: "agents", processed: 1 }),
+    );
+    expect(onProgress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phase: "stage",
+        group: "agents",
+        processed: result.conversationsMigrated,
+        total: result.conversationsMigrated,
+      }),
+    );
+    expect(result.conflictPaths).toEqual([]);
+    expect(result.recoveredHistoryCount).toBe(1);
+    // Cross the old total limit while every individual operation makes progress.
+    let now = Date.now();
+    const started = now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 3000));
+    try {
+      const applied = await applyPendingDevRegistryImport(f.hostHome, undefined, {
+        projectsRoot: projects,
+      });
+      expect(now - started).toBeGreaterThan(15000);
+      expect(applied.skippedItems ?? []).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
+    const recovered = JSON.parse(
+      await readFile(path.join(f.hostHome, "agents", "recovered.json"), "utf8"),
+    );
+    expect(recovered).toMatchObject({
+      cwd: path.join(projects, "Recovered Dev history"),
+      lastStatus: "closed",
+      resumeOnStartup: false,
+      provider: "codex",
+      persistence: { sessionId },
+    });
+    expect(recovered.archivedAt).toBeTruthy();
+    expect(recovered.workspaceId).toBeUndefined();
+    expect(
+      await readFile(path.join(f.hostOsHome, ".codex", "archived_sessions", leaf), "utf8"),
+    ).toBe("{}\n");
+    await expect(stat(path.join(f.hostOsHome, profile, "auth.json"))).rejects.toThrow();
+  });
   it("reports unreadable entries and blocks destructive cutover until reconciled", async () => {
     const f = await setupLifecycleFixture();
     const unreadableDir = path.join(f.devPaseo, "uploads", "locked");
@@ -3158,6 +3255,12 @@ describe("Legacy Dev container migration", () => {
       },
     };
     await writeFile(path.join(f.devPaseo, "agents", "mapped-1.json"), JSON.stringify(mappedAgent));
+    const aliases = path.join(f.hostHome, "claude-accounts", "claude-account-host1", "projects");
+    await mkdir(path.join(aliases, "-original-project"), { recursive: true });
+    await symlink(
+      "-original-project",
+      path.join(aliases, await claudeProjectDirName("/workspace/app")),
+    );
     // Managed-account transcripts + credentials file (credentials MUST NEVER be copied!)
     const mappedProj = path.join(
       f.devPaseo,

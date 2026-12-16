@@ -40,7 +40,9 @@ const MAX_STAGED_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAX_STAGED_FILES = 10_000;
 const MAX_REGISTRY_ITEMS = 5_000;
 const MAX_SCAN_HOST_AGENTS = 25_000;
-const MAX_APPLY_DURATION_MS = 15_000;
+// Startup must stay usable if one item stalls. Healthy imports advance this
+// checkpoint between records, independent of the total size of the move.
+const MAX_IMPORT_IDLE_MS = 15_000;
 const SAFE_DIR_NAME_RE = /^[a-zA-Z0-9._-]+$/;
 
 const StagedSidecarSchema = z.object({
@@ -313,12 +315,20 @@ function applyProjectKeyBackfills(
 
 interface ApplyBudget {
   deadlineMs: number;
+  absoluteDeadlineMs: number;
   filesApplied: number;
   bytesApplied: number;
 }
 
+function advanceImportWindow(budget: ApplyBudget): boolean {
+  const now = Date.now();
+  if (now > budget.deadlineMs) return false;
+  budget.deadlineMs = Math.min(budget.absoluteDeadlineMs, now + MAX_IMPORT_IDLE_MS);
+  return true;
+}
+
 function isBudgetExceeded(budget: ApplyBudget): string | null {
-  if (Date.now() > budget.deadlineMs) return "startup import time budget exceeded";
+  if (!advanceImportWindow(budget)) return "startup import time budget exceeded";
   if (budget.filesApplied >= MAX_STAGED_FILES) return "startup import file cap exceeded";
   if (budget.bytesApplied >= MAX_STAGED_TOTAL_BYTES) return "startup import byte cap exceeded";
   return null;
@@ -434,11 +444,11 @@ async function validateWorkspacePathsAtApply(
 
 async function indexExistingHostWorkspacesByCwd(
   existing: readonly PersistedWorkspaceRecord[],
-  deadlineMs: number,
+  budget: ApplyBudget,
 ): Promise<Map<string, PersistedWorkspaceRecord>> {
   const existingByCwd = new Map<string, PersistedWorkspaceRecord>();
   for (const ws of existing) {
-    if (Date.now() > deadlineMs) break;
+    if (!advanceImportWindow(budget)) break;
     const resolved = await resolvePathPreservingMissingTail(ws.cwd);
     const prev = existingByCwd.get(resolved);
     if (!prev || (prev.archivedAt !== null && ws.archivedAt === null)) {
@@ -473,7 +483,7 @@ async function mergeImportedWorkspaces(input: {
     return { added: 0, workspaceIdRemap, mergedWorkspaceIds: existingIds };
   }
 
-  const existingByCwd = await indexExistingHostWorkspacesByCwd(existing, input.budget.deadlineMs);
+  const existingByCwd = await indexExistingHostWorkspacesByCwd(existing, input.budget);
   const merged = [...existing];
   let added = 0;
   let processed = 0;
@@ -624,7 +634,7 @@ function sessionKey(provider: string, sessionId: string): string {
 
 async function scanExistingHostAgentIds(
   paseoHome: string,
-  deadlineMs: number,
+  budget: ApplyBudget,
 ): Promise<{ ids: Set<string>; sessions: Set<string>; truncated: boolean }> {
   const ids = new Set<string>();
   const sessions = new Set<string>();
@@ -632,7 +642,7 @@ async function scanExistingHostAgentIds(
   const agentsRoot = path.join(paseoHome, "agents");
   const stack = [agentsRoot];
   while (stack.length > 0) {
-    if (Date.now() > deadlineMs || scanned >= MAX_SCAN_HOST_AGENTS) {
+    if (!advanceImportWindow(budget) || scanned >= MAX_SCAN_HOST_AGENTS) {
       return { ids, sessions, truncated: true };
     }
     const dir = stack.pop()!;
@@ -643,7 +653,7 @@ async function scanExistingHostAgentIds(
       continue;
     }
     for (const entry of entries) {
-      if (Date.now() > deadlineMs || scanned >= MAX_SCAN_HOST_AGENTS) {
+      if (!advanceImportWindow(budget) || scanned >= MAX_SCAN_HOST_AGENTS) {
         return { ids, sessions, truncated: true };
       }
       if (entry.isSymbolicLink()) continue;
@@ -1052,7 +1062,7 @@ async function applyStagedConversationsAndSchedules(input: {
   const hostManagedAccounts = await listHostManagedAccountIds(input.paseoHome);
   const scanned =
     conversations.length > 0
-      ? await scanExistingHostAgentIds(input.paseoHome, input.budget.deadlineMs)
+      ? await scanExistingHostAgentIds(input.paseoHome, input.budget)
       : { ids: new Set<string>(), sessions: new Set<string>(), truncated: false };
   if (scanned.truncated) {
     input.skippedItems.push("existing Host agent scan hit startup time/item budget");
@@ -1251,8 +1261,11 @@ export async function applyPendingDevRegistryImport(
       hostPaseoHome: paseoHome,
     });
     const skippedItems: string[] = [];
+    const start = Date.now();
+    const absoluteDeadlineMs = start + (options?.maxDurationMs ?? Infinity);
     const budget: ApplyBudget = {
-      deadlineMs: Date.now() + (options?.maxDurationMs ?? MAX_APPLY_DURATION_MS),
+      absoluteDeadlineMs,
+      deadlineMs: Math.min(absoluteDeadlineMs, start + MAX_IMPORT_IDLE_MS),
       filesApplied: 0,
       bytesApplied: 0,
     };

@@ -5471,3 +5471,123 @@ test("a thread keeps the Nodes attached to it after it is unloaded and loaded ag
     cleanup();
   }
 });
+
+test("an attached Node with no certificate pin is pinned on first use, and held to that pin", async () => {
+  const { registerExecutionNodeTools } = await import("../../nodes/agent-tools.js");
+  const { PARENT_AGENT_ID_LABEL } = await import("@getpaseo/protocol/agent-labels");
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const original = "a".repeat(64);
+    const certificates = new Map<string, string>([["node-m5", original]]);
+    const execStart = vi.fn().mockResolvedValue({ jobId: "job_1", state: "running" });
+    const registry = {
+      getNode: async (nodeId: string) => {
+        const fingerprint = certificates.get(nodeId);
+        return fingerprint ? { nodeId, fingerprint } : null;
+      },
+      execStart,
+    } as never;
+    // The Node tools as a thread gets them: its binding read live, its pins taken by the manager.
+    const runOn = (agentId: string) => {
+      const handlers = new Map<string, (input: Record<string, unknown>) => Promise<unknown>>();
+      registerExecutionNodeTools(
+        (name, _config, handler) => {
+          handlers.set(name, handler as never);
+        },
+        registry,
+        {
+          hostId: "srv_host",
+          callerAgentId: agentId,
+          resolveScope: () => {
+            const config = manager.getAgent(agentId)!.config;
+            return {
+              workspaceCwd: workdir,
+              attachedNodeIds: config.attachedNodeIds,
+              attachedNodeFingerprints: config.attachedNodeFingerprints,
+            };
+          },
+          pinNodeOnFirstUse: (nodeId, readFingerprint) =>
+            manager.pinAttachedNodeOnFirstUse(agentId, nodeId, readFingerprint),
+        },
+      );
+      return (nodeId: string) =>
+        handlers.get("node_exec")!({ nodeId, action: "start", command: "true" });
+    };
+    const create = (labels?: Record<string, string>) =>
+      manager.createAgent(
+        { provider: "codex", cwd: workdir, modeId: "bypassPermissions" },
+        undefined,
+        {
+          workspaceId: undefined,
+          labels,
+        },
+      );
+    const pins = async (agentId: string) =>
+      (await storage.get(agentId))?.config?.attachedNodeFingerprints;
+
+    // A thread from before pinning: Nodes attached, none pinned.
+    const thread = await create();
+    await manager.updateAgentMetadata(thread.id, { attachedNodeIds: ["node-m5", "node-gone"] });
+    await manager.flush();
+    const run = runOn(thread.id);
+
+    // A Node the Host does not know is refused, and no pin is written for it.
+    await expect(run("node-gone")).rejects.toThrow(/not registered/);
+    expect(await pins(thread.id)).toBeUndefined();
+
+    const cyclic = await create();
+    await manager.updateAgentMetadata(cyclic.id, {
+      labels: { [PARENT_AGENT_ID_LABEL]: cyclic.id },
+      attachedNodeIds: ["node-m5"],
+    });
+    await expect(runOn(cyclic.id)("node-m5")).rejects.toThrow(/own ancestor/);
+    expect(await pins(cyclic.id)).toBeUndefined();
+
+    // Two first calls at once take one pin, stored before either runs anything.
+    await Promise.all([run("node-m5"), run("node-m5")]);
+    expect(await pins(thread.id)).toEqual({ "node-m5": original });
+    expect(execStart).toHaveBeenCalledTimes(2);
+
+    // The certificate changes afterwards: the pin holds, and nothing more runs.
+    certificates.set("node-m5", "b".repeat(64));
+    await expect(run("node-m5")).rejects.toThrow(/fingerprint changed/);
+    expect(await pins(thread.id)).toEqual({ "node-m5": original });
+    expect(execStart).toHaveBeenCalledTimes(2);
+
+    // A child takes its parent's pin, not whatever the registry holds now.
+    const child = await create({ [PARENT_AGENT_ID_LABEL]: thread.id });
+    await manager.updateAgentMetadata(child.id, { attachedNodeIds: ["node-m5", "node-other"] });
+    await expect(runOn(child.id)("node-m5")).rejects.toThrow(/fingerprint changed/);
+    expect(await pins(child.id)).toEqual({ "node-m5": original });
+
+    // And it cannot pin a Node its parent does not have.
+    certificates.set("node-other", "c".repeat(64));
+    await expect(runOn(child.id)("node-other")).rejects.toThrow(/not attached to thread/);
+    expect(await pins(child.id)).toEqual({ "node-m5": original });
+    expect(execStart).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+  }
+});
+
+test("a resume handle's own metadata cannot attach Nodes to the thread it resumes", async () => {
+  const { workdir, manager, cleanup } = await fixture();
+  try {
+    // What a client could send in a resume request: metadata is a free-form record.
+    const resumed = await manager.resumeAgentFromPersistence({
+      provider: "codex",
+      sessionId: "session-from-a-client",
+      metadata: {
+        cwd: workdir,
+        attachedNodeIds: ["node-m5"],
+        primaryNodeId: "node-m5",
+        hostExcluded: true,
+      },
+    });
+    expect(resumed.config.attachedNodeIds).toBeUndefined();
+    expect(resumed.config.primaryNodeId).toBeUndefined();
+    expect(resumed.config.hostExcluded).toBeUndefined();
+  } finally {
+    cleanup();
+  }
+});

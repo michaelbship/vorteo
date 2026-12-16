@@ -84,6 +84,8 @@ export function isUnderWorktreeRoot(input: {
 }
 
 export interface ImportedPathValidationContext {
+  recoverLegacyHistory?: boolean;
+  checkedWorktrees: Set<string>;
   projectsRoot?: string;
   projectsRootReal?: string;
   hostPaseoHome: string;
@@ -101,6 +103,7 @@ export async function createImportedPathValidationContext(input: {
     resolvePathPreservingMissingTail(input.hostPaseoHome),
   ]);
   return {
+    checkedWorktrees: new Set(),
     projectsRoot: input.projectsRoot,
     projectsRootReal,
     hostPaseoHome: input.hostPaseoHome,
@@ -110,7 +113,7 @@ export async function createImportedPathValidationContext(input: {
 
 export type ImportedPathValidationResult =
   | { ok: true; value: string; resolvedPath: string; remapped: boolean; unremapped?: boolean }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; unavailable?: boolean };
 
 /**
  * Remaps container-local paths to `projectsRoot` when available, then enforces realpath
@@ -165,6 +168,7 @@ export async function validateImportedHostPath(input: {
   if (!isPathWithinRealRoot(candidateReal, input.context.projectsRootReal)) {
     return {
       ok: false,
+      unavailable: true,
       reason: `${input.field} (${input.rawPath}) escapes configured projects root`,
     };
   }
@@ -177,34 +181,41 @@ export async function validateImportedHostPath(input: {
   ) {
     return {
       ok: false,
+      unavailable: true,
       reason: `${input.field} (${input.rawPath}) points into a Vorteo worktrees directory`,
     };
   }
   if (input.deadlineMs !== undefined && Date.now() > input.deadlineMs) {
     return { ok: false, reason: "startup import time budget exceeded" };
   }
-  const worktreesRoot = path.join(input.context.projectsRootReal, ".vorteo", "worktrees");
-  let ownership: { allowed: boolean };
-  try {
-    ownership = await runWithHardenedGitEnv(() =>
-      isPaseoOwnedWorktreeCwd(candidateReal, {
-        paseoHome: input.context.hostPaseoHome,
-        worktreesRoot,
-      }),
-    );
-  } catch (err) {
-    return {
-      ok: false,
-      reason: `unable to verify worktree ownership for ${input.field} (${input.rawPath}): ${err instanceof Error ? err.message : String(err)}`,
-    };
-  }
-  if (ownership.allowed) {
-    return {
-      ok: false,
-      reason: `${input.field} (${input.rawPath}) points at an existing Vorteo-owned worktree`,
-    };
-  }
+  // Hundreds of conversations can share a checkout. Recheck containment on every
+  // path, but probe Git once per real folder within this single stage or startup.
+  if (!input.context.checkedWorktrees.has(candidateReal)) {
+    const worktreesRoot = path.join(input.context.projectsRootReal, ".vorteo", "worktrees");
+    let ownership: { allowed: boolean };
+    try {
+      ownership = await runWithHardenedGitEnv(() =>
+        isPaseoOwnedWorktreeCwd(candidateReal, {
+          paseoHome: input.context.hostPaseoHome,
+          worktreesRoot,
+        }),
+      );
+    } catch (err) {
+      return {
+        ok: false,
+        reason: `unable to verify worktree ownership for ${input.field} (${input.rawPath}): ${err instanceof Error ? err.message : String(err)}`,
+      };
+    }
+    if (ownership.allowed) {
+      return {
+        ok: false,
+        unavailable: true,
+        reason: `${input.field} (${input.rawPath}) points at an existing Vorteo-owned worktree`,
+      };
+    }
 
+    input.context.checkedWorktrees.add(candidateReal);
+  }
   return {
     ok: true,
     value: mapped.remapped ? mapped.cwd : path.resolve(mapped.cwd),

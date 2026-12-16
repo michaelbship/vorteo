@@ -213,6 +213,95 @@ class RefreshBrokerConsumersTests(unittest.TestCase):
         restored_marker = json.loads((root / refresh.VERSION_MARKER).read_text())
         self.assertEqual(restored_marker['version'], '26.12.1400')
 
+    def _make_broker_on_abandoned_link(self):
+        """A broker whose daemon CLI still runs through a Host link the installation left."""
+        root, home = self._make_native_broker()
+        install = self.base / 'host'
+        cli = Path('packages') / 'cli' / 'bin' / 'paseo'
+        _write(self.base / 'release' / cli, '#!/bin/sh\n')
+        link = install / 'releases' / 'host-current'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.base / 'release')
+        (install / 'current').symlink_to(self.base / 'release')
+        channel = home / 'channel'
+        for name in refresh.channel_identity.NAMES:
+            (channel / name).mkdir(parents=True, exist_ok=True, mode=0o700)
+        previous = ['/usr/local/bin/node', str(install / 'current' / cli)]
+        config = dict(
+            json.loads((root / 'host-config.json').read_text()),
+            cliCommand=previous,
+            channel=str(channel),
+            channelIdentities={name: [os.stat(channel / name).st_dev, os.stat(channel / name).st_ino]
+                               for name in refresh.channel_identity.NAMES},
+        )
+        _write(root / 'host-config.json', json.dumps(config), 0o600)
+        _write(channel / 'installed.json',
+               json.dumps({'version': 1, 'deployment': str(root), 'cliCommand': previous}), 0o600)
+        current = ['/usr/local/bin/node', str(link / cli)]
+        return root, home, {'host_release_link': str(link), 'install_root': str(install)}, config, current
+
+    def test_repoints_abandoned_cli_link_and_copies_the_ledger_first(self):
+        root, home, links, config, current = self._make_broker_on_abandoned_link()
+        ledger = (root / 'https-broker-ledger.json').read_text()
+
+        result = refresh.refresh_broker_consumers(self.source, root, home_dir=home, **links)
+
+        self.assertEqual(result['status'], 'updated')
+        self.assertEqual(result['cliCommand'], {'from': config['cliCommand'], 'to': current})
+        written = json.loads((root / 'host-config.json').read_text())
+        self.assertEqual(written, dict(config, cliCommand=current))
+        self.assertEqual(json.loads((home / 'channel' / 'installed.json').read_text())['cliCommand'], current)
+        # The broker's own startup checks accept what was written.
+        refresh.channel_identity.verify_fence(written)
+        refresh.channel_identity.verify_channel(written)
+        self.assertEqual((root / 'https-broker-ledger.json').read_text(), ledger)
+        self.assertEqual(Path(result['ledgerBackup']).parent, Path(result['backup']))
+        self.assertEqual(Path(result['ledgerBackup']).read_text(), ledger)
+
+    def test_fenced_broker_keeps_its_configuration_and_still_passes_its_fence(self):
+        root, home, links, config, current = self._make_broker_on_abandoned_link()
+        # As broker_rebind.py leaves it: a commit and a fence that bind this file's bytes.
+        raw = (root / 'host-config.json').read_bytes()
+        config_path = str(root / 'host-config.json')
+        commit = json.dumps({'version': 1, 'configs': {config_path: refresh._sha256(raw)}}).encode()
+        _write(self.base / 'job' / 'commit.json', commit.decode(), 0o600)
+        _write(root / refresh.channel_identity.FENCE, json.dumps({
+            'version': 1, 'commitPath': str(self.base / 'job' / 'commit.json'),
+            'commitSha256': refresh._sha256(commit), 'configPath': config_path,
+            'configSha256': refresh._sha256(raw),
+        }), 0o600)
+        refresh.channel_identity.verify_fence(config)
+
+        result = refresh.refresh_broker_consumers(self.source, root, home_dir=home, **links)
+
+        self.assertEqual(result['status'], 'updated')
+        self.assertNotIn('cliCommand', result)
+        self.assertEqual(result['cliCommandHeld'],
+                         {'from': config['cliCommand'], 'to': current, 'reason': 'fenced'})
+        self.assertEqual((root / 'host-config.json').read_bytes(), raw)
+        self.assertEqual(json.loads((home / 'channel' / 'installed.json').read_text())['cliCommand'],
+                         config['cliCommand'])
+        refresh.channel_identity.verify_fence(json.loads(raw))
+
+    def test_rolls_back_a_repoint_the_broker_would_refuse(self):
+        root, home, links, config, _ = self._make_broker_on_abandoned_link()
+        before = {path: path.read_bytes() for path in
+                  [root / 'host-config.json', home / 'channel' / 'installed.json', root / 'https_broker.py']}
+        # Passes on the installed configuration, refuses the rewritten one.
+        verdicts = iter([None, None, ValueError('Broker committed selection changed')])
+
+        def startup(_path):
+            verdict = next(verdicts)
+            if verdict is not None:
+                raise verdict
+
+        with mock.patch.object(refresh, '_verify_broker_startup', side_effect=startup):
+            with self.assertRaisesRegex(ValueError, 'rolled back, backup at .*would refuse its repointed'):
+                refresh.refresh_broker_consumers(self.source, root, home_dir=home, **links)
+
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+
     def test_respects_broker_lock_contention(self):
         root, home = self._make_native_broker()
         lock_file = root / 'https-broker.lock'

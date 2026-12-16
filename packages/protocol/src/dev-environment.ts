@@ -48,6 +48,32 @@ export const DevMigrationInventorySchema = z.object({
 });
 export type DevMigrationInventory = z.infer<typeof DevMigrationInventorySchema>;
 
+// Optional on an in-progress polling response. Never expose filenames or record contents.
+export const DevMigrationProgressSchema = z.object({
+  phase: z.enum(["scan", "copy", "stage", "verify", "finish"]),
+  group: z.enum([
+    "projects",
+    "agents",
+    "agent-journals",
+    "message-queues",
+    "agent-requests",
+    "agent-switch-history",
+    "schedules",
+    "uploads",
+    "message-queue-attachments",
+    "managed",
+    "sessions",
+    "backup",
+    "receipt",
+  ]),
+  processed: z.number().int().nonnegative(),
+  total: z.number().int().nonnegative(),
+  filesProcessed: z.number().int().nonnegative().optional(),
+  conversations: z.number().int().nonnegative().optional(),
+  bytesCopied: z.number().int().nonnegative().optional(),
+});
+export type DevMigrationProgress = z.infer<typeof DevMigrationProgressSchema>;
+
 export const DevMigrationResultSchema = z.object({
   sourceDigest: z.string().optional(),
   conversationsMigrated: z.number().int().nonnegative(),
@@ -63,6 +89,7 @@ export const DevMigrationResultSchema = z.object({
   pausedScheduleNames: z.array(z.string()).optional(),
   providerFilesMigrated: z.number().int().nonnegative(),
   homeTranscriptsUnavailable: z.boolean().optional(),
+  recoveredHistoryCount: z.number().int().nonnegative().optional(),
   historyDroppedCount: z.number().int().nonnegative().optional(),
   switchHistorySkippedCount: z.number().int().nonnegative().optional(),
   unmappedAccountsCount: z.number().int().nonnegative().optional(),
@@ -138,6 +165,10 @@ export const DevEnvironmentStatusSchema = z.object({
     .object({
       // COMPAT(devMigrationExcludeAllConflicts): added 2026-12-14; the app sends
       // excludeAllConflicts only when advertised. Remove the gate after 2027-06-14.
+      // COMPAT(devHistoryRecovery): only request recovery on supporting Hosts.
+      recoverLegacyHistory: z.boolean().optional(),
+      // COMPAT(devMigrationPolling): older clients keep synchronous responses.
+      migrationPolling: z.boolean().optional(),
       excludeAllConflicts: z.boolean().optional(),
       // COMPAT(devMigrationStopContainer): added 2026-12-15. The Host stops and starts the Dev
       // container itself when the owner confirms; the app sends confirmStopContainer,
@@ -180,6 +211,8 @@ export const DevEnvironmentChangeSchema = z
     confirmWithoutDataMigration: z.literal(true).optional(),
     confirmConvert: z.literal(true).optional(),
     nodeProfile: z.enum(["full-user", "scoped-user"]).optional(),
+    recoverLegacyHistory: z.literal(true).optional(),
+    migrationJobId: z.uuid().optional(),
     hostProjectsRoot: z.string().startsWith("/").optional(),
     excludeConflictPaths: z.array(z.string().min(1)).max(5000).optional(),
     excludeAllConflicts: z.literal(true).optional(),

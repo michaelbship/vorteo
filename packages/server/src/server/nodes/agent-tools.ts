@@ -43,6 +43,16 @@ export interface ExecutionNodeToolScope {
     attachedNodeFingerprints?: Record<string, string>;
     primaryNodeId?: string;
   };
+  /**
+   * Pins an attached Node that has no certificate pin yet, on its first use, and returns the
+   * pin. It must store the pin durably before it resolves, give concurrent first calls the same
+   * pin, and reject when the Node cannot be pinned (not attached, not registered, or a parent
+   * thread does not have it). Without it, an unpinned attachment is refused.
+   */
+  pinNodeOnFirstUse?: (
+    nodeId: string,
+    readFingerprint: () => Promise<string | null>,
+  ) => Promise<string>;
 }
 
 function isSameOrDescendant(targetPath: string, rootPath: string): boolean {
@@ -196,17 +206,37 @@ async function resolveStatusNodes(
   return all.filter((n) => attached.includes(n.nodeId));
 }
 
+/**
+ * An attached Node is used only against a certificate pin. Most attachments are pinned when they
+ * are made. One with no pin (a thread from before pinning) is pinned here on its first use, to
+ * the certificate the registry holds now, and that pin is enforced on this and every later call.
+ * Having no pin is never permission: where a pin cannot be taken the call is refused.
+ */
 async function verifyPinnedFingerprint(
   registry: ExecutionNodeRegistry,
   nodeId: string,
   expectedFingerprints: Record<string, string> | undefined,
+  pinOnFirstUse: ExecutionNodeToolScope["pinNodeOnFirstUse"],
 ): Promise<void> {
-  const expected = expectedFingerprints?.[nodeId];
-  if (!expected) return;
-  const live = await registry.getNode(nodeId);
-  if (live && live.fingerprint && live.fingerprint !== expected) {
+  const readFingerprint = async () => (await registry.getNode(nodeId))?.fingerprint || null;
+  let expected = expectedFingerprints?.[nodeId];
+  if (!expected) {
+    if (!pinOnFirstUse) {
+      throw new Error(
+        `Node "${nodeId}" has no certificate pin on this thread and none can be taken here; re-attach it from the profile menu.`,
+      );
+    }
+    expected = await pinOnFirstUse(nodeId, readFingerprint);
+  }
+  const live = await readFingerprint();
+  if (!live) {
     throw new Error(
-      `Node "${nodeId}" certificate fingerprint changed since attachment (expected ${expected.slice(0, 12)}, got ${live.fingerprint.slice(0, 12)}); re-attach this node to authorize the replacement machine.`,
+      `Node "${nodeId}" is not registered on this Host, so its certificate cannot be checked.`,
+    );
+  }
+  if (live !== expected) {
+    throw new Error(
+      `Node "${nodeId}" certificate fingerprint changed since attachment (expected ${expected.slice(0, 12)}, got ${live.slice(0, 12)}); re-attach this node to authorize the replacement machine.`,
     );
   }
 }
@@ -234,7 +264,12 @@ export function registerExecutionNodeTools(
       throw new Error(`Node "${nodeId}" is not attached to this workspace/thread (${detail})`);
     }
     const current = scope.resolveScope?.();
-    await verifyPinnedFingerprint(registry, nodeId, current?.attachedNodeFingerprints);
+    await verifyPinnedFingerprint(
+      registry,
+      nodeId,
+      current?.attachedNodeFingerprints,
+      scope.pinNodeOnFirstUse,
+    );
   };
 
   const buildAttribution = (requestId?: string) => {
@@ -267,13 +302,23 @@ export function registerExecutionNodeTools(
     },
     async (input: { nodeId?: string; refresh?: boolean }) => {
       if (input.nodeId) await assertAllowedNode(input.nodeId);
-      const current = scope.resolveScope?.();
       const attached = getAttachedNodeIds();
-      const rawNodes = await resolveStatusNodes(registry, input, attached);
-      const fps = current?.attachedNodeFingerprints;
-      const nodes = fps
-        ? rawNodes.filter((n) => !fps[n.nodeId] || fps[n.nodeId] === n.fingerprint)
-        : rawNodes;
+      const usable: string[] = [];
+      const refusedNodes: { nodeId: string; reason: string }[] = [];
+      for (const nodeId of input.nodeId ? [input.nodeId] : attached) {
+        try {
+          if (!input.nodeId) await assertAllowedNode(nodeId);
+          usable.push(nodeId);
+        } catch (error) {
+          refusedNodes.push({
+            nodeId,
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
+      const current = scope.resolveScope?.();
+      const rawNodes = await resolveStatusNodes(registry, input, usable);
+      const nodes = rawNodes.filter((n) => usable.includes(n.nodeId));
       const primaryNodeId =
         current?.primaryNodeId && attached.includes(current.primaryNodeId)
           ? current.primaryNodeId
@@ -283,6 +328,7 @@ export function registerExecutionNodeTools(
         structuredContent: ensureValidJson({
           primaryNodeId,
           attachedNodeIds: attached,
+          ...(refusedNodes.length ? { refusedNodes } : {}),
           nodes,
         }),
       };

@@ -2,7 +2,10 @@
 
 package sys
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseDarwinPMSetBatt(t *testing.T) {
 	acLaptop := `Now drawing from 'AC Power'
@@ -23,5 +26,31 @@ func TestParseDarwinPMSetBatt(t *testing.T) {
 	got = ParseDarwinPMSetBatt(desktop)
 	if got.HasBattery || got.OnBattery || got.BatteryPercent != -1 {
 		t.Fatalf("desktop parse mismatch: %+v", got)
+	}
+}
+
+// A unit generated for a service under another label must name that label and tell the daemon
+// its own label; otherwise loading it would replace the default service, and the daemon it runs
+// would restart and update the default one.
+func TestRenderServiceUnitCarriesACustomLabel(t *testing.T) {
+	spec := ServiceSpec{BinaryPath: "/tmp/vn/current", StateDir: "/tmp/vn"}
+	t.Setenv("VORTEO_NODE_SERVICE_LABEL", "")
+	unit, err := RenderServiceUnit(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unit, "<key>Label</key><string>com.terranlabs.vorteo.node</string>") ||
+		strings.Contains(unit, "VORTEO_NODE_SERVICE_LABEL") {
+		t.Fatalf("default unit changed:\n%s", unit)
+	}
+	t.Setenv("VORTEO_NODE_SERVICE_LABEL", "com.example.vorteo.node.second")
+	unit, err = RenderServiceUnit(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(unit, "<key>Label</key><string>com.example.vorteo.node.second</string>") ||
+		!strings.Contains(unit, "<key>VORTEO_NODE_SERVICE_LABEL</key><string>com.example.vorteo.node.second</string>") ||
+		strings.Contains(unit, "<string>com.terranlabs.vorteo.node</string>") {
+		t.Fatalf("custom label not carried:\n%s", unit)
 	}
 }

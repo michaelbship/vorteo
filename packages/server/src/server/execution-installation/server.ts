@@ -1,4 +1,7 @@
-import { DevEnvironmentChangeSchema } from "@getpaseo/protocol/dev-environment";
+import {
+  DevEnvironmentChangeSchema,
+  type DevMigrationProgress,
+} from "@getpaseo/protocol/dev-environment";
 import {
   allowDevChangeRequest,
   createDevEnvironmentManagement,
@@ -3496,13 +3499,61 @@ export function createInstallationServer(
       "The installation type changed while reading its status. Try again.",
     );
   };
+  // Polls and duplicate submissions read the same operation. Keep a bounded
+  // window so another change cannot immediately evict the previous result.
+  interface MigrationJob {
+    progress?: DevMigrationProgress;
+    request: string;
+    outcome?: { status: unknown } | { error: unknown };
+  }
+  const migrationJobs = new Map<string, MigrationJob>();
   app.post("/api/installation/owner/dev-environment/query", (_req, res, next) => {
     if (!devEnvironment) return void res.sendStatus(404);
+    const id = _req.body?.migrationJobId;
+    if (id !== undefined) {
+      const migrationJob = migrationJobs.get(id);
+      if (!migrationJob)
+        return void res.status(409).json({
+          error:
+            "The Dev operation is no longer tracked. Reopen the wizard to check the saved result.",
+        });
+      const outcome = migrationJob.outcome;
+      if (!outcome)
+        return void res.status(202).json({ migrationJobId: id, progress: migrationJob.progress });
+      if ("error" in outcome) return next(outcome.error);
+      return void res.json(outcome.status);
+    }
     void devEnvironment.status().then((status) => res.json(status), next);
   });
   app.post("/api/installation/owner/dev-environment/change", (req, res, next) => {
     if (!devEnvironment) return void res.sendStatus(404);
     const change = DevEnvironmentChangeSchema.parse(req.body);
+    const id = change.migrationJobId;
+    if (id) {
+      const request = JSON.stringify(change);
+      const existing = migrationJobs.get(id);
+      if (existing) {
+        if (existing.request !== request)
+          throw new RestartRequestError(
+            "This Dev operation has different settings. Refresh before continuing.",
+          );
+        return void res.status(202).json({ migrationJobId: id });
+      }
+      if (devEnvironment.busy())
+        throw new RestartRequestError("A Dev operation is already running.");
+      const job: MigrationJob = { request };
+      if (migrationJobs.size >= 8) migrationJobs.delete(migrationJobs.keys().next().value!);
+      migrationJobs.set(id, job);
+      void devEnvironment
+        .change(change, (progress) => {
+          job.progress = progress;
+        })
+        .then(
+          (status) => Object.assign(job, { outcome: { status } }),
+          (error) => Object.assign(job, { outcome: { error } }),
+        );
+      return void res.status(202).json({ migrationJobId: id });
+    }
     void devEnvironment.change(change).then((status) => res.json(status), next);
   });
   app.post("/api/installation/owner/installation-type/query", (_req, res, next) => {
