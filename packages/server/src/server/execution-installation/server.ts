@@ -1,4 +1,7 @@
-import { DevEnvironmentChangeSchema } from "@getpaseo/protocol/dev-environment";
+import {
+  DevEnvironmentChangeSchema,
+  type DevMigrationProgress,
+} from "@getpaseo/protocol/dev-environment";
 import {
   allowDevChangeRequest,
   createDevEnvironmentManagement,
@@ -3499,6 +3502,7 @@ export function createInstallationServer(
   // Polls and duplicate submissions read the same operation. Keep a bounded
   // window so another change cannot immediately evict the previous result.
   interface MigrationJob {
+    progress?: DevMigrationProgress;
     request: string;
     outcome?: { status: unknown } | { error: unknown };
   }
@@ -3514,7 +3518,8 @@ export function createInstallationServer(
             "The Dev operation is no longer tracked. Reopen the wizard to check the saved result.",
         });
       const outcome = migrationJob.outcome;
-      if (!outcome) return void res.status(202).json({ migrationJobId: id });
+      if (!outcome)
+        return void res.status(202).json({ migrationJobId: id, progress: migrationJob.progress });
       if ("error" in outcome) return next(outcome.error);
       return void res.json(outcome.status);
     }
@@ -3539,10 +3544,14 @@ export function createInstallationServer(
       const job: MigrationJob = { request };
       if (migrationJobs.size >= 8) migrationJobs.delete(migrationJobs.keys().next().value!);
       migrationJobs.set(id, job);
-      void devEnvironment.change(change).then(
-        (status) => Object.assign(job, { outcome: { status } }),
-        (error) => Object.assign(job, { outcome: { error } }),
-      );
+      void devEnvironment
+        .change(change, (progress) => {
+          job.progress = progress;
+        })
+        .then(
+          (status) => Object.assign(job, { outcome: { status } }),
+          (error) => Object.assign(job, { outcome: { error } }),
+        );
       return void res.status(202).json({ migrationJobId: id });
     }
     void devEnvironment.change(change).then((status) => res.json(status), next);

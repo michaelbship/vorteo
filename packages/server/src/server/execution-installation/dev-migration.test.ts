@@ -469,10 +469,34 @@ describe("Legacy Dev container migration", () => {
       hostProjectsRoot: projects,
       recoverLegacyHistory: true,
     };
-    const { result } = await migrateLegacyDevData(input);
+    const onProgress = vi.fn();
+    const { result } = await migrateLegacyDevData({ ...input, onProgress });
+    expect(onProgress).toHaveBeenCalledWith(
+      expect.objectContaining({ phase: "copy", group: "agents", processed: 1 }),
+    );
+    expect(onProgress).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phase: "stage",
+        group: "agents",
+        processed: result.conversationsMigrated,
+        total: result.conversationsMigrated,
+      }),
+    );
     expect(result.conflictPaths).toEqual([]);
     expect(result.recoveredHistoryCount).toBe(1);
-    await applyPendingDevRegistryImport(f.hostHome, undefined, { projectsRoot: projects });
+    // Cross the old total limit while every individual operation makes progress.
+    let now = Date.now();
+    const started = now;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => (now += 3000));
+    try {
+      const applied = await applyPendingDevRegistryImport(f.hostHome, undefined, {
+        projectsRoot: projects,
+      });
+      expect(now - started).toBeGreaterThan(15000);
+      expect(applied.skippedItems ?? []).toEqual([]);
+    } finally {
+      clock.mockRestore();
+    }
     const recovered = JSON.parse(
       await readFile(path.join(f.hostHome, "agents", "recovered.json"), "utf8"),
     );

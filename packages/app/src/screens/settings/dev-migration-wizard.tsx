@@ -2,9 +2,10 @@ import type {
   DevEnvironmentStatus,
   DevMigrationInventory,
   DevMigrationResult,
+  DevMigrationProgress,
 } from "@getpaseo/protocol/dev-environment";
-import { useCallback, useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Platform, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,86 @@ interface StopConfirmation {
   acknowledgedAgentsUnknown?: true;
 }
 
+const groups: Record<DevMigrationProgress["group"], string> = {
+  projects: "project files",
+  agents: "conversations",
+  "agent-journals": "journals",
+  "message-queues": "message queues",
+  "agent-requests": "request records",
+  "agent-switch-history": "profile histories",
+  schedules: "schedules",
+  uploads: "uploads",
+  "message-queue-attachments": "attachments",
+  managed: "managed transcripts",
+  sessions: "local transcripts",
+  backup: "backup files",
+  receipt: "receipt",
+};
+const phases = {
+  scan: "Checking",
+  copy: "Processing",
+  stage: "Staging",
+  verify: "Verifying",
+  finish: "Saving",
+};
+
+function MoveProgress({ progress }: { progress: DevMigrationProgress | null }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const elapsed = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  const value = useMemo(
+    () => (progress ? { min: 0, max: progress.total, now: progress.processed } : undefined),
+    [progress],
+  );
+  const details: string[] = [];
+  if (progress?.filesProcessed)
+    details.push(progress.filesProcessed.toLocaleString() + " files checked");
+  if (progress?.conversations)
+    details.push(progress.conversations.toLocaleString() + " conversations identified");
+  if (progress?.bytesCopied) details.push(formatBytes(progress.bytesCopied) + " copied");
+  const label = progress
+    ? phases[progress.phase] + " " + groups[progress.group]
+    : "Preparing Dev operation";
+  return (
+    <View style={styles.progressPanel}>
+      <View style={styles.statRow}>
+        <Text style={styles.cardTitle} accessibilityLiveRegion="polite">
+          {label}
+        </Text>
+        <Text style={styles.statValue}>{elapsed}</Text>
+      </View>
+      {progress && progress.total > 0 ? (
+        <>
+          <View
+            style={styles.progressTrack}
+            accessibilityRole="progressbar"
+            accessibilityLabel={label}
+            accessibilityValue={value}
+            aria-valuemin={Platform.OS === "web" ? 0 : undefined}
+            aria-valuemax={Platform.OS === "web" ? progress.total : undefined}
+            aria-valuenow={Platform.OS === "web" ? progress.processed : undefined}
+          >
+            <View
+              style={[
+                styles.progressFill,
+                { width: `${Math.min(100, (progress.processed / progress.total) * 100)}%` },
+              ]}
+            />
+          </View>
+          <Text style={styles.statValue}>
+            {progress.processed.toLocaleString()} of {progress.total.toLocaleString()}{" "}
+            {groups[progress.group]}
+          </Text>
+        </>
+      ) : null}
+      {details.length > 0 ? <Text style={styles.hint}>{details.join(" · ")}</Text> : null}
+    </View>
+  );
+}
 const SNAP_POINTS = ["90%"];
 const HEADER = { title: "Migrate legacy Dev container" };
 
@@ -737,6 +818,7 @@ export function DevMigrationWizard({
   const [profile, setProfile] = useState<NodeProfileChoice>("scoped-user");
   const [withoutDataMigration, setWithoutDataMigration] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<DevMigrationProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const runAction = useCallback(
@@ -772,10 +854,13 @@ export function DevMigrationWizard({
       }
       const nextStep = initialStepFor(current);
       if (shouldAutoInspectOnOpen(current, nextStep)) {
-        const inspected = await client.changeDevEnvironment({
-          action: "inspect-migration",
-          revision: current.revision,
-        });
+        const inspected = await client.changeDevEnvironment(
+          {
+            action: "inspect-migration",
+            revision: current.revision,
+          },
+          setProgress,
+        );
         setStatus(inspected);
       }
       setStep(nextStep);
@@ -790,10 +875,13 @@ export function DevMigrationWizard({
     if (!client || !status || busy) return;
     void runAction(async () => {
       setStatus(
-        await client.changeDevEnvironment({
-          action: "inspect-migration",
-          revision: status.revision,
-        }),
+        await client.changeDevEnvironment(
+          {
+            action: "inspect-migration",
+            revision: status.revision,
+          },
+          setProgress,
+        ),
       );
     });
   }, [client, status, busy, runAction]);
@@ -816,10 +904,13 @@ export function DevMigrationWizard({
         return { status: current, stop: {} };
       let fresh = current;
       try {
-        fresh = await client.changeDevEnvironment({
-          action: "inspect-migration",
-          revision: current.revision,
-        });
+        fresh = await client.changeDevEnvironment(
+          {
+            action: "inspect-migration",
+            revision: current.revision,
+          },
+          setProgress,
+        );
         setStatus(fresh);
       } catch {
         // A removal in progress cannot always be rescanned; the last scan is used instead.
@@ -860,14 +951,17 @@ export function DevMigrationWizard({
       // COMPAT(devMigrationStopContainer): an older Host is left to its own refusals.
       if (!client || prepared.status.capabilities?.stopContainer !== true) return prepared.status;
       if (prepared.status.migration?.stage !== "migrated") return prepared.status;
-      const moved = await client.changeDevEnvironment({
-        action: "migrate-data",
-        ...(prepared.status.capabilities?.recoverLegacyHistory
-          ? { recoverLegacyHistory: true as const }
-          : {}),
-        revision: prepared.status.revision,
-        ...prepared.stop,
-      });
+      const moved = await client.changeDevEnvironment(
+        {
+          action: "migrate-data",
+          ...(prepared.status.capabilities?.recoverLegacyHistory
+            ? { recoverLegacyHistory: true as const }
+            : {}),
+          revision: prepared.status.revision,
+          ...prepared.stop,
+        },
+        setProgress,
+      );
       setStatus(moved);
       if (!hasUnresolvedMigrationIssues(moved.migration?.result)) return moved;
       setError(
@@ -915,15 +1009,18 @@ export function DevMigrationWizard({
         confirmLabel: "Stop Dev and move data",
       });
       if (!prepared) return;
-      const next = await client.changeDevEnvironment({
-        action: "migrate-data",
-        ...(prepared.status.capabilities?.recoverLegacyHistory
-          ? { recoverLegacyHistory: true as const }
-          : {}),
-        revision: prepared.status.revision,
-        ...options,
-        ...prepared.stop,
-      });
+      const next = await client.changeDevEnvironment(
+        {
+          action: "migrate-data",
+          ...(prepared.status.capabilities?.recoverLegacyHistory
+            ? { recoverLegacyHistory: true as const }
+            : {}),
+          revision: prepared.status.revision,
+          ...options,
+          ...prepared.stop,
+        },
+        setProgress,
+      );
       setStatus(next);
       setStep("dispose");
     },
@@ -963,11 +1060,14 @@ export function DevMigrationWizard({
       });
       if (!confirmed) return;
       setStatus(
-        await client.changeDevEnvironment({
-          action: "quit-docker",
-          revision: status.revision,
-          confirmQuitDocker: true,
-        }),
+        await client.changeDevEnvironment(
+          {
+            action: "quit-docker",
+            revision: status.revision,
+            confirmQuitDocker: true,
+          },
+          setProgress,
+        ),
       );
       setDockerQuit(true);
     });
@@ -1014,14 +1114,17 @@ export function DevMigrationWizard({
       const kept = await acknowledgeKeptFromHost(current, "deleting");
       if (!kept) return;
       applyRemovalStatus(
-        await client.changeDevEnvironment({
-          action: "remove",
-          revision: current.revision,
-          confirmRemoval: true,
-          ...kept,
-          ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
-          ...prepared.stop,
-        }),
+        await client.changeDevEnvironment(
+          {
+            action: "remove",
+            revision: current.revision,
+            confirmRemoval: true,
+            ...kept,
+            ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
+            ...prepared.stop,
+          },
+          setProgress,
+        ),
       );
     });
   }, [
@@ -1050,13 +1153,16 @@ export function DevMigrationWizard({
       const kept = await acknowledgeKeptFromHost(prepared.status, "deleting");
       if (!kept) return;
       applyRemovalStatus(
-        await client.changeDevEnvironment({
-          action: "retry",
-          revision: prepared.status.revision,
-          ...kept,
-          ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
-          ...prepared.stop,
-        }),
+        await client.changeDevEnvironment(
+          {
+            action: "retry",
+            revision: prepared.status.revision,
+            ...kept,
+            ...(withoutDataMigration ? { confirmWithoutDataMigration: true } : {}),
+            ...prepared.stop,
+          },
+          setProgress,
+        ),
       );
     });
   }, [
@@ -1104,14 +1210,17 @@ export function DevMigrationWizard({
         });
         if (!keep) return;
       }
-      const next = await client.changeDevEnvironment({
-        action: "convert-to-node",
-        revision: current.revision,
-        confirmConvert: true,
-        nodeProfile: profile,
-        ...kept,
-        ...(restoreProblem ? { keepEditedSupervisorConfig: true as const } : {}),
-      });
+      const next = await client.changeDevEnvironment(
+        {
+          action: "convert-to-node",
+          revision: current.revision,
+          confirmConvert: true,
+          nodeProfile: profile,
+          ...kept,
+          ...(restoreProblem ? { keepEditedSupervisorConfig: true as const } : {}),
+        },
+        setProgress,
+      );
       setStatus(next);
       setStep("done");
       onCompleted?.(next);
@@ -1144,6 +1253,10 @@ export function DevMigrationWizard({
   }, []);
 
   const alertMessage = activeWizardAlert(error, status);
+  const progressFooter = useMemo(
+    () => (busy ? <MoveProgress progress={progress} /> : undefined),
+    [busy, progress],
+  );
 
   return (
     <AdaptiveModalSheet
@@ -1152,6 +1265,7 @@ export function DevMigrationWizard({
       header={HEADER}
       snapPoints={SNAP_POINTS}
       testID="dev-migration-wizard"
+      footer={progressFooter}
     >
       <ScrollView contentContainerStyle={styles.content}>
         <StepBar step={step} />
@@ -1199,6 +1313,18 @@ export function DevMigrationWizard({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  progressPanel: {
+    padding: theme.spacing[3],
+    gap: theme.spacing[2],
+    backgroundColor: theme.colors.surface1,
+  },
+  progressTrack: {
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: theme.colors.surface3,
+    overflow: "hidden",
+  },
+  progressFill: { height: 6, borderRadius: 3, backgroundColor: theme.colors.foreground },
   content: {
     padding: theme.spacing[4],
     gap: theme.spacing[4],

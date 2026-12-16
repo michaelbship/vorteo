@@ -940,6 +940,8 @@ test("an old lock's cookie deletion settles before a newer unlock, so the new se
 
 test("a long Dev move polls its receipt without repeating the copy", async () => {
   const status = { revision: "before", state: "active", capabilities: { migrationPolling: true } };
+  const onProgress = vi.fn();
+  const progress = { phase: "copy", group: "agents", processed: 7, total: 40 };
   let submitted = 0;
   let job: string | undefined;
   const client = new InstallationClient(installation, {
@@ -958,6 +960,7 @@ test("a long Dev move polls its receipt without repeating the copy", async () =>
       }
       if (!job) return status;
       expect(body).toEqual({ migrationJobId: job });
+      if (!onProgress.mock.calls.length) return { migrationJobId: job, progress };
       return { ...status, revision: "after" };
     },
     register: { installExecutionEnvironments: async () => {} },
@@ -965,7 +968,9 @@ test("a long Dev move polls its receipt without repeating the copy", async () =>
   await client.unlock("owner-password");
   await client.devEnvironment();
   expect(
-    (await client.changeDevEnvironment({ action: "migrate-data", revision: "before" })).revision,
+    (await client.changeDevEnvironment({ action: "migrate-data", revision: "before" }, onProgress))
+      .revision,
   ).toBe("after");
   expect(submitted).toBe(1);
+  expect(onProgress.mock.calls).toEqual([[progress], [null]]);
 });

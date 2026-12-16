@@ -1,3 +1,4 @@
+import { migrationItems, type ReportMigrationProgress } from "./dev-migration-progress.js";
 import type { DevMigrationResult } from "@getpaseo/protocol/dev-environment";
 import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 import { createHash, randomUUID } from "node:crypto";
@@ -343,6 +344,7 @@ export interface PendingStagedAgent {
 }
 
 export interface MigrationEngineState {
+  onProgress: ReportMigrationProgress;
   pathContext: ImportedPathValidationContext;
   devServerId?: string;
   hostServerId?: string;
@@ -1043,7 +1045,7 @@ export async function finalizePendingAgents(input: {
   state: MigrationEngineState;
 }): Promise<void> {
   const { state } = input;
-  for (const pending of state.pendingAgents) {
+  for (const pending of migrationItems(state.pendingAgents, state.onProgress, "stage", "agents")) {
     const allowPersistence = Boolean(
       pending.validSessionId &&
       state.copiedSessions.has(sessionCompositeKey(pending.mappedProvider, pending.validSessionId)),

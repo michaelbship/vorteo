@@ -1,3 +1,4 @@
+import { migrationItems, type ReportMigrationProgress } from "./dev-migration-progress.js";
 import type { DevMigrationInventory, DevMigrationResult } from "@getpaseo/protocol/dev-environment";
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -538,6 +539,7 @@ async function walkManagedAccountTranscripts(devPaseoHome: string): Promise<{
 }
 
 async function inspectManagedAccountTranscripts(input: {
+  onProgress?: ReportMigrationProgress;
   devPaseoHome: string;
   devPaseoSession: DirFdSession;
   inv: DevMigrationInventory;
@@ -549,7 +551,7 @@ async function inspectManagedAccountTranscripts(input: {
   input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + walk.unreadableEntries;
   input.inv.nonInertSkipped = (input.inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
   input.unreadablePaths.push(...walk.unreadablePaths);
-  for (const file of walk.files) {
+  for (const file of migrationItems(walk.files, input.onProgress, "scan", "managed")) {
     let st;
     try {
       st = await input.devPaseoSession.statHash(file.relPath);
@@ -570,47 +572,57 @@ async function inspectManagedAccountTranscripts(input: {
   }
 }
 
+// A single total keeps transcript progress from restarting at each account.
+async function walkProviderTranscripts(devHome: string, onWalk: (walk: WalkOutcome) => void) {
+  const files: { file: WalkFileEntry; normalizedRel: string }[] = [];
+  for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
+    const normalizedRel = rel.split(path.sep).join("/");
+    const walk = await walkInertFilesNoFollow(path.join(devHome, rel), normalizedRel, (fileRel) =>
+      fileRel.endsWith(".jsonl"),
+    );
+    onWalk(walk);
+    for (const file of walk.files) files.push({ file, normalizedRel });
+  }
+  return files;
+}
+
 async function inspectProviderTranscripts(input: {
+  onProgress?: ReportMigrationProgress;
   devHome: string;
   devHomeSession: DirFdSession;
   inv: DevMigrationInventory;
   digestEntries: string[];
   unreadablePaths: string[];
 }): Promise<void> {
-  for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
-    const normalizedRel = rel.split(path.sep).join("/");
-    const walk = await walkInertFilesNoFollow(
-      path.join(input.devHome, rel),
-      normalizedRel,
-      (fileRel) => fileRel.endsWith(".jsonl"),
-    );
+  const files = await walkProviderTranscripts(input.devHome, (walk) => {
     input.inv.symlinksSkipped += walk.symlinksSkipped;
     input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + walk.unreadableEntries;
     input.inv.nonInertSkipped = (input.inv.nonInertSkipped ?? 0) + walk.nonInertSkipped;
     input.unreadablePaths.push(...walk.unreadablePaths);
-    for (const file of walk.files) {
-      let st;
-      try {
-        st = await input.devHomeSession.statHash(file.relPath);
-      } catch (err) {
-        if (err instanceof DirFdHelperFatalError) throw err;
-        input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-        input.unreadablePaths.push(file.relPath);
-        continue;
-      }
-      if (!st.exists || !st.regular || !st.sha256) {
-        input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
-        input.unreadablePaths.push(file.relPath);
-        continue;
-      }
-      input.inv.providerFiles += 1;
-      input.inv.totalBytes += st.size ?? 0;
-      input.digestEntries.push(`provider:${file.relPath}:${st.sha256}`);
+  });
+  for (const { file } of migrationItems(files, input.onProgress, "scan", "sessions")) {
+    let st;
+    try {
+      st = await input.devHomeSession.statHash(file.relPath);
+    } catch (err) {
+      if (err instanceof DirFdHelperFatalError) throw err;
+      input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
+      input.unreadablePaths.push(file.relPath);
+      continue;
     }
+    if (!st.exists || !st.regular || !st.sha256) {
+      input.inv.unreadableEntries = (input.inv.unreadableEntries ?? 0) + 1;
+      input.unreadablePaths.push(file.relPath);
+      continue;
+    }
+    input.inv.providerFiles += 1;
+    input.inv.totalBytes += st.size ?? 0;
+    input.digestEntries.push(`provider:${file.relPath}:${st.sha256}`);
   }
 }
 
 async function inspectPaseoBucket(input: {
+  onProgress?: ReportMigrationProgress;
   devPaseoHome: string;
   hostPaseoHome: string;
   devPaseoSession: DirFdSession;
@@ -630,7 +642,7 @@ async function inspectPaseoBucket(input: {
   input.unreadablePaths.push(...walk.unreadablePaths);
 
   let readableCount = 0;
-  for (const file of walk.files) {
+  for (const file of migrationItems(walk.files, input.onProgress, "scan", input.dir)) {
     let st;
     try {
       st = await input.devPaseoSession.statHash(file.relPath);
@@ -675,6 +687,7 @@ async function inspectPaseoBucket(input: {
 }
 
 export async function inspectLegacyDevData(input: {
+  onProgress?: ReportMigrationProgress;
   source: DevMigrationSource;
   hostPaseoHome: string;
   dirFdOptions?: Pick<DirFdSessionOptions, "timeoutMs" | "helperScriptOverride">;
@@ -705,6 +718,7 @@ export async function inspectLegacyDevData(input: {
 
     for (const dir of PASEO_MIGRATE_DIRS) {
       await inspectPaseoBucket({
+        onProgress: input.onProgress,
         devPaseoHome: input.source.devPaseoHome,
         hostPaseoHome: input.hostPaseoHome,
         devPaseoSession,
@@ -716,6 +730,7 @@ export async function inspectLegacyDevData(input: {
     }
 
     await inspectManagedAccountTranscripts({
+      onProgress: input.onProgress,
       devPaseoHome: input.source.devPaseoHome,
       devPaseoSession,
       inv,
@@ -725,6 +740,7 @@ export async function inspectLegacyDevData(input: {
 
     if (input.source.devHome && devHomeSession) {
       await inspectProviderTranscripts({
+        onProgress: input.onProgress,
         devHome: input.source.devHome,
         devHomeSession,
         inv,
@@ -804,7 +820,7 @@ async function migratePaseoBucket(input: {
     recordUnreadableOrExclude(input.state, unreadable);
   }
 
-  for (const file of walk.files) {
+  for (const file of migrationItems(walk.files, input.state.onProgress, "copy", input.dir)) {
     switch (input.dir) {
       case "projects":
         await migrateRegistryFile({
@@ -966,7 +982,7 @@ async function migrateManagedAccountTranscripts(input: {
   for (const unreadable of walk.unreadablePaths) {
     recordUnreadableOrExclude(input.state, unreadable);
   }
-  for (const file of walk.files) {
+  for (const file of migrationItems(walk.files, input.state.onProgress, "copy", "managed")) {
     const mappedAccountId = input.state.accountMap.resolveManagedAccount(
       file.family,
       file.devAccountId,
@@ -1043,61 +1059,60 @@ async function migrateProviderTranscripts(input: {
   backupProviderSession: DirFdSession;
   state: MigrationEngineState;
 }): Promise<void> {
-  for (const rel of PROVIDER_TRANSCRIPT_DIRS) {
-    const normalizedRel = rel.split(path.sep).join("/");
-    const family = familyForProviderTranscriptDir(normalizedRel);
-    const walk = await walkInertFilesNoFollow(
-      path.join(input.devHome, rel),
-      normalizedRel,
-      (fileRel) => fileRel.endsWith(".jsonl"),
-    );
+  const files = await walkProviderTranscripts(input.devHome, (walk) => {
     input.state.result.symlinksRejected += walk.symlinksSkipped;
     for (const unreadable of walk.unreadablePaths) {
       recordUnreadableOrExclude(input.state, unreadable);
     }
-    for (const file of walk.files) {
-      const matchedSession = matchMigratedSessionForTranscript({
-        family,
-        hostProvider: normalizedRel.startsWith("codex-") ? normalizedRel.split("/")[0]! : family,
-        fileName: path.posix.basename(file.relPath),
-        sessions: input.state.migratedSessions,
-      });
-      if (!matchedSession) {
-        // Required #7: Copy ONLY sessions referenced by a migrated agent; keep the rest in backup.
-        await backupOnlyFile({
-          scope: "provider",
-          relPath: file.relPath,
-          backupSubdir: "provider-home",
-          srcSession: input.devHomeSession,
-          backupSession: input.backupProviderSession,
-          state: input.state,
-        });
-        continue;
-      }
-      const destRelPath = await resolveSafeTranscriptDest({
-        family,
-        basePrefix: normalizedRel.startsWith("codex-") ? ".codex/archived_sessions" : normalizedRel,
-        relPath: file.relPath,
-        hostRoot: input.hostOsHome,
-        session: matchedSession,
-      });
-      const copyOutcome = await migrateDirectOnDemandFile({
+  });
+  for (const { file, normalizedRel } of migrationItems(
+    files,
+    input.state.onProgress,
+    "copy",
+    "sessions",
+  )) {
+    const family = familyForProviderTranscriptDir(normalizedRel);
+    const matchedSession = matchMigratedSessionForTranscript({
+      family,
+      hostProvider: normalizedRel.startsWith("codex-") ? normalizedRel.split("/")[0]! : family,
+      fileName: path.posix.basename(file.relPath),
+      sessions: input.state.migratedSessions,
+    });
+    if (!matchedSession) {
+      // Required #7: Copy ONLY sessions referenced by a migrated agent; keep the rest in backup.
+      await backupOnlyFile({
         scope: "provider",
         relPath: file.relPath,
-        destRelPath,
         backupSubdir: "provider-home",
         srcSession: input.devHomeSession,
-        destSession: input.hostOsSession,
         backupSession: input.backupProviderSession,
         state: input.state,
-        isProviderTranscript: true,
-        appliedTranscript: input.state.prior.appliedAgentIds.has(matchedSession.agentId),
       });
-      if (copyOutcome === "copied" || copyOutcome === "prior-manifest") {
-        input.state.copiedSessions.add(
-          sessionCompositeKey(matchedSession.hostProvider, matchedSession.sessionId),
-        );
-      }
+      continue;
+    }
+    const destRelPath = await resolveSafeTranscriptDest({
+      family,
+      basePrefix: normalizedRel.startsWith("codex-") ? ".codex/archived_sessions" : normalizedRel,
+      relPath: file.relPath,
+      hostRoot: input.hostOsHome,
+      session: matchedSession,
+    });
+    const copyOutcome = await migrateDirectOnDemandFile({
+      scope: "provider",
+      relPath: file.relPath,
+      destRelPath,
+      backupSubdir: "provider-home",
+      srcSession: input.devHomeSession,
+      destSession: input.hostOsSession,
+      backupSession: input.backupProviderSession,
+      state: input.state,
+      isProviderTranscript: true,
+      appliedTranscript: input.state.prior.appliedAgentIds.has(matchedSession.agentId),
+    });
+    if (copyOutcome === "copied" || copyOutcome === "prior-manifest") {
+      input.state.copiedSessions.add(
+        sessionCompositeKey(matchedSession.hostProvider, matchedSession.sessionId),
+      );
     }
   }
 }
@@ -1212,6 +1227,7 @@ function resolveNextPersistedExclusions(input: {
 }
 
 export async function migrateLegacyDevData(input: {
+  onProgress?: ReportMigrationProgress;
   recoverLegacyHistory?: boolean;
   source: DevMigrationSource;
   hostPaseoHome: string;
@@ -1339,6 +1355,13 @@ export async function migrateLegacyDevData(input: {
       prior.appliedAgentIds,
     );
     const runState: MigrationEngineState = {
+      onProgress: (progress) =>
+        input.onProgress?.({
+          ...progress,
+          filesProcessed: digestEntries.length,
+          conversations: migratedAgentIds.size,
+          bytesCopied: result.bytesCopied,
+        }),
       pathContext,
       devServerId: input.devServerId,
       hostServerId: input.hostServerId,
@@ -1412,6 +1435,7 @@ export async function migrateLegacyDevData(input: {
     result.unmappedAccountIds = unmappedList;
 
     result.sourceDigest = computeMigrationSourceDigest(digestEntries, rawUnreadablePaths);
+    runState.onProgress({ phase: "finish", group: "receipt", processed: 0, total: 1 });
     stagedImportId = await finalizeStagedImportIfClean({
       hostPaseoHome: input.hostPaseoHome,
       stagingImportId,
@@ -1456,6 +1480,7 @@ export async function migrateLegacyDevData(input: {
 }
 
 export async function verifyMigrationReceiptAndBackup(input: {
+  onProgress?: ReportMigrationProgress;
   receiptPath: string;
   expectedBackupDir: string;
   expectedSourceDigest: string;

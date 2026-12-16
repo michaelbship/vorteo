@@ -1,5 +1,7 @@
 import {
   DevEnvironmentStatusSchema,
+  DevMigrationProgressSchema,
+  type DevMigrationProgress,
   type DevEnvironmentChange,
   type DevEnvironmentStatus,
 } from "@getpaseo/protocol/dev-environment";
@@ -765,7 +767,10 @@ export class InstallationClient {
     }
   }
 
-  async changeDevEnvironment(change: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
+  async changeDevEnvironment(
+    change: DevEnvironmentChange,
+    onProgress?: (progress: DevMigrationProgress | null) => void,
+  ): Promise<DevEnvironmentStatus> {
     if (
       !this.migrationPolling ||
       !["inspect-migration", "migrate-data", "remove", "convert-to-node"].includes(change.action)
@@ -773,16 +778,25 @@ export class InstallationClient {
       return DevEnvironmentStatusSchema.parse(await this.request("dev-environment/change", change));
     }
     const migrationJobId = globalThis.crypto.randomUUID();
+    const pending = z.object({
+      migrationJobId: z.literal(migrationJobId),
+      progress: DevMigrationProgressSchema.optional(),
+    });
     let reply = await this.migrationRequest("dev-environment/change", {
       ...change,
       migrationJobId,
     });
-    const pending = z.object({ migrationJobId: z.literal(migrationJobId) });
-    while (pending.safeParse(reply).success) {
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      reply = await this.migrationRequest("dev-environment/query", { migrationJobId });
+    try {
+      for (;;) {
+        const state = pending.safeParse(reply);
+        if (!state.success) return DevEnvironmentStatusSchema.parse(reply);
+        if (state.data.progress) onProgress?.(state.data.progress);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        reply = await this.migrationRequest("dev-environment/query", { migrationJobId });
+      }
+    } finally {
+      onProgress?.(null);
     }
-    return DevEnvironmentStatusSchema.parse(reply);
   }
 
   private installationTypeSupported = false;

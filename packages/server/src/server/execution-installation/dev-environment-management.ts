@@ -1,3 +1,4 @@
+import type { ReportMigrationProgress } from "./dev-migration-progress.js";
 import type {
   DevEnvironmentChange,
   DevEnvironmentStatus,
@@ -63,12 +64,15 @@ export function createDevEnvironmentManagement(input: {
     status,
     busy: () => changing || activation.busy(),
     fenced: () => changing || reloadRequired || activation.busy(),
-    async change(request: DevEnvironmentChange): Promise<DevEnvironmentStatus> {
+    async change(
+      request: DevEnvironmentChange,
+      onProgress?: ReportMigrationProgress,
+    ): Promise<DevEnvironmentStatus> {
       if (changing || activation.busy())
         throw new RestartRequestError("A Dev environment change is already in progress.");
       changing = true;
       try {
-        await lifecycle.transition(request);
+        await lifecycle.transition(request, onProgress);
         return status();
       } finally {
         changing = false;

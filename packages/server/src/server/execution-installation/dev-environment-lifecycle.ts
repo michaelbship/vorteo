@@ -1,3 +1,4 @@
+import type { ReportMigrationProgress } from "./dev-migration-progress.js";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, readFile, realpath, rm } from "node:fs/promises";
 import os from "node:os";
@@ -369,6 +370,7 @@ class Transition {
   constructor(
     private readonly options: LifecycleOptions,
     private readonly input: Snapshot,
+    private readonly onProgress?: ReportMigrationProgress,
   ) {
     if (!input.status.environmentId)
       throw new DevEnvironmentConflict("No managed Dev environment is installed.");
@@ -542,6 +544,7 @@ class Transition {
     const source = await this.resolveMigrationSource();
     const hostPaseoHome = resolveHostPaseoHome(this.input.config);
     const inventory = await inspectLegacyDevData({
+      onProgress: this.onProgress,
       source,
       hostPaseoHome,
       dirFdOptions: this.options.dirFdOptions,
@@ -595,6 +598,7 @@ class Transition {
       (entry) => entry.kind === "host",
     )?.serverId;
     const migrated = await migrateLegacyDevData({
+      onProgress: this.onProgress,
       source,
       hostPaseoHome,
       hostOsHome: this.options.hostOsHome,
@@ -708,6 +712,7 @@ class Transition {
       );
     }
     await verifyMigrationReceiptAndBackup({
+      onProgress: this.onProgress,
       receiptPath: mig.receiptPath,
       expectedBackupDir: mig.backupDir,
       expectedSourceDigest: input.expectedDigest,
@@ -784,6 +789,7 @@ class Transition {
       );
     }
     const currentInv = await inspectLegacyDevData({
+      onProgress: this.onProgress,
       source,
       hostPaseoHome,
       dirFdOptions: this.options.dirFdOptions,
@@ -1096,7 +1102,7 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
       const current = snapshot(options);
       return applyLiveMigrationStatus(current.config, current.status);
     },
-    async transition(request: DevEnvironmentChange) {
+    async transition(request: DevEnvironmentChange, onProgress?: ReportMigrationProgress) {
       const lock = await acquireTransitionLock(snapshot(options).config);
       try {
         const input = snapshot(options);
@@ -1111,7 +1117,7 @@ export function createDevEnvironmentLifecycle(options: LifecycleOptions) {
             request.action === "migrate-data") &&
             input.status.state === "active");
         await options.assertIdle(enableDev);
-        await new Transition(options, input).apply(request);
+        await new Transition(options, input, onProgress).apply(request);
       } finally {
         await lock();
       }
