@@ -1473,11 +1473,11 @@ function MaintenancePermission({
           </TooltipTrigger>
           <TooltipContent maxWidth={360} testID={`maintenance-info-${service}-tooltip`}>
             <Text style={styles.text}>
-              {explanation} Only authenticated Host threads qualify; Dev requests and mixed-origin
-              source batches always need your approval. Requests remain visible and cancellable
-              before dispatch. Turning this off revokes undispatched automatic grants; it does not
-              stop an operation already running. Uncertain identity or exhausted recovery stops
-              automation for the affected operation.
+              {explanation} Only authenticated Host threads qualify; container requests and
+              mixed-origin source batches always need your approval. Requests remain visible and
+              cancellable before dispatch. Turning this off revokes undispatched automatic grants;
+              it does not stop an operation already running. Uncertain identity or exhausted
+              recovery stops automation for the affected operation.
             </Text>
           </TooltipContent>
         </Tooltip>
@@ -1520,8 +1520,8 @@ function RequestReadiness({
         <SettingsExpansion testID="maintenance-readiness">
           {status.paths.map((item) => (
             <Text key={`${item.requester}-${item.target}-${item.operation}`} style={styles.text}>
-              {item.requester === "host-agent" ? "Host" : "Dev"} request for{" "}
-              {item.target === "host" ? "Host" : "Dev"}{" "}
+              {item.requester === "host-agent" ? "Host" : "Legacy container"} request for{" "}
+              {item.target === "host" ? "Host" : "Legacy container"}{" "}
               {item.operation === "restart" ? "restart" : "update"}:{" "}
               {item.readiness === "blocked" ? "blocked" : item.authorization}. {item.reason}
             </Text>
@@ -1583,22 +1583,12 @@ const MAINTENANCE_PERMISSIONS = [
   [
     "host",
     "Host",
-    "Allows routine Host updates, build scripts and Host or Dev restarts without another approval. Current turns finish before replacement; Host connections may briefly disconnect.",
-  ],
-  [
-    "container-daemon",
-    "Dev",
-    "Allows routine Dev updates, build scripts and Host or Dev restarts without another approval. Current turns finish before replacement; Dev connections may briefly disconnect.",
+    "Allows routine Host updates, build scripts and Host restarts without another approval. Current turns finish before replacement; Host connections may briefly disconnect.",
   ],
   [
     "coordinator",
     "System services",
     "Allows maintenance of the service that manages installation requests. Maintenance controls may briefly be unavailable. Execution requires verified independent recovery and an exact compatible rollback plan.",
-  ],
-  [
-    "supervisor",
-    "System services for Dev",
-    "Allows maintenance of the process manager that keeps daemons running. Its managed daemon may also be interrupted. Execution requires supported admission, process preservation and verified recovery.",
   ],
 ] as const;
 
@@ -1609,8 +1599,6 @@ export function DaemonAutomationControl({
   model: InstallationPanelModel;
   state: ReturnType<InstallationPanelModel["getState"]>;
 }) {
-  // Host-only installations have no Dev daemon to authorize.
-  const hasDev = installationHasDev(readExecutionInstallation());
   if (!state.daemonAutomation)
     return (
       <View
@@ -1628,31 +1616,29 @@ export function DaemonAutomationControl({
     <View style={[styles.cardBody, settingsStyles.rowBorder]} testID="daemon-automation-preference">
       <Text style={settingsStyles.rowTitle}>Automatic maintenance authorization</Text>
       <FullMaintenanceDelegation model={model} state={state} />
-      {MAINTENANCE_PERMISSIONS.filter(([service]) => service !== "container-daemon" || hasDev).map(
-        ([service, label, explanation]) => {
-          return (
-            <MaintenancePermission
-              key={service}
-              service={service}
-              label={label}
-              explanation={explanation}
-              model={model}
-              checked={Boolean(
-                state.maintenanceDelegation?.enabled || state.daemonAutomation?.services?.[service],
-              )}
-              disabled={
-                state.busy ||
-                Boolean(state.maintenanceDelegation?.enabled) ||
-                !state.daemonAutomation?.services
-              }
-              readiness={
-                state.maintenanceStatus?.services?.find((item) => item.service === service)
-                  ?.reason ?? "Checking maintenance readiness..."
-              }
-            />
-          );
-        },
-      )}
+      {MAINTENANCE_PERMISSIONS.map(([service, label, explanation]) => {
+        return (
+          <MaintenancePermission
+            key={service}
+            service={service}
+            label={label}
+            explanation={explanation}
+            model={model}
+            checked={Boolean(
+              state.maintenanceDelegation?.enabled || state.daemonAutomation?.services?.[service],
+            )}
+            disabled={
+              state.busy ||
+              Boolean(state.maintenanceDelegation?.enabled) ||
+              !state.daemonAutomation?.services
+            }
+            readiness={
+              state.maintenanceStatus?.services?.find((item) => item.service === service)?.reason ??
+              "Checking maintenance readiness..."
+            }
+          />
+        );
+      })}
       {!state.daemonAutomation.services ? (
         <Text style={styles.text}>
           Update System services to configure separate permissions. Existing permissions remain in
@@ -1735,7 +1721,7 @@ function ProfileSharingEnvironment({
     installation?.environments.find((environment) => environment.serverId === serverId)?.kind ===
     "host"
       ? "Host"
-      : "Dev container";
+      : "Legacy container";
   const useShared = useCallback(() => {
     void model.resolveProfileConflict(serverId, "shared");
   }, [model, serverId]);
@@ -1822,7 +1808,7 @@ export function RestartRequest({
         <Text style={styles.text} testID={`restart-summary-${job.id}`}>
           {summary}
           {source && job.status === "pending" && !restartBlockingReason(job)
-            ? ` Approval lets the submitted code and build scripts run on ${job.target === "host" ? "Host" : "Dev"} and may interrupt its tasks and terminals.`
+            ? ` Approval lets the submitted code and build scripts run on ${job.target === "host" ? "Host" : "Legacy container"} and may interrupt its tasks and terminals.`
             : null}
           {source && job.status === "running"
             ? " The approved update is being built and installed."
@@ -2112,7 +2098,7 @@ function MonitorRequest({
       {...(anchored ? healthCardAnchorProps("host", "monitor") : null)}
     >
       <View style={styles.requestHeader}>
-        <Text style={settingsStyles.rowTitle}>Dev preview monitor</Text>
+        <Text style={settingsStyles.rowTitle}>Legacy container preview monitor</Text>
         <RequestStatusBadge job={job} superseded={superseded} recoveryLabel="Needs inspection" />
       </View>
       <FailedRequestNote
@@ -2389,7 +2375,7 @@ function InstructionRequestsCard({
       ))}
       {recent.map((request) => (
         <Text key={request.id} style={styles.text} testID={`instruction-${request.id}-settled`}>
-          {`${request.environment === "container" ? "Dev" : "Host"} request: ${request.status}${request.detail ? ` (${request.detail})` : ""}`}
+          {`${request.environment === "container" ? "Legacy container" : "Host"} request: ${request.status}${request.detail ? ` (${request.detail})` : ""}`}
         </Text>
       ))}
     </View>
@@ -2528,7 +2514,7 @@ function DeliveryModeCard({ state }: { state: ReturnType<InstallationPanelModel[
       {!live && status.available ? (
         <Text style={styles.text}>
           Live development runs uncommitted edits by Host agents in your signed-in browser without a
-          publication step. Dev container agents cannot reach the live checkout.
+          publication step.
         </Text>
       ) : null}
       {live ? (
@@ -2969,7 +2955,7 @@ function DevRepairAction({
       onPress={prepare}
       testID={`dev-repair-${job.id}`}
     >
-      {preparing ? "Preparing repair" : "Prepare Dev repair"}
+      {preparing ? "Preparing repair" : "Prepare container repair"}
     </Button>
   );
 }
@@ -3017,7 +3003,7 @@ function PendingApprovalAction({
         onPress={approve}
         testID={`restart-supervisor-now-${job.id}`}
       >
-        Repair Dev now, Dev is not answering
+        Repair unresponsive legacy container now
       </RestartActionButton>
     );
   return (
@@ -3140,7 +3126,7 @@ export function RestartActions({
 
 function restartTargetLabel(job: RestartJob): string {
   const view = restartOperationView(job);
-  return view?.cardTarget ?? view?.target ?? (job.target === "host" ? "Host" : "Dev container");
+  return view?.cardTarget ?? view?.target ?? (job.target === "host" ? "Host" : "Legacy container");
 }
 
 function RestartDetails({ job }: { job: RestartJob }) {
@@ -3172,7 +3158,8 @@ function RestartDetails({ job }: { job: RestartJob }) {
           {job.factoryRuntimeRecoveryOf ? (
             <Text selectable style={styles.text}>
               Recover the unresolved startup selection from request {job.factoryRuntimeRecoveryOf}.
-              This plan must reconcile the retained selection before restarting Dev.
+              This plan must reconcile the retained selection before restarting the legacy
+              container.
             </Text>
           ) : null}
           {job.factoryRuntimeRecoveredBy ? (
@@ -3246,13 +3233,15 @@ function SourceUpdateDetails({ job }: { job: RestartJob }) {
       ) : null}
       {job.update ? (
         <Text selectable style={styles.text}>
-          {job.target === "host" ? "Install interface and Host daemon" : "Install Dev daemon"} from
-          source {job.update.sourceCommit}
+          {job.target === "host"
+            ? "Install interface and Host daemon"
+            : "Install legacy container daemon"}{" "}
+          from source {job.update.sourceCommit}
           {"\n"}Bundle SHA-256: {job.update.sha256}
           {"\n"}
           {job.target === "host"
-            ? "Approval allows this code and its build scripts to run on Host. The coordinator and Dev container are not updated."
-            : "Approval allows this code and its build scripts to run inside Dev. The existing container and supervisor remain running. Host and the shared interface are not updated."}
+            ? "Approval allows this code and its build scripts to run on Host. The coordinator stays on its current version."
+            : "Approval allows this code and its build scripts to run inside the legacy container. The existing container and supervisor remain running. Host and the shared interface are not updated."}
         </Text>
       ) : null}
     </View>

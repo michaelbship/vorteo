@@ -112,7 +112,14 @@ describe("Factory overview daemon compatibility", () => {
 
   it("preserves GitHub failures and rejects transport failures instead of claiming idle", async () => {
     const errorQueue = { ...emptyQueue, error: "GitHub authentication failed" };
-    expect(await loadFactoryQueue(async () => errorQueue, "project")).toEqual(errorQueue);
+    expect(
+      await loadFactoryQueue(
+        async () => ({ ...errorQueue, degraded: "Dev agent data unavailable: Dev is offline" }),
+        "project",
+      ),
+    ).toEqual(errorQueue);
+    const other = { ...emptyQueue, degraded: "Partial Host data" };
+    expect(await loadFactoryQueue(async () => other, "project")).toEqual(other);
     await expect(
       loadFactoryQueue(async () => {
         throw new Error("Disconnected");

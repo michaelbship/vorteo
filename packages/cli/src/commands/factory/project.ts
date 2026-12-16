@@ -91,7 +91,7 @@ const stateSchema: OutputSchema<ProjectFactoryState> = {
       ...(state.installation ? [`Installation: ${state.installation}`] : []),
       ...(state.home
         ? [
-            `Factory home: ${state.home.environment === "host" ? "Host" : "Dev"}${state.home.here ? " (this environment)" : `, project ${state.home.projectId ?? "unknown"}; roles here stand down`}`,
+            `Factory home: ${state.home.environment === "host" ? "Host" : "legacy container"}${state.home.here ? " (this environment)" : `, project ${state.home.projectId ?? "unknown"}; roles here stand down`}`,
           ]
         : []),
       ...(state.assignment ? [`Role assignment: ${describeAssignment(state.assignment)}`] : []),
@@ -104,7 +104,7 @@ const stateSchema: OutputSchema<ProjectFactoryState> = {
       `Worker profile: ${state.workers.workerProfileId ?? "default"}`,
       `Reviewer profile: ${state.workers.reviewerProfileId ?? "default"}`,
       ...(state.workers.issueAgents
-        ? [`Issue agents: ${describeIssueAgents(state.workers.issueAgents, state.issueAgentHost)}`]
+        ? [`Issue agents: ${describeIssueAgents(state.workers.issueAgents)}`]
         : []),
       `Drain: ${state.drain ? `${state.drain.id} (${state.drain.reason}, ${state.drain.pausedAt})` : "none"}`,
       "",
@@ -116,13 +116,8 @@ const stateSchema: OutputSchema<ProjectFactoryState> = {
   },
 };
 
-function describeIssueAgents(
-  mode: "dev" | "host",
-  host: ProjectFactoryState["issueAgentHost"],
-): string {
-  if (mode === "host" || !host) return mode;
-  if (host.unavailable) return `dev, unavailable: ${host.unavailable}`;
-  return `dev (${host.serverId})`;
+function describeIssueAgents(mode: "host" | "dev"): string {
+  return mode === "host" ? "Host" : "waiting for Host approval";
 }
 
 function describeAssignment(assignment: ProjectFactoryAssignment): string {
@@ -405,9 +400,9 @@ export function createFactoryProjectCommand(): Command {
           .option("--reviewer-profile <profile-id>", "Profile the Foreman gives reviewers")
           .addOption(
             new Option(
-              "--issue-agents <dev|host>",
-              "Where new issue leads, workers and reviewers run",
-            ).choices(["dev", "host"]),
+              "--issue-agents <host>",
+              "Allow issue agents to run project code with access to this Host’s files and accounts",
+            ).choices(["host"]),
           ),
     ),
   );

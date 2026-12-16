@@ -1158,7 +1158,7 @@ export class InstallationRestarts {
         this.replaceBroker({
           ...job,
           stage: "prepared",
-          detail: "Review this exact broker channel migration. Host and Dev agents keep running.",
+          detail: "Review this exact broker channel migration. Agents keep running.",
         });
     } catch {
       if (this.brokers.find((item) => item.id === job.id)?.status === "pending")
@@ -1379,7 +1379,7 @@ export class InstallationRestarts {
         this.replaceMonitor({
           ...job,
           stage: "prepared",
-          detail: "Review this exact monitor replacement. Host and Dev agents keep running.",
+          detail: "Review this exact monitor replacement. Agents keep running.",
         });
     } catch {
       if (this.monitors.find((item) => item.id === job.id)?.status === "pending")
@@ -2665,6 +2665,36 @@ export class InstallationRestarts {
       return "stopped";
     }
     return "activating";
+  }
+
+  // The installer swaps the Host itself. Its upgrade journal owns the hold, so
+  // requesting a second restart here would replace the Host twice.
+  async holdInstallerTurns(id: string, stopAt: number): Promise<boolean> {
+    const executor = this.executor;
+    if (!executor.holdCurrentTurns || !executor.releaseCurrentTurns)
+      throw new RestartRequestError("Host turn admission controls are unavailable");
+    const capture =
+      executor.captureRestartContinuation &&
+      executor.releaseRestartContinuation &&
+      (!executor.restartContinuationAvailable ||
+        (await executor.restartContinuationAvailable("host")));
+    if (capture) await executor.captureRestartContinuation!("host", id);
+    // Only announce a stop when the Host can save the interrupted turns.
+    const deadline = capture && executor.stopHeldTurns ? stopAt : undefined;
+    const accepted = await executor.holdCurrentTurns("host", id, deadline);
+    return deadline !== undefined && accepted === true;
+  }
+
+  async stopInstallerTurns(id: string): Promise<boolean> {
+    return (await this.executor.stopHeldTurns?.("host", id)) === true;
+  }
+
+  async releaseInstallerTurns(id: string, outcome: "ready" | "cancelled"): Promise<boolean> {
+    if (this.executor.releaseRestartContinuation)
+      return this.executor.releaseRestartContinuation("host", id, outcome);
+    if (!this.executor.releaseCurrentTurns) return false;
+    await this.executor.releaseCurrentTurns("host", id);
+    return true;
   }
 
   /**

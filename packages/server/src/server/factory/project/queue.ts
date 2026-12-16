@@ -1,12 +1,10 @@
 import { z } from "zod";
 import {
   projectFactoryClaimBranch,
-  type ProjectFactoryIssueAgentHost,
   type ProjectFactoryQueue,
 } from "@getpaseo/server/factory-project";
 import type { StoredAgentRecord } from "../../agent/agent-storage.js";
 import { markerInstallations } from "./claims.js";
-import type { DevAgent } from "./issue-agent-host.js";
 import type { GhRunner } from "./tick-gate.js";
 import {
   ISSUE_TRUST_FIELDS,
@@ -69,25 +67,11 @@ const prSchema = z.object({
 });
 type PullRequest = z.infer<typeof prSchema>;
 
-/** With issue agents in Dev: Dev's state and its agents, empty when Dev could not be read. */
-export interface DevQueueAgents {
-  host: ProjectFactoryIssueAgentHost;
-  /** This installation's name; only Dev agents labeled with it count. */
-  installation: string;
-  agents: DevAgent[];
-}
-
 interface QueueInput {
   repository: string;
-  issueAgents?: "dev" | "host";
   gh: GhRunner;
   agents: () => Promise<StoredAgentRecord[]>;
   workspaceIds: ReadonlySet<string>;
-  /**
-   * Never rejects: an unreadable Dev comes back with no agents and the reason. Undefined when
-   * there is no Dev to read.
-   */
-  devAgents?: () => Promise<DevQueueAgents | undefined>;
   /** Issues whose claim branch this installation created. */
   ownClaims: ReadonlySet<number>;
   /** Intake trust; an issue or review it cannot vouch for is shown as untrusted. */
@@ -118,14 +102,8 @@ async function queueAgents(input: QueueInput) {
     errors.push(error instanceof Error ? error.message : String(error));
     return [];
   }
-  const [records, dev] = await Promise.all([
-    queueDeadline(input.agents(), "Host agent list", 2_000).catch(partial),
-    input.devAgents?.(),
-  ]);
-  const reason = dev?.host.unavailable ?? null;
-  const devIncomplete = input.issueAgents !== "host" && reason !== null;
-  const degraded = devIncomplete ? `Dev agent data unavailable: ${reason}` : undefined;
-  return { records, dev, errors, partial: errors.length > 0, degraded };
+  const records = await queueDeadline(input.agents(), "Host agent list", 2_000).catch(partial);
+  return { records, errors, partial: errors.length > 0 };
 }
 
 /** A display snapshot only. The Foreman still verifies every merge gate at the exact head. */
@@ -200,7 +178,7 @@ export async function readIssueQueue(input: QueueInput): Promise<ProjectFactoryQ
       prs.push(...page.nodes);
       cursor = nextCursor(page.pageInfo, cursor);
     } while (cursor);
-    const { records, dev, errors, partial, degraded } = await queueAgents(input);
+    const { records, errors, partial } = await queueAgents(input);
     const { verdict: trustVerdict, sameRepository } = await trustEvidence(input, prs);
     const queue: QueueIssue[] = [];
     for (const issue of issues) {
@@ -211,10 +189,7 @@ export async function readIssueQueue(input: QueueInput): Promise<ProjectFactoryQ
         names.has(`factory:${value}`),
       );
       if (!label) continue;
-      const agents = [
-        ...issueAgents(records, input.workspaceIds, issue.number),
-        ...devIssueAgents(dev, issue.number),
-      ];
+      const agents = [...issueAgents(records, input.workspaceIds, issue.number)];
       const { pull, claim } = issuePull(sameRepository, issue.number, input.ownClaims);
       const pr = pull ? describePr(pull, viewerLogin) : null;
       const item: QueueIssue = {
@@ -235,8 +210,6 @@ export async function readIssueQueue(input: QueueInput): Promise<ProjectFactoryQ
       fetchedAt,
       error: errors.join(" ") || null,
       partial,
-      degraded,
-      ...(dev ? { issueAgentHost: dev.host } : {}),
       issues: queue,
     };
   } catch (error) {
@@ -381,19 +354,6 @@ function issueAgents(
     const belongs = record.workspaceId && workspaceIds.has(record.workspaceId);
     const role = belongs && !record.archivedAt ? issueRole(record.labels, issueNumber) : null;
     return role ? [{ role, agentId: record.id, status: record.lastStatus }] : [];
-  });
-}
-/** Dev's workspace ids differ from this host's, so the installation label places them. */
-function devIssueAgents(
-  dev: DevQueueAgents | undefined,
-  issueNumber: number,
-): QueueIssue["agents"] {
-  const serverId = dev?.host.serverId;
-  if (!dev || !serverId) return [];
-  return dev.agents.flatMap((agent) => {
-    const ours = agent.labels["factory.installation"] === dev.installation && !agent.archivedAt;
-    const role = ours ? issueRole(agent.labels, issueNumber) : null;
-    return role ? [{ role, agentId: agent.id, status: agent.status, serverId }] : [];
   });
 }
 function issueRole(

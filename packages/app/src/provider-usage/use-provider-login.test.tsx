@@ -12,7 +12,8 @@ const queries = vi.hoisted(() => [] as { enabled?: boolean; queryKey: unknown[] 
 vi.mock("@/execution-installation/owner-access", () => ({ useOwnerAccess: () => owner }));
 vi.mock("@/execution-installation/policy", () => ({
   findInstallationEnvironment: (_installation: unknown, serverId: string) =>
-    serverId === "host" ? { serverId } : null,
+    ({ host: { kind: "host", serverId }, retired: { kind: "container", serverId } })[serverId] ??
+    null,
   readExecutionInstallation: () => ({
     installationId: "installation",
     environments: [{ kind: "host", serverId: "host" }],
@@ -65,6 +66,11 @@ it("starts availability and login reads after unlock", () => {
     return useProviderLogin("host", "claude-account-one", "claude");
   });
   expect(queries.filter((query) => query.enabled)).toHaveLength(4);
+  // A stale shortcut must never turn the retired managed server into an independent login.
+  queries.length = 0;
+  const retired = renderHook(() => useProviderLogin("retired", "codex-one", "codex"));
+  expect(retired.result.current.connected).toBe(false);
+  expect(queries.some((query) => query.enabled)).toBe(false);
 });
 
 it("keeps unrelated host sign-in available while installation controls are locked", () => {

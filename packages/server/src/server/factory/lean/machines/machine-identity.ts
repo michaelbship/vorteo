@@ -147,7 +147,7 @@ export async function manageFactoryMachineIdentity(input: {
   async function requireDevSigning() {
     if (!(await input.allowsDevSigning()))
       throw new Error(
-        "Machine signing keys require Dev runner placement or signed Host heavy gates in the current owner configuration.",
+        "The current runner configuration does not allow machine signing keys. Review signed Host heavy gates in the owner configuration.",
       );
   }
   if (operation.kind === "show" && !(await input.allowsDevSigning()))

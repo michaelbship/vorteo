@@ -61,7 +61,6 @@ export const ar: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure: "تعذر البحث في هذه المحادثة. تحقق من الاتصال بالمضيف وأعد المحاولة.",
@@ -1556,8 +1555,8 @@ export const ar: TranslationResources = {
       untitled: "محادثة بلا عنوان",
       foldHint: "{{count}} من المحادثات. اضغط على العدد لعرضها تحت مساحة العمل هذه.",
       openQuestions: "{{count}} من الأسئلة المفتوحة",
-      migratedFromDevBadge: "من Dev",
-      migratedFromDevTooltip: "تم ترحيله من حاوية Dev السابقة",
+      migratedFromDevBadge: "مستوردة",
+      migratedFromDevTooltip: "محادثة مستوردة",
     },
     display: {
       showBackground: "إظهار مساحات العمل في الخلفية",

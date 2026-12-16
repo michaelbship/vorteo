@@ -43,7 +43,7 @@ export function TaskEnvironmentSelection({
           (item) => item.serverId === host.serverId,
         );
         let label = host.label;
-        if (environment) label = environment.kind === "host" ? "Host" : "Dev container";
+        if (environment) label = environment.kind === "host" ? "Host" : "Legacy container";
         return { id: host.serverId, value: host.serverId, label };
       }),
     [hosts, installation],

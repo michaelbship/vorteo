@@ -27,7 +27,12 @@ import {
 } from "@getpaseo/protocol/installation-upgrades";
 import { writePrivateFileAtomicSync } from "../private-files.js";
 import type { HandoffOutcome } from "./coordinator-handoff.js";
-import { RestartRequestError } from "./restarts.js";
+import {
+  INSTALL_STOP_GRACE_MS,
+  INSTALL_WIND_DOWN_MS,
+  type InstallationRestarts,
+  RestartRequestError,
+} from "./restarts.js";
 import {
   delegableUnderGrant,
   delegatedAdmissionStep,
@@ -86,6 +91,10 @@ type UpgradePrivate = z.infer<typeof UpgradePrivateSchema>;
 // record fields rather than refusing to load the whole journal during rollback.
 const journalFields = {
   private: UpgradePrivateSchema,
+  // Keep this outside the strict private schema for rollback compatibility.
+  installerHold: z
+    .strictObject({ id: z.string().uuid(), stopAt: z.number().int().positive() })
+    .optional(),
   hostInstallerDeadline: z.string().datetime().optional(),
   hostInstallerVerified: z.literal(true).optional(),
   hostInstallerSettled: z.literal(true).optional(),
@@ -186,6 +195,9 @@ export interface AdoptionOutcome {
   detail: string;
 }
 
+/** Positive evidence that no installer was launched. All other failures keep the reservation. */
+export class InstallerNotStarted extends Error {}
+
 export interface UpgradePorts {
   effectiveCommit?(upgradeId: string, hostJobId?: string): string | null;
   now(): Date;
@@ -221,6 +233,10 @@ export interface UpgradePorts {
   waitLimit?(): UpgradeWaitLimit | null;
   /** True when the installer engine, not a restart-queue source update, restarts the Host. */
   directHost: boolean;
+  installerTurns: Pick<
+    InstallationRestarts,
+    "holdInstallerTurns" | "stopInstallerTurns" | "releaseInstallerTurns"
+  >;
   /**
    * True when that engine can build the Host release without restarting it, so the Host
    * and Dev builds finish before the first restart. Older engines build and restart at once.
@@ -233,7 +249,7 @@ export interface UpgradePorts {
   verifyRunningHost?(approvedCommit: string): Promise<void>;
   hostBuild(upgradeId: string): { status: "running" | "succeeded" | "failed"; detail: string };
   /** Null when no agent on the target is working or starting; otherwise what still runs. */
-  busy(target: "host" | "container-daemon"): Promise<string | null>;
+  busy(target: "host" | "container-daemon", holdId?: string): Promise<string | null>;
   /** Stages the release as a Host source update and approves it in the restart queue. */
   requestHostUpdate(upgrade: UpgradeJob): Promise<string>;
   hostUpdate(
@@ -339,6 +355,7 @@ function project(record: UpgradeRecord): UpgradeJob {
   const {
     private: _private,
     deferredDev: _deferred,
+    installerHold: _installerHold,
     hostInstallerDeadline: _deadline,
     hostInstallerSettled: _settled,
     hostInstallerVerified: _verified,
@@ -385,6 +402,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
   /** When each upgrade started waiting for a Host release cleanup, in this process. */
   private readonly cleanupWaits = new Map<string, number>();
   protected records: UpgradeRecord[];
+  private holdingInstaller = false;
   private draining = false;
   /** A cancel ended the upgrade while a step's awaited work was still running in this process. */
   private unwinding = false;
@@ -412,7 +430,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     const shown = effectiveCommit ? { ...job, effectiveCommit } : job;
     // Read on every reply rather than stored, so it goes once the restart queue's retry lands.
     const jobId = record.private.hostJobId;
-    return !upgradeIsActive(record) && jobId && this.ports.hostHoldPending?.(jobId)
+    return (!upgradeIsActive(record) && jobId && this.ports.hostHoldPending?.(jobId)) ||
+      (record.installerHold && hostStep(record)?.status !== "running")
       ? { ...shown, detail: `${shown.detail} ${HOLD_UNCONFIRMED}` }
       : shown;
   }
@@ -427,6 +446,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     const record = this.activeRecord();
     return (
       (record !== undefined && record.status !== "pending") ||
+      this.records.some((item) => item.installerHold) ||
       Boolean(this.unresolvedInstaller()) ||
       // Work a cancel could not interrupt, such as a snapshot copy, still holds the queue.
       this.unwinding ||
@@ -468,6 +488,8 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
       throw new RestartRequestError(
         "The previous Host installer has not reported its final outcome.",
       );
+    if (this.records.some((item) => item.installerHold))
+      throw new RestartRequestError("Waiting for the Host to release queued messages.");
     if (this.unfinishedBuild())
       throw new RestartRequestError(
         "The Host build of the upgrade that was cancelled is still running. Wait for it to end.",
@@ -628,6 +650,7 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     });
     // A hold the Host has not confirmed released is said in every reply until it is (projectJob).
     if (hostJobId) await this.ports.releaseHostHold(hostJobId);
+    if (ended.installerHold && !this.holdingInstaller) await this.releaseInstallerHold(ended);
     return this.projectJob(this.records.find((item) => item.id === id) ?? ended);
   }
 
@@ -850,6 +873,41 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     });
   }
 
+  // Release after the Host step, before a coordinator handoff. Retain the
+  // journal entry on a lost acknowledgement so a new coordinator retries it.
+  private async releaseInstallerHold(record: UpgradeRecord): Promise<boolean> {
+    const hold = record.installerHold;
+    if (!hold) return true;
+    const outcome =
+      record.hostInstallerVerified || hostStep(record)?.status === "succeeded"
+        ? "ready"
+        : "cancelled";
+    const confirmed = await withTimeout(
+      this.ports.installerTurns.releaseInstallerTurns(hold.id, outcome),
+      5000,
+      "Host admission release timed out.",
+    ).catch(() => false);
+    if (!confirmed) return false;
+    const latest = this.records.find((item) => item.id === record.id);
+    if (latest?.installerHold?.id === hold.id) this.save(latest, { installerHold: undefined });
+    return true;
+  }
+
+  private async releaseFinishedInstallerHolds(): Promise<boolean> {
+    // A detached installer can still replace the Host after our observation deadline.
+    // Its final receipt and the running identity decide how continuation is released.
+    if (this.unresolvedInstaller()) return false;
+    for (const record of this.records) {
+      if (
+        !record.installerHold ||
+        (upgradeIsActive(record) && hostStep(record)?.status === "running")
+      )
+        continue;
+      if (!(await this.releaseInstallerHold(record))) return false;
+    }
+    return true;
+  }
+
   /** Advances the active upgrade as far as it can go now. Safe to call repeatedly. */
   async drain(): Promise<void> {
     if (this.draining) return;
@@ -886,11 +944,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
           ...(verified ? { hostInstallerVerified: true } : {}),
         });
       }
+      if (!(await this.releaseFinishedInstallerHolds())) return;
       if (!this.activeRecord()) await this.resumeDev();
       for (;;) {
         const record = this.activeRecord();
         if (!record || record.status === "pending") return;
         const advanced = await this.advance(record);
+        if (!(await this.releaseFinishedInstallerHolds())) return;
         if (!advanced) return;
       }
     } finally {
@@ -1225,19 +1285,59 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
         const failure = await this.prebuildDev(record);
         if (failure) return failure;
       }
-      // The restart queue holds new work and waits on its own; the installer engine does not.
+      // Standard installations bypass the restart queue. Take the same
+      // admission hold before observing idleness, including an initially idle Host.
       if (record.restart === "after-work" && this.ports.directHost) {
-        const busy = await this.ports.busy("host");
-        if (busy)
-          return {
-            status: "waiting",
-            pause: "work",
-            detail: `Waiting for current Host work: ${busy}`,
-          };
+        const latest = this.records.find((item) => item.id === record.id)!;
+        if (latest.status !== "running") return { status: "waiting" };
+        if (latest.restart === "after-work") {
+          const waiting = await this.waitForInstallerTurns(latest);
+          if (waiting) return waiting;
+        }
       }
       return this.dispatchHostUpdate(record);
     }
     return this.observeHostUpdate(record, jobId);
+  }
+
+  private async waitForInstallerTurns(record: UpgradeRecord): Promise<StepResult | null> {
+    // Save intent before the first RPC. A lost response, changing agent count
+    // or coordinator restart must never renew the ten-minute allowance.
+    const hold = record.installerHold ?? {
+      id: randomUUID(),
+      stopAt: this.ports.now().getTime() + INSTALL_WIND_DOWN_MS,
+    };
+    if (!record.installerHold) this.save(record, { installerHold: hold });
+    this.holdingInstaller = true;
+    try {
+      const canStop = await this.ports.installerTurns.holdInstallerTurns(hold.id, hold.stopAt);
+      if (this.cancelled(record)) return { status: "waiting" };
+      const busy = await this.ports.busy("host", hold.id);
+      if (this.cancelled(record)) return { status: "waiting" };
+      if (!busy) return null;
+      const overdue = this.ports.now().getTime() - hold.stopAt;
+      if (overdue >= 0) {
+        if (!canStop || overdue >= INSTALL_STOP_GRACE_MS)
+          return {
+            status: "failed",
+            detail:
+              "The Host did not become idle before the installation deadline. Nothing was restarted.",
+          };
+        await this.ports.installerTurns.stopInstallerTurns(hold.id);
+        return {
+          status: "waiting",
+          pause: "work",
+          detail: "New work is queued while the remaining Host turns stop.",
+        };
+      }
+      return {
+        status: "waiting",
+        pause: "work",
+        detail: `New work is queued. Waiting for current Host work: ${busy} ${canStop ? "Remaining turns stop" : "The wait ends"} at ${new Date(hold.stopAt).toISOString()}.`,
+      };
+    } finally {
+      this.holdingInstaller = false;
+    }
   }
 
   /** The last checks before the Host restarts, then the request that restarts it. */
@@ -1248,7 +1348,13 @@ abstract class UpgradePipeline<Ports extends UpgradePorts = UpgradePorts> {
     if (this.cancelled(record)) return CANCELLED_STEP;
     this.clearWaitBeforeDispatch(record);
     if (this.ports.directHost) this.reserveHostInstaller(record);
-    const created = await this.ports.requestHostUpdate(project(record));
+    let created: string;
+    try {
+      created = await this.ports.requestHostUpdate(project(record));
+    } catch (error) {
+      if (!(error instanceof InstallerNotStarted) || !this.ports.directHost) throw error;
+      return { status: "failed", detail: message(error), private: { hostJobId: undefined } };
+    }
     if (this.cancelled(record)) {
       // Staging outlived the cancel: end the restart job it queued before it can dispatch.
       if (!this.ports.directHost) this.ports.cancelHostUpdate(created);

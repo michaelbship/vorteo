@@ -316,7 +316,11 @@ export class InstallationClient {
         throw new Error("Installation connection does not match its reviewed environment");
       }
     }
-    await this.ports.register.installExecutionEnvironments(result.connections);
+    // Legacy coordinators also return a container credential. It is never a connection target.
+    const host = result.connections.find((entry) => entry.kind === "host");
+    if (!host || !this.installation.environments.some((entry) => entry.kind === "host"))
+      throw new Error("Installation has no reviewed Host");
+    await this.ports.register.installExecutionEnvironments([host]);
   }
 
   async restartSummary(): Promise<RestartSummary | null> {
@@ -620,7 +624,8 @@ export class InstallationClient {
   }
 
   async prepareDevRepair(job: RestartJob): Promise<void> {
-    if (!this.devRepairAvailable) throw new Error("Update the coordinator to prepare Dev repairs");
+    if (!this.devRepairAvailable)
+      throw new Error("Update the coordinator to prepare container repairs");
     const receipt = z.strictObject({ id: z.string().uuid(), revision: z.string().uuid() }).parse(
       await this.request("dev-repair/prepare", {
         id: job.id,
@@ -628,7 +633,7 @@ export class InstallationClient {
       }),
     );
     if (receipt.id !== job.id)
-      throw new Error("Dev repair receipt changed. Refresh before another action.");
+      throw new Error("container repair receipt changed. Refresh before another action.");
   }
 
   async listRestarts(): Promise<RestartJob[]> {

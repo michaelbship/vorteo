@@ -58,9 +58,14 @@ test("Host-only installations have no Dev and list only the Host", () => {
   expect(installationHasDev(both)).toBe(true);
   expect(installationHasDev(null)).toBe(false);
   expect(installationEnvironmentKinds(hostOnly)).toEqual(["host"]);
-  expect(installationEnvironmentKinds(both)).toEqual(["host", "container"]);
-  expect(installationEnvironmentKinds(null)).toEqual(["host", "container"]);
-  // New workspaces default to Dev when it exists, otherwise to the Host.
-  expect(installationDefaultServerId(both)).toBe("dev");
+  expect(installationEnvironmentKinds(both)).toEqual(["host"]);
+  expect(installationEnvironmentKinds(null)).toEqual(["host"]);
+  const dom = new JSDOM("", { url: base.origin });
+  vi.stubGlobal("window", dom.window);
+  vi.stubGlobal("__VORTEO_EXECUTION_INSTALLATION__", both);
+  expect(readExecutionInstallation()?.environments).toEqual([host]);
+  expect(readExecutionInstallation("constraints")?.environments).toEqual([dev, host]);
+  dom.window.close();
+  expect(installationDefaultServerId(both)).toBe("host");
   expect(installationDefaultServerId(hostOnly)).toBe("host");
 });

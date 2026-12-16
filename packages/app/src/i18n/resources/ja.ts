@@ -36,7 +36,6 @@ export const ja: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure:
@@ -1554,8 +1553,8 @@ export const ja: TranslationResources = {
       untitled: "無題のスレッド",
       foldHint: "{{count}} 件のスレッド。数字を押すとこのワークスペースの下に展開します。",
       openQuestions: "未回答の質問 {{count}} 件",
-      migratedFromDevBadge: "Devから移行",
-      migratedFromDevTooltip: "従来の Dev コンテナから移行",
+      migratedFromDevBadge: "インポート済み",
+      migratedFromDevTooltip: "インポートした会話",
     },
     display: {
       showBackground: "バックグラウンドを表示",
@@ -2710,7 +2709,7 @@ export const ja: TranslationResources = {
       action: "すべての環境でサインアウト",
       title: "すべての環境で Codex からサインアウトしますか？",
       message:
-        "Host をこの ChatGPT アカウントからサインアウトし、サインインを取り消します。再度接続するまで Host と Dev の両方で使えなくなります。",
+        "Host でこの ChatGPT アカウントからサインアウトします。再接続するまで、リンクされたすべてのセッションが利用できなくなります。",
       confirm: "すべてでサインアウト",
     },
     checkUsage: "使用状況を確認",

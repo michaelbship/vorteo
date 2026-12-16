@@ -63,7 +63,10 @@ export async function loadFactoryQueue(
   projectId: string,
 ): Promise<FactoryQueue | null> {
   try {
-    return QueueSchema.parse(await invoke("factory.project.queue", { projectId }));
+    const queue = QueueSchema.parse(await invoke("factory.project.queue", { projectId }));
+    // An older daemon can return the retired container warning from a paused snapshot.
+    if (queue.degraded?.startsWith("Dev agent data unavailable:")) delete queue.degraded;
+    return queue;
   } catch (error) {
     // Native routing and plugin runtimes report missing methods at different boundaries.
     if (!(error instanceof Error)) throw error;

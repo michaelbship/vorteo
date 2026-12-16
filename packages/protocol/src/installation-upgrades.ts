@@ -31,7 +31,7 @@ export type SnapshotPartKind = z.infer<typeof SnapshotPartKindSchema>;
 export const SNAPSHOT_PART_LABELS: Record<SnapshotPartKind, string> = {
   "coordinator-state": "Installation coordinator state",
   "host-home": "Host daemon home",
-  "dev-home": "Dev container home",
+  "dev-home": "Legacy container home",
   deployment: "Deployment files",
 };
 
@@ -176,7 +176,7 @@ export const UPGRADE_STEP_LABELS: Record<UpgradeStepName, string> = {
   fetch: "Fetch the release",
   host: "Build the release and restart the Host daemon",
   coordinator: "Replace the installation coordinator",
-  dev: "Rebuild and recreate the Dev container",
+  dev: "Rebuild and recreate the legacy container",
 };
 
 export const UpgradeStepSchema = z.object({

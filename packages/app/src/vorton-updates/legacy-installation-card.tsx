@@ -17,8 +17,8 @@ export function LegacyInstallationCard({ copy }: { copy?: (text: string) => Prom
       </Text>
       <InstallCommand testID="vorton-legacy-install-command" copy={copy} />
       <Text style={settingsStyles.rowHint}>
-        It keeps this Dev environment, its agents and files, and adds the Host that installs future
-        updates from this page.
+        It preserves your agents and files and adds a Host. Open Settings &gt; System &gt; Nodes on
+        the Host to finish migration.
       </Text>
     </View>
   );

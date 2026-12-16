@@ -892,6 +892,7 @@ function pendingSignIns(
   states: readonly EnvironmentState[],
 ): string[] {
   return (secrets?.accountSignIn?.environments ?? [])
+    .filter((environment) => environment.kind === "host")
     .filter((environment) =>
       states.some(
         (state) =>

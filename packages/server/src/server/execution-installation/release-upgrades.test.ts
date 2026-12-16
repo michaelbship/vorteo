@@ -15,6 +15,7 @@ import {
   createCoordinatorFollowJournal,
   createUpgradeJournal,
   InstallationUpgrades,
+  InstallerNotStarted,
   SourceUpgrades,
   type CoordinatorFollowPorts,
   type SourceFacts,
@@ -60,6 +61,11 @@ function fakePorts(changes: Partial<UpgradePorts> = {}) {
     currentCommit: () => INSTALLED_COMMIT,
     automaticAllowed: () => true,
     directHost: false,
+    installerTurns: {
+      holdInstallerTurns: async () => true,
+      stopInstallerTurns: async () => false,
+      releaseInstallerTurns: async () => true,
+    },
     directHostBuild: false,
     launchHostBuild: () => {
       calls.push("host-build");
@@ -505,19 +511,29 @@ test.each(["failed", "succeeded"] as const)(
       },
     });
     const upgrades = new InstallationUpgrades(journal, fake.ports);
-    await approved(upgrades);
+    const release = vi.spyOn(fake.ports.installerTurns, "releaseInstallerTurns");
+    const request = await upgrades.request("release-26.10.3000");
+    upgrades.decide(request.id, request.revision, "approve-after-work");
     await upgrades.drain();
+    const hold = journal.read()[0]?.installerHold;
+    expect(hold).toBeDefined();
     fake.advanceClock(fake.ports.hostBuildDeadlineMs + 5 * 60_000);
     const recovered = new InstallationUpgrades(journal, fake.ports);
     await recovered.drain();
     expect(statuses(recovered).status).toBe("failed");
+    expect(release).not.toHaveBeenCalled();
     const reopened = new InstallationUpgrades(journal, fake.ports);
     expect(reopened.dispatching()).toBe(true);
     await expect(reopened.request("release-26.10.3001")).rejects.toThrow("previous Host installer");
     await reopened.drain();
     expect(reopened.dispatching()).toBe(true);
+    expect(release).not.toHaveBeenCalled();
     fake.finishHost(outcome);
     await reopened.drain();
+    expect(release).toHaveBeenCalledExactlyOnceWith(
+      hold!.id,
+      outcome === "succeeded" ? "ready" : "cancelled",
+    );
     expect(reopened.list()[0].effectiveCommit).toBe(
       outcome === "succeeded" ? RELEASE_COMMIT : undefined,
     );
@@ -907,18 +923,116 @@ test("an expired Dev wait survives restart, releases the queue and retries only 
   expect(calls.filter((call) => call === "dev-verify")).toHaveLength(1);
 });
 
-test("Host wait respects disabled expiry, refuses Dev deferral and requires new approval on retry", async () => {
+test.each(["succeeded", "failed"] as const)(
+  "a built installer holds admission through recovery and releases when activation %s",
+  async (result) => {
+    const events: string[] = [];
+    let busy = true;
+    let held: string | undefined;
+    const fake = fakePorts({
+      directHost: true,
+      directHostBuild: true,
+      hasContainer: false,
+      installerTurns: new InstallationRestarts({ read: () => [], write: () => {} }, {
+        restart: async () => {
+          throw new Error("The installer owns activation");
+        },
+        releaseCurrentTurns: async () => {},
+        async captureRestartContinuation(target, id) {
+          expect(target).toBe("host");
+          expect(journal.read()[0]?.installerHold?.id).toBe(id);
+          events.push("captured");
+        },
+        async holdCurrentTurns(_target, id, deadline) {
+          events.push("held");
+          if (held) expect(id).toBe(held);
+          held = id;
+          expect(deadline).toBe(Date.parse("2026-10-30T12:10:00Z"));
+          return true;
+        },
+        async stopHeldTurns(_target, id) {
+          expect(id).toBe(held);
+          events.push("stop");
+          busy = false;
+          return true;
+        },
+        async releaseRestartContinuation(_target, id, outcome) {
+          expect(id).toBe(held);
+          events.push(outcome);
+          held = undefined;
+          return true;
+        },
+      } as RestartExecutor),
+      busy: async (_target, id) => {
+        expect(id).toBe(held);
+        events.push(held ? "checked" : "unprotected");
+        return busy ? "1 agent" : null;
+      },
+    });
+    const pipeline = new InstallationUpgrades(journal, fake.ports);
+    const request = await pipeline.request("release-26.10.3000");
+    pipeline.decide(request.id, request.revision, "approve-after-work");
+    await pipeline.drain();
+    expect(events).toEqual([]);
+    await pipeline.drain();
+    expect(events).toEqual(["captured", "held", "checked"]);
+    expect(fake.calls).not.toContain("host-request");
+    const recovered = new InstallationUpgrades(journal, fake.ports);
+    fake.advanceClock(600_000);
+    await recovered.drain();
+    expect(events.slice(-3)).toEqual(["held", "checked", "stop"]);
+    expect(fake.calls).not.toContain("host-request");
+    await recovered.drain();
+    expect(fake.calls).toContain("host-request");
+    expect(held).toBeTruthy();
+    fake.finishHost(result);
+    await recovered.drain();
+    expect(events.at(-1)).toBe(result === "succeeded" ? "ready" : "cancelled");
+    expect(held).toBeUndefined();
+  },
+);
+
+test.each(["cancel", "nonlaunch"])(
+  "an installer %s retries an unconfirmed release after coordinator recovery",
+  async (scenario) => {
+    const release = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+    const fake = fakePorts({
+      directHost: true,
+      busy: async () => (scenario === "cancel" ? "busy" : null),
+      requestHostUpdate: async () => {
+        throw new InstallerNotStarted("Spawn failed");
+      },
+    });
+    fake.ports.installerTurns.releaseInstallerTurns = release;
+    const pipeline = new InstallationUpgrades(journal, fake.ports);
+    const request = await pipeline.request("release-26.10.3000");
+    pipeline.decide(request.id, request.revision, "approve-after-work");
+    await pipeline.drain();
+    if (scenario === "cancel") await pipeline.cancelRunning(request.id, "owner");
+    else expect(pipeline.list()[0].status).toBe("failed");
+    expect(release).toHaveBeenCalledWith(expect.any(String), "cancelled");
+    const recovered = new InstallationUpgrades(journal, fake.ports);
+    await recovered.drain();
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(release.mock.calls[0]).toEqual(release.mock.calls[1]);
+    expect(recovered.dispatching()).toBe(false);
+    expect(fake.calls).not.toContain("host-request");
+  },
+);
+
+test("Host wait refuses Dev deferral and requires new approval on expiry", async () => {
   const fake = fakePorts({ directHost: true, busy: async () => "busy", waitLimit: () => "off" });
   const upgrades = new InstallationUpgrades(journal, fake.ports);
   const request = await upgrades.request("release-26.10.3000");
   upgrades.decide(request.id, request.revision, "approve-after-work");
   await upgrades.drain();
-  fake.advanceClock(25 * 3600000);
+  fake.advanceClock(60_000);
   await upgrades.drain();
   const job = upgrades.active()!;
   expect(job.safeWait?.step).toBe("host");
   expect(() => upgrades.decide(job.id, job.revision, "defer-dev")).toThrow();
   fake.ports.waitLimit = () => "24h";
+  fake.advanceClock(25 * 3600000);
   await upgrades.drain();
   const expired = upgrades.list()[0];
   expect(expired.status).toBe("failed");

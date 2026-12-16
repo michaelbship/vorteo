@@ -5,7 +5,6 @@ import {
   useInstallationSettings,
 } from "@/execution-installation/settings";
 import {
-  installationHasDev,
   readExecutionInstallation,
   findInstallationEnvironment,
 } from "@/execution-installation/policy";
@@ -85,7 +84,10 @@ function AddAccountButton(props: Parameters<typeof UnlockedAddAccountButton>[0])
   return (
     <OwnerSettingsGate
       title="Add provider account"
-      required={findInstallationEnvironment(readExecutionInstallation(), props.serverId) !== null}
+      required={
+        findInstallationEnvironment(readExecutionInstallation("constraints"), props.serverId) !==
+        null
+      }
     >
       <UnlockedAddAccountButton {...props} />
     </OwnerSettingsGate>
@@ -356,7 +358,7 @@ function AccountForm({
           />
           <Text nativeID={typeHintId} style={styles.muted}>
             {signInChoice === "full"
-              ? `Shows usage, and the Host keeps the sign-in fresh${installationHasDev(readExecutionInstallation()) ? " for Host and Dev" : ""}. The type can't be changed later.`
+              ? `Shows usage, and the Host keeps the sign-in fresh. The type can't be changed later.`
               : "Uses a long-lived token without usage readings. The type can't be changed later."}
           </Text>
         </Field>
@@ -510,7 +512,10 @@ export function AddProviderAccountButton(props: AddProviderAccountProps) {
   return (
     <OwnerSettingsGate
       title="Add provider account"
-      required={findInstallationEnvironment(readExecutionInstallation(), props.serverId) !== null}
+      required={
+        findInstallationEnvironment(readExecutionInstallation("constraints"), props.serverId) !==
+        null
+      }
     >
       <UnlockedAddProviderAccountButton {...props} />
     </OwnerSettingsGate>
@@ -585,7 +590,7 @@ function resolveGenericSheetGate(input: {
     input.isContainerTarget ||
     (input.inInstallation && input.interactiveGeneric && input.hasLegacyContainer)
   ) {
-    return "Additional accounts for this provider are only available after migrating off the legacy Dev container in Settings > System > Nodes.";
+    return "Additional accounts for this provider are only available after completing migration in Settings > System > Nodes.";
   }
   if (!input.supported) {
     return "Update this host to add accounts here.";
@@ -614,7 +619,7 @@ function GenericAccountSheet({
     }),
     [another, props.providerLabel],
   );
-  const installation = readExecutionInstallation();
+  const installation = readExecutionInstallation("constraints");
   const installationServerIds = installation?.environments.map(({ serverId }) => serverId) ?? [];
   const inInstallation = installationServerIds.includes(props.serverId);
   const hostServerIds =

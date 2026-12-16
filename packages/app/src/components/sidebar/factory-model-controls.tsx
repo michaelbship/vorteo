@@ -12,7 +12,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAgentProfiles, type AgentProfilePicker } from "@/agent-profiles";
 import { PresetControls } from "@/agent-profiles/preset-controls";
 import { Button } from "@/components/ui/button";
-import { SegmentedControl } from "@/components/ui/segmented-control";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useInstalledPlugins } from "@/plugins/registry";
 import { useProjectFactory } from "./factory-instructions";
@@ -82,13 +81,6 @@ function IssueAgentsPicker({ target, state }: { target: Target; state: ProjectFa
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const current = state.workers.issueAgents ?? "dev";
-  const options = useMemo(
-    () => [
-      { value: "dev" as const, label: t("projectFactory.issueAgentsDev") },
-      { value: "host" as const, label: t("projectFactory.issueAgentsHost") },
-    ],
-    [t],
-  );
   const choose = useCallback(
     async (next: FactoryIssueAgents) => {
       if (!plugin || pending) return;
@@ -122,23 +114,26 @@ function IssueAgentsPicker({ target, state }: { target: Target; state: ProjectFa
     },
     [plugin, pending, current, t, target, client],
   );
-  const onValueChange = useCallback((next: FactoryIssueAgents) => void choose(next), [choose]);
-  const unavailable = current === "dev" ? state.issueAgentHost?.unavailable : null;
+  const enableHost = useCallback(() => void choose("host"), [choose]);
   return (
     <View style={textStyles.pickers}>
-      <Text style={textStyles.text}>{t("projectFactory.issueAgents")}</Text>
-      <SegmentedControl
-        options={options}
-        value={current}
-        onValueChange={onValueChange}
-        accessibilityLabel={t("projectFactory.issueAgents")}
-        testID="factory-issue-agents"
-      />
-      {unavailable ? (
+      {current === "host" ? (
         <Text style={textStyles.text}>
-          {t("projectFactory.issueAgentsDevUnavailable", { reason: unavailable })}
+          {t("projectFactory.issueAgents")} {t("projectFactory.issueAgentsHost")}
         </Text>
-      ) : null}
+      ) : (
+        <>
+          <Text style={textStyles.text}>{t("projectFactory.issueAgentsNeedApproval")}</Text>
+          <Button
+            variant="secondary"
+            disabled={!plugin || pending}
+            onPress={enableHost}
+            testID="factory-issue-agents"
+          >
+            {t("projectFactory.issueAgentsHostConfirm")}
+          </Button>
+        </>
+      )}
       {pending ? <Text style={textStyles.text}>{t("projectFactory.saving")}</Text> : null}
       {error ? (
         <Text style={textStyles.text} accessibilityRole="alert">

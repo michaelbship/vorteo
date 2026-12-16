@@ -133,10 +133,10 @@ afterEach(() => {
   mocks.jobs = [];
   vi.clearAllMocks();
 });
-it("renders both environments, one primary action and closed disclosures", () => {
+it("renders only Host even with a paired descriptor, one primary action and closed disclosures", () => {
   render(<SystemPane />);
   expect(screen.getByText("Host")).toBeTruthy();
-  expect(screen.getByText("Dev")).toBeTruthy();
+  expect(screen.queryByText("Dev")).toBeNull();
   expect(screen.getAllByRole("button", { name: "Reconnect" })).toHaveLength(1);
   expect(screen.queryByText("Service queue and requests")).toBeNull();
   expect(screen.queryByText("Upstream updates")).toBeNull();
@@ -179,15 +179,15 @@ it.each(["rejected", "missing"])(
     expect(screen.queryByText("Service queue and requests: host linked")).toBeNull();
   },
 );
-it("opens the linked Dev restart review and moves its completed receipt to Dev Details", () => {
+it("never treats an obsolete container restart as a Host approval", () => {
   mocks.jobs = [
     { id: "linked-dev", target: "container-daemon", status: "pending", createdAt: "2026-11-06" },
   ];
   const { rerender } = render(<SystemPane restartRequestId="linked-dev" />);
-  expect(screen.getByText("Review linked-dev")).toBeTruthy();
+  expect(screen.queryByText("Review linked-dev")).toBeNull();
   expect(screen.queryByText("Service queue and requests: container-daemon linked-dev")).toBeNull();
   mocks.jobs = [{ ...mocks.jobs[0]!, status: "rejected" }];
   rerender(<SystemPane restartRequestId="linked-dev" />);
   expect(screen.queryByText("Review linked-dev")).toBeNull();
-  expect(screen.getByText("Service queue and requests: container-daemon linked-dev")).toBeTruthy();
+  expect(screen.queryByText("Service queue and requests: container-daemon linked-dev")).toBeNull();
 });

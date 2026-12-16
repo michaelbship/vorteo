@@ -96,7 +96,7 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
         .sort((a, b) => Number(b.kind === "host") - Number(a.kind === "host"))
         .map((item) => ({
           serverId: item.serverId,
-          label: item.kind === "host" ? "Host" : "Dev container",
+          label: item.kind === "host" ? "Host" : "Legacy container",
           description: item.kind === "host" ? "Full host access" : "Safer isolated workspace",
           available: statuses.get(item.serverId) === "online",
         }));

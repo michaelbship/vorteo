@@ -260,8 +260,8 @@ function UpdatePolicyControls({
           <View style={styles.controlText}>
             <Text style={settingsStyles.rowTitle}>Installation wait limit</Text>
             <Text style={styles.hint}>
-              Stop waiting for Host or Dev after this long without progress. Keep completed steps
-              and notify me to retry. Applies to current waits.
+              Stop waiting for an update after this long without progress. Keep completed steps and
+              notify me to retry. Applies to current waits.
             </Text>
           </View>
           <SegmentedControl

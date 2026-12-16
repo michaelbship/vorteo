@@ -306,7 +306,7 @@ function UnlockedInstallationSettingsStatus({
       Object.fromEntries(
         (environments ?? []).map((environment) => [
           environment.serverId,
-          environment.kind === "host" ? "Host" : "Dev container",
+          environment.kind === "host" ? "Host" : "Legacy container",
         ]),
       ),
     [environments],
@@ -330,7 +330,7 @@ function UnlockedInstallationSettingsStatus({
     if (!showStatus)
       return (
         <View style={styles.reserved}>
-          <SettingsStatusLine message="Host and Dev disagree on shared settings. Choose values in Environments." />
+          <SettingsStatusLine message="Resolve conflicting settings in Nodes." />
         </View>
       );
     const conflicts = data.conflicts;
@@ -338,7 +338,7 @@ function UnlockedInstallationSettingsStatus({
       <View>
         <Alert
           variant="warning"
-          description="Host and Dev start with different settings. Choose which value each setting should share. Environment credentials remain local."
+          description="Choose the settings to keep. Credentials remain local."
         />
         <ConflictResolver
           conflicts={conflicts}

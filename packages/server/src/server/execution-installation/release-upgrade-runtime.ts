@@ -41,6 +41,7 @@ import {
   createCoordinatorFollowJournal,
   createUpgradeJournal,
   InstallationUpgrades,
+  InstallerNotStarted,
   isSourceUpgrade,
   SourceUpgrades,
   upgradeTarget,
@@ -349,6 +350,36 @@ function spawnDetached(node: string, args: string[], log: string): void {
   }
 }
 
+/** Only a failure before spawn proves that there is no installer to wait for. */
+export async function startHostInstaller(node: string, args: string[], log: string): Promise<void> {
+  let descriptor: number | undefined;
+  try {
+    let child;
+    try {
+      mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
+      descriptor = openSync(log, "a", 0o600);
+      child = spawn(node, args, { detached: true, stdio: ["ignore", descriptor, descriptor] });
+    } catch (error) {
+      throw new InstallerNotStarted("Host installer could not start: " + String(error), {
+        cause: error,
+      });
+    }
+    await new Promise<void>((resolve, reject) => {
+      child.once("spawn", resolve);
+      child.once("error", (error) =>
+        reject(
+          new InstallerNotStarted("Host installer could not start: " + error.message, {
+            cause: error,
+          }),
+        ),
+      );
+      child.unref();
+    });
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
 function readAdoptionOutcome(file: string): AdoptionOutcome | null {
   try {
     const result = JSON.parse(readFileSync(file, "utf8"));
@@ -502,14 +533,13 @@ export function createReleaseUpgradeRuntime(input: {
     );
   }
 
-  function launchDirectHostRelease(upgrade: UpgradeJob): string {
+  async function launchDirectHostRelease(upgrade: UpgradeJob): Promise<string> {
     const deployment = config.deployment;
-    if (!deployment) throw new Error("The installation deployment is unknown");
+    if (!deployment) throw new InstallerNotStarted("The installation deployment is unknown");
     const directory = path.join(upgradeDirectory, upgrade.id);
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
     const outcome = directOutcome(upgrade.id);
-    if (!existsSync(outcome))
-      spawnDetached(
+    if (!existsSync(outcome)) {
+      await startHostInstaller(
         hostNode,
         [
           path.join(deployment.sourceDirectory, INSTALLER_ENGINE),
@@ -523,6 +553,7 @@ export function createReleaseUpgradeRuntime(input: {
         ],
         path.join(directory, "host-release.log"),
       );
+    }
     return `${DIRECT_JOB_PREFIX}${upgrade.id}`;
   }
 
@@ -957,11 +988,14 @@ export function createReleaseUpgradeRuntime(input: {
     automaticAllowed: () => updates?.policy().mode === "automatic",
     waitLimit: () => (updates ? updates.waitLimit() : "24h"),
     directHost: directHostUpgrades(config),
-    async busy(target) {
+    installerTurns: restarts,
+    async busy(target, holdId) {
       try {
         const impact = (await restarts.impacts()).find((item) => item.target === target);
         if (!impact) return "agent activity is unknown.";
         if (impact.error) return impact.error;
+        if (holdId && impact.restartDrainObservationSupported && impact.restartDrainId !== holdId)
+          return "The Host has not confirmed the installation hold.";
         const working = impact.agents.length + impact.pendingStarts;
         return working === 0
           ? null

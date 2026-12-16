@@ -131,8 +131,12 @@ export function describeSecretDelivery(status: ProviderSecretsStatus | undefined
   if (status.conflicts.length)
     return `Different ${status.conflicts.map((conflict) => conflict.name).join(", ")} values found. Set the key once to use it everywhere.`;
   if (status.secrets.length === 0) return null;
-  const waiting = status.environments.find(
+  const waiting = status.environments.filter(
     (environment) => environment.status === "failed" || environment.status === "pending",
   );
-  return waiting?.message ?? null;
+  const host = waiting.find((environment) => environment.kind === "host");
+  if (host) return host.message ?? null;
+  if (waiting.length)
+    return "Shared key delivery is incomplete. Review migration in Settings > System > Nodes.";
+  return null;
 }

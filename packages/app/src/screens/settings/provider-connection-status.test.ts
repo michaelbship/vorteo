@@ -23,18 +23,18 @@ describe("describeConnectionStatus", () => {
   it("names only the environment that differs", () => {
     expect(
       describeConnectionStatus([state(host, "ready"), state(dev, "attention", "Needs sign-in")]),
-    ).toBe("Ready in Host · Dev container: Needs sign-in");
+    ).toBe("Ready in Host · Legacy container: Needs sign-in");
   });
 
   it("reports opt-outs without calling the connection broken", () => {
     expect(describeConnectionStatus([state(host, "ready"), state(dev, "excluded", "Off")])).toBe(
-      "Ready in Host · Off in Dev container",
+      "Ready in Host · Off in Legacy container",
     );
   });
 
   it("shows where a connection has not been set up", () => {
     expect(describeConnectionStatus([state(host, "ready"), state(dev, "none")])).toBe(
-      "Ready in Host · Not set up in Dev container",
+      "Ready in Host · Not set up in Legacy container",
     );
     expect(describeConnectionStatus([state(host, "none")])).toBe("Not set up yet");
   });
@@ -142,7 +142,7 @@ describe("a connection switched off", () => {
     const hostChecking = placed(host, classifyEnvironment({ ...input, entry: catchingUp }));
     const devExcluded = placed(dev, classifyEnvironment({ ...input, excluded: true }));
     expect(describeConnectionStatus([hostChecking, devExcluded])).toBe(
-      "Checking · Off in Dev container",
+      "Checking · Off in Legacy container",
     );
   });
 });

@@ -40,8 +40,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { useSessionStore } from "@/stores/session-store";
 import { useRefreshAfterSignIn } from "./refresh-after-sign-in";
-import { CodexAdoptionSection, useCodexSwitchOffered } from "./codex-adoption";
-import { OptionalSectionBoundary } from "./optional-section-boundary";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useTranslation } from "react-i18next";
@@ -72,8 +70,6 @@ interface LoginPanelProps {
   /** Starts a sign-in as soon as the panel can, for a control that already asked for one. */
   startOnOpen?: boolean;
   finishOnSuccess?: boolean;
-  /** Leaves out the Codex adoption section, for a panel shown inside that section. */
-  withoutAdoption?: boolean;
 }
 
 export function ProviderLoginPanel(props: LoginPanelProps) {
@@ -81,7 +77,10 @@ export function ProviderLoginPanel(props: LoginPanelProps) {
     <OwnerSettingsGate
       title="Provider sign-in"
       required={
-        findInstallationEnvironment(readExecutionInstallation(), props.serverId ?? "") !== null
+        findInstallationEnvironment(
+          readExecutionInstallation("constraints"),
+          props.serverId ?? "",
+        ) !== null
       }
     >
       <UnlockedProviderLoginPanel {...props} />
@@ -128,7 +127,7 @@ function resolveInstallationGenericGate(input: {
     return {
       testID: "provider-login-installation-unsupported",
       message:
-        "Sign-in for additional accounts is only available after migrating off the legacy Dev container in Settings > System > Nodes.",
+        "Sign-in for additional accounts is only available after completing migration in Settings > System > Nodes.",
     };
   }
   return null;
@@ -143,7 +142,7 @@ function UnlockedProviderLoginPanel(props: LoginPanelProps) {
   );
   // Installation accounts sign in through the coordinator, whichever environment opened this.
   const shared = useSharedInstallationSignIn(serverId, provider, providerId);
-  const installation = readExecutionInstallation();
+  const installation = readExecutionInstallation("constraints");
   const inInstallation = Boolean(
     installation?.environments.some((environment) => environment.serverId === serverId),
   );
@@ -190,52 +189,7 @@ function LoginPanelContent(props: LoginPanelProps) {
         installation, use Add connection in Accounts &amp; profiles.
       </Text>
     );
-  if (provider !== "codex" || props.withoutAdoption) return <AccountLoginContent {...props} />;
-  return <CodexLoginContent {...props} />;
-}
-
-/**
- * A legacy Codex account can adopt the Host's sign-in; the section hides itself otherwise. While
- * it can switch, switching comes first as the one primary action and Dev's own sign-in follows
- * as a quiet alternative, opened on request.
- */
-function CodexLoginContent(props: LoginPanelProps) {
-  const { serverId, providerId } = props;
-  const switchOffered = useCodexSwitchOffered(serverId, providerId);
-  if (switchOffered)
-    return (
-      <View style={styles.body}>
-        <OptionalSectionBoundary name="CodexAdoption">
-          <CodexAdoptionSection serverId={serverId} providerId={providerId} />
-        </OptionalSectionBoundary>
-        <DevOnlySignIn {...props} />
-      </View>
-    );
-  return (
-    <View style={styles.body}>
-      <AccountLoginContent {...props} />
-      {/* A failure in the adoption section must never take the Codex sign-in panel down. */}
-      <OptionalSectionBoundary name="CodexAdoption">
-        <CodexAdoptionSection serverId={serverId} providerId={providerId} />
-      </OptionalSectionBoundary>
-    </View>
-  );
-}
-
-/** Dev's own sign-in for a switchable account: a quiet offer that opens the usual panel. */
-function DevOnlySignIn(props: LoginPanelProps) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const openSignIn = useCallback(() => setOpen(true), []);
-  if (open) return <AccountLoginContent {...props} startOnOpen />;
-  return (
-    <View style={styles.devOnly}>
-      <Text style={styles.muted}>{t("codexAdoption.devOnly.text")}</Text>
-      <Button variant="secondary" size="sm" onPress={openSignIn} testID="codex-dev-only-sign-in">
-        {t("codexAdoption.devOnly.action")}
-      </Button>
-    </View>
-  );
+  return <AccountLoginContent {...props} />;
 }
 
 type Login = ReturnType<typeof useProviderLogin>;
@@ -1165,7 +1119,6 @@ function StartButton({
 
 const styles = StyleSheet.create((theme) => ({
   body: { gap: theme.spacing[4] },
-  devOnly: { gap: theme.spacing[2], alignItems: "flex-start" },
   text: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
   muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   warning: { color: theme.colors.destructive },

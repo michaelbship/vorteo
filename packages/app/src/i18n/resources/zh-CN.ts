@@ -134,7 +134,6 @@ export const zhCN: TranslationResources = {
   projectHostTarget: en.projectHostTarget,
   vorteoSetup: en.vorteoSetup,
   // Draft English until the wording is approved, then translated.
-  codexAdoption: en.codexAdoption,
   automaticPrimary: en.automaticPrimary,
   paneFind: {
     connectionFailure: "无法搜索此聊天。请检查主机连接后重试。",
@@ -1615,8 +1614,8 @@ export const zhCN: TranslationResources = {
       untitled: "未命名线程",
       foldHint: "{{count}} 个线程。点按数字可在此工作区下展开。",
       openQuestions: "{{count}} 个待回答问题",
-      migratedFromDevBadge: "来自 Dev",
-      migratedFromDevTooltip: "从旧版 Dev 容器迁移",
+      migratedFromDevBadge: "已导入",
+      migratedFromDevTooltip: "已导入的对话",
     },
     display: {
       showBackground: "显示后台工作区",
@@ -2739,8 +2738,7 @@ export const zhCN: TranslationResources = {
     codexSignOut: {
       action: "在所有环境中退出登录",
       title: "要在所有环境中退出 Codex 吗？",
-      message:
-        "这会让 Host 退出此 ChatGPT 账号并撤销其登录，在你重新连接前 Host 和 Dev 都将无法使用。",
+      message: "这会让 Host 退出此 ChatGPT 账号并撤销所有关联会话的访问权限，直到你重新连接。",
       confirm: "全部退出登录",
     },
     checkUsage: "检查用量",

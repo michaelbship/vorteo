@@ -51,9 +51,11 @@ export function snapshotRestorePlan(
     .map((part) => `${SNAPSHOT_PART_LABELS[part.kind]}: ${part.source}`)
     .join("\n");
   const services = hasDev
-    ? "the coordinator, the Host daemon and the Dev container"
+    ? "the coordinator, the Host daemon and the legacy container"
     : "the coordinator and the Host daemon";
-  const agents = hasDev ? "Running agents on the Host and in Dev" : "Running agents on the Host";
+  const agents = hasDev
+    ? "Running agents on the Host and in the legacy container"
+    : "Running agents on the Host";
   return {
     parts: snapshot.parts.map((part) => part.kind),
     title: `Restore the snapshot from ${formatTime(snapshot.createdAt)}?`,
@@ -304,7 +306,7 @@ export function upgradeDurationText(
     return `The last upgrade here took about ${minutes(estimate.totalMs)} minutes${restart}.`;
   }
   return hasDev
-    ? "Expect about 20 to 30 minutes, longer on slower computers. Host agents are interrupted after the Host build, roughly 5 to 10 minutes in; Dev agents near the end."
+    ? "Expect about 20 to 30 minutes, longer on slower computers. Host agents are interrupted after the Host build, roughly 5 to 10 minutes in; container agents near the end."
     : "Expect about 5 to 15 minutes, longer on slower computers.";
 }
 
@@ -316,7 +318,7 @@ export function upgradeFactsLine(
   estimate: UpgradeDurationEstimate | null,
   hasDev: boolean,
 ): string {
-  const restart = hasDev ? "Restarts the Host and Dev" : "Restarts the Host";
+  const restart = hasDev ? "Restarts the Host and the legacy container" : "Restarts the Host";
   let time = hasDev ? "about 20 to 30 min" : "about 5 to 15 min";
   if (estimate) time = `last time about ${minutes(estimate.totalMs)} min`;
   return `${restart} · ${time} · safety snapshot first`;
@@ -332,10 +334,10 @@ export function upgradeApprovalText(
   upgrades: readonly InstallationUpgrade[] = [],
 ): string {
   const replaces = hasDev
-    ? "restarts the Host daemon, replaces the installation coordinator and recreates the Dev container"
+    ? "restarts the Host daemon, replaces the installation coordinator and recreates the legacy container"
     : "restarts the Host daemon and replaces the installation coordinator";
   const agents = whenIdle
-    ? "Install after current work holds new work and waits for running turns and Dev agents to finish."
+    ? "Install after current work holds new work and waits for running turns and any container agents to finish."
     : "Running agents are interrupted.";
   const duration = upgradeDurationText(upgradeDurationEstimate(upgrades), hasDev);
   return `Approval takes a safety snapshot, then ${replaces}. ${agents} ${duration}`;

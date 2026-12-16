@@ -14,7 +14,7 @@ import {
 } from "./admission.js";
 import { localProjectPolicies } from "./projection.js";
 
-const ENVIRONMENT_LABELS = { host: "Host", container: "Dev container" } as const;
+const ENVIRONMENT_LABELS = { host: "Host", container: "Legacy container" } as const;
 
 /** A launch or workspace refused by the project's Exclusions setting. */
 export class ProjectPolicyRefusal extends InstallationSettingsAdmissionError {

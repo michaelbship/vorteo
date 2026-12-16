@@ -8,7 +8,6 @@ import {
   requestInstallationOwner,
 } from "@/execution-installation/client";
 import { requestInstallationSettings } from "@/execution-installation/settings";
-import { readExecutionInstallation } from "@/execution-installation/policy";
 import type { ClaudeSetupConnectionSchema } from "./claude-setup-login";
 
 const EnvironmentStatusSchema = z.strictObject({
@@ -98,7 +97,6 @@ const AdoptionsSchema = z.object({
     }),
   ),
 });
-export type CodexAdoption = z.infer<typeof AdoptionSchema>;
 
 /**
  * Every legacy Codex account the coordinator could adopt, or null when the coordinator has no
@@ -115,42 +113,6 @@ async function codexAdoptions() {
   }
 }
 
-/** The legacy account bound to this provider, with whether it can be adopted, or null. */
-export async function codexAdoptionRead(serverId: string, providerId: string) {
-  const snapshot = await requestInstallationSettings();
-  const legacy = (snapshot.settings?.providerDefinitions ?? []).filter(
-    (item) => isLegacyCodex(item) && !item.removed && item.bindings[serverId] === providerId,
-  );
-  if (legacy.length !== 1) return null;
-  const entries = await codexAdoptions();
-  const entry = entries?.find((item) => item.definitionId === legacy[0]!.id);
-  if (!entry) return null;
-  // Where this account's Host sign-in runs, for a failure that a Host sign-in repairs.
-  const hostServerId =
-    readExecutionInstallation()?.environments.find((environment) => environment.kind === "host")
-      ?.serverId ?? null;
-  const hostProviderId = hostServerId ? legacy[0]!.bindings[hostServerId] : undefined;
-  return {
-    ...entry,
-    host:
-      hostServerId && hostProviderId
-        ? { serverId: hostServerId, providerId: hostProviderId }
-        : null,
-  };
-}
-
-/** Adopts or un-adopts one legacy account. A refusal throws with the coordinator's reason. */
-export async function codexAdoptionRequest(
-  definitionId: string,
-  operation: "adopt" | "unadopt",
-): Promise<void> {
-  await requestInstallationOwner(`codex/signin/${operation}`, "", { definitionId });
-}
-
-/**
- * One Codex sign-in for the installation. Whichever environment the owner opens it from, the
- * coordinator signs the Host account in and delivers it to Dev; there is no environment choice.
- */
 export async function codexInstallationRequest(
   serverId: string,
   providerId: string,

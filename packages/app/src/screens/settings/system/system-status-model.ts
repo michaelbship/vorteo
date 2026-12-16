@@ -117,7 +117,8 @@ export function deriveSystemEnvironment(input: SystemEnvironmentInput): {
     Boolean(counts && (counts.queued || counts.running));
   let action: SystemAction | null = null;
   if (activeWork) action = null;
-  else if (recovery) action = { kind: "approve-restart", id: waiting!.id, label: "Repair Dev" };
+  else if (recovery)
+    action = { kind: "approve-restart", id: waiting!.id, label: "Repair legacy container" };
   else if (offline) action = { kind: "reconnect", label: "Reconnect" };
   else if (waiting)
     action = {

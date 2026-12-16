@@ -235,7 +235,7 @@ export function createPreviewMonitorExecutor(
       observed.mode !== 0o755
     )
       throw new Error("Selected monitor changed after commit; inspection required");
-    return "Preview monitor replaced and verified. Host and Dev agents keep running.";
+    return "Preview monitor replaced and verified. Agents keep running.";
   }
   return {
     monitorCompatible,

@@ -34,7 +34,7 @@ export function brokerReviewSummary(
   if (job.status === "succeeded")
     return "Both broker configs are verified. Service availability still requires acceptance.";
   if (job.status === "running")
-    return "Replacing and verifying the approved preview broker. Host and Dev agents keep running.";
+    return "Replacing and verifying the approved preview broker. Running agents continue.";
   if (job.status === "rejected") return "Preview broker replacement canceled.";
   if (job.status === "failed")
     return "Preparation failed. Inspect the artifacts and prepare a new request.";
