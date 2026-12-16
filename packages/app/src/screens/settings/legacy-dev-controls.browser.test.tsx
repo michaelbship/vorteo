@@ -112,3 +112,57 @@ test("Workers pane shows no legacy Dev card when Dev is not-installed", async ()
     .toBeNull();
   expect(el.querySelector('[data-testid="settings-legacy-dev-migration-card"]')).toBeNull();
 });
+
+test("a blocked move can retry without excluding conflicts or retiring Dev", async () => {
+  const { DevMigrationWizard } =
+    await vi.importActual<typeof import("./dev-migration-wizard")>("./dev-migration-wizard");
+  const previous: DevEnvironmentStatus = {
+    state: "active",
+    revision: "previous",
+    capabilities: { recoverLegacyHistory: true, excludeAllConflicts: true, stopContainer: true },
+    migration: {
+      stage: "migrated",
+      result: {
+        conversationsMigrated: 69,
+        conversationsSkipped: 0,
+        journalsMigrated: 34,
+        uploadsMigrated: 74,
+        creationsMigrated: 0,
+        projectsMigrated: 0,
+        schedulesMigrated: 0,
+        providerFilesMigrated: 19,
+        filesCopied: 199,
+        filesSkipped: 2034,
+        bytesCopied: 1024,
+        symlinksRejected: 0,
+        cwdRemapped: 8,
+        conflictsCount: 586,
+        conflictPaths: ["agents/unmapped.json"],
+      },
+    },
+  };
+  fixture.readDev.mockResolvedValue(previous);
+  fixture.changeDev
+    .mockResolvedValueOnce({ ...previous, revision: "fresh" })
+    .mockResolvedValueOnce(previous);
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  await act(async () => {
+    root!.render(<DevMigrationWizard visible onClose={vi.fn()} />);
+  });
+  await expect.element(page.getByTestId("dev-migration-retry")).toBeVisible();
+  expect(document.querySelector('[data-testid="dev-migration-delete-container"]')).toBeNull();
+  expect(document.querySelector('[data-testid="dev-migration-leave-out-conflicts"]')).toBeNull();
+  await page.getByTestId("dev-migration-show-details").click();
+  await expect.element(page.getByTestId("dev-migration-leave-out-conflicts")).toBeVisible();
+  await page.getByTestId("dev-migration-retry").click();
+  expect(fixture.changeDev).not.toHaveBeenCalled();
+  await page.getByTestId("dev-migration-run-move").click();
+  await expect
+    .poll(() => fixture.changeDev.mock.calls)
+    .toEqual([
+      [{ action: "inspect-migration", revision: "previous" }],
+      [{ action: "migrate-data", revision: "fresh", recoverLegacyHistory: true }],
+    ]);
+});
