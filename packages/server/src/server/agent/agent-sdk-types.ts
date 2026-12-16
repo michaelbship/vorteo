@@ -793,6 +793,8 @@ export interface AgentSessionConfig {
   factoryReviewHead?: string;
   /** Internal macOS Factory policy. No wire input may set it. */
   factoryCodexBoundary?: "checkout-write" | "no-tool-effects";
+  /** Only the direct owner app can grant independence or share Nodes with workers. */
+  nodePolicy?: { independent: boolean; shareWithWorkers: boolean };
   /** Attached Execution Node IDs authorized for this thread. */
   attachedNodeIds?: string[];
   /** Pinned TLS certificate SHA-256 fingerprints captured when each node was attached. */

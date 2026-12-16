@@ -1,3 +1,4 @@
+import { nodeParent, isManagedWorker, sharedWorkerBinding } from "./node-sharing.js";
 import { AccountOrderHoldError, isAccountOrderHoldError } from "./account-order/hold-error.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { RestartHoldError } from "./restart-hold.js";
@@ -606,6 +607,7 @@ function restoreNodeBinding(
   config: AgentSessionConfig,
   stored: NonNullable<StoredAgentRecord["config"]>,
 ): void {
+  if (stored.nodePolicy) config.nodePolicy = { ...stored.nodePolicy };
   if (stored.attachedNodeIds !== undefined) {
     config.attachedNodeIds = [...stored.attachedNodeIds];
   }
@@ -1271,6 +1273,7 @@ interface WriteLabelsResult {
 interface AgentMetadataPatch {
   title?: string;
   labels?: AgentLabelPatch;
+  nodePolicy?: AgentSessionConfig["nodePolicy"];
   attachedNodeIds?: string[];
   attachedNodeFingerprints?: Record<string, string>;
   primaryNodeId?: string | null;
@@ -1282,6 +1285,7 @@ function applyStoredNodeBindingPatch(
   patch: AgentMetadataPatch,
 ): NonNullable<StoredAgentRecord["config"]> {
   const next: NonNullable<StoredAgentRecord["config"]> = existing ? { ...existing } : {};
+  if (patch.nodePolicy) next.nodePolicy = { ...patch.nodePolicy };
   if (patch.attachedNodeIds !== undefined) {
     next.attachedNodeIds = [...patch.attachedNodeIds];
     if (next.primaryNodeId && !next.attachedNodeIds.includes(next.primaryNodeId)) {
@@ -5873,6 +5877,7 @@ export class AgentManager {
       workspaceId: options.workspaceId,
       owner: options.owner,
       workerGovernance: options.workerGovernance,
+      inheritWorkerNodes: true,
       // The authenticated creating agent, passed by create_agent; never read from labels (#659).
       createdByAgentId: options.createdByAgentId ?? undefined,
       launchEnv: options.env ? { ...options.env } : undefined,
@@ -6014,6 +6019,7 @@ export class AgentManager {
     // record or from server-built overrides, both of which were validated and pinned when the
     // Nodes were attached. Node fields in the metadata are dropped here.
     const {
+      nodePolicy: _metadataPolicy,
       attachedNodeIds: _metadataNodeIds,
       attachedNodeFingerprints: _metadataNodePins,
       primaryNodeId: _metadataPrimaryNode,
@@ -6047,6 +6053,7 @@ export class AgentManager {
     // carries the binding for most providers, and where the metadata does, it is the binding
     // from when the session was first created, before any later attach or detach.
     if (record?.config) {
+      delete mergedConfig.nodePolicy;
       delete mergedConfig.attachedNodeIds;
       delete mergedConfig.attachedNodeFingerprints;
       delete mergedConfig.primaryNodeId;
@@ -8730,6 +8737,7 @@ export class AgentManager {
     }
 
     const hasNodeUpdates =
+      patch.nodePolicy !== undefined ||
       patch.attachedNodeIds !== undefined ||
       patch.primaryNodeId !== undefined ||
       patch.hostExcluded !== undefined;
@@ -9166,6 +9174,7 @@ export class AgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      nodePolicy?: AgentSessionConfig["nodePolicy"];
       attachedNodeIds?: string[];
       attachedNodeFingerprints?: Record<string, string>;
       primaryNodeId?: string | null;
@@ -9173,9 +9182,54 @@ export class AgentManager {
       repinnedNodeIds?: string[];
     },
   ): Promise<{ labelWriteSkipped: boolean }> {
-    return this.runLifecycleMutation(agentId, () =>
+    const outcome = await this.runLifecycleMutation(agentId, () =>
       this.updateAgentMetadataUnlocked(agentId, updates),
     );
+    // Never nest lifecycle lanes. Each worker checks its current parent and the
+    // parent's latest grant again when its own turn to write arrives.
+    if (updates.nodePolicy?.shareWithWorkers) await this.shareNodesWithWorkers(agentId);
+    return outcome;
+  }
+
+  private inheritWorkerNodes(worker: ManagedAgent): void {
+    const parentId = worker.createdByAgentId;
+    if (!parentId || worker.internal || !isManagedWorker(worker, parentId)) return;
+    const parent = this.agents.get(parentId);
+    if (!parent) return;
+    const grant = sharedWorkerBinding(parent.config, worker.config);
+    if (grant) Object.assign(worker.config, grant);
+  }
+
+  private async shareNodesWithWorkers(parentId: string): Promise<void> {
+    const candidates = new Set<string>();
+    for (const record of (await this.registry?.list()) ?? []) {
+      if (!record.archivedAt && isManagedWorker(record, parentId)) candidates.add(record.id);
+    }
+    for (const worker of this.agents.values()) {
+      if (!worker.internal && isManagedWorker(worker, parentId)) candidates.add(worker.id);
+    }
+    candidates.delete(parentId);
+    for (const id of candidates) {
+      await this.runLifecycleMutation(id, async () => {
+        const [stored, source] = await Promise.all([
+          this.registry?.get(id),
+          this.registry?.get(parentId),
+        ]);
+        if (stored?.archivedAt || source?.archivedAt) return;
+        const live = this.agents.get(id);
+        const worker = live ?? stored;
+        const parent = this.agents.get(parentId) ?? source;
+        if (live?.internal || !worker || !parent?.config || !isManagedWorker(worker, parentId))
+          return;
+        const grant = sharedWorkerBinding(parent.config, worker.config ?? {});
+        if (!grant) return;
+        await this.updateAgentMetadataUnlocked(id, grant);
+        this.logger.info(
+          { agentId: id, parentId, nodeIds: grant.attachedNodeIds },
+          "Shared execution Nodes with a managed worker",
+        );
+      });
+    }
   }
 
   /**
@@ -9286,9 +9340,9 @@ export class AgentManager {
 
   /** The thread's parent, when this Host still has that thread live or stored. */
   private async knownParentId(
-    owner: { createdByAgentId?: string | null; labels?: Record<string, string> } | null,
+    owner: Parameters<typeof nodeParent>[0] | null,
   ): Promise<string | null> {
-    const parentId = owner?.createdByAgentId ?? getParentAgentIdFromLabels(owner?.labels);
+    const parentId = owner ? nodeParent(owner) : null;
     if (!parentId) return null;
     if (this.agents.has(parentId)) return parentId;
     return (await this.registry?.get(parentId)) ? parentId : null;
@@ -9301,14 +9355,14 @@ export class AgentManager {
     if (live) {
       return {
         attachedNodeIds: live.config.attachedNodeIds ?? [],
-        nextParentId: live.createdByAgentId ?? getParentAgentIdFromLabels(live.labels),
+        nextParentId: nodeParent(live),
       };
     }
     const stored = await this.registry?.get(agentId);
     if (!stored?.config) return null;
     return {
       attachedNodeIds: stored.config.attachedNodeIds ?? [],
-      nextParentId: stored.createdByAgentId ?? getParentAgentIdFromLabels(stored.labels),
+      nextParentId: nodeParent(stored),
     };
   }
 
@@ -9320,7 +9374,7 @@ export class AgentManager {
       added = false;
       for (const candidate of this.agents.values()) {
         if (parentIds.has(candidate.id)) continue;
-        const parentId = candidate.createdByAgentId ?? getParentAgentIdFromLabels(candidate.labels);
+        const parentId = nodeParent(candidate);
         if (parentId && parentIds.has(parentId)) {
           parentIds.add(candidate.id);
           descendants.push(candidate);
@@ -9337,6 +9391,7 @@ export class AgentManager {
     parentIdFromOptions: string | undefined,
     record: StoredAgentRecord | null,
   ): Promise<void> {
+    if (config.nodePolicy?.independent) return;
     const initialParentId =
       parentIdFromOptions ??
       record?.createdByAgentId ??
@@ -9465,6 +9520,7 @@ export class AgentManager {
     agentId: string,
     liveAgent: ManagedAgent,
     updates: {
+      nodePolicy?: AgentSessionConfig["nodePolicy"];
       attachedNodeIds?: string[];
       attachedNodeFingerprints?: Record<string, string>;
       primaryNodeId?: string | null;
@@ -9472,6 +9528,7 @@ export class AgentManager {
       repinnedNodeIds?: string[];
     },
   ): Promise<void> {
+    if (updates.nodePolicy) liveAgent.config.nodePolicy = { ...updates.nodePolicy };
     if (updates.attachedNodeIds !== undefined) {
       liveAgent.config.attachedNodeIds = [...updates.attachedNodeIds];
       if (
@@ -9525,6 +9582,7 @@ export class AgentManager {
     updates: {
       title?: string;
       labels?: Record<string, string>;
+      nodePolicy?: AgentSessionConfig["nodePolicy"];
       attachedNodeIds?: string[];
       attachedNodeFingerprints?: Record<string, string>;
       primaryNodeId?: string | null;
@@ -9539,6 +9597,7 @@ export class AgentManager {
       }
       const labelWrite = updates.labels ? await this.writeLabels(agentId, updates.labels) : null;
       const hasNodeUpdates =
+        updates.nodePolicy !== undefined ||
         updates.attachedNodeIds !== undefined ||
         updates.attachedNodeFingerprints !== undefined ||
         updates.primaryNodeId !== undefined ||
@@ -11681,6 +11740,7 @@ export class AgentManager {
     config: AgentSessionConfig,
     agentId: string,
     options?: {
+      inheritWorkerNodes?: boolean;
       createdAt?: Date;
       updatedAt?: Date;
       lastUserMessageAt?: Date | null;
@@ -11757,6 +11817,9 @@ export class AgentManager {
         await authorityWrite;
         this.assertRegistrationCanFinish();
       }
+      // Take the current grant immediately before publication so a detach during
+      // provider startup cannot be undone by an earlier copy of the parent config.
+      if (options?.inheritWorkerNodes) this.inheritWorkerNodes(managed);
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       void this.deliverPendingAnswers(resolvedAgentId).catch((error: unknown) => {
@@ -14880,7 +14943,7 @@ function collectStoredDescendantIds(
     added = false;
     for (const record of records) {
       if (parentIds.has(record.id)) continue;
-      const parentId = record.createdByAgentId ?? getParentAgentIdFromLabels(record.labels);
+      const parentId = nodeParent(record);
       if (parentId && parentIds.has(parentId)) {
         parentIds.add(record.id);
         descendants.add(record.id);

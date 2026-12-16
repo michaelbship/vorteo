@@ -5480,6 +5480,62 @@ test("a thread keeps the Nodes attached to it after it is unloaded and loaded ag
   }
 });
 
+test("an independent supervisor shares pinned Nodes only with its current and new managed workers", async () => {
+  const { workdir, storage, manager, cleanup } = await fixture();
+  try {
+    const create = (creator?: string, parent?: string) =>
+      manager.createAgent(
+        { provider: "codex", cwd: workdir, modeId: "bypassPermissions" },
+        undefined,
+        {
+          workspaceId: undefined,
+          createdByAgentId: creator,
+          labels: parent ? { "paseo.parent-agent-id": parent } : {},
+        },
+      );
+    const ancestor = await create();
+    const lead = await create(ancestor.id);
+    const worker = () => create(lead.id, lead.id);
+    const current = await worker();
+    const pinned = await worker();
+    const previous = { "node-m5": "b".repeat(64) };
+    await manager.updateAgentMetadata(pinned.id, {
+      attachedNodeIds: ["node-m5"],
+      attachedNodeFingerprints: previous,
+    });
+    const closed = await worker();
+    await manager.closeAgent(closed.id);
+    const detached = await create(lead.id);
+    const labelOnly = await create(undefined, lead.id);
+    const binding = {
+      attachedNodeIds: ["node-m5"],
+      attachedNodeFingerprints: { "node-m5": "a".repeat(64) },
+    };
+    await manager.updateAgentMetadata(lead.id, {
+      ...binding,
+      nodePolicy: { independent: true, shareWithWorkers: true },
+      hostExcluded: false,
+    });
+    expect(pinned.config.attachedNodeFingerprints).toEqual(previous);
+    const future = await worker();
+    await manager.flush();
+    for (const id of [current.id, closed.id, future.id]) {
+      const config = (await storage.get(id))?.config;
+      expect(config).toMatchObject(binding);
+      expect(config?.nodePolicy).toBeUndefined();
+      expect(config?.hostExcluded).not.toBe(true);
+    }
+    for (const thread of [ancestor, detached, labelOnly])
+      expect(thread.config.attachedNodeIds ?? []).toEqual([]);
+    await manager.updateAgentMetadata(ancestor.id, { attachedNodeIds: [] });
+    expect(current.config).toMatchObject(binding);
+    await manager.updateAgentMetadata(lead.id, { attachedNodeIds: [] });
+    expect(current.config.attachedNodeIds).toEqual([]);
+  } finally {
+    await cleanup();
+  }
+});
+
 test("an attached Node with no certificate pin is pinned on first use, and held to that pin", async () => {
   const { registerExecutionNodeTools } = await import("../../nodes/agent-tools.js");
   const { PARENT_AGENT_ID_LABEL } = await import("@getpaseo/protocol/agent-labels");
@@ -5587,11 +5643,13 @@ test("a resume handle's own metadata cannot attach Nodes to the thread it resume
       sessionId: "session-from-a-client",
       metadata: {
         cwd: workdir,
+        nodePolicy: { independent: true, shareWithWorkers: true },
         attachedNodeIds: ["node-m5"],
         primaryNodeId: "node-m5",
         hostExcluded: true,
       },
     });
+    expect(resumed.config.nodePolicy).toBeUndefined();
     expect(resumed.config.attachedNodeIds).toBeUndefined();
     expect(resumed.config.primaryNodeId).toBeUndefined();
     expect(resumed.config.hostExcluded).toBeUndefined();

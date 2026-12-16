@@ -7752,6 +7752,7 @@ test("update_agent_request execution node mutations require server-side owner ad
         type: "update_agent_request",
         requestId: "req-node-1",
         agentId: "agent-1",
+        nodePolicy: { independent: false, shareWithWorkers: true },
         attachedNodeIds: ["node_m5"],
         primaryNodeId: "node_m5",
       },
@@ -7824,6 +7825,7 @@ test("update_agent_request execution node mutations require server-side owner ad
     "agent-1",
     expect.objectContaining({
       attachedNodeIds: ["node_m5"],
+      nodePolicy: { independent: false, shareWithWorkers: true },
       attachedNodeFingerprints: { node_m5: "fp_m5_aaaa" },
       primaryNodeId: "node_m5",
     }),
