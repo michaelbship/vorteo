@@ -840,9 +840,28 @@ export function createReleaseUpgradeRuntime(input: {
     }
   }
 
-  /** The fetch step of a source upgrade: the commit must still be on main. */
+  /** Check the installed Host against the exact reviewed commit before staging. */
   async function verifyPreservation(source: string, installed: string, commit: string) {
     await provideInstalledCommit(source, installed, config.sourceUpdates?.sourceRepository, git);
+    // The installer fetches individual release tags at depth one. A later fetch
+    // of main need not connect those commits. Deepen only a disconnected shallow
+    // checkout, then require the same preservation proof as for a full checkout.
+    const at = ["-C", source];
+    if ((await git([...at, "rev-parse", "--is-shallow-repository"])) === "true") {
+      try {
+        await git([...at, "merge-base", installed, commit]);
+      } catch {
+        await git([
+          ...at,
+          "fetch",
+          "--quiet",
+          "--no-tags",
+          "--deepen=128",
+          VORTEO_RELEASE_GIT_URL,
+          commit,
+        ]);
+      }
+    }
     await releaseContainedTree(source, installed, commit, git);
   }
 
@@ -1023,15 +1042,7 @@ export function createReleaseUpgradeRuntime(input: {
       // Validate before the safety snapshot, including tracked local merge commits
       // that cannot appear in the release history. This neither stages nor installs.
       const installed = currentCommit();
-      if (installed) {
-        await provideInstalledCommit(
-          source,
-          installed,
-          config.sourceUpdates?.sourceRepository,
-          git,
-        );
-        await releaseContainedTree(source, installed, commit, git);
-      }
+      if (installed) await verifyPreservation(source, installed, commit);
     },
     async requestHostUpdate(upgrade) {
       if (directHostUpgrades(config)) return launchDirectHostRelease(upgrade);
