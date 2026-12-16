@@ -1,5 +1,22 @@
 # Vorteo changelog
 
+## 26.12.1510 - 2026-12-15
+
+- Choose which Nodes to share with direct workers, remove access across closed threads, and review running jobs before cancelling them.
+
+### Features
+
+- Choose profile now shows when a parent limits Node access. Owners can manage a detached thread independently and share selected Nodes with its current and future direct workers.
+- Pause the Node queue on Mac or Linux to cancel running jobs with a confirmation. Waiting jobs stay queued until you resume.
+
+### Fixes
+
+- Removing a Node from a supervisor now revokes it through closed threads, even if the supervisor regains access before a worker reopens.
+
+### Improvements
+
+- Follow Host selects Node 26.12.16-beta.24 for idle Macs. Linux checks the same signed version for local installation.
+
 ## 26.12.1509 - 2026-12-15
 
 - Choose a profile and review changes before applying them, retry a blocked Dev transfer from its saved report, and monitor Node jobs on Mac and Linux.
