@@ -646,7 +646,7 @@ GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath \
 
 ### Linux Desktop Tray (`vorteo-node-tray`)
 
-Use a desktop with a StatusNotifierItem tray, such as KDE Plasma, GNOME with the AppIndicator extension or Waybar. Click the tray icon or choose **Open Node Monitor** from its menu.
+Use a desktop with a StatusNotifierItem tray, such as KDE Plasma, GNOME with the AppIndicator extension or Waybar. Click the tray icon or choose **Open Node Monitor** from its menu. On X11, the panel stays at the tray edge as sections open and close. On Wayland, the compositor chooses the position.
 
 The panel uses Python 3 with PyGObject, GTK 3 and Cairo. On Debian, install `python3-gi`, `gir1.2-gtk-3.0` and `python3-gi-cairo`. The tray binary includes the panel code. Without those libraries, the desktop menu still shows status and provides queue, power, login and service controls.
 

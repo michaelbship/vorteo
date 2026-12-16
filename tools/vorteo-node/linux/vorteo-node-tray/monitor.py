@@ -14,6 +14,7 @@ import time
 import cairo
 import gi
 
+gi.require_foreign("cairo")
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango
@@ -591,6 +592,9 @@ class Monitor(Gtk.Window):
         visual = self.get_screen().get_rgba_visual()
         if visual:
             self.set_visual(visual)
+            if self.get_screen().is_composited():
+                self.set_app_paintable(True)
+                self.connect("draw", self.paint)
         display = self.get_display()
         if (x, y) in ((-1, -1), (0, 0)):
             _, x, y = display.get_default_seat().get_pointer().get_position()
@@ -651,8 +655,20 @@ class Monitor(Gtk.Window):
             self.present()
             self.dialog_open = False
 
+    def paint(self, widget, cr):
+        cr.save()
+        cr.set_operator(cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.restore()
+        w, h = self.get_allocated_width(), self.get_allocated_height()
+        Gtk.render_background(self.get_style_context(), cr, 0, 0, w, h)
+        Gtk.render_frame(self.get_style_context(), cr, 0, 0, w, h)
+        return False
+
     def round_corners(self, widget, rect):
         # Give non-compositing X11 desktops the same silhouette and hit region.
+        if self.get_screen().is_composited():
+            return
         if not self.get_window() or (rect.width, rect.height) == getattr(self, "mask_size", None):
             return
         self.mask_size = (rect.width, rect.height)
