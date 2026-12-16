@@ -27,20 +27,17 @@ import { UpgradeStatusSchema } from "@getpaseo/protocol/installation-upgrades";
 import { DEMO_SERVER_ID } from "./scenario";
 
 /**
- * A simulated two-environment installation, "Demo Lab", so the demo shows the installation-wide
+ * A simulated Host installation, "Demo Lab", so the demo shows the installation-wide
  * settings: owner lock, environments, shared providers and their sign-in, skills, plugins and
  * profiles. Everything lives in memory for the page's lifetime. No request leaves the browser;
  * no credential, provider or installation stands behind any of it.
  */
-export const DEMO_DEV_SERVER_ID = "vorteo-demo-dev";
 const INSTALLATION_ID = "00000000-0000-4000-8000-00000000d3e0";
 const HOST_ENDPOINT = "demo-host.invalid:6767";
-const DEV_ENDPOINT = "demo-dev.invalid:6767";
 
 /** Each demo daemon's identity, keyed by server ID. */
 export const DEMO_SERVERS: Record<string, { hostname: string; primary: boolean }> = {
   [DEMO_SERVER_ID]: { hostname: "Host", primary: true },
-  [DEMO_DEV_SERVER_ID]: { hostname: "Dev", primary: false },
 };
 
 // --- Maintenance fixture (#720) --------------------------------------------------------------
@@ -49,7 +46,7 @@ const MAINTENANCE_FIXTURE_KEY = "vorteo:demo:maintenance";
 
 /**
  * A controlled maintenance scene for reviewing the progress display: a Host update holding new
- * work for two named threads and past its deadline, a Dev update running alongside it, and
+ * work for two named threads and past its deadline, and
  * public counts while locked. On only with `?maintenance=1`, so the regular demo is unchanged.
  */
 export function demoMaintenanceFixture(): boolean {
@@ -102,20 +99,6 @@ function fixtureRestartJobs(now: number) {
         error: null,
       },
     },
-    {
-      id: "7a000000-0000-4000-8000-000000000003",
-      revision: "7a000000-0000-4000-8000-000000000004",
-      target: "container-daemon",
-      reason: "Install the reviewed Dev update",
-      requestedBy: "container-agent",
-      createdAt: minutesAgo(now, 8),
-      expiresAt: minutesAgo(now, -90),
-      status: "running",
-      detail: "Installing",
-      approvedAt: minutesAgo(now, 6),
-      automaticDispatchAfter: minutesAgo(now, 6),
-      update,
-    },
   ];
 }
 
@@ -129,7 +112,6 @@ export function demoInstallation(origin: string): ExecutionInstallation {
     origin,
     environments: [
       { kind: "host", serverId: DEMO_SERVER_ID, endpoint: HOST_ENDPOINT, useTls: false },
-      { kind: "container", serverId: DEMO_DEV_SERVER_ID, endpoint: DEV_ENDPOINT, useTls: false },
     ],
   });
 }
@@ -147,13 +129,11 @@ interface DemoConnection {
   email: string | null;
   state: ConnectionState;
   accountSuffix: string;
-  /** From before the installation managed Codex: no setup record, so it can be adopted. */
-  legacy?: true;
 }
 
 /**
  * Claude has four connections (two working, one expired, one signed out) so "Reconnect expired"
- * appears; Codex has one working connection and one legacy connection the owner can adopt;
+ * appears; Codex has one working connection and one connection to reconnect;
  * OpenCode has a single signed-out connection.
  * Provider IDs match the sample usage in `usage.ts`.
  */
@@ -211,7 +191,6 @@ const CONNECTIONS: readonly DemoConnection[] = [
     email: "codex-personal@example.com",
     state: "connected",
     accountSuffix: "c07",
-    legacy: true,
   },
   {
     definitionId: "demo-opencode",
@@ -278,7 +257,6 @@ function accountId(connection: DemoConnection): string {
 function providerDefinition(connection: DemoConnection, order: number): InstallationProvider {
   const bindings = {
     [DEMO_SERVER_ID]: connection.providerId,
-    [DEMO_DEV_SERVER_ID]: connection.providerId,
   };
   // Explicitly on: without a choice, only connections the Host reports ready count as on.
   if (connection.providerType === "opencode")
@@ -287,14 +265,6 @@ function providerDefinition(connection: DemoConnection, order: number): Installa
       providerType: "opencode",
       bindings,
       policy: { order, enabled: true },
-    };
-  if (connection.legacy)
-    return {
-      id: connection.definitionId,
-      providerType: connection.providerType,
-      accountId: accountId(connection),
-      bindings,
-      policy: { label: connection.label, order, enabled: true },
     };
   return {
     id: connection.definitionId,
@@ -381,16 +351,7 @@ function createSettings(): InstallationSettings {
       },
       { id: "demo-terminal-python", name: "Python", command: "python3" },
     ],
-    // A few exceptions, so the environment dialogs show some turned off.
-    resourceExclusions: {
-      [DEMO_DEV_SERVER_ID]: {
-        browserTools: true,
-        pluginIds: ["calendar"],
-        skillIdentities: ["demo-skill-incident-summary"],
-        terminalProfileIds: ["demo-terminal-logs"],
-        metadataProviderIds: [],
-      },
-    },
+    resourceExclusions: {},
     projectPolicies: {},
   });
 }
@@ -468,20 +429,6 @@ interface DemoAttempt {
 const STARTING_MS = 900;
 const CODEX_WAIT_MS = 5000;
 const VERIFYING_MS = 1500;
-/** A demo adoption checks the Host, pins Dev's home, then waits for Dev to confirm. */
-const ADOPTION_STEPS: readonly [number, string][] = [
-  [1500, "verifying-host"],
-  [3000, "pinning"],
-  [7000, "projecting"],
-];
-const UNADOPTING_MS = 2000;
-
-interface DemoAdoption {
-  startedAt: number;
-  unadoptedAt: number | null;
-}
-const DEV_SYNC_MS = 4000;
-
 export interface OwnerSessionStore {
   read(): boolean;
   write(unlocked: boolean): void;
@@ -507,12 +454,9 @@ export class DemoCoordinator {
   private name: string | null = "Demo Lab";
   private attempts = new Map<string, DemoAttempt>();
   private attemptOrdinal = 0;
-  private adoptions = new Map<string, DemoAdoption>();
   private profilesRevision = 1;
   private profiles = createProfiles();
   private profileLibrary = createProfileLibrary();
-  /** When shared settings last changed; Dev applies them a few seconds later. */
-  private changedAt: number;
 
   /**
    * `session` keeps the owner unlocked across page reloads, as a real coordinator's session
@@ -523,7 +467,6 @@ export class DemoCoordinator {
     private readonly now: () => number = Date.now,
     private readonly session: OwnerSessionStore | null = null,
   ) {
-    this.changedAt = now();
     this.unlocked = session?.read() ?? false;
   }
 
@@ -572,7 +515,6 @@ export class DemoCoordinator {
       return ok({ installationId: INSTALLATION_ID, available: true, jobs: [] });
     return (
       this.profilesRoute(path, method, body) ??
-      this.adoptionRoute(path, body) ??
       this.signInRoute(path, body) ?? { status: 404, body: { error: "Not available in the demo." } }
     );
   }
@@ -588,17 +530,12 @@ export class DemoCoordinator {
   }
 
   private snapshot() {
-    // Dev applies each change a few seconds after the Host, so syncing shows and then clears.
-    const devPending = this.now() - this.changedAt < DEV_SYNC_MS;
     return InstallationSettingsSnapshotSchema.parse({
       version: 1,
       revision: this.revision,
       settings: this.settings,
       sources: {
         [DEMO_SERVER_ID]: { appliedRevision: this.revision, pendingRevision: null, error: null },
-        [DEMO_DEV_SERVER_ID]: devPending
-          ? { appliedRevision: this.revision - 1, pendingRevision: this.revision, error: null }
-          : { appliedRevision: this.revision, pendingRevision: null, error: null },
       },
     });
   }
@@ -615,7 +552,7 @@ export class DemoCoordinator {
     return InstallationProfilesSnapshotSchema.parse({
       version: 1,
       revision: this.profilesRevision,
-      sources: { [DEMO_SERVER_ID]: source, [DEMO_DEV_SERVER_ID]: source },
+      sources: { [DEMO_SERVER_ID]: source },
       providers: this.profiles,
       profileLibrary: this.profileLibrary,
     });
@@ -654,7 +591,7 @@ export class DemoCoordinator {
       selection,
       confirmationRequired: null,
     };
-    return { sources: { [DEMO_SERVER_ID]: status, [DEMO_DEV_SERVER_ID]: status } };
+    return { sources: { [DEMO_SERVER_ID]: status } };
   }
 
   /** One release the update check offered, waiting for the owner's approval. */
@@ -664,7 +601,7 @@ export class DemoCoordinator {
       detail: "A new release is ready to install.",
       repository: "example/vorteo",
       current: { sourceCommit: "a".repeat(40), release: "release-26.11.100" },
-      container: true,
+      container: false,
       upgrades: [
         {
           id: "00000000-0000-4000-8000-0000000000a1",
@@ -688,7 +625,6 @@ export class DemoCoordinator {
       return { status: 409, body: { error: "Shared settings changed." } };
     this.settings = InstallationSettingsSchema.parse({ ...this.settings, ...update.settings });
     this.revision += 1;
-    this.changedAt = this.now();
     return ok(this.snapshot());
   }
 
@@ -742,48 +678,12 @@ export class DemoCoordinator {
         signedIn: state !== "signed-out",
         needsSignIn: state === "expired",
         identity: state === "signed-out" ? null : { email: connection.email },
-        environments: [DEMO_SERVER_ID, DEMO_DEV_SERVER_ID].map((serverId) => ({
+        environments: [DEMO_SERVER_ID].map((serverId) => ({
           serverId,
           status: state === "connected" ? "ready" : "disconnected",
         })),
       },
     });
-  }
-
-  /** Legacy Codex accounts, each adoptable, with its adoption walking the real sequence. */
-  private legacyAccounts() {
-    return CONNECTIONS.filter((entry) => entry.legacy).map((entry) => ({
-      definitionId: entry.definitionId,
-      eligible: true,
-      reason: null,
-      adoption: this.adoptionView(entry.definitionId),
-    }));
-  }
-
-  private adoptionView(definitionId: string) {
-    const adoption = this.adoptions.get(definitionId);
-    if (!adoption) return null;
-    const now = this.now();
-    const view = {
-      error: null,
-      startedAt: adoption.startedAt,
-      projectedAt: null as number | null,
-      renewedAt: null,
-      provenAt: null,
-      copyForgottenAt: null,
-      restored: null as { copyAgeMs: number; mayNeedSignIn: true } | null,
-    };
-    if (adoption.unadoptedAt !== null) {
-      if (now - adoption.unadoptedAt < UNADOPTING_MS) return { ...view, status: "unadopting" };
-      return {
-        ...view,
-        status: "unadopted",
-        restored: { copyAgeMs: adoption.unadoptedAt - adoption.startedAt, mayNeedSignIn: true },
-      };
-    }
-    const step = ADOPTION_STEPS.find(([until]) => now - adoption.startedAt < until);
-    if (step) return { ...view, status: step[1] };
-    return { ...view, status: "adopted", projectedAt: adoption.startedAt + 7000 };
   }
 
   private signInRoute(path: string, body: unknown): DemoReply | null {
@@ -792,29 +692,6 @@ export class DemoCoordinator {
     return signIn
       ? this.signIn(signIn[1] === "codex/signin" ? "codex" : "claude", signIn[2], body)
       : null;
-  }
-
-  private adoptionRoute(path: string, body: unknown): DemoReply | null {
-    if (path === "owner/codex/signin/adoptions") return ok({ definitions: this.legacyAccounts() });
-    const adoption = /^owner\/codex\/signin\/(adopt|unadopt)$/.exec(path);
-    return adoption ? this.changeAdoption(adoption[1] === "adopt", body) : null;
-  }
-
-  private changeAdoption(adopt: boolean, body: unknown): DemoReply {
-    const definitionId = readString(body, "definitionId") ?? "";
-    if (!CONNECTIONS.some((entry) => entry.legacy && entry.definitionId === definitionId))
-      return { status: 409, body: { error: "Unknown connection." } };
-    const current = this.adoptionView(definitionId);
-    if (adopt) {
-      if (!current || current.status === "unadopted")
-        this.adoptions.set(definitionId, { startedAt: this.now(), unadoptedAt: null });
-    } else {
-      const adoption = this.adoptions.get(definitionId);
-      if (!adoption || adoption.unadoptedAt !== null)
-        return { status: 409, body: { error: "Nothing to un-adopt." } };
-      adoption.unadoptedAt = this.now();
-    }
-    return ok({ adoption: this.adoptionView(definitionId) });
   }
 
   /** The attempt's state, derived from elapsed time so polling walks the real sequence. */

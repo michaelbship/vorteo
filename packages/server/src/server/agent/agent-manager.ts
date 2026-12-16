@@ -11213,8 +11213,7 @@ export class AgentManager {
       type: "notification",
       id: `migrated-from-dev:${agentId}`,
       level: "info",
-      message:
-        "This conversation's history was written inside the Dev container; it continues under this Host account.",
+      message: "This imported conversation continues under this Host account.",
     });
   }
 

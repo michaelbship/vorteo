@@ -1037,7 +1037,7 @@ export class InstallationPanelModel {
     const current = this.state.jobs.find((item) => item.id === job.id);
     if (!current || current.revision !== job.revision) {
       this.publish({
-        error: "Dev request changed. Refresh before preparing repair.",
+        error: "Container request changed. Refresh before preparing repair.",
       });
       return;
     }
@@ -1048,7 +1048,7 @@ export class InstallationPanelModel {
       if (!this.isCurrent(generation)) return;
       this.publish({
         notice:
-          "Dev repair preparation started. Review the resulting source before installation; no restart is approved.",
+          "Container repair preparation started. Review the resulting source before installation; no restart is approved.",
       });
       await this.refresh();
     } catch (error) {
@@ -1215,13 +1215,14 @@ export function delegationOverdueNote(job: RestartJob): string | null {
 export function restartBannerTitle(job: RestartJob): string {
   if (job.delegatedTo) return `Being handled by ${job.delegatedTo}`;
   if (job.factoryRuntimePlanSha256) {
-    if (job.status === "running") return "Adopting Factory startup on Dev";
-    if (job.finishCurrentTurns) return "Dev finishing turns for Factory adoption";
+    if (job.status === "running") return "Adopting Factory startup in the legacy container";
+    if (job.finishCurrentTurns) return "Legacy container finishing turns for Factory adoption";
     if (job.status === "approved") return "Factory startup adoption queued";
     return "Factory startup adoption needs review";
   }
   const target =
-    restartOperationView(job)?.target ?? (job.target === "host" ? "Host daemon" : "Dev daemon");
+    restartOperationView(job)?.target ??
+    (job.target === "host" ? "Host daemon" : "Legacy container daemon");
   if (job.status === "running") {
     return job.update || job.sourceBatch ? `Updating ${target}` : `Restarting ${target}`;
   }
@@ -1250,7 +1251,7 @@ export function restartRepairGuidance(job: RestartJob): string | null {
   if (!restartBlockingReason(job)) return null;
   if (job.target === "host")
     return "The requesting agent must repair this update before you can approve it. Leave it queued for repair, or choose Cancel update if you no longer want it. Your running version is unchanged.";
-  return "On a compatible coordinator, Prepare Dev repair captures the installed Host source and preserves queued contributions for a new installation review. Otherwise the requesting agent must correct the source. You can cancel the update; your running version is unchanged.";
+  return "On a compatible coordinator, Prepare container repair captures the installed Host source and preserves queued contributions for a new installation review. Otherwise the requesting agent must correct the source. You can cancel the update; your running version is unchanged.";
 }
 
 /**
@@ -1320,8 +1321,8 @@ export function restartRequestSummary(job: RestartJob): string {
   if (dev || job.requestedBy === "container-agent") {
     const origin =
       dev && job.requestedBy !== "container-agent"
-        ? "Includes a Dev container request"
-        : "Requested by a Dev container";
+        ? "Includes a legacy container request"
+        : "Requested by a legacy container";
     const review = job.status === "pending" ? "; your approval is required" : "";
     return `${origin}${review}. ${reason}`;
   }

@@ -397,7 +397,7 @@ export function SharedSkillCatalog() {
         )}
         {installation?.environments.map((environment) => (
           <Text key={environment.serverId} style={settingsStyles.rowHint}>
-            {environment.kind === "host" ? "Host" : "Dev container"}:{" "}
+            {environment.kind === "host" ? "Host" : "Legacy container"}:{" "}
             {environmentStatus(data?.sources[environment.serverId])}
           </Text>
         ))}

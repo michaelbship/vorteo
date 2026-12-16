@@ -34,6 +34,10 @@ export class HostError extends Error {
     super(message);
   }
 }
+function retiredSource(source: HostSummary["source"]): boolean {
+  return source.id === "owner" && source.key === "vorteo-installation-dev";
+}
+
 const SavedSchema = HostSummarySchema.extend({ connection: z.string() });
 type Saved = z.infer<typeof SavedSchema>;
 export interface HostActor {
@@ -54,6 +58,8 @@ interface Route {
 export class ConnectedHosts {
   private readonly budget = new HostTransportBudget();
   private rows: Saved[] = [];
+  // Keep the old coordinator's connection available for rollback, never for delegation.
+  private retired: Saved[] = [];
   private readonly live = new Map<string, Live>();
   private readonly routes = new Set<Route>();
   private readonly listeners = new Set<() => void>();
@@ -77,6 +83,8 @@ export class ConnectedHosts {
         throw new Error("Cannot read saved connected hosts", { cause: error });
     }
     if (this.closed) return;
+    this.retired = this.rows.filter((row) => retiredSource(row.source));
+    this.rows = this.rows.filter((row) => !retiredSource(row.source));
     for (const row of this.rows) {
       row.status = row.enabled ? "connecting" : "disabled";
       row.nextRetryAt = null;
@@ -101,7 +109,7 @@ export class ConnectedHosts {
     await mkdir(this.home, { recursive: true });
     const temp = join(this.home, `.hosts-${randomUUID()}.tmp`);
     try {
-      await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
+      await writeFile(temp, JSON.stringify([...rows, ...this.retired]), { mode: 0o600 });
       await rename(temp, join(this.home, "hosts.json"));
     } finally {
       await rm(temp, { force: true });
@@ -125,6 +133,8 @@ export class ConnectedHosts {
       input = HostAddSchema.parse(input);
       const target = parseHostTarget(input.connection);
       const source = { id: actor.sourceId, key: input.sourceKey ?? randomUUID() };
+      if (retiredSource(source))
+        throw new HostError("source_conflict", "This installation connection is retired.");
       const existing = this.rows.find(
         (row) => row.source.id === source.id && row.source.key === source.key,
       );

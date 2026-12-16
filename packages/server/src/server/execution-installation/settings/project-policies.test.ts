@@ -39,7 +39,7 @@ test("workspace creation is refused only in the environment a project excludes",
     join(project, "docs"),
   );
   await expect(refusal).rejects.toBeInstanceOf(ProjectPolicyRefusal);
-  await expect(refusal).rejects.toThrow("excluded from the Dev container environment");
+  await expect(refusal).rejects.toMatchObject({ field: "excludedEnvironments" });
   await expect(
     assertWorkspaceEnvironment(daemonConfig("host", project), project),
   ).resolves.toBeUndefined();

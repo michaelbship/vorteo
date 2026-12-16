@@ -77,7 +77,7 @@ function WorkspaceTabPresentationResolverInner({
   );
   let environmentLabel = hosts.find((host) => host.serverId === executionServerId)?.label ?? "";
   if (installationEnvironment)
-    environmentLabel = installationEnvironment.kind === "host" ? "Host" : "Dev container";
+    environmentLabel = installationEnvironment.kind === "host" ? "Host" : "Legacy container";
   const showEnvironment = tab.kind === "agent" && hosts.length > 1;
   const descriptor = registration.useDescriptor(tab.target as never, {
     serverId: tab.target.environment?.serverId ?? serverId,

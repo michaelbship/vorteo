@@ -1,3 +1,5 @@
+import * as installationPolicy from "@/execution-installation/policy";
+import { validateExecutionInstallation } from "@getpaseo/protocol/execution-installation";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppStateStatus } from "react-native";
@@ -3476,6 +3478,50 @@ describe("HostRuntimeStore", () => {
     }
   });
 
+  it("keeps a saved container offline after migration removes its descriptor", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    const retired = makeHost({ serverId: "srv_retired" });
+    const other = makeHost({ serverId: "srv_other" });
+    await storage.setItem("@paseo:e2e", "1");
+    await storage.setItem("@paseo:daemon-registry", JSON.stringify([retired, other]));
+    const host = {
+      kind: "host",
+      serverId: "srv_host",
+      endpoint: "host.example.test",
+      useTls: true,
+    };
+    const container = {
+      kind: "container",
+      serverId: retired.serverId,
+      endpoint: "retired.example.test",
+      useTls: true,
+    };
+    const read = vi.spyOn(installationPolicy, "readExecutionInstallation");
+    try {
+      for (const environments of [[host, container], [host]]) {
+        read.mockReturnValue(
+          validateExecutionInstallation({
+            version: 1,
+            installationId: "3386c661-7e90-4e01-abf7-e7ca3b9fca00",
+            origin: "https://owner.example.test",
+            environments,
+          }),
+        );
+        const store = createAppearanceStore(storage);
+        try {
+          await store.boot();
+          expect(store.getHosts().map((item) => item.serverId)).toEqual([other.serverId]);
+          await store.setHostColor(other.serverId, "teal");
+          expect(await storage.getItem("@paseo:daemon-registry")).toContain(retired.serverId);
+        } finally {
+          store.syncHosts([]);
+        }
+      }
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it.each([
     { endpoint: "container.example.test", useTls: true, expected: "container.example.test:443" },
     { endpoint: "localhost", useTls: false, expected: "localhost:80" },
@@ -3485,61 +3531,47 @@ describe("HostRuntimeStore", () => {
       useTls: true,
       expected: "container.example.test:7443",
     },
-  ])(
-    "installs both environments with endpoint $endpoint",
-    async ({ endpoint, useTls, expected }) => {
-      const store = new HostRuntimeStore({
-        deps: {
-          createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-          connectToDaemon: async ({ host }) => ({
-            client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-            serverId: host.serverId,
-            hostname: host.label ?? null,
-          }),
-          getClientId: async () => "cid_test_runtime",
+  ])("installs only the Host with endpoint $endpoint", async ({ endpoint, useTls, expected }) => {
+    const store = new HostRuntimeStore({
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host }) => ({
+          client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+          serverId: host.serverId,
+          hostname: host.label ?? null,
+        }),
+        getClientId: async () => "cid_test_runtime",
+      },
+    });
+    try {
+      await store.installExecutionEnvironments([
+        {
+          kind: "container",
+          serverId: "srv_container",
+          endpoint: "retired.example.test",
+          useTls: true,
+          password: "guest-secret",
         },
-      });
-      try {
-        await store.installExecutionEnvironments([
-          {
-            kind: "container",
-            serverId: "srv_container",
-            endpoint,
-            useTls,
-            password: "guest-secret",
-          },
-          {
-            kind: "host",
-            serverId: "srv_host",
-            endpoint: "host.example.test:44445",
-            useTls: true,
-            password: "host-secret",
-          },
-        ]);
-        expect(store.getHosts()).toEqual(
-          expect.arrayContaining([
-            expect.objectContaining({
-              serverId: "srv_container",
-              password: "guest-secret",
-              connections: [expect.objectContaining({ endpoint: expected, useTls })],
-            }),
-            expect.objectContaining({
-              serverId: "srv_host",
-              password: "host-secret",
-              connections: [
-                expect.objectContaining({
-                  endpoint: "host.example.test:44445",
-                  useTls: true,
-                }),
-              ],
-            }),
-          ]),
-        );
-      } finally {
-        store.syncHosts([]);
-      }
-    },
-  );
+        {
+          kind: "host",
+          serverId: "srv_host",
+          endpoint,
+          useTls,
+          password: "host-secret",
+        },
+      ]);
+      expect(store.getHosts().some(({ serverId }) => serverId === "srv_container")).toBe(false);
+      expect(store.getHosts()).toContainEqual(
+        expect.objectContaining({
+          serverId: "srv_host",
+          password: "host-secret",
+          connections: [expect.objectContaining({ endpoint: expected, useTls })],
+        }),
+      );
+    } finally {
+      store.syncHosts([]);
+    }
+  });
 
   it("upsertDirectConnection stores SSL on the connection and password on the host", async () => {
     const store = new HostRuntimeStore({

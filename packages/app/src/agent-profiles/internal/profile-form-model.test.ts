@@ -94,7 +94,7 @@ it("defaults a new shared profile to a model supported in every included environ
   model.setModel("claude-opus-5-5", { label: "Opus 5.5" });
   expect(model.getState().modelId).toBe("claude-opus-5-5");
   expect(model.getState().compatibilityWarnings).toEqual([
-    "Dev container does not support this model.",
+    "Legacy container does not support this model.",
   ]);
 });
 
@@ -115,7 +115,7 @@ it("waits for verified shared capabilities and preserves an explicit choice thro
   expect(model.getState().modelId).toBe("");
   expect(model.getState().canSubmit).toBe(false);
   expect(model.getState().compatibilityWarnings).toEqual([
-    "Dev container model compatibility is unknown.",
+    "Legacy container model compatibility is unknown.",
   ]);
   model.setModel("claude-haiku-4-5", { label: "Haiku 4.5" });
   expect(model.getState().canSubmit).toBe(true);
@@ -218,7 +218,7 @@ it("preserves a saved reference valid through advertised aliases in both environ
   });
   expect(model.getState().submitValue?.model).toBe("opus");
   expect(model.getState().compatibilityWarnings).toEqual([
-    "Dev container does not support this model.",
+    "Legacy container does not support this model.",
   ]);
 });
 
@@ -242,7 +242,7 @@ it("retains saved unsupported models and checks only explicitly included environ
   });
   expect(model.getState().compatibilityWarnings).toEqual([
     "Host does not support this model.",
-    "Dev container model compatibility is unknown.",
+    "Legacy container model compatibility is unknown.",
   ]);
   expect(model.getState().submitValue?.model).toBe("retired-model");
   model.setExcludedEnvironments(["container"]);

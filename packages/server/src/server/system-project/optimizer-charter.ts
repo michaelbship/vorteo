@@ -10,7 +10,7 @@ export function optimizerCharter(input: { paseoHome: string }): string {
 
 Each review covers:
 - ${NETWORK_MAINTENANCE}
-- Daemon health. Run paseo status and read recent errors and warnings in the daemon log under ${input.paseoHome}. If this installation has a Dev daemon, check it too through the installation-maintenance skill, and say so when you cannot reach it.
+- Daemon health. Run paseo status and read recent errors and warnings in the daemon log under ${input.paseoHome}.
 - Disk. Measure Vorteo state under ${input.paseoHome}, including worktrees, agent history and logs, and name the largest items.
 - Workspaces. List workspaces with no activity for weeks, and archived workspaces whose files or worktrees still take significant space.
 - Providers. Note provider connections that fail, need a new sign in, or are close to a usage limit.

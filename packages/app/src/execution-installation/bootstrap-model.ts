@@ -416,9 +416,9 @@ export function preclaimRecoveryNeedsAttention(request: BootstrapRecoveryRequest
 export function recoveryTargetDescription(request: BootstrapRecoveryRequest): string {
   const { plan } = request;
   if (plan.operation === "bootstrap-claimed-recovery")
-    return `Prevent the stalled operation from dispatching and stop only its reviewed executor, PID ${plan.executor.identity.pid}. Preserve its original approval and recovery history. The selected coordinator and configuration stay in place. Host and Dev tasks keep running.`;
+    return `Prevent the stalled operation from dispatching and stop only its reviewed executor, PID ${plan.executor.identity.pid}. Preserve its original approval and recovery history. The selected coordinator and configuration stay in place. Running tasks continue.`;
   const action = plan.ownerCancellation
     ? `Preserve owner cancellation ${plan.ownerCancellation.revision} recorded ${plan.ownerCancellation.decisionAt} for operation ${plan.original.id}`
     : `Cancel original operation ${plan.original.id}`;
-  return `${action} and stop only its reviewed executor, PID ${plan.executor.identity.pid}. The selected coordinator and configuration stay in place. Host and Dev tasks keep running.`;
+  return `${action} and stop only its reviewed executor, PID ${plan.executor.identity.pid}. The selected coordinator and configuration stay in place. Running tasks continue.`;
 }

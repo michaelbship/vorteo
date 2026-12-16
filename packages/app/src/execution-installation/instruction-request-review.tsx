@@ -115,7 +115,7 @@ export function InstructionRequestReview({
             accessibilityRole="header"
             testID={`instruction-${request.id}-headline`}
           >
-            {`A ${fromDev ? "Dev" : "Host"} agent ${HEADLINE[effect]}`}
+            {`A ${fromDev ? "Legacy container" : "Host"} agent ${HEADLINE[effect]}`}
           </Text>
           {stale ? <StatusBadge label="Stale" variant="muted" /> : null}
         </View>
@@ -136,8 +136,8 @@ export function InstructionRequestReview({
         <Alert
           size="sm"
           variant="error"
-          title="Sent from Dev, which is not trusted"
-          description="Dev agents can be misled by the code and pages they read. Check every line before you apply this."
+          title="Sent from an untrusted legacy container"
+          description="Container agents can be misled by the code and pages they read. Check every line before you apply this."
         />
       ) : null}
 
@@ -155,7 +155,7 @@ export function InstructionRequestReview({
         <Fact
           label="Sent from"
           testID={`instruction-${request.id}-source`}
-          value={fromDev ? "Dev" : "Host"}
+          value={fromDev ? "Legacy container" : "Host"}
           note={fromDev ? "Confirmed by Vorteo. Not trusted." : "Confirmed by Vorteo"}
         />
         <Fact

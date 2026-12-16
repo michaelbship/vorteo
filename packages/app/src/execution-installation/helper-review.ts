@@ -57,14 +57,14 @@ export function helperReviewSummary(
   if (job.stage === "recovered")
     return "The installed helper is verified. The earlier failure remains in history.";
   if (job.status === "running")
-    return "Installing and verifying the approved helper. Host and Dev agents keep running.";
+    return "Installing and verifying the approved helper. Running agents continue.";
   if (job.status === "succeeded") return "The approved helper is installed and verified.";
   if (job.status === "rejected") return "Helper installation was canceled.";
   if (job.status === "failed")
     return "Preparation failed. Correct the artifact and submit a new request.";
   if (job.operation === "native-helper-rollback")
-    return "Restore the reviewed helper release. Host and Dev agents keep running; browser permissions stay unchanged.";
-  return "Install the reviewed helper. Host and Dev agents keep running; browser permissions stay unchanged.";
+    return "Restore the reviewed helper release. Running agents continue; browser permissions stay unchanged.";
+  return "Install the reviewed helper. Running agents continue; browser permissions stay unchanged.";
 }
 
 function nativeMaintenanceCount(value: RestartSummary["nativeHelper"]): number {

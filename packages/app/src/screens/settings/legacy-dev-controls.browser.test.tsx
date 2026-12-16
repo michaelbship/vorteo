@@ -7,7 +7,6 @@ import type { DevEnvironmentStatus } from "@getpaseo/protocol/dev-environment";
 const fixture = vi.hoisted(() => ({
   readDev: vi.fn<() => Promise<DevEnvironmentStatus>>(),
   changeDev: vi.fn<(input: unknown) => Promise<DevEnvironmentStatus>>(),
-  confirm: vi.fn<() => Promise<boolean>>(),
 }));
 
 const ownerClient = {
@@ -27,12 +26,9 @@ vi.mock("@/execution-installation/settings-status", () => ({
   InstallationSettingsStatus: () => null,
 }));
 
-vi.mock("@/utils/confirm-dialog", () => ({
-  confirmDialog: () => fixture.confirm(),
-}));
-
 vi.mock("./dev-migration-wizard", () => ({
-  DevMigrationWizard: () => null,
+  DevMigrationWizard: ({ visible }: { visible: boolean }) =>
+    visible ? <div data-testid="wizard-open" /> : null,
 }));
 
 vi.mock("./execution-nodes-section", () => ({
@@ -78,7 +74,6 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   fixture.readDev.mockReset();
   fixture.changeDev.mockReset();
-  fixture.confirm.mockReset();
   await page.viewport(1280, 800);
 });
 
@@ -98,46 +93,16 @@ async function mountWorkersPane() {
   return container;
 }
 
-test("Workers legacy Dev card preserves Ignore, Resume, Retry, and confirmed Remove controls", async () => {
-  const active: DevEnvironmentStatus = {
-    state: "active",
-    revision: "r1",
-    containerName: "workshop-dev",
-  };
-  fixture.readDev.mockResolvedValue(active);
-  fixture.changeDev
-    .mockResolvedValueOnce({ ...active, state: "ignored", revision: "r2" })
-    .mockResolvedValueOnce({ ...active, state: "removing", revision: "r3" })
-    .mockResolvedValueOnce({ ...active, state: "active", revision: "r4" })
-    .mockResolvedValueOnce({ state: "removed", revision: "r5" });
-  fixture.confirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-
-  await mountWorkersPane();
-  const choose = async (action: string) => {
-    await page.getByTestId("settings-dev-environment-trigger").click();
-    await page.getByTestId(`settings-dev-environment-${action}`).click();
-  };
-
-  await choose("ignore");
-  await choose("resume");
-  // State is now "removing", so Retry change must be available.
-  await choose("retry");
-  // Cancelled remove does not call changeDev; confirmed remove does.
-  await choose("remove");
-  expect(fixture.changeDev).toHaveBeenCalledTimes(3);
-  await choose("remove");
-  await expect
-    .poll(() => fixture.changeDev.mock.calls.map(([input]) => input))
-    .toEqual([
-      { action: "ignore", revision: "r1" },
-      { action: "resume", revision: "r2" },
-      { action: "retry", revision: "r3" },
-      { action: "remove", revision: "r4", confirmRemoval: true },
-    ]);
-  await expect
-    .element(page.getByTestId("settings-dev-environment-trigger"))
-    .toHaveTextContent("Removed");
-});
+test.each(["active", "ignored", "removing"] as const)(
+  "the assistant handles %s containers without a direct lifecycle action",
+  async (state) => {
+    fixture.readDev.mockResolvedValue({ state, revision: "r1" });
+    await mountWorkersPane();
+    await page.getByTestId("settings-migrate-dev-btn").click();
+    await expect.element(page.getByTestId("wizard-open")).toBeInTheDocument();
+    expect(fixture.changeDev).not.toHaveBeenCalled();
+  },
+);
 
 test("Workers pane shows no legacy Dev card when Dev is not-installed", async () => {
   fixture.readDev.mockResolvedValue({ state: "not-installed", revision: "r0" });

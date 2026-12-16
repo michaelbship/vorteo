@@ -100,19 +100,18 @@ it("keeps a pending update unavailable and enables its retry after failure", () 
 // #639: a Health Fix opens the Details holding its card once. The reveal is consumed, so
 // collapsing the Details afterwards, or a later render, does not open them again.
 it("opens Details once per Health reveal aimed at its environment", () => {
-  const row = (name: "Host" | "Dev") => ({
+  const row = (name: "Host") => ({
     name,
     status: "attention" as const,
     action: null,
     onAction: vi.fn(),
     details: <span>{`${name} card`}</span>,
   });
-  const { rerender } = render(<SystemView environments={[row("Host"), row("Dev")]} />);
+  const { rerender } = render(<SystemView environments={[row("Host")]} />);
   act(() => revealHealthCard("broker", "host"));
   expect(screen.queryByText("Host card")).not.toBeNull();
-  expect(screen.queryByText("Dev card")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Host" }));
   expect(screen.queryByText("Host card")).toBeNull();
-  rerender(<SystemView environments={[row("Host"), row("Dev")]} />);
+  rerender(<SystemView environments={[row("Host")]} />);
   expect(screen.queryByText("Host card")).toBeNull();
 });

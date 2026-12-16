@@ -92,7 +92,11 @@ const COMMANDS = {
         source: values.source,
         revision: values.revision,
       });
-    else result = await createPlan(readJsonFile(values.answers, "answers"), context);
+    else {
+      result = await createPlan(readJsonFile(values.answers, "answers"), context);
+      if (result.plan.kind === "new" && result.plan.devContainer)
+        throw new Error("New installations use the Host. Link a Node after installation.");
+    }
     if (values.json) pretty(result);
     else write((result.summary ?? [`Nothing to change: ${result.comparison}.`]).join("\n") + "\n");
     return 0;

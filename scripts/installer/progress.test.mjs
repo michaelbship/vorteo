@@ -223,13 +223,13 @@ test("demo walks every installation step with five minutes of simulated build ti
       output += text;
     },
     interactive: false,
-    ask: async (_prompt, id, fallback) => (id === "dev-container" ? "yes" : fallback),
+    ask: async (_prompt, _id, fallback) => fallback,
     wait: async (ms) => {
       if (ms !== 250) buildWait += ms;
     },
   });
   assert.equal(buildWait, 300_000);
-  for (const step of planSteps({ devContainer: true, adopt: false, remote: "tailscale" }))
+  for (const step of planSteps({ devContainer: false, adopt: false, remote: "tailscale" }))
     assert.ok(output.includes(STEP_TITLES[step]), step);
   assert.ok(output.includes("Nothing was changed"));
   let waited = false;

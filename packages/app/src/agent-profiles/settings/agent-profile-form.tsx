@@ -200,7 +200,7 @@ function AvailabilityField({
   state: AgentProfileFormState;
   model: AgentProfileFormModel;
 }) {
-  const label = kind === "host" ? "Host" : "Dev";
+  const label = kind === "host" ? "Host" : "Legacy container";
   const onChange = useCallback(
     (enabled: boolean) =>
       model.setExcludedEnvironments(

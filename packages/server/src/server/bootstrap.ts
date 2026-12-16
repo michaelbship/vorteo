@@ -2703,7 +2703,6 @@ export async function createPaseoDaemon(
       }),
     profileProvider: (profileId) => profileProvider(profileId, daemonConfigStore.get()),
     accounts: factoryAccounts,
-    hosts: factoryHosts,
     schedules: scheduleService,
     onWorkspacesChanged: (workspaceIds) => void emitWorkspaceUpdatesExternal(workspaceIds),
     logger,

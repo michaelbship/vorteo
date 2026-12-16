@@ -36,7 +36,7 @@ export async function previewInstallationSkills(
 }
 
 function removalLabel(environment: InstallationEnvironment, name: string): string {
-  const label = environment.kind === "host" ? "Host" : "Dev container";
+  const label = environment.kind === "host" ? "Host" : "Legacy container";
   return `${label}: ${name}`;
 }
 
