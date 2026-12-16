@@ -202,7 +202,11 @@ export function AgentHistoryTracks({
   agentId: string;
   cwd: string;
 }) {
-  const subagentRows = useSubagentsForParent({ serverId, parentAgentId: agentId });
+  const subagentRows = useSubagentsForParent({
+    serverId,
+    parentAgentId: agentId,
+    includeWorkspaceThreads: true,
+  });
   const tasks = useSessionStore((state) => {
     const session = state.sessions[serverId];
     // The daemon snapshot includes the latest checklist even outside the loaded timeline window.

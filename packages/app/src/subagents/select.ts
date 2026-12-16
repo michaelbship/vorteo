@@ -12,6 +12,7 @@ import type { ManagedSubagentLookup } from "./archive-finished";
 import type { AgentProfile, ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import { presetNickname } from "@/agent-profiles/nickname";
 import { useAgentProfiles } from "@/agent-profiles/internal/use-agent-profiles";
+import { deriveWorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
 
 export interface PaseoSubagentRow {
   kind: "paseo";
@@ -44,6 +45,13 @@ export interface PaseoSubagentRow {
   lastActivityAt?: Agent["lastActivityAt"] | null;
   /** When the worker last received a message; it changes with each new run, even in one state. */
   lastUserMessageAt?: Agent["lastUserMessageAt"];
+  /**
+   * False for a thread listed because it shares the workspace, not because this thread started
+   * it. It opens from the row, but it is not this thread's to detach, archive or clear.
+   */
+  ownWorker?: boolean;
+  /** The thread the card is shown in. It is listed so the card names every thread. */
+  current?: boolean;
 }
 
 export interface ProviderSubagentRow {
@@ -82,6 +90,8 @@ interface SelectSubagentsParams {
   parentAgentId: string;
   /** Select children of this provider subagent instead of children of the managed agent. */
   providerParentSubagentId?: string;
+  /** Also list the other threads of the parent's workspace (the Threads card). */
+  includeWorkspaceThreads?: boolean;
 }
 
 const EMPTY_SUBAGENT_ROWS: SubagentRow[] = [];
@@ -215,7 +225,7 @@ function toSubagentRow(
   agent: Agent,
   profiles: readonly AgentProfile[],
   index: ChildIndex,
-): SubagentRow {
+): PaseoSubagentRow {
   const definition = profiles.find((profile) => profile.id === agent.profile?.id);
   const profileCode = agent.profile
     ? presetNickname({ name: agent.profile.name, nickname: definition?.nickname })
@@ -293,13 +303,64 @@ export function selectSubagentsForParent(
 ): SubagentRow[] {
   const index = buildChildIndex(state, pendingArchiveIds);
   const children = index(params.serverId, params.parentAgentId);
-  if (children.length === 0) {
+  const others = params.includeWorkspaceThreads
+    ? otherWorkspaceThreads(state, params, children, pendingArchiveIds)
+    : EMPTY_CHILD_AGENTS;
+  if (children.length === 0 && others.length === 0) {
+    // Only the open thread, at most: the card stays hidden.
     return EMPTY_SUBAGENT_ROWS;
   }
   const rows: SubagentRow[] = children.map((agent) => toSubagentRow(state, agent, profiles, index));
+  for (const agent of others) {
+    rows.push({ ...toSubagentRow(state, agent, profiles, index), ownWorker: false });
+  }
+  if (params.includeWorkspaceThreads) {
+    // The Threads card names every thread of the workspace, the open one included, so it reads
+    // the same from any of them. A workspace with a single thread has nothing to list.
+    const open = state.sessions[params.serverId]?.agents.get(params.parentAgentId);
+    if (open && !open.archivedAt) {
+      rows.push({
+        ...toSubagentRow(state, open, profiles, index),
+        ownWorker: false,
+        current: true,
+      });
+    }
+    if (rows.length < 2) return EMPTY_SUBAGENT_ROWS;
+  }
 
   rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
   return rows;
+}
+
+/**
+ * The other unarchived threads of the parent's workspace: every thread the workspace shows as
+ * its own (run there, or grouped under it), except the parent itself and its own workers, which
+ * are already listed. Read from the parent's host only, where the workspace lives.
+ */
+function otherWorkspaceThreads(
+  state: SessionStoreSnapshot,
+  params: SelectSubagentsParams,
+  children: readonly Agent[],
+  pendingArchiveIds: ReadonlySet<string>,
+): readonly Agent[] {
+  const session = state.sessions[params.serverId];
+  const parent = session?.agents.get(params.parentAgentId);
+  if (!session || !parent?.workspaceId) return EMPTY_CHILD_AGENTS;
+  const { activeAgentIds } = deriveWorkspaceAgentVisibility({
+    sessionAgents: session.agents,
+    workspaceId: parent.workspaceId,
+    workspaces: session.workspaces,
+  });
+  const listed = new Set(children.map((child) => parentKey(child.serverId, child.id)));
+  const others: Agent[] = [];
+  for (const agentId of activeAgentIds) {
+    if (agentId === params.parentAgentId) continue;
+    const key = parentKey(params.serverId, agentId);
+    if (listed.has(key) || pendingArchiveIds.has(key)) continue;
+    const agent = session.agents.get(agentId);
+    if (agent) others.push(agent);
+  }
+  return others;
 }
 
 /** Managed children of the parent that `isActiveSubagent` would count, without building rows. */
@@ -346,6 +407,7 @@ export function createSubagentsForParentSelector(
   profiles: readonly AgentProfile[] = [],
 ): (state: SessionStoreSnapshot) => SubagentRow[] {
   let previousAgents: Array<[string, Map<string, Agent>, boolean]> = [];
+  let previousWorkspaces: unknown = undefined;
   let previousRows: SubagentRow[] | null = null;
 
   return (state) => {
@@ -358,8 +420,13 @@ export function createSubagentsForParentSelector(
           boolean,
         ],
     );
+    // Workspace grouping decides which threads the workspace shows as its own.
+    const workspaces = params.includeWorkspaceThreads
+      ? state.sessions[params.serverId]?.workspaces
+      : undefined;
     if (
       previousRows &&
+      workspaces === previousWorkspaces &&
       agents.length === previousAgents.length &&
       agents.every(
         ([serverId, map, mainRule], index) =>
@@ -373,6 +440,7 @@ export function createSubagentsForParentSelector(
 
     const rows = selectSubagentsForParent(state, params, pendingArchiveIds, profiles);
     previousAgents = agents;
+    previousWorkspaces = workspaces;
     if (!previousRows || !equal(previousRows, rows)) {
       previousRows = rows;
     }
@@ -506,16 +574,16 @@ export function useSubagentsForParent(params: SelectSubagentsParams): SubagentRo
     () => [...(profiles ?? []), ...legacyProfiles],
     [profiles, legacyProfiles],
   );
-  const { serverId, parentAgentId } = params;
+  const { serverId, parentAgentId, includeWorkspaceThreads } = params;
   const pendingArchiveIds = usePendingArchiveAgentKeys();
   const selectPaseoRows = useMemo(
     () =>
       createSubagentsForParentSelector(
-        { serverId, parentAgentId },
+        { serverId, parentAgentId, includeWorkspaceThreads },
         pendingArchiveIds,
         profileDefinitions,
       ),
-    [serverId, parentAgentId, pendingArchiveIds, profileDefinitions],
+    [serverId, parentAgentId, includeWorkspaceThreads, pendingArchiveIds, profileDefinitions],
   );
   const paseoRows = useStoreWithEqualityFn(useSessionStore, selectPaseoRows, equal);
   const supported = useProviderSubagentsRefresh(serverId, parentAgentId);

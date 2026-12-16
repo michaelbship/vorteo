@@ -1891,6 +1891,42 @@ describe("workspace-layout-store actions", () => {
     expect(findPaneContainingTab(layout.root, tabId as string)?.id).toBe("explorer");
   });
 
+  it("opens the most recent thread in a workspace that has no tab, and nothing beside a tab the user has", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    const snapshot = {
+      agentsHydrated: true,
+      terminalsHydrated: true,
+      activeAgentIds: ["agent-1", "agent-2"],
+      // Most recently active first.
+      autoOpenAgentIds: ["agent-2", "agent-1"],
+      standaloneTerminalIds: [],
+    };
+    const openThreads = () =>
+      collectAllTabs(workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey].root)
+        .filter((tab) => tab.target.kind === "agent")
+        .map((tab) => tab.tabId);
+
+    // Threads not known yet: nothing is opened on a guess.
+    store.reconcileTabs(workspaceKey, { ...snapshot, agentsHydrated: false });
+    expect(openThreads()).toEqual([]);
+
+    // The user is writing a new thread: left exactly as it is.
+    const draftTabId = store.openTab({
+      workspaceKey,
+      target: { kind: "draft", draftId: "draft-1" },
+      intent: "reveal",
+    });
+    store.reconcileTabs(workspaceKey, snapshot);
+    expect(openThreads()).toEqual([]);
+
+    // Nothing but the placeholder: the most recent thread opens, once.
+    store.closeTab(workspaceKey, draftTabId!);
+    store.reconcileTabs(workspaceKey, snapshot);
+    store.reconcileTabs(workspaceKey, snapshot);
+    expect(openThreads()).toEqual(["agent_agent-2"]);
+  });
+
   it("keeps discovery from adding a tab when Explorer has focus", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
@@ -3684,7 +3720,7 @@ describe("workspace-layout-store actions", () => {
     expect(contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey))).toEqual([]);
   });
 
-  it("reconcileTabs leaves the launcher visible after discovering agents and terminals", () => {
+  it("reconcileTabs opens the workspace's thread in place of the launcher and leaves terminals to the user", () => {
     const workspaceKey = createWorkspaceKey();
 
     workspaceLayoutStore.getState().reconcileTabs(workspaceKey, {
@@ -3697,7 +3733,9 @@ describe("workspace-layout-store actions", () => {
     });
 
     const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
-    expect(contentTabs(collectAllTabs(layout.root))).toEqual([]);
+    expect(contentTabs(collectAllTabs(layout.root)).map((tab) => tab.tabId)).toEqual([
+      "agent_agent-1",
+    ]);
   });
 
   it("reconcileTabs initializes the New launcher once when the hydrated workspace is empty", () => {
@@ -3823,7 +3861,7 @@ describe("workspace-layout-store actions", () => {
     },
   );
 
-  it("reconcileTabs keeps discovered parents and children out of the tab strip", () => {
+  it("reconcileTabs opens the parent in an empty workspace and keeps its children out of the tab strip", () => {
     const workspaceKey = createWorkspaceKey();
 
     workspaceLayoutStore.getState().reconcileTabs(workspaceKey, {
@@ -3839,7 +3877,7 @@ describe("workspace-layout-store actions", () => {
       contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
         (tab) => tab.tabId,
       ),
-    ).toEqual([]);
+    ).toEqual(["agent_parent-agent"]);
   });
 
   it("reconcileTabs keeps manually opened subagent tabs that remain active", () => {
@@ -3868,7 +3906,7 @@ describe("workspace-layout-store actions", () => {
     ).toEqual(["agent_child-agent"]);
   });
 
-  it("reconcileTabs prunes archived subagent tabs that are no longer active", () => {
+  it("reconcileTabs prunes archived subagent tabs, and the emptied workspace shows its parent thread", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
 
@@ -3891,7 +3929,7 @@ describe("workspace-layout-store actions", () => {
       contentTabs(workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey)).map(
         (tab) => tab.tabId,
       ),
-    ).toEqual([]);
+    ).toEqual(["agent_parent-agent"]);
   });
 
   it("openTab reveal intent reopens hidden subagent tabs and clears hidden intent", () => {

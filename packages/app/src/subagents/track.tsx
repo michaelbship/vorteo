@@ -217,6 +217,11 @@ function canPressClear(ready: boolean, status: ArchiveFinishedStatus, count: num
   return ready && status.kind !== "archiving" && count > 0;
 }
 
+/** The "Current" mark for the thread the card is shown in; nothing for any other row. */
+function currentThreadLabel(row: SubagentRow, label: string): string | null {
+  return row.kind === "paseo" && row.current === true ? label : null;
+}
+
 function useClearFinishedSubagents({
   clearable,
   kind,
@@ -726,6 +731,8 @@ export function SubagentsTrackRow({
   const displayLabel =
     presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
   const details = buildSubagentRowDetails(t, row);
+  // The thread this card is shown in, named so the list reads the same from every thread.
+  const currentLabel = currentThreadLabel(row, t("subagents.currentThread"));
   const group = subagentRowGroup(row);
   const [detailsOpen, setDetailsOpen] = useState(false);
   // On touch, the first tap on a row shows its details and the next tap opens it. Native
@@ -771,12 +778,14 @@ export function SubagentsTrackRow({
   }, [onDetachSubagent, row]);
   const actionsAlwaysVisible = inline || isNative || isCompact;
   // A provider row can be dismissed from its own row once it has stopped, failed included.
+  // Another thread of the workspace is listed here to be opened; archiving or detaching it is
+  // done from that thread, not from this one's card.
+  const ownWorker = row.kind !== "paseo" || row.ownWorker !== false;
   const canArchive =
-    row.kind === "paseo" ||
-    row.status === "completed" ||
-    row.status === "failed" ||
-    row.status === "canceled";
-  const canDetach = row.kind === "paseo" && Boolean(onDetachSubagent);
+    (row.kind === "paseo" && ownWorker) ||
+    (row.kind === "provider" &&
+      (row.status === "completed" || row.status === "failed" || row.status === "canceled"));
+  const canDetach = row.kind === "paseo" && ownWorker && Boolean(onDetachSubagent);
   const detailsText = details.join("\n");
   const statusKey = useMemo(() => <SubagentRowStatusKey row={row} />, [row]);
 
@@ -819,6 +828,16 @@ export function SubagentsTrackRow({
               >
                 {displayLabel}
               </Text>
+              {currentLabel ? (
+                <Text
+                  // Never shrinks: a long title gives way, not the word that marks the row.
+                  style={styles.currentBadge}
+                  numberOfLines={1}
+                  testID={`subagents-track-current-${row.id}`}
+                >
+                  {currentLabel}
+                </Text>
+              ) : null}
               {remoteHostLabel ? (
                 <Text
                   style={styles.rowTrailing}
@@ -838,6 +857,7 @@ export function SubagentsTrackRow({
       );
     },
     [
+      currentLabel,
       inline,
       changeDetailsOpen,
       detailsOpen,
@@ -882,9 +902,18 @@ export function SubagentsTrackRow({
   );
 
   const statusBucket = presentation.statusBucket;
+  // The open thread's row is filled and edged in the accent, the way a selected card is, so
+  // the list shows which thread you are in at a glance. A move's passing tint goes over it.
   const underlay = useMemo(
-    () => (tintId === null ? undefined : <CardRowTint key={tintId} bucket={statusBucket} />),
-    [statusBucket, tintId],
+    () => (
+      <>
+        {currentLabel ? (
+          <View style={styles.currentRow} testID={`subagents-track-current-mark-${row.id}`} />
+        ) : null}
+        {tintId === null ? null : <CardRowTint key={tintId} bucket={statusBucket} />}
+      </>
+    ),
+    [currentLabel, row.id, statusBucket, tintId],
   );
 
   return (
@@ -1090,6 +1119,24 @@ const styles = StyleSheet.create((theme) => ({
   },
   // Progress on the archive row. It shrinks twice as fast as the label, so a long retry count
   // gives way first instead of squeezing the thing that names the row.
+  currentRow: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: theme.borderRadius.lg,
+    borderWidth: 1,
+    borderColor: theme.colors.accent,
+    backgroundColor: theme.colors.accentSubtle,
+    pointerEvents: "none",
+  },
+  currentBadge: {
+    flexShrink: 0,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.accent,
+  },
   rowTrailing: {
     flexShrink: 2,
     minWidth: 0,

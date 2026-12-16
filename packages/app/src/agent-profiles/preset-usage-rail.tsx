@@ -113,6 +113,69 @@ export function PresetUsageRail({
     </View>
   );
 }
+/**
+ * The same reading as the rail, for a heading's corner: what is left with its meter, then when
+ * it resets, on two right-aligned lines. It carries no reset or reconnect controls.
+ */
+export function PresetUsageCorner(props: {
+  view: ProviderUsageView;
+  now: number;
+  localStatus?: string;
+  providerId: string;
+  model?: string | null;
+}) {
+  const { model } = props;
+  const reading = quotaReading(props.view, props.providerId, props.now, { model });
+  const { window } = reading;
+  const critical = Boolean(window && window.remainingPct < 5);
+  const remaining = window?.remainingPct ?? 0;
+  const fill = useMemo(
+    () => [
+      styles.fill,
+      critical && styles.criticalFill,
+      { width: `${clampPct(remaining)}%` as `${number}%` },
+    ],
+    [remaining, critical],
+  );
+  const meterValue = useMemo(() => ({ min: 0, max: 100, now: clampPct(remaining) }), [remaining]);
+  const line = cornerLine(props.localStatus, reading, model);
+  return (
+    <View style={styles.stacked}>
+      {window && !props.localStatus ? (
+        <View style={styles.stackedTop}>
+          <Text style={[styles.remaining, critical && styles.critical]} numberOfLines={1}>
+            {formatPct(window.remainingPct)} left
+          </Text>
+          <View
+            style={[styles.track, critical && styles.criticalTrack]}
+            accessibilityRole="progressbar"
+            accessibilityLabel="Usage remaining"
+            accessibilityValue={meterValue}
+          >
+            <View style={fill} />
+          </View>
+        </View>
+      ) : null}
+      <Text style={[styles.stackedMeta, critical && styles.critical]} numberOfLines={1}>
+        {line}
+      </Text>
+    </View>
+  );
+}
+
+/** The corner's second line: a local endpoint's status, a usage warning, or the reset time. */
+function cornerLine(
+  localStatus: string | undefined,
+  reading: ReturnType<typeof quotaReading>,
+  model: string | null | undefined,
+): string | null | undefined {
+  if (localStatus) return localStatus;
+  const { window, usage, statusLabel } = reading;
+  if (!window) return formatProviderUsageSummary(usage, model) ?? statusLabel;
+  if (statusLabel) return statusLabel;
+  const reset = resetDescription(usage, window, model);
+  return model?.trim() ? reset : withModelNote(reading, reset);
+}
 function UsageControlSlot({ visible, children }: { visible?: boolean; children: ReactNode }) {
   if (visible === false) return null;
   return <View style={[styles.resets, styles.resetsVorton]}>{children}</View>;
@@ -165,6 +228,15 @@ const styles = StyleSheet.create((theme) => ({
   railVorton: {
     height: "auto",
     minHeight: Math.ceil(theme.fontSize.base * 1.4),
+  },
+  stacked: { alignItems: "flex-end", minWidth: 0, gap: theme.spacing[1] },
+  stackedTop: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  stackedMeta: {
+    maxWidth: "100%",
+    textAlign: "right",
+    fontSize: theme.fontSize.sm,
+    lineHeight: Math.ceil(theme.fontSize.sm * 1.4),
+    color: theme.colors.foregroundMuted,
   },
   // Cached-usage warnings need the full row width, including when a reset badge is visible.
   statusStack: { minWidth: 0, gap: theme.spacing[1] },

@@ -42,6 +42,7 @@ type updateCoordinator struct {
 	mu              sync.Mutex
 	state           string // "" | "idle" | "checking" | "draining" | "applying" | "applied" | "rolled_back" | "failed"
 	lastErr         string
+	availablePin    string
 	targetVer       string
 	inFlight        bool
 	httpClient      *http.Client
@@ -335,6 +336,12 @@ func (d *NodeDaemon) verifySelfUpdateRuntimeForOS(goos string) error {
 	return nil
 }
 
+func (u *updateCoordinator) hostReleaseAvailable() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.availablePin
+}
+
 func (d *NodeDaemon) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	access, err := d.accessFor(r)
 	if err != nil {
@@ -367,6 +374,16 @@ func (d *NodeDaemon) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.FollowHostRelease {
+		if !cfg.FollowsHostRelease() {
+			writeJSONError(w, http.StatusForbidden, "following Host releases is disabled")
+			return
+		}
+		if !validNodeTagRE.MatchString(req.Tag) || req.ManifestURL != "" {
+			writeJSONError(w, http.StatusBadRequest, "following a Host requires a pinned Node tag")
+			return
+		}
+	}
 	d.executeUpdateRequest(w, r.Context(), req, access.Peer.HostID, access.Peer.Tenant, true)
 }
 
@@ -457,6 +474,11 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 		return
 	}
 
+	if req.FollowHostRelease && req.Tag != "node-"+payload.Version {
+		d.setUpdateResult("failed", "signed version differs from Host release pin")
+		writeJSONError(w, http.StatusBadRequest, "signed version differs from Host release pin")
+		return
+	}
 	if updater.CompareVersions(payload.Version, BuildVersion) <= 0 {
 		d.setUpdateResult("idle", "")
 		writeJSON(w, http.StatusOK, protocol.UpdateResponse{
@@ -471,6 +493,11 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 	}
 
 	if req.DryRun {
+		if req.FollowHostRelease {
+			d.updater.mu.Lock()
+			d.updater.availablePin = payload.Version
+			d.updater.mu.Unlock()
+		}
 		d.setUpdateResult("idle", "")
 		writeJSON(w, http.StatusOK, protocol.UpdateResponse{
 			Accepted:       false,
@@ -501,6 +528,13 @@ func (d *NodeDaemon) executeUpdateRequest(w http.ResponseWriter, ctx context.Con
 		}
 	}
 
+	// The owner may have opted out, or a job arrived, during the fetch.
+	if req.FollowHostRelease && (!d.Store.Config().FollowsHostRelease() ||
+		d.activeTransfers.Load() != 0 || !d.Scheduler.BeginIdleUpdate()) {
+		d.setUpdateResult("idle", "")
+		writeJSONError(w, http.StatusConflict, "automatic update deferred until enabled and idle")
+		return
+	}
 	d.updater.mu.Lock()
 	d.updater.state = "draining"
 	d.updater.targetVer = payload.Version

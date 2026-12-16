@@ -54,6 +54,9 @@ type LocalStatusResponse struct {
 	KeepAwakeOnAC        bool                      `json:"keepAwakeOnAC"`
 	AwakeAssertionActive bool                      `json:"awakeAssertionActive"`
 	SystemPowerPolicy    *sys.SystemPowerPolicy    `json:"systemPowerPolicy,omitempty"`
+	CanFollowHostRelease bool                      `json:"canFollowHostRelease"`
+	FollowHostRelease    bool                      `json:"followHostRelease"`
+	HostReleaseAvailable string                    `json:"hostReleaseAvailable,omitempty"`
 	AllowHostUpdates     bool                      `json:"allowHostUpdates"`
 	UpdateState          string                    `json:"updateState,omitempty"`
 	UpdateError          string                    `json:"updateError,omitempty"`
@@ -174,6 +177,9 @@ func (d *NodeDaemon) buildLocalStatus() LocalStatusResponse {
 		AwakeAssertionActive: ps.AwakeAssertionActive,
 		SystemPowerPolicy:    &sysPolicy,
 		AllowHostUpdates:     cfg.HostUpdatesAllowed(),
+		CanFollowHostRelease: cfg.CanFollowHostRelease(),
+		FollowHostRelease:    cfg.FollowsHostRelease(),
+		HostReleaseAvailable: d.updater.hostReleaseAvailable(),
 		UpdateState:          updateState,
 		UpdateError:          updateErr,
 		CompanionState:       compState,
@@ -226,9 +232,10 @@ func (d *NodeDaemon) handleLocalPause(w http.ResponseWriter, r *http.Request) {
 
 func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name           *string `json:"name,omitempty"`
-		PauseOnBattery *bool   `json:"pauseOnBattery,omitempty"`
-		KeepAwakeOnAC  *bool   `json:"keepAwakeOnAC,omitempty"`
+		Name              *string `json:"name,omitempty"`
+		PauseOnBattery    *bool   `json:"pauseOnBattery,omitempty"`
+		FollowHostRelease *bool   `json:"followHostRelease,omitempty"`
+		KeepAwakeOnAC     *bool   `json:"keepAwakeOnAC,omitempty"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid JSON payload")
@@ -249,7 +256,7 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 			}
 		}
 	}
-	if req.Name != nil || req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil {
+	if req.Name != nil || req.PauseOnBattery != nil || req.KeepAwakeOnAC != nil || req.FollowHostRelease != nil {
 		meta := map[string]string{}
 		if err := d.Store.UpdateConfig(func(c *identity.Config) error {
 			if req.Name != nil {
@@ -259,6 +266,10 @@ func (d *NodeDaemon) handleLocalPreferences(w http.ResponseWriter, r *http.Reque
 			if req.PauseOnBattery != nil {
 				c.PauseOnBattery = *req.PauseOnBattery
 				meta["pauseOnBattery"] = boolString(*req.PauseOnBattery)
+			}
+			if req.FollowHostRelease != nil {
+				c.FollowHostRelease = req.FollowHostRelease
+				meta["followHostRelease"] = boolString(*req.FollowHostRelease)
 			}
 			if req.KeepAwakeOnAC != nil {
 				c.KeepAwakeOnAC = *req.KeepAwakeOnAC

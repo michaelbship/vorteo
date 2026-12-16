@@ -7,7 +7,6 @@ import { DEFAULT_FORM_PREFERENCES } from "@/create-agent-preferences/preferences
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentControlTrigger } from "./control";
-import { ThreadChromeSwitch } from "./thread-chrome-switch";
 
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ error: vi.fn() }) }));
 
@@ -108,29 +107,3 @@ describe("AgentControlTrigger", () => {
     expect(onFocus).toHaveBeenCalledTimes(1);
   });
 });
-
-it.each([false, true])(
-  "opens browser choices without changing thread permission (enabled=%s)",
-  (enabled) => {
-    const setFeature = vi.fn();
-    const view = render(
-      <QueryClientProvider client={client}>
-        <ThreadChromeSwitch
-          visible
-          features={[{ id: "chrome", type: "toggle", label: "Browser", value: enabled }]}
-          disabled={false}
-          setFeature={setFeature}
-        />
-      </QueryClientProvider>,
-    );
-    fireEvent.click(view.getByTestId("thread-chrome-switch"));
-    expect(setFeature).not.toHaveBeenCalled();
-    expect(view.getByText("Browser enabled")).toBeTruthy();
-    expect(view.getByText("Browser disabled")).toBeTruthy();
-    fireEvent.click(view.getByText(enabled ? "Browser enabled" : "Browser disabled"));
-    expect(setFeature).not.toHaveBeenCalled();
-    fireEvent.click(view.getByTestId("thread-chrome-switch"));
-    fireEvent.click(view.getByText(enabled ? "Browser disabled" : "Browser enabled"));
-    expect(setFeature).toHaveBeenCalledWith("chrome", !enabled);
-  },
-);

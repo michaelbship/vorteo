@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MutableDaemonConfigSchema } from "@getpaseo/protocol/messages";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
@@ -21,6 +21,10 @@ import {
   routeNewThreadProfile,
 } from "./profile-route-launch.js";
 import { ProfileLaunchError } from "./profile.js";
+
+vi.mock("../providers/claude/chrome-integration.js", () => ({
+  isClaudeChromeBridgeInstalled: () => true,
+}));
 
 // Demo for step 5c: a NEW thread on a two-model profile, through the real facts reader and the
 // real resolver, with synthetic accounts, catalogs and usage readings. No provider is started.
@@ -406,6 +410,7 @@ async function createThroughCommand(input: {
   routeProfile: boolean | undefined;
   workflow: Record<string, unknown>;
   profile: typeof planner;
+  browserOff?: boolean;
 }) {
   const { options } = input;
   const settings = {
@@ -459,7 +464,12 @@ async function createThroughCommand(input: {
   try {
     const { snapshot } = await createAgentCommand(dependencies, {
       kind: "session",
-      config: { provider: input.provider, cwd: workdir, profileId: input.profile.id },
+      config: {
+        provider: input.provider,
+        cwd: workdir,
+        profileId: input.profile.id,
+        ...(input.browserOff ? { featureValues: { chrome: false } } : {}),
+      },
       ...(input.routeProfile === undefined ? {} : { routeProfile: input.routeProfile }),
       workspaceId: "ws-route-command",
       labels: {},
@@ -467,6 +477,7 @@ async function createThroughCommand(input: {
       firstAgentContext: {},
     });
     return {
+      chrome: snapshot.config.featureValues?.chrome,
       provider: snapshot.provider,
       model: snapshot.config.model,
       modeId: snapshot.config.modeId,
@@ -487,7 +498,7 @@ describe("only the owner's new app thread is routed", () => {
   // The bootstrap's create path carries a facts reader for every caller. Factory, MCP,
   // schedules, lead launches, re-creates and profile switches go through it with kind
   // "session" and an explicit account; having a facts reader must not route them.
-  async function launchThroughCommand(routeProfile: boolean | undefined) {
+  async function launchThroughCommand(routeProfile: boolean | undefined, browserOff = false) {
     const options = world({
       order: ["claude-work", "claude-home"],
       providers: [entry("claude-work", [OPUS, SONNET]), entry("claude-home", [OPUS, SONNET])],
@@ -497,10 +508,11 @@ describe("only the owner's new app thread is routed", () => {
       options,
       provider: "claude-home",
       routeProfile,
+      browserOff,
       workflow: { id: "planner", name: "Planner", model: OPUS },
       profile: planner,
     });
-    return { provider: created.provider, model: created.model };
+    return { provider: created.provider, model: created.model, chrome: created.chrome };
   }
 
   it("a Factory-shaped launch keeps its account and model even when an earlier account has room", async () => {
@@ -511,7 +523,12 @@ describe("only the owner's new app thread is routed", () => {
   });
 
   it("a launch that opts in is routed to the first account in the order with room", async () => {
-    expect(await launchThroughCommand(true)).toEqual({ provider: "claude-work", model: OPUS });
+    expect(await launchThroughCommand(true)).toEqual({
+      provider: "claude-work",
+      model: OPUS,
+      chrome: true,
+    });
+    expect((await launchThroughCommand(true, true)).chrome).toBe(false);
   });
 });
 

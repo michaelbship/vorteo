@@ -45,6 +45,7 @@ type jobEntry struct {
 	pgid           int
 	cmd            *exec.Cmd
 	lastCPUSec     float64
+	startedAt      time.Time
 	lastSampleTime time.Time
 	doneOnce       sync.Once
 	doneCh         chan struct{}
@@ -188,6 +189,7 @@ type Scheduler struct {
 	lastCalmAt      time.Time
 	draining        bool
 	localPaused     bool
+	admitting       int
 	updateDraining  bool
 	batteryPaused   bool
 	powerStatus     sys.PowerStatus
@@ -411,6 +413,20 @@ func (s *Scheduler) SetLocalPaused(paused bool) {
 	if !paused {
 		s.dispatch()
 	}
+}
+
+// BeginIdleUpdate closes admission atomically with the idle check.
+// An automatic restart must never strand a queued job or an admission
+// between its initial checks and its signed submission.
+func (s *Scheduler) BeginIdleUpdate() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.draining || s.localPaused || s.batteryPaused || s.updateDraining ||
+		len(s.queue) != 0 || len(s.running) != 0 || s.admitting != 0 {
+		return false
+	}
+	s.updateDraining = true
+	return true
 }
 
 // SetUpdateDraining temporarily pauses new job admission while a self-update drains
@@ -749,9 +765,15 @@ func (s *Scheduler) Submit(access profile.AccessContext, req protocol.ExecStartR
 			inFlightCh = make(chan struct{})
 			s.inFlightIdem[idemKey] = inFlightCh
 		}
+		s.admitting++
 		s.mu.Unlock()
 		break
 	}
+	defer func() {
+		s.mu.Lock()
+		s.admitting--
+		s.mu.Unlock()
+	}()
 	if inFlightCh != nil {
 		defer func() {
 			s.mu.Lock()
@@ -1063,6 +1085,7 @@ func (s *Scheduler) Cancel(tenant, jobID string) (protocol.JobSnapshot, error) {
 				ThreadID:    entry.req.Attribution.ThreadID,
 				RequestID:   entry.req.Attribution.RequestID,
 				JobID:       jobID,
+				Metadata:    map[string]string{"state": string(snap.State)},
 			})
 			return snap, nil
 		}
@@ -1135,8 +1158,9 @@ func (s *Scheduler) dispatch() {
 		entry.mu.Lock()
 		entry.snap.State = protocol.JobRunning
 		entry.snap.Borrowed = borrowed
-		entry.snap.StartedAt = s.now().Unix()
-		entry.lastSampleTime = s.now()
+		entry.startedAt = s.now()
+		entry.snap.StartedAt = entry.startedAt.Unix()
+		entry.lastSampleTime = entry.startedAt
 		entry.mu.Unlock()
 		s.running = append(s.running, entry)
 		s.mu.Unlock()
@@ -1343,6 +1367,7 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 	code := exitCode
 	entry.snap.ExitCode = &code
 	entry.snap.FinishedAt = now.Unix()
+	durationMs := max(int64(0), now.Sub(entry.startedAt).Milliseconds())
 	if st, err := os.Stat(entry.logPath); err == nil {
 		entry.snap.LogBytes = st.Size()
 	}
@@ -1383,6 +1408,7 @@ func (s *Scheduler) finishJob(entry *jobEntry, exitCode int, procCPUSec float64,
 		Metadata: map[string]string{
 			"state":      string(snap.State),
 			"cpuTimeSec": fmt.Sprintf("%.3f", snap.CPUTimeSec),
+			"durationMs": fmt.Sprint(durationMs),
 		},
 	})
 

@@ -29,40 +29,43 @@ type LocalPeerSummary struct {
 }
 
 type LocalStatusResponse struct {
-	OK               bool               `json:"ok"`
-	NodeID           string             `json:"nodeId"`
-	Name             string             `json:"name"`
-	Version          string             `json:"version"`
-	Profile          string             `json:"profile"`
-	Fingerprint      string             `json:"fingerprint"`
-	ListenAddr       string             `json:"listenAddr"`
-	Endpoint         string             `json:"endpoint,omitempty"`
-	StateDir         string             `json:"stateDir"`
-	PID              int                `json:"pid"`
-	ActivePeers      int                `json:"activePeers"`
-	Peers            []LocalPeerSummary `json:"peers,omitempty"`
-	Draining         bool               `json:"draining"`
-	LocalPaused      bool               `json:"localPaused"`
-	BatteryPaused    bool               `json:"batteryPaused"`
-	PauseOnBattery   bool               `json:"pauseOnBattery"`
-	UpdateState      string             `json:"updateState,omitempty"`
-	UpdateError      string             `json:"updateError,omitempty"`
-	Power            PowerStatus        `json:"power"`
-	ActiveJobs       int                `json:"activeJobs"`
-	QueuedJobs       int                `json:"queuedJobs"`
-	PausedJobs       int                `json:"pausedJobs"`
-	WorkerRSSMiB     int64              `json:"workerRssMiB"`
-	CPUCores         int                `json:"cpuCores"`
-	Load1            float64            `json:"load1"`
-	Load5            float64            `json:"load5"`
-	TotalMemoryMiB   int64              `json:"totalMemoryMiB"`
-	FreeMemoryMiB    int64              `json:"freeMemoryMiB"`
-	DiskFreeBytes    int64              `json:"diskFreeBytes"`
-	MinFreeDiskBytes int64              `json:"minFreeDiskBytes"`
-	Pressure         string             `json:"pressure"`
-	LadderRung       int                `json:"ladderRung"`
-	Governor         string             `json:"governor"`
-	ObservedAt       int64              `json:"observedAt"`
+	OK                   bool               `json:"ok"`
+	NodeID               string             `json:"nodeId"`
+	Name                 string             `json:"name"`
+	Version              string             `json:"version"`
+	Profile              string             `json:"profile"`
+	Fingerprint          string             `json:"fingerprint"`
+	ListenAddr           string             `json:"listenAddr"`
+	Endpoint             string             `json:"endpoint,omitempty"`
+	StateDir             string             `json:"stateDir"`
+	PID                  int                `json:"pid"`
+	ActivePeers          int                `json:"activePeers"`
+	Peers                []LocalPeerSummary `json:"peers,omitempty"`
+	Draining             bool               `json:"draining"`
+	LocalPaused          bool               `json:"localPaused"`
+	BatteryPaused        bool               `json:"batteryPaused"`
+	PauseOnBattery       bool               `json:"pauseOnBattery"`
+	CanFollowHostRelease bool               `json:"canFollowHostRelease"`
+	FollowHostRelease    *bool              `json:"followHostRelease,omitempty"`
+	HostReleaseAvailable string             `json:"hostReleaseAvailable,omitempty"`
+	UpdateState          string             `json:"updateState,omitempty"`
+	UpdateError          string             `json:"updateError,omitempty"`
+	Power                PowerStatus        `json:"power"`
+	ActiveJobs           int                `json:"activeJobs"`
+	QueuedJobs           int                `json:"queuedJobs"`
+	PausedJobs           int                `json:"pausedJobs"`
+	WorkerRSSMiB         int64              `json:"workerRssMiB"`
+	CPUCores             int                `json:"cpuCores"`
+	Load1                float64            `json:"load1"`
+	Load5                float64            `json:"load5"`
+	TotalMemoryMiB       int64              `json:"totalMemoryMiB"`
+	FreeMemoryMiB        int64              `json:"freeMemoryMiB"`
+	DiskFreeBytes        int64              `json:"diskFreeBytes"`
+	MinFreeDiskBytes     int64              `json:"minFreeDiskBytes"`
+	Pressure             string             `json:"pressure"`
+	LadderRung           int                `json:"ladderRung"`
+	Governor             string             `json:"governor"`
+	ObservedAt           int64              `json:"observedAt"`
 }
 
 // Hostname returns the node's reachable hostname without a port, or "" when the daemon only
@@ -180,7 +183,11 @@ func (c *LocalControlClient) SetPaused(ctx context.Context, paused bool) error {
 	return c.post(ctx, "/local/pause", map[string]bool{"paused": paused})
 }
 
-// SetPauseOnBattery is the only preference the Linux tray writes. The daemon's keep-awake
+func (c *LocalControlClient) SetFollowHostRelease(ctx context.Context, enabled bool) error {
+	return c.post(ctx, "/local/preferences", map[string]bool{"followHostRelease": enabled})
+}
+
+// SetPauseOnBattery changes the battery preference. The daemon's keep-awake
 // preference is a macOS-only mechanism and has no effect on Linux, so the tray does not offer it.
 func (c *LocalControlClient) SetPauseOnBattery(ctx context.Context, enabled bool) error {
 	return c.post(ctx, "/local/preferences", map[string]bool{"pauseOnBattery": enabled})

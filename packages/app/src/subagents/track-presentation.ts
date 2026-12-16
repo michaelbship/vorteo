@@ -163,10 +163,15 @@ export function groupSubagentRows(
     const kept = enteredAt?.get(subagentRowKey(row));
     return { bucket, enteredAt: kept ? kept.enteredAt : subagentEnteredStateAt(row, bucket) };
   };
+  // The open thread leads whichever group its state puts it in.
+  const currentFirst = (ordered: SubagentRow[]) => {
+    const at = ordered.findIndex((row) => row.kind === "paseo" && row.current);
+    return at > 0 ? [ordered[at], ...ordered.slice(0, at), ...ordered.slice(at + 1)] : ordered;
+  };
   return {
-    needsYou: orderCardRows(groups.needsYou, orderOf),
-    working: orderCardRows(groups.working, orderOf),
-    finished: orderCardRows(groups.finished, orderOf),
+    needsYou: currentFirst(orderCardRows(groups.needsYou, orderOf)),
+    working: currentFirst(orderCardRows(groups.working, orderOf)),
+    finished: currentFirst(orderCardRows(groups.finished, orderOf)),
   };
 }
 

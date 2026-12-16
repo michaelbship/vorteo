@@ -1,3 +1,4 @@
+import { HOST_NODE_RELEASE, pinnedUpdate } from "./host-release.js";
 import { randomBytes } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
@@ -135,6 +136,7 @@ export class ExecutionNodeRegistry {
   private heartbeatIntervalMs = DEFAULT_HEARTBEAT_INTERVAL_MS;
   private readonly heartbeatNodes = new Map<string, HeartbeatNodeState>();
   private closed = false;
+  private readonly nextPinCheck = new Map<string, number>();
 
   constructor(
     private readonly paseoHome: string,
@@ -517,6 +519,21 @@ export class ExecutionNodeRegistry {
     return res;
   }
 
+  // A failed release check must not mark a healthy Node offline or stall
+  // other heartbeats. Keep its cooldown independent of manual refreshes.
+  private followHostRelease(rec: StoredNodeRecord, status: NodeWireStatus): void {
+    if (this.closed || this.records.get(rec.nodeId) !== rec || status.nodeId !== rec.nodeId) return;
+    const request = pinnedUpdate(status, HOST_NODE_RELEASE);
+    if (!request || Date.now() < (this.nextPinCheck.get(rec.nodeId) ?? 0)) return;
+    this.nextPinCheck.set(rec.nodeId, Date.now() + 15 * 60_000);
+    void this.client.requestUpdate(this.targetFor(rec), request).catch((error: unknown) => {
+      this.logger?.warn(
+        { nodeId: rec.nodeId, tag: request.tag, error },
+        "Node release check deferred",
+      );
+    });
+  }
+
   /**
    * One heartbeat for one node. Nodes are pinged in parallel, each bounded by the client's own
    * request timeout, and nothing here waits on another node. A node that keeps failing backs
@@ -547,6 +564,7 @@ export class ExecutionNodeRegistry {
       rec.lastError = null;
       state.failures = 0;
       state.nextAttemptAt = 0;
+      this.followHostRelease(rec, status);
       const cachedHead = this.witness.getCachedHead(rec.nodeId, rec.fingerprint);
       if (status.auditHeadSeq > cachedHead.seq && !state.auditSyncInFlight) {
         state.auditSyncInFlight = true;

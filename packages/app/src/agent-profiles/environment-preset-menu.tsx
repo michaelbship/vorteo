@@ -27,7 +27,7 @@ import {
   formatWorkerActivity,
 } from "@/provider-usage/local-endpoint-summary";
 import { AccountUsageBadge, AccountUsageDetails } from "./account-usage";
-import { PresetUsageRail } from "./preset-usage-rail";
+import { PresetUsageCorner, PresetUsageRail } from "./preset-usage-rail";
 import { usePresetData } from "./use-preset-data";
 import type {
   AgentProfilePicker,
@@ -323,32 +323,45 @@ export function EnvironmentPresetMenu(props: EnvironmentPresetMenuProps) {
     void refresh(account ? [account.provider] : undefined).catch(() => undefined);
   }, [accounts, inspectedProvider, refresh]);
   const renderRail = useCallback(
-    (row: AgentProfilePickerRow) => (
-      <PresetUsageRail
-        view={view}
-        showConnectionActions={false}
-        showResetControl={false}
-        now={props.now}
-        localStatus={
-          row.localEndpoint
-            ? `${formatLocalEndpointSummary(row.localEndpoint, props.now)?.replace(
-                "Local endpoint",
-                "Local",
-              )} · ${formatWorkerActivity(
-                view.kind === "ready" ? view.payload.workerActivity : undefined,
-                row.provider,
-                props.now,
-              )
-                .replace("running provider workers", "workers running")
-                .replace("running provider worker", "worker running")}`
-            : undefined
-        }
-        serverId={serverId}
-        providerId={row.provider}
-        name={row.name}
-        model={row.modelId}
-      />
-    ),
+    (row: AgentProfilePickerRow, options?: { stacked?: boolean }) =>
+      options?.stacked ? (
+        <PresetUsageCorner
+          view={view}
+          now={props.now}
+          localStatus={
+            row.localEndpoint
+              ? (formatLocalEndpointSummary(row.localEndpoint, props.now) ?? "Local endpoint")
+              : undefined
+          }
+          providerId={row.provider}
+          model={row.modelId}
+        />
+      ) : (
+        <PresetUsageRail
+          view={view}
+          showConnectionActions={false}
+          showResetControl={false}
+          now={props.now}
+          localStatus={
+            row.localEndpoint
+              ? `${formatLocalEndpointSummary(row.localEndpoint, props.now)?.replace(
+                  "Local endpoint",
+                  "Local",
+                )} · ${formatWorkerActivity(
+                  view.kind === "ready" ? view.payload.workerActivity : undefined,
+                  row.provider,
+                  props.now,
+                )
+                  .replace("running provider workers", "workers running")
+                  .replace("running provider worker", "worker running")}`
+              : undefined
+          }
+          serverId={serverId}
+          providerId={row.provider}
+          name={row.name}
+          model={row.modelId}
+        />
+      ),
     [view, serverId, props.now],
   );
   const renderBadge = useCallback(
