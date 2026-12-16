@@ -11,14 +11,21 @@ func TestParseDarwinPMSetBatt(t *testing.T) {
 	acLaptop := `Now drawing from 'AC Power'
  -InternalBattery-0 (id=24248419)	76%; charging; 0:50 remaining present: true`
 	got := ParseDarwinPMSetBatt(acLaptop)
-	if !got.HasBattery || got.OnBattery || got.BatteryPercent != 76 {
+	if !got.HasBattery || got.OnBattery || got.BatteryPercent != 76 || got.ChargeState != "charging" {
 		t.Fatalf("AC laptop parse mismatch: %+v", got)
+	}
+
+	held := `Now drawing from 'AC Power'
+ -InternalBattery-0 (id=24248419)	85%; AC attached; not charging present: true`
+	got = ParseDarwinPMSetBatt(held)
+	if !got.HasBattery || got.OnBattery || got.Unknown || got.BatteryPercent != 85 || got.ChargeState != "not_charging" {
+		t.Fatalf("AC at charge limit: %+v", got)
 	}
 
 	battLaptop := `Now drawing from 'Battery Power'
  -InternalBattery-0 (id=24248419)	42%; discharging; 3:15 remaining present: true`
 	got = ParseDarwinPMSetBatt(battLaptop)
-	if !got.HasBattery || !got.OnBattery || got.BatteryPercent != 42 {
+	if !got.HasBattery || !got.OnBattery || got.BatteryPercent != 42 || got.ChargeState != "discharging" {
 		t.Fatalf("battery laptop parse mismatch: %+v", got)
 	}
 

@@ -542,6 +542,8 @@ Optional session config fields (`packages/protocol/src/messages.ts`): `attachedN
 
 ### Agent Tools (`packages/server/src/server/nodes/agent-tools.ts`)
 
+Use `node_status` with `refresh: true` before reporting a Node’s power state. On supported Nodes, `power.source` gives the current power source and `power.chargeState` describes battery activity. A Mac at a charge limit can report `ac` and `not_charging` together. The percentage alone cannot identify a configured limit. Check `power.batteryPaused` for an actual battery hold. If the probe fails, the source is `unknown` and an existing hold can remain active. Older or offline Nodes may omit `power`.
+
 | Tool            | Inputs                                                                                                                                                                                                   | Behavior                                                                                                               |
 | --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | `node_status`   | `nodeId?`, `refresh?`                                                                                                                                                                                    | Lists attached Nodes and their telemetry. Refused Nodes appear in `refusedNodes` with a reason and receive no refresh. |

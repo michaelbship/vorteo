@@ -206,6 +206,9 @@ func TestLocalControlSocketPauseAndBatteryPolicy(t *testing.T) {
 	if !st.BatteryPaused || !st.Power.OnBattery || st.QueuedJobs != 1 || st.ActiveJobs != 0 {
 		t.Fatalf("failed power probe released the battery pause: %+v", st)
 	}
+	if power := st.Power.NodePower(st.BatteryPaused); power.Source != "unknown" || !power.BatteryPaused || power.BatteryPercent != nil {
+		t.Fatalf("stale power sample reported as current: %+v", power)
+	}
 	probeFails.Store(false)
 
 	// Plug back into AC power: RefreshPowerPolicy dispatches the queued job automatically!

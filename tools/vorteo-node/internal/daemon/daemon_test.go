@@ -155,6 +155,10 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 		t.Fatalf("AddOrUpdatePeer: %v", err)
 	}
 
+	d.Scheduler.SetPowerSourceFunc(func() sys.PowerStatus {
+		return sys.PowerStatus{HasBattery: true, BatteryPercent: 85, ChargeState: "not_charging"}
+	})
+	d.Scheduler.RefreshPowerPolicy()
 	// Linked host succeeds on /v1/status.
 	resp, err := client.Get("https://" + addr + "/v1/status")
 	if err != nil {
@@ -167,6 +171,11 @@ func TestPairingMTLSRevocationAndProfiles(t *testing.T) {
 	resp.Body.Close()
 	if info.Profile != protocol.ProfileScopedUser || info.WireVersion != protocol.WireVersion {
 		t.Fatalf("unexpected NodeInfo: %+v", info)
+	}
+
+	if info.Power == nil || info.Power.Source != "ac" || info.Power.ChargeState != "not_charging" ||
+		info.Power.BatteryPercent == nil || *info.Power.BatteryPercent != 85 || info.Power.BatteryPaused {
+		t.Fatalf("unexpected charge-limited power status: %+v", info.Power)
 	}
 
 	// Scoped-user FS operations: write + read + edit + search inside jail work; escape fails.

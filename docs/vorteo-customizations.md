@@ -5444,6 +5444,8 @@ Factory charges GitHub API mutations and private Git pushes against one allowanc
 
 ### Workers (`vorteo-worker` / `vorteo-node`)
 
+[Node status](nodes.md#agent-tools-packagesserversrcservernodesagent-toolsts) reports power source, battery activity and queue holds separately. Agents can distinguish a plugged-in Mac at a charge limit from one running on battery.
+
 Owners can [share pinned Nodes](nodes.md) with current and future direct workers. Detached threads can manage access independently. Revocation reaches live and closed descendants until it meets an independent thread.
 
 The [Linux desktop monitor](nodes.md#linux-desktop-tray-vorteo-node-tray) shares the Mac monitor’s four sections, live job controls and signed audit history. The Linux tray embeds a GTK 3 panel and retains a D-Bus menu on desktops without GTK bindings. It uses logind for idle prevention on AC power and checks the Host’s signed release for local installation.
