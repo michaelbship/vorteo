@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   utimesSync,
+  cpSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -355,6 +356,8 @@ function machine({
             mkdirSync(path.dirname(path.join(target, file)), { recursive: true });
             writeFileSync(path.join(target, file), "INSTALLATION_SETTINGS_URL\n");
           }
+          // Whatever else a test needs its release to hold.
+          state.releaseFiles?.(target);
           // A release whose coordinator reads the Dev lifecycle record, when a test has one.
           if (state.effectiveModule) {
             mkdirSync(path.dirname(path.join(target, effectiveConfigModule)), { recursive: true });
@@ -683,6 +686,118 @@ describe("upgrade", () => {
         snapshotId: "20261104T000001Z",
         previousHost: realpathSync(paths.release),
       });
+    },
+  );
+
+  // Native preview brokers exist only on macOS (install-native-https-broker.py). The
+  // installation is the one this fix was written for: a native broker whose daemon CLI still
+  // goes through a Host link the installation abandoned, the Dev container's broker, and
+  // one previewBrokerDeployment pin naming both, with no previewBroker.
+  test.skipIf(process.platform !== "darwin").each([
+    ["no release link selects", "reviewed-update", "upgrade-host"],
+    ["the coordinator ran until this upgrade moved it", "previous-release", "upgrade-coordinator"],
+  ])(
+    "refreshes the native preview broker behind a pin whose code %s, and names every broker it left",
+    async (_where, pinnedTo, refreshedBy) => {
+      const { context, state, paths } = machine();
+      // No broker runs here, so nothing can confirm the refresh; do not wait for it.
+      context.brokerVerifyTimeoutMs = 0;
+      const repository = path.resolve(import.meta.dirname, "../..");
+      const tailscale = path.join("docker", "tailscale");
+      const cli = path.join("packages", "cli", "bin", "paseo");
+      state.releaseFiles = (target) => {
+        cpSync(path.join(repository, tailscale), path.join(target, tailscale), { recursive: true });
+        mkdirSync(path.dirname(path.join(target, cli)), { recursive: true });
+        writeFileSync(path.join(target, cli), "#!/bin/sh\n");
+      };
+      const share = path.join(realpathSync(context.home), ".local", "share");
+      const nativeBroker = path.join(share, "vorteo-native-preview");
+      const devBroker = path.join(share, "paseo-experimental", "aubrey");
+      const channel = path.join(share, "paseo-preview", "https");
+      const abandoned = path.join(context.root, "current");
+      symlinkSync(paths.release, abandoned);
+      const cliCommand = ["/opt/node/bin/node", path.join(abandoned, cli)];
+      for (const folder of [nativeBroker, devBroker, channel])
+        mkdirSync(folder, { recursive: true, mode: 0o700 });
+      const nativeConfig = {
+        runtime: "native",
+        deployment: nativeBroker,
+        daemonHome: realpathSync(paths.hostHome),
+        cliCommand,
+        tailscale: "/usr/local/bin/tailscale",
+        channel,
+        workspacePolicy: "registered",
+        allowedRoots: [],
+      };
+      writeJson(path.join(nativeBroker, "host-config.json"), nativeConfig);
+      writeJson(path.join(channel, "installed.json"), {
+        version: 1,
+        deployment: nativeBroker,
+        cliCommand,
+      });
+      const devConfig = { deployment: devBroker, container: "paseo-aubrey", docker: "/docker" };
+      writeJson(path.join(devBroker, "host-config.json"), devConfig);
+      for (const folder of [nativeBroker, devBroker])
+        writeFileSync(path.join(folder, "https_broker.py"), "# 2026-11-23\n");
+      const code =
+        pinnedTo === "previous-release"
+          ? realpathSync(paths.release)
+          : path.join(paths.host, "releases", "reviewed-updates", "46c344e0");
+      const pin = {
+        roots: [nativeBroker, devBroker],
+        containerId: "c".repeat(64),
+        worker: {
+          path: path.join(code, tailscale, "broker_deployment_worker.py"),
+          sha256: "0".repeat(64),
+        },
+      };
+      writeJson(paths.coordinatorConfig, {
+        ...JSON.parse(readFileSync(paths.coordinatorConfig, "utf8")),
+        previewBrokerDeployment: pin,
+      });
+
+      const { plan } = await upgradePlan(context);
+      const { ok, events, failure } = await apply(context, plan);
+      expect(failure).toBeUndefined();
+      expect(ok).toBe(true);
+      const said = (step) =>
+        events.find((event) => event.step === step && event.status === "done").message;
+
+      // The native broker runs the release's code through the Host link in use.
+      expect(readFileSync(path.join(nativeBroker, "https_broker.py"), "utf8")).toBe(
+        readFileSync(path.join(repository, tailscale, "https_broker.py"), "utf8"),
+      );
+      const current = [cliCommand[0], path.join(paths.hostReleaseLink, cli)];
+      expect(JSON.parse(readFileSync(path.join(nativeBroker, "host-config.json"), "utf8"))).toEqual(
+        { ...nativeConfig, cliCommand: current },
+      );
+      expect(
+        JSON.parse(readFileSync(path.join(channel, "installed.json"), "utf8")).cliCommand,
+      ).toEqual(current);
+      expect(said(refreshedBy)).toContain(`Replaced the preview broker's files in ${nativeBroker}`);
+      // While the coordinator still ran the pin's release, the pin held and the step said so.
+      if (pinnedTo === "previous-release")
+        expect(said("upgrade-host")).toContain(
+          `Did not update the preview broker in ${nativeBroker}`,
+        );
+      // The reviewed record is not the installer's to edit, stale or not.
+      expect(
+        JSON.parse(readFileSync(paths.coordinatorConfig, "utf8")).previewBrokerDeployment,
+      ).toEqual(pin);
+      // The Dev container's broker is named, and nothing in its folder changed.
+      expect(said("upgrade-host")).toContain(
+        `The preview broker in ${devBroker} serves the legacy Dev container paseo-aubrey; not updated; it is retired with the Dev container.`,
+      );
+      expect(readFileSync(path.join(devBroker, "https_broker.py"), "utf8")).toBe("# 2026-11-23\n");
+      expect(JSON.parse(readFileSync(path.join(devBroker, "host-config.json"), "utf8"))).toEqual(
+        devConfig,
+      );
+      // The last line repeats every broker that is not confirmed on this release.
+      const last = said("upgrade-finish");
+      expect(last).toContain("Preview broker warnings:");
+      expect(last).toContain(nativeBroker);
+      expect(last).toContain(devBroker);
+      expect(last).not.toContain("Did not update the preview broker");
     },
   );
 

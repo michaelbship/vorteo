@@ -1,8 +1,23 @@
 // Refreshes installed native Host companion artifacts (native preview broker consumers
 // and Host installation-maintenance skill) from the selected release whenever a Host
-// upgrade completes. Never weakens broker security pins, never touches host-config.json
-// or ledgers, fails closed when coordinator config is unreadable, refuses cross-installation
-// or downgrade overwrites, and never throws out of a Host upgrade.
+// upgrade completes, and says what happened to every broker it found. Nothing it leaves
+// alone is left out of the summary.
+//
+// Coordinator broker pins (`previewBrokerDeployment`, `previewBroker`) are never edited
+// here. A pin holds a broker back only while it is live: its worker sits inside a release
+// the installation still anchors, the installed Host release or the running coordinator
+// release (coordinator-broker-settings.ts anchoredReleases). A pin whose code left those
+// releases cannot be exercised again, once its 24 hour participant scope lapses, without
+// a new reviewed setting, and that review refuses such code. It no longer governs the
+// broker's files. The record itself, with its allowlisted roots, bindings and scope path,
+// stays: the next reviewed setting is checked against it (requireEqual refuses when the
+// installation records none).
+//
+// The refresher never touches ledgers, allowlists or scope files, and changes
+// host-config.json only to repoint a daemon CLI path the installation abandoned
+// (refresh_broker_consumers.py _repointed_cli_command). It fails closed when coordinator
+// config is unreadable, refuses cross-installation or downgrade overwrites, and never
+// throws out of a Host upgrade.
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import os from "node:os";
@@ -18,6 +33,14 @@ const TAILSCALE_SOURCE = path.join("docker", "tailscale");
 const JOURNAL = path.join("state", "install.json");
 const SKILL_RELATIVE = path.join("skills", "installation-maintenance", "SKILL.md");
 const HOST_AGENT_CONFIG = "host-agent.json";
+const STATUS_FILE = "preview-status.json";
+// What this release's https_broker.py publish_status reports. A refreshed broker is called
+// refreshed only once its status file says so.
+const BROKER_CAPABILITIES = ["retire"];
+const VERIFY_TIMEOUT_MS = 30_000;
+const VERIFY_POLL_MS = 500;
+const DEPLOYMENT_NEXT_STEP =
+  "Update it with a broker consumer deployment (request-broker-consumer-deployment in the installation-maintenance skill), which the owner approves in Installation controls.";
 const PYTHON_FALLBACKS = [
   "/opt/homebrew/bin/python3",
   "/usr/local/bin/python3",
@@ -55,7 +78,8 @@ function isOwnedRegularFile(file) {
   }
 }
 
-function readNativeBrokerConfig(directory) {
+/** The host-config.json of an installed broker folder, native or not, or null. */
+function readBrokerConfig(directory) {
   if (typeof directory !== "string" || !directory) return null;
   try {
     const info = lstatSync(directory);
@@ -66,32 +90,68 @@ function readNativeBrokerConfig(directory) {
   const configFile = path.join(directory, "host-config.json");
   if (!existsSync(configFile) || !existsSync(path.join(directory, "https_broker.py"))) return null;
   const parsed = readJsonSafe(configFile);
-  return parsed?.runtime === "native" ? parsed : null;
-}
-
-function pinnedBrokerRoots(coordinatorConfig) {
-  const pinned = new Set();
-  const add = (candidate) => {
-    if (typeof candidate !== "string" || !candidate) return;
-    pinned.add(safeRealpath(candidate) ?? path.resolve(candidate));
-  };
-  const deploymentRoots = coordinatorConfig?.previewBrokerDeployment?.roots;
-  if (Array.isArray(deploymentRoots)) {
-    for (const root of deploymentRoots) add(root);
-  }
-  const configPaths = coordinatorConfig?.previewBroker?.configPaths;
-  if (Array.isArray(configPaths)) {
-    for (const configPath of configPaths) {
-      if (typeof configPath === "string" && configPath) add(path.dirname(configPath));
-    }
-  }
-  return pinned;
+  return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
 }
 
 function isWithinDirectory(target, parent) {
   if (!target || !parent) return false;
   const relative = path.relative(parent, target);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+/** The coordinator's broker pins: the folders each names and the worker that runs it. */
+function brokerPins(coordinatorConfig) {
+  const canonical = (candidate) => safeRealpath(candidate) ?? path.resolve(candidate);
+  const strings = (values) =>
+    Array.isArray(values) ? values.filter((value) => typeof value === "string" && value) : [];
+  const pins = [];
+  const deployment = coordinatorConfig?.previewBrokerDeployment;
+  if (deployment && typeof deployment === "object")
+    pins.push({
+      key: "previewBrokerDeployment",
+      roots: strings(deployment.roots).map(canonical),
+      worker: deployment.worker?.path,
+    });
+  const broker = coordinatorConfig?.previewBroker;
+  if (broker && typeof broker === "object")
+    pins.push({
+      key: "previewBroker",
+      roots: strings(broker.configPaths).map((file) => canonical(path.dirname(file))),
+      worker: broker.worker?.path,
+    });
+  return pins;
+}
+
+/**
+ * The releases a broker pin's code may come from: the installed Host release and the
+ * running coordinator release (coordinator-broker-settings.ts anchoredReleases).
+ */
+function anchoredReleases({ hostReleaseLink, coordinatorReleaseLink, coordinatorConfig }) {
+  const deployment = coordinatorConfig?.deployment;
+  const links = [
+    firstString([
+      hostReleaseLink,
+      deployment?.hostReleaseLink,
+      coordinatorConfig?.sourceUpdates?.currentReleaseLink,
+    ]),
+    firstString([coordinatorReleaseLink, deployment?.coordinator?.releaseLink]),
+  ];
+  return [...new Set(links.map((link) => link && safeRealpath(link)).filter(Boolean))];
+}
+
+/**
+ * Whether the coordinator can still run this pin. Live unless the worker provably sits
+ * outside every anchored release: a pin this cannot read, or an installation whose
+ * releases it cannot resolve, keeps the broker held back.
+ */
+function pinIsLive(pin, anchors) {
+  if (typeof pin.worker !== "string" || !pin.worker || anchors.length === 0) return true;
+  const resolved = safeRealpath(pin.worker);
+  return anchors.some(
+    (anchor) =>
+      isWithinDirectory(path.resolve(pin.worker), anchor) ||
+      (resolved !== undefined && isWithinDirectory(resolved, anchor)),
+  );
 }
 
 function cliCommandMatchesInstallation(cliCommand, roots) {
@@ -121,7 +181,12 @@ function brokerBelongsToInstallation(root, brokerConfig, scope) {
   return cliCommandMatchesInstallation(brokerConfig?.cliCommand, cliRoots);
 }
 
-function discoverNativeBrokerEntries({ home, hostRoot }) {
+/**
+ * Installed broker folders: the one the preview channel marker names, the Host's own, and
+ * every folder a coordinator pin names. Pinned folders are read so a broker the
+ * installation records is reported even when this refresher does not update it.
+ */
+function discoverBrokerEntries({ home, hostRoot, pins }) {
   const candidates = [];
   if (home) {
     const markerFile = path.join(
@@ -138,11 +203,12 @@ function discoverNativeBrokerEntries({ home, hostRoot }) {
     }
   }
   if (hostRoot) candidates.push(path.join(hostRoot, "preview-broker"));
+  for (const pin of pins) candidates.push(...pin.roots);
 
   const seen = new Set();
   const entries = [];
   for (const candidate of candidates) {
-    const config = readNativeBrokerConfig(candidate);
+    const config = readBrokerConfig(candidate);
     if (!config) continue;
     const canonical = safeRealpath(candidate);
     if (!canonical || seen.has(canonical)) continue;
@@ -170,7 +236,16 @@ function resolvePythonExecutable(python) {
   return python ?? "python3";
 }
 
-function buildRefresherArgs({ script, source, root, home, lockTimeoutSeconds, releaseVersion }) {
+function buildRefresherArgs({
+  script,
+  source,
+  root,
+  home,
+  lockTimeoutSeconds,
+  releaseVersion,
+  hostReleaseLink,
+  installRoot,
+}) {
   const args = [
     "-I",
     "-B",
@@ -184,6 +259,10 @@ function buildRefresherArgs({ script, source, root, home, lockTimeoutSeconds, re
   ];
   if (home) args.push("--home", home);
   if (releaseVersion) args.push("--release-version", releaseVersion);
+  // Both or neither: the refresher repoints an abandoned daemon CLI path only when it
+  // knows the installation's folder and the Host release link it uses now.
+  if (hostReleaseLink && installRoot)
+    args.push("--host-release-link", hostReleaseLink, "--install-root", installRoot);
   return args;
 }
 
@@ -201,33 +280,117 @@ function parseRefresherOutput({ root, status, stdout, stderr, error }) {
   return { status: "failed", root, error: detail };
 }
 
+/** What the broker's status file shows, and whether it proves the refreshed code ran. */
+function observeBroker(statusFile, sinceMs) {
+  const status = readJsonSafe(statusFile);
+  if (!status || typeof status !== "object")
+    return { confirmed: false, observed: `no readable status file at ${statusFile}` };
+  const published = typeof status.publishedAt === "number" ? status.publishedAt * 1000 : undefined;
+  const missing = BROKER_CAPABILITIES.filter((name) => status.capabilities?.[name] !== true);
+  const without = missing.length > 0 ? ` without ${missing.join(", ")}` : "";
+  const when =
+    published === undefined
+      ? "an undated status"
+      : `a status from ${new Date(published).toISOString()}`;
+  if (published === undefined || published < sinceMs)
+    return { confirmed: false, observed: `${when}${without}, written before the refresh` };
+  return { confirmed: missing.length === 0, observed: `${when}${without}` };
+}
+
+/**
+ * How to check a refresher result against the broker's own status. A broker whose files
+ * changed must publish after the change, within the bounded wait. One that was already
+ * current is read once, and only a status file that contradicts it is worth a warning.
+ */
+function verificationFor(result, plan) {
+  if (result.status === "updated") {
+    if (!plan.statusFile) return { settled: { status: "unavailable" } };
+    return { statusFile: plan.statusFile, since: plan.startedAt, waitMs: plan.verifyTimeoutMs };
+  }
+  if (result.status === "up-to-date" && plan.statusFile && existsSync(plan.statusFile))
+    return { statusFile: plan.statusFile, since: 0, waitMs: 0 };
+  return { settled: undefined };
+}
+
+function settleVerification(result, plan, verification) {
+  return {
+    ...result,
+    ...(plan.stalePin ? { stalePin: plan.stalePin } : {}),
+    ...(verification ? { verification } : {}),
+  };
+}
+
+function verdict(check, observation, startedAt) {
+  if (observation.confirmed) return { status: "confirmed", observed: observation.observed };
+  return {
+    status: check.waitMs > 0 ? "timeout" : "not-reported",
+    observed: observation.observed,
+    waitedMs: Date.now() - startedAt,
+  };
+}
+
+/** Blocks without spinning: the installer runs this between two synchronous steps. */
+function sleepSync(milliseconds) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
+function verifySync(result, plan) {
+  const check = verificationFor(result, plan);
+  if (!check.statusFile) return settleVerification(result, plan, check.settled);
+  const startedAt = Date.now();
+  for (;;) {
+    const observation = observeBroker(check.statusFile, check.since);
+    const remaining = startedAt + check.waitMs - Date.now();
+    if (observation.confirmed || remaining <= 0)
+      return settleVerification(result, plan, verdict(check, observation, startedAt));
+    sleepSync(Math.min(VERIFY_POLL_MS, remaining));
+  }
+}
+
+async function verifyAsync(result, plan) {
+  const check = verificationFor(result, plan);
+  if (!check.statusFile) return settleVerification(result, plan, check.settled);
+  const startedAt = Date.now();
+  for (;;) {
+    const observation = observeBroker(check.statusFile, check.since);
+    const remaining = startedAt + check.waitMs - Date.now();
+    if (observation.confirmed || remaining <= 0)
+      return settleVerification(result, plan, verdict(check, observation, startedAt));
+    await new Promise((resolve) => setTimeout(resolve, Math.min(VERIFY_POLL_MS, remaining)));
+  }
+}
+
 function runBrokerRefresherSync(input) {
   const python = resolvePythonExecutable(input.python);
   const args = buildRefresherArgs(input);
+  const plan = { ...input, startedAt: Date.now() };
   const run = spawnSync(python, args, {
     encoding: "utf8",
     timeout: Math.max(45_000, (input.lockTimeoutSeconds + 15) * 1000),
   });
-  return parseRefresherOutput({
+  const result = parseRefresherOutput({
     root: input.root,
     status: run.status,
     stdout: run.stdout,
     stderr: run.stderr,
     error: run.error?.message,
   });
+  return verifySync(result, plan);
 }
 
 async function runBrokerRefresherAsync(input) {
   const python = resolvePythonExecutable(input.python);
   const args = buildRefresherArgs(input);
+  const plan = { ...input, startedAt: Date.now() };
+  let result;
   try {
     const { stdout, stderr } = await execFileAsync(python, args, {
       encoding: "utf8",
       timeout: Math.max(45_000, (input.lockTimeoutSeconds + 15) * 1000),
     });
-    return parseRefresherOutput({ root: input.root, status: 0, stdout, stderr });
+    result = parseRefresherOutput({ root: input.root, status: 0, stdout, stderr });
   } catch (error) {
-    return parseRefresherOutput({
+    result = parseRefresherOutput({
       root: input.root,
       status: typeof error?.code === "number" ? error.code : 1,
       stdout: typeof error?.stdout === "string" ? error.stdout : "",
@@ -235,6 +398,43 @@ async function runBrokerRefresherAsync(input) {
       error: !error?.stdout && !error?.stderr ? error?.message : undefined,
     });
   }
+  return verifyAsync(result, plan);
+}
+
+function statusFileFor(config) {
+  const channel = config?.channel;
+  return typeof channel === "string" && path.isAbsolute(channel)
+    ? path.join(channel, STATUS_FILE)
+    : undefined;
+}
+
+/** Why this broker is not handed to the native refresher, or null when it is. */
+function leftAlone({ root, config }, { naming, anchors, scope }) {
+  // First, so a Dev broker listed beside the native one in the same pin never holds
+  // the native broker back and is never handed to the native refresher.
+  if (config.runtime !== "native")
+    return {
+      status: "skipped-legacy-dev",
+      root,
+      ...(typeof config.container === "string" ? { container: config.container } : {}),
+      reason: "Serves the legacy Dev container; it is retired with the Dev container",
+    };
+  const live = naming.find((pin) => pinIsLive(pin, anchors));
+  if (live)
+    return {
+      status: "skipped-pinned",
+      root,
+      pin: live.key,
+      ...(typeof live.worker === "string" ? { worker: live.worker } : {}),
+      reason: "Managed by pinned coordinator preview broker configuration",
+    };
+  if (!brokerBelongsToInstallation(root, config, scope))
+    return {
+      status: "skipped-other-installation",
+      root,
+      reason: "Preview broker belongs to another installation",
+    };
+  return null;
 }
 
 function planBrokerRefreshes(options) {
@@ -245,6 +445,7 @@ function planBrokerRefreshes(options) {
     installRoot,
     hostHome,
     hostReleaseLink,
+    coordinatorReleaseLink,
     coordinatorConfig,
     coordinatorConfigUnreadable = false,
   } = options;
@@ -252,7 +453,8 @@ function planBrokerRefreshes(options) {
   const source = path.join(release, TAILSCALE_SOURCE);
   if (!existsSync(script) || !existsSync(source)) return { plans: [], results: [] };
 
-  const entries = discoverNativeBrokerEntries({ home, hostRoot });
+  const pins = coordinatorConfigUnreadable ? [] : brokerPins(coordinatorConfig);
+  const entries = discoverBrokerEntries({ home, hostRoot, pins });
   if (entries.length === 0) return { plans: [], results: [] };
 
   if (coordinatorConfigUnreadable) {
@@ -267,8 +469,9 @@ function planBrokerRefreshes(options) {
     };
   }
 
-  const pinned = pinnedBrokerRoots(coordinatorConfig);
+  const anchors = anchoredReleases({ hostReleaseLink, coordinatorReleaseLink, coordinatorConfig });
   const releaseVersion = options.releaseVersion ?? readReleaseVersion(release);
+  const verifyTimeoutMs = Math.max(0, Number(options.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS) || 0);
   const scope = {
     hostRoot,
     installRoot,
@@ -279,20 +482,10 @@ function planBrokerRefreshes(options) {
   const plans = [];
   const results = [];
   for (const { root, config } of entries) {
-    if (pinned.has(root)) {
-      results.push({
-        status: "skipped-pinned",
-        root,
-        reason: "Managed by pinned coordinator preview broker configuration",
-      });
-      continue;
-    }
-    if (!brokerBelongsToInstallation(root, config, scope)) {
-      results.push({
-        status: "skipped-other-installation",
-        root,
-        reason: "Preview broker belongs to another installation",
-      });
+    const naming = pins.filter((pin) => pin.roots.includes(root));
+    const left = leftAlone({ root, config }, { naming, anchors, scope });
+    if (left) {
+      results.push(left);
       continue;
     }
     plans.push({
@@ -303,26 +496,35 @@ function planBrokerRefreshes(options) {
       home,
       lockTimeoutSeconds: options.lockTimeoutSeconds ?? 25,
       releaseVersion,
+      hostReleaseLink,
+      installRoot,
+      statusFile: statusFileFor(config),
+      verifyTimeoutMs,
+      ...(naming.length > 0 ? { stalePin: { key: naming[0].key, worker: naming[0].worker } } : {}),
     });
   }
   return { plans, results };
 }
 
+const describeOutcomes = (brokers) => brokers.map((entry) => ({ ...entry, ...describe(entry) }));
+
 /**
  * Refreshes installed native preview broker consumers synchronously from `release`.
  * Fails closed on unreadable coordinator configs, refuses cross-installation or downgrade
- * overwrites, and skips any root pinned by `coordinatorConfig.previewBroker*`.
+ * overwrites, and skips any root a live `coordinatorConfig.previewBroker*` pin names.
+ * Every entry carries `message`, what to tell the owner, and `warning`, whether the
+ * broker was left without this release's code or could not be confirmed to run it.
  */
 export function refreshInstalledPreviewBrokers(options) {
   const { plans, results } = planBrokerRefreshes(options);
-  return [...results, ...plans.map((plan) => runBrokerRefresherSync(plan))];
+  return describeOutcomes([...results, ...plans.map((plan) => runBrokerRefresherSync(plan))]);
 }
 
 /** Non-blocking variant for long-lived coordinator processes. */
 export async function refreshInstalledPreviewBrokersAsync(options) {
   const { plans, results } = planBrokerRefreshes(options);
   const refreshed = await Promise.all(plans.map((plan) => runBrokerRefresherAsync(plan)));
-  return [...results, ...refreshed];
+  return describeOutcomes([...results, ...refreshed]);
 }
 
 function existingSkillNode(skillContent) {
@@ -429,45 +631,109 @@ export function refreshHostMaintenanceSkill({
   }
 }
 
+const capabilities = () => BROKER_CAPABILITIES.join(", ");
+const brokerLog = (root) => path.join(root, "https-broker.stderr.log");
+
+function describeUpdated(entry) {
+  const { root, verification, stalePin, cliCommand, ledgerBackup, backup } = entry;
+  const extras = [];
+  if (stalePin)
+    extras.push(
+      `The coordinator's ${stalePin.key} record names code outside the installed releases (${stalePin.worker}), so it no longer governs this broker and did not hold the refresh back. The record is unchanged.`,
+    );
+  if (cliCommand)
+    extras.push(
+      `Its daemon CLI now runs through ${cliCommand.to?.at(-1)} instead of ${cliCommand.from?.at(-1)}; owner releases of stopped previews approved before this must be approved again.`,
+    );
+  if (ledgerBackup) extras.push(`The ledger as the previous broker left it is in ${ledgerBackup}.`);
+  const tail = extras.length > 0 ? ` ${extras.join(" ")}` : "";
+  if (verification?.status === "confirmed")
+    return {
+      warning: false,
+      message: `Refreshed the preview broker in ${root}; it reports ${capabilities()}.${tail}`,
+    };
+  if (verification?.status === "timeout")
+    return {
+      warning: true,
+      message: `Replaced the preview broker's files in ${root}, but it did not report ${capabilities()} within ${Math.round((verification.waitedMs ?? 0) / 1000)} seconds (saw ${verification.observed}). It runs every 10 seconds under launchd: read ${brokerLog(root)}. The previous files are in ${backup}.${tail}`,
+    };
+  return {
+    warning: true,
+    message: `Replaced the preview broker's files in ${root}, but could not confirm it runs them: its host-config.json names no status channel. Read ${brokerLog(root)} after its next run. The previous files are in ${backup}.${tail}`,
+  };
+}
+
+/** The owner-facing sentence for one broker outcome. Only a confirmed, current broker is quiet. */
+function describe(entry) {
+  const { root } = entry;
+  switch (entry.status) {
+    case "updated":
+      return describeUpdated(entry);
+    case "up-to-date":
+      return entry.verification?.status === "not-reported"
+        ? {
+            warning: true,
+            message: `The preview broker in ${root} already has this release's files, but its status does not report ${capabilities()} (saw ${entry.verification.observed}). Read ${brokerLog(root)}.`,
+          }
+        : { warning: false, message: "" };
+    case "skipped-pinned":
+      return {
+        warning: true,
+        message: `Did not update the preview broker in ${root}: the coordinator's ${entry.pin} record pins it to reviewed code in a release this installation still runs${entry.worker ? ` (${entry.worker})` : ""}. ${DEPLOYMENT_NEXT_STEP}`,
+      };
+    case "skipped-legacy-dev":
+    case "skipped-non-native":
+      return {
+        warning: true,
+        message: `The preview broker in ${root} serves the legacy Dev container${entry.container ? ` ${entry.container}` : ""}; not updated; it is retired with the Dev container.`,
+      };
+    case "skipped-other-installation":
+      return {
+        warning: true,
+        message: `Did not update the preview broker in ${root}: its daemon home and CLI belong to another installation. Upgrade that installation to update it.`,
+      };
+    case "skipped-newer-installed":
+      return {
+        warning: true,
+        message: `Kept the preview broker in ${root}: its files are from ${entry.installedVersion}, newer than ${entry.releaseVersion}. Nothing to do.`,
+      };
+    case "skipped-unreadable-config":
+      return {
+        warning: true,
+        message: `Did not update the preview broker in ${root}: the coordinator configuration could not be read, so its pins are unknown. Restore coordinator.json or run the installer with repair, then upgrade again.`,
+      };
+    case "failed":
+      return {
+        warning: true,
+        message: `Could not update the preview broker in ${root}: ${entry.error}. Its files are as they were unless this says otherwise; fix that and upgrade again.`,
+      };
+    default:
+      return {
+        warning: true,
+        message: `The preview broker in ${root} was not updated (${entry.status}${entry.reason ? `: ${entry.reason}` : ""}).`,
+      };
+  }
+}
+
+/** One sentence per broker that has something to say, then the maintenance skill. */
 export function formatCompanionRefreshSummary({ brokers, skill }) {
-  const parts = [];
-  const updatedBrokers = brokers.filter((entry) => entry.status === "updated");
-  const failedBrokers = brokers.filter((entry) => entry.status === "failed");
-  const unreadableConfigBrokers = brokers.filter(
-    (entry) => entry.status === "skipped-unreadable-config",
-  );
-  const otherInstallBrokers = brokers.filter(
-    (entry) => entry.status === "skipped-other-installation",
-  );
-  const newerBrokers = brokers.filter((entry) => entry.status === "skipped-newer-installed");
-  if (updatedBrokers.length > 0) {
-    parts.push(
-      updatedBrokers.length === 1
-        ? "Refreshed the installed preview broker."
-        : `Refreshed ${updatedBrokers.length} installed preview brokers.`,
-    );
-  }
-  if (otherInstallBrokers.length > 0) {
-    parts.push(
-      "Skipped preview broker refresh because the installed broker belongs to another installation.",
-    );
-  }
-  if (newerBrokers.length > 0) {
-    parts.push("Kept newer installed preview broker consumers.");
-  }
-  if (unreadableConfigBrokers.length > 0) {
-    parts.push(
-      "Skipped preview broker refresh because the coordinator configuration could not be read.",
-    );
-  }
-  if (failedBrokers.length > 0) {
-    const detail = failedBrokers.map((entry) => `${entry.root}: ${entry.error}`).join("; ");
-    parts.push(`Preview broker refresh needs attention (${detail}).`);
-  }
+  const parts = brokers
+    .map((entry) => entry.message ?? describe(entry).message)
+    .filter((message) => message);
   if (skill.status === "updated") parts.push("Updated the Host maintenance skill.");
   else if (skill.status === "failed")
     parts.push(`Host maintenance skill could not be refreshed: ${skill.error}.`);
   return parts.join(" ");
+}
+
+/** The sentences an upgrade must still show when it ends: brokers it did not bring current. */
+export function companionWarnings({ brokers, skill }) {
+  const warnings = brokers
+    .filter((entry) => entry.warning ?? describe(entry).warning)
+    .map((entry) => entry.message ?? describe(entry).message);
+  if (skill?.status === "failed")
+    warnings.push(`Host maintenance skill could not be refreshed: ${skill.error}.`);
+  return warnings;
 }
 
 function loadCoordinatorContext(options) {
@@ -492,10 +758,21 @@ function loadCoordinatorContext(options) {
 
 function companionFailureResult(error) {
   const detail = error instanceof Error ? error.message : String(error);
+  const summary = `Companion refresh needs attention (${detail}).`;
   return {
     brokers: [],
     skill: { status: "failed", error: detail },
-    summary: `Companion refresh needs attention (${detail}).`,
+    summary,
+    warnings: [summary],
+  };
+}
+
+function companionResult(brokers, skill) {
+  return {
+    brokers,
+    skill,
+    summary: formatCompanionRefreshSummary({ brokers, skill }),
+    warnings: companionWarnings({ brokers, skill }),
   };
 }
 
@@ -505,12 +782,7 @@ export function refreshInstalledCompanions(options) {
     const context = loadCoordinatorContext(options);
     const merged = { ...options, ...context };
     const brokers = refreshInstalledPreviewBrokers(merged);
-    const skill = refreshHostMaintenanceSkill(merged);
-    return {
-      brokers,
-      skill,
-      summary: formatCompanionRefreshSummary({ brokers, skill }),
-    };
+    return companionResult(brokers, refreshHostMaintenanceSkill(merged));
   } catch (error) {
     return companionFailureResult(error);
   }
@@ -522,12 +794,7 @@ export async function refreshInstalledCompanionsAsync(options) {
     const context = loadCoordinatorContext(options);
     const merged = { ...options, ...context };
     const brokers = await refreshInstalledPreviewBrokersAsync(merged);
-    const skill = refreshHostMaintenanceSkill(merged);
-    return {
-      brokers,
-      skill,
-      summary: formatCompanionRefreshSummary({ brokers, skill }),
-    };
+    return companionResult(brokers, refreshHostMaintenanceSkill(merged));
   } catch (error) {
     return companionFailureResult(error);
   }
@@ -580,6 +847,8 @@ function matchInstallationInFolder(folder, selected) {
   return matchPlanInFolder(folder, selected) ?? matchCoordinatorInFolder(folder, selected);
 }
 
+const NOTHING_INSTALLED = { brokers: [], skill: { status: "absent" }, summary: "", warnings: [] };
+
 /**
  * Discovers the installation that runs `release` as its Host (matching `installReleaseCommand`
  * in `scripts/installer/command.mjs`) and refreshes its installed native Host companions.
@@ -590,10 +859,11 @@ export function refreshReleaseCompanions({
   home = os.homedir(),
   python = "python3",
   lockTimeoutSeconds = 25,
+  verifyTimeoutMs,
 }) {
   try {
     const selected = safeRealpath(release);
-    if (!selected) return { brokers: [], skill: { status: "absent" }, summary: "" };
+    if (!selected) return NOTHING_INSTALLED;
     for (let folder = path.dirname(selected); ; folder = path.dirname(folder)) {
       const match = matchInstallationInFolder(folder, selected);
       if (match) {
@@ -603,11 +873,10 @@ export function refreshReleaseCompanions({
           home,
           python,
           lockTimeoutSeconds,
+          verifyTimeoutMs,
         });
       }
-      if (folder === path.dirname(folder)) {
-        return { brokers: [], skill: { status: "absent" }, summary: "" };
-      }
+      if (folder === path.dirname(folder)) return NOTHING_INSTALLED;
     }
   } catch (error) {
     return companionFailureResult(error);

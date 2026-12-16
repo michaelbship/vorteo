@@ -28,7 +28,7 @@ Use this index to find the document that owns your task. Read relevant subjects 
 | [Team handoff and host migration](host-handoff.md)                    | Supported operations first, installation handoff and live deployment acceptance                                   |
 | [Instance continuity](instance-continuity.md)                         | Guarded web publication and active-instance development                                                           |
 | [Live dev mode](live-dev-mode.md)                                     | Live dev delivery mode, dev server proxy and safe live-checkout commands                                          |
-| [Preview broker maintenance](preview-broker-maintenance.md)           | Preview broker channel identity repair, retired reservations and capacity limits                                  |
+| [Preview broker maintenance](preview-broker-maintenance.md)           | Preview broker channel identity repair, retired reservations, capacity limits and refresh on upgrade              |
 | [Managed preview monitor replacement](preview-monitor-maintenance.md) | Reviewed monitor byte exchange, container identity checks and ambiguous-outcome fencing                           |
 | [Service proxy](service-proxy.md)                                     | Exposing workspace scripts at public URLs, DNS setup and reverse proxy config                                     |
 | [macOS code signing](macos-signing.md)                                | Developer ID Application identities and moving signing certificates to the Host Mac                               |

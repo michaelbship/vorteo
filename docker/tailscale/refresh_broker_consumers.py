@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Refresh installed native preview broker consumer files in place under broker_lock.
 
-Preserves host-config.json, https-broker-ledger.json, https-broker.lock, tailnet
-policy pins and channel identities. Validates all Python source files and verifies
-the candidate host_config.load() accepts the installed host-config.json before
-acquiring the lock. Backs up every target file before replacing any file, handles
-BaseException and SIGTERM with rollback, and reports incomplete rollback honestly.
+Preserves https-broker-ledger.json, https-broker.lock, tailnet policy pins and channel
+identities. host-config.json changes in exactly one way: a cliCommand entry that reaches
+the daemon CLI through a Host release path this installation no longer selects is
+repointed to the installation's current Host release link (see _repointed_cli_command).
+Validates all Python source files and verifies the candidate host_config.load() accepts
+the installed host-config.json before acquiring the lock. Backs up every target file
+before replacing any file, copies the ledger into the same backup folder before a new
+https_broker.py can run, handles BaseException and SIGTERM with rollback, and reports
+incomplete rollback honestly.
 """
 import argparse
 import hashlib
@@ -32,6 +36,9 @@ NATIVE_FILES = (
 )
 
 VERSION_MARKER = '.vorteo-consumer-version.json'
+LEDGER = 'https-broker-ledger.json'
+# Where every Host release keeps the daemon CLI the native broker runs.
+CLI_SUFFIX = os.path.join('packages', 'cli', 'bin', 'paseo')
 CALENDAR_VERSION_RE = re.compile(r'^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')
 
 
@@ -173,6 +180,104 @@ def _validate_candidate_host_config(source_dir, config_path):
             sys.modules['channel_identity'] = previous_ci
 
 
+def _inside(path, parent):
+    """Whether normalized absolute `path` lies strictly inside `parent`, compared as text."""
+    try:
+        return path != parent and os.path.commonpath([path, parent]) == parent
+    except ValueError:
+        return False
+
+
+def _repointed_cli_command(command, host_release_link, install_root):
+    """The cliCommand with a superseded Host release path replaced, or None to keep it.
+
+    The broker runs the daemon CLI through a Host release link so an update reaches it
+    (install-native-https-broker.py stable_path). When an installation moves to another
+    link, the recorded entry keeps naming the abandoned one and the broker runs whichever
+    release that link last selected, forever. Only this exact shape is rewritten: an entry
+    `<prefix>/packages/cli/bin/paseo` whose prefix is another path inside this
+    installation's own folder becomes the same file under the current link, which must
+    also sit inside that folder and hold the CLI. Anything else, including a CLI outside
+    the installation, stays as the administrator pinned it.
+    """
+    if not host_release_link or not install_root or not isinstance(command, list):
+        return None
+    link = os.path.normpath(host_release_link)
+    installation = os.path.normpath(install_root)
+    if not os.path.isabs(link) or not os.path.isabs(installation) or not _inside(link, installation):
+        return None
+    current = os.path.join(link, CLI_SUFFIX)
+    tail = os.sep + CLI_SUFFIX
+    changed = False
+    result = []
+    for part in command:
+        if not isinstance(part, str):
+            return None
+        normalized = os.path.normpath(part)
+        if os.path.isabs(normalized) and normalized.endswith(tail) and normalized != current:
+            if _inside(normalized[:-len(tail)], installation):
+                result.append(current)
+                changed = True
+                continue
+        result.append(part)
+    if not changed or not os.path.isfile(current):
+        return None
+    return result
+
+
+def _existing_mode(path, default):
+    try:
+        return stat.S_IMODE(path.lstat().st_mode)
+    except FileNotFoundError:
+        return default
+
+
+def _planned_cli_repoint(root, home, host_release_link, install_root):
+    """Writes that repoint a superseded cliCommand, read fresh.
+
+    Returns ([(label, dest, bytes, mode)], {'from': [...], 'to': [...]} or None).
+    """
+    config_path = root / 'host-config.json'
+    raw_config, _ = channel_identity.read_file(config_path, protected=True)
+    config = json.loads(raw_config.decode('utf-8'))
+    if not isinstance(config, dict) or config.get('runtime') != 'native':
+        return [], None
+    previous = config.get('cliCommand')
+    repointed = _repointed_cli_command(previous, host_release_link, install_root)
+    if repointed is None:
+        return [], None
+    planned = [(
+        'host-config.json',
+        config_path,
+        json.dumps(dict(config, cliCommand=repointed)).encode('utf-8'),
+        _existing_mode(config_path, 0o600),
+    )]
+    # The channel marker repeats the command for the preview helper. It follows only when
+    # it is this broker's own marker and still repeats the command being replaced.
+    channel = config.get('channel')
+    marker_path = None
+    if isinstance(channel, str) and os.path.isabs(channel):
+        marker_path = Path(os.path.normpath(channel)) / 'installed.json'
+    elif home is not None:
+        marker_path = home / '.local' / 'share' / 'paseo-preview' / 'https' / 'installed.json'
+    if marker_path is not None:
+        try:
+            raw_marker = _read_regular_if_exists(marker_path)
+            marker = json.loads(raw_marker.decode('utf-8')) if raw_marker is not None else None
+            owned = marker is not None and marker_path.lstat().st_uid == os.getuid()
+        except (ValueError, OSError, UnicodeDecodeError):
+            marker, owned = None, False
+        if (owned and isinstance(marker, dict) and marker.get('deployment') == str(root)
+                and marker.get('cliCommand') == previous):
+            planned.append((
+                'installed.json',
+                marker_path,
+                json.dumps(dict(marker, cliCommand=repointed)).encode('utf-8'),
+                _existing_mode(marker_path, 0o600),
+            ))
+    return planned, {'from': previous, 'to': repointed}
+
+
 def _planned_native_targets(root, home_dir):
     """Return (targets, skipped_labels) for native broker scripts and optional AGENTS.md."""
     targets = [(name, name, root / name, 0o700) for name in NATIVE_FILES]
@@ -262,6 +367,8 @@ def refresh_broker_consumers(
     home_dir=None,
     lock_timeout=25.0,
     release_version=None,
+    host_release_link=None,
+    install_root=None,
 ):
     source = Path(source_dir).resolve()
     root = Path(os.path.normpath(str(Path(root_dir).absolute())))
@@ -278,6 +385,7 @@ def refresh_broker_consumers(
                 'status': 'skipped-non-native',
                 'root': str(root),
                 'reason': 'Only native Host preview brokers are refreshed automatically',
+                **({'container': config['container']} if isinstance(config.get('container'), str) else {}),
             }
 
         installed_version = _read_installed_version(root)
@@ -296,12 +404,13 @@ def refresh_broker_consumers(
         loaded = _compile_python_sources(source, source_names)
         _validate_candidate_host_config(source, config_path)
 
+        consumers = [(label, dest, loaded[source_name], mode) for label, source_name, dest, mode in targets]
+        repoint, _ = _planned_cli_repoint(root, home, host_release_link, install_root)
         pending = []
-        for label, source_name, dest, mode in targets:
+        for label, dest, candidate, mode in [*consumers, *repoint]:
             existing = _read_regular_if_exists(dest)
-            candidate = loaded[source_name]
             if existing is None or _sha256(existing) != _sha256(candidate):
-                pending.append((label, source_name, dest, mode, existing))
+                pending.append(label)
 
         if not pending:
             return {
@@ -326,12 +435,16 @@ def refresh_broker_consumers(
                     'reason': f'Installed broker version {installed_version} is newer than {release_version}',
                 }
 
+            # The configuration is read again under the lock: an install may have changed it.
+            repoint, cli_change = _planned_cli_repoint(root, home, host_release_link, install_root)
             to_apply = []
-            for label, source_name, dest, mode, _ in pending:
+            for label, dest, candidate, mode in [*consumers, *repoint]:
                 existing = _read_regular_if_exists(dest)
-                candidate = loaded[source_name]
                 if existing is None or _sha256(existing) != _sha256(candidate):
                     to_apply.append((label, dest, candidate, mode, existing))
+            applied_labels = {label for label, _, _, _, _ in to_apply}
+            if 'host-config.json' not in applied_labels:
+                cli_change = None
 
             if not to_apply:
                 return {
@@ -354,6 +467,15 @@ def refresh_broker_consumers(
                     backup_file = backup / f'{index:02d}-{dest.name}'
                     shutil.copy2(dest, backup_file)
                 prepared.append((label, dest, candidate, mode, existing is not None, backup_file))
+
+            # A newer broker rewrites older ledger rows on its first run and that cannot be
+            # rehearsed. Keep the ledger as the old broker left it, beside the old code.
+            ledger_backup = None
+            if 'https_broker.py' in applied_labels:
+                ledger = _read_regular_if_exists(root / LEDGER)
+                if ledger is not None:
+                    ledger_backup = backup / LEDGER
+                    _atomic_write(ledger_backup, ledger, 0o600)
 
             marker_entry = None
             if release_version:
@@ -398,6 +520,8 @@ def refresh_broker_consumers(
                     label, dest, payload, mode, existed, backup_file = marker_entry
                     applied.append((label, dest, backup_file, existed))
                     _atomic_write(dest, payload, mode)
+                if cli_change is not None:
+                    _validate_candidate_host_config(source, config_path)
                 check()
             except BaseException as error:
                 rollback_errors = _rollback_applied(applied)
@@ -427,6 +551,8 @@ def refresh_broker_consumers(
                 'runtime': 'native',
                 'updated': [label for label, _, _, _, _, _ in prepared],
                 'backup': str(backup),
+                **({'ledgerBackup': str(ledger_backup)} if ledger_backup is not None else {}),
+                **({'cliCommand': cli_change} if cli_change is not None else {}),
                 **({'skipped': skipped} if skipped else {}),
             }
         finally:
@@ -440,6 +566,8 @@ def main(argv=None):
     parser.add_argument('--home', default=None, help='Host user home directory (for native AGENTS.md refresh)')
     parser.add_argument('--lock-timeout', type=float, default=25.0, help='Seconds to wait for broker_lock')
     parser.add_argument('--release-version', default=None, help='Calendar version of the release supplying these consumers')
+    parser.add_argument('--host-release-link', default=None, help="The installation's current Host release link")
+    parser.add_argument('--install-root', default=None, help='The installation folder that holds its Host release links')
     args = parser.parse_args(argv)
     try:
         result = refresh_broker_consumers(
@@ -448,6 +576,8 @@ def main(argv=None):
             home_dir=args.home,
             lock_timeout=args.lock_timeout,
             release_version=args.release_version,
+            host_release_link=args.host_release_link,
+            install_root=args.install_root,
         )
     except (ValueError, OSError, json.JSONDecodeError, _RefreshTerminated) as error:
         print(json.dumps({'status': 'failed', 'root': args.root, 'error': str(error)}))

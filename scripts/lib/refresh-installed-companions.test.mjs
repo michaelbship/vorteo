@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -113,6 +114,141 @@ function makeInstalledNativeBroker(brokerDir, homeDir, overrides = {}) {
   );
 }
 
+/**
+ * The installation this refresher did nothing for, as it was read on 2026-12-15: converted
+ * that day from Host source updates, so the Host runs through `releases/host-current` while
+ * the abandoned `current` link still selects an older release. Two brokers: the native one
+ * the channel marker names, whose daemon CLI still goes through `current`, and the Dev
+ * container's. One `previewBrokerDeployment` pin names both folders and no `previewBroker`
+ * exists. `pinnedTo` places the pin's code: "reviewed-update", a folder no release link
+ * selects, as found, or "installed-release" for a pin the coordinator can still run.
+ */
+function reportedMachine(dir, { pinnedTo }) {
+  const home = path.join(realpathSync(dir), "Users", "vtn");
+  const share = path.join(home, ".local", "share");
+  const installRoot = path.join(share, "vorteo-host");
+  const releases = path.join(installRoot, "releases");
+  const release = makeFakeRelease(path.join(releases, "b".repeat(40)), "26.12.1506");
+  const abandoned = makeFakeRelease(path.join(releases, "a".repeat(40)), "26.12.1400");
+  const cli = path.join("packages", "cli", "bin", "paseo");
+  for (const folder of [release, abandoned]) writeFile(path.join(folder, cli), "#!/bin/sh\n");
+  const hostReleaseLink = path.join(releases, "host-current");
+  const coordinatorReleaseLink = path.join(releases, "coordinator-current");
+  const oldLink = path.join(installRoot, "current");
+  symlinkSync(release, hostReleaseLink);
+  symlinkSync(release, coordinatorReleaseLink);
+  symlinkSync(abandoned, oldLink);
+  const hostHome = path.join(installRoot, "state", "host");
+  mkdirSync(hostHome, { recursive: true });
+
+  const node = "/usr/local/bin/node";
+  const channel = path.join(share, "paseo-preview", "https");
+  const nativeBroker = path.join(share, "vorteo-native-preview");
+  const cliCommand = [node, path.join(oldLink, cli)];
+  const nativeConfig = {
+    runtime: "native",
+    deployment: nativeBroker,
+    daemonHome: hostHome,
+    cliCommand,
+    tailscale: "/usr/local/bin/tailscale",
+    channel,
+    brokerLabel: `local.paseo.https-preview-broker.${"d322".repeat(4)}`,
+    workspacePolicy: "registered",
+    allowedRoots: [],
+    approvedWorkspaces: {},
+    accessScope: { devices: 2 },
+    packetFilterHash: "f".repeat(64),
+    hostname: "host.example.ts.net",
+    nodeId: "n1",
+    channelIdentities: { "": [1, 2] },
+    reservedPorts: [443, 6767],
+    portStart: 32768,
+    portEnd: 60999,
+    restoreAfterRestart: false,
+  };
+  makeInstalledNativeBroker(nativeBroker, home, { registerGlobalMarker: false });
+  writeFile(path.join(nativeBroker, "host-config.json"), JSON.stringify(nativeConfig), 0o600);
+  const ledger = JSON.stringify({ version: 1, entries: { legacy: { desired: "stopped" } } });
+  writeFile(path.join(nativeBroker, "https-broker-ledger.json"), ledger, 0o600);
+  const marker = {
+    version: 1,
+    deployment: nativeBroker,
+    cliCommand,
+    daemonHome: hostHome,
+    helperCommand: [node, path.join(nativeBroker, "paseo-preview.mjs")],
+  };
+  const markerFile = path.join(channel, "installed.json");
+  writeFile(markerFile, JSON.stringify(marker), 0o600);
+  // The 2026-11-23 broker publishes a status without capabilities.
+  const statusFile = path.join(channel, "preview-status.json");
+  writeFile(statusFile, JSON.stringify({ version: 1, publishedAt: Date.now() / 1000 }), 0o644);
+
+  const devBroker = path.join(share, "paseo-experimental", "aubrey");
+  const devConfig = JSON.stringify({
+    deployment: devBroker,
+    container: "paseo-aubrey",
+    docker: "/usr/local/bin/docker",
+    context: "desktop-linux",
+  });
+  writeFile(path.join(devBroker, "host-config.json"), devConfig, 0o600);
+  writeFile(path.join(devBroker, "https_broker.py"), "# old dev\n");
+
+  const code =
+    pinnedTo === "installed-release"
+      ? release
+      : path.join(releases, "reviewed-updates", "46c344e0-0000-4000-8000-000000000000");
+  const file = (relative) => ({ path: path.join(code, relative), sha256: "0".repeat(64) });
+  if (pinnedTo !== "installed-release")
+    writeFile(file("docker/tailscale/broker_deployment_worker.py").path, "# reviewed worker\n");
+  const coordinatorConfig = {
+    public: { installationId: "00000000-0000-4000-8000-0000000000aa", origin: "https://host" },
+    deployment: {
+      installRoot,
+      hostHome,
+      hostReleaseLink,
+      coordinator: { releaseLink: coordinatorReleaseLink },
+    },
+    previewBrokerDeployment: {
+      roots: [nativeBroker, devBroker],
+      containerId: "c".repeat(64),
+      worker: file("docker/tailscale/broker_deployment_worker.py"),
+      nativeInspector: file("scripts/inspect-coordinator-process.py"),
+      modules: [file("docker/tailscale/broker_deployment.py")],
+      scope: { path: path.join(installRoot, "state", "broker-scope.json"), sha256: "1".repeat(64) },
+      evidenceRoot: path.join(installRoot, "state", "broker-evidence"),
+      recovery: { node: { path: node, sha256: "2".repeat(64) } },
+    },
+  };
+  const coordinatorConfigFile = path.join(installRoot, "coordinator.json");
+  const coordinatorConfigText = `${JSON.stringify(coordinatorConfig, null, 2)}\n`;
+  writeFile(coordinatorConfigFile, coordinatorConfigText, 0o600);
+  return {
+    options: {
+      release,
+      home,
+      installRoot,
+      hostRoot: installRoot,
+      hostHome,
+      hostReleaseLink,
+      node,
+      coordinatorConfigFile,
+      verifyTimeoutMs: 0,
+    },
+    node,
+    nativeBroker,
+    nativeConfig,
+    devBroker,
+    devConfig,
+    marker,
+    markerFile,
+    statusFile,
+    ledger,
+    currentCli: path.join(hostReleaseLink, cli),
+    coordinatorConfigFile,
+    coordinatorConfigText,
+  };
+}
+
 describe("refresh-installed-companions", () => {
   test("refreshes native preview broker and Host maintenance skill with backups", () => {
     const dir = sandbox();
@@ -170,7 +306,8 @@ describe("refresh-installed-companions", () => {
       renderedSkill,
       /https:\/\/host\.example\.ts\.net:44444\/settings\/general\?installation=1/,
     );
-    assert.match(result.summary, /Refreshed the installed preview broker/);
+    // This broker names no status channel, so the refresh cannot be confirmed and says so.
+    assert.match(result.summary, /Replaced the preview broker's files in .*could not confirm/);
     assert.match(result.summary, /Updated the Host maintenance skill/);
 
     // Second run is idempotent.
@@ -194,6 +331,7 @@ describe("refresh-installed-companions", () => {
     const brokerDir = path.join(dir, "pinned-broker");
     makeInstalledNativeBroker(brokerDir, home);
 
+    // A pin whose worker cannot be read is never shown to be stale, so it still holds.
     const brokers = refreshInstalledPreviewBrokers({
       release,
       home,
@@ -207,6 +345,96 @@ describe("refresh-installed-companions", () => {
       readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
       "# old https_broker.py\n",
     );
+  });
+
+  test("a stale pin does not hold the native broker back, and the Dev broker is named and left alone", async () => {
+    const box = reportedMachine(sandbox(), { pinnedTo: "reviewed-update" });
+    // The broker's next launchd run, which this test stands in for.
+    const brokerRun = setTimeout(() => {
+      writeFile(
+        box.statusFile,
+        JSON.stringify({
+          version: 1,
+          publishedAt: Date.now() / 1000,
+          capabilities: { retire: true },
+        }),
+        0o644,
+      );
+    }, 400);
+    const result = await refreshInstalledCompanionsAsync({
+      ...box.options,
+      verifyTimeoutMs: 20_000,
+    });
+    clearTimeout(brokerRun);
+
+    assert.equal(result.brokers.length, 2);
+    const native = result.brokers.find((entry) => entry.root === box.nativeBroker);
+    const dev = result.brokers.find((entry) => entry.root === box.devBroker);
+    assert.equal(native.status, "updated");
+    assert.equal(native.verification.status, "confirmed");
+    assert.equal(native.stalePin.key, "previewBrokerDeployment");
+    assert.equal(native.warning, false);
+    assert.match(native.message, /^Refreshed the preview broker in .*; it reports retire\./);
+    assert.match(native.message, /previewBrokerDeployment record names code outside/);
+    assert.equal(
+      readFileSync(path.join(box.nativeBroker, "https_broker.py"), "utf8"),
+      "# https_broker.py 26.12.1506\n",
+    );
+    // The pin, with its allowlisted roots and scope, is exactly as the coordinator recorded it.
+    assert.equal(readFileSync(box.coordinatorConfigFile, "utf8"), box.coordinatorConfigText);
+
+    // The broker and the helper leave the abandoned Host link for the one in use.
+    const config = JSON.parse(
+      readFileSync(path.join(box.nativeBroker, "host-config.json"), "utf8"),
+    );
+    assert.deepEqual(config, { ...box.nativeConfig, cliCommand: [box.node, box.currentCli] });
+    const marker = JSON.parse(readFileSync(box.markerFile, "utf8"));
+    assert.deepEqual(marker, { ...box.marker, cliCommand: [box.node, box.currentCli] });
+    assert.match(native.message, new RegExp(`now runs through ${box.currentCli} instead of`));
+
+    // The ledger is untouched, and a copy sits beside the previous code.
+    const ledger = readFileSync(path.join(box.nativeBroker, "https-broker-ledger.json"), "utf8");
+    assert.equal(ledger, box.ledger);
+    assert.equal(path.dirname(native.ledgerBackup), native.backup);
+    assert.equal(readFileSync(native.ledgerBackup, "utf8"), box.ledger);
+
+    assert.equal(dev.status, "skipped-legacy-dev");
+    assert.equal(dev.warning, true);
+    assert.match(
+      dev.message,
+      /serves the legacy Dev container paseo-aubrey; not updated; it is retired with the Dev container/,
+    );
+    assert.equal(readFileSync(path.join(box.devBroker, "https_broker.py"), "utf8"), "# old dev\n");
+    assert.equal(readFileSync(path.join(box.devBroker, "host-config.json"), "utf8"), box.devConfig);
+
+    // Nothing is silent: both folders are in the line an upgrade prints.
+    assert.ok(result.summary.includes(box.nativeBroker) && result.summary.includes(box.devBroker));
+    assert.deepEqual(result.warnings, [dev.message]);
+  });
+
+  test("a live pin keeps the native broker as reviewed and names the tracked next step", () => {
+    const box = reportedMachine(sandbox(), { pinnedTo: "installed-release" });
+    const result = refreshInstalledCompanions(box.options);
+
+    const native = result.brokers.find((entry) => entry.root === box.nativeBroker);
+    assert.equal(native.status, "skipped-pinned");
+    assert.equal(native.pin, "previewBrokerDeployment");
+    assert.match(
+      native.message,
+      /pins it to reviewed code in a release this installation still runs/,
+    );
+    assert.match(native.message, /request-broker-consumer-deployment/);
+    assert.equal(
+      readFileSync(path.join(box.nativeBroker, "https_broker.py"), "utf8"),
+      "# old https_broker.py\n",
+    );
+    assert.deepEqual(
+      JSON.parse(readFileSync(path.join(box.nativeBroker, "host-config.json"), "utf8")),
+      box.nativeConfig,
+    );
+    assert.equal(readFileSync(box.coordinatorConfigFile, "utf8"), box.coordinatorConfigText);
+    assert.equal(result.warnings.length, 2);
+    assert.ok(result.summary.includes(box.nativeBroker) && result.summary.includes(box.devBroker));
   });
 
   test("fails closed when coordinatorConfigFile is named but unreadable", () => {
@@ -278,7 +506,7 @@ describe("refresh-installed-companions", () => {
     });
     assert.equal(result.brokers.length, 1);
     assert.equal(result.brokers[0].status, "skipped-other-installation");
-    assert.match(result.summary, /belongs to another installation/);
+    assert.match(result.summary, /belong to another installation/);
     assert.equal(
       readFileSync(path.join(otherInstallBroker, "https_broker.py"), "utf8"),
       "# old https_broker.py\n",
@@ -298,7 +526,7 @@ describe("refresh-installed-companions", () => {
     assert.equal(first.brokers[0].status, "updated");
     const second = refreshInstalledCompanions({ release: olderRelease, home, hostRoot });
     assert.equal(second.brokers[0].status, "skipped-newer-installed");
-    assert.match(second.summary, /Kept newer installed preview broker/);
+    assert.match(second.summary, /Kept the preview broker in .* newer than 26\.12\.1401/);
     assert.equal(
       readFileSync(path.join(brokerDir, "https_broker.py"), "utf8"),
       "# https_broker.py 26.12.1405\n",

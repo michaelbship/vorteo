@@ -353,3 +353,114 @@ each request below.
 
 A lost reply at any step is uncertain. Read the matching status before deciding
 whether anything needs to be resubmitted, and never retry an apply.
+
+## Broker refresh on upgrade
+
+Every Host upgrade refreshes the installed native preview broker from the release
+it installs: the installer, an upgrade from the interface (which installs the Host
+through the installer's `host-release` command), a Lab update and a guarded
+interface publication all call
+`scripts/lib/refresh-installed-companions.mjs`, which runs
+`docker/tailscale/refresh_broker_consumers.py` once per broker under the broker's
+own lock. It finds brokers in three places: the folder the preview channel marker
+`~/.local/share/paseo-preview/https/installed.json` names, `<host>/preview-broker`,
+and every folder a coordinator `previewBrokerDeployment` or `previewBroker` pin
+names.
+
+The upgrade says what happened to every broker it found. Each sentence names the
+broker folder. The Host step of the upgrade carries all of them, and the last line
+of an installer upgrade repeats the ones that are warnings:
+
+| Outcome                     | What the upgrade says                                                                     | Next step                                                                                                 |
+| --------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| Refreshed and confirmed     | "Refreshed the preview broker in ...; it reports retire."                                 | None.                                                                                                     |
+| Replaced, not confirmed     | "Replaced the preview broker's files in ..., but it did not report retire within ..."     | Read `https-broker.stderr.log` in the broker folder. The previous files are in the named backup folder.   |
+| Replaced, no status channel | "... but could not confirm it runs them: its host-config.json names no status channel."   | Read the same log after the broker's next run.                                                            |
+| Current, status disagrees   | "... already has this release's files, but its status does not report retire ..."         | Read the same log: the broker is failing for another reason.                                              |
+| Held by a live pin          | "Did not update the preview broker in ...: the coordinator's ... record pins it ..."      | Submit `request-broker-consumer-deployment`; the owner approves it in Installation controls.              |
+| Dev container broker        | "... serves the legacy Dev container; not updated; it is retired with the Dev container." | None. It goes away with the Dev container.                                                                |
+| Another installation's      | "Did not update ...: its daemon home and CLI belong to another installation."             | Upgrade that installation.                                                                                |
+| Newer files installed       | "Kept the preview broker in ...: its files are from ..., newer than ..."                  | None.                                                                                                     |
+| Configuration unreadable    | "Did not update ...: the coordinator configuration could not be read ..."                 | Restore `coordinator.json` or run the installer's repair, then upgrade again.                             |
+| Failed                      | "Could not update the preview broker in ...: ..." with the refresher's error.             | Fix what the error names and upgrade again. Replaced files were put back unless the error says otherwise. |
+
+A broker whose files were already current and whose status agrees is the only
+quiet outcome.
+
+### Pins that hold a refresh, and pins that no longer do
+
+A coordinator pin holds its brokers back only while it is live: its worker file
+sits inside a release the installation still anchors, the installed Host release
+or the running coordinator release. That is the same rule the coordinator applies
+when it reviews a broker setting. Such a broker changes only through the reviewed
+consumer deployment.
+
+A pin whose worker sits anywhere else is stale. A deployment needs a participant
+scope that expires after 24 hours or a reboot, the record pins that scope's
+digest, and the review that records a new one refuses code outside the anchored
+releases. Once its scope has lapsed, a stale pin cannot be used again without a
+new reviewed setting. It no longer governs the broker's files, so the upgrade
+refreshes the broker and says that the pin did not hold it back. While a stale
+pin's scope is still valid, an approved deployment can run the pinned code once
+more and put that release's consumer files back; the next upgrade refreshes them
+again.
+
+The upgrade never edits or removes a pin, stale or live. The record keeps the
+allowlisted broker folders, launchd bindings, scope path, evidence root and Python
+path, and the coordinator checks the next reviewed setting against exactly those
+values. Without the record that review refuses with "The installation records no
+... for this broker", and the only way back would be an edit by hand.
+
+An installer upgrade moves the Host before the coordinator. A pin whose code is in
+the release the coordinator still runs is live at the Host step and is reported as
+holding. The coordinator step refreshes that broker once the coordinator has
+moved. An upgrade from the interface and a Lab update check once, at their Host
+step, so there such a broker is refreshed by the next upgrade.
+
+A pin the refresher cannot read, or an installation whose release links do not
+resolve, counts as live.
+
+### What the refresher changes
+
+In a native broker's folder it replaces the eight consumer files and writes the
+version marker, and in `~/.config/paseo-preview` it replaces `AGENTS.md`. It does
+not touch the ledger, the lock, allowlists, scope files, launchd jobs or the
+coordinator configuration.
+
+It changes `host-config.json` in one case only. The broker reaches the daemon CLI
+through a Host release link so that updates reach it. When an installation moves
+to another link, as the conversion from Host source updates does, the recorded
+`cliCommand` keeps naming the abandoned link and the broker would run that link's
+release from then on. The refresher rewrites an entry of the form
+`<path>/packages/cli/bin/paseo` when `<path>` is another path inside the
+installation's own folder, to the same file under the installation's current Host
+release link, which must also be inside that folder and hold the CLI. It rewrites
+the same command in the channel marker when the marker belongs to this broker and
+still repeats the old command. Any other CLI stays as the administrator pinned it.
+The broker's installer still refuses a reinstall that names a different CLI. A
+stopped preview's owner release names the configuration it was approved against,
+so a release approved before the rewrite must be approved again before the
+reservation can be retired.
+
+### Backups and rollback
+
+Each refresh that changes anything creates `backups/upgrade-<time>/` in the broker
+folder and copies every file it is about to replace there first, including
+`host-config.json` and the channel marker when those change. A failed write, a
+configuration the new code rejects, an interrupt or `SIGTERM` puts every replaced
+file back before the lock is released, and the result says so.
+
+A newer broker rewrites older ledger rows on its first run, and that migration
+cannot be rehearsed. Before the new `https_broker.py` is in place the refresher
+copies the ledger to `backups/upgrade-<time>/https-broker-ledger.json`, beside the
+previous code, and the upgrade names that file. To go back, stop the broker's
+launchd job, restore the files and the ledger from that folder under the broker's
+lock, and start the job again.
+
+### Confirmation
+
+After it replaces files, the upgrade waits up to 30 seconds for the broker's
+status file, `preview-status.json` in its channel folder, to carry a status
+written after the refresh that reports the release's capabilities. Only then does
+it say "Refreshed". A broker that does not report in time is a warning with what
+the status file showed. It never fails the upgrade.
