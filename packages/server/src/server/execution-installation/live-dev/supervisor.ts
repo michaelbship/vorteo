@@ -431,8 +431,13 @@ export class LiveDevSupervisor {
     if (!child?.pid) return;
     this.child = null;
     const stopped = await stopPid(child.pid);
+    if (!stopped && child.exitCode === null && child.signalCode === null) {
+      // The old launcher still owns the port. Keep its pidfile and let onExit
+      // retry when it actually exits, unless the owner has disabled live dev.
+      this.child = child;
+      throw new Error(`Live dev server ${child.pid} did not stop`);
+    }
     await rm(this.options.paths.pidFile, { force: true });
-    if (!stopped) throw new Error(`Live dev server ${child.pid} did not stop`);
     this.options.logger.info({ pid: child.pid }, "Live dev server stopped");
   }
 }
