@@ -41,6 +41,7 @@ type LocalJobSummary struct {
 }
 
 type LocalStatusResponse struct {
+	CanCancelRunning     bool               `json:"canCancelRunning"`
 	Jobs                 []LocalJobSummary  `json:"jobs"`
 	KeepAwakeOnAC        *bool              `json:"keepAwakeOnAC,omitempty"`
 	OK                   bool               `json:"ok"`
