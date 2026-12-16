@@ -62,7 +62,7 @@ export function DevEnvironmentRow() {
         hint={
           removing
             ? "Removal is pending. Retry cleanup when Docker is available."
-            : "Move conversations to Home and retire the container or convert it to a Node."
+            : "Move conversations to Home and delete the legacy container with a recovery image."
         }
         error={error}
         testID="settings-dev-environment"

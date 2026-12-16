@@ -938,39 +938,48 @@ test("an old lock's cookie deletion settles before a newer unlock, so the new se
   await expect(client.listRestarts()).resolves.toEqual([]);
 });
 
-test("a long Dev move polls its receipt without repeating the copy", async () => {
-  const status = { revision: "before", state: "active", capabilities: { migrationPolling: true } };
-  const onProgress = vi.fn();
-  const progress = { phase: "copy", group: "agents", processed: 7, total: 40 };
-  let submitted = 0;
-  let job: string | undefined;
-  const client = new InstallationClient(installation, {
-    request: async (route, _password, body) => {
-      if (route === "unlock")
-        return {
-          installationId: installation.installationId,
-          connections: installation.environments.map((environment) =>
-            Object.assign({}, environment, { password: environment.kind }),
-          ),
-        };
-      if (route === "dev-environment/change") {
-        submitted++;
-        job = (body as { migrationJobId: string }).migrationJobId;
-        return { migrationJobId: job };
-      }
-      if (!job) return status;
-      expect(body).toEqual({ migrationJobId: job });
-      if (!onProgress.mock.calls.length) return { migrationJobId: job, progress };
-      return { ...status, revision: "after" };
-    },
-    register: { installExecutionEnvironments: async () => {} },
-  });
-  await client.unlock("owner-password");
-  await client.devEnvironment();
-  expect(
-    (await client.changeDevEnvironment({ action: "migrate-data", revision: "before" }, onProgress))
-      .revision,
-  ).toBe("after");
-  expect(submitted).toBe(1);
-  expect(onProgress.mock.calls).toEqual([[progress], [null]]);
-});
+test.each(["migrate-data", "retry"] as const)(
+  "a long Dev %s polls its receipt without repeating the operation",
+  async (action) => {
+    const status = {
+      revision: "before",
+      state: "active",
+      capabilities: { migrationPolling: true },
+    };
+    const onProgress = vi.fn();
+    const progress =
+      action === "retry"
+        ? { phase: "finish", group: "receipt", processed: 0, total: 0, removalStep: "image" }
+        : { phase: "copy", group: "agents", processed: 7, total: 40 };
+    let submitted = 0;
+    let job: string | undefined;
+    const client = new InstallationClient(installation, {
+      request: async (route, _password, body) => {
+        if (route === "unlock")
+          return {
+            installationId: installation.installationId,
+            connections: installation.environments.map((environment) =>
+              Object.assign({}, environment, { password: environment.kind }),
+            ),
+          };
+        if (route === "dev-environment/change") {
+          submitted++;
+          job = (body as { migrationJobId: string }).migrationJobId;
+          return { migrationJobId: job };
+        }
+        if (!job) return status;
+        expect(body).toEqual({ migrationJobId: job });
+        if (!onProgress.mock.calls.length) return { migrationJobId: job, progress };
+        return { ...status, revision: "after" };
+      },
+      register: { installExecutionEnvironments: async () => {} },
+    });
+    await client.unlock("owner-password");
+    await client.devEnvironment();
+    expect(
+      (await client.changeDevEnvironment({ action, revision: "before" }, onProgress)).revision,
+    ).toBe("after");
+    expect(submitted).toBe(1);
+    expect(onProgress.mock.calls).toEqual([[progress], [null]]);
+  },
+);

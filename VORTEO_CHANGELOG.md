@@ -1,5 +1,14 @@
 # Vorteo changelog
 
+## 26.12.1600 - 2026-12-16
+
+- Retire legacy Dev after verifying the Host import, with progress through recovery and removal.
+
+### Fixes
+
+- Finish legacy Dev migration with a verified transfer and a local recovery image. The wizard waits for the Host import before offering deletion, shows recovery progress and keeps Node setup separate.
+- Keep the Host available when removing Dev from an installation with shared account settings.
+
 ## 26.12.1510 - 2026-12-15
 
 - Choose which Nodes to share with direct workers, remove access across closed threads, and review running jobs before cancelling them.

@@ -141,10 +141,23 @@ test("a blocked move can retry without excluding conflicts or retiring Dev", asy
       },
     },
   };
+  const moved = {
+    ...previous,
+    revision: "staged",
+    migration: {
+      stage: "migrated" as const,
+      result: {
+        ...previous.migration!.result!,
+        conflictsCount: 0,
+        conflictPaths: [],
+        registryImportPending: true,
+      },
+    },
+  };
   fixture.readDev.mockResolvedValue(previous);
   fixture.changeDev
     .mockResolvedValueOnce({ ...previous, revision: "fresh" })
-    .mockResolvedValueOnce(previous);
+    .mockResolvedValueOnce(moved);
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -165,4 +178,32 @@ test("a blocked move can retry without excluding conflicts or retiring Dev", asy
       [{ action: "inspect-migration", revision: "previous" }],
       [{ action: "migrate-data", revision: "fresh", recoverLegacyHistory: true }],
     ]);
+  await expect.element(page.getByTestId("dev-migration-check-import")).toBeVisible();
+  expect(document.querySelector('[data-testid="dev-migration-delete-container"]')).toBeNull();
+
+  const applied = {
+    ...moved,
+    revision: "applied",
+    migration: {
+      ...moved.migration,
+      result: { ...moved.migration.result, registryImportPending: false },
+    },
+  };
+  fixture.readDev.mockResolvedValue(applied);
+  await page.getByTestId("dev-migration-check-import").click();
+  fixture.changeDev
+    .mockResolvedValueOnce({ ...applied, revision: "checked" })
+    .mockResolvedValueOnce({ state: "removed", revision: "removed" });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    await page.getByTestId("dev-migration-delete-container").click();
+    await expect
+      .poll(() => fixture.changeDev.mock.calls.slice(2))
+      .toEqual([
+        [{ action: "inspect-migration", revision: "applied" }],
+        [{ action: "remove", revision: "checked", confirmRemoval: true }],
+      ]);
+  } finally {
+    confirm.mockRestore();
+  }
 });
