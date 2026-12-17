@@ -268,6 +268,42 @@ function mountCard(): HTMLDivElement {
 }
 
 describe("GlobalLivePreviewsCard batch cleanup menu", () => {
+  it("expands a service to open distinct saved links without repeating duplicate URLs", async () => {
+    seedSession();
+    const root = {
+      ...mocks.metaVersions[0],
+      workspaceId: "wks_recent",
+      liveUrl: "https://lab.example.ts.net:32791/",
+      title: "Playtest",
+      lineage: "home",
+      id: "ver_home",
+    };
+    const forge = {
+      ...root,
+      liveUrl: root.liveUrl + "?forge=ufo",
+      title: "Observatory",
+      lineage: "forge",
+      id: "ver_forge",
+    };
+    mocks.metaVersions.push(root, forge, {
+      ...forge,
+      id: "ver_old",
+      lineage: "old",
+      createdAt: "2025-10-10T00:00:00Z",
+    });
+    mountCard();
+    const toggle = page.getByTestId("preview-links-srv_1:wks_recent:web-recent");
+    await toggle.click();
+    await expect.element(page.getByTestId("global-live-preview-srv_1:url:ver_forge")).toBeVisible();
+    expect(
+      document.querySelector('[data-testid="global-live-preview-srv_1:url:ver_old"]'),
+    ).toBeNull();
+    await toggle.click();
+    await expect
+      .element(page.getByTestId("global-live-preview-srv_1:url:ver_forge"))
+      .not.toBeInTheDocument();
+  });
+
   it("deletes all stopped previews and stops running previews unused for 1+ day", async () => {
     await page.viewport(1280, 800);
     seedSession();

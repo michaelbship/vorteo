@@ -175,6 +175,7 @@ export class MessageQueueService {
     steer: (item: QueueItem) => Promise<{ turnId: string } | null>,
   ): Promise<"accepted" | "queued"> {
     await this.initialize();
+    if (this.switching.has(agentId)) return "queued";
     const item = await this.store.claim(agentId, messageId);
     if (item?.delivery.status !== "dispatching") return "queued";
     this.publish(await this.store.read(agentId));
@@ -329,6 +330,34 @@ export class MessageQueueService {
       text,
     });
     return "queued";
+  }
+
+  private readonly switching = new Set<string>();
+
+  /** The stop emits idle before the replacement session owns the thread. Block
+   * admission across both operations without overwriting an owner's queue pause. */
+  async withProfileSwitch<T>(agentId: string, switchProfile: () => Promise<T>): Promise<T> {
+    if (this.switching.has(agentId)) throw new Error("This thread is already switching profiles.");
+    if (!this.delivery) throw new Error("Queue delivery is still starting. Try again.");
+    this.switching.add(agentId);
+    const release = this.delivery.suspend(agentId);
+    try {
+      return await switchProfile();
+    } catch (error) {
+      // Never let pending prompts fall back to the account the owner tried to leave.
+      if (await this.hasPendingItems(agentId)) {
+        this.publish(await this.store.pause(agentId));
+        const reason = error instanceof Error ? error.message : "Profile switch failed.";
+        throw new Error(reason + " Messages remain queued. Resume the queue when ready.", {
+          cause: error,
+        });
+      }
+      throw error;
+    } finally {
+      this.switching.delete(agentId);
+      release();
+      this.wake(agentId);
+    }
   }
 
   wake(agentId: string): void {

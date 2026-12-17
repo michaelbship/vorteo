@@ -710,6 +710,32 @@ function useCollectedGlobalLivePreviews(dismissedStopped: Readonly<Record<string
   }, [dismissedStopped, hostEntries, hosts, meta0, meta1, meta2, meta3]);
 }
 
+function PreviewDestinations({ item }: { item: LivePreviewRowItem }) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((value) => !value), []);
+  const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const links = item.destinations;
+  if (!links?.length) return null;
+  return (
+    <View style={styles.destinations}>
+      <Button
+        variant="ghost"
+        size="sm"
+        testID={`preview-links-${item.key}`}
+        onPress={toggle}
+        accessibilityState={accessibilityState}
+      >
+        {expanded ? "Hide" : "Show"} {links.length} more {links.length === 1 ? "link" : "links"}
+      </Button>
+      {expanded
+        ? links.map((link) => (
+            <LivePreviewRow key={link.key} item={link} testIDPrefix="global-live-preview" />
+          ))
+        : null}
+    </View>
+  );
+}
+
 /**
  * Global accordion in the bottom-left sidebar sitting directly above Open questions.
  * Lists every managed Tailscale live preview across all workspaces and connected hosts so
@@ -808,18 +834,20 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
           </View>
         ) : (
           visibleItems.map((item) => (
-            <LivePreviewRow
-              key={item.key}
-              item={item}
-              compactContext
-              brokerSupportsRetire={brokerSupportsRetireByHost.get(item.serverId)}
-              onOpenWorkspace={
-                !item.isOrphaned && (item.workspaceId || item.artifactAgentId)
-                  ? handleOpenWorkspace
-                  : undefined
-              }
-              testIDPrefix="global-live-preview"
-            />
+            <View key={item.key}>
+              <LivePreviewRow
+                item={item}
+                compactContext
+                brokerSupportsRetire={brokerSupportsRetireByHost.get(item.serverId)}
+                onOpenWorkspace={
+                  !item.isOrphaned && (item.workspaceId || item.artifactAgentId)
+                    ? handleOpenWorkspace
+                    : undefined
+                }
+                testIDPrefix="global-live-preview"
+              />
+              <PreviewDestinations item={item} />
+            </View>
           ))
         )}
       </View>
@@ -828,6 +856,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 }
 
 const styles = StyleSheet.create((theme) => ({
+  destinations: { paddingLeft: theme.spacing[4], gap: LIST_ROW_SPACING },
   list: {
     gap: LIST_ROW_SPACING,
     paddingHorizontal: theme.spacing[1.5],

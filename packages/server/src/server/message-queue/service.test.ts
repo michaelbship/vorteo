@@ -642,3 +642,62 @@ it("places answered open questions at the front of the queue and delivers them b
     await rm(root, { recursive: true, force: true });
   }
 });
+
+it("holds a backlog across stop and switch, preserving order and a pause after failure", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-switch-queue-"));
+  const service = new MessageQueueService(
+    new MessageQueueStore(root),
+    new QueueAttachmentStore(root),
+  );
+  const ids = Array.from({ length: 36 }, (_, i) => "message-" + i);
+  const delivered: string[] = [];
+  let provider = "old";
+  let idle = false;
+  try {
+    await service.startDelivery({
+      prepare: async () => idle,
+      load: async (item) => item.text,
+      start: (_, item) =>
+        (async function* () {
+          delivered.push(provider + item.id);
+          yield { type: "turn_started", provider: "codex", turnId: item.id };
+        })(),
+      failed: (error) => {
+        throw error;
+      },
+    });
+    for (const id of ids) await service.queueOwnerMessage("agent", id, id);
+    await expect(
+      service.withProfileSwitch("agent", async () => {
+        idle = true;
+        service.wake("agent");
+        await service.queueOwnerMessage("agent", "last", "last");
+        throw new Error("target unavailable");
+      }),
+    ).rejects.toThrow("target unavailable");
+    const paused = await service.read("agent");
+    expect(paused.paused).toBe(true);
+    expect(paused.items.map((item) => item.id)).toEqual([...ids, "last"]);
+    await service.withProfileSwitch("agent", async () => {
+      provider = "retry";
+    });
+    expect((await service.read("agent")).paused).toBe(true);
+    await service.withProfileSwitch("agent", async () => {
+      await service.mutate("agent", {
+        kind: "pause",
+        operationId: "resume",
+        paused: false,
+        expectedRevision: (await service.read("agent")).revision,
+      });
+      service.wake("agent");
+      await service.queueOwnerMessage("agent", "tail", "tail");
+      expect(delivered).toEqual([]);
+      provider = "new";
+    });
+    await expect.poll(async () => (await service.read("agent")).items.length).toBe(0);
+    expect(delivered).toEqual([...ids, "last", "tail"].map((id) => "new" + id));
+  } finally {
+    service.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

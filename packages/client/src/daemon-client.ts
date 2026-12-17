@@ -5924,29 +5924,27 @@ export class DaemonClient {
     agentId: string,
     target: AgentProfileSwitchTarget,
   ): Promise<AgentProfileSwitchResult | undefined> {
+    const features = this.lastServerInfoMessage?.features;
+    if (target.stopTurn && !features?.agentProfileSwitchStopTurn) {
+      throw new Error(
+        "Update the Host to stop and switch safely, or pause the queue and stop the turn first.",
+      );
+    }
     const requiresPreview =
       target.dryRun !== undefined ||
       target.explanation !== undefined ||
       target.sourceScope !== undefined;
-    if (
-      requiresPreview &&
-      this.lastServerInfoMessage?.features?.agentProfileSwitchPreview !== true
-    ) {
+    if (requiresPreview && features?.agentProfileSwitchPreview !== true) {
       throw new Error("Update the host to preview or audit profile switches.");
     }
-    if (
-      target.recordedContext &&
-      this.lastServerInfoMessage?.features?.agentProfileSwitchRecordedContext !== true
-    ) {
+    if (target.recordedContext && features?.agentProfileSwitchRecordedContext !== true) {
       // An older host would ignore the field and carry the session again.
       throw new Error("Update the host to continue a carried thread with recorded context.");
     }
     // An older host has no history lookups to allow, so the owner's answer is only sent where
     // it means something.
     const { historyLookups, ...rest } = target;
-    const answered =
-      historyLookups !== undefined &&
-      this.lastServerInfoMessage?.features?.agentHistoryLookup === true;
+    const answered = historyLookups !== undefined && features?.agentHistoryLookup === true;
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.profile.switch.request",

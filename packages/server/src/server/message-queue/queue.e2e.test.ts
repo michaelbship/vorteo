@@ -631,3 +631,47 @@ it("continues ordered delivery after the originating client closes", async () =>
     await daemon.close();
   }
 }, 60_000);
+
+it("switches a permission-blocked turn before delivering the backlog", async () => {
+  const starts: string[] = [];
+  const daemon = await createTestPaseoDaemon({
+    agentClients: createTestAgentClients({
+      onStartTurn: (_, config) => starts.push(config.provider),
+    }),
+  });
+  const client = new DaemonClient({
+    url: `ws://127.0.0.1:${daemon.port}/ws`,
+    clientType: "browser",
+  });
+  try {
+    await client.connect();
+    const agent = await client.createAgent({
+      config: { provider: "codex", cwd: daemon.paseoHome },
+    });
+    await client.sendAgentMessage(agent.id, 'printf "ok" > permission.txt');
+    await expect
+      .poll(() => daemon.daemon.agentManager.getAgent(agent.id)?.pendingPermissions.size)
+      .toBe(1);
+    for (const id of ["first", "second"]) {
+      expect(
+        (
+          await client.mutateMessageQueue(agent.id, {
+            kind: "enqueue",
+            operationId: id,
+            messageId: id,
+            text: id,
+            attachments: [],
+          })
+        ).error,
+      ).toBeNull();
+    }
+    await client.switchAgentProfile(agent.id, { provider: "claude", stopTurn: true });
+    await expect
+      .poll(async () => (await client.readMessageQueue(agent.id)).snapshot?.items.length)
+      .toBe(0);
+    expect(starts).toEqual(["codex", "claude", "claude"]);
+  } finally {
+    await client.close();
+    await daemon.close();
+  }
+}, 60000);

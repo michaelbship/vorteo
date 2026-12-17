@@ -1,5 +1,15 @@
 # Vorteo changelog
 
+## 26.12.1700 - 2026-12-17
+
+- Keep queued messages safe during profile switches and group preview links by service.
+
+### Fixes
+
+- Stop turn and switch holds queued messages until the new profile is ready. If switching fails, pending messages stay paused for review.
+- Restore accepted prompts and their attachments when a provider replays only undated replies after a restart.
+- Group distinct links under each service in Live previews and hide duplicate destinations. Saved links alone no longer count as running previews.
+
 ## 26.12.1601 - 2026-12-16
 
 - Recover a completed Docker save when a legacy migration loses its original reply.

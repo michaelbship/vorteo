@@ -11,38 +11,24 @@ function client() {
 }
 
 describe("switching a thread's account", () => {
-  it("waits for the stop to settle before reading the target and switching", async () => {
+  it("requests stop and switch together without exposing an idle turn to the queue", async () => {
     const api = client();
-    let settle!: () => void;
-    api.cancelAgent.mockReturnValue(new Promise<void>((resolve) => (settle = resolve)));
-    const readTarget = vi.fn(() => target);
-    const onStage = vi.fn();
-    const switching = switchThreadProfile(api, "agent", readTarget, { stopTurn: true, onStage });
-    await Promise.resolve();
-    expect(api.cancelAgent).toHaveBeenCalledWith("agent");
-    expect(readTarget).not.toHaveBeenCalled();
-    expect(onStage).not.toHaveBeenCalled();
-    expect(api.switchAgentProfile).not.toHaveBeenCalled();
-    settle();
-    await switching;
-    expect(onStage).toHaveBeenCalledWith("switching");
-    expect(api.switchAgentProfile).toHaveBeenCalledWith("agent", target);
-    expect(onStage.mock.invocationCallOrder[0]).toBeLessThan(
-      api.switchAgentProfile.mock.invocationCallOrder[0],
-    );
+    await switchThreadProfile(api, "agent", () => target, { stopTurn: true, onStage: vi.fn() });
+    expect(api.cancelAgent).not.toHaveBeenCalled();
+    expect(api.switchAgentProfile).toHaveBeenCalledExactlyOnceWith("agent", {
+      ...target,
+      stopTurn: true,
+    });
   });
 
-  it("does not switch or advance the stage when the stop is refused", async () => {
+  it("does not fall back to separate requests when the Host refuses", async () => {
     const api = client();
-    api.cancelAgent.mockRejectedValue(new Error("The turn could not be stopped."));
-    const readTarget = vi.fn(() => target);
-    const onStage = vi.fn();
+    api.switchAgentProfile.mockRejectedValue(new Error("The turn could not be stopped."));
     await expect(
-      switchThreadProfile(api, "agent", readTarget, { stopTurn: true, onStage }),
+      switchThreadProfile(api, "agent", () => target, { stopTurn: true, onStage: vi.fn() }),
     ).rejects.toThrow("The turn could not be stopped.");
-    expect(readTarget).not.toHaveBeenCalled();
-    expect(onStage).not.toHaveBeenCalled();
-    expect(api.switchAgentProfile).not.toHaveBeenCalled();
+    expect(api.cancelAgent).not.toHaveBeenCalled();
+    expect(api.switchAgentProfile).toHaveBeenCalledTimes(1);
   });
 
   it("switches an idle thread without stopping it and surfaces the daemon's refusal", async () => {

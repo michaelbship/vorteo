@@ -1030,7 +1030,7 @@ export const en = {
         },
         busy: {
           title: "This thread is still working",
-          lead: "Stop turn and switch works like Stop",
+          lead: "Queued messages wait for the switch. A paused queue stays paused. If switching fails, resume pending messages manually.",
           cancels: "Cancels the current turn",
           declines: "Declines any open permission requests",
           pauses: "Pauses an active goal",

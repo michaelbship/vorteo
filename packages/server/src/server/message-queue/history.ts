@@ -159,6 +159,16 @@ export function mergeQueueHistory(
     events[index] = buildMergedEvent(submission, events[index], provider);
   }
 
+  // A provider may replay only undated output, with no prompt echoes at all.
+  // Keep the accepted prompts in receipt order before that output. Never infer
+  // missing prompts from a partially replayed conversation with user rows.
+  const outputOnly =
+    untimestampedTail &&
+    !history.some(
+      (entry) =>
+        entry.type === "timeline" && (entry.timestamp || entry.item.type === "user_message"),
+    );
+  let beforeOutput = 0;
   // Pass 3: restore genuinely missing submissions without appending past untimestamped tails.
   for (let sIdx = 0; sIdx < accepted.length; sIdx += 1) {
     if (matchedAt.has(sIdx)) continue;
@@ -173,6 +183,8 @@ export function mergeQueueHistory(
     );
     if (after >= 0) {
       events.splice(after, 0, event);
+    } else if (outputOnly) {
+      events.splice(beforeOutput++, 0, event);
     } else if (!untimestampedTail) {
       events.push(event);
     }
