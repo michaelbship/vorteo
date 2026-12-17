@@ -3,7 +3,6 @@ import { mkdir, open, readFile, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
-import { answeredQuestionId } from "../agent/questions/model.js";
 import { classifyQueueAcceptance } from "./evidence.js";
 import {
   QueueAcceptedMessageSchema,
@@ -91,7 +90,7 @@ interface RestartContinuationRelease {
 }
 
 export interface QueueMutationOptions {
-  /** Place an enqueued item ahead of ordinary queued messages while preserving in-flight and earlier prioritized items. */
+  /** Place an enqueued item ahead of ordinary queued messages while preserving in-flight and Send now items. */
   insertAtFront?: boolean;
 }
 
@@ -359,16 +358,13 @@ export class MessageQueueStore {
     });
   }
 
-  /** Claims the head, or a named item that may be delivered out of order, such as an answer. */
-  claim(agentId: string, messageId?: string): Promise<QueueItem | null> {
+  /** Only an explicit Send now can bypass a pause. */
+  claim(agentId: string): Promise<QueueItem | null> {
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
-      const head = messageId
-        ? record.snapshot.items.find((item) => item.id === messageId)
-        : record.snapshot.items[0];
+      const head = record.snapshot.items[0];
       if (record.restartContinuation?.phase === "held") return null;
-      // A pause holds back ordinary delivery, not a named item steered into an active turn.
-      const paused = record.snapshot.paused && !head?.sendNow && !messageId;
+      const paused = record.snapshot.paused && !head?.sendNow;
       if (!head || paused || head.delivery.status !== "queued") return null;
       // A message open for editing waits, and so does everything behind it, until the hold ends.
       if (activeEditHold(head, this.now())) return null;
@@ -897,11 +893,7 @@ function frontInsertIndex(items: readonly QueueItem[]): number {
   let index = 0;
   while (index < items.length) {
     const existing = items[index]!;
-    const staysAhead =
-      existing.delivery.status !== "queued" ||
-      Boolean(existing.sendNow) ||
-      answeredQuestionId(existing.id) !== null;
-    if (!staysAhead) break;
+    if (existing.delivery.status === "queued" && !existing.sendNow) break;
     index += 1;
   }
   return index;

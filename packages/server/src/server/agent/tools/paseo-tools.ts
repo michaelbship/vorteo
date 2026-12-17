@@ -1,3 +1,4 @@
+import { questionsForAgent } from "../questions/model.js";
 import { sharedProfileDefinitions } from "@getpaseo/protocol/provider-preferences";
 import { effectiveTimeZone } from "@getpaseo/protocol/installation-settings";
 import { registerPluginTools } from "./plugin-tools.js";
@@ -34,6 +35,7 @@ import {
   AgentPermissionRequestPayloadSchema,
   AgentListItemPayloadSchema,
   AgentPermissionResponseSchema,
+  type AgentSnapshotPayload,
   AgentSnapshotPayloadSchema,
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
@@ -789,6 +791,11 @@ function resolveTerminalKeyToken({ key, literal, preamble }: TerminalKeyTokenInp
       { inputMode: inputMode.getState() },
     ) || key
   );
+}
+
+function statusForAgent(snapshot: AgentSnapshotPayload) {
+  if (!snapshot.questions) return snapshot;
+  return { ...snapshot, questions: questionsForAgent(snapshot.questions) };
 }
 
 export function createPaseoToolCatalog(options: PaseoToolHostDependencies): PaseoToolCatalog {
@@ -3161,7 +3168,7 @@ function createToolCatalog(
           content: [],
           structuredContent: ensureValidJson({
             status: snapshot.lifecycle,
-            snapshot: structuredSnapshot,
+            snapshot: statusForAgent(structuredSnapshot),
           }),
         };
       }
@@ -3179,7 +3186,7 @@ function createToolCatalog(
         content: [],
         structuredContent: ensureValidJson({
           status: structuredSnapshot.status,
-          snapshot: structuredSnapshot,
+          snapshot: statusForAgent(structuredSnapshot),
         }),
       };
     },

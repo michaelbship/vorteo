@@ -21860,76 +21860,24 @@ test("an answer saved before a failed delivery is delivered once when its thread
   }
 });
 
-test("an answer to a busy thread steers in once, through a pause, an ambiguous steer and a restart, and waits on a Pi-like provider", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "question-steer-"));
-  const storagePath = join(workdir, "agents");
-  const queuePath = join(workdir, "queue");
-  // Provider history the restarted daemon reads; the first daemon's session records steers.
-  const providerHistory: AgentStreamEvent[] = [];
-  class AnswerSession extends SteeringTestSession {
-    loseAcknowledgement = false;
-    // Pi and OMP: a steer acknowledgement cannot prove delivery, so answers never steer.
-    ambiguousSteerAcknowledgement = false;
-    override async steerActiveTurn(
-      prompt: AgentPromptInput,
-      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
-    ): Promise<import("./agent-sdk-types.js").SteerResult> {
-      this.steerCount += 1;
-      if (
-        this.steerResult === "unavailable" ||
-        options.expectedTurnId !== `active-turn-${this.startCount}`
-      )
-        return { status: "unavailable" };
-      const text = typeof prompt === "string" ? prompt : "structured";
-      const nativeId = `entry-${this.steerCount}`;
-      // As with Pi: the live entry carries the client ID, but native history carries only
-      // the provider's entry ID, so reconciliation depends on the daemon's recorded mapping.
-      this.pushEvent({
-        type: "timeline",
-        provider: this.provider,
-        item: {
-          type: "user_message",
-          text,
-          messageId: nativeId,
-          clientMessageId: options.clientMessageId,
-        },
-      });
-      providerHistory.push({
-        type: "timeline",
-        provider: "codex",
-        turnId: `active-turn-${this.startCount}`,
-        item: { type: "user_message", text, messageId: nativeId },
-      });
-      if (this.loseAcknowledgement) throw new Error("steer acknowledgement timed out");
-      return { status: "accepted" };
-    }
-  }
-  const session = new AnswerSession({ provider: "codex", cwd: workdir });
+test("a busy thread waits for its turn and queue resume before receiving answers", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "question-order-"));
+  const session = new SteeringTestSession({ provider: "codex", cwd: workdir });
   const client = new (class extends TestAgentClient {
     override async createSession(): Promise<AgentSession> {
       return session;
     }
-    override async resumeSession(): Promise<AgentSession> {
-      return new (class extends TestAgentSession {
-        override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
-          yield* providerHistory;
-        }
-      })({ provider: "codex", cwd: workdir });
-    }
   })();
-  const storage = new AgentStorage(storagePath, logger);
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
   const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
-  const firstAttachments = new QueueAttachmentStore(queuePath);
-  const queue = new MessageQueueService(new MessageQueueStore(queuePath), firstAttachments);
+  const queuePath = join(workdir, "queue");
+  const attachments = new QueueAttachmentStore(queuePath);
+  const queue = new MessageQueueService(new MessageQueueStore(queuePath), attachments);
   manager.setMessageQueueControl(queue);
-  let reopened: AgentManager | undefined;
-  let nextQueue: MessageQueueService | undefined;
-  let agentId: string | undefined;
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
   try {
-    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      workspaceId: undefined,
-    });
-    agentId = agent.id;
     const ask = async (question: string) => {
       const id = randomUUID();
       await manager.mutateQuestions(agent.id, {
@@ -21943,122 +21891,57 @@ test("an answer to a busy thread steers in once, through a pause, an ambiguous s
     };
     const first = await ask("Ship the beta tonight?");
     const second = await ask("Ship the stable tonight?");
-    const third = await ask("Ship the docs tonight?");
-    void drainAsyncGenerator(manager.streamAgent(agent.id, "long work"));
+    const run = drainAsyncGenerator(manager.streamAgent(agent.id, "long work"));
     await manager.waitForAgentRunStart(agent.id);
-    const answerMessages = async () =>
-      (await manager.getTimelineRows(agent.id)).filter(
-        (row) =>
-          row.item.type === "user_message" && row.item.text.includes("Answer: Ship tomorrow"),
-      ).length;
-    const question = async (id: string, owner = manager) =>
-      (await owner.readQuestions(agent.id)).find((entry) => entry.id === id);
-
-    session.steerResult = "unavailable";
-    await manager.answerQuestion(agent.id, first);
-    expect((await question(first.questionId))?.answerDeliveredAt).toBeUndefined();
-    expect((await queue.read(agent.id)).items).toMatchObject([
-      { id: `question-answer-${first.questionId}`, delivery: { status: "queued" } },
-    ]);
-    expect(manager.getAgent(agent.id)?.journal ?? []).toEqual([]);
-    expect(await answerMessages()).toBe(0);
-
-    // The turn is still busy; the answer steers into it, and a queue pause does not hold it.
-    await queue.pause(agent.id);
-    session.steerResult = "accepted";
-    await manager.answerQuestion(agent.id, first);
-    expect((await question(first.questionId))?.answerDeliveredAt).toBeDefined();
-    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
-    expect((await queue.read(agent.id)).items).toEqual([]);
-    expect(manager.getAgent(agent.id)?.journal).toHaveLength(1);
-    expect(await answerMessages()).toBe(1);
-    await manager.answerQuestion(agent.id, first);
-    expect(session.steerCount).toBe(2);
-
-    // A Pi-like provider: the third answer stays queued, never steers, and is delivered
-    // once as the next turn after the busy one ends.
-    session.ambiguousSteerAcknowledgement = true;
-    await manager.answerQuestion(agent.id, third);
-    await manager.answerQuestion(agent.id, third);
-    expect(session.steerCount).toBe(2);
-    expect((await question(third.questionId))?.answerDeliveredAt).toBeUndefined();
-    expect((await queue.read(agent.id)).items).toMatchObject([
-      { id: `question-answer-${third.questionId}`, delivery: { status: "queued" } },
-    ]);
-    await queue.mutate(agent.id, {
-      kind: "pause",
-      operationId: "resume",
-      paused: false,
-      expectedRevision: (await queue.read(agent.id)).revision,
-    });
     await queue.startDelivery(
       createAgentQueueDelivery({
-        attachments: firstAttachments,
+        attachments,
         agentManager: manager,
         agentStorage: storage,
         logger,
       }),
     );
-    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
-    await expect
-      .poll(async () => (await question(third.questionId))?.answerDeliveredAt, { timeout: 10_000 })
-      .toBeDefined();
-    expect(session.startCount).toBe(2);
-    expect((await queue.read(agent.id)).items).toEqual([]);
-    await manager.answerQuestion(agent.id, third);
-    expect(session.startCount).toBe(2);
-    expect(session.steerCount).toBe(2);
-    expect(await answerMessages()).toBe(2);
-    session.ambiguousSteerAcknowledgement = false;
-    // Pause again so only the restarted daemon reads provider history below.
+    await manager.answerQuestion(agent.id, first);
     await queue.pause(agent.id);
-
-    // The provider takes the second answer but its acknowledgement is lost: only provider
-    // history may settle it, so a retry must not steer it again.
-    session.loseAcknowledgement = true;
     await manager.answerQuestion(agent.id, second);
-    await manager.answerQuestion(agent.id, second);
-    expect(session.steerCount).toBe(3);
-    expect((await question(second.questionId))?.answerDeliveredAt).toBeUndefined();
-    expect((await queue.read(agent.id)).items).toMatchObject([
-      { id: `question-answer-${second.questionId}`, delivery: { status: "uncertain" } },
+    await manager.answerQuestion(agent.id, first);
+    expect(session.steerCount).toBe(0);
+    expect(session.interruptCount).toBe(0);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "active-turn-1" });
+    await run;
+    const paused = await queue.read(agent.id);
+    expect(paused.paused).toBe(true);
+    expect(paused.items.map((item) => item.id)).toEqual([
+      `question-answer-${first.questionId}`,
+      `question-answer-${second.questionId}`,
     ]);
-    await manager.closeAgent(agent.id);
-    await manager.flush();
-    queue.close();
-
-    const nextStorage = new AgentStorage(storagePath, logger);
-    reopened = new AgentManager({ clients: { codex: client }, registry: nextStorage, logger });
-    const attachments = new QueueAttachmentStore(queuePath);
-    nextQueue = new MessageQueueService(new MessageQueueStore(queuePath), attachments);
-    reopened.setMessageQueueControl(nextQueue);
-    await reopened.resumeAgentFromPersistence(
-      { provider: "codex", sessionId: "question-steer" },
-      { cwd: workdir },
-      agent.id,
-    );
-    await nextQueue.startDelivery(
-      createAgentQueueDelivery({
-        attachments,
-        agentManager: reopened,
-        agentStorage: nextStorage,
-        logger,
-      }),
-    );
-    // Journaling follows the delivery timestamp, so wait for the entries themselves.
+    const saved = await manager.readQuestions(agent.id);
+    expect(saved.map((q) => q.answer)).toEqual([first.answer, second.answer]);
+    expect(saved.every((q) => !q.answerDeliveredAt)).toBe(true);
+    expect(manager.getAgent(agent.id)?.journal ?? []).toEqual([]);
+    await queue.mutate(agent.id, {
+      kind: "pause",
+      operationId: "resume",
+      paused: false,
+      expectedRevision: paused.revision,
+    });
     await expect
-      .poll(() => reopened!.getAgent(agent.id)?.journal?.length, { timeout: 10_000 })
-      .toBe(3);
-    expect((await question(second.questionId, reopened))?.answerDeliveredAt).toBeDefined();
-    expect((await nextQueue.read(agent.id)).items).toEqual([]);
-    expect(await nextQueue.acceptedHistory(agent.id)).toHaveLength(3);
-    expect(session.steerCount).toBe(3);
+      .poll(async () => (await manager.readQuestions(agent.id))[0]?.answerDeliveredAt, {
+        timeout: 10_000,
+      })
+      .toBeDefined();
+    expect((await manager.readQuestions(agent.id))[1]?.answerDeliveredAt).toBeUndefined();
+    expect(session.startCount).toBe(2);
+    expect(session.steerCount).toBe(0);
+    expect((await queue.read(agent.id)).items.map((item) => item.id)).toEqual([
+      `question-answer-${second.questionId}`,
+    ]);
+    await queue.pause(agent.id);
   } finally {
     queue.close();
-    nextQueue?.close();
-    if (agentId) await reopened?.closeAgent(agentId).catch(() => undefined);
+    await manager.closeAgent(agent.id);
     await manager.flush();
-    await reopened?.flush();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

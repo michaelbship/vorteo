@@ -30,6 +30,17 @@ for (const width of [1600, 390]) {
         text: "First queued message",
         attachments: [],
       });
+      const backlog = width > 700 ? 36 : 1;
+      for (let index = 2; index <= backlog; index++) {
+        const id = "extra-" + index;
+        await client.mutateMessageQueue(agent.agentId, {
+          kind: "enqueue",
+          messageId: id,
+          operationId: id,
+          text: id,
+          attachments: [],
+        });
+      }
       await openAgentRoute(page, agent);
       await expectComposerVisible(page);
       const card = page.getByTestId("shared-message-queue");
@@ -42,7 +53,26 @@ for (const width of [1600, 390]) {
         await expect(timeline.getByTestId("agent-task-progress-card")).toHaveCount(0);
         await expect(timeline.getByTestId("agent-journal-card")).toHaveCount(0);
         const row = timeline.getByTestId("queue-message-first");
-        await row.getByRole("button", { name: "Edit queued message", exact: true }).click();
+        // Hold the first editor download. The rest of the queue must remain usable.
+        let releaseEditor!: () => void;
+        const editorReady = new Promise<void>((resolve) => {
+          releaseEditor = resolve;
+        });
+        await page.route(/message-queue\/edit-editor.*\.bundle/, async (route) => {
+          await editorReady;
+          await route.continue();
+        });
+        try {
+          await row.getByRole("button", { name: "Edit queued message", exact: true }).click();
+          await expect(row.getByTestId("queue-edit-loading")).toBeVisible();
+          await expect(card).toBeVisible();
+          await expect(card.getByTestId("queue-message-extra-36")).toBeVisible();
+          await expect(card.getByTestId("message-queue-card-count")).toHaveText(String(backlog));
+          await expect(row).toContainText("First queued message");
+          await expect(card.getByTestId("message-queue-pause-resume")).toBeEnabled();
+        } finally {
+          releaseEditor();
+        }
         const editor = row.getByRole("textbox", { name: "Edit queued message" });
         await expect(editor).toHaveValue("First queued message");
         await editor.fill("Edited in the conversation");
@@ -91,6 +121,8 @@ for (const width of [1600, 390]) {
         .getByTestId(/^queue-message-/)
         .filter({ hasText: "Saving this queued message" });
       await expect(saving.getByTestId("queue-local-indicator")).toBeVisible();
+      const count = card.getByTestId("message-queue-card-count");
+      await expect(count).toHaveText(String(backlog + 1));
       // The outbox commits locally before it sends, so the indicator can show before the request
       // leaves. Release only once it is actually held.
       await expect
@@ -103,8 +135,9 @@ for (const width of [1600, 390]) {
       await page.evaluate(() => (window as unknown as { releaseQueue(): void }).releaseQueue());
       await expect
         .poll(async () => (await client.readMessageQueue(agent.agentId)).snapshot?.items.length)
-        .toBe(2);
+        .toBe(backlog + 1);
       await expect(saving.getByTestId("queue-local-indicator")).toHaveCount(0);
+      await expect(count).toHaveText(String(backlog + 1));
       const first = page.getByTestId("queue-message-first");
       const before = (await first.boundingBox())!;
       const countBefore = await first.getByRole("button").count();

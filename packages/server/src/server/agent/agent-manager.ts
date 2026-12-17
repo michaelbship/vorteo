@@ -2725,7 +2725,6 @@ export class AgentManager {
             | "withIdleQueue"
             | "queueQuestionAnswer"
             | "queueOwnerMessage"
-            | "steerQueuedMessage"
             | "onMessageAccepted"
             | "captureRestartContinuation"
             | "releaseRestartContinuation"
@@ -3156,7 +3155,6 @@ export class AgentManager {
           | "withIdleQueue"
           | "queueQuestionAnswer"
           | "queueOwnerMessage"
-          | "steerQueuedMessage"
           | "onMessageAccepted"
           | "captureRestartContinuation"
           | "releaseRestartContinuation"
@@ -9962,11 +9960,7 @@ export class AgentManager {
     }
   }
 
-  /**
-   * The answer is enqueued under a stable ID first, so retries and reloads deliver it once.
-   * It then steers into an active turn like a peer message; a provider that cannot steer,
-   * or whose steer acknowledgement is ambiguous, leaves it queued until the turn ends. Only the queue's acceptance marks it delivered.
-   */
+  /** Queue acceptance, including after recovery, records receipt through onMessageAccepted. */
   private async deliverAnswer(
     agentId: string,
     question: import("@getpaseo/protocol/agent-questions").AgentQuestion,
@@ -9985,32 +9979,6 @@ export class AgentManager {
     let message = answerMessage(question);
     if (outcome) message = expired ? outcome : `${message}\n\n${outcome}`;
     await queue.queueQuestionAnswer(agentId, question.id, message);
-    const steered = await queue.steerQueuedMessage?.(agentId, messageId, async (item) => {
-      const agent = this.agents.get(agentId);
-      const turnId = agent?.activeForegroundTurnId ?? agent?.activeTurnId;
-      // An ambiguous acknowledgement cannot prove delivery, so those answers wait in the queue.
-      if (
-        !turnId ||
-        !agent?.session?.steerActiveTurn ||
-        agent.session.ambiguousSteerAcknowledgement
-      )
-        return null;
-      try {
-        this.assertQuotaNotPaused(agentId);
-      } catch {
-        return null;
-      }
-      // Null only for a certain refusal before submission. Any other failure may have
-      // reached the provider, so it is left to provider history.
-      try {
-        const result = await this.steerAgentRun(agentId, item.text, { clientMessageId: item.id });
-        return result.status === "accepted" ? { turnId } : null;
-      } catch (error) {
-        if (error instanceof SteerNotAdmittedError) return null;
-        throw error;
-      }
-    });
-    if (steered === "accepted") return this.recordAnswerReceived(agentId, question.id);
     return structuredClone(this.requireAgent(agentId).questions ?? []);
   }
 

@@ -39,12 +39,7 @@ import type { QueueItem } from "@getpaseo/protocol/message-queue";
 import { Button } from "@/components/ui/button";
 import { QueueEditDraftProvider, useQueueEditDrafts } from "./edit-draft-context";
 import { reviewRejectedQueueEdit } from "./edit-draft-runtime";
-import { lazy, Suspense } from "react";
-const QueueEditEditor = lazy(() =>
-  import("./edit-editor").then((module) => ({
-    default: module.QueueEditEditor,
-  })),
-);
+import type { QueueEditDraft } from "./edit-draft";
 import { type MessageQueueControl } from "./use-message-queue";
 import { canKeepRejectedChange, isSupersededEdit, type OutboxRecord } from "./outbox-record";
 import { useSessionStore } from "@/stores/session-store";
@@ -85,9 +80,7 @@ export function SharedQueueView(props: {
 }) {
   return (
     <QueueEditDraftProvider serverId={props.serverId} agentId={props.agentId}>
-      <Suspense fallback={null}>
-        <QueueViewContent {...props} />
-      </Suspense>
+      <QueueViewContent {...props} />
     </QueueEditDraftProvider>
   );
 }
@@ -123,20 +116,30 @@ function QueueViewContent({
     return agent?.status === "running";
   });
   const snapshot = control.snapshot;
+  const { rows, recovery } = useMemo(
+    () => buildQueueRows(snapshot?.items, edits.drafts, control.pending),
+    [snapshot?.items, edits.drafts, control.pending],
+  );
+  const deliveryError =
+    snapshot?.deliveryError && !(goalErrorHandled && isQueueGoalError(snapshot.deliveryError));
+  // Cached rows stay readable while the host renegotiates capabilities.
+  // In-flight commands alone should never leave an empty card.
   if (
     !control.visible ||
-    (!showSharedQueue(control, goalErrorHandled) && !edits.drafts.length && !edits.error)
+    !(
+      rows.length ||
+      recovery.length ||
+      edits.error ||
+      deliveryError ||
+      (control.supported && control.error)
+    )
   )
     return null;
-  const recovery = control.pending.filter((record) => {
-    const operation = record.operation;
-    if (operation.kind !== "enqueue") return !!record.error || !!record.dismissed;
-    return !!record.error && !!snapshot?.items.some((item) => item.id === operation.messageId);
-  });
   return (
     <TaskCard flushBody testID="shared-message-queue" bodyVisible={expanded}>
       <TaskCardHeader testID="message-queue-header">
         <QueueHeader
+          count={rows.length}
           control={control}
           expanded={expanded}
           toggleExpanded={toggleExpanded}
@@ -146,9 +149,7 @@ function QueueViewContent({
       </TaskCardHeader>
 
       <CollapsibleCardBody expanded={expanded} testID="message-queue-body">
-        {!(goalErrorHandled && isQueueGoalError(snapshot?.deliveryError)) ? (
-          <QueueDeliveryError control={control} />
-        ) : null}
+        {deliveryError ? <QueueDeliveryError control={control} /> : null}
         {edits.error ? (
           <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
             {toErrorMessage(edits.error)}
@@ -171,7 +172,7 @@ function QueueViewContent({
           </View>
         ) : null}
         <View>
-          <QueueRows control={control} serverId={serverId} agentId={agentId} />
+          <QueueRows rows={rows} control={control} serverId={serverId} agentId={agentId} />
           {recovery.map((record) => (
             <PendingRow key={record.operation.operationId} record={record} control={control} />
           ))}
@@ -209,6 +210,7 @@ export function queueHeaderStatus({
 }
 
 function QueueHeader({
+  count,
   control,
   expanded,
   toggleExpanded,
@@ -216,12 +218,13 @@ function QueueHeader({
   agentWorking,
 }: {
   control: MessageQueueControl;
+  count: number;
   expanded: boolean;
   toggleExpanded: () => void;
   quotaHeld: boolean;
   agentWorking: boolean;
 }) {
-  const countBadge = useMemo(() => <QueueCountBadge control={control} />, [control]);
+  const countBadge = useMemo(() => <QueueCountBadge count={count} />, [count]);
   const snapshot = control.snapshot;
   const waitingForTurn = Boolean(
     agentWorking && snapshot?.items.some((item) => item.delivery.status === "queued"),
@@ -270,18 +273,62 @@ function QueueHeader({
   );
 }
 
-type QueueDisplayItem =
+type QueueDisplayItem = (
   | { id: string; shared: QueueItem; local: null }
-  | { id: string; shared: null; local: OutboxRecord };
+  | { id: string; shared: null; local: OutboxRecord }
+) & {
+  current?: QueueItem;
+  editing: QueueEditDraft[];
+  saving?: OutboxRecord;
+  sending?: boolean;
+};
 
 const queueItemKey = (item: QueueDisplayItem) => item.id;
-const EMPTY_QUEUE_ITEMS: QueueItem[] = [];
+
+// One row per message across host acknowledgement, local saves and recovered drafts.
+// Map insertion order keeps the host order first, then drafts and unsynced messages.
+function buildQueueRows(
+  items: QueueItem[] = [],
+  drafts: QueueEditDraft[],
+  pending: OutboxRecord[],
+) {
+  const rows = new Map<string, QueueDisplayItem>();
+  const recovery: OutboxRecord[] = [];
+  for (const item of items) {
+    rows.set(item.id, { id: item.id, shared: item, current: item, local: null, editing: [] });
+  }
+  for (const draft of drafts) {
+    const { id } = draft.original;
+    const row = rows.get(id);
+    if (row) row.editing.push(draft);
+    else rows.set(id, { id, shared: draft.original, local: null, editing: [draft] });
+  }
+  for (const record of pending) {
+    const op = record.operation;
+    if (op.kind === "enqueue") {
+      const id = op.messageId;
+      const row = rows.get(id);
+      if (!row) rows.set(id, { id, shared: null, local: record, editing: [] });
+      else if (record.error && row.current) recovery.push(record);
+    } else if (record.error || record.dismissed) {
+      recovery.push(record);
+    } else if (op.kind === "edit" || op.kind === "send_now") {
+      const row = rows.get(op.messageId);
+      if (!row) continue;
+      if (op.kind === "edit") row.saving ??= record;
+      else row.sending = true;
+    }
+  }
+  return { rows: Array.from(rows.values()), recovery };
+}
 
 function QueueRows({
+  rows,
   control,
   serverId,
   agentId,
 }: {
+  rows: QueueDisplayItem[];
   control: MessageQueueControl;
   serverId: string;
   agentId: string;
@@ -307,9 +354,9 @@ function QueueRows({
     onDragActive(true);
   }, [snapshot, onDragActive]);
   const drop = useCallback(
-    (rows: QueueDisplayItem[]) => {
+    (reordered: QueueDisplayItem[]) => {
       release();
-      const items = rows.flatMap((row) => (row.shared ? [row.shared] : []));
+      const items = reordered.flatMap((row) => (row.shared ? [row.shared] : []));
       if (!snapshot || !control.canMutate) return;
       try {
         const action = queueReorderAction(snapshot, startedRevision.current, items);
@@ -335,21 +382,6 @@ function QueueRows({
     ),
     [control, serverId, agentId, enabled],
   );
-  const queuedItems = snapshot?.items ?? EMPTY_QUEUE_ITEMS;
-  const items = [...queuedItems];
-  for (const draft of edits.drafts) {
-    if (!items.some((item) => item.id === draft.original.id)) items.push(draft.original);
-  }
-  const rows: QueueDisplayItem[] = items.map((item) => ({
-    id: item.id,
-    shared: item,
-    local: null,
-  }));
-  for (const record of control.pending) {
-    if (record.operation.kind !== "enqueue") continue;
-    const id = record.operation.messageId;
-    if (!rows.some((row) => row.id === id)) rows.push({ id, shared: null, local: record });
-  }
   return (
     <DraggableList
       data={rows}
@@ -365,30 +397,13 @@ function QueueRows({
   );
 }
 
-function QueueCountBadge({ control }: { control: MessageQueueControl }) {
-  const count = control.snapshot?.items.length ?? 0;
+function QueueCountBadge({ count }: { count: number }) {
   return (
     <CountBadge
       label={String(count)}
       accessibilityLabel={`${count} queued messages`}
       testID="message-queue-card-count"
     />
-  );
-}
-
-// Show the card only when its body renders something. Loading, and in-flight
-// commands such as send now, pause or delete against an emptied queue, have no
-// row of their own and would leave an empty card.
-function showSharedQueue(control: MessageQueueControl, goalErrorHandled: boolean): boolean {
-  if (!control.visible || (!control.supported && !control.pending.length)) return false;
-  const snapshot = control.snapshot;
-  return Boolean(
-    snapshot?.items.length ||
-    (snapshot?.deliveryError && !(goalErrorHandled && isQueueGoalError(snapshot.deliveryError))) ||
-    control.pending.some(
-      (record) => record.operation.kind === "enqueue" || !!record.error || !!record.dismissed,
-    ) ||
-    control.error,
   );
 }
 
@@ -683,20 +698,12 @@ function QueueRow({
 }) {
   const item = row.shared;
   const record = row.local;
-  const savingRecord =
-    record ??
-    control.pending.find(
-      (pending) =>
-        !pending.error &&
-        !pending.dismissed &&
-        pending.operation.kind === "edit" &&
-        pending.operation.messageId === row.id,
-    ) ??
-    null;
+  const savingRecord = record ?? row.saving ?? null;
   const attachments = row.shared ? row.shared.attachments : pendingAttachments(row.local);
   const text = row.shared ? describeQueuedMessage(row.shared) : describePendingChange(row.local);
   const edits = useQueueEditDrafts();
-  const editing = edits.drafts.filter((draft) => draft.original.id === row.id);
+  const [opening, setOpening] = useState(false);
+  const editing = opening || row.editing.length > 0;
   const reportError = useReportActionError();
   const toast = useToast();
   const editHold = control.editHold;
@@ -709,7 +716,11 @@ function QueueRow({
         variant: "warning",
         durationMs: 6000,
       });
-    void edits.open(item).catch(reportError);
+    setOpening(true);
+    void edits
+      .open(item)
+      .catch(reportError)
+      .finally(() => setOpening(false));
   }, [edits, item, reportError, editHold, toast]);
   const [details, setDetails] = useState(false);
   const toggleDetails = useCallback(() => setDetails((value) => !value), []);
@@ -718,7 +729,9 @@ function QueueRow({
       style={[taskCardStyles.item, dragInfo.isActive && styles.dragActive]}
       testID={`queue-message-${row.id}`}
     >
-      {!editing.length ? (
+      {editing ? (
+        <QueueRowEditor row={row} text={text} />
+      ) : (
         <TaskCardRow>
           <TaskCardRowLeading>
             <QueueMessageIndicator record={savingRecord}>
@@ -750,17 +763,18 @@ function QueueRow({
               item={item}
               control={control}
               edit={edit}
+              sending={!!row.sending}
               details={details}
               toggleDetails={toggleDetails}
             />
           ) : null}
         </TaskCardRow>
-      ) : null}
+      )}
       {record ? <PendingRecovery record={record} control={control} /> : null}
-      {item && !editing.length && isBeingEdited(item) ? (
+      {item && !editing && isBeingEdited(item) ? (
         <Text style={[styles.secondary, taskCardStyles.proseInset]}>Being edited</Text>
       ) : null}
-      {item && details && !editing.length ? (
+      {item && details && !editing ? (
         <SharedQueueAttachments
           serverId={serverId}
           agentId={agentId}
@@ -768,24 +782,76 @@ function QueueRow({
           presentation={item}
         />
       ) : null}
-      {item && "reason" in item.delivery ? (
-        <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
-          {toErrorMessage(item.delivery.reason)}
-        </Text>
-      ) : null}
-      {item?.delivery.status === "uncertain" ? (
+      {item ? <QueueDeliveryNotice item={item} /> : null}
+    </View>
+  );
+}
+
+function QueueDeliveryNotice({ item }: { item: QueueItem }) {
+  if (!("reason" in item.delivery)) return null;
+  return (
+    <>
+      <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
+        {toErrorMessage(item.delivery.reason)}
+      </Text>
+      {item.delivery.status === "uncertain" ? (
         <Text style={[styles.secondary, taskCardStyles.proseInset]}>
           The host could not confirm delivery. Retrying may send this message again.
         </Text>
       ) : null}
-      {editing.map((draft) => (
-        <QueueEditEditor
-          key={draft.id}
-          draft={draft}
-          current={control.snapshot?.items.find((entry) => entry.id === row.id)}
-        />
-      ))}
-    </View>
+    </>
+  );
+}
+
+// Start loading alongside the host edit hold. Only the edited row waits, even
+// for a restored draft or a failed chunk request. Retrying never reopens a hold.
+type EditorModule = typeof import("./edit-editor");
+let loadedEditor: EditorModule | undefined;
+
+function QueueRowEditor({ row, text }: { row: QueueDisplayItem; text: string }) {
+  const [editor, setEditor] = useState(loadedEditor);
+  const [failed, setFailed] = useState(false);
+  const retry = useCallback(() => setFailed(false), []);
+  useEffect(() => {
+    if (editor || failed) return;
+    let active = true;
+    async function load() {
+      try {
+        loadedEditor = await import("./edit-editor");
+        if (active) setEditor(loadedEditor);
+      } catch {
+        if (active) setFailed(true);
+      }
+    }
+    void load();
+    return () => {
+      active = false;
+    };
+  }, [editor, failed]);
+
+  if (editor && row.editing.length) {
+    return row.editing.map((draft) => (
+      <editor.QueueEditEditor key={draft.id} draft={draft} current={row.current} />
+    ));
+  }
+  return (
+    <TaskCardRow>
+      <TruncatedText style={[taskCardStyles.rowText, styles.summaryText]} numberOfLines={2}>
+        {text}
+      </TruncatedText>
+      {failed ? (
+        <Button variant="ghost" size="sm" onPress={retry}>
+          Retry loading editor
+        </Button>
+      ) : (
+        <View
+          testID={row.editing.length ? "queue-edit-loading" : "queue-edit-opening"}
+          accessibilityLabel="Opening editor"
+        >
+          <ThemedSendingSpinner size={18} />
+        </View>
+      )}
+    </TaskCardRow>
   );
 }
 
@@ -793,12 +859,14 @@ function QueueActions({
   item,
   control,
   edit,
+  sending,
   details,
   toggleDetails,
 }: {
   item: QueueItem;
   control: MessageQueueControl;
   edit: () => void;
+  sending: boolean;
   details: boolean;
   toggleDetails: () => void;
 }) {
@@ -851,16 +919,7 @@ function QueueActions({
         queued={queued}
         canMutate={control.canMutate}
         sendRequested={!control.canSendNow}
-        dispatching={
-          item.delivery.status === "dispatching" ||
-          control.pending.some(
-            (record) =>
-              !record.error &&
-              !record.dismissed &&
-              record.operation.kind === "send_now" &&
-              record.operation.messageId === item.id,
-          )
-        }
+        dispatching={item.delivery.status === "dispatching" || sending}
         edit={edit}
         sendNow={sendNow}
       />

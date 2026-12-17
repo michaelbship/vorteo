@@ -217,6 +217,22 @@ function retainQuestions(questions: AgentQuestion[]): AgentQuestion[] {
   return questions.filter((question) => pending(question) || kept.has(question));
 }
 
+// Owner clients see the saved answer immediately. Agent tools may expose the
+// closed status, but the content must wait for actual queue delivery.
+export function questionsForAgent(questions: AgentQuestion[]): AgentQuestion[] {
+  return questions.map((question) => {
+    if (question.status !== "answered" || question.answerDeliveredAt) return question;
+    const {
+      answer: _answer,
+      answerOptionIds: _options,
+      answerNote: _note,
+      answerSource: _source,
+      ...pending
+    } = question;
+    return pending;
+  });
+}
+
 /** Withdrawn questions need no owner, so snapshots omit them. */
 export function snapshotQuestions(
   questions: AgentQuestion[] | undefined,
@@ -363,7 +379,7 @@ export function answerQuestion(questions: AgentQuestion[], input: OwnerAnswer): 
   return { questions: replaceQuestion(questions, answered), answered };
 }
 
-/** Recorded only after the answer message is durably queued. */
+/** Recorded after the queued answer is accepted by the thread. */
 export function markAnswerDelivered(
   questions: AgentQuestion[],
   questionId: string,

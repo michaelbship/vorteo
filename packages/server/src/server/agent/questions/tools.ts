@@ -1,3 +1,4 @@
+import { questionsForAgent } from "./model.js";
 import { z } from "zod";
 import { QuestionMutationSchema } from "@getpaseo/protocol/agent-questions";
 import type { AgentManager } from "../agent-manager.js";
@@ -107,14 +108,14 @@ export function createQuestionTools(
     {
       name: "get_questions",
       title: "Read your thread's open questions",
-      description: "Read this thread's questions, statuses and answers in ask order.",
+      description: "Read this thread's questions, statuses and delivered answers in ask order.",
       inputSchema: ReadQuestionsSchema,
       handler: async (input) => {
         if (!callerAgentId?.trim()) {
           throw new Error("An agent-scoped caller identity is required");
         }
         ReadQuestionsSchema.parse(input);
-        return result({ questions: await manager.readQuestions(callerAgentId) });
+        return result({ questions: questionsForAgent(await manager.readQuestions(callerAgentId)) });
       },
     },
     {
@@ -132,7 +133,9 @@ export function createQuestionTools(
           throw new PaseoToolInputError(parsed.error.message, parsed.error.issues);
         }
         return result({
-          questions: await manager.mutateQuestions(callerAgentId, parsed.data.mutation),
+          questions: questionsForAgent(
+            await manager.mutateQuestions(callerAgentId, parsed.data.mutation),
+          ),
         });
       },
     },
