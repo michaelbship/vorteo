@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1703 - 2026-12-17
+
+- See more of each image in the conversation and keep the zoom controls in view when you expand it.
+
+### Improvements
+
+- Open images at the largest size that fits the viewer. Zoom with larger controls, a pinch or a double tap, then drag to inspect details.
+
 ## 26.12.1702 - 2026-12-17
 
 - Keep the queue visible during edits and deliver answers in the order you sent them.
