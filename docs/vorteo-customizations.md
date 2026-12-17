@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17): Prepared 26.12.1700. Verified that the client blocks the combined switch on older Hosts and that preview grouping stays within each workspace.
+
+Maintenance review (2026-12-17): Reviewed profile switching, queue admission and preview identity. The app requires Host support before combining a stop and switch. Existing pauses and artifact history are preserved.
+
 Maintenance review (2026-12-16): Prepared 26.12.1601 for large Docker saves. Verified the recovery checks against a completed image without removing its source.
 
 Maintenance review (2026-12-16): Checked Docker image identity, the stopped container and its original layers before recovery. A changed tag or missing evidence blocks deletion. The wizard and Node setup steps are unchanged.
