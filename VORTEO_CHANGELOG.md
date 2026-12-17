@@ -1,5 +1,13 @@
 # Vorteo changelog
 
+## 26.12.1704 - 2026-12-17
+
+- Conversation links now check the current workspace for the artifact you selected.
+
+### Fixes
+
+- Open newly published artifacts from conversation links on the first click, even when the Artifacts card missed an update.
+
 ## 26.12.1703 - 2026-12-17
 
 - See more of each image in the conversation and keep the zoom controls in view when you expand it.
