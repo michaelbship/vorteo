@@ -3039,6 +3039,9 @@ export const AgentConfigApplyResponseMessageSchema = z.object({
  */
 export const AgentProfileSwitchRequestMessageSchema = z.object({
   type: z.literal("agent.profile.switch.request"),
+  // COMPAT(agentProfileSwitchStopTurn): added 2026-12-17. Older Hosts cannot hold
+  // queue delivery between cancellation and switching, so gate this on server_info.
+  stopTurn: z.boolean().optional(),
   agentId: z.string(),
   provider: z.string(),
   profileId: z.string().optional(),
@@ -5420,6 +5423,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitchPreview: z.boolean().optional(),
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: z.boolean().optional(),
+        // COMPAT(agentProfileSwitchStopTurn): added 2026-12-17.
+        agentProfileSwitchStopTurn: z.boolean().optional(),
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12. When set, a new session after
         // a switch gets the latest summary and tool activity besides recent messages. Its absence
         // proves nothing: some daemons build that record without advertising it, and older ones

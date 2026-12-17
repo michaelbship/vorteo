@@ -9,6 +9,7 @@ export type LivePreviewSortOption = "newest" | "recent" | "alphabetical" | "stat
 export type LivePreviewFilterOption = "all" | "running" | "stopped";
 
 export interface LivePreviewRowItem {
+  destinations?: LivePreviewRowItem[];
   key: string;
   serverId: string;
   workspaceId: string | null;
@@ -84,6 +85,19 @@ export function indexLatestLiveUrlsByLineage(
     if (!existing || version.number > existing.number || version.createdAt > existing.createdAt) {
       latestByLineage.set(key, version);
     }
+  }
+  // A republished bookmark may have a new lineage. Keep the newest exact
+  // destination without discarding path, query, fragment or workspace identity.
+  const byDestination = new Map<string, PreviewVersion>();
+  for (const [key, version] of latestByLineage) {
+    const destination = JSON.stringify([version.workspaceId ?? version.agentId, version.liveUrl]);
+    const previous = byDestination.get(destination);
+    if (previous && !isNewerVersion(version, previous)) {
+      latestByLineage.delete(key);
+      continue;
+    }
+    if (previous) latestByLineage.delete(liveUrlLineageKey(previous));
+    byDestination.set(destination, version);
   }
   return latestByLineage;
 }
@@ -324,7 +338,7 @@ export function filterLivePreviews(
 ): LivePreviewRowItem[] {
   if (filter === "all") return [...items];
   if (filter === "stopped") return items.filter((item) => isLivePreviewStopped(item));
-  return items.filter((item) => !isLivePreviewStopped(item));
+  return items.filter(isLivePreviewRunning);
 }
 
 function compareNullableDesc(
@@ -651,6 +665,28 @@ export function collectHostLivePreviews(
   return rows;
 }
 
+/** Called per Host. Never fold another workspace's bookmarks into this service. */
+function groupServiceLinks(rows: LivePreviewRowItem[]): LivePreviewRowItem[] {
+  const services = new Map<string, LivePreviewRowItem>();
+  function key(row: LivePreviewRowItem) {
+    const origin = normalizeOrigin(row.url);
+    return row.workspaceId && origin ? JSON.stringify([row.workspaceId, origin]) : null;
+  }
+  for (const row of rows) {
+    const id = key(row);
+    if (row.script && !row.isOrphaned && id) services.set(id, row);
+  }
+  return rows.filter((row) => {
+    if (row.script) return true;
+    const id = key(row);
+    const service = id && services.get(id);
+    if (!service) return true;
+    (service.destinations ??= []).push(row);
+    service.lastUsedAtMs = maxTimestampMs([service.lastUsedAtMs, row.lastUsedAtMs]);
+    return false;
+  });
+}
+
 export function collectGlobalLivePreviews(
   hostEntries: readonly HostPreviewEntry[],
   hostLabels: ReadonlyMap<string, string>,
@@ -668,7 +704,7 @@ export function collectGlobalLivePreviews(
       orphansByHost?.get(entry.serverId) ?? [],
     );
     if (rows.length > 0) hostsWithPreviews.add(entry.serverId);
-    collected.push(...rows);
+    collected.push(...groupServiceLinks(rows));
   }
   if (hostsWithPreviews.size <= 1) {
     for (const item of collected) item.hostLabel = null;

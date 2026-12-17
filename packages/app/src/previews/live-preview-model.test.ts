@@ -196,6 +196,34 @@ describe("live-preview-model", () => {
       }),
     ];
 
+    metaVersions.push(
+      {
+        ...metaVersions[0]!,
+        id: "old-root",
+        lineage: "previous-home",
+        title: "Old home",
+        createdAt: "2026-12-05T00:00:00.000Z",
+      },
+      {
+        ...metaVersions[1]!,
+        id: "old-docs",
+        lineage: "previous-docs",
+        title: "Old docs",
+        createdAt: "2026-12-05T00:00:00.000Z",
+      },
+    );
+    const grouped = collectGlobalLivePreviews(
+      [entry],
+      new Map(),
+      new Map([[entry.serverId, metaVersions]]),
+    );
+    expect(grouped).toHaveLength(2);
+    const running = filterLivePreviews(grouped, "running");
+    expect(running).toHaveLength(1);
+    expect(running[0]).toMatchObject({
+      title: "Alpha Home",
+      destinations: [{ title: "Alpha Docs" }],
+    });
     const rows = collectHostLivePreviews(entry, "Lab Host", metaVersions);
 
     expect(rows).toHaveLength(3);

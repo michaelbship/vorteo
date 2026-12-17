@@ -67,7 +67,7 @@ const dangerIcon = (theme: Theme) => ({ color: theme.colors.statusDanger });
 const DISABLED_STATE = { disabled: true };
 const ENABLED_STATE = { disabled: false };
 
-type RowVisualState = "ready" | "starting" | "stopping" | "dead" | "stopped";
+type RowVisualState = "link" | "ready" | "starting" | "stopping" | "dead" | "stopped";
 
 function resolveRowVisualState(
   script: WorkspaceScript | null,
@@ -75,7 +75,7 @@ function resolveRowVisualState(
 ): RowVisualState {
   if (optimistic === "start" || optimistic === "restart") return "starting";
   if (optimistic === "stop") return "stopping";
-  if (!script?.preview) return "ready";
+  if (!script?.preview) return "link";
   const { preview, lifecycle } = script;
   if (preview.restart?.status === "starting" || preview.state === "starting") return "starting";
   if (preview.restart?.status === "stopping") return "stopping";
@@ -90,6 +90,8 @@ function resolveRowVisualState(
 
 function statusCaption(state: RowVisualState, script: WorkspaceScript | null): string | null {
   switch (state) {
+    case "link":
+      return "Saved link";
     case "ready":
       return null;
     case "starting":

@@ -6712,6 +6712,32 @@ export class Session {
     }
   }
 
+  private async stopAndSwitchProfile<T extends { outcome: string; error?: string | null }>(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    switchProfile: () => Promise<T>,
+  ): Promise<T> {
+    if (
+      !this.isOwnerAccountOrderSend() ||
+      msg.callerAgentId !== undefined ||
+      msg.dryRun ||
+      msg.explanation !== undefined ||
+      msg.sourceScope ||
+      msg.recordedContext
+    ) {
+      throw new Error("Only an owner switching this thread can stop its turn.");
+    }
+    if (!this.messageQueue) throw new Error("Message queue is unavailable.");
+    return this.messageQueue.withProfileSwitch(msg.agentId, async () => {
+      await cancelAgentRunCommand(
+        { agentManager: this.agentManager, logger: this.sessionLogger },
+        msg.agentId,
+      );
+      const result = await switchProfile();
+      if (result.outcome === "refused") throw new Error(result.error ?? "Profile switch refused.");
+      return result;
+    });
+  }
+
   private async handleAgentProfileSwitchRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
     socket?: object,
@@ -6734,45 +6760,49 @@ export class Session {
           ? undefined
           : (await this.servicePrincipals?.list())?.find((principal) => principal.id === actorId)
               ?.label;
-      const result = await switchAgentProfileCommand(
-        {
-          agentManager: this.agentManager,
-          agentStorage: this.agentStorage,
-          logger: this.sessionLogger,
-          providerSnapshotManager: this.providerSnapshotManager,
-          getAgentProfiles: () => this.daemonConfigStore.get().agentProfiles ?? [],
-          getSharedProviderConfig: () => this.daemonConfigStore.get(),
-          validateSharedConfiguration: (selection) =>
-            this.providerSnapshotManager.validateAgentConfiguration(selection),
-        },
-        msg,
-        {
-          includeResult: true,
-          actor: { kind: "principal", id: actorId, label: actorLabel },
-          ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
-          // Only requests that carry a source precondition check scope.
-          validateScope: sourceScope
-            ? async (source) => {
-                if (
-                  source.provider !== sourceScope.provider ||
-                  source.cwd !== sourceScope.cwd ||
-                  source.workspaceId !== sourceScope.workspaceId
-                ) {
-                  throw new Error(
-                    "Thread no longer matches the selected source account or workspace",
-                  );
+      const switchProfile = () =>
+        switchAgentProfileCommand(
+          {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            logger: this.sessionLogger,
+            providerSnapshotManager: this.providerSnapshotManager,
+            getAgentProfiles: () => this.daemonConfigStore.get().agentProfiles ?? [],
+            getSharedProviderConfig: () => this.daemonConfigStore.get(),
+            validateSharedConfiguration: (selection) =>
+              this.providerSnapshotManager.validateAgentConfiguration(selection),
+          },
+          msg,
+          {
+            includeResult: true,
+            actor: { kind: "principal", id: actorId, label: actorLabel },
+            ...(ownerHistoryLookups !== undefined ? { ownerHistoryLookups } : {}),
+            // Only requests that carry a source precondition check scope.
+            validateScope: sourceScope
+              ? async (source) => {
+                  if (
+                    source.provider !== sourceScope.provider ||
+                    source.cwd !== sourceScope.cwd ||
+                    source.workspaceId !== sourceScope.workspaceId
+                  ) {
+                    throw new Error(
+                      "Thread no longer matches the selected source account or workspace",
+                    );
+                  }
+                  if (sourceScope.projectId) {
+                    const workspace = source.workspaceId
+                      ? await this.workspaceRegistry.get(source.workspaceId)
+                      : undefined;
+                    if (workspace?.projectId !== sourceScope.projectId)
+                      throw new Error("Thread no longer belongs to the selected project");
+                  }
                 }
-                if (sourceScope.projectId) {
-                  const workspace = source.workspaceId
-                    ? await this.workspaceRegistry.get(source.workspaceId)
-                    : undefined;
-                  if (workspace?.projectId !== sourceScope.projectId)
-                    throw new Error("Thread no longer belongs to the selected project");
-                }
-              }
-            : undefined,
-        },
-      );
+              : undefined,
+          },
+        );
+      const result = msg.stopTurn
+        ? await this.stopAndSwitchProfile(msg, switchProfile)
+        : await switchProfile();
       this.emit({
         type: "agent.profile.switch.response",
         payload: {

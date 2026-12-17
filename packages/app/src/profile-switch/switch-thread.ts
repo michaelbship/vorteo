@@ -4,7 +4,7 @@ import type {
 } from "@getpaseo/client/internal/daemon-client";
 import type { ProfileSwitchRequest } from "./confirm-sheet";
 
-export type ThreadSwitchClient = Pick<DaemonClient, "cancelAgent" | "switchAgentProfile">;
+export type ThreadSwitchClient = Pick<DaemonClient, "switchAgentProfile">;
 
 /**
  * Offer to stop the turn only while one is running. A permission request left
@@ -16,21 +16,14 @@ export function offersStopTurn(agent: { status: string } | null | undefined): bo
   return agent?.status === "running";
 }
 
-/**
- * Switches a thread's account, stopping its running turn first when asked.
- * The target is read only after the stop settles, so the recorded reason
- * includes everything the stopped turn wrote.
- */
+/** A single Host request prevents queue delivery between the stop and switch. */
 export async function switchThreadProfile(
   client: ThreadSwitchClient,
   agentId: string,
   readTarget: () => AgentProfileSwitchTarget,
   { stopTurn, onStage }: ProfileSwitchRequest,
 ): Promise<void> {
-  if (stopTurn) {
-    // Resolves after the turn settles and its permission requests are declined.
-    await client.cancelAgent(agentId);
-    onStage("switching");
-  }
-  await client.switchAgentProfile(agentId, readTarget());
+  const target = readTarget();
+  if (stopTurn) onStage("switching");
+  await client.switchAgentProfile(agentId, stopTurn ? { ...target, stopTurn: true } : target);
 }
