@@ -252,13 +252,16 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
           ),
         ),
       );
+    // Folded disclosure bodies keep their rows mounted but inert.
+    const activeRow = (target: Page, id: string) =>
+      target.getByTestId(id).and(target.locator(":not([inert] *)"));
     await peer.getByTestId(firstProjectTestId).click();
-    await expect(page.getByTestId(firstWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(page, firstWorkspaceTestId)).toHaveCount(0);
     await peer.reload();
     await waitForSidebarHydration(peer);
-    await expect(peer.getByTestId(firstWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(peer, firstWorkspaceTestId)).toHaveCount(0);
     await page.getByTestId(firstProjectTestId).click();
-    await expect(peer.getByTestId(firstWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, firstWorkspaceTestId)).toBeVisible();
 
     // Browser offline emulation does not close an established WebSocket.
     offline = true;
@@ -266,10 +269,10 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
     await peer.getByTestId(firstProjectTestId).click();
     await expect(peer.getByTestId("sidebar-sync-error")).toBeVisible({ timeout: 20000 });
     offline = false;
-    await expect(page.getByTestId(firstWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(page, firstWorkspaceTestId)).toHaveCount(0);
     await expect(peer.getByTestId("sidebar-sync-error")).toHaveCount(0);
     await page.getByTestId(firstProjectTestId).click();
-    await expect(peer.getByTestId(firstWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, firstWorkspaceTestId)).toBeVisible();
 
     await firstProject.client.setWorkspacePinned(firstProject.workspaceId, true);
     await secondProject.client.setWorkspacePinned(secondProject.workspaceId, true);
@@ -289,12 +292,12 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
     await peer.setViewportSize({ width: 390, height: 844 });
     await peer.getByRole("button", { name: "Open menu", exact: true }).click();
     await waitForSidebarHydration(peer);
-    await expect(peer.getByTestId(secondWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, secondWorkspaceTestId)).toBeVisible();
     await page.getByTestId(firstProjectTestId).click();
-    await expect(peer.getByTestId(secondWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(peer, secondWorkspaceTestId)).toHaveCount(0);
     await peer.getByTestId(firstProjectTestId).click({ position: { x: 12, y: 16 } });
-    await expect(peer.getByTestId(secondWorkspaceTestId)).toBeVisible();
-    await expect(page.getByTestId(secondWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, secondWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(page, secondWorkspaceTestId)).toBeVisible();
     await peer.screenshot({ path: "test-results/sidebar-state-compact.png" });
   } catch (error) {
     await peer.screenshot({ path: "test-results/sidebar-state-peer-failure.png" });
