@@ -195,25 +195,27 @@ export function buildSidebarTreeRows<T>(input: {
   return rows;
 }
 
-/**
- * In a time-based sort, rows show in `given` order but drops are written to the saved order.
- * Both orders share slot positions, so the saved entry in the anchor's on-screen slot is the
- * anchor that puts a dropped row where the user saw it land.
- */
-export function savedSidebarAnchor(input: {
-  state: SidebarFolderState;
-  scope: SidebarFolderScope;
-  keys: readonly string[];
-  anchor: string | null;
-}): string | null {
-  if (input.anchor === null) return null;
-  const given = buildScopeChildren({ ...input, itemOrder: "given" });
-  const saved = buildScopeChildren({ ...input, itemOrder: "saved" });
-  for (const [parent, entries] of given) {
-    const index = entries.indexOf(input.anchor);
-    if (index >= 0) return saved.get(parent)?.[index] ?? input.anchor;
+/** Freeze the displayed sort before moving a row. Filtered items and folders
+ * retain their slots, including siblings that are absent from the drag list. */
+function applyDisplayOrder(
+  children: ScopeChildren,
+  scope: SidebarFolderScope,
+  keys?: readonly string[],
+): Record<string, string[]> {
+  const changed: Record<string, string[]> = {};
+  if (!keys) return changed;
+  const rank = new Map(keys.map((key, index) => [key, index]));
+  for (const [parent, entries] of children) {
+    const visible = entries
+      .filter((key) => rank.has(key))
+      .sort((a, b) => rank.get(a)! - rank.get(b)!);
+    let index = 0;
+    const order = entries.map((key) => (rank.has(key) ? visible[index++]! : key));
+    if (sameList(entries, order)) continue;
+    children.set(parent, order);
+    changed[sidebarFolderContainerKey(scope, parent)] = order;
   }
-  return input.anchor;
+  return changed;
 }
 
 /** Folders in one scope whose subtree holds at least one of `keys`; filters hide the rest. */
@@ -364,12 +366,14 @@ export function moveSidebarEntryPatch(input: {
   before: string | null;
   after?: string | null;
   keys: readonly string[];
+  displayOrder?: readonly string[];
 }): SidebarStatePatch | null {
   const { state, scope, entry, targetFolderId, before, keys } = input;
   const after = input.after ?? null;
   const movingFolderId = folderIdOf(entry);
   if (movingFolderId !== null && isWithin(state, targetFolderId, movingFolderId)) return null;
   const children = buildScopeChildren({ state, scope, keys });
+  const displayed = applyDisplayOrder(children, scope, input.displayOrder);
   const sourceFolderId = sidebarEntryParent({ state, scope, entry });
   const sourceList = (children.get(sourceFolderId) ?? []).filter((key) => key !== entry);
   const targetList =
@@ -387,6 +391,7 @@ export function moveSidebarEntryPatch(input: {
     return null;
 
   const childOrder: Record<string, string[]> = {
+    ...displayed,
     [sidebarFolderContainerKey(scope, sourceFolderId)]: sourceList,
     [targetKey]: targetList,
   };
@@ -416,6 +421,7 @@ export function reorderSidebarRowsPatch<T>(input: {
   rows: readonly SidebarTreeRow<T>[];
   movedKey: string;
   keys: readonly string[];
+  displayOrder?: readonly string[];
 }): SidebarStatePatch | null {
   const index = input.rows.findIndex((row) => row.key === input.movedKey);
   if (index < 0) return null;
@@ -431,6 +437,7 @@ export function reorderSidebarRowsPatch<T>(input: {
     targetFolderId,
     before: below?.key ?? null,
     keys: input.keys,
+    displayOrder: input.displayOrder,
   });
 }
 

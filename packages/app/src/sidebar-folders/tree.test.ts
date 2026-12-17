@@ -9,7 +9,6 @@ import { EMPTY_SIDEBAR_FOLDER_STATE, type SidebarFolderState } from "./store";
 import {
   buildSidebarTreeRows,
   createSidebarFolderPatch,
-  savedSidebarAnchor,
   selectLimitedTreeRows,
   flattenSidebarScope,
   listSidebarFolderDestinations,
@@ -64,14 +63,22 @@ function rowsFor(
 }
 
 describe("sidebar folder tree", () => {
-  test("time-based sorts order rows around saved folder slots, and drops map back", () => {
+  test("drops preserve the displayed time order around saved folder slots", () => {
     const state = folderState([folder("f", null)], {
       childOrder: { root: ["c", "folder:f", "a", "b"] },
     });
     const keys = ["a", "b", "c"];
     expect(describeRows(rowsFor(state, keys, false, "given"))).toEqual(["a", "F", "b", "c"]);
-    // On screen the folder dropped before "b"; in the saved order that slot holds "a".
-    expect(savedSidebarAnchor({ state, scope: ROOT, keys, anchor: "b" })).toBe("a");
+    const patch = moveSidebarEntryPatch({
+      state,
+      scope: ROOT,
+      entry: "c",
+      before: "a",
+      keys: ["c", "a", "b"],
+      targetFolderId: null,
+      displayOrder: keys,
+    });
+    expect(patch?.childOrder?.root).toEqual(["c", "a", "folder:f", "b"]);
   });
 
   test("renders folders nested more than three levels with their items", () => {

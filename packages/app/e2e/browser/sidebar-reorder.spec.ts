@@ -71,16 +71,10 @@ async function finishSidebarDrag(page: Page): Promise<void> {
   await page.waitForTimeout(60);
 }
 
-async function dragWithoutReordering(rows: Locator): Promise<void> {
-  const before = await rowTestIds(rows);
-  const source = await visibleBoundingBox(rows.nth(0));
-  const target = await visibleBoundingBox(rows.nth(1));
-  const page = rows.page();
-  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 5 });
-  await finishSidebarDrag(page);
-  await expect.poll(() => rowTestIds(rows)).toEqual(before);
+async function expectManualSort(page: Page) {
+  await openSidebarDisplayPreferences(page);
+  await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Manual");
+  await closeSidebarDisplayPreferences(page);
 }
 
 test("keyboard reorders projects and workspaces, cancels and survives reload", async ({ page }) => {
@@ -231,13 +225,17 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
       );
     const firstWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${firstProject.workspaceId}`;
     const secondWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${secondWorkspace.workspace.id}`;
+    await expectManualSort(page);
+    await selectWorkspaceSort(page, "Created");
+    await selectWorkspaceSort(peer, "Manual");
     const ordinaryRows = page.locator(
       `[data-testid="${firstWorkspaceTestId}"], [data-testid="${secondWorkspaceTestId}"]`,
     );
     await expect
       .poll(() => rowTestIds(ordinaryRows))
       .toEqual([secondWorkspaceTestId, firstWorkspaceTestId]);
-    await dragWithoutReordering(ordinaryRows);
+    await quickDragFirstRowAfterSecond(ordinaryRows, pressWorkspaceRow);
+    await expectManualSort(page);
 
     await expect
       .poll(() =>
@@ -575,6 +573,10 @@ test("Created stays stable, Last prompt follows human submissions and survives t
     await expect.poll(() => rowTestIds(rows)).toEqual([oldId, newId]);
     await reconnectSidebar(page);
     await expect.poll(() => rowTestIds(rows)).toEqual([oldId, newId]);
+    await quickDragFirstRowAfterSecond(rows, pressWorkspaceRow);
+    await reconnectSidebar(page);
+    await expectManualSort(page);
+    await expect.poll(() => rowTestIds(rows)).toEqual([newId, oldId]);
     await selectWorkspaceSort(page, "Created");
     await expect.poll(() => rowTestIds(rows)).toEqual([newId, oldId]);
     await selectSidebarStatusGrouping(page);

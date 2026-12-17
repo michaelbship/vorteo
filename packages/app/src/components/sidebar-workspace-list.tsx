@@ -287,8 +287,6 @@ import {
   ROOT_FOLDER_SCOPE,
   buildSidebarTreeRows,
   projectFolderScope,
-  savedSidebarAnchor,
-  sidebarEntryParent,
   type SidebarTreeRow,
 } from "@/sidebar-folders/tree";
 
@@ -2697,21 +2695,7 @@ function ProjectBlock({
         const targetFolderId =
           container === null || container === project.viewKey ? null : folderIdOfEntry(container);
         const keys = groups.work.map(workspaceKeyExtractor);
-        let { beforeKey, afterKey } = placement;
-        if (!manualSort) {
-          // The sort orders workspaces, so only folder membership and folder slots can change.
-          const isFolder = folderIdOfEntry(dragged.key) !== null;
-          const sourceFolderId = sidebarEntryParent({
-            state: folderState,
-            scope: folderScope,
-            entry: dragged.key,
-          });
-          if (!isFolder && sourceFolderId === targetFolderId) return;
-          const anchor = (key: string | null) =>
-            savedSidebarAnchor({ state: folderState, scope: folderScope, keys, anchor: key });
-          beforeKey = anchor(beforeKey);
-          afterKey = anchor(afterKey);
-        }
+        const { beforeKey, afterKey } = placement;
         placeSidebarEntry({
           scope: folderScope,
           entry: dragged.key,
@@ -2719,6 +2703,7 @@ function ProjectBlock({
           before: beforeKey,
           after: afterKey,
           keys,
+          useDisplayOrder: !manualSort,
         });
         return;
       }
@@ -2751,11 +2736,17 @@ function ProjectBlock({
 
   const handleWorkRowsDragEnd = useCallback(
     (rows: SidebarTreeRow<SidebarWorkspacePlacement>[], movedKey: string) => {
-      if (!manualSort) return;
-      if (folderState) reorderSidebarRows({ scope: folderScope, rows, movedKey });
+      if (folderState)
+        reorderSidebarRows({
+          scope: folderScope,
+          rows,
+          movedKey,
+          keys: groups.work.map(workspaceKeyExtractor),
+          useDisplayOrder: !manualSort,
+        });
       else onWorkspaceReorder(project.viewKey, treeRowItems(rows));
     },
-    [folderScope, folderState, manualSort, onWorkspaceReorder, project.viewKey],
+    [folderScope, folderState, manualSort, groups.work, onWorkspaceReorder, project.viewKey],
   );
 
   const { t } = useTranslation();
@@ -3030,6 +3021,7 @@ export function SidebarWorkspaceList({
         return;
       }
 
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
       setPinnedWorkspaceOrder(
         mergeWithRemainder({
           currentOrder,
@@ -3591,6 +3583,7 @@ function ProjectModeListContent({
         return;
       }
 
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
       setProjectOrder(
         mergeWithRemainder({
           currentOrder: currentProjectOrder,
@@ -3604,12 +3597,17 @@ function ProjectModeListContent({
   const handleProjectDragEnd = useCallback(
     (rows: SidebarTreeRow<SidebarProjectEntry>[], movedKey: string) => {
       if (rootFolderState) {
-        reorderSidebarRows({ scope: ROOT_FOLDER_SCOPE, rows, movedKey });
+        reorderSidebarRows({
+          scope: ROOT_FOLDER_SCOPE,
+          rows,
+          movedKey,
+          keys: projects.map(projectViewKeyExtractor),
+        });
         return;
       }
       saveProjectOrder(treeRowItems(rows).map(projectViewKeyExtractor));
     },
-    [rootFolderState, saveProjectOrder],
+    [rootFolderState, projects, saveProjectOrder],
   );
 
   const handleRootDrop = useCallback(
@@ -3648,6 +3646,7 @@ function ProjectModeListContent({
   const handleWorkspaceReorder = useCallback(
     (projectViewKey: string, reorderedWorkspaces: SidebarWorkspacePlacement[]) => {
       const reorderedWorkspaceKeys = reorderedWorkspaces.map((workspace) => workspace.workspaceKey);
+      useSidebarViewStore.getState().setWorkspaceSort("manual");
       const currentWorkspaceOrder = getWorkspaceOrder(projectViewKey);
       if (
         !hasVisibleOrderChanged({
