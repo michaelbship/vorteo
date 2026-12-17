@@ -71,16 +71,10 @@ async function finishSidebarDrag(page: Page): Promise<void> {
   await page.waitForTimeout(60);
 }
 
-async function dragWithoutReordering(rows: Locator): Promise<void> {
-  const before = await rowTestIds(rows);
-  const source = await visibleBoundingBox(rows.nth(0));
-  const target = await visibleBoundingBox(rows.nth(1));
-  const page = rows.page();
-  await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 5 });
-  await finishSidebarDrag(page);
-  await expect.poll(() => rowTestIds(rows)).toEqual(before);
+async function expectManualSort(page: Page) {
+  await openSidebarDisplayPreferences(page);
+  await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Manual");
+  await closeSidebarDisplayPreferences(page);
 }
 
 test("keyboard reorders projects and workspaces, cancels and survives reload", async ({ page }) => {
@@ -231,13 +225,17 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
       );
     const firstWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${firstProject.workspaceId}`;
     const secondWorkspaceTestId = `sidebar-workspace-row-${getServerId()}:${secondWorkspace.workspace.id}`;
+    await expectManualSort(page);
+    await selectWorkspaceSort(page, "Created");
+    await selectWorkspaceSort(peer, "Manual");
     const ordinaryRows = page.locator(
       `[data-testid="${firstWorkspaceTestId}"], [data-testid="${secondWorkspaceTestId}"]`,
     );
     await expect
       .poll(() => rowTestIds(ordinaryRows))
       .toEqual([secondWorkspaceTestId, firstWorkspaceTestId]);
-    await dragWithoutReordering(ordinaryRows);
+    await quickDragFirstRowAfterSecond(ordinaryRows, pressWorkspaceRow);
+    await expectManualSort(page);
 
     await expect
       .poll(() =>
@@ -254,13 +252,16 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
           ),
         ),
       );
+    // Folded disclosure bodies keep their rows mounted but inert.
+    const activeRow = (target: Page, id: string) =>
+      target.getByTestId(id).and(target.locator(":not([inert] *)"));
     await peer.getByTestId(firstProjectTestId).click();
-    await expect(page.getByTestId(firstWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(page, firstWorkspaceTestId)).toHaveCount(0);
     await peer.reload();
     await waitForSidebarHydration(peer);
-    await expect(peer.getByTestId(firstWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(peer, firstWorkspaceTestId)).toHaveCount(0);
     await page.getByTestId(firstProjectTestId).click();
-    await expect(peer.getByTestId(firstWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, firstWorkspaceTestId)).toBeVisible();
 
     // Browser offline emulation does not close an established WebSocket.
     offline = true;
@@ -268,10 +269,10 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
     await peer.getByTestId(firstProjectTestId).click();
     await expect(peer.getByTestId("sidebar-sync-error")).toBeVisible({ timeout: 20000 });
     offline = false;
-    await expect(page.getByTestId(firstWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(page, firstWorkspaceTestId)).toHaveCount(0);
     await expect(peer.getByTestId("sidebar-sync-error")).toHaveCount(0);
     await page.getByTestId(firstProjectTestId).click();
-    await expect(peer.getByTestId(firstWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, firstWorkspaceTestId)).toBeVisible();
 
     await firstProject.client.setWorkspacePinned(firstProject.workspaceId, true);
     await secondProject.client.setWorkspacePinned(secondProject.workspaceId, true);
@@ -291,12 +292,12 @@ test("projects, workspaces, pinned chats and expansion synchronize between devic
     await peer.setViewportSize({ width: 390, height: 844 });
     await peer.getByRole("button", { name: "Open menu", exact: true }).click();
     await waitForSidebarHydration(peer);
-    await expect(peer.getByTestId(secondWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, secondWorkspaceTestId)).toBeVisible();
     await page.getByTestId(firstProjectTestId).click();
-    await expect(peer.getByTestId(secondWorkspaceTestId)).toHaveCount(0);
+    await expect(activeRow(peer, secondWorkspaceTestId)).toHaveCount(0);
     await peer.getByTestId(firstProjectTestId).click({ position: { x: 12, y: 16 } });
-    await expect(peer.getByTestId(secondWorkspaceTestId)).toBeVisible();
-    await expect(page.getByTestId(secondWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(peer, secondWorkspaceTestId)).toBeVisible();
+    await expect(activeRow(page, secondWorkspaceTestId)).toBeVisible();
     await peer.screenshot({ path: "test-results/sidebar-state-compact.png" });
   } catch (error) {
     await peer.screenshot({ path: "test-results/sidebar-state-peer-failure.png" });
@@ -575,6 +576,10 @@ test("Created stays stable, Last prompt follows human submissions and survives t
     await expect.poll(() => rowTestIds(rows)).toEqual([oldId, newId]);
     await reconnectSidebar(page);
     await expect.poll(() => rowTestIds(rows)).toEqual([oldId, newId]);
+    await quickDragFirstRowAfterSecond(rows, pressWorkspaceRow);
+    await reconnectSidebar(page);
+    await expectManualSort(page);
+    await expect.poll(() => rowTestIds(rows)).toEqual([newId, oldId]);
     await selectWorkspaceSort(page, "Created");
     await expect.poll(() => rowTestIds(rows)).toEqual([newId, oldId]);
     await selectSidebarStatusGrouping(page);

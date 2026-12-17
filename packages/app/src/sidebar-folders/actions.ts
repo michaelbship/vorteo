@@ -4,6 +4,7 @@ import { isSameSidebarFolderScope } from "@getpaseo/protocol/sidebar-folders";
 import type { SidebarFolderScope } from "@getpaseo/protocol/sidebar-state";
 import { commitSidebarPatch } from "@/sidebar-state/local";
 import { useSidebarSyncStatus } from "@/sidebar-state/use-sidebar-sync";
+import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarFolderStore } from "./store";
 import {
@@ -100,32 +101,41 @@ export function placeSidebarEntry(input: {
   before: string | null;
   after: string | null;
   keys: readonly string[];
+  useDisplayOrder?: boolean;
 }): void {
   const patch = moveSidebarEntryPatch({
     state: useSidebarFolderStore.getState(),
     scope: input.scope,
+    displayOrder: input.useDisplayOrder ? input.keys : undefined,
     entry: input.entry,
     targetFolderId: input.targetFolderId,
     before: input.before,
     after: input.after,
     keys: [...new Set([...scopeKeys(input.scope), ...input.keys])],
   });
-  if (patch) commitSidebarPatch(patch);
+  if (!patch) return;
+  commitSidebarPatch(patch);
+  useSidebarViewStore.getState().setWorkspaceSort("manual");
 }
 
 export function reorderSidebarRows<T>(input: {
   scope: SidebarFolderScope;
   rows: readonly SidebarTreeRow<T>[];
   movedKey: string;
+  keys: readonly string[];
+  useDisplayOrder?: boolean;
 }): void {
   const patch = reorderSidebarRowsPatch({
     state: useSidebarFolderStore.getState(),
     scope: input.scope,
+    displayOrder: input.useDisplayOrder ? input.keys : undefined,
     rows: input.rows,
     movedKey: input.movedKey,
-    keys: scopeKeys(input.scope),
+    keys: [...new Set([...scopeKeys(input.scope), ...input.keys])],
   });
-  if (patch) commitSidebarPatch(patch);
+  if (!patch) return;
+  commitSidebarPatch(patch);
+  useSidebarViewStore.getState().setWorkspaceSort("manual");
 }
 
 export type SidebarFolderDialogRequest =
