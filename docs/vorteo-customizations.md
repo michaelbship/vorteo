@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17): Prepared 26.12.1703. Reviewed image sizing, pinch anchoring and the transition to dragging after a pointer leaves the viewer. The Host protocol is unchanged.
+
+Maintenance review (2026-12-17): The conversation gallery and image viewer use more of the available space. Native and web viewers share the same calculation for a moving pinch. The browser check now opens an image through the gallery and checks the first zoom action.
+
 Maintenance review (2026-12-17): Prepared 26.12.1702. Reviewed queue editing, reconnect recovery and ordered question delivery together with profile switching and sidebar changes.
 
 Maintenance review (2026-12-17): The editor loads inside its row. The queue combines Host messages, local changes and recovered drafts by message ID. Answers use ordinary owner message delivery with stable IDs, and agent tools withhold the answer content until acceptance. Permission approvals and explicit Send now remain available.
@@ -1023,7 +1027,7 @@ Image galleries and audio and video players use the same preview header and down
 
 Maintenance review (2026-12-10): Live tweak by media-card-headers: Show the same download arrow and filename spacing on video and image previews, and highlight interactive controls when hovered.
 
-On the web, PWA and desktop clients, adjacent image links and Markdown image embeds form a carousel. Select a thumbnail or use the arrow controls to browse. An unavailable image retains its original link.
+On the web, PWA and desktop clients, adjacent image links and Markdown image embeds form a carousel. Select a thumbnail or use the arrow controls to browse. An unavailable image retains its original link. Expand an image to fit it to the screen. Use the zoom controls, pinch or double tap to enlarge it, then drag to pan. Double tap again or choose Reset view to fit the whole image.
 
 Maintenance review (2026-12-10): Live tweak by inline-stills: Preview and expand linked images, compare adjacent stills with thumbnails, and save the selected original directly from the conversation.
 

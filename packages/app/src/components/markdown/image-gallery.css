@@ -1,5 +1,5 @@
 .v-clip.v-image-gallery {
-  width: min(100%, 34rem);
+  width: min(100%, 44rem);
   max-width: 100%;
   white-space: normal;
 }
@@ -19,7 +19,7 @@
 .v-image-expand img {
   display: block;
   width: 100%;
-  max-height: min(54vh, 25rem);
+  max-height: min(65vh, 36rem);
   object-fit: contain;
 }
 .v-image-zoom {
