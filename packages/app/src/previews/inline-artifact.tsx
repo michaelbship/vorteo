@@ -17,7 +17,7 @@ import { useReportActionError } from "@/hooks/use-action-error";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkContext } from "./artifact-link-context";
-import { groupByLineage, type PreviewLineage } from "./model";
+import { groupByLineage, requireArtifactVersion, type PreviewLineage } from "./model";
 import { kindLabel, PreviewThumb } from "./parts";
 import { useArtifactReview } from "./use-artifact-review";
 import {
@@ -33,8 +33,8 @@ interface ThreadArtifacts {
   gallery: PreviewGallery | undefined;
   httpBase: string | null;
   canAct: boolean;
-  openInBrowser: (version: PreviewVersion) => void;
-  enlarge: (versionId: string) => void;
+  openInBrowser: (versionId: string) => void;
+  enlarge: (version: PreviewVersion) => void;
 }
 
 const ThreadArtifactsContext = createContext<ThreadArtifacts | null>(null);
@@ -86,7 +86,7 @@ function ThreadArtifactsProvider({
   children: ReactNode;
 }) {
   const supported = usePreviewsSupported(serverId);
-  const gallery = usePreviewsGallery(serverId, agentId, supported).data;
+  const { data: gallery, refetch } = usePreviewsGallery(serverId, agentId, supported);
   const agentWorkspaceId = useSessionStore((state) => {
     const session = state.sessions[serverId];
     const agent = session?.agentDetails.get(agentId) ?? session?.agents.get(agentId);
@@ -109,30 +109,33 @@ function ThreadArtifactsProvider({
   const markVersionSeen = useStableEvent((version: PreviewVersion) => {
     if (version.kind !== "url") markSeen(version.id);
   });
-  const openInBrowser = useStableEvent((version: PreviewVersion) => {
-    if (httpBase && actions.canAct) markVersionSeen(version);
-    actions.openInBrowser(version);
+  const openInBrowser = useStableEvent((versionId: string) => {
+    actions.openInBrowser(versionId, markVersionSeen);
   });
   const zoomActions = useMemo(() => ({ ...actions, openInBrowser }), [actions, openInBrowser]);
-  const enlarge = useStableEvent((versionId: string) => {
-    const version = gallery?.versions.find((candidate) => candidate.id === versionId);
-    if (!version) return;
+  const enlarge = useStableEvent((version: PreviewVersion) => {
     markVersionSeen(version);
-    setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId });
+    setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId: version.id });
   });
-  // Stable, so messages that render links do not re-render when connection status changes.
-  const openLink = useStableEvent((versionId: string) => {
-    if (!gallery) {
-      reportError(new Error("Artifacts are still loading. Try the link again in a moment."));
+  const openLink = useStableEvent(async (versionId: string) => {
+    if (httpBase) {
+      openInBrowser(versionId);
       return;
     }
-    const version = gallery.versions.find((candidate) => candidate.id === versionId);
-    if (!version) {
-      reportError(new Error("This artifact is not in this workspace, or it has been removed."));
+    // Relays have no pairing response. Only fall back to cached review while offline.
+    if (!supported || !actions.canAct) {
+      const cached = gallery?.versions.find((version) => version.id === versionId);
+      if (cached) return enlarge(cached);
+      reportError(new Error("Reconnect to this host to look up the artifact."));
       return;
     }
-    if (httpBase) openInBrowser(version);
-    else enlarge(versionId);
+    try {
+      const { data } = await refetch({ throwOnError: true });
+      if (!data) throw new Error("Could not load the workspace artifacts.");
+      enlarge(requireArtifactVersion(data, versionId));
+    } catch (error) {
+      reportError(error);
+    }
   });
   const closeZoom = useCallback(() => setZoom(null), []);
   const value = useMemo<ThreadArtifacts>(
@@ -185,8 +188,8 @@ function ArtifactTileView({
   artifacts: ThreadArtifacts;
 }) {
   const { httpBase, canAct, openInBrowser, enlarge } = artifacts;
-  const open = useCallback(() => openInBrowser(version), [openInBrowser, version]);
-  const enlargeThis = useCallback(() => enlarge(version.id), [enlarge, version.id]);
+  const open = useCallback(() => openInBrowser(version.id), [openInBrowser, version.id]);
+  const enlargeThis = useCallback(() => enlarge(version), [enlarge, version]);
   const direct = httpBase !== null;
   return (
     <View style={styles.container} testID={`inline-artifact-${version.id}`}>

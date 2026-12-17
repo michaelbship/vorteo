@@ -17,7 +17,7 @@ import {
 } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { resolveDaemonDownloadTarget } from "@/stores/download-store";
-import { buildPairUrl, withRating } from "./model";
+import { buildPairUrl, requireArtifactVersion, withRating } from "./model";
 import { openBrowserLater } from "./open-browser";
 
 export function previewsQueryKey(serverId: string, agentId: string) {
@@ -166,7 +166,7 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
 
   const { mutate } = mutation;
   const openInBrowser = useCallback(
-    (version: PreviewVersion) => {
+    (versionId: string, onOpened?: (version: PreviewVersion) => void) => {
       if (!client || !connected || !httpBase) {
         reportError(new Error("Opening previews needs a direct connection to this host."));
         return;
@@ -175,16 +175,21 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
       const target = openBrowserLater();
       client
         .previewsAction({ kind: "ticket" }, agentId)
-        .then(({ ticket }) => {
+        .then(async ({ ticket, gallery }) => {
+          // A publish or removal can arrive before its gallery update. The ticket response
+          // already includes the current workspace, so this costs no extra round trip.
+          store(gallery);
+          const version = requireArtifactVersion(gallery, versionId);
           if (!ticket) throw new Error("The host did not issue a browser ticket.");
-          return target.go(buildPairUrl(httpBase, ticket, version));
+          await target.go(buildPairUrl(httpBase, ticket, version));
+          return onOpened?.(version);
         })
         .catch((error: unknown) => {
           target.cancel();
           reportError(error);
         });
     },
-    [agentId, client, connected, httpBase, reportError],
+    [agentId, client, connected, httpBase, reportError, store],
   );
 
   const pendingKind = mutation.isPending ? mutation.variables?.kind : undefined;

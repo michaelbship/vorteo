@@ -68,7 +68,10 @@ export function PreviewZoom({
     setComparing((value) => !value);
     setCompareId((current) => current ?? others[0]?.id ?? null);
   }, [others]);
-  const openInBrowser = useCallback(() => actions.openInBrowser(selected), [actions, selected]);
+  const openInBrowser = useCallback(
+    () => actions.openInBrowser(selected.id),
+    [actions, selected.id],
+  );
   const live = useLivePreview(serverId, selected);
 
   const header = useMemo(
