@@ -147,7 +147,7 @@ describe("live-preview-model", () => {
     });
   });
 
-  it("keeps both same-origin artifact lineages once in global host list and isolates another workspace's metadata", () => {
+  it("lists one service with distinct links and leaves unrelated URLs in Artifacts", () => {
     const wksA = makeWorkspace({
       id: "wks_a",
       name: "Alpha",
@@ -182,6 +182,8 @@ describe("live-preview-model", () => {
         workspaceId: "wks_a",
         lineage: "live-docs",
         title: "Alpha Docs",
+        description: "Updated docs",
+        hasThumbnail: true,
         liveUrl: "https://lab.example.ts.net:44444/docs",
         createdAt: "2026-12-06T01:02:00.000Z",
       }),
@@ -209,6 +211,8 @@ describe("live-preview-model", () => {
         id: "old-docs",
         lineage: "previous-docs",
         title: "Old docs",
+        description: "Stale",
+        hasThumbnail: false,
         createdAt: "2026-12-05T00:00:00.000Z",
       },
     );
@@ -217,39 +221,27 @@ describe("live-preview-model", () => {
       new Map(),
       new Map([[entry.serverId, metaVersions]]),
     );
-    expect(grouped).toHaveLength(2);
+    expect(grouped).toHaveLength(1);
     const running = filterLivePreviews(grouped, "running");
     expect(running).toHaveLength(1);
     expect(running[0]).toMatchObject({
       title: "Alpha Home",
-      destinations: [{ title: "Alpha Docs" }],
+      destinations: [
+        {
+          title: "Alpha Docs",
+          description: "Updated docs",
+          hasThumbnail: true,
+          artifactVersionId: "ver_a_docs",
+        },
+      ],
     });
-    const rows = collectHostLivePreviews(entry, "Lab Host", metaVersions);
-
-    expect(rows).toHaveLength(3);
-    expect(rows.map((r) => r.url)).toEqual([
-      "https://lab.example.ts.net:44444/",
-      "https://lab.example.ts.net:44444/docs",
-      "https://lab.example.ts.net:44444/admin",
-    ]);
-    expect(rows[0]).toMatchObject({
-      workspaceId: "wks_a",
-      projectLabel: "Project Alpha",
-      title: "Alpha Home",
+    const artifacts = collectWorkspaceLivePreviews({
+      serverId: entry.serverId,
+      workspace: wksB,
+      urlVersions: metaVersions.filter((v) => v.workspaceId === wksB.id),
     });
-    expect(rows[1]).toMatchObject({
-      workspaceId: "wks_a",
-      projectLabel: "Project Alpha",
-      title: "Alpha Docs",
-      script: null,
-    });
-    expect(rows[2]).toMatchObject({
-      workspaceId: "wks_b",
-      projectLabel: "Project Beta",
-      title: "Beta Admin",
-      description: "Belongs strictly to Beta",
-      script: null,
-    });
+    expect(artifacts).toHaveLength(1);
+    expect(artifacts[0]).toMatchObject({ title: "Beta Admin", script: null });
   });
 
   it("never borrows metadata from a different workspace when a managed service has no own-workspace artifact", () => {
@@ -290,9 +282,8 @@ describe("live-preview-model", () => {
       new Map([["srv_1", metaVersions]]),
     );
 
-    expect(globalRows).toHaveLength(2);
+    expect(globalRows).toHaveLength(1);
     const managedRow = globalRows.find((r) => r.script !== null);
-    const betaRow = globalRows.find((r) => r.script === null);
     expect(managedRow).toMatchObject({
       workspaceId: "wks_a",
       projectLabel: "Project Alpha",
@@ -300,13 +291,7 @@ describe("live-preview-model", () => {
       description: null,
       artifactVersionId: undefined,
     });
-    expect(betaRow).toMatchObject({
-      workspaceId: "wks_b",
-      projectLabel: "Project Beta",
-      title: "Beta Dashboard",
-      description: "Beta's own link",
-      artifactVersionId: "ver_b_root",
-    });
+    expect(managedRow?.destinations).toBeUndefined();
   });
 
   it("collapses multiple versions of the same lineage so older versions do not duplicate", () => {
