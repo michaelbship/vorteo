@@ -98,5 +98,5 @@ export function ZoomableImage({
 
 const styles = StyleSheet.create(() => ({
   root: { flex: 1, minHeight: 0 },
-  image: { width: "100%", height: "100%" },
+  image: { pointerEvents: "none", width: "100%", height: "100%" },
 }));

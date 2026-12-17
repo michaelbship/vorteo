@@ -85,6 +85,20 @@ describe("zoomable viewport geometry", () => {
     ).toEqual({ scale: 2, x: -200, y: 0 });
   });
 
+  it("follows a moving pinch midpoint even when the image starts at fit", () => {
+    expect(
+      zoomContentAtPoint({
+        transform: FIT_TRANSFORM,
+        scale: 2,
+        previousFocalPoint: { x: 500, y: 300 },
+        focalPoint: { x: 550, y: 340 },
+        fittedContent,
+        viewport,
+        limits: { minScale: 1, maxScale: 8 },
+      }),
+    ).toEqual({ scale: 2, x: -50, y: 40 });
+  });
+
   it("clamps panning to the scaled content edges", () => {
     expect(
       panContent({

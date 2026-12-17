@@ -73,10 +73,12 @@ export function fitContentSize(
 }
 
 function clampScale(scale: number, limits: ViewportScaleLimits): number {
+  "worklet";
   return Math.min(limits.maxScale, Math.max(limits.minScale, scale));
 }
 
 function clampOffset(offset: number, maximum: number): number {
+  "worklet";
   if (maximum === 0) {
     return 0;
   }
@@ -89,6 +91,7 @@ export function clampTransform(
   viewport: ViewportSize,
   limits: ViewportScaleLimits,
 ): ViewportTransform {
+  "worklet";
   const scale = clampScale(transform.scale, limits);
   const maxX = Math.max(0, (fittedContent.width * scale - viewport.width) / 2);
   const maxY = Math.max(0, (fittedContent.height * scale - viewport.height) / 2);
@@ -103,18 +106,22 @@ export function zoomContentAtPoint(input: {
   transform: ViewportTransform;
   scale: number;
   focalPoint: ViewportPoint;
+  /** The old midpoint for a pinch that moves as it scales. Clamp only after both changes. */
+  previousFocalPoint?: ViewportPoint;
   fittedContent: ViewportSize;
   viewport: ViewportSize;
   limits: ViewportScaleLimits;
 }): ViewportTransform {
+  "worklet";
   const scale = clampScale(input.scale, input.limits);
   const viewportCenter = {
     x: input.viewport.width / 2,
     y: input.viewport.height / 2,
   };
+  const previous = input.previousFocalPoint ?? input.focalPoint;
   const contentPoint = {
-    x: (input.focalPoint.x - viewportCenter.x - input.transform.x) / input.transform.scale,
-    y: (input.focalPoint.y - viewportCenter.y - input.transform.y) / input.transform.scale,
+    x: (previous.x - viewportCenter.x - input.transform.x) / input.transform.scale,
+    y: (previous.y - viewportCenter.y - input.transform.y) / input.transform.scale,
   };
   return clampTransform(
     {
@@ -135,6 +142,7 @@ export function panContent(input: {
   viewport: ViewportSize;
   limits: ViewportScaleLimits;
 }): ViewportTransform {
+  "worklet";
   return clampTransform(
     {
       ...input.transform,
