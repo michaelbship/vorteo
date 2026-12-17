@@ -1,5 +1,14 @@
 # Vorteo changelog
 
+## 26.12.1702 - 2026-12-17
+
+- Keep the queue visible during edits and deliver answers in the order you sent them.
+
+### Fixes
+
+- Keep the queue and its controls visible while a message opens for editing. The count includes locally saved messages waiting to sync.
+- Save Open questions answers immediately and deliver them in queue order. Answers wait for the current turn to finish and respect Pause unless you choose Send now.
+
 ## 26.12.1701 - 2026-12-17
 
 - Keep sidebar items where you drop them and show running services first in Live previews.

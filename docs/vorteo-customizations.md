@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17): Prepared 26.12.1702. Reviewed queue editing, reconnect recovery and ordered question delivery together with profile switching and sidebar changes.
+
+Maintenance review (2026-12-17): The editor loads inside its row. The queue combines Host messages, local changes and recovered drafts by message ID. Answers use ordinary owner message delivery with stable IDs, and agent tools withhold the answer content until acceptance. Permission approvals and explicit Send now remain available.
+
 Maintenance review (2026-12-17): Prepared 26.12.1701 with manual sidebar ordering and service-only previews. Reviewed the two-device collapse check, offline recovery and sorting on older Hosts.
 
 Maintenance review (2026-12-17): Reviewed sidebar ordering, folder placement and Host compatibility. The app saves the new order through the existing sidebar sync and keeps the sort preference on the device. The README overview and setup instructions still apply.
