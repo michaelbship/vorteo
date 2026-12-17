@@ -303,11 +303,9 @@ export function useSidebarDisplayPreferenceSection(): {
       {preferences.grouping === "project" ? (
         <MenuSubTrigger
           id="sort"
-          value={
-            workspaceSortSupported || preferences.workspaceSort === "manual"
-              ? t(`sidebar.display.sort.${preferences.workspaceSort}`)
-              : undefined
-          }
+          value={t(
+            `sidebar.display.sort.${workspaceSortSupported ? preferences.workspaceSort : "manual"}`,
+          )}
         >
           {t("sidebar.display.sort.label")}
         </MenuSubTrigger>
@@ -396,7 +394,7 @@ function SortPage({
     <>
       <MenuItem
         closeOnSelect={false}
-        selected={preferences.workspaceSort === "manual"}
+        selected={!automaticSortSupported || preferences.workspaceSort === "manual"}
         onSelect={selectManual}
       >
         {t("sidebar.display.sort.manual")}
@@ -418,9 +416,7 @@ function SortPage({
             {t("sidebar.display.sort.lastPrompt")}
           </MenuItem>
         </>
-      ) : (
-        <MenuItem disabled>{t("sidebar.display.sort.updateHost")}</MenuItem>
-      )}
+      ) : null}
     </>
   );
 }

@@ -1,5 +1,13 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17): Prepared 26.12.1701 with manual sidebar ordering and service-only previews. Reviewed the two-device collapse check, offline recovery and sorting on older Hosts.
+
+Maintenance review (2026-12-17): Reviewed sidebar ordering, folder placement and Host compatibility. The app saves the new order through the existing sidebar sync and keeps the sort preference on the device. The README overview and setup instructions still apply.
+
+Maintenance review (2026-12-17): Updated the sidebar synchronization test to follow the existing disclosure behavior. No application behavior changed.
+
+Maintenance review (2026-12-17): The sidebar uses the Host’s lifecycle data for service counts and keeps stopped services available through the filter. This change preserves artifact history and leaves the README overview and setup instructions unchanged.
+
 Maintenance review (2026-12-17): Prepared 26.12.1700. Verified that the client blocks the combined switch on older Hosts and that preview grouping stays within each workspace.
 
 Maintenance review (2026-12-17): Reviewed profile switching, queue admission and preview identity. The app requires Host support before combining a stop and switch. Existing pauses and artifact history are preserved.

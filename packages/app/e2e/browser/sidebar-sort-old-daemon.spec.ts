@@ -26,7 +26,7 @@ test("published old daemon keeps workspace navigation and gates sorting", async 
       expect(second.workspace).toBeTruthy();
       await openPublishedHost(page, daemon, project.workspaceId);
       await openWorkspace(page, daemon.serverId, second.workspace!.id);
-      await expectSortingRequiresHostUpdate(page);
+      await expectManualSortFallback(page);
       await selectSidebarStatusGrouping(page);
       await expectStatusHasNoSorting(page);
     } finally {
@@ -67,15 +67,10 @@ async function openWorkspace(page: Page, serverId: string, workspaceId: string) 
 
 // View preferences live in the sidebar's main menu since 469492c4e, and choosing an option keeps
 // that menu open on the option's page.
-async function expectSortingRequiresHostUpdate(page: Page) {
+async function expectManualSortFallback(page: Page) {
   await openSidebarDisplayPreferences(page);
+  await expect(page.getByRole("menuitem", { name: /^Sort/ })).toContainText("Manual");
   await page.getByRole("menuitem", { name: /^Sort/ }).click();
-  await expect(
-    page.getByRole("menuitem", { name: "Update hosts to sort workspaces" }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("menuitem", { name: "Update hosts to sort workspaces" }),
-  ).toBeDisabled();
   await expect(page.getByRole("menuitem", { name: "Created", exact: true })).toHaveCount(0);
   await expect(page.getByRole("menuitem", { name: "Last prompt", exact: true })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "Manual", exact: true }).click();

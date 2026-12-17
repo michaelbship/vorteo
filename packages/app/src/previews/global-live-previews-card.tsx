@@ -38,6 +38,7 @@ import {
   collectGlobalLivePreviews,
   filterDismissedStoppedPreviews,
   filterLivePreviews,
+  isLivePreviewRunning,
   managedPreviewCleanupKey,
   selectStaleRunningLivePreviews,
   selectStoppedLivePreviews,
@@ -275,7 +276,7 @@ function SidebarFilterPreviewsButton({
   const selectAlpha = useCallback(() => onSortChange("alphabetical"), [onSortChange]);
   const selectStatus = useCallback(() => onSortChange("status"), [onSortChange]);
 
-  const nonDefault = filter !== "all" || sort !== "newest";
+  const nonDefault = filter !== "running" || sort !== "newest";
   const summary = `${FILTER_LABELS[filter]} · ${SORT_LABELS[sort]}`;
 
   const buttonStyle = useMemo(
@@ -747,7 +748,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
   const dismissedStopped = useLivePreviewCleanupStore((state) => state.dismissedStopped);
   const sort = useLivePreviewCleanupStore((state) => state.sort);
   const setSort = useLivePreviewCleanupStore((state) => state.setSort);
-  const [filter, setFilter] = useState<LivePreviewFilterOption>("all");
+  const [filter, setFilter] = useState<LivePreviewFilterOption>("running");
   const resetFilter = useCallback(() => setFilter("all"), []);
   const { items, capacitySummary, brokerSupportsRetireByHost } =
     useCollectedGlobalLivePreviews(dismissedStopped);
@@ -808,9 +809,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
 
   if (items.length === 0) return null;
 
-  const runningCount = items.filter(
-    (item) => item.script?.preview?.state === "ready" && item.script.lifecycle === "running",
-  ).length;
+  const runningCount = items.filter(isLivePreviewRunning).length;
   const emptyFilterLabel = filter === "running" ? "No running previews" : "No stopped previews";
 
   return (
@@ -819,7 +818,7 @@ export function GlobalLivePreviewsCard({ onBeforeNavigate }: { onBeforeNavigate?
       title="Live previews"
       icon={HEADING_ICON}
       count={visibleItems.length}
-      countLabel={`${runningCount} active of ${items.length} live ${items.length === 1 ? "preview" : "previews"} across all workspaces`}
+      countLabel={`${visibleItems.length} shown, ${runningCount} running across all workspaces`}
       actions={headerActions}
       actionsOnlyWhenExpanded
       testID="global-live-previews-card"
