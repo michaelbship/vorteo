@@ -579,8 +579,8 @@ it("allows lifetime-owned cancellation but fences conflicting and stale restart 
   }
 });
 
-it("places answered open questions at the front of the queue and delivers them before ordinary follow-ups when steering is unavailable", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-question-front-"));
+it("delivers answers once in order behind existing follow-ups", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-question-order-"));
   const service = new MessageQueueService(
     new MessageQueueStore(root),
     new QueueAttachmentStore(root),
@@ -602,19 +602,13 @@ it("places answered open questions at the front of the queue and delivers them b
     });
 
     await service.queueQuestionAnswer("agent", "q-1", "Answer to question 1");
-    const steerResult = await service.steerQueuedMessage(
-      "agent",
-      "question-answer-q-1",
-      async () => null,
-    );
-    expect(steerResult).toBe("queued");
-
     await service.queueQuestionAnswer("agent", "q-2", "Answer to question 2");
+    await service.queueQuestionAnswer("agent", "q-1", "Answer to question 1");
     expect((await service.read("agent")).items.map((item) => item.id)).toEqual([
-      "question-answer-q-1",
-      "question-answer-q-2",
       "follow-up-1",
       "follow-up-2",
+      "question-answer-q-1",
+      "question-answer-q-2",
     ]);
 
     const delivered: string[] = [];
@@ -632,10 +626,10 @@ it("places answered open questions at the front of the queue and delivers them b
     });
     await expect.poll(() => delivered.length).toBe(4);
     expect(delivered).toEqual([
-      "Answer to question 1",
-      "Answer to question 2",
       "Regular follow-up 1",
       "Regular follow-up 2",
+      "Answer to question 1",
+      "Answer to question 2",
     ]);
   } finally {
     service.close();

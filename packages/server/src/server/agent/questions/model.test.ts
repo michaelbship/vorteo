@@ -167,6 +167,35 @@ test("the default needs at least fifteen minutes and an update can clear it", ()
   ).toBe(true);
 });
 
+test("agent tools cannot read a queued answer before delivery", async () => {
+  const saved = answerQuestion(asked(), {
+    questionId: id,
+    answeredBy: "owner",
+    answer: "Private decision",
+    now: context.now,
+  }).answered;
+  let questions: AgentQuestion[] = [
+    { ...saved, answerNote: "Private note", answerOptionIds: ["yes"], answerSource: "option" },
+  ];
+  const tools = createQuestionTools(
+    { readQuestions: async () => questions, mutateQuestions: async () => questions },
+    "agent",
+  );
+  for (const tool of tools) {
+    const input = tool.name === "get_questions" ? {} : { mutation: ask };
+    const result = await tool.handler(input);
+    expect(result.structuredContent).toEqual({
+      questions: [expect.objectContaining({ status: "answered" })],
+    });
+    expect(JSON.stringify(result)).not.toMatch(/Private|answerOptionIds|answerSource/);
+  }
+  expect(questions[0]?.answer).toBe("Private decision");
+  questions = markAnswerDelivered(questions, id, context.now);
+  expect(
+    (await tools.find((tool) => tool.name === "get_questions")!.handler({})).structuredContent,
+  ).toEqual({ questions });
+});
+
 test("delivered answers are marked once and old closed questions are pruned, never undelivered ones", () => {
   let questions: AgentQuestion[] = [];
   for (let index = 0; index < 23; index++) {

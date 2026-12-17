@@ -59,11 +59,12 @@ export function QueueEditEditor({
   const syncInputHeight = useCallback(() => {
     if (!isWeb) return;
     const node = inputRef.current?.getNativeRef() as unknown as HTMLTextAreaElement | null;
-    if (!node || typeof node.scrollHeight !== "number") return;
+    if (!node || !("scrollHeight" in node)) return;
     node.style.height = "auto";
-    const clamped = Math.min(Math.max(node.scrollHeight, MIN_EDITOR_HEIGHT), MAX_EDITOR_HEIGHT);
+    const contentHeight = node.scrollHeight;
+    const clamped = Math.min(Math.max(contentHeight, MIN_EDITOR_HEIGHT), MAX_EDITOR_HEIGHT);
     node.style.height = `${clamped}px`;
-    node.style.overflowY = node.scrollHeight > MAX_EDITOR_HEIGHT ? "auto" : "hidden";
+    node.style.overflowY = contentHeight > MAX_EDITOR_HEIGHT ? "auto" : "hidden";
   }, []);
 
   useLayoutEffect(() => {

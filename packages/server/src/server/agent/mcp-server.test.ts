@@ -8632,6 +8632,18 @@ describe("agent snapshot MCP serialization", () => {
     spies.agentManager.getAgent.mockReturnValue(
       createManagedAgent({
         id: "full-detail-agent",
+        questions: [
+          {
+            id: "16db3d00-e0bb-4822-bcd9-be5e80876ba4",
+            status: "answered",
+            question: "When should we ship?",
+            why: "Choose a release date.",
+            recommendedDefault: "Friday",
+            askedAt: "2026-12-17T16:00:00.000Z",
+            askedBy: "full-detail-agent",
+            answer: "Unsent decision",
+          },
+        ],
         provider: "codex",
         cwd: "/tmp/full-detail",
         config: { model: "gpt-5.4", thinkingOptionId: "high" },
@@ -8686,6 +8698,8 @@ describe("agent snapshot MCP serialization", () => {
     const response = await tool.handler({ agentId: "full-detail-agent" });
     const snapshot = z.record(z.string(), z.unknown()).parse(response.structuredContent.snapshot);
 
+    expect(snapshot.questions).toEqual([expect.objectContaining({ status: "answered" })]);
+    expect(JSON.stringify(response)).not.toContain("Unsent decision");
     const parsed = AgentSnapshotPayloadSchema.safeParse(snapshot);
     if (!parsed.success) {
       throw new Error(

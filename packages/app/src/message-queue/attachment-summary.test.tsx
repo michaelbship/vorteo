@@ -25,6 +25,7 @@ function SharedQueueView(props: React.ComponentProps<typeof QueueView>) {
 
 const state = vi.hoisted(() => ({
   visible: true,
+  reconnecting: false,
   empty: false,
   paused: false,
   pending: false,
@@ -40,10 +41,10 @@ vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => vi.fn()
 vi.mock("./use-message-queue", () => ({
   useMessageQueue: () => ({
     visible: state.visible,
-    supported: true,
-    connected: true,
+    supported: !state.reconnecting,
+    connected: !state.reconnecting,
     canSendNow: true,
-    canMutate: true,
+    canMutate: !state.reconnecting,
     mutate: state.mutate,
     sendEditAsNewMessage: (record: unknown) => state.sendEditAsNewMessage(record),
     snapshot: {
@@ -309,6 +310,7 @@ beforeEach(() => {
   state.visible = true;
   state.empty = false;
   state.paused = false;
+  state.reconnecting = false;
   state.pending = false;
   state.dispatching = false;
   state.pendingEdit = false;
@@ -363,6 +365,14 @@ it("marks a locally saved image before host acknowledgement without counting its
   await render();
   expect(container.querySelectorAll('[aria-label="1 attachment"]')).toHaveLength(2);
   expect(container.textContent).toContain("Local image");
+  const card = container.querySelector('[data-testid="shared-message-queue"]');
+  expect(card?.querySelector('[data-testid="message-queue-card-count"]')?.textContent).toBe("3");
+  // Capabilities may disappear during reconnect while the cached queue is still valid.
+  state.pending = false;
+  state.reconnecting = true;
+  await render();
+  expect(container.querySelector('[data-testid="shared-message-queue"]')).toBe(card);
+  expect(container.querySelectorAll('[data-testid^="queue-message-"]')).toHaveLength(2);
 });
 it("preserves the Vorton visibility gate", async () => {
   state.visible = false;

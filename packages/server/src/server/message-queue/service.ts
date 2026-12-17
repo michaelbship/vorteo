@@ -125,27 +125,9 @@ export class MessageQueueService {
     }
   }
 
-  /**
-   * The stable operation ID makes a retried answer enqueue at most once.
-   * Answered questions jump ahead of ordinary queued messages so an answer that
-   * cannot steer into an active turn runs first as soon as the turn ends.
-   */
+  /** A retried answer keeps its place behind earlier owner messages. */
   async queueQuestionAnswer(agentId: string, questionId: string, text: string): Promise<void> {
-    const id = answerMessageId(questionId);
-    await this.trackQueueMutation(agentId, () =>
-      this.mutateQueued(
-        agentId,
-        {
-          kind: "enqueue",
-          operationId: id,
-          messageId: id,
-          attachments: [],
-          text,
-        },
-        undefined,
-        { insertAtFront: true },
-      ),
-    );
+    await this.queueOwnerMessage(agentId, answerMessageId(questionId), text);
   }
 
   /**
@@ -160,57 +142,6 @@ export class MessageQueueService {
       attachments: [],
       text,
     });
-  }
-
-  /**
-   * Steers one queued message into the active turn under a persisted claim, so a restart
-   * mid-steer reconciles it from provider history like any other dispatch. `steer` returns
-   * null only when the provider certainly did not take the message, which returns it to the
-   * queue for normal delivery; a thrown steer is uncertain until provider history decides.
-   * The named claim ignores a queue pause, which holds back only ordinary delivery.
-   */
-  async steerQueuedMessage(
-    agentId: string,
-    messageId: string,
-    steer: (item: QueueItem) => Promise<{ turnId: string } | null>,
-  ): Promise<"accepted" | "queued"> {
-    await this.initialize();
-    if (this.switching.has(agentId)) return "queued";
-    const item = await this.store.claim(agentId, messageId);
-    if (item?.delivery.status !== "dispatching") return "queued";
-    this.publish(await this.store.read(agentId));
-    let accepted: { turnId: string } | null;
-    try {
-      accepted = await steer(item);
-    } catch (error) {
-      // The provider may hold the message even though its acknowledgement failed, so only
-      // provider history may decide. A confirmed refusal returns null instead of throwing.
-      const reason = error instanceof Error ? error.message : "The steer could not be confirmed.";
-      this.publish(
-        await this.store.settle({
-          agentId,
-          messageId,
-          attemptId: item.delivery.attemptId,
-          outcome: { status: "uncertain", reason: reason.slice(0, 4000) },
-        }),
-      );
-      this.wake(agentId);
-      return "queued";
-    }
-    if (accepted) {
-      this.publish(
-        await this.store.settle({
-          agentId,
-          messageId,
-          attemptId: item.delivery.attemptId,
-          outcome: { status: "accepted", turnId: accepted.turnId },
-        }),
-      );
-      return "accepted";
-    }
-    this.publish(await this.store.release(agentId, item));
-    this.wake(agentId);
-    return "queued";
   }
 
   /**
