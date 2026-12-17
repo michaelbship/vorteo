@@ -1,5 +1,16 @@
 # Vorteo changelog
 
+## 26.12.1701 - 2026-12-17
+
+- Keep sidebar items where you drop them and show running services first in Live previews.
+
+### Fixes
+
+- Dragging a workspace, project, folder or pinned chat now switches the sidebar to Manual. Workspace drops preserve the order you saw under Created or Last prompt.
+- An older or disconnected Host no longer hides time sorting for other Hosts. Manual stays available without a Host update.
+- Live previews opens with one row per running service. Expand a service to see its other destinations. Published links without a matching service stay in Artifacts.
+- When agents publish the same URL more than once, the newest title, description and thumbnail appear together.
+
 ## 26.12.1700 - 2026-12-17
 
 - Keep queued messages safe during profile switches and group preview links by service.
