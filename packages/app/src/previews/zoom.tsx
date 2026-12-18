@@ -1,5 +1,5 @@
 import type { PreviewAnnotation, PreviewVersion } from "@getpaseo/protocol/previews";
-import { Columns2, ExternalLink, Maximize2, Trash2 } from "lucide-react-native";
+import { MoreHorizontal, Columns2, ExternalLink, Maximize2, Trash2 } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -10,7 +10,8 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { formatTimeAgo } from "@/utils/time";
 import { canFullscreen, enterFullscreen } from "./fullscreen";
-import { annotationLocation, snapshotUrl, type PreviewLineage } from "./model";
+import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
+import { annotationLocation, thumbnailUrl, snapshotUrl, type PreviewLineage } from "./model";
 import { LivePreviewStatus, useLivePreview } from "./live-preview";
 import { kindLabel, PreviewThumb, StarRating } from "./parts";
 import { SNAPSHOT_FRAME_AVAILABLE, SnapshotFrame } from "./snapshot-frame";
@@ -156,6 +157,19 @@ export function PreviewZoom({
     ],
   );
 
+  const [reviewingImage, setReviewingImage] = useState(false);
+  const reviewAction = useMemo(
+    () => ({
+      icon: MoreHorizontal,
+      label: "Versions and feedback",
+      onPress: () => setReviewingImage(true),
+    }),
+    [],
+  );
+  const source = useMemo(() => imageSource(selected, httpBase), [selected, httpBase]);
+  if (!reviewingImage && source) {
+    return <AttachmentLightbox source={source} onClose={onClose} reviewAction={reviewAction} />;
+  }
   if (immersive) {
     return (
       <PreviewWindow
@@ -500,3 +514,12 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.divider,
   },
 }));
+
+function imageSource(
+  selected: PreviewVersion,
+  httpBase: string | null,
+): ImageLightboxSource | null {
+  if (selected.kind !== "image" || !httpBase || !selected.hasThumbnail) return null;
+  const uri = thumbnailUrl(httpBase, selected.id);
+  return { type: "uri", uri, gallery: [{ uri, fileName: selected.entry || selected.title }] };
+}

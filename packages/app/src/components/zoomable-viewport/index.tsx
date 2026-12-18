@@ -27,6 +27,7 @@ export function ZoomableViewport({
   fit,
   maxScale = DEFAULT_MAX_SCALE,
   minScale = DEFAULT_MIN_SCALE,
+  onSwipe,
   onPressOutsideContent,
   style,
   testID,
@@ -52,10 +53,29 @@ export function ZoomableViewport({
     [contentSize.height, contentSize.width, reset, viewport?.width, viewport?.height],
   );
 
+  const canSwipe = useSharedValue(false);
   const panGesture = useMemo(
     () =>
       Gesture.Pan()
         .averageTouches(true)
+        .onBegin(() => {
+          canSwipe.value = transform.value.scale === 1;
+        })
+        .onTouchesDown((event) => {
+          if (event.numberOfTouches > 1) canSwipe.value = false;
+        })
+        .onEnd((event, success) => {
+          if (
+            success &&
+            onSwipe &&
+            canSwipe.value &&
+            transform.value.scale === 1 &&
+            Math.abs(event.translationX) > 48 &&
+            Math.abs(event.translationX) > 2 * Math.abs(event.translationY)
+          ) {
+            runOnJS(onSwipe)(event.translationX < 0 ? 1 : -1);
+          }
+        })
         .onChange((event) => {
           if (!fittedContent || !viewport || event.numberOfPointers !== 1) return;
           // Stay active through a pinch so the remaining finger can keep dragging.
@@ -67,7 +87,7 @@ export function ZoomableViewport({
             limits,
           });
         }),
-    [fittedContent, limits, transform, viewport],
+    [canSwipe, onSwipe, fittedContent, limits, transform, viewport],
   );
 
   const pinchGesture = useMemo(

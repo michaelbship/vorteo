@@ -54,6 +54,7 @@ export function ZoomableViewport({
   fit,
   maxScale = DEFAULT_MAX_SCALE,
   minScale = DEFAULT_MIN_SCALE,
+  onSwipe,
   onPressOutsideContent,
   style,
   testID,
@@ -63,6 +64,7 @@ export function ZoomableViewport({
   const pointersRef = useRef(new Map<number, ViewportPoint>());
   const gestureRef = useRef<ActiveGesture | null>(null);
   const lastTap = useRef<{ point: ViewportPoint; time: number } | null>(null);
+  const singleTouch = useRef(false);
   const suppressClickRef = useRef(false);
   const transformRef = useRef<ViewportTransform>(FIT_TRANSFORM);
   const [viewport, setViewport] = useState<ViewportSize | null>(null);
@@ -160,6 +162,7 @@ export function ZoomableViewport({
       if (event.pointerType === "mouse" && event.button !== 0) return;
       if (event.pointerType !== "mouse") setHasTouchInput(true);
       if (pointersRef.current.size === 0) suppressClickRef.current = false;
+      singleTouch.current = pointersRef.current.size === 0 && event.pointerType !== "mouse";
       event.currentTarget.setPointerCapture(event.pointerId);
       pointersRef.current.set(event.pointerId, toLocal(event));
       rebase();
@@ -200,13 +203,29 @@ export function ZoomableViewport({
   const endPointer = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (!pointersRef.current.delete(event.pointerId)) return;
+      const drag = gestureRef.current;
+      if (
+        onSwipe &&
+        event.type === "pointerup" &&
+        singleTouch.current &&
+        drag?.type === "drag" &&
+        drag.startTransform.scale === 1 &&
+        transformRef.current.scale === 1
+      ) {
+        const end = toLocal(event);
+        const dx = end.x - drag.startPoint.x;
+        if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(end.y - drag.startPoint.y)) {
+          suppressClickRef.current = true;
+          onSwipe(dx < 0 ? 1 : -1);
+        }
+      }
       if (event.type !== "pointerup") {
         suppressClickRef.current = true;
         lastTap.current = null;
       }
       rebase();
     },
-    [rebase],
+    [rebase, onSwipe, toLocal],
   );
 
   const handleCanvasClick = useCallback(
