@@ -1,5 +1,19 @@
 # Vorteo changelog
 
+## 26.12.1705 - 2026-12-17
+
+- Finish the current turn on one account and send the next queued message on another.
+
+### Features
+
+- Schedule a profile switch after the current turn. Cancel it from the queue while it waits.
+
+### Fixes
+
+- Keep an unsaved conversation usable when browser access changes before its first message.
+- Carry eligible goals to compatible accounts in a paused state with only the remaining token budget.
+- Pause queued messages if a scheduled switch fails or the Host restarts before it finishes.
+
 ## 26.12.1704 - 2026-12-17
 
 - Conversation links now check the current workspace for the artifact you selected.

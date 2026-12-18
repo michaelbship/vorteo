@@ -1,5 +1,9 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17): Prepared 26.12.1705. Verified that a restart interrupts a scheduled switch and keeps the queue paused. A simulated provider restored a paused goal before its first turn with the remaining token budget.
+
+Maintenance review (2026-12-17): Reviewed first-turn persistence, goal budget limits, protected session history, queue order, cancellation and recovery after an interrupted switch. The Host advertises scheduling support separately so old Hosts cannot mistake a schedule for an immediate switch.
+
 Maintenance review (2026-12-17): Prepared 26.12.1704. Verified exact artifact lookup for direct and relay connections, including a removed version whose sibling remains available.
 
 Maintenance review (2026-12-17): Conversation links use the current workspace gallery from the Host. Direct connections reuse the browser ticket response. Relays refresh the gallery before opening the exact version in place. The existing workspace and browser pairing rules still apply.
