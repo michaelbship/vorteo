@@ -23,6 +23,7 @@ import {
   type LivePreviewRowItem,
   type LivePreviewWorkspaceScript,
 } from "./live-preview-model";
+import { useServiceWindow } from "./service-window";
 import { useLivePreviewCleanupStore } from "./live-preview-cleanup-store";
 import { thumbnailUrl } from "./model";
 import { globalLivePreviewsQueryKey, previewsQueryKey, usePreviewsHttpBase } from "./use-previews";
@@ -821,6 +822,7 @@ export function LivePreviewRow({
   const busy = isPreviewRowBusy(optimistic, visualState, item.script);
   const disabled = visualState === "dead" || visualState === "stopped";
 
+  const { tryOpen, viewer } = useServiceWindow(item.serverId, item.workspaceId);
   const handleOpen = useCallback(
     (event: GestureResponderEvent) => {
       event.preventDefault?.();
@@ -829,10 +831,10 @@ export function LivePreviewRow({
         useLivePreviewCleanupStore
           .getState()
           .touchPreviewUsage([managedPreviewCleanupKey(item), normalizeOrigin(item.url)]);
-        void openExternalUrl(item.url);
+        if (!tryOpen(item.url, item.title)) void openExternalUrl(item.url);
       }
     },
-    [disabled, item],
+    [disabled, item, tryOpen],
   );
 
   const handlePrimaryAction = useCallback(() => {
@@ -922,6 +924,7 @@ export function LivePreviewRow({
         onOpenWorkspace={onOpenWorkspace ? handleOpenWorkspace : undefined}
         onDelete={handleOpenDeleteConfirm}
       />
+      {viewer}
       {canDelete ? (
         <DeleteLivePreviewModal
           visible={confirmDeleteOpen}
