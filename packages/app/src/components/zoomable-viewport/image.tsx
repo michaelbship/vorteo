@@ -14,6 +14,7 @@ interface ZoomableImageProps {
   maxScale?: number;
   minScale?: number;
   onError?: () => void;
+  onSwipe?: (step: number) => void;
   onPressOutsideContent?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
@@ -29,6 +30,7 @@ export function ZoomableImage({
   maxScale,
   minScale = 1,
   onError,
+  onSwipe,
   onPressOutsideContent,
   style,
   testID = "zoomable-image",
@@ -80,6 +82,7 @@ export function ZoomableImage({
       fit={fit}
       maxScale={maxScale}
       minScale={minScale}
+      onSwipe={onSwipe}
       onPressOutsideContent={onPressOutsideContent}
       style={style}
       testID={testID}

@@ -4,6 +4,7 @@ export interface GalleryImage {
   start: number;
   source: string;
   caption: string;
+  fileName?: string;
   title?: string | null;
 }
 
