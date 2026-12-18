@@ -528,13 +528,13 @@ export const ko: TranslationResources = {
         ...en.message.profileSwitch.confirm,
         title: "{{name}}(으)로 전환",
         lead: {
-          session: "이 스레드는 대화 전체와 함께 {{name}}(으)로 이동합니다",
+          session: "이 스레드는 {{name}}(으)로 이동합니다",
           record: "이 스레드는 {{name}}의 새 세션에서 계속됩니다",
           unknown: "이 스레드는 {{name}}(으)로 이동합니다",
         },
         goes: {
           label: "스레드와 함께 이동",
-          session: "세션 전체: 모든 메시지, 도구 결과, 이전 컨텍스트",
+          session: "제공자가 옮길 수 있으면 세션 전체",
           sessionIfMovable: "제공자가 옮길 수 있으면 세션 전체",
           sessionFallback: "제공자가 옮길 수 없으면 스레드 기록으로 새 세션이 시작됩니다",
           sessionFallbackStays:
@@ -554,9 +554,10 @@ export const ko: TranslationResources = {
           label: "유의할 점",
           sensitive: "메시지와 요약에는 여전히 민감한 내용이 포함될 수 있습니다",
           tokens: "새 계정이 대화를 다시 읽으므로 토큰이 추가로 사용됩니다",
-          when: "평소가 아니라 계정이 한도에 도달했을 때 적합합니다",
+          when: "사용 기록은 기존 계정에 남습니다. 호환되는 목표는 남은 예산으로 일시 중지 상태에서 다시 생성될 수 있습니다. 전환 후 목표를 확인하세요.",
         },
         busy: {
+          wait: "현재 턴이 끝난 후 전환합니다. 대기열에서 전환을 취소할 수 있습니다.",
           title: "이 스레드는 아직 작업 중입니다",
           lead: "'턴 중지 후 전환'은 '중지'처럼 동작합니다",
           cancels: "현재 턴을 취소합니다",
@@ -566,6 +567,7 @@ export const ko: TranslationResources = {
         },
         switch: "이 스레드에서 전환",
         switching: "전환 중...",
+        afterTurn: "다음 턴에 전환",
         stopAndSwitch: "턴 중지 후 전환",
         stopping: "턴 중지 중...",
         newTask: "대신 새 작업",

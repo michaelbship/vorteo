@@ -6712,6 +6712,42 @@ export class Session {
     }
   }
 
+  private async scheduleOrCancelSwitch(
+    msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
+    switchProfile: () => Promise<{ outcome: string; error?: string | null }>,
+  ): Promise<void> {
+    if (
+      !this.isOwnerAccountOrderSend() ||
+      msg.callerAgentId !== undefined ||
+      msg.dryRun ||
+      msg.explanation !== undefined ||
+      msg.sourceScope ||
+      msg.recordedContext ||
+      msg.stopTurn ||
+      Boolean(msg.cancelAfterTurnId) === Boolean(msg.afterTurnId)
+    )
+      throw new Error("Only an owner may schedule or cancel a switch for this thread.");
+    if (!this.messageQueue) throw new Error("Message queue is unavailable.");
+    const { agentId, cancelAfterTurnId, afterTurnId } = msg;
+    if (cancelAfterTurnId)
+      return this.messageQueue.cancelScheduledSwitch(agentId, cancelAfterTurnId);
+    const source = this.agentManager.getAgent(agentId);
+    const settled = this.agentManager.profileSwitchBoundary(agentId, afterTurnId!);
+    await this.messageQueue.scheduleProfileSwitch(
+      agentId,
+      msg,
+      settled,
+      async () => {
+        if (!source || this.agentManager.getAgent(agentId)?.session !== source.session)
+          throw new Error("This thread changed before switching.");
+        const result = await switchProfile();
+        if (result.outcome === "refused")
+          throw new Error(result.error ?? "Profile switch refused.");
+      },
+      (err) => this.sessionLogger.error({ err, agentId }, "Scheduled profile switch failed"),
+    );
+  }
+
   private async stopAndSwitchProfile<T extends { outcome: string; error?: string | null }>(
     msg: Extract<SessionInboundMessage, { type: "agent.profile.switch.request" }>,
     switchProfile: () => Promise<T>,
@@ -6800,6 +6836,14 @@ export class Session {
               : undefined,
           },
         );
+      if (msg.afterTurnId || msg.cancelAfterTurnId) {
+        await this.scheduleOrCancelSwitch(msg, switchProfile);
+        this.emit({
+          type: "agent.profile.switch.response",
+          payload: { requestId, agentId, accepted: true, error: null },
+        });
+        return;
+      }
       const result = msg.stopTurn
         ? await this.stopAndSwitchProfile(msg, switchProfile)
         : await switchProfile();

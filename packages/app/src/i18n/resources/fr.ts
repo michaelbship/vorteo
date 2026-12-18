@@ -538,13 +538,13 @@ export const fr: TranslationResources = {
         ...en.message.profileSwitch.confirm,
         title: "Passer à {{name}}",
         lead: {
-          session: "Ce fil passe à {{name}} avec toute sa conversation",
+          session: "Ce fil passe à {{name}}",
           record: "Ce fil continue sur {{name}} dans une nouvelle session",
           unknown: "Ce fil passe à {{name}}",
         },
         goes: {
           label: "Suit le fil",
-          session: "La session entière : chaque message, résultat d’outil et contexte antérieur",
+          session: "La session entière, si le fournisseur peut la déplacer",
           sessionIfMovable: "La session entière, si le fournisseur peut la déplacer",
           sessionFallback:
             "Si le fournisseur ne peut pas la déplacer, une nouvelle session y démarre à partir d’un historique du fil",
@@ -567,9 +567,10 @@ export const fr: TranslationResources = {
           sensitive: "Les messages et les résumés peuvent encore contenir du texte sensible",
           tokens:
             "Le nouveau compte relit la conversation, ce qui consomme des jetons supplémentaires",
-          when: "Utile quand un compte atteint sa limite, pas comme habitude",
+          when: "La consommation reste sur le compte initial. Un objectif compatible peut être recréé en pause avec le budget restant. Vérifiez-le après le changement.",
         },
         busy: {
+          wait: "Le tour en cours se termine d’abord. Vous pouvez annuler le changement dans la file d’attente.",
           title: "Ce fil travaille encore",
           lead: "Arrêter le tour et changer fonctionne comme Arrêter",
           cancels: "Annule le tour en cours",
@@ -579,6 +580,7 @@ export const fr: TranslationResources = {
         },
         switch: "Changer dans ce fil",
         switching: "Changement…",
+        afterTurn: "Changer au prochain tour",
         stopAndSwitch: "Arrêter le tour et changer",
         stopping: "Arrêt du tour…",
         newTask: "Plutôt une nouvelle tâche",

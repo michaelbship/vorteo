@@ -1121,6 +1121,7 @@ export const ProfileSwitchTimelineItemSchema = z.object({
   from: ProfileSwitchEndpointSchema,
   to: ProfileSwitchEndpointSchema,
   carriedContextChars: z.number().nonnegative(),
+  goalTransfer: z.enum(["paused", "unavailable", "existing"]).optional(),
   nativeSession: z.boolean().optional(),
   carryAbandoned: z.boolean().optional(),
   // Optional: older daemons and retained markers have no report.
@@ -3034,7 +3035,7 @@ export const AgentConfigApplyResponseMessageSchema = z.object({
 
 /**
  * Moves an idle thread to another account or profile. The daemon starts a new
- * native session with recorded context and keeps the thread's identity, goal,
+ * native session with recorded context and keeps the thread's identity,
  * checklist and journal. Gated on `server_info.features.agentProfileSwitch`.
  */
 export const AgentProfileSwitchRequestMessageSchema = z.object({
@@ -3042,6 +3043,9 @@ export const AgentProfileSwitchRequestMessageSchema = z.object({
   // COMPAT(agentProfileSwitchStopTurn): added 2026-12-17. Older Hosts cannot hold
   // queue delivery between cancellation and switching, so gate this on server_info.
   stopTurn: z.boolean().optional(),
+  // COMPAT(agentProfileSwitchAfterTurn): added 2026-12-17. Only send to supporting Hosts.
+  afterTurnId: z.string().min(1).optional(),
+  cancelAfterTurnId: z.string().min(1).optional(),
   agentId: z.string(),
   provider: z.string(),
   profileId: z.string().optional(),
@@ -5425,6 +5429,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfileSwitchRecordedContext: z.boolean().optional(),
         // COMPAT(agentProfileSwitchStopTurn): added 2026-12-17.
         agentProfileSwitchStopTurn: z.boolean().optional(),
+        agentProfileSwitchAfterTurn: z.boolean().optional(),
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12. When set, a new session after
         // a switch gets the latest summary and tool activity besides recent messages. Its absence
         // proves nothing: some daemons build that record without advertising it, and older ones

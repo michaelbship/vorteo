@@ -5915,6 +5915,21 @@ export class DaemonClient {
     return payload.notice ?? null;
   }
 
+  private assertProfileSwitchTiming(target: AgentProfileSwitchTarget): void {
+    const features = this.lastServerInfoMessage?.features;
+    if (
+      (target.afterTurnId !== undefined || target.cancelAfterTurnId !== undefined) &&
+      !features?.agentProfileSwitchAfterTurn
+    ) {
+      throw new Error("Update the Host to schedule a profile change.");
+    }
+    if (target.stopTurn && !features?.agentProfileSwitchStopTurn) {
+      throw new Error(
+        "Update the Host to stop and switch safely, or pause the queue and stop the turn first.",
+      );
+    }
+  }
+
   /**
    * Moves an idle thread to another account or profile in place. The daemon
    * closes the current native session and starts the target with recorded
@@ -5925,11 +5940,7 @@ export class DaemonClient {
     target: AgentProfileSwitchTarget,
   ): Promise<AgentProfileSwitchResult | undefined> {
     const features = this.lastServerInfoMessage?.features;
-    if (target.stopTurn && !features?.agentProfileSwitchStopTurn) {
-      throw new Error(
-        "Update the Host to stop and switch safely, or pause the queue and stop the turn first.",
-      );
-    }
+    this.assertProfileSwitchTiming(target);
     const requiresPreview =
       target.dryRun !== undefined ||
       target.explanation !== undefined ||

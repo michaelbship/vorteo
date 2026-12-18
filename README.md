@@ -4,7 +4,7 @@ Vorteo is an open-source, multi-account agent operating system built for direct 
 
 ## Intelligent Frontier Account Pooling
 
-Connect multiple Codex, Claude, Antigravity, and other provider accounts and distribute work smoothly across them. See live usage and reset windows beside reusable profiles that keep your model, reasoning, permissions, and instructions together. When an account hits its limit, switch the thread to another account, or even another provider, while staying in the same conversation; a marker shows where the model changed. See [launch presets](docs/agent-presets.md#quota-stops-and-explicit-successors).
+Connect multiple Codex, Claude, Antigravity, and other provider accounts and distribute work smoothly across them. See live usage and reset windows beside reusable profiles that keep your model, reasoning, permissions, and instructions together. When an account hits its limit, you can switch accounts in the same conversation. On supported Hosts, schedule a switch after the current turn so queued messages go to the new account. See [launch presets](docs/agent-presets.md#quota-stops-and-explicit-successors).
 
 <img width="800" alt="Vorteo environment and profile switcher" src="https://github.com/user-attachments/assets/b2489333-cb9a-4f2f-9d0b-8ee1c319923c" />
 

@@ -28,6 +28,7 @@ export type ProfileSwitchCarry = "session" | "record" | "unknown";
 export interface ProfileSwitchRequest {
   /** Cancel the running turn, and decline its permission requests, before switching. */
   stopTurn: boolean;
+  afterTurnId?: string;
   onStage: (stage: ProfileSwitchStage) => void;
   /** The owner's answer to the history-lookup question; absent when it was not asked. */
   historyLookups?: boolean;
@@ -41,6 +42,7 @@ interface ProfileSwitchSheetProps {
    * without a running turn keeps the plain switch and the daemon's refusal.
    */
   busy: boolean;
+  afterTurnId?: string;
   carries: ProfileSwitchCarry;
   /**
    * The host's record for a new session holds the latest summary and tool activity besides
@@ -149,11 +151,14 @@ function CarrySummary({
 }
 
 /** What stopping the running turn does before the switch. */
-function BusyNotice() {
+function BusyNotice({ canWait }: { canWait: boolean }) {
   const { t } = useTranslation();
   const steps = useMemo(
     () => (
       <View style={styles.busySteps}>
+        {canWait ? (
+          <Text style={styles.busyLead}>{t("message.profileSwitch.confirm.busy.wait")}</Text>
+        ) : null}
         <Text style={styles.busyLead}>{t("message.profileSwitch.confirm.busy.lead")}</Text>
         <BulletList>
           <Bullet>{t("message.profileSwitch.confirm.busy.cancels")}</Bullet>
@@ -163,7 +168,7 @@ function BusyNotice() {
         </BulletList>
       </View>
     ),
-    [t],
+    [t, canWait],
   );
   return (
     <Alert
@@ -179,6 +184,7 @@ function BusyNotice() {
 export function ProfileSwitchSheet({
   profileName,
   busy,
+  afterTurnId,
   carries,
   fullerRecord = false,
   historyQuestion,
@@ -202,20 +208,24 @@ export function ProfileSwitchSheet({
   const startNewTask = useCallback(() => {
     if (!pending) onNewTask?.();
   }, [pending, onNewTask]);
-  const submit = useCallback(() => {
-    if (pending) return;
-    // Decide at press time: the busy flag clears mid-request once the stop lands.
-    const stopTurn = busy;
-    setState({ status: "pending", stage: stopTurn ? "stopping" : "switching" });
-    onSwitch({
-      stopTurn,
-      ...(asksHistoryLookups ? { historyLookups } : {}),
-      onStage: (stage) =>
-        setState((current) =>
-          current.status === "pending" ? { status: "pending", stage } : current,
-        ),
-    }).catch((error: unknown) => setState({ status: "failed", error: toErrorMessage(error) }));
-  }, [pending, busy, onSwitch, asksHistoryLookups, historyLookups]);
+  const submit = useCallback(
+    (waitForTurn?: string) => {
+      if (pending) return;
+      // Decide at press time: the busy flag clears mid-request once the stop lands.
+      const stopTurn = busy && !waitForTurn;
+      setState({ status: "pending", stage: stopTurn ? "stopping" : "switching" });
+      onSwitch({
+        stopTurn,
+        ...(waitForTurn ? { afterTurnId: waitForTurn } : {}),
+        ...(asksHistoryLookups ? { historyLookups } : {}),
+        onStage: (stage) =>
+          setState((current) =>
+            current.status === "pending" ? { status: "pending", stage } : current,
+          ),
+      }).catch((error: unknown) => setState({ status: "failed", error: toErrorMessage(error) }));
+    },
+    [pending, busy, onSwitch, asksHistoryLookups, historyLookups],
+  );
   let submitLabel = t("message.profileSwitch.confirm.switch");
   if (state.status === "pending") {
     submitLabel =
@@ -225,6 +235,10 @@ export function ProfileSwitchSheet({
   } else if (busy) {
     submitLabel = t("message.profileSwitch.confirm.stopAndSwitch");
   }
+  const submitNow = useCallback(() => submit(), [submit]);
+  const submitLater = useCallback(() => {
+    if (afterTurnId) submit(afterTurnId);
+  }, [afterTurnId, submit]);
   const footer = useMemo(
     () => (
       <ActionFooter style={styles.actions}>
@@ -234,7 +248,17 @@ export function ProfileSwitchSheet({
           </Button>
         </ActionFooterLeading>
         <ActionFooterTrailing>
-          {onNewTask ? (
+          {busy && afterTurnId ? (
+            <Button
+              variant="outline"
+              onPress={submitLater}
+              disabled={pending}
+              testID="profile-switch-after-turn"
+            >
+              {t("message.profileSwitch.confirm.afterTurn")}
+            </Button>
+          ) : null}
+          {onNewTask && !busy ? (
             <Button
               variant="outline"
               onPress={startNewTask}
@@ -244,13 +268,24 @@ export function ProfileSwitchSheet({
               {t("message.profileSwitch.confirm.newTask")}
             </Button>
           ) : null}
-          <Button onPress={submit} loading={pending} testID="profile-switch-confirm">
+          <Button onPress={submitNow} loading={pending} testID="profile-switch-confirm">
             {submitLabel}
           </Button>
         </ActionFooterTrailing>
       </ActionFooter>
     ),
-    [close, startNewTask, submit, pending, submitLabel, t, onNewTask],
+    [
+      close,
+      startNewTask,
+      submitNow,
+      submitLater,
+      pending,
+      submitLabel,
+      t,
+      onNewTask,
+      busy,
+      afterTurnId,
+    ],
   );
   return (
     <AdaptiveModalSheet
@@ -278,7 +313,7 @@ export function ProfileSwitchSheet({
             />
           </View>
         ) : null}
-        {busy && !pending ? <BusyNotice /> : null}
+        {busy && !pending ? <BusyNotice canWait={Boolean(afterTurnId)} /> : null}
         {state.status === "failed" ? (
           <Alert variant="error" description={state.error} testID="profile-switch-error" />
         ) : null}

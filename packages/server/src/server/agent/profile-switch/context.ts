@@ -374,7 +374,7 @@ export function buildHandoff(items: readonly AgentTimelineItem[], budgetChars: n
 
 const INSTRUCTIONS_OPENING = "This thread moved from ";
 const LEGACY_INTRO_END =
-  /, and you are continuing it in a new session\. (?:Attachments, tool results|Tool results, attachments) and provider-private state from the earlier session were not carried over\. The thread's goal, checklist, journal and open questions remain available through Vorteo tools\. Review the working tree before changing anything, and ask for missing context when necessary\./g;
+  /, and you are continuing it in a new session\. (?:Attachments, tool results|Tool results, attachments) and provider-private state from the earlier session were not carried over\. (?:The thread's goal, checklist, journal and open questions remain available through Vorteo tools\.|The checklist, journal and open questions remain available through Vorteo tools\. Check the destination goal before relying on it\.) Review the working tree before changing anything, and ask for missing context when necessary\./g;
 const LEGACY_RECORD =
   /^ The recorded context below holds [^\n]+\n\n<recorded-context(-[0-9a-f]+)?>\n[\s\S]*\n<\/recorded-context\1>$/;
 
@@ -448,7 +448,7 @@ export function formatSwitchInstructions({
     `${INSTRUCTIONS_OPENING}${from} to ${to}, and you are continuing it in a new session. ` +
     `Tool results, attachments and provider-private state from the earlier session were not carried over. ` +
     `The get_thread_history tool looks up earlier tool results where the owner allows it, and says when a lookup is not allowed. ` +
-    `The thread's goal, checklist, journal and open questions remain available through Vorteo tools. ` +
+    `The checklist, journal and open questions remain available through Vorteo tools. Check the destination goal before relying on it. ` +
     `Review the working tree before changing anything, and ask for missing context when necessary.`;
   if (intro.includes(boundary) || context.includes(boundary)) return null;
   const opening = `<profile-switch-handoff-${boundary}>`;

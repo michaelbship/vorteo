@@ -954,6 +954,7 @@ export interface ProfileSwitchItem {
   to: ProfileSwitchEndpoint;
   carriedContextChars: number;
   nativeSession?: boolean;
+  goalTransfer?: ProfileSwitchTimelineItem["goalTransfer"];
   carryAbandoned?: boolean;
 }
 
@@ -1472,6 +1473,7 @@ function appendProfileSwitch(
     from: item.from,
     to: item.to,
     carriedContextChars: item.carriedContextChars,
+    ...(item.goalTransfer ? { goalTransfer: item.goalTransfer } : {}),
     ...(item.nativeSession ? { nativeSession: true } : {}),
     ...(item.carryAbandoned ? { carryAbandoned: true } : {}),
   };

@@ -105,6 +105,7 @@ function Harness({
     <ProfileSwitchSheet
       profileName="Codex 2"
       busy={busy}
+      afterTurnId={busy ? "current-turn" : undefined}
       carries={carries}
       fullerRecord={fullerRecord}
       historyQuestion={historyQuestion}
@@ -166,6 +167,14 @@ test.each([
   if (row.flip) await page.getByTestId("profile-switch-history-lookups").click();
   await switchButton().click();
   expect(switches[0].request.historyLookups).toBe(row.sent);
+  await act(async () => switches[0].resolve());
+});
+
+test("schedules a switch against the current turn without stopping it", async () => {
+  const switches: Deferred[] = [];
+  mount(switches, vi.fn(), true);
+  await page.getByTestId("profile-switch-after-turn").click();
+  expect(switches[0].request).toMatchObject({ stopTurn: false, afterTurnId: "current-turn" });
   await act(async () => switches[0].resolve());
 });
 

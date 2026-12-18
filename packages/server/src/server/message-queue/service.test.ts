@@ -661,6 +661,67 @@ it("holds a backlog across stop and switch, preserving order and a pause after f
       },
     });
     for (const id of ids) await service.queueOwnerMessage("agent", id, id);
+    const after = { provider: "new" };
+    const fail = (error: unknown) => {
+      throw error;
+    };
+    await service.scheduleProfileSwitch(
+      "agent",
+      after,
+      new Promise<void>(() => {}),
+      async () => {
+        provider = "unexpected";
+      },
+      fail,
+    );
+    const pending = (await service.read("agent")).pendingProfileSwitch!;
+    expect(pending.provider).toBe("new");
+    await expect(service.cancelScheduledSwitch("agent", "stale")).rejects.toThrow();
+    await service.cancelScheduledSwitch("agent", pending.id);
+    expect(provider).toBe("old");
+    expect((await service.read("agent")).pendingProfileSwitch).toBeUndefined();
+    const store = new MessageQueueStore(root);
+    await store.setProfileSwitch("interrupted", { id: "scheduled", provider: "new" });
+    expect(await store.recover("interrupted")).toMatchObject({
+      paused: true,
+      deliveryError: expect.any(String),
+    });
+    let settle!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    await service.scheduleProfileSwitch(
+      "agent",
+      after,
+      waiting,
+      async () => {
+        expect(delivered).toEqual([]);
+        provider = "next";
+      },
+      fail,
+    );
+    idle = true;
+    service.wake("agent");
+    expect(await store.claim("agent")).toBeNull();
+    idle = false;
+    settle();
+    await expect
+      .poll(async () => (await service.read("agent")).pendingProfileSwitch)
+      .toBeUndefined();
+    expect(provider).toBe("next");
+    const errors: unknown[] = [];
+    await service.scheduleProfileSwitch(
+      "failed",
+      after,
+      Promise.resolve(),
+      async () => {
+        throw new Error("target unavailable");
+      },
+      (error) => errors.push(error),
+    );
+    await expect.poll(async () => (await service.read("failed")).paused).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect((await service.read("failed")).deliveryError).toBeTruthy();
     await expect(
       service.withProfileSwitch("agent", async () => {
         idle = true;

@@ -3134,6 +3134,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(agentProfileSwitchRecordedContext): added 2026-12-05.
         agentProfileSwitchRecordedContext: true,
         agentProfileSwitchStopTurn: true,
+        agentProfileSwitchAfterTurn: true,
         // COMPAT(agentProfileSwitchFullerRecord): added 2026-12-12.
         agentProfileSwitchFullerRecord: true,
         // COMPAT(agentHistoryLookup): added 2026-12-06; retain the gate through 2027-06-06.

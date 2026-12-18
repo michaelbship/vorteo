@@ -88,6 +88,16 @@ owner session. It sends the inspect request only after the coordinator confirms 
 uses the binding and previous grant ID from that inspection. Older clients receive their original
 session response. An absent capability leaves enrollment unavailable.
 
+### Scheduled account switches
+
+The optional `agentProfileSwitchAfterTurn` capability gates `afterTurnId` and
+`cancelAfterTurnId` on `agent.profile.switch.request`. Without the capability an
+older Host could ignore a scheduling instruction and switch immediately. The
+first field names the observed turn. The second names the scheduled change
+from the queue snapshot. Acknowledgment confirms scheduling only. A completed
+switch appears in the timeline. A Host restart interrupts the schedule and
+pauses the queue for review.
+
 ### Account switch previews and preconditions
 
 The optional `agentProfileSwitchPreview` capability gates `dryRun`, `explanation` and
