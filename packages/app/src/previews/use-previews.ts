@@ -166,7 +166,11 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
 
   const { mutate } = mutation;
   const openInBrowser = useCallback(
-    (versionId: string, onOpened?: (version: PreviewVersion) => void) => {
+    (
+      versionId: string,
+      onOpened?: (version: PreviewVersion) => void,
+      openInPlace?: (version: PreviewVersion) => boolean,
+    ) => {
       if (!client || !connected || !httpBase) {
         reportError(new Error("Opening previews needs a direct connection to this host."));
         return;
@@ -180,6 +184,8 @@ export function usePreviewsActions(serverId: string, agentId: string, httpBase: 
           // already includes the current workspace, so this costs no extra round trip.
           store(gallery);
           const version = requireArtifactVersion(gallery, versionId);
+          // A link can arrive before its tile. Only the fresh version determines its destination.
+          if (openInPlace?.(version)) return target.cancel();
           if (!ticket) throw new Error("The host did not issue a browser ticket.");
           await target.go(buildPairUrl(httpBase, ticket, version));
           return onOpened?.(version);

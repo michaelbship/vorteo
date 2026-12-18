@@ -13,7 +13,11 @@ Publish built output, not a project directory. A directory is copied up to 300 M
 
 ## Open an artifact from the conversation
 
-Where an agent publishes, the conversation shows a tile with the thumbnail, title and kind. **Open** opens the browser viewer in one click; **Enlarge** shows it in place with its versions. Publishing also returns a `link` such as `vorteo-artifact:<version id>` and a ready-made `markdown` link, and the agent's instructions ask it to write that link in its reply. The link names a version. When you click, the app checks that exact version in the workspace gallery the Host returns with the browser ticket. This works even if the Artifacts card missed a publication or removal. Over a relay, the app refreshes the gallery before opening the version in place. A link to a version outside the thread's workspace, or one that was removed, opens nothing and says so.
+Where an agent publishes, the conversation shows a tile with the thumbnail, title and kind. Publishing returns a link such as `vorteo-artifact:<version id>` and a ready-made Markdown link for the reply. Clicking one checks the exact version against the current workspace gallery. Removed versions and versions outside this workspace stay unavailable, even if the tile is still visible.
+
+On a direct web or desktop connection, clicking a saved web page or slide deck opens it in the full window. The page handles its own scrolling and touch gestures. The floating strip has **Open in browser**, **More** and **Close**. Under **More**, choose a corner to move the strip away from page controls. You can also compare versions, rate the page, read comments or remove a version. Opening and closing this panel keeps the current page in place.
+
+Links to a running private service can also open in the full window from the conversation or Live previews. The exact HTTPS origin must match one ready broker reservation on this Host, in the current workspace. The viewer keeps the path, query and fragment. The sandbox can prevent sign-in, storage or scripts that require a same-origin page. Use **Open in browser** if the page is blank or blocks embedding. Other service links keep their usual browser behavior.
 
 Opening the browser viewer needs a direct connection to the daemon. Over a relay the tile says so, and Enlarge and links show what that connection can: the title, kind and versions. An app without this support treats the link as one it cannot open and ignores the click.
 

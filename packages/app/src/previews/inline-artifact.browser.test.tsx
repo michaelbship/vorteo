@@ -1,7 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { page } from "vitest/browser";
 import { expect, it, vi } from "vitest";
+import { useServiceWindow } from "./service-window";
 import { useArtifactLinkOpener } from "./artifact-link-context";
 import { ArtifactLinkProvider } from "./inline-artifact";
 import { previewsQueryKey } from "./use-previews";
@@ -15,7 +18,21 @@ const mocks = vi.hoisted(() => ({
   error: vi.fn(),
   markSeen: vi.fn(),
   direct: true,
+  external: vi.fn(),
+  workspaces: new Map(),
 }));
+
+vi.mock("@/utils/open-external-url", () => ({ openExternalUrl: mocks.external }));
+vi.mock("./snapshot-frame", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./snapshot-frame")>();
+  return {
+    ...actual,
+    SnapshotFrame: (props: React.ComponentProps<typeof actual.SnapshotFrame>) => (
+      // Keep the browser offline while exercising real sandbox and toolbar behavior.
+      <actual.SnapshotFrame {...props} src={props.kind === "url" ? "about:blank" : props.src} />
+    ),
+  };
+});
 
 vi.mock("./open-browser", () => ({
   openBrowserLater: () => {
@@ -41,11 +58,16 @@ vi.mock("@/stores/session-store", () => {
       server: {
         serverInfo: { features: { previews: true } },
         agents: new Map(),
+        workspaces: mocks.workspaces,
         agentDetails: new Map(),
       },
     },
   };
-  return { useSessionStore: (select: (value: typeof state) => unknown) => select(state) };
+  return {
+    useSessionStore: Object.assign((select: (value: typeof state) => unknown) => select(state), {
+      getState: () => state,
+    }),
+  };
 });
 vi.mock("@/hooks/use-action-error", () => ({ useReportActionError: () => mocks.error }));
 vi.mock("./use-artifact-review", () => ({
@@ -125,11 +147,140 @@ it("resolves a newly published version on the first tap and rejects a removed ve
     expect(mocks.list).toHaveBeenCalledWith("thread");
     await vi.waitFor(() => expect(container.textContent).toContain(versionId));
     expect(mocks.markSeen).toHaveBeenCalledWith(versionId);
+    mocks.direct = true;
+    await render();
+    mocks.list.mockClear().mockResolvedValue({ ...empty, revision: 5, versions: [web] });
+    await act(async () => button.click());
+    expect(mocks.list).toHaveBeenCalledWith("thread");
     expect(mocks.open).toHaveBeenCalledTimes(2);
     expect(mocks.error).toHaveBeenCalledOnce();
   } finally {
     act(() => root.unmount());
     client.clear();
     vi.unstubAllGlobals();
+  }
+});
+
+function webFixture() {
+  const newest = {
+    id: versionId,
+    kind: "web" as const,
+    number: 2,
+    title: "Design review",
+    lineage: "demo",
+    createdAt: new Date().toISOString(),
+    agentId: "thread",
+    sizeBytes: 1,
+    hasThumbnail: false,
+    approved: false,
+    rating: null,
+    annotations: [],
+  };
+  const prior = { ...newest, id: "previous-version-000", number: 1 };
+  const lineage = { lineage: "demo", newest, versions: [newest, prior] };
+  const actions = {
+    canAct: true,
+    pending: false,
+    pendingKind: undefined,
+    act: vi.fn(),
+    openInBrowser: vi.fn(),
+  };
+  const close = vi.fn();
+  const root = createRoot(document.createElement("div"));
+  const metrics = {
+    frame: { x: 0, y: 0, width: 1280, height: 800 },
+    insets: { top: 0, left: 0, bottom: 0, right: 0 },
+  };
+  return { root, metrics, actions, newest, prior, lineage, close };
+}
+
+it("keeps a sandboxed page mounted as review controls move and compare versions", async () => {
+  const { PreviewZoom } = await vi.importActual<typeof import("./zoom")>("./zoom");
+  const { root, metrics, actions, newest, prior, lineage, close } = webFixture();
+  const click = async (name: string) => page.getByRole("button", { name, exact: true }).click();
+  try {
+    await page.viewport(1280, 800);
+    root.render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <PreviewZoom
+          serverId="server"
+          lineage={lineage}
+          httpBase={location.origin}
+          actions={actions}
+          onClose={close}
+        />
+      </SafeAreaProvider>,
+    );
+    const primary = page.getByTestId(`preview-frame-${newest.id}`);
+    await expect.element(primary).toBeVisible();
+    const frame = primary.element() as HTMLIFrameElement;
+    expect(frame.sandbox.contains("allow-same-origin")).toBe(false);
+    expect(frame.sandbox.contains("allow-scripts")).toBe(true);
+    const browsingContext = frame.contentWindow;
+    await click("More");
+    await page.getByTestId("preview-dismiss-review").click({ position: { x: 24, y: 300 } });
+    await expect.element(page.getByTestId("preview-review")).not.toBeInTheDocument();
+    await click("More");
+    await click("Compare");
+    await expect.element(page.getByTestId(`preview-frame-${prior.id}`)).toBeVisible();
+    await click("Move toolbar to bottom left");
+    await page.viewport(390, 844);
+    await click("More");
+    await click("Stop comparing");
+    await click("More");
+    expect(primary.element()).toBe(frame);
+    expect(frame.contentWindow).toBe(browsingContext);
+    await click("Open in browser");
+    expect(actions.openInBrowser).toHaveBeenCalledWith(newest.id);
+    await click("Close preview");
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    root.unmount();
+  }
+});
+
+it("opens a registered route, keeps the browser escape and closes when the service disappears", async () => {
+  const origin = "https://lab.example.ts.net:32791";
+  const route = origin + "/study?track=one#ridge";
+  mocks.workspaces.set("a", {
+    id: "a",
+    scripts: [
+      {
+        type: "service",
+        scriptName: "study",
+        lifecycle: "running",
+        preview: { origin, state: "ready" },
+      },
+    ],
+  });
+  const { root, metrics } = webFixture();
+  function Service() {
+    const { tryOpen, viewer } = useServiceWindow("server", "a");
+    React.useEffect(() => {
+      tryOpen(route);
+    }, [tryOpen]);
+    return viewer;
+  }
+  const render = () =>
+    root.render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <Service />
+      </SafeAreaProvider>,
+    );
+  try {
+    render();
+    const frame = page.getByTestId("live-service-frame");
+    await expect.element(frame).toBeVisible();
+    expect((frame.element() as HTMLIFrameElement).sandbox.contains("allow-same-origin")).toBe(
+      false,
+    );
+    await page.getByTestId("preview-open-browser").click();
+    expect(mocks.external).toHaveBeenCalledWith(route);
+    mocks.workspaces.clear();
+    render();
+    await expect.element(frame).not.toBeInTheDocument();
+  } finally {
+    mocks.workspaces.clear();
+    root.unmount();
   }
 });
