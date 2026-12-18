@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useContext, useMemo, useState } from "react";
 import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
 import {
@@ -8,7 +8,7 @@ import {
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { parseArtifactLink } from "@getpaseo/protocol/artifact-link";
-import { useArtifactLinkOpener } from "@/previews/artifact-link-context";
+import { LiveLinkContext, useArtifactLinkOpener } from "@/previews/artifact-link-context";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
@@ -116,6 +116,7 @@ const MarkdownPart = memo(function MarkdownPart({
     { commandNames: commandHints?.names, forgeReferencePattern: forgeShorthand?.pattern },
   );
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
+  const openLiveLink = useContext(LiveLinkContext);
   const openArtifactLink = useArtifactLinkOpener();
   const pressLink = useStableEvent(({ url, sourceType }: LinkPressEvent) => {
     const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
@@ -128,6 +129,7 @@ const MarkdownPart = memo(function MarkdownPart({
       openArtifactLink(artifactVersionId);
       return;
     }
+    if (openLiveLink?.(url)) return;
     const forgeUrl = sourceType === "text" ? forgeShorthand?.resolve(url) : null;
     if (forgeUrl) {
       void openExternalUrl(forgeUrl);

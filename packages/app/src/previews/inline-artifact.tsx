@@ -16,7 +16,7 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
-import { ArtifactLinkContext } from "./artifact-link-context";
+import { ArtifactLinkContext, LiveLinkContext } from "./artifact-link-context";
 import { groupByLineage, requireArtifactVersion, type PreviewLineage } from "./model";
 import { kindLabel, PreviewThumb } from "./parts";
 import { useArtifactReview } from "./use-artifact-review";
@@ -26,6 +26,8 @@ import {
   usePreviewsHttpBase,
   usePreviewsSupported,
 } from "./use-previews";
+import { useServiceWindow } from "./service-window";
+import { SNAPSHOT_FRAME_AVAILABLE } from "./snapshot-frame";
 import { PreviewZoom } from "./zoom";
 
 /** What the conversation's tiles read: the thread's gallery and stable ways to open a version. */
@@ -33,7 +35,7 @@ interface ThreadArtifacts {
   gallery: PreviewGallery | undefined;
   httpBase: string | null;
   canAct: boolean;
-  openInBrowser: (versionId: string) => void;
+  openLink: (versionId: string) => void;
   enlarge: (version: PreviewVersion) => void;
 }
 
@@ -56,8 +58,7 @@ function lineageOf(gallery: PreviewGallery, target: ZoomTarget): PreviewLineage 
 /**
  * Gives one thread's conversation its artifact tiles and links. It reads the same
  * workspace-scoped gallery the Artifacts card shows, so a tile or link can only open what the
- * card could. With a direct connection, opening goes to the browser viewer at once; without
- * one, it enlarges the artifact in place, which still shows its title and versions.
+ * card could. Direct connections can display saved pages inline and pair a browser on demand.
  */
 export function ArtifactLinkProvider({
   serverId,
@@ -93,6 +94,7 @@ function ThreadArtifactsProvider({
     return agent?.workspaceId;
   });
   const workspaceId = gallery?.versions[0]?.workspaceId ?? agentWorkspaceId;
+  const { tryOpen, resolve, viewer } = useServiceWindow(serverId, agentWorkspaceId ?? workspaceId);
   const { markSeen } = useArtifactReview({ serverId, agentId, workspaceId, gallery });
   const httpBase = usePreviewsHttpBase(serverId);
   const actions = usePreviewsActions(serverId, agentId, httpBase);
@@ -117,14 +119,22 @@ function ThreadArtifactsProvider({
     markVersionSeen(version);
     setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId: version.id });
   });
+  const openInPlace = useStableEvent((version: PreviewVersion) => {
+    if (version.kind === "url" && version.liveUrl) return tryOpen(version.liveUrl, version.title);
+    if (!isPage(version)) return false;
+    enlarge(version);
+    return true;
+  });
   const openLink = useStableEvent(async (versionId: string) => {
-    if (httpBase) {
-      openInBrowser(versionId);
+    const cached = gallery?.versions.find((version) => version.id === versionId);
+    const embedded =
+      cached && (isPage(cached) || (cached.kind === "url" && resolve(cached.liveUrl)));
+    if (httpBase && !embedded) {
+      actions.openInBrowser(versionId, markVersionSeen, openInPlace);
       return;
     }
-    // Relays have no pairing response. Only fall back to cached review while offline.
+    // Avoid opening a blank browser tab for known pages. Verify the exact version first.
     if (!supported || !actions.canAct) {
-      const cached = gallery?.versions.find((version) => version.id === versionId);
       if (cached) return enlarge(cached);
       reportError(new Error("Reconnect to this host to look up the artifact."));
       return;
@@ -132,20 +142,22 @@ function ThreadArtifactsProvider({
     try {
       const { data } = await refetch({ throwOnError: true });
       if (!data) throw new Error("Could not load the workspace artifacts.");
-      enlarge(requireArtifactVersion(data, versionId));
+      const version = requireArtifactVersion(data, versionId);
+      if (!openInPlace(version)) enlarge(version);
     } catch (error) {
       reportError(error);
     }
   });
   const closeZoom = useCallback(() => setZoom(null), []);
   const value = useMemo<ThreadArtifacts>(
-    () => ({ gallery, httpBase, canAct: actions.canAct, openInBrowser, enlarge }),
-    [actions.canAct, enlarge, gallery, httpBase, openInBrowser],
+    () => ({ gallery, httpBase, canAct: actions.canAct, openLink, enlarge }),
+    [actions.canAct, enlarge, gallery, httpBase, openLink],
   );
   return (
     <ArtifactLinkContext.Provider value={openLink}>
       <ThreadArtifactsContext.Provider value={value}>
-        {children}
+        <LiveLinkContext.Provider value={tryOpen}>{children}</LiveLinkContext.Provider>
+        {viewer}
         {zoom && zoomLineage ? (
           <PreviewZoom
             serverId={serverId}
@@ -187,8 +199,8 @@ function ArtifactTileView({
   version: PreviewVersion;
   artifacts: ThreadArtifacts;
 }) {
-  const { httpBase, canAct, openInBrowser, enlarge } = artifacts;
-  const open = useCallback(() => openInBrowser(version.id), [openInBrowser, version.id]);
+  const { httpBase, canAct, openLink, enlarge } = artifacts;
+  const open = useCallback(() => openLink(version.id), [openLink, version.id]);
   const enlargeThis = useCallback(() => enlarge(version), [enlarge, version]);
   const direct = httpBase !== null;
   return (
@@ -212,23 +224,24 @@ function ArtifactTileView({
           <Button
             variant="default"
             size="sm"
-            leftIcon={ExternalLink}
+            leftIcon={isPage(version) ? Maximize2 : ExternalLink}
             disabled={!direct || !canAct}
             onPress={open}
-            accessibilityHint="Opens the page in your browser, where you can rate and comment"
             testID="inline-artifact-open"
           >
             Open
           </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            leftIcon={Maximize2}
-            onPress={enlargeThis}
-            testID="inline-artifact-enlarge"
-          >
-            Enlarge
-          </Button>
+          {direct && isPage(version) ? null : (
+            <Button
+              variant="outline"
+              size="sm"
+              leftIcon={Maximize2}
+              onPress={enlargeThis}
+              testID="inline-artifact-enlarge"
+            >
+              Enlarge
+            </Button>
+          )}
         </View>
         {direct ? null : (
           <Text style={styles.note}>
@@ -289,3 +302,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
   },
 }));
+
+function isPage(version: PreviewVersion) {
+  return SNAPSHOT_FRAME_AVAILABLE && (version.kind === "web" || version.kind === "deck");
+}

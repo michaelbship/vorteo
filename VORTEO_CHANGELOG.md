@@ -1,5 +1,17 @@
 # Vorteo changelog
 
+## 26.12.1706 - 2026-12-17
+
+- Review a page or slide deck at full size without leaving the conversation.
+
+### Features
+
+- Open saved web pages, slide decks and compatible private services in a full-window viewer. Move the toolbar to any corner and open **More** to compare versions or review feedback without reloading the page.
+
+### Maintenance
+
+- Isolate queue attachment tests from provider discovery.
+
 ## 26.12.1705 - 2026-12-17
 
 - Finish the current turn on one account and send the next queued message on another.
