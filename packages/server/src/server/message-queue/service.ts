@@ -264,6 +264,75 @@ export class MessageQueueService {
   }
 
   private readonly switching = new Set<string>();
+  private readonly scheduled = new Map<
+    string,
+    { id: string; cancel: () => void; done: Promise<void> }
+  >();
+
+  async cancelScheduledSwitch(agentId: string, id: string): Promise<void> {
+    const current = this.scheduled.get(agentId);
+    if (current?.id !== id) throw new Error("This switch is no longer waiting.");
+    current.cancel();
+    await current.done;
+  }
+
+  /** Acknowledge only after the queue barrier is durable. The owner may close
+   * the app while the current turn runs. Never cancel a permission or turn. */
+  async scheduleProfileSwitch(
+    agentId: string,
+    target: { provider: string; profileId?: string },
+    settled: Promise<void>,
+    applySwitch: () => Promise<void>,
+    report: (error: unknown) => void,
+  ): Promise<void> {
+    if (this.switching.has(agentId)) throw new Error("This thread is already switching profiles.");
+    if (!this.delivery || this.closed) throw new Error("Queue delivery is unavailable.");
+    this.switching.add(agentId);
+    const release = this.delivery.suspend(agentId);
+    const id = randomUUID();
+    const finish = () => {
+      this.scheduled.delete(agentId);
+      this.switching.delete(agentId);
+      release();
+      this.wake(agentId);
+    };
+    let snapshot: QueueSnapshot;
+    try {
+      snapshot = await this.store.setProfileSwitch(agentId, {
+        id,
+        provider: target.provider,
+        profileId: target.profileId,
+      });
+    } catch (error) {
+      finish();
+      throw error;
+    }
+    const controller = new AbortController();
+    const cancelled = new Promise<void>((resolve) =>
+      controller.signal.addEventListener("abort", () => resolve(), { once: true }),
+    );
+    const done = Promise.race([settled, cancelled])
+      .then(async () => {
+        this.scheduled.delete(agentId);
+        if (this.closed) return;
+        if (!controller.signal.aborted) await applySwitch();
+        return this.publish(await this.store.setProfileSwitch(agentId, undefined));
+      })
+      .catch(async (error: unknown) => {
+        report(error);
+        this.publish(
+          await this.store.setProfileSwitch(
+            agentId,
+            undefined,
+            "The profile switch failed. Check the account before resuming the queue.",
+          ),
+        );
+      })
+      .finally(finish);
+    this.scheduled.set(agentId, { id, cancel: () => controller.abort(), done });
+    void done.catch(report);
+    this.publish(snapshot);
+  }
 
   /** The stop emits idle before the replacement session owns the thread. Block
    * admission across both operations without overwriting an owner's queue pause. */
@@ -298,6 +367,7 @@ export class MessageQueueService {
 
   close(): void {
     this.closed = true;
+    for (const pending of this.scheduled.values()) pending.cancel();
     this.delivery?.close();
   }
 

@@ -21,9 +21,13 @@ export async function switchThreadProfile(
   client: ThreadSwitchClient,
   agentId: string,
   readTarget: () => AgentProfileSwitchTarget,
-  { stopTurn, onStage }: ProfileSwitchRequest,
+  { stopTurn, afterTurnId, onStage }: ProfileSwitchRequest,
 ): Promise<void> {
   const target = readTarget();
+  if (afterTurnId) {
+    await client.switchAgentProfile(agentId, { ...target, afterTurnId });
+    return;
+  }
   if (stopTurn) onStage("switching");
   await client.switchAgentProfile(agentId, stopTurn ? { ...target, stopTurn: true } : target);
 }

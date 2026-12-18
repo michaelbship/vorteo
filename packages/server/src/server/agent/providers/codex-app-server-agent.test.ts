@@ -183,6 +183,7 @@ interface CodexClientLike {
 type CodexTestSession = AgentSession & {
   connectionState: "disconnected" | "history-ready" | "connected";
   currentThreadId: string | null;
+  savedThreadId: string | null;
   activeForegroundTurnId: string | null;
   client: CodexClientLike | null;
 };
@@ -225,6 +226,7 @@ function createSession(
   ) as CodexTestSession;
   session.connectionState = "connected";
   session.currentThreadId = "test-thread";
+  session.savedThreadId = "test-thread";
   session.activeForegroundTurnId = "test-turn";
   return session;
 }
@@ -10591,6 +10593,7 @@ test("concurrent first goal mutations create only one native thread", async () =
       1,
     );
     expect(session.goals!.state.goal?.objective).toBe("Second objective");
+    expect(session.describePersistence()?.sessionId).toBe("thread-1");
     native.assertNoErrors();
   } finally {
     await session.close();

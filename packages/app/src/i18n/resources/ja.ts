@@ -536,13 +536,13 @@ export const ja: TranslationResources = {
         ...en.message.profileSwitch.confirm,
         title: "{{name}} に切り替え",
         lead: {
-          session: "このスレッドは会話全体とともに {{name}} に移ります",
+          session: "このスレッドは {{name}} に移ります",
           record: "このスレッドは {{name}} の新しいセッションで続きます",
           unknown: "このスレッドは {{name}} に移ります",
         },
         goes: {
           label: "スレッドと一緒に移るもの",
-          session: "セッション全体：すべてのメッセージ、ツール結果、以前のコンテキスト",
+          session: "プロバイダーが移せる場合は、セッション全体",
           sessionIfMovable: "プロバイダーが移せる場合は、セッション全体",
           sessionFallback:
             "プロバイダーが移せない場合は、スレッドの記録から新しいセッションが始まります",
@@ -563,9 +563,10 @@ export const ja: TranslationResources = {
           label: "注意点",
           sensitive: "メッセージや要約には機密性のある文章が含まれている可能性があります",
           tokens: "新しいアカウントが会話を読み直すため、追加のトークンを消費します",
-          when: "日常的にではなく、アカウントが上限に達したときに向いています",
+          when: "使用履歴は元のアカウントに残ります。対応するゴールは残りの予算で一時停止状態で再作成される場合があります。切り替え後に確認してください。",
         },
         busy: {
+          wait: "現在のターンが終了してから切り替えます。待機中はキューから取り消せます。",
           title: "このスレッドはまだ作業中です",
           lead: "「ターンを停止して切り替え」は「停止」と同じように動作します",
           cancels: "現在のターンをキャンセルします",
@@ -575,6 +576,7 @@ export const ja: TranslationResources = {
         },
         switch: "このスレッドで切り替え",
         switching: "切り替え中...",
+        afterTurn: "次のターンで切り替え",
         stopAndSwitch: "ターンを停止して切り替え",
         stopping: "ターンを停止中...",
         newTask: "代わりに新しいタスク",

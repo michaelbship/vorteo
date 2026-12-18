@@ -646,13 +646,13 @@ export const es: TranslationResources = {
         ...en.message.profileSwitch.confirm,
         title: "Cambiar a {{name}}",
         lead: {
-          session: "Este hilo pasa a {{name}} con toda su conversación",
+          session: "Este hilo pasa a {{name}}",
           record: "Este hilo continúa en {{name}} en una sesión nueva",
           unknown: "Este hilo pasa a {{name}}",
         },
         goes: {
           label: "Va con el hilo",
-          session: "La sesión completa: cada mensaje, resultado de herramienta y contexto anterior",
+          session: "La sesión completa, si el proveedor puede moverla",
           sessionIfMovable: "La sesión completa, si el proveedor puede moverla",
           sessionFallback:
             "Si el proveedor no puede moverla, allí empieza una sesión nueva a partir de un registro del hilo",
@@ -675,9 +675,10 @@ export const es: TranslationResources = {
           sensitive: "Los mensajes y resúmenes aún pueden contener texto sensible",
           tokens:
             "La nueva cuenta vuelve a leer la conversación, lo que consume tokens adicionales",
-          when: "Conviene cuando una cuenta llega a su límite, no como rutina",
+          when: "El uso queda en la cuenta original. Los objetivos compatibles pueden recrearse en pausa con el presupuesto restante. Revisa el objetivo después del cambio.",
         },
         busy: {
+          wait: "El turno actual termina primero. Puedes cancelar el cambio desde la cola.",
           title: "Este hilo sigue trabajando",
           lead: "Detener turno y cambiar funciona como Detener",
           cancels: "Cancela el turno actual",
@@ -687,6 +688,7 @@ export const es: TranslationResources = {
         },
         switch: "Cambiar en este hilo",
         switching: "Cambiando...",
+        afterTurn: "Cambiar en el próximo turno",
         stopAndSwitch: "Detener turno y cambiar",
         stopping: "Deteniendo turno...",
         newTask: "Mejor una tarea nueva",

@@ -28,6 +28,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { isQueueGoalError } from "./goal-error";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { profileSwitchEndpointLabel } from "@/profile-switch/label";
+import { requireQueueClient } from "./runtime";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -120,6 +123,7 @@ function QueueViewContent({
     () => buildQueueRows(snapshot?.items, edits.drafts, control.pending),
     [snapshot?.items, edits.drafts, control.pending],
   );
+  const pendingSwitch = snapshot?.pendingProfileSwitch;
   const deliveryError =
     snapshot?.deliveryError && !(goalErrorHandled && isQueueGoalError(snapshot.deliveryError));
   // Cached rows stay readable while the host renegotiates capabilities.
@@ -127,6 +131,7 @@ function QueueViewContent({
   if (
     !control.visible ||
     !(
+      pendingSwitch ||
       rows.length ||
       recovery.length ||
       edits.error ||
@@ -149,6 +154,9 @@ function QueueViewContent({
       </TaskCardHeader>
 
       <CollapsibleCardBody expanded={expanded} testID="message-queue-body">
+        {pendingSwitch ? (
+          <ScheduledSwitch serverId={serverId} agentId={agentId} pending={pendingSwitch} />
+        ) : null}
         {deliveryError ? <QueueDeliveryError control={control} /> : null}
         {edits.error ? (
           <Text style={[styles.error, taskCardStyles.proseInset]} accessibilityRole="alert">
@@ -235,7 +243,8 @@ function QueueHeader({
     quotaHeld,
     waitingForTurn,
   });
-  const statusLabel = status ? QUEUE_HEADER_STATUS_LABELS[status] : null;
+  let statusLabel: string | null = status ? QUEUE_HEADER_STATUS_LABELS[status] : null;
+  if (snapshot?.pendingProfileSwitch) statusLabel = "Switching after this turn";
   const toggle = useCallback(() => {
     if (snapshot)
       void control
@@ -404,6 +413,37 @@ function QueueCountBadge({ count }: { count: number }) {
       accessibilityLabel={`${count} queued messages`}
       testID="message-queue-card-count"
     />
+  );
+}
+
+function ScheduledSwitch({
+  serverId,
+  agentId,
+  pending,
+}: {
+  serverId: string;
+  agentId: string;
+  pending: { id: string; provider: string };
+}) {
+  const reportError = useReportActionError();
+  const { entries } = useProvidersSnapshot(serverId, { cwd: null });
+  const label = profileSwitchEndpointLabel(pending, entries);
+  const cancel = useCallback(() => {
+    void Promise.resolve()
+      .then(() =>
+        requireQueueClient(serverId).switchAgentProfile(agentId, {
+          provider: pending.provider,
+          cancelAfterTurnId: pending.id,
+        }),
+      )
+      .catch(reportError);
+  }, [serverId, agentId, pending, reportError]);
+  return (
+    <View style={styles.row}>
+      <Button variant="ghost" size="sm" onPress={cancel}>
+        Cancel switch to {label}
+      </Button>
+    </View>
   );
 }
 

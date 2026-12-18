@@ -224,6 +224,7 @@ import {
   withoutUnconfirmedCarry,
   type ProfileSwitchRecord,
 } from "./profile-switch/history.js";
+import { restoreSwitchedGoal } from "./profile-switch/goal.js";
 import { SwitchHistoryTooLargeError } from "./profile-switch/history-store.js";
 import {
   needsVendorJudgement,
@@ -4994,6 +4995,14 @@ export class AgentManager {
     this.messageQueueControl?.wake(agentId);
   }
 
+  profileSwitchBoundary(agentId: string, expectedTurnId: string): Promise<void> {
+    const agent = this.requireSessionAgent(agentId);
+    const run = this.runs.getRun(agentId);
+    if (!run || agent.activeTurnId !== expectedTurnId)
+      throw new Error("The active turn changed. Reopen the profile picker.");
+    return run.settledPromise;
+  }
+
   hasInFlightRun(agentId: string): boolean {
     const agent = this.agents.get(agentId);
     if (!agent) {
@@ -6921,6 +6930,7 @@ export class AgentManager {
       paseoToolPolicy,
       includeStoredRows: Boolean(input.storedSource),
       earlierSwitches,
+      sameService,
     });
     await this.finalizeProfileSwitch(agentId, record, earlierSwitches);
     return this.requireAgent(agentId);
@@ -7155,6 +7165,7 @@ export class AgentManager {
     includeStoredRows: boolean;
     /** The source's switch records, with those from before lookups existed judged. */
     earlierSwitches: ProfileSwitchRecord[] | undefined;
+    sameService: boolean;
   }): Promise<ProfileSwitchPlan> {
     const {
       agentId,
@@ -7167,6 +7178,8 @@ export class AgentManager {
       paseoToolPolicy,
       includeStoredRows,
     } = params;
+    // Capture the last observation before closing the old session invalidates it.
+    const sourceGoal = existing?.session.goals?.state;
     let plan = params.plan;
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -7205,6 +7218,12 @@ export class AgentManager {
       this.assertAcceptingAgentRegistrations();
 
       const { storedConfig, record } = plan;
+      const goalTransfer = await restoreSwitchedGoal(
+        sourceGoal,
+        session.goals,
+        params.sameService && this.resolveProviderFamily(client.provider) === "codex",
+      );
+      if (goalTransfer) record.marker.goalTransfer = goalTransfer;
       handedToRegistration = true;
       delete storedConfig.usageLimitHold;
       await this.registerSession(session, storedConfig, agentId, {

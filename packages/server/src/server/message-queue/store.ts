@@ -295,7 +295,13 @@ export class MessageQueueStore {
     return this.serial(agentId, async () => {
       const { snapshot, restartContinuation } = await this.load(agentId);
       if (restartContinuation?.phase === "held") return null;
-      if (snapshot.paused || snapshot.items.length || snapshot.deliveryError) return null;
+      if (
+        snapshot.pendingProfileSwitch ||
+        snapshot.paused ||
+        snapshot.items.length ||
+        snapshot.deliveryError
+      )
+        return null;
       return operation();
     });
   }
@@ -311,6 +317,24 @@ export class MessageQueueStore {
       const accepted = record.submissions.find((repair) => repair.item.id === input.messageId);
       const item = queued ?? accepted?.item;
       return item?.attachments.find((attachment) => attachment.id === input.attachmentId) ?? null;
+    });
+  }
+
+  // The marker survives a crash so recovery never dispatches to the old account.
+  // The permission to switch is tied to the current process and is never replayed.
+  setProfileSwitch(
+    agentId: string,
+    pending: QueueSnapshot["pendingProfileSwitch"],
+    failure?: string,
+  ): Promise<QueueSnapshot> {
+    return this.serial(agentId, async () => {
+      const record = await this.load(agentId);
+      const snapshot = record.snapshot;
+      snapshot.pendingProfileSwitch = pending;
+      if (failure) holdFailedSwitch(snapshot, failure);
+      snapshot.revision += 1;
+      await this.commit(record);
+      return snapshot;
     });
   }
 
@@ -364,6 +388,7 @@ export class MessageQueueStore {
       const record = await this.load(agentId);
       const head = record.snapshot.items[0];
       if (record.restartContinuation?.phase === "held") return null;
+      if (record.snapshot.pendingProfileSwitch) return null;
       const paused = record.snapshot.paused && !head?.sendNow;
       if (!head || paused || head.delivery.status !== "queued") return null;
       // A message open for editing waits, and so does everything behind it, until the hold ends.
@@ -666,6 +691,13 @@ export class MessageQueueStore {
     return this.serial(agentId, async () => {
       const record = await this.load(agentId);
       let changed = false;
+      if (record.snapshot.pendingProfileSwitch) {
+        holdFailedSwitch(
+          record.snapshot,
+          "The Host restarted during a scheduled switch. Check the account before resuming.",
+        );
+        changed = true;
+      }
       for (const item of record.snapshot.items) {
         if (item.delivery.status !== "dispatching") continue;
         item.delivery = {
@@ -780,6 +812,13 @@ export class MessageQueueStore {
       return record.snapshot;
     });
   }
+}
+
+function holdFailedSwitch(snapshot: QueueSnapshot, reason: string): void {
+  delete snapshot.pendingProfileSwitch;
+  snapshot.paused = true;
+  clearImmediateRequests(snapshot);
+  snapshot.deliveryError = reason.slice(0, 4000);
 }
 
 function apply(

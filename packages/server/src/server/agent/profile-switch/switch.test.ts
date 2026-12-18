@@ -377,6 +377,48 @@ class TestStorage extends AgentStorage {
   }
 }
 
+test("switching restores a paused goal with only the remaining budget and leaves conflicts alone", async () => {
+  const { restoreSwitchedGoal } = await import("./goal.js");
+  const goal = {
+    threadId: "old",
+    objective: "Finish review",
+    status: "active" as const,
+    tokenBudget: 100,
+    tokensUsed: 78,
+    timeUsedSeconds: 1,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const source = { status: "ready" as const, observedAt: "now", goal };
+  let state: import("@getpaseo/protocol/agent-goals").AgentGoalState = { ...source, goal: null };
+  const target: NonNullable<AgentSession["goals"]> = {
+    get state() {
+      return state;
+    },
+    read: async () => state,
+    set: async (input) =>
+      (state = { ...source, goal: { ...goal, ...input, threadId: "new", tokensUsed: 0 } }),
+    clear: async () => {
+      throw Error("unexpected clear");
+    },
+  };
+  expect(await restoreSwitchedGoal(source, target, false)).toBe("unavailable");
+  expect(await restoreSwitchedGoal(source, target, true)).toBe("paused");
+  expect(target.state.goal).toMatchObject({
+    objective: goal.objective,
+    status: "paused",
+    tokenBudget: 22,
+  });
+  expect(
+    await restoreSwitchedGoal(
+      { ...source, goal: { ...goal, objective: "different" } },
+      target,
+      true,
+    ),
+  ).toBe("existing");
+  expect(target.state.goal?.objective).toBe(goal.objective);
+});
+
 async function fixture(parent = tmpdir()) {
   const workdir = mkdtempSync(join(parent, "profile-switch-"));
   const logger = createTestLogger();

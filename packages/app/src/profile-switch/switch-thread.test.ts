@@ -21,6 +21,20 @@ describe("switching a thread's account", () => {
     });
   });
 
+  it("ties the switch to this turn without sending a cancellation", async () => {
+    const api = client();
+    await switchThreadProfile(api, "agent", () => target, {
+      afterTurnId: "turn",
+      stopTurn: false,
+      onStage: vi.fn(),
+    });
+    expect(api.switchAgentProfile).toHaveBeenCalledExactlyOnceWith("agent", {
+      ...target,
+      afterTurnId: "turn",
+    });
+    expect(api.cancelAgent).not.toHaveBeenCalled();
+  });
+
   it("does not fall back to separate requests when the Host refuses", async () => {
     const api = client();
     api.switchAgentProfile.mockRejectedValue(new Error("The turn could not be stopped."));

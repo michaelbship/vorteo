@@ -46,6 +46,9 @@ export const QueueSnapshotSchema = z.object({
   agentId: QueueIdSchema,
   revision: z.number().int().nonnegative(),
   paused: z.boolean(),
+  pendingProfileSwitch: z
+    .object({ id: QueueIdSchema, provider: z.string(), profileId: z.string().optional() })
+    .optional(),
   items: z.array(QueueItemSchema).max(100),
   deliveryError: z.string().max(4000).optional(),
 });

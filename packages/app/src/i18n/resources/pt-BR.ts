@@ -564,13 +564,13 @@ export const ptBR: TranslationResources = {
         ...en.message.profileSwitch.confirm,
         title: "Trocar para {{name}}",
         lead: {
-          session: "Esta thread passa para {{name}} com toda a conversa",
+          session: "Esta thread passa para {{name}}",
           record: "Esta thread continua em {{name}} em uma nova sessão",
           unknown: "Esta thread passa para {{name}}",
         },
         goes: {
           label: "Vai com a thread",
-          session: "A sessão inteira: cada mensagem, resultado de ferramenta e contexto anterior",
+          session: "A sessão inteira, se o provedor puder movê-la",
           sessionIfMovable: "A sessão inteira, se o provedor puder movê-la",
           sessionFallback:
             "Se o provedor não puder movê-la, uma nova sessão começa lá a partir de um registro da thread",
@@ -593,9 +593,10 @@ export const ptBR: TranslationResources = {
           label: "Tenha em mente",
           sensitive: "Mensagens e resumos ainda podem conter texto sensível",
           tokens: "A nova conta lê a conversa de novo, o que consome tokens extras",
-          when: "Vale a pena quando uma conta atinge o limite, não como rotina",
+          when: "O uso fica na conta original. Metas compatíveis podem ser recriadas em pausa com o orçamento restante. Confira a meta após a troca.",
         },
         busy: {
+          wait: "O turno atual termina primeiro. Você pode cancelar a troca pela fila.",
           title: "Esta thread ainda está trabalhando",
           lead: "Parar turno e trocar funciona como Parar",
           cancels: "Cancela o turno atual",
@@ -605,6 +606,7 @@ export const ptBR: TranslationResources = {
         },
         switch: "Trocar nesta thread",
         switching: "Trocando...",
+        afterTurn: "Trocar no próximo turno",
         stopAndSwitch: "Parar turno e trocar",
         stopping: "Parando turno...",
         newTask: "Nova tarefa em vez disso",

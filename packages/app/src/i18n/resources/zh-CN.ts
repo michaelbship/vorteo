@@ -619,13 +619,13 @@ export const zhCN: TranslationResources = {
         ...en.message.profileSwitch.confirm,
         title: "切换到 {{name}}",
         lead: {
-          session: "此话题将连同整个对话移到 {{name}}",
+          session: "此话题将移到 {{name}}",
           record: "此话题将在 {{name}} 的新会话中继续",
           unknown: "此话题将移到 {{name}}",
         },
         goes: {
           label: "随话题一起移动",
-          session: "整个会话：每条消息、工具结果和更早的上下文",
+          session: "整个会话(如果提供方可以迁移)",
           sessionIfMovable: "整个会话(如果提供方可以迁移)",
           sessionFallback: "如果提供方无法迁移,将改为根据话题记录在那里开始新会话",
           sessionFallbackStays:
@@ -645,9 +645,10 @@ export const zhCN: TranslationResources = {
           label: "请注意",
           sensitive: "消息和摘要仍可能包含敏感内容",
           tokens: "新账号会重新读取对话，这会消耗额外的 token",
-          when: "适合在账号达到限额时使用，不宜作为常规操作",
+          when: "用量记录保留在原账号中。兼容的目标可能会使用剩余预算重建并暂停。切换后请检查目标。",
         },
         busy: {
+          wait: "当前回合结束后再切换。等待期间可在队列中取消切换。",
           title: "此话题仍在工作",
           lead: "“停止回合并切换”与“停止”的作用相同",
           cancels: "取消当前回合",
@@ -657,6 +658,7 @@ export const zhCN: TranslationResources = {
         },
         switch: "在此话题中切换",
         switching: "正在切换...",
+        afterTurn: "下一回合切换",
         stopAndSwitch: "停止回合并切换",
         stopping: "正在停止回合...",
         newTask: "改为新任务",

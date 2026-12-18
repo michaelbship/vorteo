@@ -3797,8 +3797,12 @@ export class CodexAppServerAgentSession implements AgentSession {
         if (!this.client) throw new Error("Codex session is not connected");
         return this.client.request(method, params);
       },
-      onChange: (state) =>
-        this.emitEvent({ type: "goal_changed", provider: CODEX_PROVIDER, state }),
+      onChange: (state) => {
+        // A native goal persists the rollout even if the first turn has yet to start.
+        if (state.status === "ready" && state.goal)
+          this.markCurrentThreadSaved(state.goal.threadId);
+        this.emitEvent({ type: "goal_changed", provider: CODEX_PROVIDER, state });
+      },
     });
     this.goals = this.goalsEnabled
       ? {
@@ -3897,6 +3901,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async establishConnection(): Promise<void> {
+    // Reading runtime info can allocate a thread before its first turn. Its ID
+    // belongs only to the previous process until Codex writes a rollout.
+    this.currentThreadId = this.savedCurrentThreadId();
     this.verifiedQuotaThreads.clear();
     this.verifiedFactoryThreads.clear();
     this.skillCatalogPaths.clear();
@@ -4542,7 +4549,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
   ): Promise<CodexThreadHistory> {
-    if (!client || !this.currentThreadId) {
+    if (!client || !this.currentThreadId || !this.savedCurrentThreadId()) {
       return { timeline: [], providerSubagentEvents: [] };
     }
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({

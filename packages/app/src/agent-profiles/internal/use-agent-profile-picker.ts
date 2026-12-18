@@ -176,6 +176,7 @@ export function useAgentProfilePicker(
   const supportsLaunch = hostSupportsLaunch;
   const supportsSwitch = useHostFeature(serverId, "agentProfileSwitch");
   const hostCarriesSession = useHostFeature(serverId, "agentProfileSwitchRecordedContext");
+  const supportsAfterTurn = useHostFeature(serverId, "agentProfileSwitchAfterTurn");
   const hostFullerRecord = useHostFeature(serverId, "agentProfileSwitchFullerRecord");
   const client = useSessionStore((state) => state.sessions[serverId ?? ""]?.client ?? null);
   const agentCwd = useSessionStore((state) =>
@@ -254,6 +255,13 @@ export function useAgentProfilePicker(
       ? offersStopTurn(state.sessions[serverId ?? ""]?.agents.get(target.agentId))
       : false,
   );
+  const activeSwitchTurn = useSessionStore((state) => {
+    if (!supportsAfterTurn || target.kind !== "agent" || !serverId) return undefined;
+    const session = state.sessions[serverId];
+    const turn =
+      session?.agents.get(target.agentId)?.turn ?? session?.agentDetails.get(target.agentId)?.turn;
+    return turn?.phase === "open" ? (turn.turnId ?? undefined) : undefined;
+  });
   const switchSourceProvider = useSessionStore((state) =>
     target.kind === "agent"
       ? (state.sessions[serverId ?? ""]?.agents.get(target.agentId)?.provider ?? null)
@@ -262,7 +270,7 @@ export function useAgentProfilePicker(
   const historyQuestion = useHistoryLookupQuestion(serverId, target, pendingSwitch, daemonConfig);
   const closeSwitch = useCallback(() => setPendingSwitch(null), []);
   const confirmSwitch = useCallback(
-    async ({ stopTurn, onStage, historyLookups }: ProfileSwitchRequest) => {
+    async ({ stopTurn, afterTurnId, onStage, historyLookups }: ProfileSwitchRequest) => {
       if (target.kind !== "agent" || !pendingSwitch || !serverId) {
         throw new Error("Select a profile for this thread before switching.");
       }
@@ -284,7 +292,7 @@ export function useAgentProfilePicker(
           ...(historyLookups !== undefined ? { historyLookups } : {}),
         };
       };
-      await switchThreadProfile(client, agentId, readTarget, { stopTurn, onStage });
+      await switchThreadProfile(client, agentId, readTarget, { stopTurn, afterTurnId, onStage });
       setPendingSwitch(null);
       recovery?.onRecovered();
     },
@@ -320,6 +328,7 @@ export function useAgentProfilePicker(
       key: `${target.agentId}:${pendingSwitch.id}:${pendingSwitch.provider}`,
       profileName: pendingSwitch.name,
       busy: switchTargetBusy,
+      afterTurnId: recovery ? undefined : activeSwitchTurn,
       carries: switchCarry(
         switchSourceProvider,
         pendingSwitch.provider,
