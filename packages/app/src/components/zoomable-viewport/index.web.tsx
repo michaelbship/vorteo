@@ -64,7 +64,7 @@ export function ZoomableViewport({
   const pointersRef = useRef(new Map<number, ViewportPoint>());
   const gestureRef = useRef<ActiveGesture | null>(null);
   const lastTap = useRef<{ point: ViewportPoint; time: number } | null>(null);
-  const singleTouch = useRef(false);
+  const swipeStart = useRef<ViewportPoint | null>(null);
   const suppressClickRef = useRef(false);
   const transformRef = useRef<ViewportTransform>(FIT_TRANSFORM);
   const [viewport, setViewport] = useState<ViewportSize | null>(null);
@@ -162,7 +162,12 @@ export function ZoomableViewport({
       if (event.pointerType === "mouse" && event.button !== 0) return;
       if (event.pointerType !== "mouse") setHasTouchInput(true);
       if (pointersRef.current.size === 0) suppressClickRef.current = false;
-      singleTouch.current = pointersRef.current.size === 0 && event.pointerType !== "mouse";
+      // A swipe can start before ResizeObserver measures the canvas. Use client
+      // coordinates at both ends and disqualify the whole gesture on a second touch.
+      swipeStart.current =
+        pointersRef.current.size === 0 && event.pointerType !== "mouse"
+          ? { x: event.clientX, y: event.clientY }
+          : null;
       event.currentTarget.setPointerCapture(event.pointerId);
       pointersRef.current.set(event.pointerId, toLocal(event));
       rebase();
@@ -204,17 +209,19 @@ export function ZoomableViewport({
     (event: React.PointerEvent<HTMLDivElement>) => {
       if (!pointersRef.current.delete(event.pointerId)) return;
       const drag = gestureRef.current;
+      const start = swipeStart.current;
+      swipeStart.current = null;
       if (
         onSwipe &&
         event.type === "pointerup" &&
-        singleTouch.current &&
+        start &&
         drag?.type === "drag" &&
         drag.startTransform.scale === 1 &&
         transformRef.current.scale === 1
       ) {
-        const end = toLocal(event);
-        const dx = end.x - drag.startPoint.x;
-        if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(end.y - drag.startPoint.y)) {
+        const dx = event.clientX - start.x;
+        const dy = event.clientY - start.y;
+        if (Math.abs(dx) > 48 && Math.abs(dx) > 2 * Math.abs(dy)) {
           suppressClickRef.current = true;
           onSwipe(dx < 0 ? 1 : -1);
         }
@@ -225,7 +232,7 @@ export function ZoomableViewport({
       }
       rebase();
     },
-    [rebase, onSwipe, toLocal],
+    [rebase, onSwipe],
   );
 
   const handleCanvasClick = useCallback(
