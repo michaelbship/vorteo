@@ -1,4 +1,5 @@
 import type { PreviewVersion } from "@getpaseo/protocol/previews";
+import { imageRuns } from "./image-runs";
 import { expect, test } from "vitest";
 import {
   buildPairUrl,
@@ -183,4 +184,42 @@ test.each<[string, string, unknown, string | null]>([
   ["a malformed id", "paseo.publish_artifact", { structuredContent: { versionId: "../x" } }, null],
 ])("the published version is read from %s", (_label, toolName, output, expected) => {
   expect(publishedArtifactVersionId(toolName, output)).toBe(expected);
+});
+
+test("only neighboring image publications share a gallery, with the latest adjacent revision", () => {
+  const image = { kind: "image", hasThumbnail: true } as const;
+  const a = version("a", image);
+  const next = version("b", { ...image, number: 2 });
+  const other = version("c", { ...image, lineage: "detail" });
+  const page = version("page");
+  const row = (id: string, v: PreviewVersion, turnId = "one") => ({
+    item: {
+      id,
+      kind: "tool_call" as const,
+      turnId,
+      timestamp: new Date(),
+      payload: {
+        source: "orchestrator" as const,
+        data: {
+          toolName: "paseo.publish_artifact",
+          toolCallId: id,
+          arguments: {},
+          status: "completed" as const,
+          result: { structuredContent: { versionId: v.id } },
+        },
+      },
+    },
+  });
+  const groups = imageRuns(
+    [row("a", a), row("b", other)],
+    [row("c", next), row("d", page), row("e", a), row("f", other, "two")],
+    [a, next, other, page],
+  );
+  expect([...groups]).toEqual([
+    ["a", [next, other]],
+    ["b", null],
+    ["c", null],
+    ["e", [a]],
+    ["f", [other]],
+  ]);
 });

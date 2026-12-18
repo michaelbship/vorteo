@@ -13,7 +13,11 @@ Publish built output, not a project directory. A directory is copied up to 300 M
 
 ## Open an artifact from the conversation
 
-Where an agent publishes, the conversation shows a tile with the thumbnail, title and kind. Publishing returns a link such as `vorteo-artifact:<version id>` and a ready-made Markdown link for the reply. Clicking one checks the exact version against the current workspace gallery. Removed versions and versions outside this workspace stay unavailable, even if the tile is still visible.
+On a direct connection, neighboring image publications share a gallery beside the text that explains them. A message, another tool or a new turn starts a new group. When the same image is revised within a group, the gallery shows its newest revision. Earlier versions stay in Artifacts.
+
+Select an image to zoom in place. Swipe at fit size or use the arrows to change images. When zoomed in, drag to pan. **Download** saves the selected file, and **Open in browser** opens it separately. On native devices, use the system share sheet to save or share the image. To see version history and feedback, open the image from Artifacts and choose **Versions and feedback**.
+
+Publishing returns a link such as `vorteo-artifact:<version id>` and a ready-made Markdown link for the reply. Clicking one checks the exact version against the current workspace gallery. Removed versions and versions outside this workspace stay unavailable, even if the tile is still visible.
 
 On a direct web or desktop connection, clicking a saved web page or slide deck opens it in the full window. The page handles its own scrolling and touch gestures. The floating strip has **Open in browser**, **More** and **Close**. Under **More**, choose a corner to move the strip away from page controls. You can also compare versions, rate the page, read comments or remove a version. Opening and closing this panel keeps the current page in place.
 

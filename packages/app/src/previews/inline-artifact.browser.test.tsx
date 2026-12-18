@@ -4,6 +4,12 @@ import { createRoot } from "react-dom/client";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { page } from "vitest/browser";
 import { expect, it, vi } from "vitest";
+import {
+  AttachmentLightbox,
+  type LightboxImage,
+  type ImageLightboxSource,
+} from "@/components/attachment-lightbox";
+import { PublishedImages } from "./published-images.web";
 import { useServiceWindow } from "./service-window";
 import { useArtifactLinkOpener } from "./artifact-link-context";
 import { ArtifactLinkProvider } from "./inline-artifact";
@@ -31,6 +37,20 @@ vi.mock("./snapshot-frame", async (importOriginal) => {
       // Keep the browser offline while exercising real sandbox and toolbar behavior.
       <actual.SnapshotFrame {...props} src={props.kind === "url" ? "about:blank" : props.src} />
     ),
+  };
+});
+
+vi.mock("./model", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model")>();
+  return {
+    ...actual,
+    thumbnailUrl: (base: string, id: string) =>
+      base === "fixture"
+        ? "data:image/svg+xml," +
+          encodeURIComponent(
+            `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><title>${id}</title><rect width="100%" height="100%" fill="green"/></svg>`,
+          )
+        : actual.thumbnailUrl(base, id),
   };
 });
 
@@ -284,3 +304,76 @@ it("opens a registered route, keeps the browser escape and closes when the servi
     root.unmount();
   }
 });
+
+it("expands the clicked publication with both original filenames in gallery order", async () => {
+  const { newest, metrics, close } = webFixture();
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const buildImage = (name: string) => ({
+    ...newest,
+    kind: "image" as const,
+    entry: name + ".svg",
+    title: name,
+    id: name,
+    hasThumbnail: true,
+  });
+  const versions = [buildImage("one"), buildImage("two")];
+  const expand = vi.fn();
+  try {
+    root.render(
+      <PublishedImages base="fixture" versions={versions} expand={expand} openOriginal={vi.fn()} />,
+    );
+    await page.getByRole("button", { name: "Next image" }).click();
+    const button = page.getByRole("button", { name: "Expand two.svg" });
+    await expect.element(button).toBeEnabled();
+    await button.click();
+    const [uri, images] = expand.mock.calls[0];
+    expect(images.map((image: { fileName: string }) => image.fileName)).toEqual([
+      "one.svg",
+      "two.svg",
+    ]);
+    expect(uri).toBe(images[1].uri);
+    expect(uri).not.toBe(images[0].uri);
+    const source = gallerySource(uri, images);
+    root.render(
+      <SafeAreaProvider initialMetrics={metrics}>
+        <AttachmentLightbox source={source} onClose={close} />
+      </SafeAreaProvider>,
+    );
+    const canvas = page.getByTestId("attachment-lightbox-canvas");
+    await expect.element(canvas).toBeVisible();
+    const first = canvas.element();
+    const swipe = (element: Element, id: number, type: string, clientX: number) =>
+      element.dispatchEvent(
+        new PointerEvent(type, {
+          pointerId: id,
+          pointerType: "touch",
+          clientX,
+          clientY: 100,
+          bubbles: true,
+        }),
+      );
+    // Synthetic pointer events have no hardware capture slot.
+    vi.spyOn(first, "setPointerCapture").mockImplementation(() => {});
+    swipe(first, 1, "pointerdown", 260);
+    swipe(first, 2, "pointerdown", 160);
+    swipe(first, 2, "pointerup", 160);
+    swipe(first, 1, "pointerup", 100);
+    expect(canvas.element()).toBe(first);
+    swipe(first, 3, "pointerdown", 260);
+    swipe(first, 3, "pointermove", 120);
+    swipe(first, 3, "pointerup", 100);
+    await vi.waitFor(() => expect(canvas.element()).not.toBe(first));
+    await page.getByTestId("attachment-lightbox-next").click();
+    await page.getByTestId("attachment-lightbox-close").click();
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    root.unmount();
+    container.remove();
+  }
+});
+
+function gallerySource(uri: string, gallery: LightboxImage[]): ImageLightboxSource {
+  return { type: "uri", uri, gallery };
+}

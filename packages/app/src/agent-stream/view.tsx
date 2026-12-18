@@ -82,7 +82,7 @@ import {
   useConversationTargetStore,
 } from "@/open-questions/conversation-target";
 import { InlineTimelineQuestion } from "@/open-questions/inline-question";
-import { InlineArtifactTile } from "@/previews/inline-artifact";
+import { ImageRunsProvider, InlineArtifactTile } from "@/previews/inline-artifact";
 import { publishedArtifactOfToolCall } from "@/previews/model";
 import { useJumpToPosition, type JumpOutcome } from "./use-jump-to-position";
 import { useRevealedText } from "@/hooks/use-revealed-text";
@@ -1250,7 +1250,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           }
           const artifactVersionId = publishedArtifactOfToolCall(item);
           if (artifactVersionId) {
-            return <InlineArtifactTile versionId={artifactVersionId}>{slot}</InlineArtifactTile>;
+            return (
+              <InlineArtifactTile rowId={item.id} versionId={artifactVersionId}>
+                {slot}
+              </InlineArtifactTile>
+            );
           }
 
           return slot;
@@ -1286,7 +1290,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         const legacyArtifactVersionId = publishedArtifactOfToolCall(item);
         if (legacyArtifactVersionId) {
           return (
-            <InlineArtifactTile versionId={legacyArtifactVersionId}>
+            <InlineArtifactTile rowId={item.id} versionId={legacyArtifactVersionId}>
               {legacySlot}
             </InlineArtifactTile>
           );
@@ -1729,7 +1733,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         revealLoadedMessage={revealLoadedMessage}
         visibleMessageIds={mountedMessageIds}
       >
-        <ToolCallSheetProvider>
+        <StreamToolProviders history={streamLayout.history} live={streamLayout.liveHead}>
           <WorkspaceCardsPortal key={cardsPortalHost} hostName={cardsPortalHost} agentId={agentId}>
             {taskCards}
           </WorkspaceCardsPortal>
@@ -1782,11 +1786,27 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             </AssistantSelectionCopySurface>
             {taskCards}
           </StreamColumns>
-        </ToolCallSheetProvider>
+        </StreamToolProviders>
       </ChatFind>
     );
   },
 );
+
+function StreamToolProviders({
+  children,
+  history,
+  live,
+}: {
+  children: ReactNode;
+  history: StreamLayoutItem[];
+  live: StreamLayoutItem[];
+}) {
+  return (
+    <ImageRunsProvider history={history} live={live}>
+      <ToolCallSheetProvider>{children}</ToolCallSheetProvider>
+    </ImageRunsProvider>
+  );
+}
 
 function agentCapabilityFlagsEqual(
   left: AgentCapabilityFlags | undefined,

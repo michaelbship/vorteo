@@ -43,6 +43,14 @@ const { theme, imageMetadata, useAttachmentPreviewUrlMock } = vi.hoisted(() => {
   };
 });
 const attachmentSource: ImageLightboxSource = { type: "attachment", metadata: imageMetadata };
+const gallerySource: ImageLightboxSource = {
+  type: "uri",
+  uri: "blob:b",
+  gallery: [
+    { uri: "blob:a", fileName: "a.png" },
+    { uri: "blob:b", fileName: "b.png" },
+  ],
+};
 const assistantImageSource: ImageLightboxSource = {
   type: "uri",
   uri: "blob:assistant-image",
@@ -81,11 +89,21 @@ vi.mock("react-native-gesture-handler", () => ({
     React.createElement("div", { "data-testid": "gesture-handler-root" }, children),
 }));
 
+const files = vi.hoisted(() => ({
+  downloadImage: vi.fn(async (_url: string, _name: string) => {}),
+  openImage: vi.fn(async (_url: string, _name: string) => {}),
+}));
+vi.mock("./lightbox-file", () => files);
+
 vi.mock("lucide-react-native", () => {
   const createIcon = (name: string) => (props: Record<string, unknown>) =>
     React.createElement("span", { ...props, "data-icon": name });
   return {
     X: createIcon("X"),
+    Download: createIcon("Download"),
+    ChevronLeft: createIcon("ChevronLeft"),
+    ChevronRight: createIcon("ChevronRight"),
+    ExternalLink: createIcon("ExternalLink"),
   };
 });
 
@@ -202,6 +220,18 @@ describe("AttachmentLightbox", () => {
     const image = queryByTestId("attachment-lightbox-image");
     expect(image?.getAttribute("data-source")).toBe("blob:assistant-image");
     expect(useAttachmentPreviewUrlMock).toHaveBeenLastCalledWith(null);
+  });
+
+  it("uses the selected gallery item for both file actions and wraps navigation", () => {
+    render(<AttachmentLightbox source={gallerySource} onClose={vi.fn()} />);
+    expect(queryByTestId("attachment-lightbox-image")?.getAttribute("data-source")).toBe("blob:b");
+    click(queryByTestId("attachment-lightbox-next")!);
+    click(queryByTestId("attachment-lightbox-download")!);
+    click(queryByTestId("attachment-lightbox-browser")!);
+    expect(files.downloadImage).toHaveBeenCalledWith("blob:a", "a.png");
+    expect(files.openImage).toHaveBeenCalledWith("blob:a", "a.png");
+    click(queryByTestId("attachment-lightbox-previous")!);
+    expect(queryByTestId("attachment-lightbox-image")?.getAttribute("data-source")).toBe("blob:b");
   });
 
   it("calls onClose when the backdrop is pressed", () => {

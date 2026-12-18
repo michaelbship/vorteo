@@ -11,13 +11,21 @@ import {
 } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import {
+  AttachmentLightbox,
+  type ImageLightboxSource,
+  type LightboxImage,
+} from "@/components/attachment-lightbox";
+import type { StreamLayoutItem } from "@/agent-stream/layout";
+import { imageRuns } from "./image-runs";
+import { PublishedImages } from "./published-images";
 import { Button } from "@/components/ui/button";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useReportActionError } from "@/hooks/use-action-error";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useSessionStore } from "@/stores/session-store";
 import { ArtifactLinkContext, LiveLinkContext } from "./artifact-link-context";
-import { groupByLineage, requireArtifactVersion, type PreviewLineage } from "./model";
+import { thumbnailUrl, groupByLineage, requireArtifactVersion, type PreviewLineage } from "./model";
 import { kindLabel, PreviewThumb } from "./parts";
 import { useArtifactReview } from "./use-artifact-review";
 import {
@@ -36,10 +44,32 @@ interface ThreadArtifacts {
   httpBase: string | null;
   canAct: boolean;
   openLink: (versionId: string) => void;
+  expand: (uri: string, gallery: LightboxImage[]) => void;
+  openOriginal: (source: string) => void;
   enlarge: (version: PreviewVersion) => void;
 }
 
 const ThreadArtifactsContext = createContext<ThreadArtifacts | null>(null);
+
+const Runs = createContext<ReturnType<typeof imageRuns> | null>(null);
+
+export function ImageRunsProvider({
+  history,
+  live,
+  children,
+}: {
+  history: StreamLayoutItem[];
+  live: StreamLayoutItem[];
+  children: ReactNode;
+}) {
+  const artifacts = useContext(ThreadArtifactsContext);
+  const versions = artifacts?.httpBase ? artifacts.gallery?.versions : undefined;
+  const groups = useMemo(
+    () => (versions ? imageRuns(history, live, versions) : null),
+    [history, live, versions],
+  );
+  return <Runs.Provider value={groups}>{children}</Runs.Provider>;
+}
 
 /** The enlarged artifact, by key, so its versions and ratings follow the live gallery. */
 interface ZoomTarget {
@@ -115,12 +145,34 @@ function ThreadArtifactsProvider({
     actions.openInBrowser(versionId, markVersionSeen);
   });
   const zoomActions = useMemo(() => ({ ...actions, openInBrowser }), [actions, openInBrowser]);
+  const [image, setImage] = useState<ImageLightboxSource | null>(null);
+  const closeImage = useCallback(() => setImage(null), []);
+  const imageVersion = useStableEvent(
+    (uri: string) =>
+      httpBase &&
+      gallery?.versions.find((v) => v.kind === "image" && thumbnailUrl(httpBase, v.id) === uri),
+  );
+  const openOriginal = useStableEvent((uri: string) => {
+    const version = imageVersion(uri);
+    if (version) openInBrowser(version.id);
+  });
+  const expand = useStableEvent((uri: string, images: LightboxImage[]) => {
+    const version = imageVersion(uri);
+    if (version) markVersionSeen(version);
+    setImage({ type: "uri", uri, gallery: images });
+  });
   const enlarge = useStableEvent((version: PreviewVersion) => {
     markVersionSeen(version);
     setZoom({ lineage: version.lineage, workspaceId: version.workspaceId, versionId: version.id });
   });
   const openInPlace = useStableEvent((version: PreviewVersion) => {
     if (version.kind === "url" && version.liveUrl) return tryOpen(version.liveUrl, version.title);
+    if (version.kind === "image" && version.hasThumbnail && httpBase) {
+      const uri = thumbnailUrl(httpBase, version.id);
+      markVersionSeen(version);
+      setImage({ type: "uri", uri, gallery: [{ uri, fileName: version.entry || version.title }] });
+      return true;
+    }
     if (!isPage(version)) return false;
     enlarge(version);
     return true;
@@ -128,7 +180,10 @@ function ThreadArtifactsProvider({
   const openLink = useStableEvent(async (versionId: string) => {
     const cached = gallery?.versions.find((version) => version.id === versionId);
     const embedded =
-      cached && (isPage(cached) || (cached.kind === "url" && resolve(cached.liveUrl)));
+      cached &&
+      (cached.kind === "image" ||
+        isPage(cached) ||
+        (cached.kind === "url" && resolve(cached.liveUrl)));
     if (httpBase && !embedded) {
       actions.openInBrowser(versionId, markVersionSeen, openInPlace);
       return;
@@ -150,14 +205,15 @@ function ThreadArtifactsProvider({
   });
   const closeZoom = useCallback(() => setZoom(null), []);
   const value = useMemo<ThreadArtifacts>(
-    () => ({ gallery, httpBase, canAct: actions.canAct, openLink, enlarge }),
-    [actions.canAct, enlarge, gallery, httpBase, openLink],
+    () => ({ gallery, httpBase, canAct: actions.canAct, openLink, enlarge, expand, openOriginal }),
+    [actions.canAct, enlarge, gallery, httpBase, openLink, expand, openOriginal],
   );
   return (
     <ArtifactLinkContext.Provider value={openLink}>
       <ThreadArtifactsContext.Provider value={value}>
         <LiveLinkContext.Provider value={tryOpen}>{children}</LiveLinkContext.Provider>
         {viewer}
+        {image && <AttachmentLightbox source={image} onClose={closeImage} />}
         {zoom && zoomLineage ? (
           <PreviewZoom
             serverId={serverId}
@@ -180,15 +236,29 @@ function ThreadArtifactsProvider({
  * or is outside this workspace.
  */
 export function InlineArtifactTile({
+  rowId,
   versionId,
   children,
 }: {
+  rowId: string;
   versionId: string;
   children?: ReactNode;
 }) {
   const artifacts = useContext(ThreadArtifactsContext);
+  const run = useContext(Runs)?.get(rowId);
   const version = artifacts?.gallery?.versions.find((candidate) => candidate.id === versionId);
   if (!artifacts || !version) return children ?? null;
+  if (version.kind === "image" && version.hasThumbnail && artifacts.httpBase) {
+    if (run === null) return null;
+    return (
+      <PublishedImages
+        versions={run ?? [version]}
+        base={artifacts.httpBase}
+        expand={artifacts.expand}
+        openOriginal={artifacts.openOriginal}
+      />
+    );
+  }
   return <ArtifactTileView version={version} artifacts={artifacts} />;
 }
 
