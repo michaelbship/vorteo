@@ -305,7 +305,7 @@ it("opens a registered route, keeps the browser escape and closes when the servi
   }
 });
 
-it("expands the clicked publication with both original filenames in gallery order", async () => {
+it("expands the clicked publication and swipes in gallery order before measurement", async () => {
   const { newest, metrics, close } = webFixture();
   const container = document.createElement("div");
   document.body.append(container);
@@ -318,7 +318,7 @@ it("expands the clicked publication with both original filenames in gallery orde
     id: name,
     hasThumbnail: true,
   });
-  const versions = [buildImage("one"), buildImage("two")];
+  const versions = [buildImage("one"), buildImage("two"), buildImage("three")];
   const expand = vi.fn();
   try {
     root.render(
@@ -332,18 +332,33 @@ it("expands the clicked publication with both original filenames in gallery orde
     expect(images.map((image: { fileName: string }) => image.fileName)).toEqual([
       "one.svg",
       "two.svg",
+      "three.svg",
     ]);
     expect(uri).toBe(images[1].uri);
     expect(uri).not.toBe(images[0].uri);
-    const source = gallerySource(uri, images);
-    root.render(
-      <SafeAreaProvider initialMetrics={metrics}>
-        <AttachmentLightbox source={source} onClose={close} />
-      </SafeAreaProvider>,
-    );
+    // Reproduce a first swipe before the browser reports the canvas size.
+    const observe = ResizeObserver.prototype.observe;
+    const measurements = vi
+      .spyOn(ResizeObserver.prototype, "observe")
+      .mockImplementation(function (this: ResizeObserver, target, options) {
+        if (target.getAttribute("data-testid") !== "attachment-lightbox-canvas") {
+          observe.call(this, target, options);
+        }
+      });
     const canvas = page.getByTestId("attachment-lightbox-canvas");
-    await expect.element(canvas).toBeVisible();
+    try {
+      const source = gallerySource(uri, images);
+      root.render(
+        <SafeAreaProvider initialMetrics={metrics}>
+          <AttachmentLightbox source={source} onClose={close} />
+        </SafeAreaProvider>,
+      );
+      await expect.element(canvas).toBeVisible();
+    } finally {
+      measurements.mockRestore();
+    }
     const first = canvas.element();
+    const currentImage = () => canvas.element().querySelector("img")?.getAttribute("src");
     const swipe = (element: Element, id: number, type: string, clientX: number) =>
       element.dispatchEvent(
         new PointerEvent(type, {
@@ -356,16 +371,19 @@ it("expands the clicked publication with both original filenames in gallery orde
       );
     // Synthetic pointer events have no hardware capture slot.
     vi.spyOn(first, "setPointerCapture").mockImplementation(() => {});
-    swipe(first, 1, "pointerdown", 260);
-    swipe(first, 2, "pointerdown", 160);
-    swipe(first, 2, "pointerup", 160);
-    swipe(first, 1, "pointerup", 100);
+    await act(async () => {
+      swipe(first, 1, "pointerdown", 260);
+      swipe(first, 2, "pointerdown", 160);
+      swipe(first, 2, "pointerup", 160);
+      swipe(first, 1, "pointerup", 100);
+    });
     expect(canvas.element()).toBe(first);
     swipe(first, 3, "pointerdown", 260);
     swipe(first, 3, "pointermove", 120);
     swipe(first, 3, "pointerup", 100);
-    await vi.waitFor(() => expect(canvas.element()).not.toBe(first));
+    await vi.waitFor(() => expect(currentImage()).toBe(images[2].uri));
     await page.getByTestId("attachment-lightbox-next").click();
+    await vi.waitFor(() => expect(currentImage()).toBe(images[0].uri));
     await page.getByTestId("attachment-lightbox-close").click();
     expect(close).toHaveBeenCalledOnce();
   } finally {
