@@ -1,5 +1,11 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17): Prepared 26.12.1706. Verified the floating toolbar, version selection and browser fallback with the switch changes in place. Only a ready service with a unique matching origin in the current workspace can open in the sandboxed viewer.
+
+Maintenance review (2026-12-17): The viewer keeps the existing sandbox and browser pairing flow. Native and relay connections keep their fallback when the page cannot be embedded.
+
+Maintenance review (2026-12-17): The attachment suite loaded native platform code through the provider snapshot hook. An empty provider list keeps all ten cases focused on the queue without changing runtime behavior.
+
 Maintenance review (2026-12-17): Prepared 26.12.1705. Verified that a restart interrupts a scheduled switch and keeps the queue paused. A simulated provider restored a paused goal before its first turn with the remaining token budget.
 
 Maintenance review (2026-12-17): Reviewed first-turn persistence, goal budget limits, protected session history, queue order, cancellation and recovery after an interrupted switch. The Host advertises scheduling support separately so old Hosts cannot mistake a schedule for an immediate switch.
