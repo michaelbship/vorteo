@@ -53,6 +53,10 @@ const styles = StyleSheet.create((theme) => ({
   hint: { color: theme.colors.foregroundMuted },
 }));
 
-const browserHint = (
-  <Text style={styles.hint}>If the page is blank or needs sign-in, choose Open in browser.</Text>
-);
+function BrowserHint() {
+  return (
+    <Text style={styles.hint}>If the page is blank or needs sign-in, choose Open in browser.</Text>
+  );
+}
+
+const browserHint = <BrowserHint />;
