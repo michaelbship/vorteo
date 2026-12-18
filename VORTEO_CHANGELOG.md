@@ -1,5 +1,18 @@
 # Vorteo changelog
 
+## 26.12.1707 - 2026-12-17
+
+- Open a group of related images from a conversation and move between them without closing the viewer.
+
+### Fixes
+
+- Wait for the app theme before styling the live preview browser hint.
+- Recognize a swipe as soon as the web image viewer opens, even while the browser is measuring it.
+
+### Features
+
+- Browse neighboring images together in a conversation. Zoom in place, swipe between images at fit size, and download or open the selected image in a browser.
+
 ## 26.12.1706 - 2026-12-17
 
 - Review a page or slide deck at full size without leaving the conversation.

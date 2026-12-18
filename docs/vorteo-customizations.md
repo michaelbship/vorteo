@@ -1,5 +1,13 @@
 # Vorteo customizations beyond Paseo
 
+Maintenance review (2026-12-17) for 26.12.1707 confirmed that the first swipe works before the viewer measures the image. Releasing two fingers keeps the current selection, and Next wraps to the first image.
+
+Maintenance review (2026-12-17): The hint reads its color when it renders. Preview access and browser controls are unchanged.
+
+Maintenance review (2026-12-17): Published images reuse the conversation gallery and zoom controls. Text, other tools and turn boundaries separate groups. Earlier revisions remain in the artifact history. Native file actions use the system share sheet.
+
+Maintenance review (2026-12-17): The viewer measures a swipe from the finger's movement across the screen. Pinching and dragging a zoomed image still leave the selection unchanged.
+
 Maintenance review (2026-12-17): Prepared 26.12.1706. Verified the floating toolbar, version selection and browser fallback with the switch changes in place. Only a ready service with a unique matching origin in the current workspace can open in the sandboxed viewer.
 
 Maintenance review (2026-12-17): The viewer keeps the existing sandbox and browser pairing flow. Native and relay connections keep their fallback when the page cannot be embedded.
