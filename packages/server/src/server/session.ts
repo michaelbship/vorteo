@@ -139,6 +139,7 @@ import type {
 } from "../terminal/terminal-manager.js";
 import { TerminalSessionController } from "../terminal/terminal-session-controller.js";
 import type { TerminalActivity } from "@getpaseo/protocol/terminal-activity";
+import type { WorkerArchiveMode } from "@getpaseo/protocol/worker-finish";
 import type { BinaryFrame } from "@getpaseo/protocol/binary-frames/index";
 import {
   encodePluginEventFrame,
@@ -4339,6 +4340,7 @@ export class Session {
           msg.requestId,
           msg.ifFinishedWorkerOf,
           msg.refuseIfBusy === true,
+          msg.workerArchiveMode,
         );
       case "close_items_request":
         return this.handleCloseItemsRequest(msg);
@@ -5520,6 +5522,7 @@ export class Session {
     requestId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
     refuseIfBusy = false,
+    workerArchiveMode?: WorkerArchiveMode,
   ): Promise<void> {
     this.sessionLogger.info({ agentId }, `Archiving agent ${agentId}`);
     // Decided here, just before the archive, so work that started after the app asked (for
@@ -5527,7 +5530,7 @@ export class Session {
     const busy = refuseIfBusy ? await this.agentManager.archiveBusyRefusal(agentId) : null;
     const result = busy
       ? { refused: busy }
-      : await this.archiveRequested(agentId, ifFinishedWorkerOf);
+      : await this.archiveRequested(agentId, ifFinishedWorkerOf, workerArchiveMode);
     if ("refused" in result) {
       this.emit({
         type: "rpc_error",
@@ -5551,11 +5554,13 @@ export class Session {
   private archiveRequested(
     agentId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
+    mode?: WorkerArchiveMode,
   ) {
     return ifFinishedWorkerOf
       ? this.agentManager.archiveAgent(agentId, {
           parent: ifFinishedWorkerOf,
           workerServerId: this.serverId ?? "",
+          ...(mode ? { mode } : {}),
         })
       : this.archiveAgentForClose(agentId);
   }

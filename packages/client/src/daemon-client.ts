@@ -257,6 +257,7 @@ import {
   parseArchiveWorkerRefusal,
   type ArchiveWorkerRefusal,
 } from "@getpaseo/protocol/archive-worker-refusal";
+import type { WorkerArchiveMode } from "@getpaseo/protocol/worker-finish";
 import {
   normalizeListProviderModelsPayload,
   normalizeProviderSnapshotUpdateMessage,
@@ -4438,18 +4439,24 @@ export class DaemonClient {
   }
 
   /**
-   * Clear finished's archive. Resolves with the archive time, or with the daemon's reason for
-   * leaving the worker alone. Other failures (a lost connection, a workspace rule) reject.
+   * Clear finished's archive, and with `mode` the bulk archive's. Resolves with the archive time,
+   * or with the daemon's reason for leaving the worker alone. Other failures (a lost connection, a
+   * workspace rule) reject.
    */
   async archiveFinishedWorker(
     agentId: string,
     parent: { serverId: string; agentId: string },
+    mode?: WorkerArchiveMode,
   ): Promise<{ archivedAt: string } | { refused: ArchiveWorkerRefusal; message: string }> {
-    if (this.lastServerInfoMessage?.features?.guardedWorkerArchive !== true) {
+    const features = this.lastServerInfoMessage?.features;
+    if (features?.guardedWorkerArchive !== true) {
       throw new Error("The connected server does not support guarded worker archive.");
     }
+    if (mode && features.bulkWorkerArchive !== true) {
+      throw new Error("The connected server does not support bulk worker archive.");
+    }
     try {
-      return await this.requestAgentArchive(agentId, parent);
+      return await this.requestAgentArchive(agentId, parent, false, mode);
     } catch (error) {
       const refused =
         error instanceof DaemonRpcError ? parseArchiveWorkerRefusal(error.code) : null;
@@ -4463,6 +4470,7 @@ export class DaemonClient {
     agentId: string,
     ifFinishedWorkerOf?: { serverId: string; agentId: string },
     refuseIfBusy = false,
+    workerArchiveMode?: WorkerArchiveMode,
   ): Promise<{ archivedAt: string }> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
@@ -4471,6 +4479,7 @@ export class DaemonClient {
       requestId,
       ...(ifFinishedWorkerOf ? { ifFinishedWorkerOf } : {}),
       ...(refuseIfBusy ? { refuseIfBusy: true } : {}),
+      ...(workerArchiveMode ? { workerArchiveMode } : {}),
     });
     const result = await this.sendRequest({
       requestId,

@@ -11,11 +11,16 @@ import {
   createArchiveFinishedSubagents,
   type ArchiveFinishedState,
   type ArchiveFinishedSubagents,
+  type BulkArchiveMode,
 } from "./archive-finished";
 import { useProviderSubagentStore } from "./provider-store";
 import { selectManagedSubagentLookup, type SubagentRow } from "./select";
 
-export type { ArchiveFinishedResult, ArchiveFinishedStatus } from "./archive-finished";
+export type {
+  ArchiveFinishedResult,
+  ArchiveFinishedStatus,
+  BulkArchiveMode,
+} from "./archive-finished";
 
 export interface UseArchiveFinishedSubagentsInput {
   serverId: string;
@@ -25,6 +30,7 @@ export interface UseArchiveFinishedSubagentsInput {
 
 export interface ArchiveFinishedSubagentsCapability extends ArchiveFinishedState {
   archiveFinished: ArchiveFinishedSubagents["archiveFinished"];
+  archiveBulkStopped: ArchiveFinishedSubagents["archiveBulkStopped"];
   /** The host's handshake is in, so it is known which archive Clear may use. */
   ready: boolean;
   dismissResult: ArchiveFinishedSubagents["dismissResult"];
@@ -50,6 +56,18 @@ export function useArchiveFinishedSubagents({
       };
     }),
   });
+  const { mutateAsync: bulkGuardedArchive } = useMutation({
+    mutationFn: async (input: { serverId: string; agentId: string; mode: BulkArchiveMode }) => {
+      const client = useSessionStore.getState().sessions[input.serverId]?.client;
+      if (!client) throw new Error("this app lost its connection");
+      if (!client.getLastServerInfoMessage()) return { refused: "connecting" as const };
+      return client.archiveFinishedWorker(
+        input.agentId,
+        { serverId, agentId: parentAgentId },
+        input.mode,
+      );
+    },
+  });
   const archiveFinished = useMemo<ArchiveFinishedSubagents>(
     () =>
       createArchiveFinishedSubagents([], {
@@ -65,6 +83,17 @@ export function useArchiveFinishedSubagents({
           const result = await clearArchive({ ...address, guarded });
           if ("refused" in result) return { refused: result.refused };
           // Each archive reaches the store at once; the lists refresh once per host after Clear.
+          applyArchivedAgentCloseResults({
+            queryClient,
+            serverId: address.serverId,
+            results: [{ agentId: address.agentId, archivedAt: result.archivedAt }],
+            invalidateQueries: false,
+          });
+          return { archived: true };
+        },
+        archiveBulkManagedSubagent: async (address, mode) => {
+          const result = await bulkGuardedArchive({ ...address, mode });
+          if ("refused" in result) return { refused: result.refused };
           applyArchivedAgentCloseResults({
             queryClient,
             serverId: address.serverId,
@@ -99,7 +128,7 @@ export function useArchiveFinishedSubagents({
           useProviderSubagentStore.getState().hideFromTrack(serverId, parentAgentId, ids);
         },
       }),
-    [clearArchive, parentAgentId, queryClient, serverId],
+    [bulkGuardedArchive, clearArchive, parentAgentId, queryClient, serverId],
   );
   const state = useSyncExternalStore(
     archiveFinished.subscribe,
@@ -115,6 +144,7 @@ export function useArchiveFinishedSubagents({
   return {
     ...state,
     archiveFinished: archiveFinished.archiveFinished,
+    archiveBulkStopped: archiveFinished.archiveBulkStopped,
     dismissResult: archiveFinished.dismissResult,
     ready,
   };

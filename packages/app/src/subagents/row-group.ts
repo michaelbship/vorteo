@@ -3,6 +3,7 @@ import type { Agent } from "@/stores/session-store";
 import type { SidebarStateBucket, SidebarStatusKeyState } from "@/utils/sidebar-agent-state";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { providerSubagentLifecycleStatus } from "./provider-store";
+import type { BulkArchiveMode } from "./archive-finished";
 import type { PaseoSubagentRow, SubagentRow } from "./select";
 
 /** What the reader would do about a row, which is how the card orders, counts and clears it. */
@@ -136,4 +137,45 @@ export function isClearableSubagent(row: SubagentRow): boolean {
   // shares the workspace.
   if (row.kind === "paseo" && row.ownWorker === false) return false;
   return subagentRowGroup(row) === "finished";
+}
+
+/** A row's place on the card, as the Threads card marks it (`select.ts`). */
+interface BulkArchiveRowFacts extends ManagedWorkerFacts {
+  /** False for another thread of the workspace that is not this thread's worker. */
+  ownWorker?: boolean;
+  /** True for the thread the card belongs to. */
+  current?: boolean;
+}
+
+/**
+ * Whether a worker may be archived by an explicit, confirmed bulk sweep ("Archive failed" or
+ * "Archive all stopped"). An allow list: every condition must hold, and anything not named here
+ * keeps the worker. Bulk archive takes the workers below a worker without checking them, so a
+ * worker with anything unfinished below it is kept.
+ */
+export function isManagedWorkerBulkArchivable(
+  worker: BulkArchiveRowFacts,
+  mode: BulkArchiveMode,
+): boolean {
+  if (worker.ownWorker === false || worker.current === true) return false;
+  if (worker.turn.phase === "open" || worker.hasRunningBelow || worker.unfinishedBelow) {
+    return false;
+  }
+  const hold = managedWorkerHold(worker);
+  if (mode === "failed") return hold === "failed";
+  return hold === null || hold === "failed";
+}
+
+/** Rows "Archive failed" may archive, or provider rows "Hide failed" may hide. */
+export function isBulkArchivableFailedSubagent(row: SubagentRow): boolean {
+  if (row.kind === "provider") return row.status === "failed";
+  return isManagedWorkerBulkArchivable(row, "failed");
+}
+
+/** Rows "Archive all stopped" may archive: finished or failed workers of this thread only. */
+export function isBulkArchivableStoppedSubagent(row: SubagentRow): boolean {
+  if (row.kind === "provider") {
+    return row.status === "completed" || row.status === "failed" || row.status === "canceled";
+  }
+  return isManagedWorkerBulkArchivable(row, "stopped");
 }
