@@ -1770,7 +1770,9 @@ function createToolCatalog(
       .string()
       .max(THREAD_FOLDER_ID_MAX_LENGTH)
       .optional()
-      .describe("Sidebar folder for the new thread. Defaults to your folder; empty is the top."),
+      .describe(
+        "Sidebar folder for the new thread, on this daemon only. Defaults to your folder; empty is the top.",
+      ),
     settings: CreateAgentSettingsInputSchema.optional(),
     initialPrompt: z.string().trim().min(1, "initialPrompt is required"),
   };
@@ -3644,7 +3646,9 @@ function createToolCatalog(
           .string()
           .max(THREAD_FOLDER_ID_MAX_LENGTH)
           .optional()
-          .describe("Sidebar folder for yourself or a thread you created; empty is the top."),
+          .describe(
+            "Sidebar folder for yourself or a thread you created, on this daemon; empty is the top.",
+          ),
         settings: UpdateAgentSettingsInputSchema.optional(),
       },
       outputSchema: {

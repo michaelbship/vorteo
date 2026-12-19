@@ -7771,6 +7771,54 @@ test.each(SIDEBAR_KEY_CASES)(
   },
 );
 
+// Row F17: a whole folder record at an id the set-up derives from a workspace or a project.
+const DERIVED_FOLDER_WRITE = {
+  treeFolders: {
+    ...ANYONES_SIDEBAR_WRITE.treeFolders,
+    "p:site": { id: "p:site", name: "Planted", parentId: null, createdAt: SIDEBAR_AT },
+    "s:srv:w1": { id: "s:srv:w1", name: "Planted", parentId: null, createdAt: SIDEBAR_AT },
+    gone: null,
+  },
+  treeFolderEdits: { "p:site": { name: "Renamed" } },
+};
+
+test.each(SIDEBAR_CHANGE_KINDS)(
+  "F17: the owner's app writes folder records at derived ids in a %s and they are kept",
+  async (kind) => {
+    const change = await sendSidebarChange(
+      { clientType: "browser", principalId: "owner" },
+      kind,
+      DERIVED_FOLDER_WRITE,
+    );
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      sidebarChangeOf(kind, { ...ANYONES_SIDEBAR_WRITE, ...DERIVED_FOLDER_WRITE }),
+    );
+  },
+);
+
+test.each(
+  (
+    [
+      ["the command line", "cli", "owner"],
+      ["a plugin session", "browser", null],
+    ] as const
+  ).flatMap(([writer, clientType, principalId]) =>
+    SIDEBAR_CHANGE_KINDS.map((kind) => [writer, kind, clientType, principalId] as const),
+  ),
+)(
+  "F17: %s writes folder records at derived ids in a %s and only those records are dropped",
+  async (_writer, kind, clientType, principalId) => {
+    const change = await sendSidebarChange({ clientType, principalId }, kind, DERIVED_FOLDER_WRITE);
+    expect(change).toHaveBeenCalledExactlyOnceWith(
+      sidebarChangeOf(kind, {
+        ...ANYONES_SIDEBAR_WRITE,
+        treeFolders: { ...ANYONES_SIDEBAR_WRITE.treeFolders, gone: null },
+        treeFolderEdits: DERIVED_FOLDER_WRITE.treeFolderEdits,
+      }),
+    );
+  },
+);
+
 // Every owner-only Factory field, refused from the CLI and accepted from the app, plus the calls
 // role threads still make through the CLI.
 const FACTORY_OWNER_ONLY_WRITES = [

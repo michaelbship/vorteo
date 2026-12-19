@@ -586,11 +586,10 @@ because an older client renames a folder by writing its whole record back:
   `null` for the top level.
 
 In patches `folderPlaces` and `startingPlaces` merge by key and a `null` removes the key. In
-`folderForward` a `null` is a value. Removing a folder writes its forward and drops its place in
-the same repair step that moves its contents up, so a thread whose daemon was off still shows in
-the right folder: readers follow forwards with `resolveForwardedFolder`, which stops at the top
-level on a loop or an unknown id. A place whose folder does not exist is not stored, and a
-folder created again under a forwarded id clears that forward.
+`folderForward` a `null` is a value. A removed folder leaves a forward, so a thread whose daemon
+was off still shows in the right folder: readers follow forwards, stopping at the top level on a
+loop. When a place is dropped and which removals write forwards is settled for both kinds of
+folder together; see [the folder sidebar's tree](#the-folder-sidebars-tree).
 
 Older clients drop the three records on read and never send them; the Host merges by key, so
 their patches leave them stored. They ignore the label and the `thread:` entries and keep
@@ -607,7 +606,10 @@ folder id that names no folder is stored as given; a reader follows forwards, an
 knows leaves the thread filed by rule. A `sidebar.state.change.request` from anyone but the
 owner's app, as the owner, loses its `folderPlaces` and `startingPlaces` and otherwise applies.
 `folderForward` is the Host's: it is dropped from every client's change, the owner's included,
-because a forward also stops the set-up making a folder with that id.
+because a forward also stops the set-up making a folder with that id. For the same reason only
+the owner's app writes a whole `treeFolders` record at an id the set-up derives from a workspace
+or a project (`s:…`, `p:…`); from anyone else that record is dropped and the rest applies. Such
+a folder is still renamed and moved by anyone with `treeFolderEdits`, and removed as any other.
 
 A thread an agent starts on another daemon is not filed in the agent's folder. The forwarded
 create request has no folder field and the label is reserved on the receiving daemon, so
@@ -706,8 +708,10 @@ edits; then repair.
 - `removeExpecting`: folder id to `{ entries }`, beside `treeFolders[id]: null`. The Host works
   out what it knows the folder holds: `folder:<childId>` for each folder whose parent it is, and
   each `thread:` entry of its saved order. If any of those is missing from `entries`, that one
-  removal is dropped (the folder, its order, place and pin stay) and the rest of the patch
-  applies. Naming more than the Host knows is fine. A removal without it behaves as before. Two
+  removal is dropped and the rest of the patch applies. The folder, its order, place and pin
+  stay, and so does its place in its parent: the patch's own edit of that folder's order, and
+  any order list in the patch that leaves the folder out of a container whose saved order has
+  it, are dropped with the removal. Naming more than the Host knows is fine. A removal without it behaves as before. Two
   patches merge per id, the later winning.
 
 The folder label needs the owner principal as well as the app's kind of client, the same as a

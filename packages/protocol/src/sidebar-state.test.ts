@@ -905,6 +905,29 @@ describe("late writes, restores and expected removals", () => {
       expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra", "f"]);
     });
 
+    test("H1f: a refused removal keeps the folder's saved order and its place in its parent", () => {
+      const state = applySidebarStatePatch(holding(), {
+        treeFolders: { before: node("before"), after: node("after") },
+        treeOrder: { root: ["folder:before", "folder:f", "folder:after"] },
+      });
+      // A tidy from a device that did not know of the thread: remove the folder, delete its
+      // order, and put its one known child where the folder stood in its parent.
+      const next = applySidebarStatePatch(state, {
+        treeFolders: { f: null },
+        removeExpecting: { f: { entries: ["folder:child"] } },
+        treeOrder: {
+          "folder:f": null,
+          root: ["folder:before", "folder:child", "folder:after"],
+          "folder:after": ["thread:host:other"],
+        },
+      });
+      expect(next.treeFolders?.f).toEqual(node("f"));
+      expect(next.treeOrder?.["folder:f"]).toEqual(["folder:child", thread]);
+      expect(next.treeOrder?.root).toEqual(["folder:before", "folder:f", "folder:after"]);
+      // An order edit that has nothing to do with the refused folder still applies.
+      expect(next.treeOrder?.["folder:after"]).toEqual(["thread:host:other"]);
+    });
+
     test("H1d: entries names more than the Host knows, and the folder is removed", () => {
       const next = remove(holding(), ["folder:child", thread, "thread:host:gone", "folder:gone"]);
       expect(Object.keys(next.treeFolders ?? {}).sort()).toEqual(["child", "extra"]);
